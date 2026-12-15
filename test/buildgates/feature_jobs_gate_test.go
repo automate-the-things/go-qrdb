@@ -80,14 +80,16 @@ const (
 	// matrix entry.
 	featureJob = "integration-features"
 
-	// featureClusterJob is ci.yml's one-leg code-tier job for the multi-node
-	// suites (#1749): a pull request must form a Raft cluster before it
-	// merges, so these features run there and in no job of featureJob.
+	// featureClusterJob is ci.yml's code-tier job for the multi-node suites
+	// (#1749): a pull request must form a Raft cluster before it merges, so
+	// these features run there, one matrix leg each, and in no job of
+	// featureJob.
 	featureClusterJob = "integration-cluster"
 
 	// featureClusterProjectSuffix ends featureClusterJob's compose project,
-	// so it shares no stack with a feature job of the same run.
-	featureClusterProjectSuffix = "-cluster"
+	// so it shares no stack with a feature job or the other cluster leg of
+	// the same run.
+	featureClusterProjectSuffix = "-cluster-" + featureGroupPart
 
 	// featureJobLimit is each job's timeout-minutes ceiling. Hosted
 	// runners have 4 vCPUs (DS-7377), and every CI estimate is planned at a 4x
@@ -171,7 +173,8 @@ type featureWorkflow struct {
 }
 
 // featureJobSpec is the part of a ci.yml job the feature gate reads: the
-// per-feature integration-features job and the one-leg integration-cluster job.
+// per-feature integration-features job and the per-suite integration-cluster
+// job.
 type featureJobSpec struct {
 	If             string            `yaml:"if"`
 	Needs          []string          `yaml:"needs"`
@@ -237,8 +240,8 @@ func featureJobProblems(body []byte, want []string) []string {
 	}
 	problems = append(problems, featureLegProblems(featureJob, job, featureGroupPart)...)
 
-	// #1749: the multi-node suites run on every pull request, in one
-	// code-tier leg of their own, and still once per run.
+	// #1749: the multi-node suites run on every pull request, in code-tier
+	// legs of their own, and still once per run.
 	cluster, ok := wf.Jobs[featureClusterJob]
 	if !ok {
 		problems = append(problems, "ci.yml has no "+featureClusterJob+
@@ -264,11 +267,12 @@ func featureJobProblems(body []byte, want []string) []string {
 // feature belongs in a job of featureJob, and each of these in none.
 var featureClusterFeatures = []string{"clustering", "cluster-verification"}
 
-// featureClusterProblems checks the one-leg integration-cluster job: the
-// code tier, a literal feature list that is exactly featureClusterFeatures,
-// each a mapped feature that no job of integration-features also runs, and
-// the job's step layout, image hand-off, teardown and project-name rules.
-// It records each feature it runs in legOf.
+// featureClusterProblems checks the integration-cluster job: the code tier,
+// fail-fast off, a matrix of include entries (featureMatrixEntry's rules)
+// whose literal features together are exactly featureClusterFeatures, each in
+// one entry and no job of integration-features, handed to the tests through
+// featureListEnv, and the job's step layout, image hand-off, teardown and
+// project-name rules. It records each feature it runs in legOf.
 func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]string) []string {
 	var problems []string
 	// tierCondition also strips ci-template v1.80's pr-proven skip, which
@@ -277,15 +281,38 @@ func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]
 		problems = append(problems, featureClusterJob+"'s if: is "+strconv.Quote(got)+
 			"; want the code-tier condition "+strconv.Quote(codeTierIf)+": the cluster suites gate every pull request")
 	}
-	if job.Strategy.Matrix.Kind != 0 {
-		problems = append(problems, featureClusterJob+" has a matrix; want one leg, so each cluster suite runs once per run")
+	if ff := job.Strategy.FailFast; ff == nil || *ff {
+		problems = append(problems, featureClusterJob+" does not set fail-fast: false: one red leg would cancel the other")
 	}
-	list := job.Env["IT_FEATURES"]
-	if strings.Contains(list, "${{") || len(strings.Fields(list)) == 0 {
-		problems = append(problems, featureClusterJob+"'s IT_FEATURES is "+strconv.Quote(list)+
-			"; want a literal list of the cluster features it runs")
+	if v := job.Env["IT_FEATURES"]; v != featureListEnv {
+		problems = append(problems, featureClusterJob+"'s IT_FEATURES is "+strconv.Quote(v)+
+			"; want "+strconv.Quote(featureListEnv)+", the list featureStep runs")
 	}
-	for _, f := range strings.Fields(list) {
+	var listed []string
+	m := job.Strategy.Matrix
+	switch {
+	case m.Kind != yaml.MappingNode || len(m.Content) != 2 || m.Content[0].Value != "include":
+		problems = append(problems, featureClusterJob+"'s matrix is not one include: list of "+
+			featureGroupKey+"/"+featureListKey+" entries, one leg per cluster suite")
+	case m.Content[1].Kind != yaml.SequenceNode:
+		problems = append(problems, featureClusterJob+"'s matrix include is not a literal list")
+	default:
+		groups := map[string]bool{}
+		for _, e := range m.Content[1].Content {
+			group, features, p := featureMatrixEntry(featureClusterJob, e)
+			if p != "" {
+				problems = append(problems, p)
+				continue
+			}
+			if groups[group] {
+				problems = append(problems, featureClusterJob+" has two entries named "+strconv.Quote(group)+
+					"; fix: rename one: the group names the leg and its compose project")
+			}
+			groups[group] = true
+			listed = append(listed, features...)
+		}
+	}
+	for _, f := range listed {
 		if prev, dup := legOf[f]; dup {
 			if prev == featureClusterJob {
 				problems = append(problems, featureClusterJob+" lists "+f+" twice; fix: delete one")
@@ -306,9 +333,9 @@ func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]
 		}
 	}
 	for _, f := range featureClusterFeatures {
-		if !slices.Contains(strings.Fields(list), f) {
+		if !slices.Contains(listed, f) {
 			problems = append(problems, featureClusterJob+" does not run the cluster feature "+f+
-				"; fix: add it to "+featureClusterJob+"'s IT_FEATURES and delete it from its entry of "+featureJob)
+				"; fix: add an entry for it to "+featureClusterJob+"'s matrix and delete it from its entry of "+featureJob)
 		}
 	}
 	return append(problems, featureLegProblems(featureClusterJob, job, featureClusterProjectSuffix)...)
@@ -437,7 +464,7 @@ func featureMatrixProblems(m yaml.Node, want []string) ([]string, map[string]str
 			continue
 		}
 		for _, e := range val.Content {
-			group, features, p := featureMatrixEntry(e)
+			group, features, p := featureMatrixEntry(featureJob, e)
 			if p != "" {
 				problems = append(problems, p)
 				continue
@@ -472,19 +499,19 @@ func featureMatrixProblems(m yaml.Node, want []string) ([]string, map[string]str
 	return problems, legOf, true
 }
 
-// featureMatrixEntry reads one include entry: exactly the keys
+// featureMatrixEntry reads one include entry of job's matrix: exactly the keys
 // featureGroupKey, a literal name fit for a compose project, and
 // featureListKey, a literal list of feature names, none twice. A
 // one-feature entry is named for its feature.
-func featureMatrixEntry(e *yaml.Node) (group string, features []string, problem string) {
+func featureMatrixEntry(job string, e *yaml.Node) (group string, features []string, problem string) {
 	if e.Kind != yaml.MappingNode {
-		return "", nil, featureJob + "'s matrix include has an entry that is not a mapping"
+		return "", nil, job + "'s matrix include has an entry that is not a mapping"
 	}
 	vals := map[string]*yaml.Node{}
 	for i := 0; i+1 < len(e.Content); i += 2 {
 		k := e.Content[i].Value
 		if k != featureGroupKey && k != featureListKey {
-			return "", nil, featureJob + "'s matrix entry has key " + strconv.Quote(k) +
+			return "", nil, job + "'s matrix entry has key " + strconv.Quote(k) +
 				"; want only " + featureGroupKey + " and " + featureListKey
 		}
 		vals[k] = e.Content[i+1]
@@ -492,23 +519,23 @@ func featureMatrixEntry(e *yaml.Node) (group string, features []string, problem 
 	for _, k := range []string{featureGroupKey, featureListKey} {
 		v := vals[k]
 		if v == nil || v.Kind != yaml.ScalarNode || strings.TrimSpace(v.Value) == "" {
-			return "", nil, featureJob + "'s matrix entry has no literal " + k
+			return "", nil, job + "'s matrix entry has no literal " + k
 		}
 		if strings.Contains(v.Value, "${{") {
-			return "", nil, featureJob + "'s matrix entry " + k + " " + strconv.Quote(v.Value) +
+			return "", nil, job + "'s matrix entry " + k + " " + strconv.Quote(v.Value) +
 				" is an expression; want it literal in ci.yml"
 		}
 	}
 	group = strings.TrimSpace(vals[featureGroupKey].Value)
 	if !composeProjectName.MatchString(group) || strings.ContainsAny(group, "_.") {
-		return "", nil, featureJob + "'s matrix entry " + featureGroupKey + " " + strconv.Quote(group) +
+		return "", nil, job + "'s matrix entry " + featureGroupKey + " " + strconv.Quote(group) +
 			" is not one lowercase name of letters, digits and dashes; it names the job and its compose project"
 	}
 	features = strings.Fields(vals[featureListKey].Value)
 	seen := map[string]bool{}
 	for _, f := range features {
 		if seen[f] {
-			return "", nil, featureJob + "'s entry " + group + " lists " + f + " twice; fix: delete one"
+			return "", nil, job + "'s entry " + group + " lists " + f + " twice; fix: delete one"
 		}
 		seen[f] = true
 	}
@@ -516,7 +543,7 @@ func featureMatrixEntry(e *yaml.Node) (group string, features []string, problem 
 	// feature, an entry of several for none of them, so no job's name
 	// claims a feature another job runs.
 	if len(features) == 1 && group != features[0] {
-		return "", nil, featureJob + "'s entry " + group + " runs only " + features[0] +
+		return "", nil, job + "'s entry " + group + " runs only " + features[0] +
 			"; fix: name the entry " + features[0]
 	}
 	return group, features, ""
@@ -782,13 +809,21 @@ jobs:
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
   integration-cluster:
-    name: Integration (cluster)
+    name: Integration (cluster) [${{ matrix.group }}]
     if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
-      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster
-      IT_FEATURES: clustering cluster-verification
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster-${{ matrix.group }}
+      IT_FEATURES: ${{ matrix.features }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: clustering
+            features: clustering
+          - group: cluster-verification
+            features: cluster-verification
     steps:
       - uses: actions/checkout@0000000000000000000000000000000000000000 # v6
       - name: Mask the forge credentials
@@ -807,9 +842,9 @@ jobs:
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
-      - name: Integration tests (cluster)
+      - name: Integration tests (cluster ${{ matrix.group }})
         run: make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1
-      - name: Tear down (cluster)
+      - name: Tear down (cluster ${{ matrix.group }})
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
 `
@@ -841,8 +876,8 @@ func TestIntegrationFeatureCoverage_MatrixProblemsPrintTheFix(t *testing.T) {
 		{"unknown", "features: audit sql\n", "features: audit sql rate-limit\n", []string{`lists "rate-limit"`, "fix: delete its entry"}},
 		{"in a job and the cluster job", "features: audit sql\n", "features: audit sql clustering\n",
 			[]string{"runs clustering in an entry and again in integration-cluster", "fix: delete it from its entry of integration-features"}},
-		{"missing from the cluster job", "IT_FEATURES: clustering", "IT_FEATURES: sql", []string{"runs no job for clustering"}},
-		{"unknown in the cluster job", "IT_FEATURES: clustering", "IT_FEATURES: clustering soak",
+		{"missing from the cluster job", "          - group: clustering\n            features: clustering\n", "", []string{"runs no job for clustering"}},
+		{"unknown in the cluster job", "            features: clustering\n", "            features: clustering soak\n",
 			[]string{`integration-cluster lists "soak"`, "fix: delete it from integration-cluster"}},
 	}
 	for _, tc := range cases {
@@ -939,28 +974,42 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "no push trigger", old: "  push:\n    branches: [main]\n", new: ""},
 		{name: "no pull_request trigger", old: "  pull_request:\n    types: [opened, synchronize, reopened]\n", new: ""},
 		{name: "want grew", want: []string{"audit", "cluster-verification", "clustering", "key-value", "sql", "watch"}},
-		// #1749: the one-leg cluster job.
+		// #1749: the cluster job, one leg per cluster suite.
 		{name: "cluster job missing", old: "  integration-cluster:\n", new: "  integration-other:\n"},
 		{name: "a feature in a job and the cluster job", old: "features: audit sql\n", new: "features: audit sql clustering\n"},
-		{name: "a feature twice in the cluster job", old: "IT_FEATURES: clustering", new: "IT_FEATURES: clustering clustering"},
-		{name: "an empty cluster list", old: "      IT_FEATURES: clustering cluster-verification\n", new: ""},
+		{name: "a feature twice in the cluster job", old: "            features: cluster-verification\n", new: "            features: cluster-verification clustering\n"},
+		{name: "a cluster feature in two legs", old: "          - group: cluster-verification\n            features: cluster-verification\n",
+			new:  "          - group: cluster-verification\n            features: cluster-verification\n          - group: cluster-both\n            features: clustering cluster-verification\n",
+			text: []string{"integration-cluster lists clustering twice"}},
+		{name: "a cluster leg named for the other suite", old: "- group: cluster-verification\n", new: "- group: clustering\n",
+			text: []string{"integration-cluster's entry clustering runs only cluster-verification"}},
+		{name: "an empty cluster list", old: "      IT_FEATURES: ${{ matrix.features }}\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: clustering", new: "    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: clustering"},
+		{name: "a cluster list not the leg's", old: "      IT_FEATURES: ${{ matrix.features }}\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: clustering", new: "      IT_FEATURES: clustering cluster-verification\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: clustering",
+			text: []string{"integration-cluster's IT_FEATURES is \"clustering cluster-verification\""}},
 		// #1752: the cluster job runs exactly the cluster features.
 		{name: "a cluster feature swapped for a job feature",
 			old: "- group: key-value\n            features: key-value\n", new: "- group: cluster-verification\n            features: cluster-verification\n",
-			then: [2]string{"IT_FEATURES: clustering cluster-verification", "IT_FEATURES: clustering key-value"},
+			then: [2]string{"            features: clustering\n          - group: cluster-verification\n            features: cluster-verification\n", "            features: clustering\n          - group: key-value\n            features: key-value\n"},
 			text: []string{
 				"integration-cluster runs key-value, which is not a cluster feature (want exactly clustering cluster-verification); fix: move it to an entry of integration-features",
-				"integration-cluster does not run the cluster feature cluster-verification; fix: add it to integration-cluster's IT_FEATURES and delete it from its entry of integration-features",
+				"integration-cluster does not run the cluster feature cluster-verification; fix: add an entry for it to integration-cluster's matrix and delete it from its entry of integration-features",
 			}},
-		{name: "a cluster feature dropped", old: "IT_FEATURES: clustering cluster-verification", new: "IT_FEATURES: clustering",
+		{name: "a cluster feature dropped", old: "          - group: cluster-verification\n            features: cluster-verification\n    steps:", new: "    steps:",
 			text: []string{"integration-cluster does not run the cluster feature cluster-verification"}},
-		{name: "a cluster list that is an expression", old: "IT_FEATURES: clustering", new: "IT_FEATURES: ${{ vars.CLUSTER }}"},
-		{name: "cluster job in the full tier", old: "    name: Integration (cluster)\n    if: ", new: "    name: Integration (cluster)\n    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && "},
-		{name: "cluster job sharded", old: "      IT_FEATURES: clustering cluster-verification\n    steps:", new: "      IT_FEATURES: clustering cluster-verification\n    strategy:\n      matrix:\n        include:\n          - shard: c\n    steps:"},
-		{name: "cluster project shared with a job", old: "github.run_attempt }}-cluster", new: "github.run_attempt }}"},
+		{name: "a cluster entry that is an expression", old: "            features: clustering\n", new: "            features: ${{ vars.CLUSTER }}\n",
+			text: []string{"integration-cluster's matrix entry features"}},
+		{name: "a cluster entry named for another feature", old: "- group: cluster-verification\n", new: "- group: verify\n",
+			text: []string{"integration-cluster's entry verify runs only cluster-verification"}},
+		{name: "cluster job in the full tier", old: "    name: Integration (cluster) [${{ matrix.group }}]\n    if: ", new: "    name: Integration (cluster) [${{ matrix.group }}]\n    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && "},
+		{name: "cluster job with a matrix axis", old: "        include:\n          - group: clustering", new: "        shard: [a, b]\n        include:\n          - group: clustering",
+			text: []string{"integration-cluster's matrix is not one include: list"}},
+		{name: "cluster job fail-fast", old: "      fail-fast: false\n      matrix:\n        include:\n          - group: clustering", new: "      matrix:\n        include:\n          - group: clustering",
+			text: []string{"integration-cluster does not set fail-fast: false"}},
+		{name: "cluster project shared with a job", old: "github.run_attempt }}-cluster-${{ matrix.group }}", new: "github.run_attempt }}-${{ matrix.group }}"},
+		{name: "cluster project shared by its legs", old: "github.run_attempt }}-cluster-${{ matrix.group }}", new: "github.run_attempt }}-cluster"},
 		{name: "cluster job without a limit", old: "    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster", new: "    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster"},
-		{name: "cluster job with no teardown", old: "      - name: Tear down (cluster)\n        if: always()\n", new: "      - name: Tear down (cluster)\n"},
-		{name: "cluster job with a fixed list", old: "      - name: Integration tests (cluster)\n        run: make integration-test-features IT_FEATURES=\"$IT_FEATURES\"", new: "      - name: Integration tests (cluster)\n        run: make integration-test-features IT_FEATURES=\"clustering\""},
+		{name: "cluster job with no teardown", old: "      - name: Tear down (cluster ${{ matrix.group }})\n        if: always()\n", new: "      - name: Tear down (cluster ${{ matrix.group }})\n"},
+		{name: "cluster job with a fixed list", old: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"$IT_FEATURES\"", new: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"clustering\""},
 		{name: "cluster job without the image", old: "          name: it-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)", new: "          name: toolchain-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)"},
 	}
 	for _, tc := range cases {

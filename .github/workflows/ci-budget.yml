@@ -211,7 +211,8 @@ jobs:
 
   failure-issue:
     needs: [report]
-    if: ${{ always() && github.server_url == 'https://github.com' && needs.report.result != 'skipped' && github.event.workflow_run.event != 'pull_request' }}
+    # ci-budget v1.4 rule (owner order 12-11): enforce only; under report the check and the summary carry a breach.
+    if: ${{ always() && github.server_url == 'https://github.com' && needs.report.result != 'skipped' && github.event.workflow_run.event != 'pull_request' && vars.CI_BUDGET_MODE == 'enforce' }}
     permissions:
       issues: write
     uses: ./.github/workflows/failure-issue.yml

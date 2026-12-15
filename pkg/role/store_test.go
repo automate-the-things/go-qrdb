@@ -1228,22 +1228,28 @@ func TestResolvePermissions_RoleNotFound(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuiltInRoles_Count(t *testing.T) {
-	roles := BuiltInRoles("acme")
-	// Canonical six-role FIPS 140-3 model: SO, Admin, Operator, User,
-	// Auditor, Custodian. (No platform-admin role; that authority comes
-	// the canonical platform-admin pattern is Admin@system, gated by the
+	// A non-system tenant carries the five FIPS 140-3 roles (SO, Admin,
+	// Operator, User, Auditor) plus tenant-agent (row #1877). No
+	// platform-admin role: that authority is Admin@system, gated by the
 	// system-tenant rule in pkg/auth/rbac.
-	if len(roles) != 5 {
-		t.Fatalf("BuiltInRoles: got %d roles, want 6", len(roles))
+	if roles := BuiltInRoles("acme"); len(roles) != 6 {
+		t.Fatalf("BuiltInRoles(acme): got %d roles, want 6", len(roles))
+	}
+	// The system tenant has the five FIPS roles only: no tenant-agent.
+	if roles := BuiltInRoles(tenantid.System); len(roles) != 5 {
+		t.Fatalf("BuiltInRoles(system): got %d roles, want 5", len(roles))
 	}
 }
 
 func TestBuiltInRoles_Names(t *testing.T) {
 	roles := BuiltInRoles("acme")
-	// Canonical five-role FIPS 140-3 model.
+	// The five FIPS 140-3 roles, then tenant-agent in a non-system tenant.
 	expected := []string{
 		RoleNameSO, RoleNameAdmin, RoleNameOperator,
-		RoleNameUser, RoleNameAuditor,
+		RoleNameUser, RoleNameAuditor, RoleNameTenantAgent,
+	}
+	if len(roles) != len(expected) {
+		t.Fatalf("BuiltInRoles(acme): got %d roles, want %d", len(roles), len(expected))
 	}
 	for i, name := range expected {
 		if roles[i].Name != name {

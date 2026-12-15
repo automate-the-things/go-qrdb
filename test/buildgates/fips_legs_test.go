@@ -3,15 +3,20 @@
 // ci.yml's `fips` job runs the two unit suites, `make test` and `make
 // test-sdk`, under GODEBUG=fips140=only as parallel matrix shards, one per
 // name in the Makefile's FIPS_LEGS, each `make test-fips-leg FIPS_LEG=<shard>`
-// running its share of `make -s print-fips-packages`, each package whole.
-// The job is the evidence the product is FIPS-clean only while the shards
-// together are exactly both suites (sharded, not narrowed: Tenant 12:55Z
-// review of #1902), so this gate fails when:
+// running its share of `make -s print-fips-packages`, dealt by measured time:
+// each package whole, or, for a package one shard cannot hold, split by test
+// name with the filters of the unit legs that split it (fips_split_test.go
+// proves those select each of its tests once). The job is the evidence the
+// product is FIPS-clean only while the shards together are exactly both
+// suites (sharded, not narrowed: Tenant 12:55Z review of #1902), so this
+// gate fails when:
 //
-//   - a package of either suite, or of any unit leg, is in no shard;
-//   - a package is in two shards, or a shard runs none or a package outside
-//     both suites, or in the other module's directory;
-//   - the shards' package counts differ by more than one (the round-robin);
+//   - a package of either suite, or of any unit leg, is in no shard, or a
+//     split package lacks one of the unit legs that split it;
+//   - a package or split leg is in two shards, a package runs both whole and
+//     split, or a shard runs none or a package outside both suites, or in the
+//     other module's directory;
+//   - FIPS_WEIGHTS weighs a package of neither suite;
 //   - ci.yml's matrix is not FIPS_LEGS, lets one leg's failure cancel the
 //     others, or its test step runs -race or does not run the matrix's leg;
 //   - a leg has no time limit of its own, one over the hosted runner's
@@ -53,7 +58,7 @@ const (
 	// fipsLegCeiling is the most minutes any leg may run: a hosted job's.
 	fipsLegCeiling = jobMinutesCeiling
 
-	// Floors, well under today's counts (6 shards, 210 root and 53 SDK
+	// Floors, well under today's counts (8 shards, 210 root and 53 SDK
 	// packages), so a broken listing fails rather than checks nothing.
 	fipsLegFloor     = 4
 	fipsRootPkgFloor = 150
@@ -194,45 +199,62 @@ func fipsEntryProblems(e *yaml.Node) (string, []string) {
 	return leg, problems
 }
 
-// fipsPartitionProblems checks every leg runs a package, each package runs
-// in one leg, and inSet holds each of them.
-// fipsPartitionProblems checks the shards' packages are the suite's, each
-// in exactly one shard, and the shards' sizes differ by at most one.
-func fipsPartitionProblems(legs []string, legPkgs map[string][]string, suite []string) []string {
+// fipsPartitionProblems checks the shards run the suites exactly. A shard's
+// item is a package run whole, or `<package> <unit leg>`: the package's tests
+// that unit leg's filter selects. splits maps a package to the unit legs whose
+// filters together select each of its tests once (fips_split_test.go). Every
+// package of suite runs whole in one shard or as one item for each of its
+// splits legs; no item runs twice, and every shard runs one.
+func fipsPartitionProblems(legs []string, legPkgs map[string][]string, suite []string, splits map[string][]string) []string {
 	var problems []string
 	legOf := map[string]string{}
-	low, high := -1, 0
+	whole := map[string]bool{}
+	parts := map[string][]string{}
 	for _, l := range legs {
-		n := len(legPkgs[l])
-		if n == 0 {
+		if len(legPkgs[l]) == 0 {
 			problems = append(problems, "FIPS shard "+strconv.Quote(l)+" runs no package; fix: delete it "+
 				"from FIPS_LEGS, or correct print-fips-leg-packages")
 		}
-		if low < 0 || n < low {
-			low = n
-		}
-		high = max(high, n)
-		for _, p := range legPkgs[l] {
-			if prev, dup := legOf[p]; dup {
-				problems = append(problems, p+" runs in FIPS shard "+prev+" and again in shard "+l+
-					"; fix: print-fips-packages must list each package once")
+		for _, item := range legPkgs[l] {
+			if prev, dup := legOf[item]; dup {
+				problems = append(problems, item+" runs in FIPS shard "+prev+" and again in shard "+l+
+					"; fix: print-fips-packages must list each package, and each split leg, once")
 				continue
 			}
-			legOf[p] = l
+			legOf[item] = l
+			p, leg, split := strings.Cut(item, " ")
 			if !slices.Contains(suite, p) {
 				problems = append(problems, "FIPS shard "+l+" runs "+p+", which neither `make test` nor "+
 					"`make test-sdk` runs; fix: correct print-fips-packages")
+				continue
 			}
+			if !split {
+				whole[p] = true
+				continue
+			}
+			if !slices.Contains(splits[p], leg) {
+				problems = append(problems, "FIPS shard "+l+" runs "+p+" split by unit leg "+leg+", which does "+
+					"not split it (its split legs: "+strings.Join(splits[p], ", ")+"); fix: name in "+
+					"FIPS_SHARD_<shard> only unit legs that split one package by test name")
+				continue
+			}
+			parts[p] = append(parts[p], leg)
 		}
 	}
 	for _, p := range suite {
-		if _, ok := legOf[p]; !ok {
+		switch {
+		case whole[p] && len(parts[p]) > 0:
+			problems = append(problems, p+" runs whole and split by test name in the FIPS shards; fix: "+fipsLegFix)
+		case len(parts[p]) > 0:
+			for _, leg := range splits[p] {
+				if !slices.Contains(parts[p], leg) {
+					problems = append(problems, p+": the tests unit leg "+leg+" selects are in no FIPS shard; "+
+						"fix: name "+leg+" in a FIPS_SHARD_<shard> beside the package's other split legs")
+				}
+			}
+		case !whole[p]:
 			problems = append(problems, p+" is in no FIPS shard; fix: "+fipsLegFix)
 		}
-	}
-	if high-low > 1 {
-		problems = append(problems, "the FIPS shards run "+strconv.Itoa(low)+" to "+strconv.Itoa(high)+
-			" packages; a round-robin deals them within one of each other")
 	}
 	return problems
 }
@@ -338,32 +360,51 @@ func TestFIPSLegs_ShardsPartitionTheSuites(t *testing.T) {
 	}
 	suite := append(slices.Clone(rootPkgs), sdkPkgs...)
 
+	// Every package a unit leg runs is in the suites, so it is in a shard:
+	// the FIPS run covers what the unit legs cover. A unit leg with a test
+	// filter over one package is one of the legs that split it.
+	splits := map[string][]string{}
+	for _, l := range strings.Fields(makeOutput(t, root, "print-coverage-legs")) {
+		pkgs := strings.Fields(makeOutput(t, root, "print-unit-leg-packages", "UNIT_LEG="+l))
+		for _, p := range pkgs {
+			if !slices.Contains(suite, p) {
+				t.Errorf("unit leg %s runs %s, which no FIPS shard runs; fix: %s", l, p, fipsLegFix)
+			}
+		}
+		if len(pkgs) == 1 && unitLegFilter(t, root, l).split() {
+			splits[pkgs[0]] = append(splits[pkgs[0]], l)
+		}
+	}
+
 	legPkgs := make(map[string][]string, len(legs))
 	for _, l := range legs {
 		for line := range strings.Lines(makeOutput(t, root, "print-fips-leg-packages", "FIPS_LEG="+l)) {
-			dir, p, ok := strings.Cut(strings.TrimSpace(line), " ")
+			dir, item, ok := strings.Cut(strings.TrimSpace(line), " ")
+			p, _, _ := strings.Cut(item, " ")
 			want := rootPkgs
 			if dir == fipsSDKDir {
 				want = sdkPkgs
 			}
 			if !ok || (dir != "." && dir != fipsSDKDir) || !slices.Contains(want, p) {
-				t.Errorf("FIPS shard %s lists %q; want `<module dir> <import path>` with dir . for a root "+
-					"package and %s for an SDK one", l, line, fipsSDKDir)
+				t.Errorf("FIPS shard %s lists %q; want `<module dir> <import path> [<unit leg>]` with dir . for "+
+					"a root package and %s for an SDK one", l, line, fipsSDKDir)
 			}
-			legPkgs[l] = append(legPkgs[l], p)
+			legPkgs[l] = append(legPkgs[l], item)
 		}
 	}
-	for _, p := range fipsPartitionProblems(legs, legPkgs, suite) {
+	for _, p := range fipsPartitionProblems(legs, legPkgs, suite, splits) {
 		t.Error(p)
 	}
 
-	// Every package a unit leg runs is in the suites, so it is in a shard:
-	// the FIPS run covers what the unit legs cover.
-	for _, l := range strings.Fields(makeOutput(t, root, "print-coverage-legs")) {
-		for _, p := range strings.Fields(makeOutput(t, root, "print-unit-leg-packages", "UNIT_LEG="+l)) {
-			if !slices.Contains(suite, p) {
-				t.Errorf("unit leg %s runs %s, which no FIPS shard runs; fix: %s", l, p, fipsLegFix)
-			}
+	// A weight names a package of the suites, so a moved or renamed package
+	// cannot leave the deal weighing nothing.
+	for _, w := range strings.Fields(makeOutput(t, root, "print-fips-weights")) {
+		rel, secs, ok := strings.Cut(w, "=")
+		if n, err := strconv.Atoi(secs); !ok || err != nil || n <= 0 {
+			t.Errorf("FIPS_WEIGHTS entry %q is not <package path>=<whole seconds>", w)
+		}
+		if !slices.Contains(suite, localModule+"/"+rel) {
+			t.Errorf("FIPS_WEIGHTS weighs %s, a package of neither suite; fix: correct its path or drop it", rel)
 		}
 	}
 
@@ -377,23 +418,28 @@ func TestFIPSLegs_ShardsPartitionTheSuites(t *testing.T) {
 }
 
 func TestFIPSLegs_PartitionProblems(t *testing.T) {
-	legs := []string{"a", "b"}
+	legs := []string{"a", "b", "c"}
 	suite := []string{"p1", "p2", "p3"}
+	splits := map[string][]string{"p3": {"x", "y"}}
 	cases := []struct {
 		name    string
 		legPkgs map[string][]string
 		want    string
 	}{
-		{"valid", map[string][]string{"a": {"p1", "p3"}, "b": {"p2"}}, ""},
-		{"missing", map[string][]string{"a": {"p1"}, "b": {"p2"}}, "p3 is in no FIPS shard"},
-		{"duplicate", map[string][]string{"a": {"p1", "p2"}, "b": {"p2", "p3"}}, "p2 runs in FIPS shard a and again in shard b"},
-		{"empty shard", map[string][]string{"a": nil, "b": {"p1", "p2", "p3"}}, `FIPS shard "a" runs no package`},
-		{"outside the suites", map[string][]string{"a": {"p1", "x"}, "b": {"p2", "p3"}}, "FIPS shard a runs x"},
-		{"unbalanced", map[string][]string{"a": {"p1", "p2", "p3"}, "b": {"p1"}}, "within one of each other"},
+		{"valid", map[string][]string{"a": {"p1"}, "b": {"p2", "p3 x"}, "c": {"p3 y"}}, ""},
+		{"valid whole", map[string][]string{"a": {"p1"}, "b": {"p2"}, "c": {"p3"}}, ""},
+		{"missing", map[string][]string{"a": {"p1"}, "b": {"p3 x"}, "c": {"p3 y"}}, "p2 is in no FIPS shard"},
+		{"split leg missing", map[string][]string{"a": {"p1"}, "b": {"p2"}, "c": {"p3 x"}}, "the tests unit leg y selects are in no FIPS shard"},
+		{"duplicate", map[string][]string{"a": {"p1", "p2"}, "b": {"p2"}, "c": {"p3"}}, "p2 runs in FIPS shard a and again in shard b"},
+		{"split leg twice", map[string][]string{"a": {"p1", "p3 x"}, "b": {"p2", "p3 x"}, "c": {"p3 y"}}, "p3 x runs in FIPS shard a and again in shard b"},
+		{"whole and split", map[string][]string{"a": {"p1", "p3"}, "b": {"p2", "p3 x"}, "c": {"p3 y"}}, "p3 runs whole and split"},
+		{"not a split leg", map[string][]string{"a": {"p1"}, "b": {"p2", "p3 x"}, "c": {"p3 z"}}, "split by unit leg z"},
+		{"empty shard", map[string][]string{"a": nil, "b": {"p1", "p2"}, "c": {"p3"}}, `FIPS shard "a" runs no package`},
+		{"outside the suites", map[string][]string{"a": {"p1", "q"}, "b": {"p2"}, "c": {"p3"}}, "FIPS shard a runs q"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			p := fipsPartitionProblems(legs, c.legPkgs, suite)
+			p := fipsPartitionProblems(legs, c.legPkgs, suite, splits)
 			if c.want == "" {
 				if len(p) != 0 {
 					t.Fatalf("want no problems, got %q", p)
