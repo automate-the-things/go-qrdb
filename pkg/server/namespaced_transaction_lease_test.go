@@ -136,8 +136,8 @@ func TestNamespacedTransaction_LeaseWithoutOwnership(t *testing.T) {
 
 	boom := errors.New("ownership unavailable")
 	txn.leases = errOwnership{err: boom}
-	if _, err := txn.Execute(ctx, nil, []service.Op{{Type: service.OpPut, Key: []byte("k"), LeaseID: 7}}, nil); !errors.Is(err, boom) || errors.Is(err, service.ErrNotStored) {
-		t.Fatalf("Execute = %v, want the ownership error unchanged", err)
+	if _, err := txn.Execute(ctx, nil, []service.Op{{Type: service.OpPut, Key: []byte("k"), LeaseID: 7}}, nil); !errors.Is(err, boom) || !errors.Is(err, service.ErrNotStored) {
+		t.Fatalf("Execute = %v, want the ownership error kept and proven not stored", err)
 	}
 	if inner.calls != 1 {
 		t.Fatalf("store reached %d times after the failed check, want 1", inner.calls)
