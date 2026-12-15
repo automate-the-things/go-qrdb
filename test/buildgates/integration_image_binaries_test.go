@@ -280,6 +280,27 @@ func TestITTagHashesHarnessTags(t *testing.T) {
 	}
 }
 
+
+// TestITTagHashesITTags holds the integration image's content tag to the tag
+// set docker-build-it passes as --build-arg IT_TAGS: a command-line IT_TAGS
+// changes what the image compiles, so it must change the image's name too, or
+// docker-build-it reuses an image warmed for another tag set (#2471).
+func TestITTagHashesITTags(t *testing.T) {
+	root := repoRoot(t)
+	plain := makeOutput(t, root, "it-hash")
+	other := makeOutput(t, root, "it-hash", "IT_TAGS=codec_json,integration")
+	if plain == "" || plain == other {
+		t.Errorf("make it-hash gives %q plain and %q under IT_TAGS=codec_json,integration, want two hashes", plain, other)
+	}
+	def := makeOutput(t, root, "--eval=it-tags-probe: ; @echo '$(IT_TAGS)'", "it-tags-probe")
+	if def == "" {
+		t.Fatal("make prints an empty default IT_TAGS")
+	}
+	if same := makeOutput(t, root, "it-hash", "IT_TAGS="+def); same != plain {
+		t.Errorf("make it-hash is %q plain and %q under the default IT_TAGS=%s, want one hash", plain, same, def)
+	}
+}
+
 func TestIntegrationGocacheSeededFromImage(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), composeFile))
 	if err != nil {
