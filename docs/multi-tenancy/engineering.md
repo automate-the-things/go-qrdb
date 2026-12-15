@@ -526,7 +526,8 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 steps in the same order, because keyspace isolation is not a property of
 encryption: a node with the seal subsystem off still has prefix tenants, and
 they are exactly the tenants whose data stayed readable after a delete. Such a
-node reads, updates and deletes them, but creates none over REST or gRPC: a
+node reads, deletes and updates them (except an isolation change to
+`barrier`, which it refuses with 422), but creates none over REST or gRPC: a
 create binds its first admin or creates nothing (row tenant-first-admin), and
 binding one needs the tenant onboarding a node without a cluster CA lacks, so
 the transport answers 501. Its tenants come from a node that had onboarding,

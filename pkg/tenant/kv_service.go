@@ -47,7 +47,8 @@ var ErrBarrierIsolationUnavailable = errors.New("tenant: barrier isolation requi
 // return ErrBarrierNotEnabled). CreateTenant still requires a first admin;
 // the REST and gRPC transports create only through tenant onboarding, which a
 // node with the seal subsystem off lacks (no cluster CA), so on such a node
-// they answer 501 to a create and serve read, update and delete only.
+// they answer 501 to a create and serve read, delete and update only, an
+// update to barrier isolation excepted (ErrBarrierIsolationUnavailable).
 type kvTenantService struct {
 	store kvstore.KVStore
 
