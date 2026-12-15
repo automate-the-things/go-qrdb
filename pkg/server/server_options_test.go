@@ -239,6 +239,32 @@ func TestWithWebUI(t *testing.T) {
 	}
 }
 
+// TestWithBundledWebUI: the bundled web UI stores the handler and opts the
+// REST server into public bootstrap routes; WithWebUI alone does not.
+func TestWithBundledWebUI(t *testing.T) {
+	t.Parallel()
+	ui := &stubWebUI{}
+	var opts serverOptions
+	WithBundledWebUI(ui)(&opts)
+	if opts.webUI != ui || !opts.webUIPublic {
+		t.Errorf("WithBundledWebUI stored webUI=%v public=%v, want the handler and public", opts.webUI, opts.webUIPublic)
+	}
+	var plain serverOptions
+	WithWebUI(ui)(&plain)
+	if plain.webUIPublic {
+		t.Error("WithWebUI made the web UI bootstrap public")
+	}
+	// Options apply in order: a later WithWebUI replaces the bundled handler
+	// and must not inherit its public bootstrap.
+	other := &stubWebUI{}
+	var replaced serverOptions
+	WithBundledWebUI(ui)(&replaced)
+	WithWebUI(other)(&replaced)
+	if replaced.webUI != other || replaced.webUIPublic {
+		t.Errorf("WithBundledWebUI then WithWebUI stored webUI=%v public=%v, want the replacement and not public", replaced.webUI, replaced.webUIPublic)
+	}
+}
+
 // TestWithWebUI_NilHandlerAllowed verifies that a nil WebUI handler is
 // stored as-is (callers check for nil before registering the route).
 func TestWithWebUI_NilHandlerAllowed(t *testing.T) {

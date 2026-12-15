@@ -438,7 +438,7 @@ check(cb.selection(FakeApi(), "o/m", [{"id": 9, "name": "Lint [x]", "conclusion"
 _bt = os.path.join(TOP, "ci-budget.yml") if _P.template else os.path.join(_P.root, ".github", "workflows", "ci-budget.yml")
 if os.path.isfile(_bt):
     bt = open(_bt).read()
-    check("checks: read" in bt and bt.startswith("# ci-budget-template: v1.3"), "A15 ci-budget.yml v1.3 may read annotations")
+    check("checks: read" in bt and re.match(r"# ci-budget-template: v1\.([3-9]|[1-9][0-9])[ .]", bt), "A15 ci-budget.yml v1.3 may read annotations")
 
 
 # A16: ci_data finds a repository's layout and reads its data file.
@@ -529,12 +529,14 @@ def wiring():
     check(("GO_SEL" in gate or not _D["go_scoped_jobs"]) and ("IT_NONE" in gate or not _D["it_shards"]),
           "W4 CI Gate reads the go_paths and shard skips")
     # CUSTOMIZE (go-qrdb) W4, beside the template's: the gate excuses
-    # test-typescript only when neither web component changed; the Go jobs'
+    # test-typescript when the sdkts component did not change (the web
+    # component holds no TypeScript since the console moved to the
+    # qrdb-console repository, #2351); the Go jobs'
     # web_only skip covers the go_paths file set because every
     # WEB_GO_PATTERN path is in CI_AFFECTED_ALL_PATTERN.
     check("TS_SEL" in gate, "W4 (go-qrdb) CI Gate reads the component skip")
     ts = str(jobs["test-typescript"]["if"])
-    check(all(f"',{c},'" in ts for c in ("web", "sdkts", "all")), "W4 (go-qrdb) test-typescript runs on the web, sdkts or all components")
+    check(all(f"',{c},'" in ts for c in ("sdkts", "all")) and "',web,'" not in ts, "W4 (go-qrdb) test-typescript runs on the sdkts or all components only")
     inner = lambda rx: re.sub(r"^\^\(|\)$", "", rx)
     check(inner(wf["env"]["WEB_GO_PATTERN"]) in wf["env"]["CI_AFFECTED_ALL_PATTERN"], "W4 (go-qrdb) CI_AFFECTED_ALL_PATTERN holds every WEB_GO_PATTERN path")
     # CUSTOMIZE (go-qrdb) W2, beside the template's: a scoped leg writes no
