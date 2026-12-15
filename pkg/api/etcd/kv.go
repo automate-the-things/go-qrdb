@@ -22,6 +22,7 @@ import (
 	"errors"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -212,6 +213,15 @@ func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse
 	if !keepsRevisionHistory(s.mvccSvc) {
 		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
+	if s.txSvc == nil {
+		// A server built without a transaction service still serves a
+		// plain put: one MVCC write, at one revision. Keeping the current
+		// value or lease needs the compare only a transaction gives.
+		if req.IgnoreValue || req.IgnoreLease {
+			return nil, status.Error(codes.Unimplemented, "put: ignore_value and ignore_lease need transactions, which are not available")
+		}
+		return s.putMVCC(ctx, req)
+	}
 	if !req.IgnoreValue && !req.IgnoreLease {
 		resp, _, err := s.putTxn(ctx, req, nil)
 		return resp, err
@@ -274,10 +284,44 @@ func (s *kvServer) putTxn(ctx context.Context, req *pb.PutRequest, cmp *pb.Compa
 	return resp.Responses[0].GetResponsePut(), true, nil
 }
 
+// putMVCC writes a plain put straight through the MVCC service, for a
+// server that has no transaction service. prev_kv is read just before the
+// write, so it is the key's previous entry unless another write lands in
+// between.
+func (s *kvServer) putMVCC(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, error) {
+	resp := &pb.PutResponse{}
+	if req.PrevKv {
+		cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
+		if err == nil {
+			resp.PrevKv = kvToEtcd(cur)
+		} else {
+			var notFound interface{ KeyNotFound() string }
+			if !errors.As(err, &notFound) {
+				return nil, revisionStatus("put", err)
+			}
+		}
+	}
+	written, err := s.mvccSvc.PutWithLease(ctx, string(req.Key), req.Value, req.Lease)
+	if err != nil {
+		return nil, revisionStatus("put", err)
+	}
+	resp.Header = responseHeader(s.clusterID, s.memberID, written.ModRevision, 0)
+	return resp, nil
+}
+
 // DeleteRange handles etcd DeleteRange requests.
 func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) (*pb.DeleteRangeResponse, error) {
 	if len(req.Key) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
+	}
+	if s.txSvc == nil {
+		// Without a transaction service a single key is still deleted
+		// through the MVCC service; a range in one entry needs a
+		// transaction.
+		if len(req.RangeEnd) != 0 {
+			return nil, status.Error(codes.Unimplemented, "delete range: a key range needs transactions, which are not available")
+		}
+		return s.deleteMVCC(ctx, req)
 	}
 	// A delete is a one-op transaction: the engine deletes every live key in
 	// the range in one entry at one revision and answers how many it
@@ -290,6 +334,34 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 		return nil, err
 	}
 	return resp.Responses[0].GetResponseDeleteRange(), nil
+}
+
+// deleteMVCC deletes one key straight through the MVCC service, for a
+// server that has no transaction service. An absent key writes nothing and
+// answers 0 deleted, as the transaction path does.
+func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (*pb.DeleteRangeResponse, error) {
+	resp := &pb.DeleteRangeResponse{}
+	cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
+	if err != nil {
+		var notFound interface{ KeyNotFound() string }
+		if !errors.As(err, &notFound) {
+			return nil, revisionStatus("delete", err)
+		}
+	} else {
+		if err := s.mvccSvc.Delete(ctx, string(req.Key)); err != nil {
+			return nil, revisionStatus("delete", err)
+		}
+		resp.Deleted = 1
+		if req.PrevKv {
+			resp.PrevKvs = []*mvccpb.KeyValue{kvToEtcd(cur)}
+		}
+	}
+	rev, err := s.mvccSvc.CurrentRevision(ctx)
+	if err != nil {
+		return nil, revisionStatus("delete", err)
+	}
+	resp.Header = responseHeader(s.clusterID, s.memberID, rev, 0)
+	return resp, nil
 }
 
 // Txn handles etcd Txn (transaction) requests. The whole request is one
