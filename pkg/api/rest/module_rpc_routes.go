@@ -23,6 +23,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -100,8 +101,9 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 // the method's request message, calls the module's implementation (the
 // REST middleware has already authenticated and authorized the request, so
 // no interceptor runs) and writes the response, or its response_body field,
-// as JSON. A request that does not fit the rule is answered 400 and never
-// reaches the implementation.
+// as JSON. A request that does not fit the rule never reaches the
+// implementation; it, and an error the implementation returns, are answered
+// with the status mapHTTPError gives the error's class.
 func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var reqErr error
@@ -117,12 +119,10 @@ func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.Ha
 		}
 		out, err := gm.Handler(impl, r.Context(), dec, nil)
 		if reqErr != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(reqErr, &tooLarge) {
-				writeErrorJSON(w, http.StatusRequestEntityTooLarge, reqErr)
-				return
-			}
-			writeErrorJSON(w, http.StatusBadRequest, reqErr)
+			// The request error declares its class (TooLarge for a body over
+			// the bound, InvalidArgument otherwise), so the mapper answers
+			// 413 or 400.
+			writeErrorJSON(w, mapHTTPError(reqErr), reqErr)
 			return
 		}
 		if err != nil {
@@ -130,7 +130,7 @@ func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.Ha
 				writeErrorJSON(w, moduleRPCHTTPStatus(st.Code()), errors.New(st.Message()))
 				return
 			}
-			writeErrorJSON(w, http.StatusInternalServerError, err)
+			writeErrorJSON(w, mapHTTPError(err), err)
 			return
 		}
 		msg, ok := out.(proto.Message)
@@ -140,7 +140,7 @@ func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.Ha
 		}
 		body, err := b.encodeResponse(msg)
 		if err != nil {
-			writeErrorJSON(w, http.StatusInternalServerError, err)
+			writeErrorJSON(w, mapHTTPError(err), err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -153,6 +153,17 @@ func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.Ha
 
 // moduleRPCHTTPStatus maps a gRPC status code to the HTTP status a REST
 // caller gets, as google.api.http transcoding maps them.
+// ErrorClass reports a request that does not fit the method's rule: a body
+// over the server's byte bound is TooLarge (the caller can send less), any
+// other part that cannot be read or decoded is InvalidArgument.
+func (e *ModuleRESTRequestError) ErrorClass() errclass.Class {
+	var tooLarge *http.MaxBytesError
+	if errors.As(e.Err, &tooLarge) {
+		return errclass.TooLarge
+	}
+	return errclass.InvalidArgument
+}
+
 func moduleRPCHTTPStatus(c codes.Code) int {
 	switch c {
 	case codes.OK:
