@@ -322,6 +322,16 @@ func (r *BarrierRegistry) HasVolumePool() bool {
 	return allocator != nil && resolver != nil
 }
 
+// HasBarrierPool reports whether this registry can place a new barrier
+// tenant: a volume.Allocator, a VolumeResolver and at least one open pool,
+// the precondition RegisterBarrierTenant's generic pool assignment checks
+// before it fails with ErrPoolNotConfigured. pkg/tenant.UpdateTenant uses it
+// to refuse an isolation change to barrier the registry could never back.
+func (r *BarrierRegistry) HasBarrierPool() bool {
+	allocator, resolver := r.volumeResources()
+	return allocator != nil && resolver != nil && len(resolver.Pools()) > 0
+}
+
 // VolumeAllocator returns the volume.Allocator attached to this registry
 // (seal.WithVolumeAllocator / Attach), or nil when none is configured. The
 // TenantService's own volume-pool reservation (reserveAndRegisterVolumeTenant)

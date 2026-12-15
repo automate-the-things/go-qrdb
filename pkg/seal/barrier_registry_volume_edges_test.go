@@ -103,6 +103,9 @@ func TestBarrierRegistry_VolumeAccessorsWithoutAPool(t *testing.T) {
 	if reg.HasVolumePool() {
 		t.Error("HasVolumePool() = true with no allocator or resolver attached")
 	}
+	if reg.HasBarrierPool() {
+		t.Error("HasBarrierPool() = true with no allocator or resolver attached")
+	}
 	if a := reg.VolumeAllocator(); a != nil {
 		t.Errorf("VolumeAllocator() = %T, want nil", a)
 	}
@@ -124,6 +127,9 @@ func TestBarrierRegistry_VolumeAccessorsWithAPool(t *testing.T) {
 
 	if !reg.HasVolumePool() {
 		t.Fatal("HasVolumePool() = false with an allocator and a resolver attached")
+	}
+	if !reg.HasBarrierPool() {
+		t.Fatal("HasBarrierPool() = false with an allocator, a resolver and an open pool attached")
 	}
 	if got := reg.VolumeAllocator(); got != allocator {
 		t.Errorf("VolumeAllocator() = %p, want the attached allocator %p", got, allocator)
