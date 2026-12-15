@@ -86,9 +86,9 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 		}
 	}
 	fdp := &descriptorpb.FileDescriptorProto{
-		Name:       proto.String("qrdb/mcpderive/v1/widget.proto"),
-		Package:    proto.String("mcpderive.v1"),
-		Syntax:     proto.String("proto3"),
+		Name:    proto.String("qrdb/mcpderive/v1/widget.proto"),
+		Package: proto.String("mcpderive.v1"),
+		Syntax:  proto.String("proto3"),
 		Dependency: []string{
 			qrdbv1.File_qrdb_v1_permission_proto.Path(), timestamppb.File_google_protobuf_timestamp_proto.Path(),
 			emptypb.File_google_protobuf_empty_proto.Path(), structpb.File_google_protobuf_struct_proto.Path(),
