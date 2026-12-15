@@ -48,45 +48,121 @@ func (r *RingBuffer) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bo
 }
 
 // EmitOnce appends ev unless the retained rotation set -- the archives and
-// the active file -- already holds the same keyed event. The scan and the
-// append run under the writer's lock, so no other Emit or EmitOnce of this
-// logger can interleave between them. A match in the active file is reported
-// only once the file is synced (with syncPerWrite): a line an earlier append
-// wrote but whose fsync failed is readable without being durable. A match in
-// an archive needs no sync, because rotate syncs the file before renaming it.
+// the active file -- already holds the same keyed event.
+//
+// The ARCHIVES are scanned WITHOUT the writer's lock (go-qrdb#1972): they are
+// immutable once renamed, and a trail can hold many of them, so scanning them
+// under l.mu stalled every Emit of the node -- every authorized request --
+// behind one EmitOnce's walk of the whole retained trail. The rotation
+// sequence read before the listing tells whether the set moved meanwhile:
+// when it did (or a rotation was mid-stride), the archives are scanned again
+// under the lock. The ACTIVE file is scanned under the lock, together with the
+// append, so no other Emit or EmitOnce of this logger can interleave between
+// the decision and the append, and two writers racing to record the same
+// keyed event still leave exactly one.
+//
+// A match in the active file is reported only once the file is synced (with
+// syncPerWrite): a line an earlier append wrote but whose fsync failed is
+// readable without being durable, and after such a failure the sync is the
+// recovery's fsync of a fresh descriptor (see recoverPoisoned). A match in an
+// archive needs no sync, because rotate syncs the file before renaming it.
 func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bool, error) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
+	f := Filter{TenantID: ev.TenantID, Resource: ev.Resource, Action: ev.Action}
+
+	seq := l.rotations.Load()
+	archived, archErr := l.archivesHold(ev, attr, f)
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	paths, _, err := rotationSetFiles(l.dir, l.path)
+	if seq%2 == 1 || l.rotations.Load() != seq {
+		archived, archErr = l.archivesHold(ev, attr, f)
+	}
+	if archErr != nil {
+		return false, &WriteError{Backend: l.path, Err: archErr}
+	}
+	if archived {
+		return false, nil
+	}
+
+	// Rewrite what a failed fsync may have lost BEFORE looking for the
+	// event: an event whose fsync failed can be missing from the file until
+	// recovery puts it back, and a scan that misses it would append it a
+	// second time behind the rewrite. A recovery that succeeds has just
+	// fsynced the file, so a match below needs no second sync.
+	recovered := l.poisoned
+	if err := l.recoverPoisoned(); err != nil {
+		return false, &WriteError{Backend: l.path, Err: err}
+	}
+
+	have, err := l.scanPath(l.path, f)
 	if err != nil {
 		return false, &WriteError{Backend: l.path, Err: err}
 	}
-	f := Filter{TenantID: ev.TenantID, Resource: ev.Resource, Action: ev.Action}
-	for _, p := range paths {
-		have, err := scanFile(l.dir, p, f)
-		if err != nil {
-			return false, &WriteError{Backend: l.path, Err: err}
+	for _, h := range have {
+		if !sameKeyedEvent(h, ev, attr) {
+			continue
 		}
-		for _, h := range have {
-			if !sameKeyedEvent(h, ev, attr) {
-				continue
+		if l.syncPerWrite && !recovered {
+			if err := l.syncActive(); err != nil {
+				return false, &WriteError{Backend: l.path, Err: err}
 			}
-			if p == l.path && l.syncPerWrite {
-				if err := l.ensureOpen(); err != nil {
-					return false, &WriteError{Backend: l.path, Err: err}
-				}
-				if err := l.sync(); err != nil {
-					return false, &WriteError{Backend: l.path, Err: err}
-				}
-			}
-			return false, nil
 		}
+		return false, nil
 	}
 	if err := l.emitLocked(ev); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// archivesHold reports whether a rotation archive of the trail holds the
+// same keyed event as ev. It reads only immutable archives and the directory
+// listing, so it needs no lock; see EmitOnce for how a rotation during it is
+// handled.
+func (l *ChainFileLogger) archivesHold(ev AuditEvent, attr string, f Filter) (bool, error) {
+	paths, _, err := rotationSetFiles(l.dir, l.path)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range paths {
+		if p == l.path {
+			continue
+		}
+		have, err := l.scanPath(p, f)
+		if err != nil {
+			return false, err
+		}
+		for _, h := range have {
+			if sameKeyedEvent(h, ev, attr) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// scanPath reads the events matching f from one file of the trail, through
+// the scanFunc seam when one is installed.
+func (l *ChainFileLogger) scanPath(path string, f Filter) ([]AuditEvent, error) {
+	if l.scanFunc != nil {
+		return l.scanFunc(path, f)
+	}
+	return scanFile(l.dir, path, f)
+}
+
+// syncActive makes the active file durable before EmitOnce answers from it.
+// On a descriptor a failed fsync poisoned, the recovery's own fsync of the
+// fresh descriptor is that sync: syncing the same descriptor again would
+// prove nothing more. Must be called with l.mu held.
+func (l *ChainFileLogger) syncActive() error {
+	if l.poisoned {
+		return l.recoverPoisoned()
+	}
+	if err := l.ensureOpen(); err != nil {
+		return err
+	}
+	return l.syncTracked()
 }

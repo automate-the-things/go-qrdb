@@ -605,6 +605,14 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// dbManager is the node's database manager, which the catalog watch
+	// (StartCatalogWatch) drives; nil until BuildServices sets it.
+	dbManager *database.Manager
+	// tenantUnsealed tells the catalog watch when an isolated tenant's home
+	// becomes readable here, so its pass finds that tenant's records (see
+	// StartCatalogWatch); nil without a barrier registry.
+	tenantUnsealed tenantUnsealNotifier
+
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
 	hostRoleSeeder *BuiltInRoleSeeder
@@ -1173,6 +1181,14 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
 				func() *atrest.Encryptor { return dbObjstoreEnc }, WithObjstoreTenantEncryptor(tenantEnc))))
 		n.addCloser(func() error { return dbManager.Close() })
+	}
+	n.dbManager = dbManager
+	// An isolated tenant's catalog records live in its home, which the
+	// system catalog does not list: the catalog pass asks every tenant with
+	// a barrier here for its records, and re-runs when one unseals.
+	if infra.BarrierRegistry != nil {
+		dbManager.SetCatalogTenants(infra.BarrierRegistry.ListTenants)
+		n.tenantUnsealed = infra.BarrierRegistry
 	}
 
 	// Wire the per-database encryption barrier manager now that the seal
@@ -2083,6 +2099,12 @@ func (s sealGatedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvsto
 	return s.Store.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
+// IsSealed reports the system barrier's seal state, so a credential
+// backend that opens its own store keeps this gate.
+func (s sealGatedStore) IsSealed() bool {
+	return s.barrier.IsSealed()
+}
+
 // HasGuardedBatch reports what the credential store under the seal gate
 // reports (kvstore.GuardedBatchReporter).
 func (s sealGatedStore) HasGuardedBatch() bool {
@@ -2116,6 +2138,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// and writes nothing to the data plane, so it binds no store and
 		// starts on any backend.
 		if infra.CredentialCoreSvc.Strategy() == credentials.StrategyBarrier {
+			// The sealed value format is written once every member reads it.
+			infra.CredentialCoreSvc.SetSealedFormatGate(CredentialSealedFormatRequired(infra.Host))
 			var credStore credentials.Store = kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
 			onDataPlane := credentialStoreOnDataPlane(infra)
 			if !onDataPlane && credentialStoreKeptOnUnprovenDataPlane(infra) {
@@ -2197,6 +2221,10 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			certOpts := []cert.ProviderOption{
 				cert.WithTrustDomain(infra.ClusterTrustDomain),
 				cert.WithNewCAHook(n.ClientTrustChanges.Notify),
+				// The CA a certificate is about to be signed under is
+				// committed: the wired pool trusts it before the signing
+				// call (a tenant create's first admin) answers.
+				cert.WithHeldCAObserver(n.admitClientTrustCA),
 				// certs:revoke has no single caller every transport funnels
 				// through the way certs:issue/certs:enroll go through
 				// CertEnrollmentService, so its own audit trail (cert.revoke)
@@ -2343,6 +2371,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			return &TenantServiceError{Err: err}
 		}
 		n.Tenant = tenantSvcInst
+		// The host seeder refuses a tenant with no stored record (#2292).
+		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
 		barrierInit.tenants = tenantSvcInst
 		n.BarrierInit = barrierInit
@@ -2437,7 +2467,10 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			trustanchor.WithAnchorAuditLogger(infra.AuditLogger),
 			trustanchor.WithAnchorAuditPolicy(infra.AuditFailurePolicy))
 	}
-	n.TrustAnchors = trustanchor.Observe(anchors, n.ClientTrustChanges.Notify)
+	// Anchors an Add commits on this node join its client-trust pool before
+	// Add returns, so a tenant create's bring-your-own-CA admin authenticates
+	// here the moment the create answers (#2240), not after a rebuild.
+	n.TrustAnchors = admitAddedAnchors(trustanchor.Observe(anchors, n.ClientTrustChanges.Notify), n.admitClientTrustAnchors)
 	n.PendingAdmins = tenantadmin.NewKVStore(certStore)
 	n.PendingSOs = tenantadmin.NewSOKVStore(certStore)
 	n.CertTargets = service.NewCertTargetGuard()
