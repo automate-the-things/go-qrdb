@@ -7643,9 +7643,13 @@ type CapabilitiesResponse struct {
 	WireVersion uint32 `protobuf:"varint,21,opt,name=wire_version,json=wireVersion,proto3" json:"wire_version,omitempty"`
 	// rag reports the RAG pipeline (docs/rag/api.md): a build with vector
 	// support whose configuration names at least one embedding provider.
-	Rag           bool `protobuf:"varint,22,opt,name=rag,proto3" json:"rag,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Rag bool `protobuf:"varint,22,opt,name=rag,proto3" json:"rag,omitempty"`
+	// active_features lists the gated cluster features activated on every
+	// member (docs/rolling-upgrades/engineering.md, Q5): an SDK sends a
+	// request field that needs a gated feature only when it is listed here.
+	ActiveFeatures []string `protobuf:"bytes,23,rep,name=active_features,json=activeFeatures,proto3" json:"active_features,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CapabilitiesResponse) Reset() {
@@ -7830,6 +7834,13 @@ func (x *CapabilitiesResponse) GetRag() bool {
 		return x.Rag
 	}
 	return false
+}
+
+func (x *CapabilitiesResponse) GetActiveFeatures() []string {
+	if x != nil {
+		return x.ActiveFeatures
+	}
+	return nil
 }
 
 // StartShardRequest is the request payload for StartShard.
@@ -38202,7 +38213,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x19RetireJoinIdentityRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"\x15\n" +
-	"\x13CapabilitiesRequest\"\xb8\x04\n" +
+	"\x13CapabilitiesRequest\"\xe1\x04\n" +
 	"\x14CapabilitiesResponse\x12\x0e\n" +
 	"\x02kv\x18\x01 \x01(\bR\x02kv\x12\x12\n" +
 	"\x04mvcc\x18\x02 \x01(\bR\x04mvcc\x12 \n" +
@@ -38229,7 +38240,8 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x03fts\x18\x13 \x01(\bR\x03fts\x12.\n" +
 	"\x13unencrypted_at_rest\x18\x14 \x03(\tR\x11unencryptedAtRest\x12!\n" +
 	"\fwire_version\x18\x15 \x01(\rR\vwireVersion\x12\x10\n" +
-	"\x03rag\x18\x16 \x01(\bR\x03rag\"\xe0\x01\n" +
+	"\x03rag\x18\x16 \x01(\bR\x03rag\x12'\n" +
+	"\x0factive_features\x18\x17 \x03(\tR\x0eactiveFeatures\"\xe0\x01\n" +
 	"\x11StartShardRequest\x12\x19\n" +
 	"\bshard_id\x18\x01 \x01(\x04R\ashardId\x12\x1d\n" +
 	"\n" +
