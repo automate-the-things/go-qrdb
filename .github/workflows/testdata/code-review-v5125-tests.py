@@ -55,7 +55,10 @@ flocks = re.findall(r"flock -w (\S+) -E 75 \"\$CODEX_MASTER/\.review\.lock\"", s
 check("W1 two flocks on the review lock", len(flocks) == 2, str(flocks))
 check("W2 each waits $wait_s", all(f == '"$wait_s"' for f in flocks), str(flocks))
 check("W3 no fixed wait is left", not re.search(r"flock -w \d", src))
-check("W4 each wait is from lock_wait", len(re.findall(r"wait_s=\$\(lock_wait \$\(\( ", src)) == 2)
+# v5.21.0: and the third, the per-repository Codex budget lock (guard 2), which serialises the budget read and the call.
+check("W4 each wait is from lock_wait", len(re.findall(r"wait_s=\$\(lock_wait \$\(\( ", src)) == 3)
+check("W4b the budget lock waits $wait_s; still held then, the round is Claude's (no failed job)",
+      'if ! flock -w "$wait_s" 8; then\n              why="this repository\'s Codex budget lock was still held after $wait_s s"' in src)
 codex = one(r"- name: Review the head with codex as uid 1000\n(.*?)\n      - name: ", src, "the codex step")
 check("W5 the review's wait comes before stop-commands",
       0 <= codex.find("wait_s=$(lock_wait") < codex.find('echo "::stop-commands::'))
