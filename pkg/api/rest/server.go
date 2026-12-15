@@ -1296,12 +1296,30 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 			}
 		}
 		s.registeringModule = m.Name()
-		reg := apimodule.NewHTTPRegistrar(r, routeFn, s.public, optionalFn)
+		// A module that registers no REST route of its own is served over
+		// REST from its gRPC registration (module-rest-derivation, #2355).
+		ownRoutes := 0
+		countedRoute := func(method, pattern string, perm permission.Permission, h http.HandlerFunc) {
+			ownRoutes++
+			routeFn(method, pattern, perm, h)
+		}
+		countedPublic := func(method, pattern string, h http.HandlerFunc) {
+			ownRoutes++
+			s.public(method, pattern, h)
+		}
+		countedOptional := func(method, pattern string, h http.HandlerFunc) {
+			ownRoutes++
+			optionalFn(method, pattern, h)
+		}
+		reg := apimodule.NewHTTPRegistrar(r, countedRoute, countedPublic, countedOptional)
 		m.RegisterHTTP(reg)
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
 		directRoutes[m.Name()] = reg.DirectRoutes()
+		if ownRoutes == 0 && len(directRoutes[m.Name()]) == 0 {
+			s.registerModuleRPCRoutes(m, routeFn)
+		}
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
