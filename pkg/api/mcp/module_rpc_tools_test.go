@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -354,6 +355,68 @@ func TestModuleRPCTool_SharedMessageDefinedOnce(t *testing.T) {
 		if ref := props[f].(map[string]any)["$ref"]; ref != "#/$defs/mcpshared.v1.Branch" {
 			t.Errorf("%s = %v; want a $ref to Branch", f, props[f])
 		}
+	}
+}
+
+// TestModuleRPCTool_SchemaCarriesRequiredAndOneofConstraints proves the
+// schema lists a proto2 required field as required and refuses two members
+// of one real oneof, the two requests protojson refuses, while a proto3
+// optional field's synthetic oneof adds no constraint.
+func TestModuleRPCTool_SchemaCarriesRequiredAndOneofConstraints(t *testing.T) {
+	str := descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+	opt := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum()
+	req := descriptorpb.FieldDescriptorProto_LABEL_REQUIRED.Enum()
+	member := func(name string, num int32) *descriptorpb.FieldDescriptorProto {
+		return &descriptorpb.FieldDescriptorProto{Name: proto.String(name), Number: proto.Int32(num), Label: opt, Type: str, OneofIndex: proto.Int32(0)}
+	}
+	msg := schemaTestMessage(t, &descriptorpb.FileDescriptorProto{
+		Name: proto.String("qrdb/mcpderive/v1/constraints.proto"), Package: proto.String("mcpconstraints.v1"), Syntax: proto.String("proto2"),
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: proto.String("Req"),
+			Field: []*descriptorpb.FieldDescriptorProto{
+				{Name: proto.String("record_id"), Number: proto.Int32(1), Label: req, Type: str},
+				member("a", 2), member("b", 3), member("c", 4),
+				{Name: proto.String("note"), Number: proto.Int32(5), Label: opt, Type: str},
+			},
+			OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("choice")}},
+		}},
+	}, "Req")
+	got, _ := json.Marshal(derivedToolSchema(msg))
+	var schema struct {
+		Required []string `json:"required"`
+		Not      struct {
+			AnyOf []struct {
+				Required []string `json:"required"`
+			} `json:"anyOf"`
+		} `json:"not"`
+	}
+	if err := json.Unmarshal(got, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if len(schema.Required) != 1 || schema.Required[0] != "recordId" {
+		t.Errorf("required = %v; want [recordId] (%s)", schema.Required, got)
+	}
+	var pairs []string
+	for _, p := range schema.Not.AnyOf {
+		pairs = append(pairs, strings.Join(p.Required, "+"))
+	}
+	if strings.Join(pairs, ",") != "a+b,a+c,b+c" {
+		t.Errorf("oneof exclusions = %v; want every pair of a, b, c (%s)", pairs, got)
+	}
+
+	optional := schemaTestMessage(t, &descriptorpb.FileDescriptorProto{
+		Name: proto.String("qrdb/mcpderive/v1/optional.proto"), Package: proto.String("mcpoptional.v1"), Syntax: proto.String("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: proto.String("Req"),
+			Field: []*descriptorpb.FieldDescriptorProto{{
+				Name: proto.String("note"), Number: proto.Int32(1), Label: opt, Type: str,
+				OneofIndex: proto.Int32(0), Proto3Optional: proto.Bool(true),
+			}},
+			OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("_note")}},
+		}},
+	}, "Req")
+	if s := derivedToolSchema(optional); s["not"] != nil || s["required"] != nil {
+		t.Errorf("a proto3 optional field constrains the schema: %v", s)
 	}
 }
 
