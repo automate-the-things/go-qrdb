@@ -59,11 +59,22 @@ func decodeSealedV1(dataKey []byte, key string, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	gcm, err := cipher.NewGCMWithNonceSize(block, sealedV1NonceSize)
+	// NewGCMWithRandomNonce is the GCM constructor fips140=only allows. Its
+	// Open reads the nonce from the front of the ciphertext, which is the v1
+	// frame after the magic: nonce || ciphertext || tag. It carries the nonce
+	// inside the ciphertext, so its NonceSize is 0 and its Overhead is the
+	// nonce and the tag; both are checked against the pinned v1 literals.
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Open(nil, body[:sealedV1NonceSize], body[sealedV1NonceSize:], []byte(sealedV1AADPrefix+key))
+	if gcm.NonceSize() != 0 {
+		return nil, fmt.Errorf("AEAD takes a %d-byte separate nonce, want the %d-byte nonce inside the frame", gcm.NonceSize(), sealedV1NonceSize)
+	}
+	if gcm.Overhead() != sealedV1NonceSize+sealedV1TagSize {
+		return nil, fmt.Errorf("AEAD overhead %d bytes, want %d-byte nonce plus %d-byte tag", gcm.Overhead(), sealedV1NonceSize, sealedV1TagSize)
+	}
+	return gcm.Open(nil, nil, body, []byte(sealedV1AADPrefix+key))
 }
 
 func goldenSealedKey() string     { return credentialPrefix + "golden" }
