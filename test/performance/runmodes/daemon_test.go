@@ -182,6 +182,49 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 	}
 }
 
+// TestDaemonStartStrictSeparation boots the harness under strict separation
+// of duties, the RBAC posture every FIPS 140-only node forces, so the default
+// build proves what the FIPS legs alone used to (#2265): the startup probe and
+// the workloads run as the bench tenant's operator, never as the bootstrap
+// admin, whose Owner grant the strict authorizer ignores.
+func TestDaemonStartStrictSeparation(t *testing.T) {
+	bin := buildQrdbd(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "qrdbd.log")
+	log, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("log: %v", err)
+	}
+	defer func() { _ = log.Close() }()
+	d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Mode: ModeStandalone, Dir: filepath.Join(dir, "node"),
+		SQL: true, StrictSeparation: true, Log: log})
+	if err != nil {
+		t.Fatalf("StartDaemon under strict separation (log %s): %v", logPath, err)
+	}
+	defer func() { _ = d.Stop() }()
+
+	// The posture is really strict: the bootstrap admin may not read data.
+	d.mu.RLock()
+	admin := d.adminClient
+	d.mu.RUnlock()
+	if _, err := admin.KV().Exists(ctx, "bench/startup-probe"); err == nil {
+		t.Fatal("the bootstrap admin read a key under strict separation of duties: the posture is not strict")
+	}
+
+	const key = "bench/test/strict"
+	if err := d.KV().Put(ctx, key, []byte("strict")); err != nil {
+		t.Fatalf("put %s as the bench principal: %v", key, err)
+	}
+	if got, err := d.KV().Get(ctx, key); err != nil || string(got) != "strict" {
+		t.Fatalf("get %s as the bench principal = %q, %v", key, got, err)
+	}
+	if err := d.SQL().PingContext(ctx); err != nil {
+		t.Fatalf("ping provisioned SQL under strict separation: %v", err)
+	}
+}
+
 func TestNewInvocationDirIsUniqueAndEmpty(t *testing.T) {
 	work := filepath.Join(t.TempDir(), "work")
 	a, err := NewInvocationDir(work)

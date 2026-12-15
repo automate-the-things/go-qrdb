@@ -101,6 +101,23 @@ func TestRESTBarrier_Status_Success(t *testing.T) {
 	}
 }
 
+// TestRESTBarrier_Status_SealDisabled: the server's seal_disabled key
+// (barrierStatusToResponse) reaches the response, so a client can tell a
+// node built without a seal from a sealed or unsealed one (#2054).
+func TestRESTBarrier_Status_SealDisabled(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	rs.handle(exactPath(http.MethodGet, "/v1/barrier/status"), func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"sealed": false, "seal_disabled": true})
+	})
+	resp, err := rt.BarrierStatus(context.Background())
+	if err != nil {
+		t.Fatalf("BarrierStatus: %v", err)
+	}
+	if !resp.SealDisabled || resp.Sealed {
+		t.Fatalf("BarrierStatus = %+v, want SealDisabled and not Sealed", resp)
+	}
+}
+
 func TestRESTBarrier_Status_ServerError(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
 	rs.handle(exactPath(http.MethodGet, "/v1/barrier/status"), func(w http.ResponseWriter, _ *http.Request) {

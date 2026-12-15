@@ -22,7 +22,7 @@
 //     runner-selection expressions) has a step that wipes a hosted runner's
 //     disk (sudo rm, docker prune), or restores a cache, not gated to the
 //     hosted runner;
-//   - ci.yml's playwrightJob leaves a credential in its checkout or runs an
+//   - ci.yml's typescriptJob leaves a credential in its checkout or runs an
 //     apt install off the hosted runner (Company Agent m2396);
 //   - an `if:` still splits on github.server_url, outside the jobs that speak
 //     the Gitea API (giteaOnlyJobs) and batch.yml, whose splits are left to
@@ -72,10 +72,10 @@ const (
 	// never runs on a self-hosted runner: a step that wipes a hosted
 	// runner's disk.
 	hostedStepTerm = "runner.environment == 'github-hosted'"
-	// playwrightJob runs its make target natively (Company Agent m2396,
+	// typescriptJob runs its make target natively (Company Agent m2396,
 	// 2026-11-10), so it is held to leaving no credential in its checkout
 	// and installing no apt package off the hosted runner.
-	playwrightJob = "test-typescript"
+	typescriptJob = "test-typescript"
 	// ciPublishExpr is when a run publishes: a push to main, and nothing else.
 	ciPublishExpr = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
 	// cacheSaveExpr is when a run saves the hosted Go caches: the nightly
@@ -129,7 +129,12 @@ const (
 	// ubuntu-latest runner (owner ruling 999), which has python3.
 	templateHarnessJob    = "template-harness"
 	templateHarnessRunsOn = `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`
-	reviewRunsOn          = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
+	// arm64IntegrationJob (#2155) is ci.yml's one arm64 job, the standalone
+	// integration suite on GitHub's free hosted arm64 runner, arm64HostedRunner;
+	// that label is allowed on this job alone, and it is not a required check.
+	arm64IntegrationJob = "integration-standalone-arm64"
+	arm64HostedRunner   = "ubuntu-24.04-arm"
+	reviewRunsOn        = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 	// runnerSelectStep is preflight's step that writes runner and
 	// runner_docker; its env names github.server_url.
 	runnerSelectStep = "- name: Balanced runner pool (ruling 1137)\n"
@@ -377,6 +382,8 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
 			// DS-10476 (ruling 862): the no-image legs on the pool for main
 			// and same-repository heads, hosted otherwise.
+		case file == ciFile && name == arm64IntegrationJob && runsOn == arm64HostedRunner:
+			// #2155: GitHub-hosted arm64, the standalone suite on arm64.
 		case file == ciFile && name == templateHarnessJob && runsOn == templateHarnessRunsOn:
 			// ci-template v1.78 (DS-11253): hosted ubuntu-latest on github.com.
 		case file == ciFile && name == "ci-gate" && runsOn == gateRunsOn,
@@ -476,6 +483,15 @@ func reservedLabelProblem(workflow, job, label string) string {
 		// This gate reads no if:, so it cannot tell a release job's guard from
 		// one a pull_request satisfies (github.event.ref is '' there, #1642).
 		return "the " + releaseLabel + " label is the release pool's, which no job here runs on; a waiver does not open it"
+	}
+	if strings.EqualFold(label, arm64HostedRunner) {
+		// #2155: the hosted arm64 runner runs ci.yml's arm64 standalone
+		// suite and nothing else; a waiver names a self-hosted category,
+		// which this GitHub-hosted label is not.
+		if workflow == ciFile && job == arm64IntegrationJob {
+			return ""
+		}
+		return "the " + arm64HostedRunner + " label is reserved to " + ciFile + "'s " + arm64IntegrationJob + " job whatever the waiver (#2155)"
 	}
 	// GitHub matches runner labels case-insensitively, so QWEN is qwen (#1642).
 	owner, ok := reviewRunnerLabels[strings.ToLower(label)]
@@ -901,6 +917,9 @@ func TestRunnerProblems_CanFail(t *testing.T) {
 		"a written GOMAXPROCS":                    {hostedFile, "make leg", "GOMAXPROCS=4 make leg", "GOMAXPROCS or -p count"},
 		"a written -p":                            {hostedFile, "make leg", "go test -p 4 ./...", "GOMAXPROCS or -p count"},
 		"a GOMAXPROCS step env":                   {hostedFile, "      - run: make leg", "      - run: make leg\n        env:\n          GOMAXPROCS: \"8\"", "sets GOMAXPROCS in a step's env"},
+		"the arm64 label on another job":          {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ubuntu-24.04-arm", "carries no `# self-hosted: <category>: <reason>` waiver"},
+		"the arm64 label waived in release.yml":   {"release.yml", "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ubuntu-24.04-arm   # self-hosted: hardware: a fixture reason\n    if: github.event.pull_request.head.repo.full_name == github.repository", "label is reserved to ci.yml's " + arm64IntegrationJob + " job whatever the waiver"},
+		"the arm64 label waived in ci.yml":        {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ubuntu-24.04-arm   # self-hosted: hardware: a fixture reason", "label is reserved to ci.yml's " + arm64IntegrationJob + " job whatever the waiver"},
 		"a self-hosted label in ci.yml":           {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: bigdisk", "carries no `# self-hosted: <category>: <reason>` waiver"},
 		"an expression with a waiver":             {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ${{ 'bigdisk' }}  # self-hosted: oversize: a fixture reason", "not the literal ubuntu-latest nor one self-hosted label"},
 		"a review label in ci.yml":                {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: codex  # self-hosted: hardware: a fixture reason", "label is reserved to code-review.yml's review job"},
@@ -1130,54 +1149,42 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	}
 }
 
-// bigdiskStepProblems reports what in playwrightJob's steps is unsafe on a
+// bigdiskStepProblems reports what in typescriptJob's steps is unsafe on a
 // runner that outlives the job and forbids sudo: a checkout that leaves the
-// workflow token in the checkout's git config, and a `make test-typescript`
-// that does not clear PLAYWRIGHT_INSTALL_FLAGS off the hosted runner (the
-// Makefile's default, `--with-deps`, installs apt packages through sudo).
+// workflow token in the checkout's git config, a step that calls sudo or
+// apt, and no step that runs `make test-typescript`.
 func bigdiskStepProblems(job runnerJob) []string {
 	var problems []string
-	guarded := false
+	runs := false
 	for i, s := range job.Steps {
 		if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["persist-credentials"] != "false" {
-			problems = append(problems, playwrightJob+": step "+strconv.Itoa(i)+" checks out without persist-credentials: false; the token stays in the checkout's git config")
+			problems = append(problems, typescriptJob+": step "+strconv.Itoa(i)+" checks out without persist-credentials: false; the token stays in the checkout's git config")
 		}
-		if runsGuardedMake(s.Run) {
-			guarded = true
+		for _, l := range strings.Split(s.Run, "\n") {
+			l = strings.TrimSpace(l)
+			if aptOrSudo(l) {
+				problems = append(problems, typescriptJob+": step "+strconv.Itoa(i)+" runs "+strconv.Quote(l)+": no sudo or apt off the hosted runner")
+			}
+			if l == "make "+typescriptJob {
+				runs = true
+			}
 		}
 	}
-	if !guarded {
-		problems = append(problems, playwrightJob+": no step runs make "+playwrightJob+" with PLAYWRIGHT_INSTALL_FLAGS cleared when RUNNER_ENVIRONMENT is not github-hosted")
+	if !runs {
+		problems = append(problems, typescriptJob+": no step runs make "+typescriptJob)
 	}
 	return problems
 }
 
-// runnerGuard is the approved block that clears PLAYWRIGHT_INSTALL_FLAGS off
-// the hosted runner, line for line after each line's leading whitespace.
-var runnerGuard = []string{
-	`if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then`,
-	`export PLAYWRIGHT_INSTALL_FLAGS=`,
-	`fi`,
-}
-
-// runsGuardedMake reports whether script holds runnerGuard as consecutive
-// lines and, on a later line, `make test-typescript`.
-func runsGuardedMake(script string) bool {
-	lines := strings.Split(script, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimLeft(lines[i], " \t")
-	}
-	for i := 0; i+len(runnerGuard) <= len(lines); i++ {
-		if !slices.Equal(lines[i:i+len(runnerGuard)], runnerGuard) {
-			continue
-		}
-		for _, l := range lines[i+len(runnerGuard):] {
-			if l == "make "+playwrightJob {
-				return true
-			}
+// aptOrSudo reports whether a script line calls sudo or an apt installer.
+func aptOrSudo(line string) bool {
+	for _, f := range strings.Fields(line) {
+		switch f {
+		case "sudo", "apt", "apt-get":
+			return true
 		}
 	}
-	return false
+	return strings.Contains(line, "--with-deps")
 }
 
 // makeRecipe returns the recipe lines of target in a Makefile's text.
@@ -1204,9 +1211,9 @@ func TestCIBigdiskJobLeavesNoCredentialAndRunsNoApt(t *testing.T) {
 	if err := yaml.Unmarshal(workflowFiles(t)["ci.yml"], &wf); err != nil {
 		t.Fatalf("parse ci.yml: %v", err)
 	}
-	job, ok := wf.Jobs[playwrightJob]
+	job, ok := wf.Jobs[typescriptJob]
 	if !ok {
-		t.Fatalf("ci.yml has no job %s", playwrightJob)
+		t.Fatalf("ci.yml has no job %s", typescriptJob)
 	}
 	for _, p := range bigdiskStepProblems(job) {
 		t.Error(p)
@@ -1216,45 +1223,34 @@ func TestCIBigdiskJobLeavesNoCredentialAndRunsNoApt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Makefile: %v", err)
 	}
-	recipe := makeRecipe(string(b), playwrightJob)
+	recipe := makeRecipe(string(b), typescriptJob)
 	if len(recipe) == 0 {
-		t.Fatalf("Makefile has no recipe for %s", playwrightJob)
+		t.Fatalf("Makefile has no recipe for %s", typescriptJob)
 	}
-	const install = "npx playwright install $(PLAYWRIGHT_INSTALL_FLAGS) chromium"
-	installs := false
 	for _, line := range recipe {
-		if strings.Contains(line, "--with-deps") {
-			t.Errorf("Makefile's %s recipe holds --with-deps outside PLAYWRIGHT_INSTALL_FLAGS: %q", playwrightJob, line)
+		if aptOrSudo(line) {
+			t.Errorf("Makefile's %s recipe calls sudo or apt: %q", typescriptJob, line)
 		}
-		if strings.Contains(line, install) {
-			installs = true
-		}
-	}
-	if !installs {
-		t.Errorf("Makefile's %s recipe has no line %q", playwrightJob, install)
 	}
 }
 
 func TestBigdiskStepProblems_CanFail(t *testing.T) {
-	const guard = "          if [ \"${RUNNER_ENVIRONMENT:-}\" != github-hosted ]; then\n            export PLAYWRIGHT_INSTALL_FLAGS=\n          fi\n"
 	const checkout = "      - uses: actions/checkout@0000000000000000000000000000000000000000\n"
 	const safe = "        with:\n          persist-credentials: false\n"
-	guarded := "      - run: |\n" + guard + "          make " + playwrightJob + "\n"
+	runs := "      - run: make " + typescriptJob + "\n"
 	cases := []struct {
 		name  string
 		steps string
 		want  bool
 	}{
-		{"valid", checkout + safe + guarded, false},
-		{"checkout with no with", checkout + guarded, true},
-		{"checkout with persist-credentials: true", checkout + "        with:\n          persist-credentials: true\n" + guarded, true},
-		{"checkout with another with key only", checkout + "        with:\n          fetch-depth: 0\n" + guarded, true},
-		{"make without the guard", checkout + safe + "      - run: make " + playwrightJob + "\n", true},
-		{"guard in another step", checkout + safe + "      - run: |\n" + guard + "      - run: make " + playwrightJob + "\n", true},
+		{"valid", checkout + safe + runs, false},
+		{"checkout with no with", checkout + runs, true},
+		{"checkout with persist-credentials: true", checkout + "        with:\n          persist-credentials: true\n" + runs, true},
+		{"checkout with another with key only", checkout + "        with:\n          fetch-depth: 0\n" + runs, true},
 		{"no make step", checkout + safe, true},
-		{"the comparison reversed", checkout + safe + "      - run: |\n" + strings.Replace(guard, " != ", " = ", 1) + "          make " + playwrightJob + "\n", true},
-		{"the flag set but not exported", checkout + safe + "      - run: |\n" + strings.Replace(guard, "export ", "", 1) + "          make " + playwrightJob + "\n", true},
-		{"make before the guard", checkout + safe + "      - run: |\n          make " + playwrightJob + "\n" + guard, true},
+		{"make of another target", checkout + safe + "      - run: make test\n", true},
+		{"an apt install", checkout + safe + "      - run: |\n          sudo apt-get install -y libgtk-3-dev\n" + runs, true},
+		{"a browser with its deps", checkout + safe + "      - run: npx playwright install --with-deps chromium\n" + runs, true},
 	}
 	for _, tc := range cases {
 		var job runnerJob
