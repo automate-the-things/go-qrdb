@@ -92,6 +92,11 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 		resp.More = true
 	}
 	resp.Kvs = kvsToEtcd(kvs)
+	if req.KeysOnly {
+		for _, kv := range resp.Kvs {
+			kv.Value = nil
+		}
+	}
 	return resp, nil
 }
 
@@ -114,9 +119,10 @@ func rangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
 	}
 }
 
-// rangeUpperBound is the end of a range with no upper key.
+// rangeUpperBound is the end of a range with no upper key: allKeysEnd, which
+// sorts above every key the protocol admits, a key of 0xff bytes included.
 func rangeUpperBound() []byte {
-	return []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	return bytes.Clone(allKeysEnd)
 }
 
 // rangeOptions are the store options of an etcd range: its revision, count-
@@ -132,7 +138,10 @@ func rangeOptions(req *pb.RangeRequest) []service.RangeOption {
 	if req.CountOnly {
 		opts = append(opts, service.WithCountOnly())
 	}
-	if req.KeysOnly {
+	// A sort by value needs the values: the store clears them under
+	// keys-only before it sorts, so Range clears them after the sort and
+	// the limit instead.
+	if req.KeysOnly && req.SortTarget != pb.RangeRequest_VALUE {
 		opts = append(opts, service.WithKeysOnly())
 	}
 	order, target := rangeSort(req.SortOrder, req.SortTarget)
@@ -735,6 +744,11 @@ func revisionStatus(op string, err error) error {
 	var future *service.CompactRevisionFutureError
 	if errors.As(err, &future) {
 		return rpctypes.ErrGRPCFutureRev
+	}
+	// A missing or foreign lease is etcd's lease-not-found, which a client
+	// recognises as rpctypes.ErrLeaseNotFound and renews or replaces.
+	if isLeaseNotFound(err) {
+		return rpctypes.ErrGRPCLeaseNotFound
 	}
 	var inactive *feature.NotActiveError
 	if errors.As(err, &inactive) {

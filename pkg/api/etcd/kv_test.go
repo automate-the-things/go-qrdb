@@ -17,6 +17,7 @@
 package etcd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -462,13 +464,17 @@ func TestRange_AllKeysRange(t *testing.T) {
 	if len(capturedStart) != 1 || capturedStart[0] != 0 {
 		t.Errorf("start = %v, want [0]", capturedStart)
 	}
-	expectedEnd := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
-	if len(capturedEnd) != len(expectedEnd) {
-		t.Errorf("end length = %d, want %d", len(capturedEnd), len(expectedEnd))
+	if !bytes.Equal(capturedEnd, allKeysEnd) {
+		t.Errorf("end = %x, want allKeysEnd", capturedEnd)
 	}
-	for i, b := range capturedEnd {
-		if b != expectedEnd[i] {
-			t.Errorf("end[%d] = %x, want %x", i, b, expectedEnd[i])
+	// A key of eight 0xff bytes, the old bound, and the longest key the
+	// protocol admits made of 0xff bytes both sort inside the range.
+	for _, k := range [][]byte{
+		bytes.Repeat([]byte{0xff}, 8),
+		bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength),
+	} {
+		if bytes.Compare(k, capturedEnd) >= 0 {
+			t.Errorf("key of %d 0xff bytes sorts at or above the range end", len(k))
 		}
 	}
 }
