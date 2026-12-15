@@ -121,19 +121,15 @@ func TestExportedAPI_DetectsChange(t *testing.T) {
 // returns its exported API as key -> declaration.
 func loadSurface(t *testing.T) map[string]string {
 	t.Helper()
-	surfaceOnce.Do(func() { surfaceCache, surfaceErr = readSurface() })
-	if surfaceErr != nil {
-		t.Fatal(surfaceErr)
+	surface, err := cachedSurface()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return surfaceCache
+	return surface
 }
 
 // The load type-checks the whole module, so both tests share one result.
-var (
-	surfaceOnce  sync.Once
-	surfaceCache map[string]string
-	surfaceErr   error
-)
+var cachedSurface = sync.OnceValues(readSurface)
 
 func readSurface() (map[string]string, error) {
 	moduleRoot, err := filepath.Abs(filepath.Join("..", ".."))
