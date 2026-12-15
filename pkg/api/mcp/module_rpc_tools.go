@@ -1,0 +1,353 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+)
+
+// ModuleMethodDescriptorError is the construction-time refusal of a module
+// unary method the MCP server cannot derive a tool from: its method
+// descriptor is not in the protobuf registry (so there is no request schema
+// and no permission option to read), or it carries no (qrdb.v1.permission)
+// option and the module does not declare it public. NewServer panics with
+// it, the MCP transport's default-deny startup assertion for derived tools,
+// as the QUIC transport panics for the same method.
+type ModuleMethodDescriptorError struct {
+	Module     string
+	FullMethod string
+	Reason     string
+}
+
+func (e *ModuleMethodDescriptorError) Error() string {
+	return fmt.Sprintf("mcp: module %q method %s: %s", e.Module, e.FullMethod, e.Reason)
+}
+
+// ModuleToolNameCollisionError is the construction-time refusal of a derived
+// tool whose name a tool already on the server holds: one the module
+// registered by hand through RegisterMCP, a built-in tool, or a tool derived
+// from another method. NewServer panics with it rather than let one
+// registration silently replace the other.
+type ModuleToolNameCollisionError struct {
+	Module     string
+	FullMethod string
+	Tool       string
+}
+
+func (e *ModuleToolNameCollisionError) Error() string {
+	return fmt.Sprintf("mcp: module %q method %s: tool name %q is already registered", e.Module, e.FullMethod, e.Tool)
+}
+
+// ModuleMethodRequestTypeError reports a module method handler that asked
+// the derived tool to decode its request into a value that is not a
+// protobuf message: the module's grpc.ServiceDesc does not match its
+// generated code.
+type ModuleMethodRequestTypeError struct {
+	FullMethod string
+}
+
+func (e *ModuleMethodRequestTypeError) Error() string {
+	return "mcp: module method " + e.FullMethod + ": request is not a protobuf message"
+}
+
+// ModuleMethodResponseTypeError reports a module method handler that
+// returned a value that is not a protobuf message.
+type ModuleMethodResponseTypeError struct {
+	FullMethod string
+}
+
+func (e *ModuleMethodResponseTypeError) Error() string {
+	return "mcp: module method " + e.FullMethod + ": response is not a protobuf message"
+}
+
+// ModuleToolArgumentsError reports tool arguments that are not the
+// protojson form of the method's request message. It carries the decode
+// error as its cause.
+type ModuleToolArgumentsError struct {
+	FullMethod string
+	Err        error
+}
+
+func (e *ModuleToolArgumentsError) Error() string {
+	return "mcp: module method " + e.FullMethod + ": arguments are not its request message: " + e.Err.Error()
+}
+
+func (e *ModuleToolArgumentsError) Unwrap() error { return e.Err }
+
+// ErrorClass classes the refusal as an invalid argument, so the caller is
+// answered CodeInvalidArgument, not an internal failure.
+func (e *ModuleToolArgumentsError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
+
+// registerModuleRPCTools derives one MCP tool per unary method of every
+// gRPC service module m registers through RegisterGRPC: the tool's input
+// schema comes from the method's request message descriptor and its
+// permission from the method's (qrdb.v1.permission) option, the one
+// declaration the gRPC, unix and QUIC transports authorize the method
+// against. NewServer calls it after m.RegisterMCP, so a hand-registered tool
+// of the same name is a collision, not a silent replacement.
+func (s *Server) registerModuleRPCTools(m apimodule.ServiceModule) {
+	m.RegisterGRPC(&moduleToolRegistrar{s: s, module: m})
+}
+
+// moduleToolRegistrar is the grpc.ServiceRegistrar the MCP server hands to a
+// module's RegisterGRPC to read its service descriptors. It serves nothing
+// itself: every unary method becomes a tool on the MCP server.
+type moduleToolRegistrar struct {
+	s      *Server
+	module apimodule.ServiceModule
+}
+
+// RegisterService implements grpc.ServiceRegistrar. A method the module
+// declares public (apimodule.GRPCPublicMethodLister) gets no tool: an MCP
+// tool is never public by derivation, only through MCPPublicToolLister,
+// which refuses a tool that reaches data. Streaming methods get no tool:
+// a tool call has one request and one result.
+func (r *moduleToolRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
+	if len(desc.Streams) > 0 {
+		skipped := make([]string, len(desc.Streams))
+		for i, sd := range desc.Streams {
+			skipped[i] = "/" + desc.ServiceName + "/" + sd.StreamName
+		}
+		slog.Warn("mcp: module streaming methods are not derived as tools",
+			"module", r.module.Name(), "service", desc.ServiceName, "methods", skipped)
+	}
+	for _, md := range desc.Methods {
+		fullMethod := "/" + desc.ServiceName + "/" + md.MethodName
+		if r.declaredPublic(fullMethod) {
+			continue
+		}
+		r.s.addTools(r.deriveTool(fullMethod, impl, md))
+	}
+}
+
+// deriveTool builds the tool of one unary method, panicking with a typed
+// error when the method cannot be derived or its name is taken.
+func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.MethodDesc) serverTool {
+	method, err := lookupMethodDescriptor(fullMethod)
+	if err != nil {
+		panic(&ModuleMethodDescriptorError{Module: r.module.Name(), FullMethod: fullMethod, Reason: err.Error()})
+	}
+	perm, ok := authmw.LookupGRPCFromDescriptor(fullMethod)
+	if !ok {
+		panic(&ModuleMethodDescriptorError{
+			Module: r.module.Name(), FullMethod: fullMethod,
+			Reason: "no (qrdb.v1.permission) option and not declared public",
+		})
+	}
+	name := derivedToolName(fullMethod)
+	if r.s.mcpSrv.GetTool(name) != nil {
+		panic(&ModuleToolNameCollisionError{Module: r.module.Name(), FullMethod: fullMethod, Tool: name})
+	}
+	schema, err := json.Marshal(derivedToolSchema(method.Input()))
+	if err != nil {
+		panic(&ModuleMethodDescriptorError{Module: r.module.Name(), FullMethod: fullMethod, Reason: "input schema: " + err.Error()})
+	}
+	return serverTool{
+		Tool:    mcp.NewToolWithRawSchema(name, "Calls "+fullMethod+" of module "+r.module.Name()+".", schema),
+		Perm:    perm,
+		Handler: moduleRPCToolHandler(fullMethod, impl, md),
+	}
+}
+
+// declaredPublic reports whether the module declares fullMethod public
+// through apimodule.GRPCPublicMethodLister.
+func (r *moduleToolRegistrar) declaredPublic(fullMethod string) bool {
+	lister, ok := r.module.(apimodule.GRPCPublicMethodLister)
+	return ok && slices.Contains(lister.PublicGRPCMethods(), fullMethod)
+}
+
+// lookupMethodDescriptor finds the method descriptor of a full gRPC method
+// name ("/package.Service/Method") in the global protobuf registry, where
+// every generated file registers itself at init.
+func lookupMethodDescriptor(fullMethod string) (protoreflect.MethodDescriptor, error) {
+	name := protoreflect.FullName(strings.ReplaceAll(strings.TrimPrefix(fullMethod, "/"), "/", "."))
+	desc, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
+	if err != nil {
+		return nil, fmt.Errorf("method descriptor %s: %w", name, err)
+	}
+	method, ok := desc.(protoreflect.MethodDescriptor)
+	if !ok {
+		return nil, fmt.Errorf("descriptor %s is not a method", name)
+	}
+	return method, nil
+}
+
+// derivedToolName is the MCP tool name of a full gRPC method name: the
+// leading "/" dropped and every "/" and "." mapped to "_", so
+// "/widget.v1.WidgetService/Put" is "widget_v1_WidgetService_Put". The
+// result holds only characters MCP tool names allow.
+func derivedToolName(fullMethod string) string {
+	return strings.NewReplacer("/", "_", ".", "_").Replace(strings.TrimPrefix(fullMethod, "/"))
+}
+
+// derivedToolSchema is the JSON Schema of a request message's protojson
+// form, the form the tool's arguments are decoded from: one property per
+// field under its JSON name, no unknown property (protojson refuses one).
+func derivedToolSchema(msg protoreflect.MessageDescriptor) map[string]any {
+	return messageSchema(msg, map[protoreflect.FullName]bool{})
+}
+
+// messageSchema is the schema of one message. visiting holds the messages
+// on the path from the request message, so a recursive message ends in a
+// plain object instead of an infinite schema.
+func messageSchema(msg protoreflect.MessageDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
+	if wkt, ok := wellKnownSchema(msg.FullName()); ok {
+		return wkt
+	}
+	if visiting[msg.FullName()] {
+		return map[string]any{"type": "object"}
+	}
+	visiting[msg.FullName()] = true
+	defer delete(visiting, msg.FullName())
+
+	props := map[string]any{}
+	fields := msg.Fields()
+	for i := range fields.Len() {
+		fd := fields.Get(i)
+		props[fd.JSONName()] = fieldSchema(fd, visiting)
+	}
+	return map[string]any{
+		"type":                 "object",
+		"properties":           props,
+		"additionalProperties": false,
+	}
+}
+
+// fieldSchema is the schema of one field: a map is an object of its value
+// schema, a repeated field an array of its element schema.
+func fieldSchema(fd protoreflect.FieldDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
+	switch {
+	case fd.IsMap():
+		return map[string]any{"type": "object", "additionalProperties": singularSchema(fd.MapValue(), visiting)}
+	case fd.IsList():
+		return map[string]any{"type": "array", "items": singularSchema(fd, visiting)}
+	default:
+		return singularSchema(fd, visiting)
+	}
+}
+
+// singularSchema is the schema of one value of a field, in protojson's
+// mapping: 64-bit integers are decimal strings, bytes are base64, an enum
+// is one of its value names.
+func singularSchema(fd protoreflect.FieldDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
+	switch fd.Kind() {
+	case protoreflect.BoolKind:
+		return map[string]any{"type": "boolean"}
+	case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind,
+		protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+		return map[string]any{"type": "integer"}
+	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind,
+		protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
+		return map[string]any{"type": "string", "format": "int64"}
+	case protoreflect.FloatKind, protoreflect.DoubleKind:
+		return map[string]any{"type": "number"}
+	case protoreflect.StringKind:
+		return map[string]any{"type": "string"}
+	case protoreflect.BytesKind:
+		return map[string]any{"type": "string", "contentEncoding": "base64"}
+	case protoreflect.EnumKind:
+		values := fd.Enum().Values()
+		names := make([]string, values.Len())
+		for i := range values.Len() {
+			names[i] = string(values.Get(i).Name())
+		}
+		return map[string]any{"type": "string", "enum": names}
+	default: // MessageKind, GroupKind
+		return messageSchema(fd.Message(), visiting)
+	}
+}
+
+// wellKnownSchema is the schema of a well-known type, which protojson
+// encodes in its own JSON form rather than as an object of its fields.
+func wellKnownSchema(name protoreflect.FullName) (map[string]any, bool) {
+	switch name {
+	case "google.protobuf.Timestamp":
+		return map[string]any{"type": "string", "format": "date-time"}, true
+	case "google.protobuf.Duration", "google.protobuf.FieldMask",
+		"google.protobuf.StringValue", "google.protobuf.Int64Value", "google.protobuf.UInt64Value":
+		return map[string]any{"type": "string"}, true
+	case "google.protobuf.BytesValue":
+		return map[string]any{"type": "string", "contentEncoding": "base64"}, true
+	case "google.protobuf.BoolValue":
+		return map[string]any{"type": "boolean"}, true
+	case "google.protobuf.Int32Value", "google.protobuf.UInt32Value":
+		return map[string]any{"type": "integer"}, true
+	case "google.protobuf.FloatValue", "google.protobuf.DoubleValue":
+		return map[string]any{"type": "number"}, true
+	case "google.protobuf.Struct", "google.protobuf.Any", "google.protobuf.Empty":
+		return map[string]any{"type": "object"}, true
+	case "google.protobuf.ListValue":
+		return map[string]any{"type": "array"}, true
+	case "google.protobuf.Value":
+		return map[string]any{}, true
+	}
+	return nil, false
+}
+
+// moduleRPCToolHandler calls one unary method: the tool arguments are
+// decoded as the protojson form of the request message the generated
+// handler allocates, the handler runs with no interceptor (the MCP
+// authorization middleware already authorized the call against the
+// method's permission, with the caller's identity on ctx), and the response
+// message is the tool's text result in protojson. A handler error is
+// returned as is, so the server's error-code middleware classifies a gRPC
+// status the way it classifies every tool's.
+func moduleRPCToolHandler(fullMethod string, impl any, md grpc.MethodDesc) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args, err := json.Marshal(req.GetArguments())
+		if err != nil {
+			return nil, &ModuleToolArgumentsError{FullMethod: fullMethod, Err: err}
+		}
+		dec := func(v any) error {
+			msg, ok := v.(proto.Message)
+			if !ok {
+				return &ModuleMethodRequestTypeError{FullMethod: fullMethod}
+			}
+			if err := protojson.Unmarshal(args, msg); err != nil {
+				return &ModuleToolArgumentsError{FullMethod: fullMethod, Err: err}
+			}
+			return nil
+		}
+		out, err := md.Handler(impl, ctx, dec, nil)
+		if err != nil {
+			return nil, err
+		}
+		msg, ok := out.(proto.Message)
+		if !ok {
+			return nil, &ModuleMethodResponseTypeError{FullMethod: fullMethod}
+		}
+		body, err := protojson.Marshal(msg)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: module method %s: encode response: %w", fullMethod, err)
+		}
+		return mcp.NewToolResultText(string(body)), nil
+	}
+}
