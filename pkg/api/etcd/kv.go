@@ -23,9 +23,11 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -46,30 +48,79 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
-	rev, _ := s.mvccSvc.CurrentRevision(ctx)
+	// One read answers keys, count and the header revision together, as
+	// etcd's does. It is unlimited: count is every key in the range at the
+	// read's revision, and more needs to know whether a key lies past the
+	// limit after the revision bounds are applied.
+	start, end := rangeBounds(req.Key, req.RangeEnd)
+	opts := rangeOptions(req)
 
-	// Single-key get: no RangeEnd.
-	if len(req.RangeEnd) == 0 {
-		kv, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
-		if err != nil {
-			// Key not found returns an empty result, not an error in etcd semantics.
-			return &pb.RangeResponse{
-				Header: responseHeader(s.clusterID, s.memberID, rev, 0),
-				Count:  0,
-			}, nil
-		}
-		return &pb.RangeResponse{
-			Header: responseHeader(s.clusterID, s.memberID, rev, 0),
-			Kvs:    kvsToEtcd([]*service.KeyValue{kv}),
-			Count:  1,
-		}, nil
+	var (
+		kvs   []*service.KeyValue
+		count int64
+		rev   int64
+		err   error
+	)
+	if req.Serializable {
+		// A serializable range is answered by the local replica, without
+		// a round of consensus.
+		kvs, count, rev, err = s.mvccSvc.RangeWithConsistency(ctx, start, end,
+			consistency.ReadOptions{Consistency: consistency.Eventual}, opts...)
+	} else {
+		kvs, count, rev, err = s.mvccSvc.Range(ctx, start, end, opts...)
+	}
+	if err != nil {
+		return nil, revisionStatus("range", err)
+	}
+	if req.Revision > rev {
+		return nil, rpctypes.ErrGRPCFutureRev
 	}
 
-	// Build range options.
+	resp := &pb.RangeResponse{
+		Header: responseHeader(s.clusterID, s.memberID, rev, 0),
+		Count:  count,
+	}
+	if req.CountOnly {
+		return resp, nil
+	}
+
+	kvs = pruneByRevisionBounds(kvs, req)
+	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
+		kvs = kvs[:req.Limit]
+		resp.More = true
+	}
+	resp.Kvs = kvsToEtcd(kvs)
+	return resp, nil
+}
+
+// rangeBounds maps an etcd key and range_end onto the store's half-open
+// interval. An empty range_end is the single key (end nil); a range_end of
+// "\x00" is every key from key on, and key "\x00" with it is every key.
+func rangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
+	switch {
+	case len(rangeEnd) == 0:
+		return key, nil
+	case isAllKeys(key, rangeEnd):
+		return []byte{0}, rangeUpperBound()
+	case bytes.Equal(rangeEnd, []byte{0}):
+		return key, rangeUpperBound()
+	default:
+		return key, rangeEnd
+	}
+}
+
+// rangeUpperBound is the end of a range with no upper key.
+func rangeUpperBound() []byte {
+	return []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+}
+
+// rangeOptions are the store options of an etcd range: its revision, count-
+// and keys-only, and its sort. No limit: the limit is applied after the
+// revision bounds, so count and more are etcd's. The sort is always given,
+// because etcd answers in ascending key order when none is asked for, and a
+// sort target other than the key with no order sorts ascending.
+func rangeOptions(req *pb.RangeRequest) []service.RangeOption {
 	var opts []service.RangeOption
-	if req.Limit > 0 {
-		opts = append(opts, service.WithLimit(req.Limit))
-	}
 	if req.Revision > 0 {
 		opts = append(opts, service.WithRevision(req.Revision))
 	}
@@ -79,27 +130,66 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 	if req.KeysOnly {
 		opts = append(opts, service.WithKeysOnly())
 	}
+	order, target := rangeSort(req.SortOrder, req.SortTarget)
+	opts = append(opts, func(o *service.RangeOptions) {
+		o.SortOrder = order
+		o.SortTarget = target
+	})
+	return opts
+}
 
-	// Determine start/end keys.
-	start := req.Key
-	end := req.RangeEnd
-
-	// Handle all-keys range: key="\x00", rangeEnd="\x00".
-	if isAllKeys(start, end) {
-		start = []byte{0}
-		end = []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+// rangeSort maps etcd's sort order and target onto the store's.
+func rangeSort(order pb.RangeRequest_SortOrder, target pb.RangeRequest_SortTarget) (service.SortOrder, service.SortTarget) {
+	var t service.SortTarget
+	switch target {
+	case pb.RangeRequest_VERSION:
+		t = service.SortByVersion
+	case pb.RangeRequest_CREATE:
+		t = service.SortByCreateRevision
+	case pb.RangeRequest_MOD:
+		t = service.SortByModRevision
+	case pb.RangeRequest_VALUE:
+		t = service.SortByValue
+	default:
+		t = service.SortByKey
 	}
-
-	kvs, count, _, err := s.mvccSvc.Range(ctx, start, end, opts...)
-	if err != nil {
-		return nil, revisionStatus("range", err)
+	if order == pb.RangeRequest_DESCEND {
+		return service.SortDescend, t
 	}
+	return service.SortAscend, t
+}
 
-	return &pb.RangeResponse{
-		Header: responseHeader(s.clusterID, s.memberID, rev, 0),
-		Kvs:    kvsToEtcd(kvs),
-		Count:  count,
-	}, nil
+// pruneByRevisionBounds drops the keys outside the request's minimum and
+// maximum mod-revision and create-revision bounds; a zero bound is unset.
+func pruneByRevisionBounds(kvs []*service.KeyValue, req *pb.RangeRequest) []*service.KeyValue {
+	if req.MinModRevision == 0 && req.MaxModRevision == 0 &&
+		req.MinCreateRevision == 0 && req.MaxCreateRevision == 0 {
+		return kvs
+	}
+	kept := kvs[:0:0]
+	for _, kv := range kvs {
+		if req.MinModRevision != 0 && kv.ModRevision < req.MinModRevision {
+			continue
+		}
+		if req.MaxModRevision != 0 && kv.ModRevision > req.MaxModRevision {
+			continue
+		}
+		if req.MinCreateRevision != 0 && kv.CreateRevision < req.MinCreateRevision {
+			continue
+		}
+		if req.MaxCreateRevision != 0 && kv.CreateRevision > req.MaxCreateRevision {
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	return kept
+}
+
+// RangeStream answers Unimplemented: the listener serves a long range by
+// paging Range with limit and more, and an etcd client that gets
+// Unimplemented from RangeStream falls back to exactly that.
+func (s *kvServer) RangeStream(*pb.RangeRequest, grpc.ServerStreamingServer[pb.RangeStreamResponse]) error {
+	return status.Error(codes.Unimplemented, "etcd: RangeStream is not served; page with Range limit and more")
 }
 
 // Put handles etcd Put requests.

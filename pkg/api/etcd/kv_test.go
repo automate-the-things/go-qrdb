@@ -27,8 +27,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -43,6 +45,7 @@ type mockMVCCKVServicer struct {
 	putWithLeaseFn    func(ctx context.Context, key string, value []byte, leaseID int64) (*kv.KeyValue, error)
 	deleteFn          func(ctx context.Context, key string) error
 	rangeFn           func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error)
+	rangeConsistentFn func(ctx context.Context, start, end []byte, ropts consistency.ReadOptions, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error)
 	compactFn         func(ctx context.Context, revision int64) error
 	currentRevisionFn func(ctx context.Context) (int64, error)
 }
@@ -71,6 +74,13 @@ func (m *mockMVCCKVServicer) Delete(ctx context.Context, key string) error {
 func (m *mockMVCCKVServicer) Range(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
 	if m.rangeFn != nil {
 		return m.rangeFn(ctx, start, end, opts...)
+	}
+	return nil, 0, 0, nil
+}
+
+func (m *mockMVCCKVServicer) RangeWithConsistency(ctx context.Context, start, end []byte, ropts consistency.ReadOptions, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+	if m.rangeConsistentFn != nil {
+		return m.rangeConsistentFn(ctx, start, end, ropts, opts...)
 	}
 	return nil, 0, 0, nil
 }
@@ -126,27 +136,27 @@ func newTestKVServer(mvcc *mockMVCCKVServicer, tx service.TransactionServicer) *
 func TestRange_SingleKeyGetSuccess(t *testing.T) {
 	t.Parallel()
 
+	var capturedOpts []service.RangeOption
 	mvcc := &mockMVCCKVServicer{
-		currentRevisionFn: func(_ context.Context) (int64, error) {
-			return 5, nil
-		},
-		getRevisionFn: func(_ context.Context, key string) (*kv.KeyValue, error) {
-			if key != "foo" {
-				t.Errorf("unexpected key: %s", key)
+		rangeFn: func(_ context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			if string(start) != "foo" || end != nil {
+				t.Errorf("range [%q, %q), want the single key foo (end nil)", start, end)
 			}
-			return &kv.KeyValue{
+			capturedOpts = opts
+			return []*kv.KeyValue{{
 				Key:            []byte("foo"),
 				Value:          []byte("bar"),
 				CreateRevision: 2,
-				ModRevision:    5,
+				ModRevision:    4,
 				Version:        3,
-			}, nil
+			}}, 1, 5, nil
 		},
 	}
 
 	srv := newTestKVServer(mvcc, nil)
 	resp, err := srv.Range(context.Background(), &pb.RangeRequest{
-		Key: []byte("foo"),
+		Key:      []byte("foo"),
+		Revision: 4,
 	})
 	if err != nil {
 		t.Fatalf("Range() returned error: %v", err)
@@ -169,8 +179,13 @@ func TestRange_SingleKeyGetSuccess(t *testing.T) {
 	if resp.Header.MemberId != 200 {
 		t.Errorf("MemberId = %d, want 200", resp.Header.MemberId)
 	}
+	// The header is the revision of the read itself.
 	if resp.Header.Revision != 5 {
 		t.Errorf("Revision = %d, want 5", resp.Header.Revision)
+	}
+	// The single-key path honours revision.
+	if ro := service.ApplyRangeOptions(capturedOpts); ro.Revision != 4 {
+		t.Errorf("Revision option = %d, want 4", ro.Revision)
 	}
 }
 
@@ -223,13 +238,12 @@ func TestRange_WithLimitOption(t *testing.T) {
 
 	var capturedOpts []service.RangeOption
 	mvcc := &mockMVCCKVServicer{
-		currentRevisionFn: func(_ context.Context) (int64, error) {
-			return 10, nil
-		},
 		rangeFn: func(_ context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
 			capturedOpts = opts
 			return []*kv.KeyValue{
-				{Key: []byte("a"), Value: []byte("1"), ModRevision: 8, Version: 1},
+				{Key: []byte("a"), Value: []byte("1"), ModRevision: 6, Version: 1},
+				{Key: []byte("b"), Value: []byte("2"), ModRevision: 7, Version: 1},
+				{Key: []byte("c"), Value: []byte("3"), ModRevision: 8, Version: 1},
 			}, 3, 8, nil
 		},
 	}
@@ -246,15 +260,237 @@ func TestRange_WithLimitOption(t *testing.T) {
 	if resp.Count != 3 {
 		t.Errorf("Count = %d, want 3", resp.Count)
 	}
-	if len(resp.Kvs) != 1 {
-		t.Errorf("len(Kvs) = %d, want 1", len(resp.Kvs))
+	if len(resp.Kvs) != 1 || string(resp.Kvs[0].Key) != "a" {
+		t.Errorf("Kvs = %v, want [a]", resp.Kvs)
+	}
+	if !resp.More {
+		t.Error("More = false, want true: keys lie past the limit")
+	}
+	if resp.Header.Revision != 8 {
+		t.Errorf("Revision = %d, want 8 (the read's)", resp.Header.Revision)
 	}
 
-	// Verify the limit option was passed through.
-	ro := service.ApplyRangeOptions(capturedOpts)
-	if ro.Limit != 1 {
-		t.Errorf("Limit option = %d, want 1", ro.Limit)
+	// The limit is applied after the read, so count is every key in range.
+	if ro := service.ApplyRangeOptions(capturedOpts); ro.Limit != 0 {
+		t.Errorf("Limit option = %d, want 0 (unlimited read)", ro.Limit)
 	}
+
+	// A limit at or above the keys in range leaves more false.
+	resp, err = srv.Range(context.Background(), &pb.RangeRequest{
+		Key:      []byte("a"),
+		RangeEnd: []byte("z"),
+		Limit:    3,
+	})
+	if err != nil {
+		t.Fatalf("Range() returned error: %v", err)
+	}
+	if resp.More || len(resp.Kvs) != 3 {
+		t.Errorf("More = %v, len(Kvs) = %d; want false, 3", resp.More, len(resp.Kvs))
+	}
+}
+
+// A revision ahead of the store's is etcd's future-revision error, judged
+// against the revision of the read itself.
+func TestRange_FutureRevisionIsEtcdsFutureRevError(t *testing.T) {
+	t.Parallel()
+
+	mvcc := &mockMVCCKVServicer{
+		rangeFn: func(context.Context, []byte, []byte, ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			return nil, 0, 9, nil
+		},
+	}
+	srv := newTestKVServer(mvcc, nil)
+	for _, req := range []*pb.RangeRequest{
+		{Key: []byte("a"), Revision: 10},
+		{Key: []byte("a"), RangeEnd: []byte("z"), Revision: 10},
+	} {
+		_, err := srv.Range(context.Background(), req)
+		if !errors.Is(err, rpctypes.ErrGRPCFutureRev) {
+			t.Errorf("Range(%v) error = %v, want ErrGRPCFutureRev", req, err)
+		}
+	}
+	if _, err := srv.Range(context.Background(), &pb.RangeRequest{Key: []byte("a"), Revision: 9}); err != nil {
+		t.Errorf("Range at the store's revision: %v", err)
+	}
+}
+
+// The minimum and maximum mod- and create-revision bounds drop keys before
+// the limit; count stays every key in range, as etcd's does.
+func TestRange_RevisionBoundsPruneBeforeLimit(t *testing.T) {
+	t.Parallel()
+
+	keys := []*kv.KeyValue{
+		{Key: []byte("a"), CreateRevision: 2, ModRevision: 2},
+		{Key: []byte("b"), CreateRevision: 3, ModRevision: 7},
+		{Key: []byte("c"), CreateRevision: 4, ModRevision: 5},
+		{Key: []byte("d"), CreateRevision: 6, ModRevision: 6},
+		{Key: []byte("e"), CreateRevision: 8, ModRevision: 8},
+	}
+	mvcc := &mockMVCCKVServicer{
+		rangeFn: func(context.Context, []byte, []byte, ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			out := make([]*kv.KeyValue, len(keys))
+			copy(out, keys)
+			return out, int64(len(keys)), 9, nil
+		},
+	}
+	srv := newTestKVServer(mvcc, nil)
+
+	tests := []struct {
+		name string
+		req  *pb.RangeRequest
+		want string
+		more bool
+	}{
+		{"min mod", &pb.RangeRequest{MinModRevision: 6}, "bde", false},
+		{"max mod", &pb.RangeRequest{MaxModRevision: 5}, "ac", false},
+		{"min create", &pb.RangeRequest{MinCreateRevision: 4}, "cde", false},
+		{"max create", &pb.RangeRequest{MaxCreateRevision: 3}, "ab", false},
+		{"mod window", &pb.RangeRequest{MinModRevision: 5, MaxModRevision: 7}, "bcd", false},
+		{"bound then limit", &pb.RangeRequest{MinCreateRevision: 3, Limit: 2}, "bc", true},
+		{"bound within limit", &pb.RangeRequest{MaxCreateRevision: 3, Limit: 2}, "ab", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.req.Key, tc.req.RangeEnd = []byte("a"), []byte("z")
+			resp, err := srv.Range(context.Background(), tc.req)
+			if err != nil {
+				t.Fatalf("Range: %v", err)
+			}
+			var got string
+			for _, k := range resp.Kvs {
+				got += string(k.Key)
+			}
+			if got != tc.want || resp.More != tc.more {
+				t.Errorf("keys %q more %v, want %q more %v", got, resp.More, tc.want, tc.more)
+			}
+			if resp.Count != int64(len(keys)) {
+				t.Errorf("Count = %d, want %d", resp.Count, len(keys))
+			}
+		})
+	}
+}
+
+// sort_order and sort_target reach the store as etcd means them: no order
+// is ascending, so a key range is in key order and a target other than the
+// key with no order sorts ascending.
+func TestRange_SortReachesTheStore(t *testing.T) {
+	t.Parallel()
+
+	var got service.RangeOptions
+	mvcc := &mockMVCCKVServicer{
+		rangeFn: func(_ context.Context, _, _ []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			got = service.ApplyRangeOptions(opts)
+			return nil, 0, 1, nil
+		},
+	}
+	srv := newTestKVServer(mvcc, nil)
+
+	tests := []struct {
+		order      pb.RangeRequest_SortOrder
+		target     pb.RangeRequest_SortTarget
+		wantOrder  service.SortOrder
+		wantTarget service.SortTarget
+	}{
+		{pb.RangeRequest_NONE, pb.RangeRequest_KEY, service.SortAscend, service.SortByKey},
+		{pb.RangeRequest_ASCEND, pb.RangeRequest_KEY, service.SortAscend, service.SortByKey},
+		{pb.RangeRequest_DESCEND, pb.RangeRequest_KEY, service.SortDescend, service.SortByKey},
+		{pb.RangeRequest_NONE, pb.RangeRequest_MOD, service.SortAscend, service.SortByModRevision},
+		{pb.RangeRequest_DESCEND, pb.RangeRequest_CREATE, service.SortDescend, service.SortByCreateRevision},
+		{pb.RangeRequest_ASCEND, pb.RangeRequest_VERSION, service.SortAscend, service.SortByVersion},
+		{pb.RangeRequest_DESCEND, pb.RangeRequest_VALUE, service.SortDescend, service.SortByValue},
+	}
+	for _, tc := range tests {
+		_, err := srv.Range(context.Background(), &pb.RangeRequest{
+			Key: []byte("a"), RangeEnd: []byte("z"), SortOrder: tc.order, SortTarget: tc.target,
+		})
+		if err != nil {
+			t.Fatalf("Range: %v", err)
+		}
+		if got.SortOrder != tc.wantOrder || got.SortTarget != tc.wantTarget {
+			t.Errorf("%v/%v: store sort %v/%v, want %v/%v",
+				tc.order, tc.target, got.SortOrder, got.SortTarget, tc.wantOrder, tc.wantTarget)
+		}
+	}
+}
+
+// serializable is answered by the local replica; a default range is not.
+func TestRange_SerializableReadsTheLocalReplica(t *testing.T) {
+	t.Parallel()
+
+	var local, linear int
+	var level consistency.Level
+	mvcc := &mockMVCCKVServicer{
+		rangeFn: func(context.Context, []byte, []byte, ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			linear++
+			return nil, 0, 3, nil
+		},
+		rangeConsistentFn: func(_ context.Context, _, _ []byte, ro consistency.ReadOptions, _ ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			local++
+			level = ro.Consistency
+			return []*kv.KeyValue{{Key: []byte("a")}}, 1, 3, nil
+		},
+	}
+	srv := newTestKVServer(mvcc, nil)
+
+	resp, err := srv.Range(context.Background(), &pb.RangeRequest{Key: []byte("a"), Serializable: true})
+	if err != nil {
+		t.Fatalf("Range: %v", err)
+	}
+	if local != 1 || linear != 0 || level != consistency.Eventual {
+		t.Errorf("serializable: local %d linear %d level %v, want 1 0 Eventual", local, linear, level)
+	}
+	if resp.Count != 1 || resp.Header.Revision != 3 {
+		t.Errorf("Count %d Revision %d, want 1 3", resp.Count, resp.Header.Revision)
+	}
+	if _, err := srv.Range(context.Background(), &pb.RangeRequest{Key: []byte("a")}); err != nil {
+		t.Fatalf("Range: %v", err)
+	}
+	if local != 1 || linear != 1 {
+		t.Errorf("default: local %d linear %d, want 1 1", local, linear)
+	}
+}
+
+// A range_end of "\x00" reads every key from key on.
+func TestRange_FromKeyReadsToTheEnd(t *testing.T) {
+	t.Parallel()
+
+	var gotStart, gotEnd []byte
+	mvcc := &mockMVCCKVServicer{
+		rangeFn: func(_ context.Context, start, end []byte, _ ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			gotStart, gotEnd = start, end
+			return nil, 0, 1, nil
+		},
+	}
+	srv := newTestKVServer(mvcc, nil)
+	if _, err := srv.Range(context.Background(), &pb.RangeRequest{Key: []byte("m"), RangeEnd: []byte{0}}); err != nil {
+		t.Fatalf("Range: %v", err)
+	}
+	if string(gotStart) != "m" || string(gotEnd) != string(rangeUpperBound()) {
+		t.Errorf("range [%q, %q), want [m, upper bound)", gotStart, gotEnd)
+	}
+}
+
+// RangeStream answers Unimplemented, so a client pages with Range.
+func TestRangeStream_Unimplemented(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestKVServer(&mockMVCCKVServicer{}, nil)
+	err := srv.RangeStream(&pb.RangeRequest{Key: []byte("a")}, nil)
+	if status.Code(err) != codes.Unimplemented {
+		t.Errorf("RangeStream error = %v, want Unimplemented", err)
+	}
+	if perm, ok := MethodPermission("/etcdserverpb.KV/RangeStream"); !ok || perm != mustMethodPermission(t, "/etcdserverpb.KV/Range") {
+		t.Errorf("RangeStream permission = %v, %v; want Range's, so the handler is reached", perm, ok)
+	}
+}
+
+func mustMethodPermission(t *testing.T, method string) permission.Permission {
+	t.Helper()
+	perm, ok := MethodPermission(method)
+	if !ok {
+		t.Fatalf("no permission for %s", method)
+	}
+	return perm
 }
 
 func TestRange_AllKeysRange(t *testing.T) {
