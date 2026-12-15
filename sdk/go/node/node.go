@@ -3424,6 +3424,15 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err := checkNodeObjstoreConfig(cfg, true); err != nil {
 		return nil, err
 	}
+	// A binary that lacks a feature this data directory has seen activated
+	// refuses it here, read-only and before anything is opened or claimed,
+	// with *featuregate.UnsupportedFeatureError naming the feature (owner
+	// decision QR-4c Q6, ruling 1888; rolling-upgrades clause (4)).
+	if cfg.Raft.DataDir != "" {
+		if err := featuregate.CheckLedger(cfg.Raft.DataDir); err != nil {
+			return nil, err
+		}
+	}
 
 	// Seal disabled: the store opens on this call, so a data directory that
 	// holds another backend's node store is refused, read-only, before the
@@ -3490,6 +3499,16 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 	if dataDir != "" {
 		if err := lifecycle.ClaimRunMode(dataDir, capabilities.ModeStandalone); err != nil {
+			return nil, err
+		}
+		// A standalone node has no cluster to activate a feature and uses
+		// every feature of its build from its first start (it runs no
+		// feature gate), so it commits each one to the activation ledger
+		// before its store opens, as a standalone qrdbd does
+		// (checkFeatureLedger): an older binary that lacks one of them then
+		// refuses this data directory above instead of reading what it
+		// cannot.
+		if err := featuregate.RecordCommitted(dataDir, featuregate.Supported()...); err != nil {
 			return nil, err
 		}
 	}
