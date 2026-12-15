@@ -382,7 +382,11 @@ func wellKnownSchema(name protoreflect.FullName) (map[string]any, bool) {
 // status the way it classifies every tool's.
 func moduleRPCToolHandler(fullMethod string, impl any, md grpc.MethodDesc) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		args, err := json.Marshal(req.GetArguments())
+		obj, err := toolArguments(req)
+		if err != nil {
+			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
+		}
+		args, err := json.Marshal(obj)
 		if err != nil {
 			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
 		}
@@ -410,4 +414,20 @@ func moduleRPCToolHandler(fullMethod string, impl any, md grpc.MethodDesc) func(
 		}
 		return mcp.NewToolResultText(string(body)), nil
 	}
+}
+
+// toolArguments is the call's arguments object. The arguments member is
+// optional in tools/call, and a client calling a tool with no arguments
+// omits it, so an absent member is the empty object: it decodes as the
+// empty request, where null would be refused. Arguments that are present
+// and not an object are refused.
+func toolArguments(req mcp.CallToolRequest) (map[string]any, error) {
+	if req.Params.Arguments == nil {
+		return map[string]any{}, nil
+	}
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("arguments are a %T, not an object", req.Params.Arguments)
+	}
+	return args, nil
 }
