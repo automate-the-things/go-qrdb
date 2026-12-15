@@ -438,6 +438,38 @@ func TestCosigner_Resume(t *testing.T) {
 	}
 }
 
+
+// TestCosigner_EmptyTreeRoot checks that a size-0 checkpoint is cosigned,
+// or resumed from, only with the RFC 6962 empty-tree root.
+func TestCosigner_EmptyTreeRoot(t *testing.T) {
+	l := newCosignLog(t)
+	zeros := make([]byte, 32)
+	w, _ := newTestCosigner(t, l, "witness.example.com")
+	var hse *HeadSignatureError
+	if _, err := w.Sign(signedCheckpoint(t, l.desc.Origin, l.logKey, 0, zeros), nil, cosignTime); !errors.As(err, &hse) {
+		t.Fatalf("Sign of an empty checkpoint with a zero root = %v, want *HeadSignatureError", err)
+	}
+	if _, _, ok := w.Last(); ok {
+		t.Fatal("Last after a refused empty checkpoint reports a cosigned checkpoint")
+	}
+	mustCosign(t, w, signedCheckpoint(t, l.desc.Origin, l.logKey, 0, hasher.EmptyRoot()), nil)
+	if size, root, ok := w.Last(); !ok || size != 0 || !bytes.Equal(root, hasher.EmptyRoot()) {
+		t.Fatalf("Last = %d, %x, %v, want the empty tree", size, root, ok)
+	}
+
+	r, _ := newTestCosigner(t, l, "resumed.example.com")
+	var ice *InvalidCosignerError
+	if err := r.Resume(0, zeros); !errors.As(err, &ice) {
+		t.Fatalf("Resume(0, zeros) = %v, want *InvalidCosignerError", err)
+	}
+	if _, _, ok := r.Last(); ok {
+		t.Fatal("Last after a refused Resume reports a recorded checkpoint")
+	}
+	if err := r.Resume(0, hasher.EmptyRoot()); err != nil {
+		t.Fatalf("Resume(0, empty root): %v", err)
+	}
+}
+
 // TestNewCosigner_Refusals checks NewCosigner refuses a cosigner it cannot
 // run.
 func TestNewCosigner_Refusals(t *testing.T) {
