@@ -463,7 +463,8 @@ check-public-proto:
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
 # ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
+# ./internal holds the module's own internal packages (the patched internal/webtransport copy among them, #2315).
+TEST_PKGS := ./pkg/... ./cmd/... ./internal/... ./test/buildgates/... ./test/performance/runmodes/...
 
 # GO_TEST_PKGS scopes the unit, race, coverage and lint targets (test, test-sdk, coverage-leg and so
 # the unit legs, coverage-merge, coverage, lint) to the packages it names, as ./-relative package
@@ -480,9 +481,12 @@ go-scope-in = $(strip $(foreach p,$(1),$(if $(filter $(foreach q,$(2),$(patsubst
 go-scope-none = @echo "$(1): GO_TEST_PKGS names none of its packages; nothing to run"
 TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 
+# With GO_TEST_PKGS set, test also runs the sdk/go packages it names, in the SDK module: a scoped CI
+# unit leg runs `make test` alone, and would otherwise drop them (#2315). Unset, test-sdk runs them.
 .PHONY: test
 test: test-clusterproof
-	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS)$(GO_SCOPE_SDK),$(if $(TEST_SCOPED_PKGS),$(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS)),$(call go-scope-none,test)),$(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(GO_SCOPE_SDK),cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $(GO_SCOPE_SDK)))
 	$(UPGRADE_PROBE_RUN)
 
 # Unit legs: CI splits the unit suites into parallel legs by measured wall time; `rest` and `sdk` take every package no leg names.
@@ -1463,7 +1467,7 @@ COVER_LEGS      := $(UNIT_LEGS)
 # keeps CPU on a 4-vCPU hosted runner (with all nine at once its compile was CPU-starved).
 COVER_SUBPROCESS_LEG  := storage
 COVER_SUBPROCESS_JOBS := 2
-COVER_ROOT_PKGS := ./pkg/... ./cmd/...
+COVER_ROOT_PKGS := ./pkg/... ./cmd/... ./internal/...
 
 .PHONY: print-coverage-legs
 print-coverage-legs:
