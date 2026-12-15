@@ -190,7 +190,9 @@ const pendingTTLActivation = 90 * time.Second
 // identity's `qrdb admin capabilities` is refused, which proves the role
 // lacks the capability read. On 2d391c5c9e every SDK transport read
 // Capabilities before sending a positive TTL, so the create failed there;
-// ruling 1354 removed that pre-flight (f54b1b1f3).
+// ruling 1354 removed that pre-flight (f54b1b1f3). The clause (5) pre-send
+// check of ruling 1888 (pendingttl.Require) reads the report again, and a
+// read refused on permissions sends the create, which this test keeps.
 //
 // It runs on a single-node node and on a three-node Raft cluster (ruling
 // 1350), where each transport's requests go to a different member so a
