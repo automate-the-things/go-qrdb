@@ -132,6 +132,20 @@ const (
 	lanMaskStepName = "Mask the LAN addresses"
 	lanMaskRun      = "scripts/ci-mask-lan.sh"
 
+	// downloadRecordStepName and downloadRecordRun are ci-template v1.86.3's
+	// download record: it follows the image download and its one retry and
+	// writes to the job summary which try the image came from, no make
+	// target. Only that exact run is passed over, so the name cannot carry a
+	// narrowed run past this gate.
+	downloadRecordStepName = "Record the download path (v1.86.3)"
+	downloadRecordRun      = `# The repository's own retry fails the job when it fails, so this
+# step runs after a failed first try only when the retry succeeded.
+case "$FIRST" in
+  success) took='the artifact, on the first try' ;;
+  *) took='the artifact, on the retry' ;;
+esac
+echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"`
+
 	// featureLoad is each job's first step after the artifact download: it
 	// loads the integration-image job's image, checks it against
 	// integration-image's image ID, and hands that verified ID, never the shared
@@ -410,6 +424,11 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 		// The LAN mask (ci-template v1.53) leads the leg in its exact shape
 		// alone, so its name cannot carry a narrowed run past this gate.
 		if len(runs) == 0 && s.Name == lanMaskStepName && strings.TrimSpace(s.Run) == lanMaskRun {
+			continue
+		}
+		// The download record (ci-template v1.86.3) sits between the
+		// download and the load in its exact shape alone.
+		if len(runs) == 0 && s.Name == downloadRecordStepName && strings.TrimSpace(s.Run) == downloadRecordRun {
 			continue
 		}
 		// The self-hosted image prune trails the teardown; its shape and
@@ -847,6 +866,18 @@ jobs:
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        env:
+          WHAT: "Download the integration image"
+          FIRST: ${{ steps.download_it.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
       - name: Load the integration image
         env:
           IMAGE: ${{ needs.integration-image.outputs.it_image }}
@@ -997,6 +1028,7 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "a second run step", old: "IT_PROJECT=\"$IT_PROJECT\" IT_PREBUILT=1\n", new: "IT_PROJECT=\"$IT_PROJECT\" IT_PREBUILT=1\n      - run: make integration-test-auth\n"},
 		{name: "a make run named as the mask", old: "run: echo \"::add-mask::$GIT_CONFIG_VALUE_0\"", new: "run: make integration-test-auth"},
 		{name: "a make run named as the LAN mask", old: "run: scripts/ci-mask-lan.sh", new: "run: make integration-test-auth"},
+		{name: "a make run named as the download record", old: "          echo \"- $WHAT: $took\" >> \"$GITHUB_STEP_SUMMARY\"\n", new: "          make integration-test-auth\n"},
 		{name: "no teardown", old: "      - name: Tear down (${{ matrix.group }})\n        if: always()\n        run: make docker-down-it IT_PROJECT=\"$IT_PROJECT\"\n", new: ""},
 		{name: "teardown not always", old: "        if: always()\n", new: ""},
 		{name: "teardown on success only", old: "if: always()", new: "if: success()"},
