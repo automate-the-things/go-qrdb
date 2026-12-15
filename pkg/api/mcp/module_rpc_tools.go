@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
 // moduleMethodDescriptorError is the construction-time refusal of a module
@@ -126,11 +127,13 @@ type moduleToolRegistrar struct {
 	module apimodule.ServiceModule
 }
 
-// RegisterService implements grpc.ServiceRegistrar. A method the module
-// declares public (apimodule.GRPCPublicMethodLister) gets no tool: an MCP
-// tool is never public by derivation, only through MCPPublicToolLister,
-// which refuses a tool that reaches data. Streaming methods get no tool:
-// a tool call has one request and one result.
+// RegisterService implements grpc.ServiceRegistrar. Every unary method
+// gets a tool, one the module declares public (apimodule.GRPCPublicMethodLister)
+// included: a declared-public method's tool carries the method's option, or
+// identity:public when it has none, and is still never public by
+// derivation. Only MCPPublicToolLister admits it anonymously, and that
+// refuses a tool whose permission reaches data. Streaming methods get no
+// tool: a tool call has one request and one result.
 func (r *moduleToolRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
 	if len(desc.Streams) > 0 {
 		skipped := make([]string, len(desc.Streams))
@@ -142,9 +145,6 @@ func (r *moduleToolRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 	}
 	for _, md := range desc.Methods {
 		fullMethod := "/" + desc.ServiceName + "/" + md.MethodName
-		if r.declaredPublic(fullMethod) {
-			continue
-		}
 		r.s.addTools(r.deriveTool(fullMethod, impl, md))
 	}
 }
@@ -157,6 +157,9 @@ func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.Me
 		panic(&moduleMethodDescriptorError{Module: r.module.Name(), FullMethod: fullMethod, Reason: err.Error()})
 	}
 	perm, ok := authmw.LookupGRPCFromDescriptor(fullMethod)
+	if !ok && r.declaredPublic(fullMethod) {
+		perm, ok = permission.Public, true
+	}
 	if !ok {
 		panic(&moduleMethodDescriptorError{
 			Module: r.module.Name(), FullMethod: fullMethod,
