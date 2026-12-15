@@ -94,12 +94,15 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 }
 
 // rangeBounds maps an etcd key and range_end onto the store's half-open
-// interval. An empty range_end is the single key (end nil); a range_end of
-// "\x00" is every key from key on, and key "\x00" with it is every key.
+// interval. An empty range_end is the single key, sent as [key, key+"\x00"):
+// a nil end means the single key to the store but every key to the end of
+// the namespace to a namespaced service, so the explicit successor is the
+// one bound both read as exactly one key. A range_end of "\x00" is every key
+// from key on, and key "\x00" with it is every key.
 func rangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
 	switch {
 	case len(rangeEnd) == 0:
-		return key, nil
+		return key, append(bytes.Clone(key), 0)
 	case isAllKeys(key, rangeEnd):
 		return []byte{0}, rangeUpperBound()
 	case bytes.Equal(rangeEnd, []byte{0}):
