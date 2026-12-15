@@ -202,3 +202,48 @@ func TestRESTCreateUser_InvalidPendingTTLNeverSent(t *testing.T) {
 		t.Fatalf("%d create request(s) reached the older server; want 0", n)
 	}
 }
+
+// TestRESTCreateUser_ZeroPendingTTLOmitted: a TTL that parses to zero is no
+// expiry, like an omitted one, so the create body carries no pending_ttl
+// field at all (clause (5): an older server would drop it) and the capability
+// report is never read.
+func TestRESTCreateUser_ZeroPendingTTLOmitted(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	var mu sync.Mutex
+	var bodies []map[string]any
+	rs.handle(exactPath(http.MethodPost, "/users"), func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		writeJSON(w, &transport.User{ID: 1, Username: "zero", Lifecycle: "pending"})
+	})
+	rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("the capability report was read for a zero TTL")
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	for _, ttl := range []string{"0s", "0h", "0"} {
+		req := &transport.CreateUserRequest{WithoutEmailLoginKey: true, Username: "zero", Pending: true, PendingTTL: ttl}
+		if _, err := rt.CreateUser(context.Background(), req); err != nil {
+			t.Fatalf("CreateUser(pending_ttl=%q): %v", ttl, err)
+		}
+		if req.PendingTTL != ttl {
+			t.Fatalf("CreateUser changed the caller's request: pending_ttl %q, want %q", req.PendingTTL, ttl)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 3 {
+		t.Fatalf("%d create(s) arrived; want 3", len(bodies))
+	}
+	for i, body := range bodies {
+		if v, ok := body["pending_ttl"]; ok {
+			t.Fatalf("create %d carried pending_ttl=%v on the wire; want the field absent", i, v)
+		}
+		if body["pending"] != true {
+			t.Fatalf("create %d lost pending: %v", i, body)
+		}
+	}
+}

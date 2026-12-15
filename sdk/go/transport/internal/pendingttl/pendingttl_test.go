@@ -131,3 +131,25 @@ func TestRequire_FailedReadRefused(t *testing.T) {
 		})
 	}
 }
+
+// Wire keeps a positive TTL and turns every TTL with no expiry, including a
+// parsed zero, into the empty string an omitempty encoder leaves off.
+func TestWire_ZeroIsOmitted(t *testing.T) {
+	for ttl, want := range map[string]string{
+		"":     "",
+		"0s":   "",
+		"0h":   "",
+		"0":    "",
+		"1h":   "1h",
+		"90s":  "90s",
+		"-1h":  "",
+		"soon": "",
+	} {
+		if got := Wire(ttlRequest(ttl)); got != want {
+			t.Fatalf("Wire(pending_ttl=%q) = %q; want %q", ttl, got, want)
+		}
+	}
+	if got := Wire(nil); got != "" {
+		t.Fatalf("Wire(nil) = %q; want \"\"", got)
+	}
+}

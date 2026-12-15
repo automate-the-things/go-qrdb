@@ -82,3 +82,19 @@ func Require(ctx context.Context, req *transport.CreateUserRequest, caps func(co
 	}
 	return nil
 }
+
+// Wire is the pending_ttl value a transport puts on the wire for req: the
+// caller's string for a positive TTL, and "" for none, so an encoder that
+// omits an empty field sends nothing. A TTL that parses to zero ("0s",
+// "0h") means no expiry, exactly as an omitted one does, and Require passes
+// it without reading the capability report; sending its string would hand an
+// older server the very field clause (5) of docs/SPEC.md keeps from it, so it
+// is omitted too. A negative or malformed TTL is the caller's to refuse
+// first (Require, PendingTTLDuration); Wire returns "" for it as well.
+func Wire(req *transport.CreateUserRequest) string {
+	d, err := req.PendingTTLDuration()
+	if err != nil || d == 0 {
+		return ""
+	}
+	return req.PendingTTL
+}
