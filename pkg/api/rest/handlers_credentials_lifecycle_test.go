@@ -1,3 +1,5 @@
+//go:build !integration
+
 package rest
 
 import (
@@ -15,6 +17,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
+
+// These tests embed coverageCredentialService (rest_coverage_test.go,
+// !integration), so they share its build tag.
 
 // lifecycleCredentialService is a credential service that serves the
 // lifecycle verbs and records what each was asked.

@@ -144,6 +144,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [#2207](../../issues/2207), [docs/etcd-watch/](docs/etcd-watch/) — done
 - **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [#2208](../../issues/2208), [docs/etcd-status/](docs/etcd-status/) — done
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [#2204](../../issues/2204), [docs/firstboot-seed/](docs/firstboot-seed/) — done
+- **feature-withdraw** — an operator withdraws a prepared, not yet activated cluster feature — [#2123](../../issues/2123), [#2124](../../issues/2124) — done
 
 ## Now
 

@@ -1124,7 +1124,7 @@ int-build-bins = docker compose -p $(INT_PROJECT) run --rm qrdb-bin
 # integration-test runs IT_CMD in the integration image under its hardened compose service and tears the project down.
 IT_GOMAXPROCS ?=
 IT_FEATURE ?=
-IT_CMD     ?= $(if $(IT_FEATURE),$(call int_cmd,$(IT_FEATURE)),$(GO) test -count=1 -v -timeout=$(INTEGRATION_GO_TIMEOUT) -p 1 -parallel $(CLUSTER_PARALLEL) -tags "$(INT_FEATURE_TAGS)" $(INT_TEST_DIR))
+IT_CMD     ?= $(if $(IT_FEATURE),$(call int_cmd,$(IT_FEATURE),$(IT_LEG)),$(GO) test -count=1 -v -timeout=$(INTEGRATION_GO_TIMEOUT) -p 1 -parallel $(CLUSTER_PARALLEL) -tags "$(INT_FEATURE_TAGS)" $(INT_TEST_DIR))
 
 .PHONY: integration-test
 integration-test:
@@ -1136,6 +1136,7 @@ integration-test:
 		echo "==> integration-test IT_FEATURE=$(IT_FEATURE): mapped files contain no Test function"; \
 		exit 0; \
 	fi; \
+	$(if $(IT_FEATURE),$(call int_leg_check,$(IT_FEATURE),$(IT_LEG),integration-test)) \
 	$(it-image-step); \
 	echo "==> Running integration tests in $(IT_IMAGE) (project $(IT_PROJECT))..."; \
 	status=0; \
@@ -1303,7 +1304,72 @@ int_dirs  = $(sort $(patsubst %/,%,$(dir $(call int_files,$(1)))))
 INT_TEST_NAME_SED := s/^func \(Test[A-Za-z0-9_]*\)[(].*/\1/p
 int_names = $(if $(call int_files,$(1)),$(shell sed -n '$(INT_TEST_NAME_SED)' $(call int_files,$(1)) | paste -sd '|' -))
 int_tags  = $(INT_FEATURE_TAGS)$(if $(strip $(INTTAGS_$(call int_var,$(1)))),$(comma)$(strip $(INTTAGS_$(call int_var,$(1)))))
-int_cmd   = $(INT_GOTEST) -tags "$(call int_tags,$(1))" -run '^($(call int_names,$(1)))$$' $(call int_dirs,$(1))
+int_cmd   = $(INT_GOTEST) -tags "$(call int_tags,$(1))" -run '^($(call int_sel,$(1),$(2)))$$' $(call int_dirs,$(1))
+
+# Integration legs (#2418): a feature whose suite one CI job cannot run in
+# about 6.5 minutes of go test is split by test name, by measured time.
+# IT_LEGS_<feature> names its legs; IT_LEG_<feature>_<leg> lists the Test
+# functions that leg runs. Every split feature also has the leg `rest`, which
+# no IT_LEGS_ names: it runs every test of the feature no other leg lists, so
+# a test added to the feature always runs, and each test runs in exactly one
+# leg. IT_LEG=<leg> runs one leg of IT_FEATURE (integration-test) or FEATURE
+# (integration-test-feature); integration-test-features takes a leg as
+# <feature>:<leg> and runs it under the compose project
+# $(IT_PROJECT)-<feature>-<leg>. test/buildgates/feature_jobs_gate_test.go
+# holds the legs to that partition and CI to one job entry per leg.
+# The seconds are each test's go test time in merge_group run 49353923830.
+IT_LEG ?=
+# clustering (18.0 min of go test in one job): rest takes the remainder,
+# TestRollingUpgrade_VersionGapRefused_CLI (23.9 s), TestCluster_FullRestart_DataSurvives
+# (17.8 s), TestAdminStateHash_CLI_ReplicasAgree (15.2 s) and shorter tests.
+IT_LEGS_clustering := roll-forward upgrade membership
+# 284.5 s
+IT_LEG_clustering_roll_forward := TestRollingUpgrade_RollForward_CLI
+# 105.0 + 74.0 + 58.3 + 41.6 = 278.9 s
+IT_LEG_clustering_upgrade      := TestRollingUpgrade_MixedCluster_CLI TestRollingUpgrade_RollBackBeforeActivation_CLI \
+                                  TestRollingUpgrade_EnrolmentAcrossVersions_CLI TestRollingUpgrade_KeyDeliveryAcrossVersions_CLI
+# 68.5 + 55.9 + 51.6 + 40.3 + 22.0 + 19.0 = 257.3 s
+IT_LEG_clustering_membership   := TestLeaderTransfer_PerProtocol TestJoin_BootstrapSuites TestT9_PreActivationGating \
+                                  TestAdminCluster_CLI_PerProtocol TestRollingUpgrade_EnrolmentWithoutLeases_CLI \
+                                  TestCluster_ForwardedWriteSurvivesRestart
+# barrier-seal: the cluster-wide enable-encryption tests (92.3 + 62.3 + 50.8 +
+# 45.3 + 39.2 = 289.9 s); rest takes the cluster seal, CLI and SDK tests.
+IT_LEGS_barrier_seal := enable-encryption
+IT_LEG_barrier_seal_enable_encryption := TestClusterEnableEncryption_Rolling_RF3 TestClusterEnableEncryption_TenantScope_RF3 \
+                                         TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart \
+                                         TestClusterEnableEncryption_Rolling_RF3_RetryAfterLeaderChange \
+                                         TestClusterEnableEncryption_SystemScope_RF3
+# multi-tenancy: the multi-node tests (isolation Raft, the FIPS floor on a
+# cluster, the strict home store: 44.2 + 36.5 + 34.7 + 31.8 + 30.1 + 28.6 +
+# 26.0 s and the shorter IsolationRaft ones); rest takes the tenant CLI tests.
+IT_LEGS_multi_tenancy := cluster
+IT_LEG_multi_tenancy_cluster := TestIsolationRaft_EndToEnd TestIsolationRaftDedicatedWAL_EndToEnd \
+                                TestIsolationRaft_Rebalance_Move TestIsolationRaft_Rebalance_Move_SubmittedFromNonMember \
+                                TestIsolationRaft_Scale_Foundation TestIsolationRaft_Scale_RestartSurvival \
+                                TestIsolationRaft_ShardIDs_UniqueAcrossNodes TestIsolationRaft_ShardIDs_DroppedIDNotReusedThroughAnotherNode \
+                                TestTenant_StrictHome_AuthenticatesOnEveryNode TestCluster_FIPSFounderAbsent_NodeRefusesToServe \
+                                TestCluster_FIPSRestart_FloorAlreadyStrict
+
+# int_legs is feature $(1)'s legs (none for a feature run whole); int_leg_list
+# the tests IT_LEG_ lists for leg $(2); int_named every test a named leg lists.
+int_split    = $(strip $(IT_LEGS_$(call int_var,$(1))))
+int_legs     = $(if $(call int_split,$(1)),$(call int_split,$(1)) rest)
+int_leg_list = $(strip $(IT_LEG_$(call int_var,$(1))_$(call int_var,$(2))))
+int_named    = $(strip $(foreach l,$(call int_split,$(1)),$(call int_leg_list,$(1),$(l))))
+# int_leg_words is the tests feature $(1) runs in leg $(2), all of them for no
+# leg; int_sel joins them into the -run alternation.
+int_leg_words = $(if $(2),$(if $(filter rest,$(2)),$(filter-out $(call int_named,$(1)),$(subst |, ,$(call int_names,$(1)))),$(filter $(call int_leg_list,$(1),$(2)),$(subst |, ,$(call int_names,$(1))))),$(subst |, ,$(call int_names,$(1))))
+int_sel       = $(subst $(space),|,$(strip $(call int_leg_words,$(1),$(2))))
+# int_leg_check is the recipe text that refuses leg $(2) unless feature $(1) has it ($(3) names the target).
+int_leg_check = $(if $(2),$(if $(filter $(2),$(call int_legs,$(1))),,echo "==> $(3): $(1) has no leg $(2) (make -s print-integration-legs)"; exit 2;))
+# INT_LEGS is every leg, as <feature>:<leg>.
+INT_LEGS = $(foreach f,$(INT_FEATURES),$(addprefix $(f):,$(call int_legs,$(f))))
+
+# print-integration-legs prints each leg as `<feature>:<leg> <test> ...`: the
+# tests IT_LEG_ lists for a named leg, the tests the rest leg runs for rest.
+.PHONY: print-integration-legs
+print-integration-legs:
+	@$(foreach f,$(INT_FEATURES),$(foreach l,$(call int_legs,$(f)),printf '%s\n' '$(f):$(l) $(if $(filter rest,$(l)),$(call int_leg_words,$(f),$(l)),$(call int_leg_list,$(f),$(l)))';))
 
 .PHONY: integration-test-feature
 integration-test-feature:
@@ -1316,8 +1382,9 @@ integration-test-feature:
 		echo "==> integration-test-$(FEATURE): mapped files contain no Test function"; \
 		exit 0; \
 	fi; \
-	echo "==> integration-test-$(FEATURE): running $(subst |, ,$(call int_names,$(FEATURE)))"; \
-	$(call int_cmd,$(FEATURE))
+	$(call int_leg_check,$(FEATURE),$(IT_LEG),integration-test-$(FEATURE)) \
+	echo "==> integration-test-$(FEATURE)$(if $(IT_LEG), leg $(IT_LEG)): running $(call int_leg_words,$(FEATURE),$(IT_LEG))"; \
+	$(call int_cmd,$(FEATURE),$(IT_LEG))
 
 .PHONY: integration-test-%
 integration-test-%:
@@ -1330,13 +1397,15 @@ integration-test-%:
 # docker-down-it as soon as the feature ends, so the features of one CI job
 # share no stack, volume or teardown, as if each had a job of its own (#2180).
 # On GitHub Actions each feature's output is a log group named for it.
+# An entry <feature>:<leg> runs that leg of a split feature (IT_LEGS_), under
+# the project $(IT_PROJECT)-<feature>-<leg>.
 IT_FEATURES    ?=
 IT_FEATURES_IN ?= host
 it_features_goal.host  = integration-test-feature FEATURE
 it_features_goal.image = integration-test IT_FEATURE
-it_features_args.image = IT_PROJECT='$(IT_PROJECT)-'$$f
+it_features_args.image = IT_PROJECT='$(IT_PROJECT)-'$$p
 it_features_down.host  = :
-it_features_down.image = $(MAKE) -s -C $(CURDIR) docker-down-it IT_PROJECT='$(IT_PROJECT)-'$$f IT_FEATURES=
+it_features_down.image = $(MAKE) -s -C $(CURDIR) docker-down-it IT_PROJECT='$(IT_PROJECT)-'$$p IT_FEATURES=
 
 .PHONY: integration-test-features
 integration-test-features:
@@ -1346,10 +1415,11 @@ integration-test-features:
 	for f in $(IT_FEATURES); do \
 		start=$$(date +%s); \
 		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::group::integration-test-features: $$f"; \
-		case ' $(INT_FEATURES) ' in \
-		*" $$f "*) rc=0; $(MAKE) -s -C $(CURDIR) $(it_features_goal.$(IT_FEATURES_IN))=$$f $(it_features_args.$(IT_FEATURES_IN)) || rc=$$?; \
+		feat=$${f%%:*}; leg=$${f#"$$feat"}; leg=$${leg#:}; p=$$feat$${leg:+-$$leg}; \
+		case ' $(INT_FEATURES) $(INT_LEGS) ' in \
+		*" $$f "*) rc=0; $(MAKE) -s -C $(CURDIR) $(it_features_goal.$(IT_FEATURES_IN))=$$feat IT_LEG=$$leg $(it_features_args.$(IT_FEATURES_IN)) || rc=$$?; \
 			$(it_features_down.$(IT_FEATURES_IN));; \
-		*) echo "==> integration-test-features: $$f is not a feature with integration tests (make -s print-integration-features)"; rc=2;; \
+		*) echo "==> integration-test-features: $$f is not a feature with integration tests, nor a leg of a split one (make -s print-integration-features, print-integration-legs)"; rc=2;; \
 		esac; \
 		secs=$$(( $$(date +%s) - start )); \
 		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::endgroup::"; \
@@ -2299,6 +2369,10 @@ fmt:
 	fi; \
 	echo "All files formatted correctly"
 
+# fmt-check is the name the factory's verify gate runs; it is the same check.
+.PHONY: fmt-check
+fmt-check: fmt
+
 # Release hygiene
 
 # The nested modules are tagged in lockstep with the root module.
@@ -2724,15 +2798,16 @@ docker-build-it:
 # whose runner died before their own teardown (scripts/ci-sweep-volumes.sh).
 # With IT_FEATURES set (the integration jobs set it in their env) it also
 # removes each feature's own project, $(IT_PROJECT)-<feature>, which
-# integration-test-features ran it under: a job cancelled mid-feature leaves
-# that project, not $(IT_PROJECT), on the runner.
+# integration-test-features ran it under ($(IT_PROJECT)-<feature>-<leg> for a
+# leg <feature>:<leg>): a job cancelled mid-feature leaves that project, not
+# $(IT_PROJECT), on the runner.
 .PHONY: docker-down-it
 docker-down-it:
 	@out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
 		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
 	@$(int-teardown-run) env IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own || true
-	@for f in $(IT_FEATURES); do \
+	@for f in $(subst :,-,$(IT_FEATURES)); do \
 		p='$(IT_PROJECT)'-$$f; \
 		out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
 			down --volumes --remove-orphans 2>&1) \
@@ -3170,6 +3245,7 @@ help:
 	@echo "  vet-tags               Run go vet over every DECLARED build-tag combination"
 	@echo "  print-tag-sets         Print the declared build-tag combinations, one per line"
 	@echo "  fmt                    Check gofmt formatting"
+	@echo "  fmt-check              Same check as fmt"
 	@echo ""
 	@echo "Release (see the release-alpha comment block for the full contract):"
 	@echo "  changelog-assemble VERSION=X.Y.Z-alpha   Move changelog.d/ and [Unreleased]"
