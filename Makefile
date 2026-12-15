@@ -2369,7 +2369,8 @@ fmt:
 	fi; \
 	echo "All files formatted correctly"
 
-\1.PHONY: fmt-check
+# fmt-check is the name the factory's verify gate runs; it is the same check.
+.PHONY: fmt-check
 fmt-check: fmt
 
 # Release hygiene
