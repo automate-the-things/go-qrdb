@@ -111,8 +111,9 @@ func (e *moduleToolArgumentsError) ErrorClass() errclass.Class { return errclass
 // schema comes from the method's request message descriptor and its
 // permission from the method's (qrdb.v1.permission) option, the one
 // declaration the gRPC, unix and QUIC transports authorize the method
-// against. NewServer calls it after m.RegisterMCP, so a hand-registered tool
-// of the same name is a collision, not a silent replacement.
+// against. NewServer calls it after every module's RegisterMCP, so a tool any
+// module registers by hand under the same name, before or after m in the
+// module order, is a collision, not a silent replacement.
 func (s *Server) registerModuleRPCTools(m apimodule.ServiceModule) {
 	m.RegisterGRPC(&moduleToolRegistrar{s: s, module: m})
 }

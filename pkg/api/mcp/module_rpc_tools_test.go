@@ -174,12 +174,18 @@ func serviceDesc(service string, methods ...string) *grpc.ServiceDesc {
 // derived from its descriptors.
 type grpcOnlyModule struct {
 	apimodule.BaseModule
+	name     string
 	descs    []*grpc.ServiceDesc
 	public   []string
 	handTool string
 }
 
-func (m *grpcOnlyModule) Name() string { return "grpc-only" }
+func (m *grpcOnlyModule) Name() string {
+	if m.name != "" {
+		return m.name
+	}
+	return "grpc-only"
+}
 
 func (m *grpcOnlyModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	for _, d := range m.descs {
@@ -447,5 +453,35 @@ func TestModuleRPCTool_NameCollisionFailsConstruction(t *testing.T) {
 	var cerr *moduleToolNameCollisionError
 	if err, ok := got.(error); !ok || !errors.As(err, &cerr) || cerr.Tool != widgetTool {
 		t.Fatalf("construction recovered %v; want *moduleToolNameCollisionError", got)
+	}
+}
+
+// TestModuleRPCTool_CrossModuleCollisionFailsConstruction proves a tool
+// another module registers by hand under a derived name is a collision in
+// either module order: a later module's RegisterMCP never replaces the
+// derived handler while toolPerms holds the derived method's permission.
+func TestModuleRPCTool_CrossModuleCollisionFailsConstruction(t *testing.T) {
+	for name, handFirst := range map[string]bool{
+		"hand module first":    true,
+		"derived module first": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			hand := &grpcOnlyModule{name: "hand", handTool: widgetTool}
+			derived := widgetModule()
+			derived.name = "derived"
+			mods := []apimodule.ServiceModule{derived, hand}
+			if handFirst {
+				mods = []apimodule.ServiceModule{hand, derived}
+			}
+			got := func() (recovered any) {
+				defer func() { recovered = recover() }()
+				NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules(mods))
+				return nil
+			}()
+			var cerr *moduleToolNameCollisionError
+			if err, ok := got.(error); !ok || !errors.As(err, &cerr) || cerr.Tool != widgetTool || cerr.Module != "derived" {
+				t.Fatalf("construction recovered %v; want *moduleToolNameCollisionError of the derived module", got)
+			}
+		})
 	}
 }
