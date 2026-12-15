@@ -252,6 +252,10 @@ const (
 	// replica's applied index and SHA-256 state digest.
 	PermissionAdminStateHash = permission.AdminStateHash
 
+	// PermissionAdminFeatureWithdraw ("admin:feature_withdraw") withdraws a
+	// cluster feature's activation that has not committed.
+	PermissionAdminFeatureWithdraw = permission.AdminFeatureWithdraw
+
 	// PermissionRebalanceExecute ("rebalance:execute") moves shards between
 	// nodes.
 	PermissionRebalanceExecute = permission.RebalanceExecute
