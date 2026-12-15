@@ -104,6 +104,8 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 			{Name: proto.String("Inner"), Field: []*descriptorpb.FieldDescriptorProto{
 				{Name: proto.String("label"), Number: proto.Int32(1), Label: opt, Type: str},
 				field("child", 2, opt, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".mcpderive.v1.Inner"),
+				field("size", 3, opt, descriptorpb.FieldDescriptorProto_TYPE_UINT64, ""),
+				field("sizes", 4, rep, descriptorpb.FieldDescriptorProto_TYPE_INT64, ""),
 			}},
 			{
 				Name: proto.String("GetRequest"),
@@ -302,6 +304,8 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 			"mcpderive.v1.Inner": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 				"label": map[string]any{"type": "string"},
 				"child": map[string]any{"$ref": "#/$defs/mcpderive.v1.Inner"},
+				"size":  map[string]any{"type": "string", "format": "int64"},
+				"sizes": map[string]any{"type": "array", "items": map[string]any{"type": "string", "format": "int64"}},
 			}},
 		},
 	}
@@ -662,6 +666,33 @@ func TestModuleRPCTool_ErrorsAreClassified(t *testing.T) {
 		if !res.IsError || !ok || payload.Code != tc.code {
 			t.Errorf("%s: result %+v (%+v); want code %s", name, res, payload, tc.code)
 		}
+	}
+}
+
+// TestModuleRPCTool_64BitIntegerMustBeADecimalString proves a 64-bit
+// integer above 2^53 sent as a JSON number, which the decoded arguments
+// round, is refused at every depth instead of reaching the method with a
+// different value, and the advertised decimal string keeps it exact.
+func TestModuleRPCTool_64BitIntegerMustBeADecimalString(t *testing.T) {
+	s := newWidgetServer(t, ":0")
+	call := func(args string) *mcpgo.CallToolResult {
+		return callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+widgetTool+`","arguments":`+args+`}}`)
+	}
+	for name, args := range map[string]string{
+		"top-level field": `{"key":"w1","revision":9007199254740993}`,
+		"nested field":    `{"key":"w1","inner":{"size":9007199254740993}}`,
+		"recursive field": `{"key":"w1","inner":{"child":{"size":9007199254740993}}}`,
+		"list element":    `{"key":"w1","inner":{"sizes":["1",9007199254740993]}}`,
+		"small number":    `{"key":"w1","revision":7}`,
+	} {
+		res := call(args)
+		if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
+			t.Errorf("%s: call = %+v; want invalid_argument", name, res)
+		}
+	}
+	res := call(`{"key":"w1","revision":"9007199254740993","inner":{"size":"18446744073709551615"}}`)
+	if res.IsError || toolText(t, res) != `{"value":"w1@9007199254740993"}` {
+		t.Fatalf("decimal-string call = %+v; want the exact revision", res)
 	}
 }
 
