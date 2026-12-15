@@ -15,9 +15,11 @@
 package formatgolden
 
 import (
+	"archive/tar"
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -114,5 +116,70 @@ func TestUnpackDir_RefusesEscape(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(parent, "escaped")); !os.IsNotExist(err) {
 		t.Fatalf("escaped file exists or stat failed: %v", err)
+	}
+}
+
+// TestTree_Errors checks each tree helper reports a bad input instead of
+// writing or returning a partial result.
+func TestTree_Errors(t *testing.T) {
+	// USTAR cannot hold a 300-byte name without a separator to split on.
+	if _, err := PackEntries([]Entry{{Name: strings.Repeat("n", 300)}}); err == nil {
+		t.Fatal("PackEntries accepted a name USTAR cannot hold")
+	}
+	if _, err := UnpackEntries([]byte("not a tar archive, just some bytes")); err == nil {
+		t.Fatal("UnpackEntries accepted a corrupt archive")
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: "d/", Mode: 0o700}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UnpackEntries(buf.Bytes()); err == nil || !strings.Contains(err.Error(), "entry d/: not a regular file") {
+		t.Fatalf("UnpackEntries of a directory entry: %v", err)
+	}
+	// A header that declares more bytes than the archive holds.
+	full, err := PackEntries([]Entry{{Name: "a", Data: bytes.Repeat([]byte("x"), 1024)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UnpackEntries(full[:512+100]); err == nil {
+		t.Fatal("UnpackEntries accepted a truncated entry")
+	}
+
+	if _, err := PackDir(filepath.Join(t.TempDir(), "absent"), nil); err == nil {
+		t.Fatal("PackDir of a missing directory succeeded")
+	}
+	if err := UnpackDir(buf.Bytes(), t.TempDir()); err == nil {
+		t.Fatal("UnpackDir accepted a directory entry")
+	}
+	good, err := PackEntries([]Entry{{Name: "x", Data: []byte("x")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UnpackDir(good, filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Fatal("UnpackDir into a missing directory succeeded")
+	}
+	// An entry where the target already holds a directory cannot be written.
+	dst := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dst, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnpackDir(good, dst); err == nil || !strings.Contains(err.Error(), "entry x") {
+		t.Fatalf("UnpackDir over a directory: %v", err)
+	}
+	// An entry whose parent is a file cannot get its directory.
+	nested, err := PackEntries([]Entry{{Name: "x/y", Data: []byte("y")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dst, "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnpackDir(nested, dst); err == nil || !strings.Contains(err.Error(), "entry x/y") {
+		t.Fatalf("UnpackDir under a file: %v", err)
 	}
 }
