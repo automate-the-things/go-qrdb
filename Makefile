@@ -913,6 +913,15 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 test-sdk:
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
 
+# update-public-surface regenerates the public-surface golden files (SPEC row
+# public-surface-stability): the sdk/go exported API and the REST route table.
+# Their tests (in the sdk and api-keys unit legs) fail on any change until the
+# golden files are regenerated and committed.
+.PHONY: update-public-surface
+update-public-surface:
+	cd $(SDK_DIR) && QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 -run TestExportedAPI_MatchesGolden ./internal/apisurface/
+	QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 $(TAG_FLAG) -run TestRouteTable_MatchesGolden ./pkg/api/rest/
+
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness
 test-testutil-qrdbdharness: ## Run unit tests for the shared qrdbd test harness
