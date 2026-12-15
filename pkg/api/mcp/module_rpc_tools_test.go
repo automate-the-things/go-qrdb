@@ -35,6 +35,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
@@ -50,7 +51,8 @@ import (
 // in the global registry, as generated code registers its own at init:
 // mcpderive.v1.WidgetService (Get carries kv:get, Watch streams),
 // PublicService (Ping, no option, declared public by the module) and
-// BareService (Get, no option, not public).
+// BareService (Get, no option, not public) and EmptyService (Ping takes
+// google.protobuf.Empty, kv:get).
 const (
 	widgetGet   = "/mcpderive.v1.WidgetService/Get"
 	widgetWatch = "/mcpderive.v1.WidgetService/Watch"
@@ -85,7 +87,10 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 		Name:       proto.String("qrdb/mcpderive/v1/widget.proto"),
 		Package:    proto.String("mcpderive.v1"),
 		Syntax:     proto.String("proto3"),
-		Dependency: []string{qrdbv1.File_qrdb_v1_permission_proto.Path(), timestamppb.File_google_protobuf_timestamp_proto.Path()},
+		Dependency: []string{
+			qrdbv1.File_qrdb_v1_permission_proto.Path(), timestamppb.File_google_protobuf_timestamp_proto.Path(),
+			emptypb.File_google_protobuf_empty_proto.Path(),
+		},
 		EnumType: []*descriptorpb.EnumDescriptorProto{{
 			Name: proto.String("Color"),
 			Value: []*descriptorpb.EnumValueDescriptorProto{
@@ -132,6 +137,10 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 			}},
 			{Name: proto.String("PublicService"), Method: []*descriptorpb.MethodDescriptorProto{method("Ping", nil, false)}},
 			{Name: proto.String("BareService"), Method: []*descriptorpb.MethodDescriptorProto{method("Get", nil, false)}},
+			{Name: proto.String("EmptyService"), Method: []*descriptorpb.MethodDescriptorProto{{
+				Name: proto.String("Ping"), InputType: proto.String(".google.protobuf.Empty"),
+				OutputType: proto.String(".google.protobuf.Empty"), Options: permitted,
+			}}},
 		},
 	}
 	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
@@ -508,6 +517,49 @@ func TestModuleRPCTool_CallDecodesArgumentsAsTheRequest(t *testing.T) {
 	}
 	if got := toolText(t, res); got != `{"value":"w1@7"}` {
 		t.Fatalf("result = %s; want the protojson response", got)
+	}
+}
+
+// callRaw sends one raw tools/call message and returns its result.
+func callRaw(t *testing.T, s *Server, msg string) *mcpgo.CallToolResult {
+	t.Helper()
+	raw, err := json.Marshal(s.MCPServer().HandleMessage(context.Background(), []byte(msg)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Result *mcpgo.CallToolResult `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil || reply.Result == nil {
+		t.Fatalf("tools/call answered %s (%v)", raw, err)
+	}
+	return reply.Result
+}
+
+// TestModuleRPCTool_CallWithoutArgumentsMember proves a tools/call that
+// omits the optional arguments member, as a client calling a no-argument
+// tool sends it, runs an Empty-request method instead of decoding null.
+func TestModuleRPCTool_CallWithoutArgumentsMember(t *testing.T) {
+	ran := false
+	empty := &grpc.ServiceDesc{ServiceName: "mcpderive.v1.EmptyService", HandlerType: (*any)(nil), Methods: []grpc.MethodDesc{{
+		MethodName: "Ping",
+		Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+			if err := dec(&emptypb.Empty{}); err != nil {
+				return nil, err
+			}
+			ran = true
+			return &emptypb.Empty{}, nil
+		},
+	}}}
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0",
+		WithServiceModules([]apimodule.ServiceModule{&grpcOnlyModule{descs: []*grpc.ServiceDesc{empty}}}))
+	res := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_EmptyService_Ping"}}`)
+	if res.IsError || !ran || toolText(t, res) != `{}` {
+		t.Fatalf("call without arguments = %+v (handler ran %v); want the empty response", res, ran)
+	}
+	res = callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_EmptyService_Ping","arguments":[1]}}`)
+	if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
+		t.Fatalf("array arguments = %+v; want invalid_argument", res)
 	}
 }
 
