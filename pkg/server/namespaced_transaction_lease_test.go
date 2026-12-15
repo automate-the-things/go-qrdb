@@ -144,7 +144,6 @@ func TestNamespacedTransaction_LeaseWithoutOwnership(t *testing.T) {
 	}
 }
 
-
 // raftMissLeases is a Raft shard's lease service for a lease its lessor does
 // not hold: TimeToLive answers the lessor's *lease.NotFoundError inside a
 // *service.ReadError, as service.LeaseService does.
