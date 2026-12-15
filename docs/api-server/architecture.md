@@ -193,7 +193,7 @@ neither owns a verb neither registered. See
   re-registers the generated services on a connect server and calls each
   method handler with a nil gRPC interceptor, and the handler's peer carries no
   TLS state, so the one interceptor chain is skipped and the client
-  certificate is lost (vanguard v0.5.0, whose registrar takes no options:
+  certificate is lost (vanguard v0.6.0, whose registrar takes no options:
   interceptors belong to the connect server, a second chain). The framing is small and specified, so it is
   implemented in `pkg/api/grpcweb` over the gRPC server's own handler instead.
   Both behaviours are a reproducible probe, `test/vanguardprobe` (a module of

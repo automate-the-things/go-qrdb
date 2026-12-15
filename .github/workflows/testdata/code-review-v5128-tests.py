@@ -106,6 +106,13 @@ for glob, c, b in json.loads(os.environ["FAKE_ROUTES"]):
     if fnmatch.fnmatchcase(req, glob):
         code, body = c, b
         break
+# v5.21.0: a change no model reviews passes on a green CI Gate; green unless a route says otherwise.
+# v5.21.0: the commit status Code Review (CR_STATUS_SH) is accepted unless a route says otherwise.
+if body == '{"message":"no route"}' and "/statuses/" in path:
+    code, body = 201, "{}"
+if body == '{"message":"no route"}' and "/check-runs?check_name=CI%20Gate" in path:
+    code, body = 200, json.dumps({"check_runs": [{"id": 1, "name": "CI Gate", "app": {"slug": "github-actions"},
+                                                  "status": "completed", "conclusion": "success"}]})
 if out:
     open(out, "w").write(body)
 else:
@@ -188,7 +195,7 @@ def main():
     rest = re.sub(r"\n  supersede:\n.*?(?=\n  [a-z][a-z0-9-]*:\n)", "\n", src, flags=re.S).split("\njobs:\n", 1)[1]
     check(re.search(r"\n    needs:[^\n]*supersede", rest) is None and "needs.supersede" not in rest,
           "S7 nothing needs the job")
-    check("\n    needs: [scope, review]\n" in job(src, "gate"), "S8 the gate needs exactly scope and review")
+    check(re.search(r"\n    needs: \[scope, review(, runner)?\]\n", job(src, "gate")) is not None, "S8 the gate needs exactly scope and review (v5.20.0: and the route)")
     # v5.12.18: a workflow group came, but a `labeled` run stays out of
     # every shared group (v5.9.4); code-review-v51218-tests.py evaluates it.
     wg = re.search(r"^concurrency:\n  group: (.*)$", src, re.M)

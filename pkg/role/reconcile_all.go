@@ -155,6 +155,12 @@ func ReconcileAllTenants(ctx context.Context, roles RoleServicer, tenants Tenant
 			})
 		case rerr != nil:
 			report.Failed = append(report.Failed, FailedTenant{TenantID: info.ID, Error: rerr.Error()})
+			// A per-role refusal (a built-in name held under another id)
+			// comes with the report of the roles that did converge: keep
+			// it, so the caller sees both what changed and what was refused.
+			if tr != nil {
+				report.Tenants = append(report.Tenants, *tr)
+			}
 		case tr == nil:
 			report.Tenants = append(report.Tenants, ReconcileReport{TenantID: info.ID})
 		default:
