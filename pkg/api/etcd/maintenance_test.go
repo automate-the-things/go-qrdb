@@ -17,43 +17,101 @@
 package etcd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-func TestMaintenanceServer_Status_WithRevision(t *testing.T) {
-	mock := &mockMVCCKVServicer{
-		currentRevisionFn: func(_ context.Context) (int64, error) {
-			return 42, nil
+// statusNode is a host holding serving group 7 as replica 2, with an
+// unrelated group 9 beside it, whose Raft state reports term 6 and leader 3.
+func statusNode() *mockAdminServicer {
+	admin := nodeHolding(
+		quicraft.ShardInfo{ShardID: 9, ReplicaID: 5, Term: 40, LastApplied: 9000},
+		quicraft.ShardInfo{
+			ShardID:     7,
+			ReplicaID:   2,
+			Term:        4,
+			LastApplied: 321,
+			Nodes:       map[uint64]string{2: "a", 3: "b"},
+		},
+	)
+	admin.getShardStateFn = func(_ context.Context, shardID uint64) (*service.ShardStateResponse, error) {
+		if shardID != 7 {
+			return nil, fmt.Errorf("shard %d not asked for", shardID)
+		}
+		return &service.ShardStateResponse{ShardID: 7, Term: 6, LeaderID: 3, HasLeader: true}, nil
+	}
+	return admin
+}
+
+// keyspace returns an MVCC mock holding n keys "k0000".. with 10-byte values
+// at revision rev, honouring the start key, limit and pinned revision of each
+// Range the way the store does. It records the revisions Range was pinned to.
+func keyspace(n int, rev int64, pinned *[]int64) *mockMVCCKVServicer {
+	keys := make([]*kv.KeyValue, n)
+	for i := range keys {
+		keys[i] = &kv.KeyValue{Key: []byte(fmt.Sprintf("k%04d", i)), Value: bytes.Repeat([]byte("v"), 10)}
+	}
+	return &mockMVCCKVServicer{
+		rangeFn: func(_ context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			o := service.ApplyRangeOptions(opts)
+			*pinned = append(*pinned, o.Revision)
+			var out []*kv.KeyValue
+			for _, k := range keys {
+				if bytes.Compare(k.Key, start) >= 0 && bytes.Compare(k.Key, end) < 0 {
+					out = append(out, k)
+				}
+				if o.Limit > 0 && int64(len(out)) == o.Limit {
+					break
+				}
+			}
+			return out, int64(len(out)), rev, nil
 		},
 	}
+}
 
+func TestMaintenanceServer_Status_ServingGroupFields(t *testing.T) {
+	var pinned []int64
 	s := &maintenanceServer{
-		mvccSvc:   mock,
+		mvccSvc:   keyspace(3, 42, &pinned),
+		adminSvc:  statusNode(),
 		clusterID: 10,
 		memberID:  20,
+		shardID:   7,
 	}
 
 	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
 	if err != nil {
 		t.Fatalf("Status returned unexpected error: %v", err)
 	}
-	if resp == nil {
-		t.Fatal("Status returned nil response")
+	if resp.Version != ServerVersion || ServerVersion != "3.5.13" {
+		t.Errorf("Version = %q, want %q", resp.Version, "3.5.13")
 	}
-	if resp.Leader != 20 {
-		t.Errorf("Leader = %d, want 20", resp.Leader)
+	// Three keys of 5 bytes with 10-byte values.
+	if resp.DbSize != 45 || resp.DbSizeInUse != 45 {
+		t.Errorf("DbSize, DbSizeInUse = %d, %d, want 45, 45", resp.DbSize, resp.DbSizeInUse)
 	}
-	if resp.RaftIndex != 42 {
-		t.Errorf("RaftIndex = %d, want 42", resp.RaftIndex)
+	if resp.Leader != 3 {
+		t.Errorf("Leader = %d, want the group's leader 3", resp.Leader)
 	}
-	if resp.RaftTerm != 1 {
-		t.Errorf("RaftTerm = %d, want 1", resp.RaftTerm)
+	if resp.RaftTerm != 6 {
+		t.Errorf("RaftTerm = %d, want the group's current term 6", resp.RaftTerm)
+	}
+	if resp.RaftIndex != 321 || resp.RaftAppliedIndex != 321 {
+		t.Errorf("RaftIndex, RaftAppliedIndex = %d, %d, want 321, 321", resp.RaftIndex, resp.RaftAppliedIndex)
+	}
+	if resp.IsLearner {
+		t.Error("IsLearner = true for a voting replica")
 	}
 	if resp.Header == nil {
 		t.Fatal("response header is nil")
@@ -61,100 +119,131 @@ func TestMaintenanceServer_Status_WithRevision(t *testing.T) {
 	if resp.Header.ClusterId != 10 {
 		t.Errorf("Header.ClusterId = %d, want 10", resp.Header.ClusterId)
 	}
-	if resp.Header.MemberId != 20 {
-		t.Errorf("Header.MemberId = %d, want 20", resp.Header.MemberId)
+	if resp.Header.MemberId != 2 {
+		t.Errorf("Header.MemberId = %d, want the host's replica 2", resp.Header.MemberId)
 	}
 	if resp.Header.Revision != 42 {
 		t.Errorf("Header.Revision = %d, want 42", resp.Header.Revision)
 	}
+	if resp.Header.RaftTerm != 6 {
+		t.Errorf("Header.RaftTerm = %d, want 6", resp.Header.RaftTerm)
+	}
+}
+
+func TestMaintenanceServer_Status_NoLeader(t *testing.T) {
+	var pinned []int64
+	admin := statusNode()
+	admin.getShardStateFn = func(_ context.Context, _ uint64) (*service.ShardStateResponse, error) {
+		return &service.ShardStateResponse{ShardID: 7, Term: 6, LeaderID: 3, HasLeader: false}, nil
+	}
+	s := &maintenanceServer{mvccSvc: keyspace(0, 1, &pinned), adminSvc: admin, shardID: 7}
+
+	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status returned unexpected error: %v", err)
+	}
+	if resp.Leader != 0 {
+		t.Errorf("Leader = %d, want 0 while the group has no leader", resp.Leader)
+	}
+	if resp.DbSize != 0 {
+		t.Errorf("DbSize = %d, want 0 for an empty database", resp.DbSize)
+	}
+}
+
+func TestMaintenanceServer_Status_Observer(t *testing.T) {
+	var pinned []int64
+	admin := statusNode()
+	base := admin.statusFn
+	admin.statusFn = func(ctx context.Context) (*service.StatusInfo, error) {
+		info, err := base(ctx)
+		if err != nil {
+			return nil, err
+		}
+		info.Shards[1].IsObserver = true
+		return info, nil
+	}
+	s := &maintenanceServer{mvccSvc: keyspace(1, 1, &pinned), adminSvc: admin, shardID: 7}
+
+	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status returned unexpected error: %v", err)
+	}
+	if !resp.IsLearner {
+		t.Error("IsLearner = false for an observer replica")
+	}
+}
+
+// TestMaintenanceServer_Status_SizePagesAtOneRevision checks that a database
+// larger than one page is summed across pages, each read after the first
+// pinned to the first read's revision.
+func TestMaintenanceServer_Status_SizePagesAtOneRevision(t *testing.T) {
+	var pinned []int64
+	n := 2*dbSizePage + 17
+	s := &maintenanceServer{mvccSvc: keyspace(n, 99, &pinned), adminSvc: statusNode(), shardID: 7}
+
+	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status returned unexpected error: %v", err)
+	}
+	if want := int64(n * 15); resp.DbSize != want {
+		t.Errorf("DbSize = %d, want %d", resp.DbSize, want)
+	}
+	if len(pinned) != 3 {
+		t.Fatalf("Range calls = %d, want 3", len(pinned))
+	}
+	if pinned[0] != 0 || pinned[1] != 99 || pinned[2] != 99 {
+		t.Errorf("pinned revisions = %v, want [0 99 99]", pinned)
+	}
+}
+
+func TestMaintenanceServer_Status_NoServingGroup(t *testing.T) {
+	var pinned []int64
+	s := &maintenanceServer{mvccSvc: keyspace(1, 1, &pinned), adminSvc: statusNode()}
+	_, err := s.Status(context.Background(), &pb.StatusRequest{})
+	wantCode(t, err, codes.Unavailable)
+}
+
+func TestMaintenanceServer_Status_GroupNotHeld(t *testing.T) {
+	var pinned []int64
+	s := &maintenanceServer{mvccSvc: keyspace(1, 1, &pinned), adminSvc: statusNode(), shardID: 8}
+	_, err := s.Status(context.Background(), &pb.StatusRequest{})
+	wantCode(t, err, codes.Unavailable)
+}
+
+func TestMaintenanceServer_Status_NilAdminService(t *testing.T) {
+	var pinned []int64
+	s := &maintenanceServer{mvccSvc: keyspace(1, 1, &pinned), shardID: 7}
+	_, err := s.Status(context.Background(), &pb.StatusRequest{})
+	wantCode(t, err, codes.Unavailable)
+}
+
+func TestMaintenanceServer_Status_ShardStateError(t *testing.T) {
+	var pinned []int64
+	admin := statusNode()
+	admin.getShardStateFn = func(_ context.Context, _ uint64) (*service.ShardStateResponse, error) {
+		return nil, errors.New("shard stopping")
+	}
+	s := &maintenanceServer{mvccSvc: keyspace(1, 1, &pinned), adminSvc: admin, shardID: 7}
+	_, err := s.Status(context.Background(), &pb.StatusRequest{})
+	wantCode(t, err, codes.Unavailable)
 }
 
 func TestMaintenanceServer_Status_NilMVCCSvc(t *testing.T) {
-	s := &maintenanceServer{
-		mvccSvc:   nil,
-		clusterID: 10,
-		memberID:  20,
-	}
-
-	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
-	if err != nil {
-		t.Fatalf("Status with nil mvccSvc returned unexpected error: %v", err)
-	}
-	if resp == nil {
-		t.Fatal("Status returned nil response")
-	}
-	if resp.RaftIndex != 0 {
-		t.Errorf("RaftIndex = %d, want 0 when mvccSvc is nil", resp.RaftIndex)
-	}
-	if resp.Leader != 20 {
-		t.Errorf("Leader = %d, want 20", resp.Leader)
-	}
+	s := &maintenanceServer{adminSvc: statusNode(), shardID: 7}
+	_, err := s.Status(context.Background(), &pb.StatusRequest{})
+	wantCode(t, err, codes.Unavailable)
 }
 
-func TestMaintenanceServer_Status_RevisionError(t *testing.T) {
-	mock := &mockMVCCKVServicer{
-		currentRevisionFn: func(_ context.Context) (int64, error) {
-			return 0, errors.New("storage error")
+func TestMaintenanceServer_Status_RangeError(t *testing.T) {
+	mvcc := &mockMVCCKVServicer{
+		rangeFn: func(_ context.Context, _, _ []byte, _ ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			return nil, 0, 0, errors.New("storage error")
 		},
 	}
-
-	s := &maintenanceServer{
-		mvccSvc:   mock,
-		clusterID: 10,
-		memberID:  20,
-	}
-
-	// Status ignores the error from CurrentRevision and uses rev=0.
+	s := &maintenanceServer{mvccSvc: mvcc, adminSvc: statusNode(), shardID: 7}
 	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
-	if err != nil {
-		t.Fatalf("Status returned unexpected error: %v", err)
-	}
-	if resp.RaftIndex != 0 {
-		t.Errorf("RaftIndex = %d, want 0 when CurrentRevision errors", resp.RaftIndex)
-	}
-}
-
-func TestMaintenanceServer_Status_ZeroRevision(t *testing.T) {
-	mock := &mockMVCCKVServicer{
-		currentRevisionFn: func(_ context.Context) (int64, error) {
-			return 0, nil
-		},
-	}
-
-	s := &maintenanceServer{
-		mvccSvc:   mock,
-		clusterID: 5,
-		memberID:  15,
-	}
-
-	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
-	if err != nil {
-		t.Fatalf("Status returned unexpected error: %v", err)
-	}
-	if resp.RaftIndex != 0 {
-		t.Errorf("RaftIndex = %d, want 0", resp.RaftIndex)
-	}
-}
-
-func TestMaintenanceServer_Status_LargeRevision(t *testing.T) {
-	mock := &mockMVCCKVServicer{
-		currentRevisionFn: func(_ context.Context) (int64, error) {
-			return 999999, nil
-		},
-	}
-
-	s := &maintenanceServer{
-		mvccSvc:   mock,
-		clusterID: 1,
-		memberID:  2,
-	}
-
-	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
-	if err != nil {
-		t.Fatalf("Status returned unexpected error: %v", err)
-	}
-	if resp.RaftIndex != 999999 {
-		t.Errorf("RaftIndex = %d, want 999999", resp.RaftIndex)
+	if err == nil {
+		t.Fatalf("Status with a failing read returned %v, want an error", resp)
 	}
 }
 

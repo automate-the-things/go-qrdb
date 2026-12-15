@@ -130,6 +130,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-delegation-policies** — tenant detail manages delegation policies — [#1896](../../issues/1896), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **invitation-reissue-supersedes** — re-inviting a pending account supersedes every earlier token in one guarded write (`invite.Store.Reissue`); activation recorded apart from redemption — [#1196](../../issues/1196), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **role-grant-rule** — a grantor may grant only permissions it holds (`*role.GrantExceedsHolderError`) — [#1279](../../issues/1279), [docs/identity-rbac/architecture.md](docs/identity-rbac/architecture.md#the-grant-rule) — done
+- **webui-role-reconcile** — the roles page reconciles built-in roles — [#1893](../../issues/1893), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **tenant-barrier-signed-init** — a two-phase signed tenant barrier init for a first admin's key that signs away from the node; consumer go-quicbaas #1814 — [#1213](../../issues/1213), PR [#1402](../../pulls/1402), [docs/multi-tenancy/api.md](docs/multi-tenancy/api.md#signed-barrier-init-a-first-admins-key-that-signs-elsewhere) — done
 - **seal-quiesce** — sealing an at-rest barrier quiesces the encrypted stores under it, then refuses new work with `ErrBarrierSealed` — PR [#1403](../../pulls/1403), [docs/barrier-seal/](docs/barrier-seal/) — done
 - **kv-versions** — a caller reads a key's version, the number a transaction's `version` compare reads; transaction branches answer gets and ranges inside the transaction — [#1212](../../issues/1212), [docs/key-value/](docs/key-value/) — done
@@ -148,7 +149,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-role-reconcile** — the roles page reconciles built-in roles — [#1893](../../issues/1893), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance`; it never gates a release — [#1708](../../issues/1708) — in progress
 - **tenant-agent-role** — a built-in, tenant-scoped `tenant-agent` role for a Tenant Agent principal with least-privilege grants within its one tenant (go-quicbaas #2462) — [#1877](../../issues/1877), [docs/identity-rbac/](docs/identity-rbac/) — in progress

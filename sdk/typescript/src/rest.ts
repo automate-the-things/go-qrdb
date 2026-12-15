@@ -216,6 +216,8 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
     PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
@@ -371,6 +373,12 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    reconcileAllTenantsRolesFromWire,
+    reconcileRolesFromWire,
+    type ReconcileAllTenantsRolesWire,
+    type ReconcileRolesWire,
+} from './role-reconcile-wire.js';
 import {
     addUserAuthFactorResultFromWire,
     addUserAuthFactorWire,
@@ -2501,6 +2509,22 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
+            },
+            reconcileBuiltIn: async (tenantId?: string): Promise<ReconcileRolesResponse> => {
+                this.ensureConnected();
+                const wire = await this.fetchJSON<ReconcileRolesWire>('/roles/reconcile', {
+                    method: 'POST',
+                    ...jsonBody(tenantId ? { tenantId } : {}),
+                });
+                return reconcileRolesFromWire(wire);
+            },
+            reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
+                this.ensureConnected();
+                const wire = await this.fetchJSON<ReconcileAllTenantsRolesWire>(
+                    '/roles/reconcile/all-tenants',
+                    { method: 'POST', ...jsonBody({}) },
+                );
+                return reconcileAllTenantsRolesFromWire(wire);
             },
             listOwnPermissions: async (): Promise<PermissionInfo[]> => {
                 this.ensureConnected();

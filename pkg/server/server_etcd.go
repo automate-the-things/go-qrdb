@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -95,6 +96,11 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 	if s.adminSvc != nil {
 		opts = append(opts, etcd.WithAdmin(s.adminSvc))
 	}
+	group, err := etcdServingGroup(reg, owner, dbName, db.ShardID())
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, etcd.WithServingGroup(group))
 
 	srv := etcd.NewServer(dbName, cfg.ListenAddr, opts...)
 	if err := srv.Start(); err != nil {
@@ -134,6 +140,48 @@ func etcdScopedServices(reg service.Registry, owner, db string) ([]etcd.ServerOp
 		return nil, err
 	}
 	return opts, nil
+}
+
+// etcdServingGroup returns the Raft group whose store serves db, found the
+// way a data-plane request finds it: a raft-isolated tenant's database is
+// its own dedicated group (issued, its catalog record's ShardID), and a database on the shared
+// store is the system group (shard.ShardKV) that replicates that store,
+// whatever backend its catalog record names. A database served from a store
+// on one node only has no Raft group, so it returns 0 and Status and
+// MemberList refuse with Unavailable.
+func etcdServingGroup(reg service.Registry, owner, dbName string, issued uint64) (uint64, error) {
+	placed, ok := reg.(storePlacementResolver)
+	if !ok {
+		return 0, nil
+	}
+	where, err := placed.storePlacement(owner, dbName)
+	if err != nil {
+		return 0, err
+	}
+	switch where {
+	case service.StorePlacementShard:
+		return issued, nil
+	case service.StorePlacementShared:
+		return shard.ShardKV, nil
+	default:
+		return 0, nil
+	}
+}
+
+// storePlacementResolver reports where a (tenant, database) pair's store
+// lives, resolved exactly as a data-plane request for it is resolved.
+type storePlacementResolver interface {
+	storePlacement(tenantID, db string) (service.StorePlacement, error)
+}
+
+// storePlacement resolves (tenantID, db) as every data-plane view does and
+// reports the placement of the store that serves it.
+func (r *restServiceRegistry) storePlacement(tenantID, db string) (service.StorePlacement, error) {
+	svcs, err := r.resolve(tenantID, db)
+	if err != nil {
+		return "", err
+	}
+	return svcs.Placement, nil
 }
 
 // isCapabilityRefusal reports whether err is the registry's "this database

@@ -1901,6 +1901,9 @@ func (e *MVCCEngine) handleTransaction(s *mvcc.Store, lr *lease.Lessor, batch st
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
+	if txn.Flags&protocol.CmdFlagTxnExtended != 0 {
+		return e.handleTxnExtended(s, lr, batch, &txn)
+	}
 	// Both sides: the write ops a branch would stage, AND the compares that
 	// decide which branch runs. pkg/store's PebbleStateMachine already
 	// refused the op side; this engine refused neither until this fix -- a
@@ -2014,6 +2017,332 @@ func (e *MVCCEngine) handleTransaction(s *mvcc.Store, lr *lease.Lessor, batch st
 		return sm.Result{}, nil, err
 	}
 	return sm.Result{Value: uint64(rev), Data: data}, notifs, nil
+}
+
+// txnStep is one op of an extended transaction's selected branch, planned
+// before anything is staged. A delete carries the live keys it removes, in
+// key order; a nested transaction carries its own plan.
+type txnStep struct {
+	op     protocol.DecodedOp
+	keys   [][]byte
+	nested *txnPlan
+}
+
+// txnPlan is one level of an extended transaction: which branch its compares
+// chose and the steps of that branch.
+type txnPlan struct {
+	succeeded bool
+	steps     []txnStep
+}
+
+// handleTxnExtended applies an extended transaction entry
+// (protocol.CmdFlagTxnExtended): ranged gets and deletes, puts with a lease,
+// range_end and lease compares, nested branches and per-op prev_kv. Every
+// compare, nested ones included, is decided against the state before the
+// entry; every write is staged at one revision; the reply answers every op
+// (protocol.EncodeTxnResult). Nothing is staged until every refusal check has
+// passed, as in handleTransaction.
+func (e *MVCCEngine) handleTxnExtended(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, txn *protocol.DecodedTransaction) (sm.Result, []Notification, error) {
+	allCompares, allOps := txnTreeKeys(txn)
+	if res, refused := statemachine.ReservedKeyRefusal(allOps...); refused {
+		return res, nil, nil
+	}
+	if res, refused := statemachine.ReservedKeyRefusal(allCompares...); refused {
+		return res, nil, nil
+	}
+	if verr := vector.RefuseForgedKeys(allCompares...); verr != nil {
+		return sm.Result{}, nil, verr
+	}
+
+	cur := s.CurrentRevision()
+	plan, err := planTxn(s, batch, cur, txn, map[string]bool{})
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	flat := plan.flatten(nil)
+	if verr := validateTxnOps(flat); verr != nil {
+		return sm.Result{}, nil, verr
+	}
+	if verr := vector.RefuseForgedKeys(statemachine.OpKeys(flat)...); verr != nil {
+		return sm.Result{}, nil, verr
+	}
+	if res, refused := statemachine.OpsLeaseRefusal(lr, flat); refused {
+		return res, nil, nil
+	}
+	if verr := checkUniqueForOps(batch, e.indexes, e.indexFields, e.indexScopes, flat, txn.Flags, mvccPriorValueReader(s, batch)); verr != nil {
+		if res, handled, err := asAppErrResult(verr); handled {
+			return res, nil, err
+		}
+		return sm.Result{}, nil, verr
+	}
+
+	rev := cur + 1
+	// A prev_kv write answers the value it replaces, so the reply budget
+	// charges it as a read of that key just before the write.
+	if res, refused, err := txnReadRefusal(s, batch, rev, withPrevKVReads(flat)); err != nil || refused {
+		return res, nil, err
+	}
+	var notifs []Notification
+	result, wrote, err := e.applyTxnPlan(s, lr, batch, rev, txn.Flags, plan, &notifs)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	if wrote {
+		s.SetRevision(rev)
+	} else {
+		rev = s.CurrentRevision()
+	}
+	data, err := protocol.EncodeTxnResult(result)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	return sm.Result{Value: uint64(rev), Data: data}, notifs, nil
+}
+
+// txnTreeKeys returns the compare keys and op keys of a transaction and of
+// every nested transaction in either branch.
+func txnTreeKeys(txn *protocol.DecodedTransaction) (compares, ops [][]byte) {
+	compares = append(compares, statemachine.CompareKeys(txn.Compares)...)
+	for _, branch := range [][]protocol.DecodedOp{txn.SuccessOps, txn.FailureOps} {
+		for _, op := range branch {
+			if op.Type == protocol.OpMVCCTxn {
+				if op.Txn != nil {
+					c, o := txnTreeKeys(op.Txn)
+					compares = append(compares, c...)
+					ops = append(ops, o...)
+				}
+				continue
+			}
+			ops = append(ops, op.Key)
+		}
+	}
+	return compares, ops
+}
+
+// planTxn decides a transaction's branch, and recursively its nested
+// transactions' branches, against the state at revision cur, and resolves
+// each delete to the live keys it removes. overlay records the keys earlier
+// steps of the entry put (true) or deleted (false).
+func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.DecodedTransaction, overlay map[string]bool) (*txnPlan, error) {
+	plan := &txnPlan{succeeded: true}
+	for _, dc := range txn.Compares {
+		ok, err := evaluateTxnCompare(s, batch, cur, dc)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			plan.succeeded = false
+			break
+		}
+	}
+	ops := txn.FailureOps
+	if plan.succeeded {
+		ops = txn.SuccessOps
+	}
+	plan.steps = make([]txnStep, len(ops))
+	for i, op := range ops {
+		step := txnStep{op: op}
+		switch op.Type {
+		case protocol.OpMVCCTxn:
+			// The extended decoder fills op.Txn for every OpMVCCTxn or
+			// rejects the command, so a nested op always has its transaction.
+			nested, err := planTxn(s, batch, cur, op.Txn, overlay)
+			if err != nil {
+				return nil, err
+			}
+			step.nested = nested
+		case protocol.OpMVCCDelete:
+			keys, err := txnDeleteKeys(s, batch, cur, op, overlay)
+			if err != nil {
+				return nil, err
+			}
+			for _, k := range keys {
+				overlay[string(k)] = false
+			}
+			step.keys = keys
+		case protocol.OpMVCCPut:
+			overlay[string(op.Key)] = true
+		}
+		plan.steps[i] = step
+	}
+	return plan, nil
+}
+
+// evaluateTxnCompare decides one compare at revision cur. A range compare
+// holds when every visible key in [key, range_end) satisfies it; an empty
+// range compares as one absent key (every field 0).
+func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protocol.DecodedCompare) (bool, error) {
+	cmp := decodedCompareToService(dc)
+	if len(dc.RangeEnd) == 0 {
+		kvResult, err := getInBatchAllowingAbsence(s, batch, dc.Key)
+		if err != nil {
+			return false, err
+		}
+		return mvcc.Evaluate(&cmp, kvResult), nil
+	}
+	kvs, err := visibleRange(s, batch, cur, dc.Key, dc.RangeEnd)
+	if err != nil {
+		return false, err
+	}
+	if len(kvs) == 0 {
+		return mvcc.Evaluate(&cmp, nil), nil
+	}
+	for _, kvResult := range kvs {
+		if !mvcc.Evaluate(&cmp, kvResult) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// visibleRange reads [key, end) at rev without the reserved and forged keys
+// no caller may see.
+func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte) ([]*service.KeyValue, error) {
+	kvs, _, _, err := s.RangeInBatchAt(batch, rev, key, end)
+	if err != nil {
+		return nil, err
+	}
+	visible := kvs[:0]
+	for _, e := range kvs {
+		if statemachine.IsReservedKey(e.Key) || vector.IsForgedKey(e.Key) {
+			continue
+		}
+		visible = append(visible, e)
+	}
+	return visible, nil
+}
+
+// txnDeleteKeys resolves a delete to the live keys it removes, in key order:
+// the keys live at cur, as changed by the entry's earlier steps (overlay). An
+// absent key deletes nothing.
+func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.DecodedOp, overlay map[string]bool) ([][]byte, error) {
+	if len(op.RangeEnd) == 0 {
+		if live, ok := overlay[string(op.Key)]; ok {
+			if live {
+				return [][]byte{op.Key}, nil
+			}
+			return nil, nil
+		}
+		kvResult, err := getInBatchAllowingAbsence(s, batch, op.Key)
+		if err != nil || kvResult == nil {
+			return nil, err
+		}
+		return [][]byte{op.Key}, nil
+	}
+	kvs, err := visibleRange(s, batch, cur, op.Key, op.RangeEnd)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]bool, len(kvs))
+	for _, kvResult := range kvs {
+		live[string(kvResult.Key)] = true
+	}
+	for k, isLive := range overlay {
+		kb := []byte(k)
+		if bytes.Compare(kb, op.Key) >= 0 && bytes.Compare(kb, op.RangeEnd) < 0 {
+			live[k] = isLive
+		}
+	}
+	keys := make([][]byte, 0, len(live))
+	for k, isLive := range live {
+		if isLive {
+			keys = append(keys, []byte(k))
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i], keys[j]) < 0 })
+	return keys, nil
+}
+
+// flatten lists the ops the plan stages and reads, in order, with each
+// delete as one single-key delete per live key and nested plans inlined.
+func (p *txnPlan) flatten(out []protocol.DecodedOp) []protocol.DecodedOp {
+	for _, step := range p.steps {
+		switch {
+		case step.nested != nil:
+			out = step.nested.flatten(out)
+		case step.op.Type == protocol.OpMVCCDelete:
+			for _, k := range step.keys {
+				out = append(out, protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: k, Flags: step.op.Flags})
+			}
+		default:
+			out = append(out, step.op)
+		}
+	}
+	return out
+}
+
+// withPrevKVReads inserts, before each prev_kv write, a read of its key, so
+// the reply budget charges the value the write answers.
+func withPrevKVReads(flat []protocol.DecodedOp) []protocol.DecodedOp {
+	out := make([]protocol.DecodedOp, 0, len(flat))
+	for _, op := range flat {
+		if op.Type != protocol.OpMVCCRange && op.Flags&protocol.OpFlagPrevKV != 0 {
+			out = append(out, protocol.DecodedOp{Type: protocol.OpMVCCRange, Key: op.Key})
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+// applyTxnPlan stages a planned branch at rev and answers each of its ops.
+func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, rev int64, flags byte, plan *txnPlan, notifs *[]Notification) (*protocol.TxnResult, bool, error) {
+	result := &protocol.TxnResult{Succeeded: plan.succeeded, Ops: make([]protocol.TxnOpResult, len(plan.steps))}
+	wrote := false
+	for i, step := range plan.steps {
+		answer := &result.Ops[i]
+		prevKV := step.op.Flags&protocol.OpFlagPrevKV != 0
+		switch {
+		case step.nested != nil:
+			nested, nestedWrote, err := e.applyTxnPlan(s, lr, batch, rev, flags, step.nested, notifs)
+			if err != nil {
+				return nil, false, err
+			}
+			answer.Txn = nested
+			wrote = wrote || nestedWrote
+		case step.op.Type == protocol.OpMVCCRange:
+			read, err := txnRead(s, batch, rev, step.op)
+			if err != nil {
+				return nil, false, err
+			}
+			answer.Kvs, answer.Count = read.Kvs, read.Count
+		case step.op.Type == protocol.OpMVCCDelete:
+			for _, k := range step.keys {
+				if prevKV {
+					prev, err := getInBatchAllowingAbsence(s, batch, k)
+					if err != nil {
+						return nil, false, err
+					}
+					if prev != nil {
+						answer.PrevKvs = append(answer.PrevKvs, prev)
+					}
+				}
+				opNotifs, err := e.executeDecodedOpWithNotify(s, lr, batch, protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: k}, rev, flags)
+				if err != nil {
+					return nil, false, err
+				}
+				*notifs = append(*notifs, opNotifs...)
+				answer.Deleted++
+				wrote = true
+			}
+		default:
+			if prevKV {
+				prev, err := getInBatchAllowingAbsence(s, batch, step.op.Key)
+				if err != nil {
+					return nil, false, err
+				}
+				if prev != nil {
+					answer.PrevKvs = []*service.KeyValue{prev}
+				}
+			}
+			opNotifs, err := e.executeDecodedOpWithNotify(s, lr, batch, step.op, rev, flags)
+			if err != nil {
+				return nil, false, err
+			}
+			*notifs = append(*notifs, opNotifs...)
+			wrote = true
+		}
+	}
+	return result, wrote, nil
 }
 
 // hasDecodedRead reports whether ops holds a read, so a transaction without
@@ -2680,6 +3009,8 @@ func decodedCompareToService(dc protocol.DecodedCompare) service.Compare {
 		CreateRevision: dc.CreateRevision,
 		ModRevision:    dc.ModRevision,
 		Value:          dc.Value,
+		Lease:          dc.Lease,
+		RangeEnd:       dc.RangeEnd,
 	}
 }
 

@@ -44,6 +44,7 @@ type mockQuicraftHost struct {
 	syncGetShardMembershipFn func(ctx context.Context, shardID uint64) (*quicraft.Membership, error)
 	requestSnapshotFn        func(ctx context.Context, shardID uint64, opt quicraft.SnapshotOption) (*quicraft.RequestState, error)
 	isShardJoiningFn         func(shardID uint64) bool
+	leaderIDAndTermFn        func(shardID uint64) (uint64, uint64, bool, error)
 }
 
 func (m *mockQuicraftHost) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
@@ -106,6 +107,15 @@ func (m *mockQuicraftHost) IsShardJoining(shardID uint64) bool {
 // adapter's leader wait.
 func (m *mockQuicraftHost) LeaderID(uint64) (uint64, bool, error) {
 	return 1, true, nil
+}
+
+// LeaderIDAndTerm answers with leaderIDAndTermFn. Without one it reports
+// what a host says for a shard that has held no election: no leader, term 0.
+func (m *mockQuicraftHost) LeaderIDAndTerm(shardID uint64) (uint64, uint64, bool, error) {
+	if m.leaderIDAndTermFn != nil {
+		return m.leaderIDAndTermFn(shardID)
+	}
+	return 0, 0, false, nil
 }
 
 // newTestHostAdapter creates a hostAdapter with a mock inner host.
@@ -362,6 +372,7 @@ func TestHostAdapter_ReadWithConsistency_StrongError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestHostAdapter_GetShardRaftState_Success(t *testing.T) {
+	var termShard uint64
 	mock := &mockQuicraftHost{
 		syncGetShardMembershipFn: func(_ context.Context, _ uint64) (*quicraft.Membership, error) {
 			return &quicraft.Membership{
@@ -369,12 +380,35 @@ func TestHostAdapter_GetShardRaftState_Success(t *testing.T) {
 				Nodes:          map[uint64]string{1: "127.0.0.1:63001"},
 			}, nil
 		},
+		leaderIDAndTermFn: func(shardID uint64) (uint64, uint64, bool, error) {
+			termShard = shardID
+			return 1, 7, true, nil
+		},
 	}
 	adapter := newTestHostAdapter(mock)
 
 	ccIndex, term, err := adapter.GetShardRaftState(1)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(42), ccIndex)
+	assert.Equal(t, uint64(7), term, "term is the host's current term")
+	assert.Equal(t, uint64(1), termShard, "term read for the asked shard")
+}
+
+func TestHostAdapter_GetShardRaftState_TermError(t *testing.T) {
+	sentinel := errors.New("shard not on this host")
+	mock := &mockQuicraftHost{
+		syncGetShardMembershipFn: func(_ context.Context, _ uint64) (*quicraft.Membership, error) {
+			return &quicraft.Membership{ConfigChangeID: 42}, nil
+		},
+		leaderIDAndTermFn: func(uint64) (uint64, uint64, bool, error) {
+			return 0, 0, false, sentinel
+		},
+	}
+	adapter := newTestHostAdapter(mock)
+
+	ccIndex, term, err := adapter.GetShardRaftState(3)
+	require.ErrorIs(t, err, sentinel)
+	assert.Equal(t, uint64(0), ccIndex)
 	assert.Equal(t, uint64(0), term)
 }
 
