@@ -20,9 +20,12 @@
 package etcd
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -45,6 +48,17 @@ type Server struct {
 	listener   net.Listener
 	logger     *slog.Logger
 	opts       serverOptions
+	// stopGrace bounds how long Stop lets in-flight RPCs finish; NewServer
+	// sets it to defaultStopGrace.
+	stopGrace time.Duration
+	// stopWork ends the work an RPC hands off beyond its own life (the
+	// Maintenance size walk), so none of it outlives Stop against a store
+	// that may be closing. Start sets both; Stop calls stopWork.
+	work     context.Context
+	stopWork context.CancelFunc
+	// served is closed when the goroutine Start runs Serve on has
+	// returned: Serve has then closed every socket it holds on the address.
+	served chan struct{}
 }
 
 // serverOptions holds optional dependencies injected via ServerOption.
@@ -52,7 +66,7 @@ type serverOptions struct {
 	tlsConfig *tls.Config
 	clusterID uint64
 	memberID  uint64
-	raftTerm  uint64
+	shardID   uint64
 	mvccSvc   service.MVCCKVServicer
 	txSvc     service.TransactionServicer
 	watchSvc  service.WatchServicer
@@ -94,9 +108,12 @@ func WithMemberID(id uint64) ServerOption {
 	return func(o *serverOptions) { o.memberID = id }
 }
 
-// WithRaftTerm sets the Raft term used in response headers.
-func WithRaftTerm(term uint64) ServerOption {
-	return func(o *serverOptions) { o.raftTerm = term }
+// WithServingGroup names the Raft group (shard) that serves the database.
+// Maintenance.Status reports that group's current term, applied index and
+// leader, and Cluster.MemberList lists its members; without it both refuse
+// with Unavailable rather than report a value that is not the group's.
+func WithServingGroup(shardID uint64) ServerOption {
+	return func(o *serverOptions) { o.shardID = shardID }
 }
 
 // WithMVCC configures the MVCC key-value service.
@@ -124,13 +141,21 @@ func WithAdmin(svc service.AdminServicer) ServerOption {
 	return func(o *serverOptions) { o.adminSvc = svc }
 }
 
+// mvccLeaderCheck answers a require-leader watch from the Raft group
+// behind svc; a missing service, or one that cannot say, has no leader to
+// vouch for the stream.
+func mvccLeaderCheck(svc service.MVCCKVServicer) func(context.Context) bool {
+	return func(context.Context) bool { return service.ReportsLeader(svc) }
+}
+
 // NewServer creates a new etcd-compatible gRPC server for the named
 // database. The server does not start until Start() is called.
 func NewServer(dbName, addr string, opts ...ServerOption) *Server {
 	s := &Server{
-		addr:   addr,
-		dbName: dbName,
-		logger: slog.Default(),
+		addr:      addr,
+		dbName:    dbName,
+		logger:    slog.Default(),
+		stopGrace: defaultStopGrace,
 	}
 	for _, opt := range opts {
 		opt(&s.opts)
@@ -194,6 +219,7 @@ func (s *Server) Start() error {
 			mvccSvc:   s.opts.mvccSvc,
 			clusterID: s.opts.clusterID,
 			memberID:  s.opts.memberID,
+			hasLeader: mvccLeaderCheck(s.opts.mvccSvc),
 		}
 		pb.RegisterWatchServer(s.grpcServer, watchSrv)
 	}
@@ -207,21 +233,29 @@ func (s *Server) Start() error {
 			adminSvc:  s.opts.adminSvc,
 			clusterID: s.opts.clusterID,
 			memberID:  s.opts.memberID,
+			shardID:   s.opts.shardID,
 		}
 		pb.RegisterClusterServer(s.grpcServer, clusterSrv)
 	}
 
 	// Register etcd Maintenance service.
+	s.work, s.stopWork = context.WithCancel(context.Background())
 	maintenanceSrv := &maintenanceServer{
+		work:      s.work,
 		adminSvc:  s.opts.adminSvc,
 		mvccSvc:   s.opts.mvccSvc,
 		clusterID: s.opts.clusterID,
 		memberID:  s.opts.memberID,
+		shardID:   s.opts.shardID,
 	}
 	pb.RegisterMaintenanceServer(s.grpcServer, maintenanceSrv)
 
+	served := make(chan struct{})
+	s.served = served
+	gs := s.grpcServer
 	go func() {
-		if err := s.grpcServer.Serve(lis); err != nil {
+		defer close(served)
+		if err := gs.Serve(lis); err != nil {
 			s.logger.Error("etcd server error", "database", s.dbName, "error", err)
 		}
 	}()
@@ -238,12 +272,68 @@ func (s *Server) admissionChains() (grpc.UnaryServerInterceptor, grpc.StreamServ
 		grpcapi.ChainStreamServerInterceptors(grpcapi.ClientLimitStreamInterceptor(s.opts.clientLimit), s.streamAuthorize)
 }
 
-// Stop gracefully shuts down the etcd gRPC server.
+// defaultStopGrace bounds how long Stop lets in-flight RPCs finish before it
+// ends them. A Watch or LeaseKeepAlive stream never finishes on its own, so an
+// unbounded GracefulStop would hang a release or a disable of the database's
+// etcd listener for as long as one client keeps a stream open.
+const defaultStopGrace = 5 * time.Second
+
+// Stop shuts down the etcd gRPC server: it stops accepting, lets in-flight
+// RPCs finish for up to the server's stop grace, then ends whatever is still
+// open (the clients' Watch and LeaseKeepAlive streams above all). Ending an
+// RPC once the grace has passed cuts unary RPCs too, a Txn included: its
+// client sees the call fail, while a write already proposed to Raft still
+// commits or not on its own, exactly as when a client's connection drops.
+// Stop also ends the work the server's RPCs handed off (the Maintenance size
+// walk), which never outlives the server.
 func (s *Server) Stop() {
+	if s.stopWork != nil {
+		s.stopWork()
+	}
 	if s.grpcServer != nil {
-		s.grpcServer.GracefulStop()
+		stopGRPCServer(s.grpcServer, s.stopGrace)
+	}
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has handed it to gRPC finds no listener for
+	// GracefulStop to close: the port would stay bound until Serve runs,
+	// and a Start on the same address right after Stop would fail with
+	// "address already in use". Closing it here frees the port before Stop
+	// returns; a listener gRPC already closed reports net.ErrClosed.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			s.logger.Warn("etcd listener close", "database", s.dbName, "error", err)
+		}
+		s.listener = nil
+	}
+	// A Serve that starts while Stop runs finds the server stopped and
+	// closes the listener itself. The Close above then sees a listener
+	// already closing and returns at once, before the Serve goroutine's
+	// close of the socket has finished, so the address could still be
+	// bound when Stop returned. Waiting for Serve to return waits for
+	// that close: Serve returns only after every socket it holds is shut.
+	if s.served != nil {
+		<-s.served
 	}
 	s.logger.Info("etcd server stopped", "database", s.dbName)
+}
+
+// stopGRPCServer gracefully stops gs, and forcibly once grace has passed:
+// Stop closes every connection, which ends every stream GracefulStop waits
+// on, so the graceful stop returns too.
+func stopGRPCServer(gs *grpc.Server, grace time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		gs.GracefulStop()
+		close(done)
+	}()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		gs.Stop()
+		<-done
+	}
 }
 
 // Addr returns the listener address, or the configured address if

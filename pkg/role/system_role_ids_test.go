@@ -42,6 +42,21 @@ func TestSystemRoleIDs_EverySystemRoleMapsToItsCanonicalID(t *testing.T) {
 	}
 }
 
+// TestSystemRoleIDs_IncludesTenantAgent: the tenant-agent name maps to its
+// deterministic id in a tenant and in the system tenant, whose id
+// validateAssignable refuses (row #1877).
+func TestSystemRoleIDs_IncludesTenantAgent(t *testing.T) {
+	for _, tenant := range []string{"acme", "system"} {
+		id, ok := SystemRoleIDs(tenant)[RoleNameTenantAgent]
+		if !ok {
+			t.Fatalf("SystemRoleIDs(%q) is missing %q", tenant, RoleNameTenantAgent)
+		}
+		if id != SystemRoleID(tenant, RoleNameTenantAgent) {
+			t.Errorf("SystemRoleIDs(%q)[%q] = %q, want %q", tenant, RoleNameTenantAgent, id, SystemRoleID(tenant, RoleNameTenantAgent))
+		}
+	}
+}
+
 func TestSystemRoleIDs_TenantsAreDisjoint(t *testing.T) {
 	a, b := SystemRoleIDs("acme"), SystemRoleIDs("globex")
 	seen := make(map[string]string, len(a))

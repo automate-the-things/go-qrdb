@@ -1401,17 +1401,6 @@ func EncodeTransaction(compares, successOps, failureOps [][]byte) ([]byte, error
 // replicas diverge.
 const CmdFlagOrderedUnique byte = 0x01
 
-// CmdFlagTxnRangedDelete marks an OpTransaction command whose deletes that
-// carry a range end are ranged deletes: each deletes every live key in
-// [key, range end) at the transaction's revision and answers, in the
-// transaction result beside the reads, how many keys it deleted. A delete
-// carrying no range end, or one in a command without the flag, deletes its
-// one key as it always has, so a command an older binary proposed replays
-// exactly as it was applied. It is proposed only once the cluster feature
-// transaction-ranged-delete is enabled for the group: an older binary
-// ignores the flag and would delete one key where its peers delete a range.
-const CmdFlagTxnRangedDelete byte = 0x02
-
 // EncodeTransactionFlags encodes a transaction command as EncodeTransaction
 // does and, when flags is not 0, appends flags as a one-byte trailer after the
 // failure ops. With flags 0 the bytes are exactly EncodeTransaction's.
@@ -2035,6 +2024,12 @@ type DecodedOp struct {
 	Value    []byte
 	RangeEnd []byte
 	LeaseID  int64
+	// Flags are the op's flags (OpFlagPrevKV) in an extended transaction
+	// (CmdFlagTxnExtended), 0 otherwise.
+	Flags byte
+	// Txn is the nested transaction of an OpMVCCTxn in an extended
+	// transaction, nil otherwise.
+	Txn *DecodedTransaction
 }
 
 // DecodeOp decodes a single operation from its binary representation.
@@ -2107,6 +2102,11 @@ type DecodedCompare struct {
 	Version        int64
 	CreateRevision int64
 	ModRevision    int64
+	// RangeEnd and Lease are an extended transaction's compare extension
+	// (EncodeCompareExt): the end of the compared range, nil for one key,
+	// and the operand of a CompareTargetLease compare.
+	RangeEnd []byte
+	Lease    int64
 }
 
 // DecodeCompare decodes a single compare from its binary representation.
@@ -2236,6 +2236,14 @@ func preallocSize(count int) int {
 
 // DecodeTransaction decodes a full transaction payload.
 func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
+	return decodeTransaction(payload, 0, 0)
+}
+
+// decodeTransaction decodes a transaction payload. At depth 0 it is an
+// entry's payload, ending in the entry's flag trailer; deeper, it is a nested
+// transaction's (EncodeNestedTxn), which carries no trailer and is applied
+// under inherited, its entry's flags.
+func decodeTransaction(payload []byte, inherited byte, depth int) (DecodedTransaction, error) {
 	off := 0
 
 	if off+frameSize > len(payload) {
@@ -2249,6 +2257,7 @@ func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
 	off += frameSize
 
 	compares := make([]DecodedCompare, 0, preallocSize(compareCount))
+	compareRests := make([][]byte, 0, preallocSize(compareCount))
 	for i := 0; i < compareCount; i++ {
 		if off+frameSize > len(payload) {
 			return DecodedTransaction{}, &InvalidCommandError{Reason: "txn: truncated compare length"}
@@ -2259,66 +2268,83 @@ func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
 		if lerr != nil {
 			return DecodedTransaction{}, lerr
 		}
-		c, _, err := DecodeCompare(payload[off : off+cLen])
+		frame := payload[off : off+cLen]
+		c, used, err := DecodeCompare(frame)
 		if err != nil {
 			return DecodedTransaction{}, err
 		}
 		compares = append(compares, c)
+		compareRests = append(compareRests, frame[used:])
 		off += cLen
 	}
 
-	decodeOps := func(label string) ([]DecodedOp, error) {
+	decodeOps := func(label string) ([]DecodedOp, [][]byte, error) {
 		if off+frameSize > len(payload) {
-			return nil, &InvalidCommandError{Reason: "txn: missing " + label + " count"}
+			return nil, nil, &InvalidCommandError{Reason: "txn: missing " + label + " count"}
 		}
 		count, cerr := decodeCount(binary.LittleEndian.Uint32(payload[off:]),
 			len(payload)-off-frameSize, "txn: "+label)
 		if cerr != nil {
-			return nil, cerr
+			return nil, nil, cerr
 		}
 		off += frameSize
 		ops := make([]DecodedOp, 0, preallocSize(count))
+		rests := make([][]byte, 0, preallocSize(count))
 		for i := 0; i < count; i++ {
 			if off+frameSize > len(payload) {
-				return nil, &InvalidCommandError{Reason: "txn: truncated " + label + " op length"}
+				return nil, nil, &InvalidCommandError{Reason: "txn: truncated " + label + " op length"}
 			}
 			rawLen := binary.LittleEndian.Uint32(payload[off:])
 			off += frameSize
 			oLen, lerr := decodeLen(rawLen, len(payload)-off, "txn: "+label+" op exceeds payload")
 			if lerr != nil {
-				return nil, lerr
+				return nil, nil, lerr
 			}
-			op, _, err := DecodeOp(payload[off : off+oLen])
+			frame := payload[off : off+oLen]
+			op, used, err := DecodeOp(frame)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			ops = append(ops, op)
+			rests = append(rests, frame[used:])
 			off += oLen
 		}
-		return ops, nil
+		return ops, rests, nil
 	}
 
-	successOps, err := decodeOps("success")
+	successOps, successRests, err := decodeOps("success")
 	if err != nil {
 		return DecodedTransaction{}, err
 	}
 
-	failureOps, err := decodeOps("failure")
+	failureOps, failureRests, err := decodeOps("failure")
 	if err != nil {
 		return DecodedTransaction{}, err
 	}
 
-	flags, err := decodeFlagTrailer(payload[off:], "txn")
-	if err != nil {
-		return DecodedTransaction{}, err
+	flags := inherited
+	if depth == 0 {
+		if flags, err = decodeFlagTrailer(payload[off:], "txn"); err != nil {
+			return DecodedTransaction{}, err
+		}
+	} else if off != len(payload) {
+		return DecodedTransaction{}, &InvalidCommandError{Reason: "txn: trailing bytes after nested transaction"}
 	}
 
-	return DecodedTransaction{
+	dt := DecodedTransaction{
 		Compares:   compares,
 		SuccessOps: successOps,
 		FailureOps: failureOps,
 		Flags:      flags,
-	}, nil
+	}
+	// Only an extended transaction reads the frames' extensions; any other
+	// ignores what follows a frame's fields, as it always has.
+	if flags&CmdFlagTxnExtended != 0 {
+		if err := applyTxnExt(&dt, compareRests, successRests, failureRests, depth); err != nil {
+			return DecodedTransaction{}, err
+		}
+	}
+	return dt, nil
 }
 
 // decodeFlagTrailer reads the optional one-byte flag trailer after a

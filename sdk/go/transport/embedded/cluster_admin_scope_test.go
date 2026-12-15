@@ -49,6 +49,9 @@ func TestClusterAdminScope(t *testing.T) {
 		// Replica state hashes read every replica the node runs, isolated
 		// tenants' included: the same grant and the same confinement.
 		permission.AdminStateHash,
+		// Withdrawing a feature decides the cluster's rollback, which no
+		// tenant owns: the same grant and the same confinement.
+		permission.AdminFeatureWithdraw,
 		// Starting a shard places a replica group on the cluster (#1281).
 		permission.AdminStartShard,
 	} {

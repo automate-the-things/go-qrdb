@@ -844,3 +844,70 @@ func TestCredentialGCCmd_Error(t *testing.T) {
 		t.Fatal("expected error from credential gc")
 	}
 }
+
+// destroyRecordingCredSvc serves the lifecycle verbs on the credential mock
+// and keeps per-version data, so a destroy can be checked by what remains.
+type destroyRecordingCredSvc struct {
+	*mockCredSvc
+	calls    int
+	versions []uint64
+	live     map[uint64]bool
+}
+
+func (d *destroyRecordingCredSvc) CredentialSoftDelete(context.Context, string) error { return nil }
+func (d *destroyRecordingCredSvc) CredentialUndelete(context.Context, string) error   { return nil }
+func (d *destroyRecordingCredSvc) CredentialSetMetadata(context.Context, string, map[string]string) error {
+	return nil
+}
+func (d *destroyRecordingCredSvc) CredentialDescribe(context.Context, string) (*credentials.CredentialInfo, error) {
+	return &credentials.CredentialInfo{}, nil
+}
+func (d *destroyRecordingCredSvc) CredentialDestroyVersions(_ context.Context, _ string, versions ...uint64) error {
+	d.calls++
+	d.versions = append([]uint64(nil), versions...)
+	if len(versions) == 0 {
+		for v := range d.live {
+			d.live[v] = false
+		}
+		return nil
+	}
+	for _, v := range versions {
+		d.live[v] = false
+	}
+	return nil
+}
+
+func newDestroyRecordingCredSvc() *destroyRecordingCredSvc {
+	return &destroyRecordingCredSvc{mockCredSvc: newMockCredSvc(), live: map[uint64]bool{1: true, 2: true, 3: true}}
+}
+
+// TestCredentialDestroyCmd_RepeatedVersionDestroysOnlyThose: repeated
+// --version sends exactly those versions; an unselected version stays.
+func TestCredentialDestroyCmd_RepeatedVersionDestroysOnlyThose(t *testing.T) {
+	svc := newDestroyRecordingCredSvc()
+	if _, err := executeCredCmd(t, svc, "credential", "destroy", "db", "--version", "1", "--version", "3"); err != nil {
+		t.Fatalf("credential destroy: %v", err)
+	}
+	if svc.calls != 1 || len(svc.versions) != 2 || svc.versions[0] != 1 || svc.versions[1] != 3 {
+		t.Fatalf("service saw %d call(s) with versions %v, want one call with [1 3]", svc.calls, svc.versions)
+	}
+	if !svc.live[2] || svc.live[1] || svc.live[3] {
+		t.Fatalf("live versions %v, want only 2 left", svc.live)
+	}
+}
+
+// TestCredentialDestroyCmd_NoVersionSendsEmptyList: with no --version the
+// request carries the empty list, which the server reads as every version.
+func TestCredentialDestroyCmd_NoVersionSendsEmptyList(t *testing.T) {
+	svc := newDestroyRecordingCredSvc()
+	out, err := executeCredCmd(t, svc, "credential", "destroy", "db")
+	if err != nil {
+		t.Fatalf("credential destroy: %v", err)
+	}
+	if svc.calls != 1 || len(svc.versions) != 0 {
+		t.Fatalf("service saw %d call(s) with versions %v, want one call with none", svc.calls, svc.versions)
+	}
+	if !strings.Contains(out, "every retained version") {
+		t.Fatalf("output %q does not say every version was destroyed", out)
+	}
+}

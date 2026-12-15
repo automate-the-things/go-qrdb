@@ -334,6 +334,7 @@ func TestClassify_ServiceConditionsTheTableOnceMissed(t *testing.T) {
 		{"shard snapshot export timed out", &service.ShardSnapshotTimeoutError{ShardID: 1}, Unavailable},
 		{"factor migration left records behind", &service.FactorMigrationRefusedError{}, FailedPrecondition},
 		{"barrier verb on a seal-disabled node", &service.SealDisabledError{Op: "barrier seal"}, FailedPrecondition},
+		{"credential store for a tenant without a dedicated barrier", &service.NoTenantCredentialStoreError{TenantID: "t"}, FailedPrecondition},
 		{"database store keeps no compaction policy", &service.CompactionPolicyUnavailableError{Database: "d"}, Unprocessable},
 		{"node keyspace compaction not composed", &service.NodeCompactionUnavailableError{}, Unprocessable},
 	} {
@@ -444,6 +445,18 @@ func TestClassify_IsolationPolicyChangeIsFailedPrecondition(t *testing.T) {
 // wrapped by a service layer.
 func TestClassify_RoleBindingTenantIsInvalidArgument(t *testing.T) {
 	err := &user.RoleBindingTenantError{UserID: 1, UserTenantID: "acme", BindingTenantID: "globex"}
+	for name, e := range map[string]error{"bare": err, "wrapped": wrapped{err}} {
+		if got := Classify(e); got != InvalidArgument {
+			t.Errorf("%s: got %s, want %s", name, got, InvalidArgument)
+		}
+	}
+}
+
+// TestClassify_TenantAgentScopeIsInvalidArgument pins row #1877: assigning
+// the tenant-agent role in the system tenant is a bad request, not a
+// permission denial.
+func TestClassify_TenantAgentScopeIsInvalidArgument(t *testing.T) {
+	err := &role.TenantAgentScopeError{RoleID: "r1", TenantID: "system"}
 	for name, e := range map[string]error{"bare": err, "wrapped": wrapped{err}} {
 		if got := Classify(e); got != InvalidArgument {
 			t.Errorf("%s: got %s, want %s", name, got, InvalidArgument)

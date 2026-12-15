@@ -36,6 +36,10 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 REQUIRED = "Code Review (codex)"
 SHA = "a" * 40
 READY = ("code-review", "task:ready")
@@ -85,7 +89,7 @@ def review_group(v, ev, src):
 def section_v(src):
     check(re.match(r"# code-review-template: v5\.(15\.([2-9]|\d\d+)|(1[6-9]|[2-9]\d)\.\d+) ", src) is not None,
           "V1 line 1 is v5.15.2 or later")
-    head = src.split("\njobs:\n")[0]
+    head = src.split("\njobs:\n")[0] + "\n" + CHANGELOG
     a, b = head.find("\n# v5.15.2 ("), head.find("\n# v5.15.1 (")
     check(0 <= a < b, "V2 the v5.15.2 changelog entry comes before v5.15.1's")
     entry = head[a:b]
@@ -93,6 +97,12 @@ def section_v(src):
           "V3 the entry names go-xkms #2518, go-luks2 #548 and this test file")
     check(re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", src) is None, "V4 the workflow holds no IP address")
     check(re.search(r"\bCA\b", entry) is None, "V5 the entry says Tenant Agent, never the abbreviation")
+
+
+def v5205(src):
+    """v5.20.5 (Tenant order): on GitHub the codex job runs only on a round or carry event."""
+    m = re.search(r"^# code-review-template: v5\.(\d+)\.(\d+)\b", src, re.M)
+    return m is not None and (int(m.group(1)), int(m.group(2))) >= (20, 5)
 
 
 def section_j(src, v, ev):
@@ -103,6 +113,9 @@ def section_j(src, v, ev):
         ctx["needs"]["scope"]["result"] = "skipped"  # a same-repository head skips the hosted scope job on GitHub
         runs = ev["truthy"](ev["evaluate"](cond, ctx, status=True)[0])
         name = v.folded_name(src, ctx, ev["evaluate"])
+        if v5205(src) and label != "needs-owner":
+            check(not runs and name != REQUIRED, f"J1 GitHub, {label} removed: no codex job (v5.20.5) ({runs}, {name!r})")
+            continue
         check(runs and name == REQUIRED, f"J1 GitHub, {label} removed: the codex job's if holds, named {REQUIRED} ({runs}, {name!r})")
     for label, want in [(l, False) for l in OTHER] + [("needs-owner", True)]:
         ctx = unlabeled(v, label, server=v.GITEA)
@@ -155,7 +168,8 @@ def section_s(src, v, ev):
     ctx = unlabeled(v, "needs-owner", labels=READY)
     check(holds(guard_if, ctx) and holds(gate_if, ctx), "S3 needs-owner removed from a ready PR: the guard runs (a review round)")
     ctx = unlabeled(v, "needs-owner", labels=("code-review",))
-    check(not holds(guard_if, ctx) and holds(gate_if, ctx), "S4 needs-owner removed, task:ready off: the gate steps only")
+    check(holds(guard_if, ctx) and holds(gate_if, ctx),
+          "S4 needs-owner removed, task:ready off: the guard runs too (v5.21.0: no label is required for a round on GitHub)")
 
 
 def section_r(src, v, ev):
@@ -168,9 +182,13 @@ def section_r(src, v, ev):
         return ran, folded, did, v.names(ev, src, ctx)
     for label in OTHER:
         ran, folded, did, names = outcome(label)
-        check(ran["review"] and did and names["review"] == REQUIRED and folded["gate"] and not folded["review"]
-              and not ran["review-opencode"] and not ran["scope"] and not ran["gate"],
-              f"R1 GitHub, {label} removed: the codex job is the gate alone, no review, no review-opencode ({ran}, {folded})")
+        if v5205(src):
+            check(ran["scope"] and ran["gate"] and not ran["review"] and not ran["review-opencode"] and names["gate"] == REQUIRED,
+                  f"R1 GitHub, {label} removed: the hosted scope and gate alone, as {REQUIRED} (v5.20.5) ({ran})")
+        else:
+            check(ran["review"] and did and names["review"] == REQUIRED and folded["gate"] and not folded["review"]
+                  and not ran["review-opencode"] and not ran["scope"] and not ran["gate"],
+                  f"R1 GitHub, {label} removed: the codex job is the gate alone, no review, no review-opencode ({ran}, {folded})")
         ran, folded, did, names = outcome(label, fork=True)
         check(ran["scope"] and ran["gate"] and not ran["review"] and names["gate"] == REQUIRED,
               f"R2 GitHub fork head, {label} removed: scope and the hosted gate run as {REQUIRED} ({ran})")

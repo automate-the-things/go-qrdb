@@ -16,6 +16,7 @@ func TestErrorMessages_NonEmpty(t *testing.T) {
 		"MemberNotObserverError":                   &MemberNotObserverError{ShardID: 1, ReplicaID: 2},
 		"UnsupportedTransactionOpError":            &UnsupportedTransactionOpError{},
 		"TransactionGetRangeEndError":              &TransactionGetRangeEndError{Key: []byte("k")},
+		"TransactionCompareRangeEndError":          &TransactionCompareRangeEndError{Key: []byte("k")},
 		"ImportArchiveExpandedTooLargeError":       &ImportArchiveExpandedTooLargeError{Max: 1},
 		"ImportTooManyEntriesError":                &ImportTooManyEntriesError{Max: 1},
 		"ImportTooManyRowsError":                   &ImportTooManyRowsError{Max: 1},

@@ -42,6 +42,12 @@ import (
 // need a one-time migration; no in-place migration is performed here.
 const metadataPrefix = "__sys:tenants/"
 
+// MetadataKey is the shared-store key of tenant id's metadata record: the
+// key GetTenant reads and tenant deletion (or an undone create) removes.
+func MetadataKey(id string) string {
+	return metadataPrefix + id
+}
+
 // IsolationType controls the data isolation strategy for a tenant.
 // Both modes provide separate keyspaces; the difference is whether
 // an additional cryptographic barrier is layered on top.
@@ -594,6 +600,9 @@ type TenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see WithTenantUndoGate.
 	tenantUndoGate
+	// isolationFloorGate decides whether the cluster isolation floor may
+	// change; see WithIsolationFloorGate.
+	isolationFloorGate
 	// undoAckHolds withholds this node's acknowledgement of an undone id
 	// while rollbackRegistration destroys what a create provisioned for it.
 	undoAckHolds undoAckHolds
@@ -1142,6 +1151,13 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// The platform's init statement is claimed only now: every node reads the
 	// custody choice it is trusted by from the record just committed.
 	if err := s.claimPlatformInit(ctx, info); err != nil {
+		// The create has committed: as before binding a first admin below,
+		// its hold on the id's acknowledgement is released first, so the
+		// undo acknowledges its own cleanup at once.
+		if unhold != nil {
+			s.reconcileDeferred(ctx, id, unhold())
+			unhold = nil
+		}
 		s.undoCommittedCreate(ctx, id, err)
 		return nil, err
 	}
@@ -1347,18 +1363,45 @@ func (s *TenantService) rollbackHeld(ctx context.Context, id string, isolationTy
 }
 
 // undoCommittedCreate undoes a create whose record committed but whose
-// platform init statement could not be claimed, so the id is free for the
-// create to be retried rather than left as a tenant no other node can serve.
-// This create won the id, so its barrier and the records naming it are
-// destroyed outright; then the record goes, without a tombstone, since the id
-// was never handed out. Each failure is logged: the caller reports cause.
+// platform init statement could not be claimed, rather than leave a tenant no
+// other node can serve. The record was visible from its commit, so a host
+// reconcile (the in-process built-in role seeder) may already have committed
+// roles and identity-index claims under the id. The undo is therefore
+// UndoCreateTenant's fenced teardown, as for a first admin that could not be
+// bound: the undone tombstone commits first, refusing every tombstone-guarded
+// write after it, then the barrier, the keyspace and the identity claims are
+// reclaimed, and the id is released for the create to be retried only once
+// every node has acknowledged that cleanup (while the tenant-undo feature is
+// not active, the id is retired as DeleteTenant retires it). It runs on a
+// context detached from the caller's deadline, as bindFirstAdmin's undo does.
+//
+// A teardown refused before its fence committed leaves the tenant intact; the
+// create is then undone as before the fence existed (barrier destroyed,
+// record removed with no tombstone) rather than left half-provisioned. Each
+// failure is logged: the caller reports cause.
 func (s *TenantService) undoCommittedCreate(ctx context.Context, id string, cause error) {
-	ctx = context.WithoutCancel(ctx)
-	if err := s.registry.DestroyTenant(ctx, id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
+	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
+	defer cancel()
+	undoErr := s.UndoCreateTenant(undoCtx, id)
+	if undoErr == nil {
+		s.logger.Warn("tenant create undone: its platform init statement could not be claimed",
+			slog.String("tenant_id", id), slog.Any("cause", cause))
+		return
+	}
+	if _, tombstoned, err := s.deletedAt(undoCtx, id); err != nil || tombstoned {
+		// The fence committed (or cannot be read): the id is retired or
+		// undone, and a re-issued delete resumes the teardown.
+		s.logger.Error("tenant create undone after its init statement failed; teardown left to a re-issued delete",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", undoErr))
+		return
+	}
+	s.logger.Error("tenant create undo refused before its fence; removing the record unfenced",
+		slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", undoErr))
+	if err := s.registry.DestroyTenant(undoCtx, id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		s.logger.Warn("tenant create undone after its init statement failed; barrier residue not fully destroyed",
 			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
 	}
-	if err := s.store.Delete(ctx, metadataPrefix+id); err != nil {
+	if err := s.store.Delete(undoCtx, metadataPrefix+id); err != nil {
 		s.logger.Warn("tenant create undone after its init statement failed; record not removed",
 			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
 	}
@@ -1444,12 +1487,23 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch
 
 // GetTenant retrieves tenant metadata by ID from the storage backend.
 func (s *TenantService) GetTenant(ctx context.Context, tenantID string) (*TenantInfo, error) {
+	_, info, err := s.GetTenantRecord(ctx, tenantID)
+	return info, err
+}
+
+// GetTenantRecord is GetTenant that also returns the stored bytes of the
+// tenant's record (the shared-store value under MetadataKey) that the
+// returned info was decoded from and its local-resolution check judged. A
+// caller that guards later writes on the record not changing guards on these
+// bytes, so the record it writes under is exactly the one this lookup
+// checked, never a replacement committed after it.
+func (s *TenantService) GetTenantRecord(ctx context.Context, tenantID string) ([]byte, *TenantInfo, error) {
 	if tenantID == "" {
-		return nil, ErrEmptyTenantID
+		return nil, nil, ErrEmptyTenantID
 	}
-	_, info, err := s.readTenantRecord(ctx, tenantID)
+	data, info, err := s.readTenantRecord(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// A single Get must show the same refusal ListTenants already does:
@@ -1462,7 +1516,7 @@ func (s *TenantService) GetTenant(ctx context.Context, tenantID string) (*Tenant
 			slog.Any("error", rerr))
 	}
 
-	return info, nil
+	return data, info, nil
 }
 
 // readTenantRecord returns the stored bytes of tenantID's record and their

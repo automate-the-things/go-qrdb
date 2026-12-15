@@ -1245,6 +1245,48 @@ func TestManager_UpdateConnection_Success(t *testing.T) {
 	}
 }
 
+// A create enabling etcd is refused on every non-raft backend with the same
+// typed error UpdateEtcd returns, and nothing is created; a raft backend is
+// accepted. Before, only the "not compiled in" capability check refused it, so
+// a binary with qrdb_etcd recorded etcd on a pebble database.
+func TestManager_Create_EtcdRequiresRaftBackend(t *testing.T) {
+	tests := []struct {
+		backend BackendType
+		refused bool
+	}{
+		{BackendPebble, true},
+		{BackendMemory, true},
+		{BackendFile, true},
+		{BackendRaft, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.backend), func(t *testing.T) {
+			mgr := newTestManager(t)
+			defer func() { _ = mgr.Close() }()
+
+			name := "etcd-create-" + string(tt.backend) + "-db"
+			_, err := mgr.Create(DatabaseConfig{
+				Name:     name,
+				Backend:  tt.backend,
+				Protocol: ProtocolConfig{Etcd: &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2379"}},
+			})
+			if !tt.refused {
+				if err != nil {
+					t.Fatalf("Create() on %s = %v, want nil", tt.backend, err)
+				}
+				return
+			}
+			var raftErr *EtcdRequiresRaftBackendError
+			if !errors.As(err, &raftErr) || raftErr.Name != name || raftErr.Backend != tt.backend {
+				t.Fatalf("Create() on %s = %v, want *EtcdRequiresRaftBackendError{%s, %s}", tt.backend, err, name, tt.backend)
+			}
+			if _, gerr := mgr.Get(name); gerr == nil {
+				t.Fatalf("Get(%s) after a refused create found the database", name)
+			}
+		})
+	}
+}
+
 func TestManager_UpdateEtcd_NilConfig(t *testing.T) {
 	mgr := newTestManager(t)
 	defer func() { _ = mgr.Close() }()

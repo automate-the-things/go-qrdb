@@ -1,4 +1,4 @@
-//go:build qrdb_vector
+//go:build raft && qrdb_vector
 
 // Copyright 2026 Jeremy Hahn
 //
