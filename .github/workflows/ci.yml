@@ -3055,7 +3055,7 @@ jobs:
             export BASE_CACHE_REF="$base_ref" BASE_CACHE_CONFIG="$base_cfg"
             echo "base cache: $base_ref"
           else
-            echo "::notice title=base-cache::no ghcr.io base cache read; this job builds the modules and base stages"
+            echo "::notice title=base-cache::no ghcr.io base cache read; this job builds the modules, base and integration dependency stages"
           fi
           unset GHCR_TOKEN
           record() { [ -n "$CI_IMAGE_DIGEST_DIR" ] && [ -n "$1" ] && cat "$CI_IMAGE_DIGEST_DIR/$1" 2>/dev/null || true; }
