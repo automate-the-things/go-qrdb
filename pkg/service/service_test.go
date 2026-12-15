@@ -15,8 +15,12 @@
 package service
 
 import (
+	"slices"
+
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"reflect"
 	"strings"
 	"testing"
@@ -2551,6 +2555,52 @@ func TestAdminService_Capabilities_ProfileCarriesWireVersion(t *testing.T) {
 				if caps.Mode != mode {
 					t.Fatalf("Mode = %q, want %q", caps.Mode, mode)
 				}
+			}
+		})
+	}
+}
+
+// gatedMockHost is a mockHost that gates features: FeatureEnabled reports
+// exactly the features in on.
+type gatedMockHost struct {
+	*mockHost
+	on map[feature.Feature]bool
+}
+
+func (h *gatedMockHost) FeatureEnabled(_ uint64, f feature.Feature) bool { return h.on[f] }
+
+// TestAdminService_Capabilities_ActiveFeaturesFollowTheHost pins Q5 (b) of
+// docs/rolling-upgrades/engineering.md: the report lists a gated feature
+// only when the host enables it, and a host that gates nothing (a
+// standalone node) lists every feature of the build, with or without a
+// pinned profile.
+func TestAdminService_Capabilities_ActiveFeaturesFollowTheHost(t *testing.T) {
+	profile := WithCapabilityProfile(capabilities.Capabilities{Mode: capabilities.ModeRaft})
+	for name, opts := range map[string][]AdminServiceOption{"global": nil, "profile": {profile}} {
+		t.Run(name, func(t *testing.T) {
+			gated := NewAdminService(&gatedMockHost{mockHost: &mockHost{}, on: map[feature.Feature]bool{featuregate.PendingUserTTL: true}}, opts...)
+			caps, err := gated.Capabilities(context.Background())
+			if err != nil {
+				t.Fatalf("Capabilities: %v", err)
+			}
+			if want := []string{string(featuregate.PendingUserTTL)}; !slices.Equal(caps.ActiveFeatures, want) {
+				t.Fatalf("gated host ActiveFeatures = %v, want %v", caps.ActiveFeatures, want)
+			}
+			none := NewAdminService(&gatedMockHost{mockHost: &mockHost{}}, opts...)
+			caps, err = none.Capabilities(context.Background())
+			if err != nil {
+				t.Fatalf("Capabilities: %v", err)
+			}
+			if caps.ActiveFeatures == nil || len(caps.ActiveFeatures) != 0 {
+				t.Fatalf("nothing activated: ActiveFeatures = %#v, want empty and non-nil", caps.ActiveFeatures)
+			}
+			plain := NewAdminService(&mockHost{}, opts...)
+			caps, err = plain.Capabilities(context.Background())
+			if err != nil {
+				t.Fatalf("Capabilities: %v", err)
+			}
+			if want := featuregate.SupportedNames(); !slices.Equal(caps.ActiveFeatures, want) {
+				t.Fatalf("ungated host ActiveFeatures = %v, want %v", caps.ActiveFeatures, want)
 			}
 		})
 	}
