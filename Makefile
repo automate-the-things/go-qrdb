@@ -2359,6 +2359,10 @@ print-trivy-version:
 test-vet-modules:
 	@./scripts/vet-modules_test.sh
 
+# fmt-check is the name the factory's verify gate runs; it is fmt.
+.PHONY: fmt-check
+fmt-check: fmt
+
 .PHONY: fmt
 fmt:
 	@UNFORMATTED=$$($(GOFMT) -l .); \
