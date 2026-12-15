@@ -112,7 +112,7 @@ Every capability declares its required permission **once**:
 |---|---|
 | gRPC, Unix | the `qrdb.v1.permission` proto option on the RPC, enforced by a shared interceptor |
 | REST | at the route registration site (`Handle`), or `HandlePublic`, or `HandleOptional` |
-| MCP | `MCPToolPermissions()`, or `PublicMCPTools()` for a tool that reaches no data |
+| MCP | the same `qrdb.v1.permission` option: a module's tool is derived from its gRPC method descriptor; `PublicMCPTools()` for a hand-registered tool that reaches no data |
 
 All of them feed one registry with a **default-deny startup assertion**. A
 route, RPC or tool with no declaration fails the assertion at boot rather than
