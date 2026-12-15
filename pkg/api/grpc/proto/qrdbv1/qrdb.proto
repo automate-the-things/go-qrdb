@@ -611,6 +611,17 @@ service QRDBService {
         option (qrdb.v1.permission) = "admin:state_hash";
     }
 
+    // WithdrawFeature withdraws a cluster feature's activation that has not
+    // committed, on behalf of the answering node's system-shard replica, so
+    // the cluster can roll back to a release without it. A committed
+    // activation is refused with FAILED_PRECONDITION, a feature the node's
+    // binary does not gate with INVALID_ARGUMENT, each carrying its
+    // structured-refusal reason. admin:feature_withdraw is ScopeCross:
+    // system tenant only.
+    rpc WithdrawFeature(WithdrawFeatureRequest) returns (WithdrawFeatureResponse) {
+        option (qrdb.v1.permission) = "admin:feature_withdraw";
+    }
+
     // MintJoinToken mints a single-use, identity-bound member-side CSR join
     // token (see pkg/clusterenroll.MintJoinToken). ScopeCross, platform-only:
     // no built-in role carries cluster:join_token by default.
@@ -1488,6 +1499,36 @@ service QRDBService {
     // elapsed. Returns the count reaped.
     rpc CredentialGCExpired(CredentialGCRequest) returns (CredentialGCResponse) {
         option (qrdb.v1.permission) = "credentials:gc_expired";
+    }
+
+    // CredentialSoftDelete marks a credential deleted and keeps every
+    // version. Reads of a deleted credential are FAILED_PRECONDITION.
+    rpc CredentialSoftDelete(CredentialSoftDeleteRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:delete";
+    }
+
+    // CredentialUndelete makes a soft-deleted credential live again.
+    rpc CredentialUndelete(CredentialUndeleteRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:delete";
+    }
+
+    // CredentialDestroyVersions wipes the data of the named versions, or of
+    // every retained version when none is named, and keeps their numbers as
+    // tombstones.
+    rpc CredentialDestroyVersions(CredentialDestroyVersionsRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:delete";
+    }
+
+    // CredentialSetMetadata replaces a credential's metadata. An empty map
+    // clears it.
+    rpc CredentialSetMetadata(CredentialSetMetadataRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:store";
+    }
+
+    // CredentialDescribe returns a credential's current version, delete and
+    // destroy state and metadata. No value is returned.
+    rpc CredentialDescribe(CredentialDescribeRequest) returns (CredentialDescribeResponse) {
+        option (qrdb.v1.permission) = "credentials:list_versions";
     }
 
     // CredentialStore persists a credential value under the given name.
@@ -2773,6 +2814,10 @@ message CapabilitiesResponse {
     // rag reports the RAG pipeline (docs/rag/api.md): a build with vector
     // support whose configuration names at least one embedding provider.
     bool rag = 22;
+    // active_features lists the gated cluster features activated on every
+    // member (docs/rolling-upgrades/engineering.md, Q5): an SDK sends a
+    // request field that needs a gated feature only when it is listed here.
+    repeated string active_features = 23;
 }
 
 // StartShardRequest is the request payload for StartShard.
@@ -4439,6 +4484,24 @@ message GetStateHashesResponse {
     repeated ReplicaStateHash replicas = 2;
 }
 
+// WithdrawFeatureRequest names the cluster feature to withdraw.
+message WithdrawFeatureRequest {
+    string feature = 1;
+}
+
+// WithdrawFeatureResponse is the feature's decision record after the
+// withdrawal.
+message WithdrawFeatureResponse {
+    // node_id is the answering node's host ID.
+    string node_id = 1;
+    string feature = 2;
+    // decision is the record's state: "withdrawn".
+    string decision = 3;
+    // withdrawn_by lists the system-shard replicas that withdrew the
+    // feature, in the order they did; it names the answering node's replica.
+    repeated uint64 withdrawn_by = 4;
+}
+
 // DatabaseSQLConfig holds a database's SQL settings.
 message DatabaseSQLConfig {
     // concurrency is "optimistic" (the default when empty) or "pessimistic".
@@ -4655,6 +4718,10 @@ message BarrierStatusResponse {
     // cluster_migration is the node barrier's cluster-wide encryption
     // migration in progress; absent when none is, and on a sealed node.
     ClusterMigrationState cluster_migration = 9;
+    // seal_disabled is true on a node started with seal.enabled=false: it
+    // runs without a barrier and refuses every verb that would change one,
+    // so a client offers no initialize or enable-encryption.
+    bool seal_disabled = 10;
 }
 
 // ClusterMigrationState is a barrier's cluster-wide encryption migration in
@@ -5922,6 +5989,44 @@ message CredentialGCRequest {
 // CredentialGCResponse reports how many historical versions were reaped.
 message CredentialGCResponse {
     int32 reaped = 1;
+}
+
+// CredentialSoftDeleteRequest names the credential to soft-delete.
+message CredentialSoftDeleteRequest {
+    string name = 1;
+}
+
+// CredentialUndeleteRequest names the soft-deleted credential to restore.
+message CredentialUndeleteRequest {
+    string name = 1;
+}
+
+// CredentialDestroyVersionsRequest names the versions whose data is wiped.
+// An empty versions list destroys every retained version.
+message CredentialDestroyVersionsRequest {
+    string          name     = 1;
+    repeated uint64 versions = 2;
+}
+
+// CredentialSetMetadataRequest replaces a credential's metadata.
+message CredentialSetMetadataRequest {
+    string              name     = 1;
+    map<string, string> metadata = 2;
+}
+
+// CredentialDescribeRequest names the credential to describe.
+message CredentialDescribeRequest {
+    string name = 1;
+}
+
+// CredentialDescribeResponse is a credential's state without its value.
+// deleted_at_unix_nano is zero while the credential is live.
+message CredentialDescribeResponse {
+    string              name                 = 1;
+    uint64              current_version      = 2;
+    int64               deleted_at_unix_nano = 3;
+    repeated uint64     destroyed            = 4;
+    map<string, string> metadata             = 5;
 }
 
 // ===========================================================================

@@ -120,6 +120,7 @@ type capabilitiesResponse struct {
 	RAG         bool   `json:"rag"`
 
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`
+	ActiveFeatures    []string `json:"activeFeatures"`
 }
 
 // drainResponse is the JSON payload returned by POST /drain.
@@ -340,6 +341,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	})
 }
 
