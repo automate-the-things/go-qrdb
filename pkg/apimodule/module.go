@@ -122,7 +122,8 @@ func (h *HTTPRegistrar) Freeze() {
 //
 //	RegisterGRPC -> gRPC AND unix (unix serves the same gRPC wire over a UDS)
 //	RegisterHTTP -> REST (chi)
-//	RegisterMCP  -> MCP (the real mcp-go server)
+//	RegisterGRPC -> MCP too: one derived tool per unary method
+//	RegisterMCP  -> MCP (hand-registered tools on the real mcp-go server)
 //	RegisterQUIC -> QUIC (the native frame transport)
 //
 // Transport coverage caveat: embedded is the in-process transport, and remains
@@ -131,8 +132,9 @@ func (h *HTTPRegistrar) Freeze() {
 //
 // Permissions are NOT declared here: an operation's required permission lives on
 // its gRPC method (the proto option, enforced by the shared interceptor) and is
-// referenced by the chi route, the MCP tool, and — via RegisterQUIC — the QUIC
-// frame dispatch table. Embed BaseModule and override only the hooks a module
+// referenced by the chi route, read by the MCP tool derived from the method
+// (RegisterGRPC; there is no second MCP permission table), and — via
+// RegisterQUIC — by the QUIC frame dispatch table. Embed BaseModule and override only the hooks a module
 // actually uses.
 type ServiceModule interface {
 	// Name uniquely identifies the module (logs, duplicate detection, metrics).
@@ -140,7 +142,11 @@ type ServiceModule interface {
 
 	// RegisterGRPC attaches the module's gRPC service(s) to the shared server by
 	// calling the module's own generated pb.Register<X>Server(reg, impl). Invoked
-	// once per gRPC-wire transport (gRPC and unix).
+	// once per gRPC-wire transport (gRPC and unix), and once more by the MCP
+	// server, which derives one tool per unary method from the registered
+	// service: its input schema from the request message descriptor, its
+	// permission from the method's (qrdb.v1.permission) option. The call must
+	// therefore only register, with no other side effect.
 	RegisterGRPC(reg grpc.ServiceRegistrar)
 
 	// RegisterHTTP attaches the module's routes through the server's
@@ -152,8 +158,11 @@ type ServiceModule interface {
 	// server's built-in routes.
 	RegisterHTTP(r *HTTPRegistrar)
 
-	// RegisterMCP adds the module's tools (and resources/prompts, if any) to the
-	// shared MCP server.
+	// RegisterMCP adds the module's own tools (and resources/prompts, if any)
+	// to the shared MCP server, beside the tools derived from RegisterGRPC.
+	// A hand-registered tool carries no permission, so on an authenticated
+	// server it is refused unless MCPPublicToolLister declares it public; a
+	// tool that reaches data is a gRPC method with a permission option.
 	RegisterMCP(m *mcpserver.MCPServer)
 
 	// RegisterQUIC attaches the module's gRPC service(s) to go-qrdb's native QUIC
@@ -187,18 +196,6 @@ type ServiceModule interface {
 	// Stop releases the module's resources during graceful shutdown (LIFO with the
 	// server's own stop).
 	Stop(ctx context.Context) error
-}
-
-// MCPToolPermissioner is an optional ServiceModule extension. A module that
-// registers MCP tools implements it to declare each tool's required
-// permission; the unified server feeds the declarations into its MCP tool
-// registry so the authorization middleware can authorize module tool calls
-// instead of default-denying them. Use permission.IdentityGated for tools
-// whose authorization is deferred to the module's own handler. A module
-// tool registered via RegisterMCP without a matching declaration here stays
-// fail-closed on an authenticated server.
-type MCPToolPermissioner interface {
-	MCPToolPermissions() map[string]permission.Permission
 }
 
 // ModuleAuthFallback is implemented by modules whose HTTP surface accepts
@@ -255,8 +252,8 @@ type GRPCPublicMethodLister interface {
 // vector, admin, IAM or seal verb -- with
 // *middleware.PublicMCPToolRefusedError, and a declared name no tool on the
 // server answers with *mcp.UnknownPublicToolError. A module's own public
-// tool therefore declares no permission in MCPToolPermissions, and its
-// handler must not reach data on the caller's behalf: there is no caller
+// tool therefore declares no permission (a hand-registered tool has none),
+// and its handler must not reach data on the caller's behalf: there is no caller
 // identity to authorize it against.
 type MCPPublicToolLister interface {
 	PublicMCPTools() []string
