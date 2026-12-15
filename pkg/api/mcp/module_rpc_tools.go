@@ -418,6 +418,9 @@ func moduleRPCToolHandler(fullMethod string, input protoreflect.MessageDescripto
 		if err != nil {
 			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
 		}
+		if err := check64BitStrings(input, request, ""); err != nil {
+			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
+		}
 		args, err := json.Marshal(request)
 		if err != nil {
 			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
@@ -476,4 +479,86 @@ func unwrapRoot(input protoreflect.MessageDescriptor, args map[string]any) (any,
 		return nil, fmt.Errorf("arguments of a %s request are {%q: <request>}", input.FullName(), wrappedRootArgument)
 	}
 	return v, nil
+}
+
+// check64BitStrings refuses a JSON number anywhere the request message has
+// a 64-bit integer, at any depth: in a field, a list element, a map value
+// or an Int64Value/UInt64Value. The decoded arguments hold a number as a
+// float64, which rounds an integer above 2^53 (9007199254740993 arrives as
+// 9007199254740992), and re-encoding it would hand protojson a different
+// value than the caller sent. The schema advertises such a field as a
+// decimal string, the one form that keeps every 64-bit value exact.
+func check64BitStrings(msg protoreflect.MessageDescriptor, v any, path string) error {
+	switch msg.FullName() {
+	case "google.protobuf.Int64Value", "google.protobuf.UInt64Value":
+		return check64BitScalar(v, path)
+	}
+	if _, wkt := wellKnownSchema(msg.FullName()); wkt {
+		return nil
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil // not an object: protojson refuses it
+	}
+	fields := msg.Fields()
+	for name, fv := range obj {
+		fd := fields.ByJSONName(name)
+		if fd == nil {
+			fd = fields.ByName(protoreflect.Name(name))
+		}
+		if fd == nil {
+			continue // unknown field: protojson refuses it
+		}
+		if err := check64BitField(fd, fv, strings.TrimPrefix(path+"."+name, ".")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// check64BitField checks one field's value: each value of a map, each
+// element of a list, or the single value.
+func check64BitField(fd protoreflect.FieldDescriptor, v any, path string) error {
+	switch {
+	case fd.IsMap():
+		entries, _ := v.(map[string]any)
+		for key, ev := range entries {
+			if err := check64BitValue(fd.MapValue(), ev, path+"["+key+"]"); err != nil {
+				return err
+			}
+		}
+	case fd.IsList():
+		elems, _ := v.([]any)
+		for i, ev := range elems {
+			if err := check64BitValue(fd, ev, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	default:
+		return check64BitValue(fd, v, path)
+	}
+	return nil
+}
+
+// check64BitValue checks one value of a field.
+func check64BitValue(fd protoreflect.FieldDescriptor, v any, path string) error {
+	switch fd.Kind() {
+	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind,
+		protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
+		return check64BitScalar(v, path)
+	case protoreflect.MessageKind, protoreflect.GroupKind:
+		return check64BitStrings(fd.Message(), v, path)
+	}
+	return nil
+}
+
+// check64BitScalar refuses a 64-bit integer sent as a JSON number.
+func check64BitScalar(v any, path string) error {
+	if _, number := v.(float64); number {
+		if path == "" {
+			path = wrappedRootArgument
+		}
+		return fmt.Errorf("%s: a 64-bit integer is sent as a decimal string; a JSON number cannot hold every 64-bit value exactly", path)
+	}
+	return nil
 }
