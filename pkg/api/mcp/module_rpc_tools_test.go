@@ -270,10 +270,7 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 			"key":      map[string]any{"type": "string"},
 			"revision": map[string]any{"type": "string", "format": "int64"},
 			"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"inner": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-				"label": map[string]any{"type": "string"},
-				"child": map[string]any{"type": "object"},
-			}},
+			"inner":    map[string]any{"$ref": "#/$defs/mcpderive.v1.Inner"},
 			"counts":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}},
 			"color":    map[string]any{"type": "string", "enum": []any{"COLOR_UNSPECIFIED", "COLOR_RED"}},
 			"blob":     map[string]any{"type": "string", "contentEncoding": "base64"},
@@ -281,6 +278,12 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 			"flag":     map[string]any{"type": "boolean"},
 			"score":    map[string]any{"type": "number"},
 			"pageSize": map[string]any{"type": "integer"},
+		},
+		"$defs": map[string]any{
+			"mcpderive.v1.Inner": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
+				"label": map[string]any{"type": "string"},
+				"child": map[string]any{"$ref": "#/$defs/mcpderive.v1.Inner"},
+			}},
 		},
 	}
 	gotJSON, _ := json.Marshal(got)
@@ -296,6 +299,61 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 	}
 	if _, ok := tools[derivedToolName(publicPing)]; !ok {
 		t.Errorf("%s is not listed: a declared-public unary method gets a derived tool", publicPing)
+	}
+}
+
+// schemaTestMessage builds a file descriptor for a schema test, resolved
+// against the global registry but not registered in it, and returns its
+// message name.
+func schemaTestMessage(t *testing.T, fdp *descriptorpb.FileDescriptorProto, name string) protoreflect.MessageDescriptor {
+	t.Helper()
+	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := fd.Messages().ByName(protoreflect.Name(name))
+	if msg == nil {
+		t.Fatalf("no message %s", name)
+	}
+	return msg
+}
+
+func msgField(name string, num int32, typeName string) *descriptorpb.FieldDescriptorProto {
+	return &descriptorpb.FieldDescriptorProto{
+		Name: proto.String(name), Number: proto.Int32(num),
+		Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+		Type:  descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(), TypeName: proto.String(typeName),
+	}
+}
+
+// TestModuleRPCTool_SharedMessageDefinedOnce proves a message used on
+// several branches is defined once and referenced, so the schema does not
+// grow with each path to it.
+func TestModuleRPCTool_SharedMessageDefinedOnce(t *testing.T) {
+	str := descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+	opt := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum()
+	msg := schemaTestMessage(t, &descriptorpb.FileDescriptorProto{
+		Name: proto.String("qrdb/mcpderive/v1/shared.proto"), Package: proto.String("mcpshared.v1"), Syntax: proto.String("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{
+			{Name: proto.String("Leaf"), Field: []*descriptorpb.FieldDescriptorProto{{Name: proto.String("v"), Number: proto.Int32(1), Label: opt, Type: str}}},
+			{Name: proto.String("Branch"), Field: []*descriptorpb.FieldDescriptorProto{
+				msgField("a", 1, ".mcpshared.v1.Leaf"), msgField("b", 2, ".mcpshared.v1.Leaf"),
+			}},
+			{Name: proto.String("Root"), Field: []*descriptorpb.FieldDescriptorProto{
+				msgField("x", 1, ".mcpshared.v1.Branch"), msgField("y", 2, ".mcpshared.v1.Branch"),
+			}},
+		},
+	}, "Root")
+	schema := derivedToolSchema(msg)
+	defs, _ := schema["$defs"].(map[string]any)
+	if len(defs) != 2 || defs["mcpshared.v1.Leaf"] == nil || defs["mcpshared.v1.Branch"] == nil {
+		t.Fatalf("$defs = %v; want one definition each of Leaf and Branch", defs)
+	}
+	props := schema["properties"].(map[string]any)
+	for _, f := range []string{"x", "y"} {
+		if ref := props[f].(map[string]any)["$ref"]; ref != "#/$defs/mcpshared.v1.Branch" {
+			t.Errorf("%s = %v; want a $ref to Branch", f, props[f])
+		}
 	}
 }
 
