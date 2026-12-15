@@ -1,4 +1,4 @@
-//go:build qrdb_etcd
+//go:build qrdb_etcd && !integration
 
 // Copyright 2026 Jeremy Hahn
 //
