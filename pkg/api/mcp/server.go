@@ -1008,6 +1008,10 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// toolPerms still holds the derived method's permission.
 	for _, m := range s.modules {
 		m.RegisterMCP(s.mcpSrv)
+		if _, legacy := m.(legacyMCPToolPermissioner); legacy {
+			slog.Warn("mcp: module MCPToolPermissions is ignored: a tool's permission comes from its method descriptor",
+				"module", m.Name())
+		}
 	}
 	for _, m := range s.modules {
 		s.registerModuleRPCTools(m)

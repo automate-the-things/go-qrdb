@@ -485,3 +485,44 @@ func TestModuleRPCTool_CrossModuleCollisionFailsConstruction(t *testing.T) {
 		})
 	}
 }
+
+// legacyPermsModule still carries the removed MCPToolPermissions table and
+// declares its hand-registered tool public through PublicMCPTools.
+type legacyPermsModule struct {
+	grpcOnlyModule
+	legacy map[string]permission.Permission
+}
+
+func (m *legacyPermsModule) MCPToolPermissions() map[string]permission.Permission { return m.legacy }
+
+func (m *legacyPermsModule) PublicMCPTools() []string { return []string{m.handTool} }
+
+// TestModuleTool_LegacyPermissionTableConflictRefused proves dropping the
+// second permission table opens no protected tool to anonymous calls: a
+// tool the legacy table maps to a data permission and PublicMCPTools names
+// is refused at startup as before, the legacy table grants nothing, and a
+// legacy identity:public entry stays public.
+func TestModuleTool_LegacyPermissionTableConflictRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		perm    permission.Permission
+		refused bool
+	}{
+		"data permission": {perm: permission.KVPut, refused: true},
+		"identity:public": {perm: permission.Public, refused: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mod := &legacyPermsModule{
+				grpcOnlyModule: grpcOnlyModule{name: "legacy", handTool: "legacy_tool"},
+				legacy:         map[string]permission.Permission{"legacy_tool": tc.perm},
+			}
+			s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{mod}))
+			var refused *authmw.PublicMCPToolRefusedError
+			if got := errors.As(s.publicToolsErr, &refused); got != tc.refused {
+				t.Fatalf("public tools error = %v; want refused %v", s.publicToolsErr, tc.refused)
+			}
+			if perm, ok := s.toolPerms.Lookup("legacy_tool"); ok {
+				t.Fatalf("legacy table granted %q: grants come only from descriptors", perm)
+			}
+		})
+	}
+}
