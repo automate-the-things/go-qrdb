@@ -410,7 +410,7 @@ named volumes on the developer's daemon, `<prefix>cache-{gobuild,golangci,gomod}
 cache: `make coverage-leg` leaves out `make test`'s `-count=1`, so a package
 unchanged since a passing `main` run replays that result and its coverage
 profile, and the packages `scripts/coverage-merge-subprocess.sh` covers run
-in the Makefile's `COVER_SUBPROCESS_LEG` (`storage`), beside that leg's bulk
+in the Makefile's `COVER_SUBPROCESS_LEG` (`powerloss`), beside that leg's bulk
 run rather than after it, at most `COVER_SUBPROCESS_JOBS` (2) at a time.
 
 Last, in the full tier only,
