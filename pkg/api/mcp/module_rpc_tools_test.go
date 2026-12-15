@@ -428,9 +428,9 @@ func TestModuleRPCTool_UnderivableMethodFailsConstruction(t *testing.T) {
 		"no descriptor":        serviceDesc("mcpderive.v1.Unregistered", "Get"),
 	} {
 		got := constructionPanic(t, &grpcOnlyModule{descs: []*grpc.ServiceDesc{desc}})
-		var derr *ModuleMethodDescriptorError
+		var derr *moduleMethodDescriptorError
 		if err, ok := got.(error); !ok || !errors.As(err, &derr) || derr.Module != "grpc-only" {
-			t.Errorf("%s: construction recovered %v; want *ModuleMethodDescriptorError", name, got)
+			t.Errorf("%s: construction recovered %v; want *moduleMethodDescriptorError", name, got)
 		}
 	}
 	if got := constructionPanic(t, &grpcOnlyModule{descs: []*grpc.ServiceDesc{serviceDesc("mcpderive.v1.BareService", "Get")}, public: []string{bareGet}}); got != nil {
@@ -444,8 +444,8 @@ func TestModuleRPCTool_NameCollisionFailsConstruction(t *testing.T) {
 	mod := widgetModule()
 	mod.handTool = widgetTool
 	got := constructionPanic(t, mod)
-	var cerr *ModuleToolNameCollisionError
+	var cerr *moduleToolNameCollisionError
 	if err, ok := got.(error); !ok || !errors.As(err, &cerr) || cerr.Tool != widgetTool {
-		t.Fatalf("construction recovered %v; want *ModuleToolNameCollisionError", got)
+		t.Fatalf("construction recovered %v; want *moduleToolNameCollisionError", got)
 	}
 }
