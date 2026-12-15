@@ -25,6 +25,8 @@ import (
 	googlegrpc "google.golang.org/grpc"
 
 	grpcpkg "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -116,38 +118,90 @@ func (o *olderUserServicer) survivors() int {
 	return len(o.live)
 }
 
-// TestGRPCUser_CreateUser_OlderServerRefusesPendingTTL is the rolling-upgrade
-// case: a TTL-bearing create sent to a server that cannot honour the TTL must
-// fail with *CapabilityUnsupportedError and leave no immortal pending account,
-// while a create without a TTL still succeeds against the same server.
-func TestGRPCUser_CreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
-	older := &olderUserServicer{}
+func (o *olderUserServicer) creates() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return int(o.nextID)
+}
+
+// capabilityReport is the admin service of the double: Capabilities answers
+// with ActiveFeatures active (nil is a server that predates the list) and
+// Health with ok; nothing else is called.
+type capabilityReport struct {
+	service.AdminServicer
+	active []string
+}
+
+func (c capabilityReport) Capabilities(context.Context) (*capabilities.Capabilities, error) {
+	return &capabilities.Capabilities{KV: true, ActiveFeatures: c.active}, nil
+}
+
+func (c capabilityReport) Health(context.Context) (*service.HealthStatus, error) {
+	return &service.HealthStatus{Status: "ok", Leader: true}, nil
+}
+
+// startOlderUserServer serves older behind a capability report listing
+// active, and returns a connected transport.
+func startOlderUserServer(t *testing.T, older *olderUserServicer, active []string) transport.UserClient {
+	t.Helper()
 	srv := googlegrpc.NewServer()
-	grpcpkg.RegisterService(srv, nil, nil, grpcpkg.WithRegisterUserService(older))
+	grpcpkg.RegisterService(srv, nil, capabilityReport{active: active}, grpcpkg.WithRegisterUserService(older))
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	go func() { _ = srv.Serve(lis) }()
-	defer srv.Stop()
+	t.Cleanup(srv.Stop)
 	tr, cleanup := connectUserTransport(t, lis.Addr().String())
-	defer cleanup()
+	t.Cleanup(cleanup)
+	return tr
+}
+
+// TestGRPCUser_CreateUser_OlderServerRefusesPendingTTL is the rolling-upgrade
+// case (docs/rolling-upgrades/engineering.md T8, clause (5)): the server's
+// capability report has no active-feature list, so a TTL-bearing create is
+// refused with *CapabilityUnsupportedError before it is sent and no account
+// exists, while a create without a TTL still succeeds against the same server.
+func TestGRPCUser_CreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
+	older := &olderUserServicer{}
+	tr := startOlderUserServer(t, older, nil)
 
 	u, err := tr.CreateUser(context.Background(), &transport.CreateUserRequest{
 		WithoutEmailLoginKey: true, Username: "ttl", TenantID: "system",
 		Pending: true, PendingTTL: "24h",
 	})
 	var unsupported *transport.CapabilityUnsupportedError
-	if !errors.As(err, &unsupported) {
+	if !errors.As(err, &unsupported) || u != nil {
 		t.Fatalf("CreateUser(pending_ttl=24h) on an older server = %+v, %v; want CapabilityUnsupportedError", u, err)
 	}
-	if n := older.survivors(); n != 0 {
-		t.Fatalf("%d pending account(s) survive with no expiry; want 0", n)
+	if n := older.creates(); n != 0 {
+		t.Fatalf("the older server received %d create(s); want 0: the TTL must not be sent", n)
 	}
 
 	if _, err := tr.CreateUser(context.Background(), &transport.CreateUserRequest{
 		WithoutEmailLoginKey: true, Username: "nottl", TenantID: "system", Pending: true,
 	}); err != nil {
 		t.Fatalf("CreateUser without a TTL on an older server: %v", err)
+	}
+}
+
+// TestGRPCUser_CreateUser_DroppedPendingTTLUndone keeps the post-response
+// check: a server that lists pending-user-ttl and still answers without an
+// expiry has its unexpiring account deleted, and the create fails with
+// *CapabilityUnsupportedError.
+func TestGRPCUser_CreateUser_DroppedPendingTTLUndone(t *testing.T) {
+	older := &olderUserServicer{}
+	tr := startOlderUserServer(t, older, []string{"pending-user-ttl"})
+
+	u, err := tr.CreateUser(context.Background(), &transport.CreateUserRequest{
+		WithoutEmailLoginKey: true, Username: "ttl", TenantID: "system",
+		Pending: true, PendingTTL: "24h",
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) || u != nil {
+		t.Fatalf("CreateUser(pending_ttl=24h) answered without an expiry = %+v, %v; want CapabilityUnsupportedError", u, err)
+	}
+	if creates, live := older.creates(), older.survivors(); creates != 1 || live != 0 {
+		t.Fatalf("creates=%d live=%d; want the one create sent and undone", creates, live)
 	}
 }
