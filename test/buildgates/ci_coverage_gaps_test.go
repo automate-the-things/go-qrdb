@@ -30,7 +30,7 @@ func TestInternalPackagesRunInCI(t *testing.T) {
 		}
 		rel := "./" + strings.TrimPrefix(pkg, module)
 		scoped := "GO_TEST_PKGS=" + rel
-		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test"), scoped), "go test -race"); !slices.Equal(got, []string{rel}) {
+		if got := raceRecipePkgs(t, mustMake(t, exec.Command("make", "-n", "test"), scoped), ""); !slices.Equal(got, []string{rel}) {
 			t.Errorf("scoped: make test runs %q, want %q", got, rel)
 		}
 		got := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages"), "COVER_LEG=rest", scoped))
@@ -44,25 +44,77 @@ func TestInternalPackagesRunInCI(t *testing.T) {
 // test GO_TEST_PKGS=<part>` alone, so the sdk/go packages of the part run there, in the SDK module,
 // beside the root ones; unset, `make test` leaves them to test-sdk.
 func TestMakefileTestRunsScopedSDKPackages(t *testing.T) {
-	const root, sdk = "go test -race", "cd sdk/go && go test -race"
+	const root, sdk = "", "sdk/go"
 
 	mixed := mustMake(t, exec.Command("make", "-n", "test"), "GO_TEST_PKGS=./sdk/go/transport ./pkg/engine")
-	if got := recipePkgs(t, mixed, root); !slices.Equal(got, []string{"./pkg/engine"}) {
+	if got := raceRecipePkgs(t, mixed, root); !slices.Equal(got, []string{"./pkg/engine"}) {
 		t.Errorf("scoped mixed: make test runs %q in the root module, want ./pkg/engine", got)
 	}
-	if got := recipePkgs(t, mixed, sdk); !slices.Equal(got, []string{"./transport"}) {
+	if got := raceRecipePkgs(t, mixed, sdk); !slices.Equal(got, []string{"./transport"}) {
 		t.Errorf("scoped mixed: make test runs %q in sdk/go, want ./transport", got)
 	}
 
 	only := mustMake(t, exec.Command("make", "-n", "test"), "GO_TEST_PKGS=./sdk/go/transport")
-	if got := recipePkgs(t, only, sdk); !slices.Equal(got, []string{"./transport"}) {
+	if got := raceRecipePkgs(t, only, sdk); !slices.Equal(got, []string{"./transport"}) {
 		t.Errorf("scoped to sdk/go only: make test runs %q in sdk/go, want ./transport", got)
 	}
 	if strings.Contains(only, "test: GO_TEST_PKGS names none") {
 		t.Errorf("scoped to sdk/go only: make test says it runs nothing:\n%s", only)
 	}
 
-	if unset := mustMake(t, exec.Command("make", "-n", "test")); strings.Contains(unset, sdk) {
-		t.Errorf("unset: make test runs the SDK module, which test-sdk runs:\n%s", unset)
+	unset := mustMake(t, exec.Command("make", "-n", "test"))
+	for _, run := range raceRecipeRuns(unset) {
+		if run.dir == sdk {
+			t.Errorf("unset: make test runs the SDK module, which test-sdk runs:\n%s", unset)
+		}
 	}
+}
+
+// raceRecipeRun is one `go test -race` line of a dry-run recipe: the directory it runs in ("" for the
+// repository root) and its package arguments.
+type raceRecipeRun struct {
+	dir  string
+	pkgs []string
+}
+
+// raceRecipeRuns returns the dry-run recipe lines whose command, after an optional `cd <dir> &&` and
+// an optional `env -u NAME ...` run (test's TEST_GO_ENV, however many names it unsets), is
+// `go test -race`. The package arguments are the trailing words of the line that start with "./".
+func raceRecipeRuns(dry string) []raceRecipeRun {
+	var runs []raceRecipeRun
+	for _, line := range strings.Split(dry, "\n") {
+		words := strings.Fields(line)
+		dir := ""
+		if len(words) >= 3 && words[0] == "cd" && words[2] == "&&" {
+			dir, words = words[1], words[3:]
+		}
+		if len(words) > 0 && words[0] == "env" {
+			words = words[1:]
+			for len(words) >= 2 && words[0] == "-u" {
+				words = words[2:]
+			}
+		}
+		if len(words) < 3 || words[0] != "go" || words[1] != "test" || words[2] != "-race" {
+			continue
+		}
+		i := len(words)
+		for i > 0 && strings.HasPrefix(words[i-1], "./") {
+			i--
+		}
+		runs = append(runs, raceRecipeRun{dir: dir, pkgs: words[i:]})
+	}
+	return runs
+}
+
+// raceRecipePkgs returns the package arguments of the first `go test -race` recipe line (see
+// raceRecipeRuns) that runs in dir, "" for the repository root.
+func raceRecipePkgs(t *testing.T, dry, dir string) []string {
+	t.Helper()
+	for _, run := range raceRecipeRuns(dry) {
+		if run.dir == dir {
+			return run.pkgs
+		}
+	}
+	t.Fatalf("no recipe line runs go test -race in %q in:\n%s", dir, dry)
+	return nil
 }
