@@ -130,6 +130,9 @@ func (d Descriptor) validateCosigners() error {
 		}
 		return nil
 	}
+	if !validCosignOrigin(d.Origin) {
+		return &InvalidDescriptorError{Reason: "a cosigned log's origin " + strconv.Quote(d.Origin) + " is not a C2SP name: non-empty UTF-8 of at most 255 bytes, without space, '+' or control character"}
+	}
 	names := make(map[string]bool, len(d.Cosigners))
 	keys := make(map[string]bool, len(d.Cosigners))
 	for _, c := range d.Cosigners {
@@ -156,6 +159,12 @@ func (d Descriptor) validateCosigners() error {
 		return &InvalidDescriptorError{Reason: "cosign threshold " + strconv.Itoa(d.CosignThreshold) + " above " + strconv.Itoa(maxCosignThreshold) + ", the most cosignatures a checkpoint holds beside the log's signature"}
 	}
 	return nil
+}
+
+// validCosignOrigin reports whether origin can be the log origin of a
+// cosigned checkpoint: tlog-cosignature builds it like a cosigner name.
+func validCosignOrigin(origin string) bool {
+	return ValidKeyName(origin) && len(origin) <= maxCosignerName
 }
 
 // verifyCosignature checks the signature lines c carries from the cosigner
@@ -245,6 +254,9 @@ func NewCosigner(name string, key ed25519.PrivateKey, log Descriptor, logKeyName
 	}
 	if log.Origin == "" || len(log.Keys) == 0 {
 		return nil, &InvalidCosignerError{Reason: "the log has no origin or no key"}
+	}
+	if !validCosignOrigin(log.Origin) {
+		return nil, &InvalidCosignerError{Reason: "log origin " + strconv.Quote(log.Origin) + " is not a C2SP name: non-empty UTF-8 of at most 255 bytes, without space, '+' or control character"}
 	}
 	// An ed25519.PrivateKey of the right size always has a public half.
 	pub, _ := key.Public().(ed25519.PublicKey)
