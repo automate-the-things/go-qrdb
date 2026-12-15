@@ -23,54 +23,48 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
-// permsModule is a ServiceModule that declares MCP tool permissions via the
-// MCPToolPermissioner extension.
-type permsModule struct {
+// tablePermsModule hand-registers MCP tools and still carries the method
+// the removed MCPToolPermissioner interface named. A module's MCP tool
+// permissions come only from its gRPC method descriptors now, so the method
+// is dead code and its table must reach nothing.
+type tablePermsModule struct {
 	apimodule.BaseModule
 	registered bool
 }
 
-func (m *permsModule) Name() string { return "perms-module" }
+func (m *tablePermsModule) Name() string { return "perms-module" }
 
-func (m *permsModule) RegisterMCP(*mcpserver.MCPServer) { m.registered = true }
+func (m *tablePermsModule) RegisterMCP(*mcpserver.MCPServer) { m.registered = true }
 
-func (m *permsModule) MCPToolPermissions() map[string]permission.Permission {
+func (m *tablePermsModule) MCPToolPermissions() map[string]permission.Permission {
 	return map[string]permission.Permission{
 		"xkms_generateKey": permission.Permission("keys:create"),
 		"xkms_health":      permission.IdentityGated,
 	}
 }
 
-// bareModule registers tools but declares no permissions (no
-// MCPToolPermissioner implementation).
+// bareModule is a module that registers nothing and declares nothing.
 type bareModule struct {
 	apimodule.BaseModule
 }
 
 func (m *bareModule) Name() string { return "bare-module" }
 
-// TestServiceModule_MCPToolPermissionsFeedRegistry proves a module's
-// declared tool permissions land in the server's tool registry — the single
-// MCP authorization path — while an undeclared module tool stays uncovered
+// TestServiceModule_NoSecondMCPPermissionTable proves the second
+// permission table is gone: a module's MCPToolPermissions map no longer
+// lands in the tool registry, so its hand-registered tools stay uncovered
 // (fail-closed under auth middleware).
-func TestServiceModule_MCPToolPermissionsFeedRegistry(t *testing.T) {
-	mod := &permsModule{}
+func TestServiceModule_NoSecondMCPPermissionTable(t *testing.T) {
+	mod := &tablePermsModule{}
 	s := NewServer(newMockKVService(), newMockAdminService(), ":0",
-		WithServiceModules([]apimodule.ServiceModule{mod, &bareModule{}}))
+		WithServiceModules([]apimodule.ServiceModule{mod}))
 
 	if !mod.registered {
 		t.Fatal("module RegisterMCP was not invoked")
 	}
-
-	perm, ok := s.toolPerms.Lookup("xkms_generateKey")
-	if !ok || perm != permission.Permission("keys:create") {
-		t.Fatalf("xkms_generateKey registry entry = %q, %v; want keys:create, true", perm, ok)
-	}
-	perm, ok = s.toolPerms.Lookup("xkms_health")
-	if !ok || perm != permission.IdentityGated {
-		t.Fatalf("xkms_health registry entry = %q, %v; want IdentityGated, true", perm, ok)
-	}
-	if s.toolPerms.Covered("bare-module-tool") {
-		t.Fatal("undeclared module tool must stay uncovered (fail-closed)")
+	for _, name := range []string{"xkms_generateKey", "xkms_health"} {
+		if perm, ok := s.toolPerms.Lookup(name); ok {
+			t.Fatalf("%s registry entry = %q from a module permission table; want none", name, perm)
+		}
 	}
 }
