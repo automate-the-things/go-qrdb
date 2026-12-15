@@ -16,8 +16,8 @@
 
 // Interface-plumbing tests for apimodule.GRPCPublicMethodLister: a module
 // declaring public gRPC methods must have those declarations reach the SHARED
-// AuthMiddleware during Start, exactly as apimodule.MCPToolPermissioner's
-// declarations reach the MCP tool registry.
+// AuthMiddleware during Start, exactly as a module method's
+// (qrdb.v1.permission) option reaches the MCP tool registry.
 
 package unix
 

@@ -79,6 +79,12 @@ type ownerOnlyStore struct {
 	root string
 }
 
+// Close releases the wrapped provider: objcommon.Storage has no Close, so the
+// embedding alone would hide the provider's from closeStores.
+func (s *ownerOnlyStore) Close() error {
+	return closeStores(s.Storage)
+}
+
 func (s *ownerOnlyStore) Put(key string, data io.Reader) error {
 	if err := s.Storage.Put(key, data); err != nil {
 		return err
