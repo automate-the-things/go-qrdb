@@ -287,16 +287,18 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	// authentication on a follower as a role-less base identity (see
 	// AuthMiddleware.authenticate), which is refused admin:capabilities just
 	// the same. So the create waits until target has applied every system-shard
-	// entry the provisioning wrote, and then runs until it is not refused as
-	// not active yet. On a fresh Raft cluster the pending-user-ttl feature
-	// activates once every node's advertisement announces it, which on a
-	// loaded host can trail the provisioning; until then the create is
-	// refused (503) before any side effect, so only that refusal is retried.
+	// entry the provisioning wrote, and then runs exactly once. A pending TTL
+	// is gated on the cluster feature pending-user-ttl, which activates only
+	// once every member has acknowledged it, learned on the next refresh: on
+	// a fresh cluster the create can be refused as not active yet, before
+	// any side effect. Only that refusal is retried; it creates nothing, so
+	// the create that succeeds still runs exactly once, and any other answer
+	// is the test's verdict.
 	awaitSystemShardApplied(t, members, target, proto)
 	// On a cluster a TTL create is refused (503, "cluster feature
 	// pending-user-ttl is not active yet") until the feature gate has
 	// activated featuregate.PendingUserTTL, which it does only once every
-	// member advertises it; on a fresh cluster that can come after the
+	// member has committed it; on a fresh cluster that can come after the
 	// fixture is up and the provisioning above has landed. An operator meets
 	// the 503 and waits for the activation, so the create waits for each
 	// member to log it. A single node is its own whole cluster: the TTL is
