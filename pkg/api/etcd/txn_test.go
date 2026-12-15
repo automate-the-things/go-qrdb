@@ -184,24 +184,24 @@ func TestTxn_AbsentKeyRevisionComparesReadZero(t *testing.T) {
 	}
 }
 
-func TestTxn_AbsentKeyValueCompareReadsEmpty(t *testing.T) {
+func TestTxn_AbsentKeyValueCompareFails(t *testing.T) {
 	s := newTxnStack(t)
+	// etcd fails every value compare on an absent key, whatever its result
+	// and target: the key has no value to compare.
 	checks := []struct {
 		result pb.Compare_CompareResult
 		target string
-		want   bool
 	}{
-		{pb.Compare_EQUAL, "", true},
-		{pb.Compare_EQUAL, "x", false},
-		{pb.Compare_NOT_EQUAL, "x", true},
-		{pb.Compare_LESS, "x", true},
-		{pb.Compare_GREATER, "", false},
+		{pb.Compare_EQUAL, ""},
+		{pb.Compare_EQUAL, "x"},
+		{pb.Compare_NOT_EQUAL, "x"},
+		{pb.Compare_LESS, "x"},
+		{pb.Compare_GREATER, ""},
 	}
 	for _, c := range checks {
 		resp := s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{valueCmp("absent", c.result, c.target)}})
-		if resp.Succeeded != c.want {
-			t.Errorf("value %v %q on absent key: Succeeded = %v, want %v",
-				c.result, c.target, resp.Succeeded, c.want)
+		if resp.Succeeded {
+			t.Errorf("value %v %q on absent key: Succeeded = true, want false", c.result, c.target)
 		}
 	}
 }

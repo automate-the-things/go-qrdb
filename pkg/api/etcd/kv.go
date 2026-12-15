@@ -380,8 +380,8 @@ func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (
 // lands between a compare and the ops it guards, and the response header
 // carries the revision the branch wrote at (or, for a branch that wrote
 // nothing, the revision it read at). A compare on an absent key reads its
-// version, create and mod revision as 0 and its value as empty, as etcd's
-// does.
+// version, create and mod revision as 0, and a value compare on it fails, as
+// etcd's does.
 //
 // What the translation cannot carry is refused with Unimplemented, never run
 // outside the transaction: a compare with a range end, a compare on a lease,
@@ -444,6 +444,13 @@ func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
 			cmp.Target, cmp.ModRevision = service.CompareModRevision, c.GetModRevision()
 		case pb.Compare_VALUE:
 			cmp.Target, cmp.Value = service.CompareValue, c.GetValue()
+			// etcd fails a value compare on an absent key whatever its
+			// result, where the service reads the absent value as empty:
+			// the key must exist (create revision above 0) as well.
+			out = append(out, service.Compare{
+				Key: c.Key, Target: service.CompareCreateRevision,
+				Result: service.CompareGreater, CreateRevision: 0,
+			})
 		default:
 			return nil, status.Errorf(codes.Unimplemented, "txn compare on target %s is not supported", c.Target)
 		}
