@@ -51,12 +51,16 @@ package permission
 // admin:state_hash is here because it reads every replica on the node,
 // isolated tenants' included, and reports each one's applied index and
 // record count beside its digest.
+//
+// admin:feature_withdraw is here because a withdrawal decides, for every
+// tenant on the cluster, that a feature's activation is rolled back.
 func clusterAdminPermissions() []Permission {
 	return []Permission{
 		AdminAddMember,
 		AdminDrain,
 		AdminNodeCompaction,
 		AdminRemoveMember,
+		AdminFeatureWithdraw,
 		AdminReplicaState,
 		AdminShardState,
 		AdminSnapshot,
