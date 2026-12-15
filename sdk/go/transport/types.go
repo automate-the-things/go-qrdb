@@ -210,6 +210,13 @@ type CapabilitiesResponse struct {
 	// UnencryptedAtRest lists, when seal is enabled, where the node keeps
 	// data on disk outside the barrier's at-rest encryption. Empty otherwise.
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`
+
+	// ActiveFeatures lists the gated cluster features activated on every
+	// member of the server's cluster. A request field that needs a gated
+	// feature is sent only when the feature is listed: a server that does
+	// not list it would drop the field (docs/rolling-upgrades/engineering.md,
+	// Q5).
+	ActiveFeatures []string `json:"activeFeatures"`
 }
 
 // ---------------------------------------------------------------------------
