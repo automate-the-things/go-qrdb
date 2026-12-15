@@ -74,12 +74,13 @@ const maxUserPages = 1000;
 
 /**
  * Reads every page of the user list: a pending account past the first page
- * must still reach Home's action list.
+ * must still reach Home's action list. Without tenantId the node lists the
+ * caller's own tenant.
  */
-export async function listAllUsers(client: Client): Promise<User[]> {
+export async function listAllUsers(client: Client, tenantId?: string): Promise<User[]> {
   const out: User[] = [];
   for (let page = 1; page <= maxUserPages; page++) {
-    const resp = await client.users.list({ page });
+    const resp = await client.users.list(tenantId ? { tenantId, page } : { page });
     out.push(...(resp.users ?? []));
     if (!resp.hasMore || (resp.users ?? []).length === 0) break;
   }

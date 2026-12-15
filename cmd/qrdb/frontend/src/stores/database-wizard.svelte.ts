@@ -47,8 +47,16 @@ export type DatabaseMode = 'embedded' | 'remote';
 /** The type of data engine powering the database. */
 export type EngineType = 'kv' | 'timeseries' | 'vector';
 
-/** Storage backend for embedded databases. */
-export type StorageBackend = 'memory' | 'file' | 'pebble';
+/**
+ * Storage backend of the database. `raft` (the wire value of
+ * `database.BackendRaft`) is offered on a raft-mode server only: it is the
+ * backend whose database is a replicated Raft group, and the only one the
+ * server lets serve the etcd protocol.
+ */
+export type StorageBackend = 'memory' | 'file' | 'pebble' | 'raft';
+
+/** The etcd listen address the wizard proposes, the CLI's documented default. */
+export const defaultEtcdListenAddr = 'localhost:2379';
 
 /** Raft cluster mode for embedded databases. */
 export type RaftClusterMode = 'none' | 'local' | 'distributed';
@@ -119,6 +127,10 @@ export interface DatabaseWizardState {
     sqlPostgreSQL: boolean;
     /** Whether etcd API compatibility is enabled (Raft databases only). */
     etcdEnabled: boolean;
+    /** The address the database's etcd listener binds (host:port). */
+    etcdListenAddr: string;
+    /** The client URLs the etcd listener advertises; empty for none. */
+    etcdAdvertiseUrls: string[];
     /** Whether the per-database encryption barrier is enabled. */
     barrierEnabled: boolean;
     /** Seal mode for the per-database barrier. */
@@ -219,6 +231,8 @@ export const dbWizardStore: DatabaseWizardState = $state({
     sqlMySQL: false,
     sqlPostgreSQL: false,
     etcdEnabled: false,
+    etcdListenAddr: defaultEtcdListenAddr,
+    etcdAdvertiseUrls: [],
     barrierEnabled: false,
     sealMode: 'none',
     sealConfig: { ...defaultSealConfig },
@@ -280,6 +294,8 @@ export function resetDatabaseWizard(): void {
     dbWizardStore.sqlMySQL = false;
     dbWizardStore.sqlPostgreSQL = false;
     dbWizardStore.etcdEnabled = false;
+    dbWizardStore.etcdListenAddr = defaultEtcdListenAddr;
+    dbWizardStore.etcdAdvertiseUrls = [];
     dbWizardStore.barrierEnabled = false;
     dbWizardStore.sealMode = 'none';
     dbWizardStore.sealConfig = { ...defaultSealConfig };

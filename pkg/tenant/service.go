@@ -594,6 +594,9 @@ type TenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see WithTenantUndoGate.
 	tenantUndoGate
+	// isolationFloorGate decides whether the cluster isolation floor may
+	// change; see WithIsolationFloorGate.
+	isolationFloorGate
 	// undoAckHolds withholds this node's acknowledgement of an undone id
 	// while rollbackRegistration destroys what a create provisioned for it.
 	undoAckHolds undoAckHolds

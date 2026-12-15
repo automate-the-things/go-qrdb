@@ -76,13 +76,31 @@ test.describe("SDK wire: kv, documents, databases, index/query (real backend)", 
     const name = uniq("db").replace(/-/g, "_");
     const etcdAddr = `127.0.0.1:${await freePort()}`;
 
+    // The server refuses etcd on a database whose backend is not raft, and on
+    // a qrdbd built without qrdb_etcd (this fixture's): either refusal shows
+    // that protocol.etcd.enabled reached the handler, and nothing is created.
+    // The etcd keys' full round trip is the SDK contract tests' (updateEtcd)
+    // and database-etcd-real.spec.ts's.
+    const refusedName = `${name}_etcd`;
+    await expect(
+      c.database.create({
+        name: refusedName,
+        backend: "pebble",
+        protocol: {
+          mysql: false,
+          postgresql: false,
+          etcd: { enabled: true, listenAddr: etcdAddr, advertiseClientUrls: [`http://${etcdAddr}`] },
+        },
+      }),
+    ).rejects.toThrow(/not compiled in|requires backend "raft"/);
+    expect((await c.database.list()).map((d) => d.name)).not.toContain(refusedName);
+
     const created = await c.database.create({
       name,
       backend: "pebble",
       protocol: {
         mysql: false,
         postgresql: false,
-        etcd: { enabled: true, listenAddr: etcdAddr, advertiseClientUrls: [`http://${etcdAddr}`] },
       },
       sql: { concurrency: "pessimistic" },
     });
@@ -95,9 +113,7 @@ test.describe("SDK wire: kv, documents, databases, index/query (real backend)", 
     expect(got.sql?.concurrency).toBe("pessimistic");
     expect(got.protocol?.mysql ?? false).toBe(false);
     expect(got.protocol?.postgresql ?? false).toBe(false);
-    expect(got.protocol?.etcd?.enabled).toBe(true);
-    expect(got.protocol?.etcd?.listenAddr).toBe(etcdAddr);
-    expect(got.protocol?.etcd?.advertiseClientUrls).toEqual([`http://${etcdAddr}`]);
+    expect(got.protocol?.etcd?.enabled ?? false).toBe(false);
 
     const listed = await c.database.list();
     expect(listed.map((d) => d.name)).toContain(name);

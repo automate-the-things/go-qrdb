@@ -141,7 +141,7 @@
     {:else if dbWizardStore.currentStep === "connection"}
       <StepDatabaseConnection onNext={handleNext} onBack={handleBack} />
     {:else if dbWizardStore.currentStep === "sql"}
-      <StepDatabaseSQL onNext={handleNext} onBack={handleBack} />
+      <StepDatabaseSQL {client} onNext={handleNext} onBack={handleBack} />
     {:else if dbWizardStore.currentStep === "barrier"}
       <StepDatabaseBarrier onNext={handleNext} onBack={handleBack} />
     {:else if dbWizardStore.currentStep === "summary"}

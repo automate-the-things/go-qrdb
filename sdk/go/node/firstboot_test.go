@@ -35,13 +35,20 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // go-qrdb#517 review: the SDK node must hold first-boot to its own
@@ -361,4 +368,151 @@ func TestNodeFirstBootWithCeremony_ClearFailureIsNotFatal(t *testing.T) {
 	if store.puts.Load() == 0 {
 		t.Fatal("the clear never tried to mark the late record consumed")
 	}
+}
+
+// withFIPS fixes the FIPS posture first boot reads, and the floor bound.
+func withFIPS(t *testing.T, on bool, wait time.Duration) {
+	t.Helper()
+	oldFIPS, oldWait := fipsEnabled, floorWait
+	fipsEnabled = func() bool { return on }
+	floorWait = wait
+	t.Cleanup(func() { fipsEnabled, floorWait = oldFIPS, oldWait })
+}
+
+// storedFloor reads the cluster isolation floor through n's tenant service.
+func storedFloor(t *testing.T, n *Node) tenant.ClusterIsolationPolicy {
+	t.Helper()
+	reader, ok := n.Services().Tenant.(tenant.ClusterIsolationPolicyReader)
+	require.Truef(t, ok, "the node's tenant service %T cannot read the cluster floor", n.Services().Tenant)
+	got, err := reader.ClusterIsolationPolicy(context.Background())
+	require.NoError(t, err)
+	return got
+}
+
+// floorGateHost is a local host whose features are the ones gate has
+// activated, as a clustered host's are.
+type floorGateHost struct {
+	*backend.LocalBackend
+	gate *featuregate.Gate
+}
+
+func (h floorGateHost) FeatureEnabled(shardID uint64, f feature.Feature) bool {
+	return h.gate.Enabled(shardID, f)
+}
+
+// unactivatedNode is a clustered-shaped node whose feature gate never
+// starts: its tenant service is built by lifecycle.BuildServices on a host
+// that reports the gate's (empty) activations.
+func unactivatedNode(t *testing.T) *Node {
+	t.Helper()
+	return floorNode(t, &activationKV{})
+}
+
+// floorNode is a node whose tenant service writes through a host gated by
+// the node's own (unstarted) feature gate over kv's activations.
+func floorNode(t *testing.T, kv *activationKV) *Node {
+	t.Helper()
+	n := gatedNode(t, kv)
+	local := backend.NewLocalBackend(engine.NewKVEngine(memory.NewStorage()))
+	t.Cleanup(func() { _ = local.Close() })
+	hub := watch.NewHub()
+	t.Cleanup(hub.Close)
+	svcNode, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+		Host:     floorGateHost{LocalBackend: local, gate: n.featureGate},
+		WatchHub: hub,
+		DataDir:  t.TempDir(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = svcNode.Stop(context.Background()) })
+	n.svcNode.Store(svcNode)
+	return n
+}
+
+// A standalone embedded node in FIPS mode is its whole cluster: first boot
+// raises the floor to strict at once, before it writes.
+func TestNode_FirstBoot_FIPSFloorStrictStandalone(t *testing.T) {
+	withFIPS(t, true, 10*time.Second)
+	n := newBareStandaloneNode(t)
+	n.bindingPolicy.Store(int32(auth.MTLSBindingEnrolled))
+	users, roles := realStores(t)
+	result, err := n.FirstBoot(context.Background(), withSystemSO(t, fbDeps(users, roles)))
+	require.NoError(t, err)
+	require.True(t, result.AdminCreated)
+	require.Equal(t, tenant.ClusterIsolationPolicyStrict, storedFloor(t, n))
+}
+
+// A Raft node starts its feature gate in the background; first boot waits
+// for the isolation-floor features before it commits the strict floor.
+func TestNode_FirstBoot_FIPSFloorWaitsForTheGate(t *testing.T) {
+	withFIPS(t, true, 30*time.Second)
+	var keys []string
+	for _, f := range lifecycle.IsolationFloorFeatures() {
+		keys = append(keys, featuregate.ActivationPrefix+string(f))
+	}
+	kv := &activationKV{keys: keys}
+	n := floorNode(t, kv)
+	n.bindingPolicy.Store(int32(auth.MTLSBindingEnrolled))
+
+	// The gate starts only once the system shard reports a leader, well
+	// after first boot began: the floor step must wait for it.
+	l := &leader{}
+	n.startFeatureGate(l, kv)
+	t.Cleanup(func() {
+		n.bgCancel()
+		require.NoError(t, n.stopFeatureGate())
+	})
+	time.AfterFunc(300*time.Millisecond, func() { l.known.Store(true) })
+
+	users, roles := realStores(t)
+	_, err := n.FirstBoot(context.Background(), withSystemSO(t, fbDeps(users, roles)))
+	require.NoError(t, err)
+	for _, f := range lifecycle.IsolationFloorFeatures() {
+		require.Truef(t, n.featureGate.Activated(f), "first boot returned with %s inactive", f)
+	}
+	require.Equal(t, tenant.ClusterIsolationPolicyStrict, storedFloor(t, n))
+}
+
+// A FIPS floor not confirmed within the bound is the typed error, returned
+// before first boot writes anything, from both entries.
+func TestNode_FirstBoot_FIPSFloorUnconfirmedIsReturned(t *testing.T) {
+	requireFloorUnconfirmed(t, func(n *Node, deps firstboot.Dependencies) (*firstboot.Result, error) {
+		return n.FirstBoot(context.Background(), deps)
+	})
+}
+
+// requireFloorUnconfirmed boots a FIPS node whose isolation-floor features
+// never activate and requires boot to return the unconfirmed floor before
+// any first-boot write.
+func requireFloorUnconfirmed(t *testing.T, boot func(*Node, firstboot.Dependencies) (*firstboot.Result, error)) {
+	t.Helper()
+	withFIPS(t, true, 300*time.Millisecond)
+	n := unactivatedNode(t)
+	users, roles := realStores(t)
+	deps := fbDeps(users, roles)
+	tenants := &memTenants{}
+	deps.Tenants = tenants
+
+	result, err := boot(n, deps)
+	var unconfirmed *lifecycle.IsolationFloorUnconfirmedError
+	require.ErrorAs(t, err, &unconfirmed)
+	require.Equal(t, string(tenant.ClusterIsolationPolicyStrict), unconfirmed.Want)
+	var notActivated *featuregate.NotActivatedError
+	require.ErrorAs(t, err, &notActivated)
+	require.Contains(t, notActivated.Missing, featuregate.GuardedWrites)
+	assert.Nil(t, result)
+	assert.False(t, tenants.created.Load(), "first boot wrote the system tenant before the floor was confirmed")
+	require.Equal(t, tenant.ClusterIsolationPolicyOperatorAccess, storedFloor(t, n),
+		"the floor moved with the isolation-floor features inactive")
+}
+
+// Outside FIPS mode the embedded node has no floor step: the floor stays at
+// its unset default even where the features never activate.
+func TestNode_FirstBoot_NonFIPSLeavesTheFloorUnset(t *testing.T) {
+	withFIPS(t, false, 300*time.Millisecond)
+	n := unactivatedNode(t)
+	n.bindingPolicy.Store(int32(auth.MTLSBindingEnrolled))
+	users, roles := realStores(t)
+	_, err := n.FirstBoot(context.Background(), withSystemSO(t, fbDeps(users, roles)))
+	require.NoError(t, err)
+	require.Equal(t, tenant.ClusterIsolationPolicyOperatorAccess, storedFloor(t, n))
 }

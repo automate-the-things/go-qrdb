@@ -2547,6 +2547,38 @@ jobs:
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
 
+      # #2177: the integration image from the same registry cache, keyed by
+      # its content hash (`make -s it-hash`, IT_TAG: the tree, GO_IMAGE, the
+      # feature tags and APK_INDEX_SUM). ci-image-cache.sh reads main's
+      # `<hash>-main` tag alone, which only the publish step below writes, on
+      # a push to main. It takes the trust class from the event: a
+      # merge_group or main run untags an image the daemon holds unless it is
+      # main's published build (distrust), so it never runs, nor publishes,
+      # one a pull request's job left there. A hit tags main's build as
+      # `make -s it-image`, and the build step finds it on the daemon and
+      # hands it on as a build (iidfile, pin, save, artifact, image-ID
+      # check); a miss builds, as before. A run that builds no integration
+      # image (docs-only, web-only, no code paths) looks none up.
+      - name: Pull the integration image from the registry cache
+        id: icache
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if scripts/ci-image-cache.sh pull it; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::notice title=it-image::no cached integration image for this content hash; this job builds it"
+          # A miss leaves the build to make docker-build, which takes any
+          # image the daemon holds under the tag: outside a pull request's
+          # run that must be none (a held tag distrust could not untag).
+          image=$(make -s it-image)
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && docker image inspect "$image" >/dev/null 2>&1; then
+            echo "::error title=it-image::the daemon still holds $image, which is not main's published build; a $GITHUB_EVENT_NAME run does not build on it"
+            exit 1
+          fi
+
       - name: Build the devcontainer images
         id: build
         env:
@@ -2573,7 +2605,10 @@ jobs:
           # (--iidfile), and pin tags that ID under a per-run tag: never a
           # lookup of the shared content-hash tag, which another job on the
           # daemon can retag between the build and the pin. save archives
-          # the pin.
+          # the pin. #1856: the image is held by that per-run tag from the
+          # moment the job obtains it (the pull step above, the reuse of a
+          # held tag, the registry pull, the build's own -t), so no retag or
+          # removal by another job reaches it; the pins below check it.
           iids=$(mktemp -d "$RUNNER_TEMP/iid.XXXXXX")
           if [ "$DOCS_ONLY" = true ] || [ "$WEB_ONLY" = true ] || [ "$CODE_PATHS" = false ]; then
             make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain"
@@ -2711,6 +2746,34 @@ jobs:
           fi
           echo "toolchain_ref=$toolchain_ref" >> "$GITHUB_OUTPUT"
           echo "it_ref=$it_ref" >> "$GITHUB_OUTPUT"
+
+      # #2177: on a push to main (CI_PUBLISH) alone, the integration image
+      # this job built goes to the registry cache under its content hash,
+      # `<it-hash>-main`, the tag the lookup above reads. No merge_group run
+      # writes it, so a queue group that is later dequeued leaves no tag
+      # behind. The image published is the one the save step recorded
+      # (IT_ID), under a tag of this run's own, never the shared
+      # content-hash tag another job can move on a shared daemon; the hash is
+      # the one the build named. ci-image-cache.sh publish runs its
+      # vulnerability scan and history check before the push, and does nothing when
+      # main's tag exists. A failed publish is a warning: the next push to
+      # main publishes.
+      - name: Publish the integration image to the registry cache
+        if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.it_image != '' && steps.icache.outputs.hit != 'true' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT_IMAGE: ${{ steps.build.outputs.it_image }}
+          IT_ID: ${{ steps.save.outputs.it_id }}
+        run: |
+          own="qrdb-ci-it:publish-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [ "$(make -s it-hash)" != "${BUILT_IMAGE##*:}" ]; then
+            echo "::warning title=it-image::the work tree no longer hashes to ${BUILT_IMAGE##*:}; the integration image is not published"
+          elif ! docker tag "$IT_ID" "$own" || [ "$(docker image inspect -f '{{.Id}}' "$own" 2>/dev/null)" != "$IT_ID" ]; then
+            echo "::warning title=it-image::cannot tag $IT_ID as $own; the integration image is not published"
+          elif ! IT_IMAGE=$own scripts/ci-image-cache.sh publish it; then
+            echo "::warning title=it-image::the integration image was not published to the registry cache; the next push to main publishes it"
+          fi
+          docker image rm "$own" >/dev/null 2>&1 || true
 
       - name: Tear down
         if: always()
@@ -4055,72 +4118,65 @@ jobs:
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: scripts/ci-sweep-volumes.sh
 
-  # CUSTOMIZE (go-qrdb, #674): the self-spawned integration suites, one
-  # feature per job (Tenant 15:39Z order, 2026-12-02); `make -s
-  # print-integration-features` is every feature, each in exactly one job here
-  # or in integration-cluster (test/buildgates/feature_jobs_gate_test.go).
-  # Each job runs `make integration-test IT_FEATURE=<feature>` for its one
-  # feature in the hardened integration container. The job loads the
+  # CUSTOMIZE (go-qrdb, #674): the self-spawned integration suites, a
+  # feature group per job (#2180; one feature per job from the Tenant 15:39Z
+  # order, 2026-12-02, to then); `make -s print-integration-features` is every
+  # feature, each in exactly one matrix entry here or in integration-cluster
+  # (test/buildgates/feature_jobs_gate_test.go). Each job runs
+  # `make integration-test IT_FEATURE=<feature>` for each feature of its
+  # entry in the hardened integration container. The job loads the
   # integration image docker-build built (IT_PREBUILT=1), never builds one.
   # The longest feature, barrier-seal, measures about 580 s; at a 4x
   # slowdown it fits the 120-minute limit with room to spare.
   integration-features:
-    name: Integration (${{ matrix.feature }})
+    name: Integration (${{ matrix.group }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.feature }}
-      IT_FEATURES: ${{ matrix.feature }}
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
+      IT_FEATURES: ${{ matrix.features }}
       # CUSTOMIZE (go-qrdb): IT_IMAGE is not set here. The load step writes it
       # to GITHUB_ENV; an empty IT_IMAGE in the job environment would reach
       # make as a defined, empty variable and override its own default.
     strategy:
       fail-fast: false
       matrix:
+        # #2180: the features of an entry run one after another, each under
+        # its own compose project ($IT_PROJECT-<feature>) torn down when it
+        # ends, each to its end whatever an earlier one did; the job fails
+        # naming every feature that failed (make integration-test-features).
+        # Each entry's minutes are its features' test-step minutes on the
+        # hosted runners, the larger of merge_group runs 48437029146 and
+        # 48441187505 (2026-12-10). A feature over 6 minutes keeps an entry of
+        # its own; the rest are packed, longest first, into 8 entries of about
+        # 10 minutes, so a job's setup (disk, download, load: about 3 minutes)
+        # is paid 11 times a run, not 40.
         include:
-          - feature: api-server
-          - feature: audit
-          - feature: auth-factors
-          - feature: backup-restore
-          - feature: barrier-seal
-          - feature: capabilities
-          - feature: ceremony
-          - feature: certificate-authority
-          - feature: collections
-          - feature: coordination
-          - feature: credentials
-          - feature: databases
-          - feature: distributed-locks
-          - feature: embeddings
-          - feature: etcd-compatibility
-          - feature: firstboot
-          - feature: guarded-swap
-          - feature: identity-rbac
-          - feature: key-value
-          - feature: key-wrapping
-          - feature: leases
-          - feature: multi-tenancy
-          - feature: rag
-          - feature: rate-limit
-          - feature: replica-forwarding
-          - feature: row-locking
-          - feature: run-modes
-          - feature: secondary-indexes
-          - feature: shamir-custody
-          - feature: sql
-          - feature: sqlite-vfs
-          - feature: storage-engines
-          - feature: tenant-dek
-          - feature: time-series
-          - feature: transactions
-          - feature: trust-anchors
-          - feature: trust-bootstrap
-          - feature: vectors
-          - feature: volume-pools
-          - feature: watch
+          - group: barrier-seal          # 9.4 min
+            features: barrier-seal
+          - group: multi-tenancy         # 9.9 min
+            features: multi-tenancy
+          - group: volume-pools          # 6.4 min
+            features: volume-pools
+          - group: features-1            # 10.0 min
+            features: leases guarded-swap key-wrapping embeddings
+          - group: features-2            # 8.8 min
+            features: sql transactions capabilities coordination
+          - group: features-3            # 10.1 min
+            features: key-value audit tenant-dek api-server auth-factors
+          - group: features-4            # 9.8 min
+            features: databases replica-forwarding distributed-locks trust-bootstrap etcd-compatibility
+          - group: features-5            # 8.7 min
+            features: watch certificate-authority firstboot vectors
+          - group: features-6            # 10.1 min
+            features: credentials storage-engines backup-restore time-series collections
+          - group: features-7            # 10.1 min
+            features: shamir-custody identity-rbac trust-anchors run-modes row-locking
+          - group: features-8            # 10.0 min
+            features: sqlite-vfs ceremony secondary-indexes rag rate-limit
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -4196,12 +4252,12 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      - name: Integration tests (${{ matrix.feature }})
+      - name: Integration tests (${{ matrix.group }})
         run: make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1
 
       # integration-test downs its own stack; this covers a cancelled job.
       # docker-down-it also sweeps the stale volumes of runs whose runner died.
-      - name: Tear down (${{ matrix.feature }})
+      - name: Tear down (${{ matrix.group }})
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
 

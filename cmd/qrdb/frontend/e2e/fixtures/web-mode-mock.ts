@@ -278,6 +278,7 @@ export async function injectWebRestMock(
         lease: true,
         timeSeries: false,
         vector: false,
+        etcd: true,
       }),
     });
   });

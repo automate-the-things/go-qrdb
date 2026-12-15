@@ -33,6 +33,7 @@
     memory: "Memory",
     file: "File",
     pebble: "Pebble",
+    raft: "Raft",
   } as const;
 
   /** Human-readable cluster mode labels. */
