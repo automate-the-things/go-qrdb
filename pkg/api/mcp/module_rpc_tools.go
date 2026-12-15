@@ -177,7 +177,7 @@ func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.Me
 	return serverTool{
 		Tool:    mcp.NewToolWithRawSchema(name, "Calls "+fullMethod+" of module "+r.module.Name()+".", schema),
 		Perm:    perm,
-		Handler: moduleRPCToolHandler(fullMethod, impl, md),
+		Handler: moduleRPCToolHandler(fullMethod, method.Input(), impl, md),
 	}
 }
 
@@ -219,12 +219,27 @@ func derivedToolName(fullMethod string) string {
 // its full name, and referenced with $ref wherever it is used: a recursive
 // field keeps its message's schema, and a message shared by several fields
 // is not expanded once per path.
+//
+// MCP requires an object input schema and object arguments, so a request
+// message whose protojson form is not an object (a well-known type such as
+// google.protobuf.Timestamp or ListValue) is wrapped: the arguments are
+// {"value": <request>}, and the handler unwraps them before decoding.
 func derivedToolSchema(msg protoreflect.MessageDescriptor) map[string]any {
-	if wkt, ok := wellKnownSchema(msg.FullName()); ok {
-		return wkt
-	}
 	b := &schemaBuilder{defs: map[string]any{}}
-	root := b.objectSchema(msg)
+	var root map[string]any
+	switch wkt, ok := wellKnownSchema(msg.FullName()); {
+	case rootWrapped(msg):
+		root = map[string]any{
+			"type":                 "object",
+			"properties":           map[string]any{wrappedRootArgument: wkt},
+			"required":             []string{wrappedRootArgument},
+			"additionalProperties": false,
+		}
+	case ok:
+		root = wkt
+	default:
+		root = b.objectSchema(msg)
+	}
 	if len(b.defs) > 0 {
 		root["$defs"] = b.defs
 	}
@@ -233,6 +248,17 @@ func derivedToolSchema(msg protoreflect.MessageDescriptor) map[string]any {
 
 // schemaBuilder builds one tool's input schema. defs holds the definition
 // of every message the schema refers to, keyed by full name.
+// wrappedRootArgument is the one argument of a tool whose request message
+// has no object form: it holds the request's protojson value.
+const wrappedRootArgument = "value"
+
+// rootWrapped reports whether a request message's protojson form is not a
+// JSON object, so its tool takes the request as wrappedRootArgument.
+func rootWrapped(msg protoreflect.MessageDescriptor) bool {
+	wkt, ok := wellKnownSchema(msg.FullName())
+	return ok && wkt["type"] != "object"
+}
+
 type schemaBuilder struct {
 	defs map[string]any
 }
@@ -362,8 +388,10 @@ func wellKnownSchema(name protoreflect.FullName) (map[string]any, bool) {
 		return map[string]any{"type": "integer"}, true
 	case "google.protobuf.FloatValue", "google.protobuf.DoubleValue":
 		return map[string]any{"type": "number"}, true
-	case "google.protobuf.Struct", "google.protobuf.Any", "google.protobuf.Empty":
+	case "google.protobuf.Struct", "google.protobuf.Any":
 		return map[string]any{"type": "object"}, true
+	case "google.protobuf.Empty":
+		return map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, true
 	case "google.protobuf.ListValue":
 		return map[string]any{"type": "array"}, true
 	case "google.protobuf.Value":
@@ -380,13 +408,17 @@ func wellKnownSchema(name protoreflect.FullName) (map[string]any, bool) {
 // message is the tool's text result in protojson. A handler error is
 // returned as is, so the server's error-code middleware classifies a gRPC
 // status the way it classifies every tool's.
-func moduleRPCToolHandler(fullMethod string, impl any, md grpc.MethodDesc) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func moduleRPCToolHandler(fullMethod string, input protoreflect.MessageDescriptor, impl any, md grpc.MethodDesc) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		obj, err := toolArguments(req)
 		if err != nil {
 			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
 		}
-		args, err := json.Marshal(obj)
+		request, err := unwrapRoot(input, obj)
+		if err != nil {
+			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
+		}
+		args, err := json.Marshal(request)
 		if err != nil {
 			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
 		}
@@ -430,4 +462,18 @@ func toolArguments(req mcp.CallToolRequest) (map[string]any, error) {
 		return nil, fmt.Errorf("arguments are a %T, not an object", req.Params.Arguments)
 	}
 	return args, nil
+}
+
+// unwrapRoot is the protojson value of the request in a call's arguments:
+// the arguments object itself, or, for a request message with no object
+// form, the one wrappedRootArgument it holds.
+func unwrapRoot(input protoreflect.MessageDescriptor, args map[string]any) (any, error) {
+	if !rootWrapped(input) {
+		return args, nil
+	}
+	v, ok := args[wrappedRootArgument]
+	if !ok || len(args) != 1 {
+		return nil, fmt.Errorf("arguments of a %s request are {%q: <request>}", input.FullName(), wrappedRootArgument)
+	}
+	return v, nil
 }
