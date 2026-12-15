@@ -83,14 +83,17 @@ func readLockWait(t *testing.T) lockWaitParts {
 	p.lockWait = fns[0]
 	calls := regexp.MustCompile(`(?m)^ *(wait_s=\$\(lock_wait \$\(\(.*\)\)\))$`).FindAllStringSubmatch(text, -1)
 	for _, c := range calls {
-		if strings.Contains(c[1], "limit") {
+		switch {
+		case strings.Contains(c[1], "2700 + 30 + 440"):
+			// The daily Codex budget lock's wait (v5.21.0), not run here.
+		case strings.Contains(c[1], "limit"):
 			p.reviewCall = c[1]
-		} else {
+		default:
 			p.refreshCall = c[1]
 		}
 	}
-	if len(calls) != 2 || p.reviewCall == "" || p.refreshCall == "" {
-		t.Fatalf("%s calls lock_wait %d times, want twice: once for the refresh, once with codex's limit: %q", reviewWorkflow, len(calls), calls)
+	if len(calls) != 3 || p.reviewCall == "" || p.refreshCall == "" {
+		t.Fatalf("%s calls lock_wait %d times, want three: once for the refresh, once with codex's limit, once for the daily budget: %q", reviewWorkflow, len(calls), calls)
 	}
 	return p
 }
