@@ -20,6 +20,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
@@ -46,8 +48,24 @@ var refusals = []refusalEncoder{
 	serverWriteRefusal,
 	barrierRefusal,
 	adminCredentialRequiresCARefusal,
+	backendIsolationRefusal,
 	vlogRefusal,
 	vectorRefusal,
+	featureWithdrawRefusal,
+}
+
+// featureWithdrawRefusal names the feature a withdrawal was refused for --
+// one whose activation committed, or one the node does not gate -- so the
+// SDK rebuilds the typed *featuregate.WithdrawActivatedError and
+// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124).
+func featureWithdrawRefusal(err error) (string, map[string]string, bool) {
+	if e, ok := errors.AsType[*featuregate.WithdrawActivatedError](err); ok {
+		return featuregate.ReasonWithdrawActivated, e.Metadata(), true
+	}
+	if e, ok := errors.AsType[*featuregate.UnknownFeatureError](err); ok {
+		return featuregate.ReasonUnknownFeature, e.Metadata(), true
+	}
+	return "", nil, false
 }
 
 // vectorRefusal names a missing vector namespace and a dimension that differs
@@ -216,6 +234,16 @@ func barrierRefusal(err error) (string, map[string]string, bool) {
 func adminCredentialRequiresCARefusal(err error) (string, map[string]string, bool) {
 	if e, ok := errors.AsType[*ceremony.AdminCredentialRequiresCAError](err); ok {
 		return ceremony.ReasonAdminCredentialRequiresCA, e.Metadata(), true
+	}
+	return "", nil, false
+}
+
+// backendIsolationRefusal carries a *database.BackendIsolationConflictError
+// to the client with its typed OD-7 reason in the metadata, so a client can
+// tell which of the tenant's guarantees the backend would break.
+func backendIsolationRefusal(err error) (string, map[string]string, bool) {
+	if e, ok := errors.AsType[*database.BackendIsolationConflictError](err); ok {
+		return database.ReasonBackendIsolationConflict, e.Metadata(), true
 	}
 	return "", nil, false
 }
