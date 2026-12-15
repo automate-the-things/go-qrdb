@@ -167,7 +167,12 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    features refuses the data directory with `UnsupportedFeatureError`: a
    standalone downgrade across a release that adds a gated feature is
    refused. Tested by `TestCheckFeatureLedger_*` (`cmd/qrdbd`). The Go
-   SDK's embedded standalone node does not yet check or write the ledger.
+   SDK's embedded standalone node (`node.NewStandaloneNode`, engine-direct,
+   no feature gate) does the same: it checks the ledger before it opens or
+   claims anything, refusing a feature it lacks or a ledger it cannot read,
+   and once its run mode is claimed commits every feature of its build
+   before its store opens. Tested by `TestNewStandaloneNode_*Ledger*` and
+   `TestNewStandaloneNode_OlderBinaryRefusesTheDataDir` (`sdk/go/node`).
 
    Activation is decided once per feature, by a cluster decision record at
    `__sys:cluster/features/decision/<feature>` with the state `activated`
@@ -180,20 +185,73 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
      `__sys:cluster/features/recorded/` and before any decision. The N
      binary starts normally on a prepared entry.
    - `committed` (the ledger's `activated` list): written only after the
-     member reads an `activated` decision, and before it enables the
-     feature. The N binary refuses to start on a committed entry, naming
-     the feature.
+     member reads an `activated` decision, and before it acknowledges it.
+     The N binary refuses to start on a committed entry, naming the
+     feature.
+
+   No member enables a decided feature until every member has committed
+   it: each member, after its ledger holds the feature `committed`,
+   writes its acknowledgement at
+   `__sys:cluster/features/committed/<feature>/<replica>`, and the
+   activation key at `__sys:cluster/features/activated/<feature>`, which
+   every gate enables the feature from, is written only once every
+   committed system-shard member, replicas and witnesses, has
+   acknowledged. Until that round completes no member proposes an entry
+   that needs the feature. Every node of the system shard, a witness-only
+   node included, runs the gate whose activation pass writes its
+   `committed/` key (`pkg/backend/raft` builds a gate for any host with a
+   node identity), so a round completes on a cluster with witnesses
+   (`TestAllCommitted_EveryMemberWitnessesIncluded`). A peer's
+   acknowledgement wakes no gate; while its round waits, a gate runs its
+   next activation pass after `roundPoll` (a fifth of the refresh, between
+   50 ms and 1 s) rather than the refresh, so the round completes within
+   about a second of the last acknowledgement
+   (`TestGate_RoundCompletesWithoutWaitingForTheRefresh`).
+
+   **An activated decision whose round cannot finish.** Once the decision
+   reads `activated`, `Withdraw` refuses (`FEATURE_WITHDRAW_ACTIVATED`),
+   and the feature stays off on every member until every committed member
+   has acknowledged. A member that never will -- permanently gone, or
+   restarted on a binary without the feature -- holds the
+   feature neither enabled nor withdrawable. Each gate logs, at Info, the
+   members its round waits on whenever that set changes
+   (`feature gate: activated feature stays off until these system-shard
+   members commit it`, field `waiting_on`, replica IDs), and the end of the
+   wait once. The recovery is one of: restart the member on a binary with
+   the feature (it commits from the record and acknowledges), or remove it
+   from the system shard (`allCommitted` counts only committed members, so
+   the round then completes without it). The refusal text names both.
+   Tested by `TestCommit_LogsTheMembersTheRoundWaitsOn`.
 
    An activation that loses or aborts before the decision leaves members
    at `prepared`, so rollback stays open. A member down while the cluster
-   decided commits from the record when it restarts. The decision record
-   can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`),
-   a Go API of the gate with no command or wire API over it (owner item
-   476). With no decision, `Withdraw` creates a withdrawn record naming
+   decided holds the feature `prepared` only, and the round waits for it:
+   restarted on a binary with the feature it commits from the record and
+   acknowledges, completing the round. Restarted on a binary without the
+   feature, it never acknowledges, so the round never writes the activation
+   key and no member enables the feature: no entry that needs it exists.
+   A release that carries #2123 also refuses that member at startup
+   (`featuregate.CheckActivated` reads the `activated` decision, not only
+   the activation key). A release before #2123 reads only the activation
+   key, so it starts normally; it is held off by the open round, not by a
+   startup refusal. Tested by
+   `TestRealStore_DownMemberRestartedOnNRefusesBeforeEnable`, standalone
+   and Raft. The decision record
+   can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`,
+   owner item 476). The operator reaches it with
+   `qrdb cluster features withdraw <feature>` over every transport (REST
+   `POST /admin/features/withdraw`, gRPC and Unix `WithdrawFeature`, QUIC
+   `admin.WithdrawFeature`, MCP `qrdb_feature_withdraw`, embedded
+   `WithdrawFeature`), which needs the cross-scope `admin:feature_withdraw`
+   and withdraws on behalf of the answering node's system-shard replica; see
+   [the clustering API](../clustering/api.md#cluster-feature-withdrawal).
+   A feature the answering node's binary does not gate is refused with
+   `*UnknownFeatureError` (`FEATURE_UNKNOWN`). With no decision, `Withdraw` creates a withdrawn record naming
    this member; an `open` record turns withdrawn at its epoch; a withdrawn
    record gains this member. Each rewrite is a compare-and-swap, so a
    withdrawal racing the activation resolves on the decision key, and an
-   `activated` record refuses with `*WithdrawActivatedError`. Once the
+   `activated` record refuses with `*WithdrawActivatedError`
+   (`FEATURE_WITHDRAW_ACTIVATED`). Once the
    withdrawal stands, every member drops its `prepared` ledger entry and
    its `recorded/` key (`ClearPrepared`), so N starts on its data
    directory. The withdrawal clears itself: when the committed system-shard
@@ -205,7 +263,12 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    `TestWithdraw_FromOpenKeepsEpoch`, `TestWithdraw_RestartClearsPrepared`,
    `TestWithdraw_AutoClearAfterRemovalThenActivates`,
    `TestWithdraw_NoAutoClearWhileOneWithdrawerRemains` and
-   `TestClearPrepared`, all in `pkg/cluster/featuregate`.
+   `TestClearPrepared`, all in `pkg/cluster/featuregate`; the operator
+   command end to end by `TestFeatureWithdraw_MixedCluster_CLI` (an N member
+   refuses, the N+1 member withdraws on every transport, and the feature
+   never activates once every member runs N+1) and
+   `TestFeatureWithdraw_Activated_CLI` (an activated feature is refused), in
+   `test/integration/feature_withdraw_cli_test.go`.
 3. **The go-quicraft seam.** Open; go-quicraft decides, with the owner. The
    Raft wire version is pinned at 1 for pre-release. Recommendation: a seam
    issue in go-quicraft lifts the pin and bumps `WireVersion` per release that
@@ -312,13 +375,16 @@ PR #2076 delivers, on the row branch:
    current first, and the replica forwarder maps alert 120 to
    `*clusterkeys.WireVersionError` at once.
 3. The cluster-wide feature gate with permanent activation and the Go SDK
-   node quarantine; the decision record's withdrawal (`Gate.Withdraw`) and
+   node quarantine; the decision record's withdrawal (`Gate.Withdraw`, the
+   operator's `qrdb cluster features withdraw`) and
    its automatic clear once every withdrawing member is removed.
 4. The standalone ledger (Q6 (a), ruling 1888): a standalone `qrdbd`
    commits every feature of its build to the data directory's ledger
    before its shards start (`checkFeatureLedger`,
    `cmd/qrdbd/feature_gate.go`), so an older binary refuses the data
    directory naming the feature (`TestRollingUpgrade_StandaloneBack`).
+   The Go SDK's embedded standalone node (`node.NewStandaloneNode`) checks
+   and writes the same ledger.
 5. The synthetic N+1 build and tests T1-T7 and T9.
 
 What remains open:
@@ -328,7 +394,13 @@ What remains open:
 - **Released-pair runs**: they start once a release carrying this row is
   tagged.
 - **Clause (5) send-side refusal (Q5, decided (b) by ruling 1888)**: the
-  per-feature capability entry, shown once the feature is activated, on
-  every transport and in the Go SDK.
-- **Embedded standalone node (Q6)**: the Go SDK's standalone node neither
-  checks nor writes the activation ledger; `qrdbd` does both.
+  per-feature capability entry is built: `activeFeatures` in the capability
+  report on every transport (REST, gRPC and Unix `active_features`, QUIC,
+  MCP) and `transport.Capabilities.ActiveFeatures` in the Go SDK, filled by
+  `service.AdminService.Capabilities` from its host
+  (`featuregate.ActiveNames`: a feature the host enables; every feature of
+  the build on a host that gates nothing), tested by
+  `TestAdminService_Capabilities_ActiveFeaturesFollowTheHost` and
+  `TestActiveNames`. Open: the SDK refusal before a TTL-bearing
+  `CreateUser` to a server that does not list `pending-user-ttl` (T8
+  send-side leg) and its CLI test on every transport.

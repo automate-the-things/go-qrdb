@@ -257,6 +257,7 @@ func (s *Server) handleCapabilities(ctx context.Context, _ []byte) ([]byte, erro
 		Rag:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}
