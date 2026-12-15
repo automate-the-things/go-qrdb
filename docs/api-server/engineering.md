@@ -97,7 +97,6 @@ var WithGRPCWeb          = qrdbserver.WithGRPCWeb
 type ServiceModule                = apimodule.ServiceModule
 type BaseModule                   = apimodule.BaseModule
 type ModuleHTTPRegistrar          = apimodule.HTTPRegistrar
-type ModuleMCPToolPermissioner    = apimodule.MCPToolPermissioner
 type ModuleGRPCPublicMethodLister = apimodule.GRPCPublicMethodLister
 type ModuleMCPPublicToolLister    = apimodule.MCPPublicToolLister
 type ModuleAuthFallback           = apimodule.ModuleAuthFallback
@@ -209,13 +208,19 @@ the call, an error ends it with one error frame, and its context is cancelled
 when the client goes or `Stop` begins. Client-streaming and bidirectional
 methods are not projected — logged, not fatal.
 
+The MCP server reads the same `RegisterGRPC` registration (it calls the
+hook once more with its own registrar) and derives one tool per unary
+method: the tool name is the full method name with `/` and `.` mapped to
+`_` (`pkg.v1.Service/Get` → `pkg_v1_Service_Get`), the input schema is a
+JSON Schema of the request message (protojson field names), the
+permission is the method's `(qrdb.v1.permission)` option, and a call
+decodes its arguments with protojson into the request message, runs the
+generated `MethodDesc.Handler` and answers the response as protojson text.
+There is no second MCP permission table.
+
 Optional extensions:
 
 ```go
-type MCPToolPermissioner interface {
-	MCPToolPermissions() map[string]permission.Permission
-}
-
 type GRPCPublicMethodLister interface {
 	PublicGRPCMethods() []string   // "/package.Service/Method"
 }
@@ -296,10 +301,13 @@ request.
   option fails QUIC server construction** — the same default-deny startup
   assertion an undeclared REST route or QUIC built-in method fails, just
   reached through the proto descriptor lookup instead of a missing literal.
-- **An MCP tool registered via `RegisterMCP` without a matching
-  `MCPToolPermissions()` entry stays fail-closed** on an authenticated server.
-  Use `permission.IdentityGated` for tools whose authorization the module's own
-  handler performs.
+- **A unary `RegisterGRPC` method with no `(qrdb.v1.permission)` option that
+  is not in `PublicGRPCMethods()` fails MCP server construction**, as it fails
+  QUIC; so does a derived tool name another tool already holds.
+- **An MCP tool registered by hand via `RegisterMCP` declares no permission
+  and stays fail-closed** on an authenticated server: declare the capability
+  as a proto method instead, or list it in `PublicMCPTools()` when it reaches
+  no data.
 - **`PublicGRPCMethods()` bypasses both authentication and authorization** for
   the named methods, symmetric with `HandlePublic`. **A malformed method name is
   rejected at registration**, so a typo fails startup loudly rather than
@@ -647,7 +655,7 @@ over the same services, not a seventh transport.
 | A module registering after its `RegisterHTTP` returned | `*apimodule.RegistrationClosedError` panic | **yes** |
 | A module calling `Mount`, `Route`, `NotFound`, `MethodNotAllowed` or `Use` on the registrar's router | `*apimodule.UnsupportedRouterMethodError` panics at construction | **yes** |
 | An unmatched request under a module's route prefix | 404 from the REST middleware; never reaches the router's fallback | **yes** |
-| MCP tool with no `MCPToolPermissions()` entry | fail-closed at call time | **yes** |
+| MCP tool registered by hand (no method descriptor) | fail-closed at call time | **yes** |
 | Client offering 0-RTT early data on a resumed session, on the native QUIC listener or REST's HTTP/3 listener | refused. Neither listener allows 0-RTT, because early data is replayable, so the client completes a full handshake before any request is accepted. HTTP/3 sets this through an explicit `QUICConfig`, because quic-go's `http3.Server` allows 0-RTT by default | **yes** |
 | MCP request no authenticator accepts, with authentication configured | 401 at the HTTP layer before the MCP layer reads the body, with `WWW-Authenticate` when `mcp.WithBearerChallenge` is set | **yes** |
 | MCP request whose credential the node could not finish checking -- a tenant user lookup that overran its budget, an unreachable revocation source, a rate limit | the status REST answers (`authmw.HTTPStatus`): 503 or 429, with `Retry-After` when the error names a delay, and no `WWW-Authenticate`. It is never 401: an MCP client treats 401 at `initialize` as terminal, and the credential was never judged | **yes** |
