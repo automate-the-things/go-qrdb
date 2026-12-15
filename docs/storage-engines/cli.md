@@ -43,6 +43,23 @@ credential under `settings` (`secret_key`, `access_key_id`, `account_key`,
 `credentials`, and fails the boot naming a file it cannot use; neither error
 prints the value. Paths in YAML are taken literally: write the expanded path.
 
+`qrdbd start` checks the provider while the configuration loads, before any
+listener, the seal or a store opens, and exits non-zero naming the key:
+
+| Configuration | Refused on |
+|---|---|
+| `provider` is an archive tier (`glacier`, `azurearchive`) | `<section>.provider` |
+| `provider` names a backend this binary does not open (unknown, or a cloud backend its build tags leave out) | `<section>.provider` |
+| a credential file the provider does not read | `<section>.credentials.key_file` or `.secret_file` |
+| `key_file` without `secret_file` | `<section>.credentials.secret_file` |
+
+`<section>` is `backup.destination` in either mode, and `storage.objstore`
+when a standalone node stores through objstore (`storage.backend: objstore`;
+no `provider` means `local`). A `storage.objstore` section the node does not
+open is refused only for an inline credential. Whether a credential file
+exists and whether the backend accepts the settings are still checked when the
+store opens.
+
 `storage.backend` has no `qrdb` value: `qrdbd` does not store through another
 go-qrdb node.
 
