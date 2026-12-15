@@ -119,23 +119,32 @@ func TestRaftSMOverFileStorage_ServesAndSurvivesRestart(t *testing.T) {
 
 // TestRaftSMOverFileStorage_SealedLeavesNoPlaintextOnDisk is the at-rest
 // acceptance for file replica storage: a sealed 3-node raft group running
-// --sm disk --sm-storage file applies a write on every replica, and no file
-// under any replica's state machine directory holds the key or the value in
-// the clear -- each replica's record files go through the barrier's
+// --sm disk --sm-storage file applies a write on every replica; after a
+// graceful stop of every node, so the walk reads only what stays on disk, no
+// file under any replica's state machine directory holds the key or the value
+// in the clear -- each replica's record files go through the barrier's
 // encrypting filesystem exactly as a standalone file store's do.
 func TestRaftSMOverFileStorage_SealedLeavesNoPlaintextOnDisk(t *testing.T) {
 	const (
 		key   = "sealed-sm-file-sentinel-key"
 		value = "sealed-sm-file-sentinel-value"
 	)
-	adminPorts, dataDirs, ca := startThreeNodeCluster(t, "disk", "--sm-storage", "file")
+	adminPorts, dataDirs, ca, logs := startThreeNodeClusterLogged(t, "disk", "--sm-storage", "file")
 	leader := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 	httpPut(t, ca, leader, key, []byte(value))
 
 	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	for i, port := range adminPorts {
+	for _, port := range adminPorts {
 		awaitLocalValue(t, client, port, key, value, 60*time.Second)
+	}
 
+	// A running replica creates and renames its own temporary journal files;
+	// stop every node so the walk reads only what stays on disk.
+	for i := range logs {
+		stopNode(t, logs[i].cmd, 30*time.Second)
+	}
+
+	for i := range dataDirs {
 		smDir := filepath.Join(dataDirs[i], "sm")
 		files := 0
 		err := filepath.WalkDir(smDir, func(p string, d fs.DirEntry, walkErr error) error {
