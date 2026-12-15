@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 
@@ -155,7 +156,10 @@ func (m *NodeStoreMigration) dirs() []string {
 // Run executes the migration end to end with crash-safe journalling. On
 // success every store directory holds keyed (encrypted) data and the barrier's
 // persisted root key is the keyed one. On failure before the commit point the
-// staging copies are removed and the originals are untouched.
+// staging copies it created are removed and the originals are untouched; a
+// store whose keyed sibling (<dir>.keyed) already exists is refused with
+// ErrMigrationForeignStaging and that sibling is left in place. A staging copy
+// that cannot be removed is reported joined with the failure.
 func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions) (err error) {
 	// Select the per-store recodec by mechanism. Swap performs a logical
 	// key/value copy (Pebble rebuilds its layout); in-place performs a raw,
@@ -185,7 +189,9 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 	// ErrMigrationInProgress and wedge every retry.
 	defer func() {
 		if err != nil && !j.Committed() {
-			m.rollback(ctx, j)
+			if rerr := m.rollback(ctx, j); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("roll back: %w", rerr))
+			}
 		}
 	}()
 	// Record the keyed target's root-key path so crash recovery can adopt its
@@ -211,8 +217,25 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 		if j.Stores[s.dir] {
 			continue // already copied (resume)
 		}
+		// The keyed sibling must be this migration's own: a pre-existing one
+		// (another migration's, an operator's, or a stale copy recovery did
+		// not claim) is refused and left untouched, never deleted. The
+		// journal records the store as staging-owned (false = copy begun,
+		// not done) BEFORE the sibling is created, so rollback removes only
+		// a sibling this migration durably recorded as its own.
 		keyedDir := s.dir + keyedSuffix
-		_ = os.RemoveAll(keyedDir) // clear any stale partial copy
+		if serr := refuseForeignStaging(keyedDir); serr != nil {
+			err = &MigrateStoreDirError{Dir: s.dir, Err: serr}
+			return err
+		}
+		if j.Stores == nil {
+			j.Stores = map[string]bool{}
+		}
+		j.Stores[s.dir] = false
+		if cerr := m.journalStore().CheckpointMigration(ctx, j); cerr != nil {
+			err = cerr
+			return err
+		}
 		if _, cerr := s.recode(ctx, s.dir, src, keyedDir, dst); cerr != nil {
 			err = &MigrateStoreDirError{Dir: s.dir, Err: cerr}
 			return err
@@ -355,17 +378,50 @@ func swapDir(dir string) error {
 	return nil
 }
 
-// rollback removes staging copies and marks the journal failed. Best-effort:
-// it never returns an error because it runs on a failure path.
-func (m *NodeStoreMigration) rollback(ctx context.Context, j *MigrationJournalRef) {
+// ErrMigrationForeignStaging reports that a store directory's keyed staging
+// sibling (<dir>.keyed) already exists before the migration created it. The
+// migration refuses rather than delete a directory it never recorded as its
+// own; the operator removes or moves it and retries.
+var ErrMigrationForeignStaging = errors.New("qrdb/database: migration staging directory already exists and is not this migration's; refused, left untouched")
+
+// refuseForeignStaging returns ErrMigrationForeignStaging when keyedDir
+// exists, and the stat error when its existence cannot be determined: only a
+// definitely-absent sibling lets the migration stage there.
+func refuseForeignStaging(keyedDir string) error {
+	_, err := os.Lstat(keyedDir)
+	switch {
+	case err == nil:
+		return fmt.Errorf("%w: %s", ErrMigrationForeignStaging, keyedDir)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	default:
+		return fmt.Errorf("stat staging directory %s: %w", keyedDir, err)
+	}
+}
+
+// rollback removes the staging copies this migration recorded as its own in
+// the journal (a store present in j.Stores) and marks the journal failed. A
+// keyed sibling the journal does not record is never touched. Every staging
+// copy is attempted; the removal errors are returned joined, each naming its
+// store directory, so the caller reports them with the failure that caused
+// the rollback.
+func (m *NodeStoreMigration) rollback(ctx context.Context, j *MigrationJournalRef) error {
+	var errs []error
 	for _, dir := range m.dirs() {
-		_ = os.RemoveAll(dir + keyedSuffix)
+		if _, owned := j.Stores[dir]; !owned {
+			continue
+		}
+		keyedDir := dir + keyedSuffix
+		if rerr := os.RemoveAll(keyedDir); rerr != nil {
+			errs = append(errs, &MigrateStoreDirError{Dir: dir, Err: fmt.Errorf("remove staging copy %s: %w", keyedDir, rerr)})
+		}
 	}
 	if len(m.Records) > 0 && m.Source != nil {
 		_ = m.Source.RollbackStagedRecords(ctx, m.Records)
 	}
 	j.Phase = seal.PhaseFailed
 	_ = m.journalStore().CheckpointMigration(ctx, j)
+	return errors.Join(errs...)
 }
 
 // MigrationJournalRef is a local alias so the rollback signature reads clearly;
