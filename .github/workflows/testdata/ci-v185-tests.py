@@ -38,7 +38,8 @@ and run under bash with their inputs set.
       integration and soak (with the package index sum the build hashed),
       which need it; the image job no longer builds or leases it.
   T7  CI Gate still requires every job: its needs are every job but itself,
-      failure-issue and the two publish jobs, each with a check line; a
+      failure-issue, the two publish jobs and the advisory hosted arm64 job
+      integration-standalone-arm64, each with a check line; a
       skipped toolchain job passes (`once`), a failed one fails, and a
       skipped integration-image job fails on a code run.
   C1  the hosted Go cache (ruling 1906): restored in every event class with
@@ -360,7 +361,7 @@ gneeds = [n.strip() for n in re.search(r"\n    needs: \[([^\]]*)\]", gate).group
 # CUSTOMIZE (go-qrdb): deps-bump-dispatch is a schedule-only dispatcher.
 # v1.86.0: queue-sweep (merge_group API calls) and affected-audit (the
 # nightly audit judges the day, not this run) are outside CI Gate.
-want = [j for j in jobs() if j not in ("ci-gate", "failure-issue", "deps-bump-dispatch", "queue-sweep", "affected-audit")]
+want = [j for j in jobs() if j not in ("ci-gate", "failure-issue", "deps-bump-dispatch", "queue-sweep", "affected-audit", "integration-standalone-arm64")]
 check(sorted(gneeds) == sorted(want), f"T7 CI Gate needs every job: {sorted(set(want) ^ set(gneeds))}")
 for n in gneeds:
     v = "RESULT_" + n.upper().replace("-", "_")

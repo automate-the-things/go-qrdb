@@ -570,6 +570,43 @@ func TestReleaseTenantIdentities_SystemAndEmptyAreNoops(t *testing.T) {
 	}
 }
 
+// A tenant's group claims are released, and counted as groups, beside its
+// user and role claims; another tenant's group claim stays.
+func TestReleaseTenantIdentities_CountsGroups(t *testing.T) {
+	ctx := context.Background()
+	index, _ := newFaultableIdentityIndex(t)
+	releaser := index.(IdentityReleaser)
+	for _, c := range []struct {
+		kind   IdentityKind
+		id     string
+		tenant string
+	}{
+		{IdentityUser, "1101", "acme"},
+		{IdentityGroup, "3101", "acme"},
+		{IdentityGroup, "3102", "acme"},
+		{IdentityGroup, "3301", "other"},
+	} {
+		if _, err := index.Record(ctx, c.kind, c.id, c.tenant); err != nil {
+			t.Fatalf("Record %s/%s: %v", c.kind, c.id, err)
+		}
+	}
+	removed, err := releaser.ReleaseTenantIdentities(ctx, "acme")
+	if err != nil {
+		t.Fatalf("ReleaseTenantIdentities: %v", err)
+	}
+	if want := (IdentityRelease{Users: 1, Groups: 2}); removed != want {
+		t.Fatalf("released %+v, want %+v", removed, want)
+	}
+	for _, id := range []string{"3101", "3102"} {
+		if _, held, _ := index.Lookup(ctx, IdentityGroup, id); held {
+			t.Fatalf("group claim %s still held after the release", id)
+		}
+	}
+	if claim, held, _ := index.Lookup(ctx, IdentityGroup, "3301"); !held || claim.Tenant != "other" {
+		t.Fatalf("other tenant's group claim = %+v, held %v; want it kept", claim, held)
+	}
+}
+
 func TestNewTeardownAuditor_NilSinkIsNoAuditor(t *testing.T) {
 	if NewTeardownAuditor(nil) != nil {
 		t.Fatalf("nil sink must give no auditor")
