@@ -5133,7 +5133,7 @@ jobs:
           - group: features-3            # 10.1 min
             features: key-value audit tenant-dek api-server auth-factors
           - group: features-4            # 9.8 min
-            features: databases replica-forwarding distributed-locks trust-bootstrap etcd-compatibility
+            features: databases replica-forwarding distributed-locks trust-bootstrap etcd-compatibility etcd-range-delete
           - group: features-5            # 8.7 min
             features: watch certificate-authority firstboot vectors
           - group: features-6            # 10.1 min
