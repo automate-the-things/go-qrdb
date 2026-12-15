@@ -197,36 +197,78 @@ func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse
 	if len(req.Key) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
-
-	// Get previous key-value if requested.
-	var prevKV *service.KeyValue
-	if req.PrevKv {
-		prevKV, _ = s.mvccSvc.GetRevision(ctx, string(req.Key))
+	if req.IgnoreValue && len(req.Value) != 0 {
+		return nil, rpctypes.ErrGRPCValueProvided
 	}
-
+	if req.IgnoreLease && req.Lease != 0 {
+		return nil, rpctypes.ErrGRPCLeaseProvided
+	}
 	// An etcd put answers with the write's revision; a store without
 	// revision history has none, and answering revision 0 would tell the
 	// client its write is older than every other.
 	if !keepsRevisionHistory(s.mvccSvc) {
 		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
+	if !req.IgnoreValue && !req.IgnoreLease {
+		resp, _, err := s.putTxn(ctx, req, nil)
+		return resp, err
+	}
+	// ignore_value and ignore_lease keep the key's current value or lease.
+	// The current key is read, then written under a compare that its
+	// mod_revision is unchanged, so the value or lease kept is the one the
+	// write replaces; a write in between fails the compare and the put is
+	// tried again.
+	for attempt := 0; attempt < putKeepRetries; attempt++ {
+		cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
+		if err != nil {
+			var notFound interface{ KeyNotFound() string }
+			if errors.As(err, &notFound) {
+				return nil, rpctypes.ErrGRPCKeyNotFound
+			}
+			return nil, revisionStatus("put", err)
+		}
+		put := &pb.PutRequest{Key: req.Key, Value: req.Value, Lease: req.Lease, PrevKv: req.PrevKv}
+		if req.IgnoreValue {
+			put.Value = cur.Value
+		}
+		if req.IgnoreLease {
+			put.Lease = cur.LeaseID
+		}
+		unchanged := &pb.Compare{
+			Key: req.Key, Target: pb.Compare_MOD, Result: pb.Compare_EQUAL,
+			TargetUnion: &pb.Compare_ModRevision{ModRevision: cur.ModRevision},
+		}
+		resp, ok, err := s.putTxn(ctx, put, unchanged)
+		if err != nil || ok {
+			return resp, err
+		}
+	}
+	return nil, status.Errorf(codes.Aborted, "put: key %q changed on each of %d attempts", req.Key, putKeepRetries)
+}
 
-	// Use PutWithLease for all puts (lease 0 = no lease).
-	kv, err := s.mvccSvc.PutWithLease(ctx, string(req.Key), req.Value, req.Lease)
+// putKeepRetries bounds the attempts of a put with ignore_value or
+// ignore_lease whose key keeps changing between its read and its write.
+const putKeepRetries = 16
+
+// putTxn runs one put as a one-op transaction, guarded by cmp when it is not
+// nil: the write and its prev_kv read are one entry at one revision, and the
+// response header carries that revision. ok is false when cmp failed and
+// nothing was written.
+func (s *kvServer) putTxn(ctx context.Context, req *pb.PutRequest, cmp *pb.Compare) (*pb.PutResponse, bool, error) {
+	txn := &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestPut{RequestPut: req}},
+	}}
+	if cmp != nil {
+		txn.Compare = []*pb.Compare{cmp}
+	}
+	resp, err := s.Txn(ctx, txn)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "put: %v", err)
+		return nil, false, err
 	}
-
-	rev := kv.ModRevision
-
-	resp := &pb.PutResponse{
-		Header: responseHeader(s.clusterID, s.memberID, rev, 0),
+	if !resp.Succeeded {
+		return nil, false, nil
 	}
-	if req.PrevKv && prevKV != nil {
-		resp.PrevKv = kvToEtcd(prevKV)
-	}
-
-	return resp, nil
+	return resp.Responses[0].GetResponsePut(), true, nil
 }
 
 // DeleteRange handles etcd DeleteRange requests.
@@ -234,56 +276,17 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 	if len(req.Key) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
-
-	// Single key delete.
-	if len(req.RangeEnd) == 0 {
-		var prevKV *service.KeyValue
-		if req.PrevKv {
-			prevKV, _ = s.mvccSvc.GetRevision(ctx, string(req.Key))
-		}
-
-		err := s.mvccSvc.Delete(ctx, string(req.Key))
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "delete: %v", err)
-		}
-
-		rev, _ := s.mvccSvc.CurrentRevision(ctx)
-		resp := &pb.DeleteRangeResponse{
-			Header:  responseHeader(s.clusterID, s.memberID, rev, 0),
-			Deleted: 1,
-		}
-		if req.PrevKv && prevKV != nil {
-			resp.PrevKvs = kvsToEtcd([]*service.KeyValue{prevKV})
-		}
-		return resp, nil
-	}
-
-	// Range delete: first get all keys in range, then delete each.
-	kvs, _, _, err := s.mvccSvc.Range(ctx, req.Key, req.RangeEnd)
+	// A delete is a one-op transaction: the engine deletes every live key in
+	// the range in one entry at one revision and answers how many it
+	// removed; an absent key writes nothing and answers 0. prev_kvs is a
+	// read in that same entry.
+	resp, err := s.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: req}},
+	}})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "delete range scan: %v", err)
+		return nil, err
 	}
-
-	var prevKvs []*service.KeyValue
-	if req.PrevKv {
-		prevKvs = kvs
-	}
-
-	for _, kv := range kvs {
-		if err := s.mvccSvc.Delete(ctx, string(kv.Key)); err != nil {
-			return nil, status.Errorf(codes.Internal, "delete range: %v", err)
-		}
-	}
-
-	rev, _ := s.mvccSvc.CurrentRevision(ctx)
-	resp := &pb.DeleteRangeResponse{
-		Header:  responseHeader(s.clusterID, s.memberID, rev, 0),
-		Deleted: int64(len(kvs)),
-	}
-	if req.PrevKv {
-		resp.PrevKvs = kvsToEtcd(prevKvs)
-	}
-	return resp, nil
+	return resp.Responses[0].GetResponseDeleteRange(), nil
 }
 
 // Txn handles etcd Txn (transaction) requests. The whole request is one
