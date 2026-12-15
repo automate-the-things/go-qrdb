@@ -520,8 +520,8 @@ leaks to a caller with no access to the tier.
 | Create with `admin_cert_pem` and no `trust_anchors_pem` | 409 | `FAILED_PRECONDITION` — `trustanchor.NoAnchorsError`; nothing written |
 | Create a self-managed `barrier`, `volume` or `raft` tenant with `admin_csr_pem` on a node with no cluster CA | 409 | `FAILED_PRECONDITION` — `*ceremony.AdminCredentialRequiresCAError`; nothing written, so the id stays free |
 | Create failed after a write and was undone | as the cause | `*bootstrap.ProvisioningUndoneError`; the id is retired; `UndoFailures` lists any undo step that failed |
-| Tenant onboarding not configured on this node, which includes every node with the seal subsystem off (`--auth-enabled=false` and no config): it has no cluster CA to bind a first admin, so it serves no create of any isolation type. The 501 comes after the route's `tenants:create` authorization and the body's decoding, and before the request's isolation type, the tenant's entitlements or the first admin's credential are read: an unknown or unentitled isolation type, and a create with no admin, answer 501 too | 501 | `UNIMPLEMENTED`; nothing written |
-| Isolation change to `barrier` on a node with the seal subsystem off, whether or not the tenant exists | 422 | gRPC clients receive `codes.FailedPrecondition` (9); REST clients 422, not the 409 of the `FailedPrecondition` rows above, because the error, `tenant.ErrBarrierIsolationUnavailable`, is of class `Unprocessable` ([../api-server/api.md](../api-server/api.md)): the node's configuration refuses the feature and no retry by the caller restores it. Nothing changed or created |
+| Create on a node with no tenant onboarding, which includes every node with the seal subsystem off<sup>[1](#create-501)</sup> | 501 | `UNIMPLEMENTED`; nothing written |
+| Isolation change to `barrier` on a node with the seal subsystem off, whether or not the tenant exists | 422 | `FAILED_PRECONDITION` — `tenant.ErrBarrierIsolationUnavailable`<sup>[2](#barrier-422)</sup>; nothing changed or created |
 | Barrier init by any certificate other than the onboarded admin's | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitCertificateMismatchError` |
 | Barrier init, `auth.mtls_binding_policy: required`, tenant has no onboarded admin | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitNotOnboardedError` |
 | Create with an id that is not a SPIFFE trust domain (anything but lowercase letters, digits, `.`, `-`, `_`), or that equals `auth.cluster_trust_domain` | 400 | `INVALID_ARGUMENT` — `*tenant.TenantTrustDomainError`; nothing written |
@@ -545,6 +545,20 @@ leaks to a caller with no access to the tier.
 | Rate-limit policy exhausted, including inside a barrier bootstrap window | 429 | `RESOURCE_EXHAUSTED` |
 | Isolation change while the tenant cannot be verified empty | 503 | `UNAVAILABLE` — `ErrTenantDataUnverifiable` / `*TenantDataProbeError` |
 | A tenant read or write whose raft wait ran out (`quicraft: timeout`) | 503 | `UNAVAILABLE`. On create it means the tenant's record did not commit within the deadline: the create answers with the record it committed and reads nothing back, and its admin-account step for a system-managed tenant runs after the answer. A proposal cut off by the deadline can still commit, so read the tenant before retrying; a create retried after its commit answers 409 |
+
+<a id="create-501"></a>1. A node with the seal subsystem off (`--auth-enabled=false`
+   and no config) has no cluster CA to bind a first admin, so it serves no
+   create of any isolation type. The 501 comes after the route's
+   `tenants:create` authorization and the body's decoding, and before the
+   request's isolation type, the tenant's entitlements or the first admin's
+   credential are read: an unknown or unentitled isolation type, and a create
+   with no admin, answer 501 too.
+
+<a id="barrier-422"></a>2. The error is of class `Unprocessable`
+   ([../api-server/api.md](../api-server/api.md)): the node's configuration
+   refuses the feature and no retry by the caller restores it. REST clients
+   receive 422, not the 409 of the `FailedPrecondition` rows above; gRPC
+   clients receive `codes.FailedPrecondition` (9).
 
 > **Deployment gap.** If the data-plane service registry is wired **without**
 > a tenant service, the unknown-tenant rejection is **skipped**: a tenant name
