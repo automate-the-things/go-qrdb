@@ -109,12 +109,18 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 
 	var failures []error
 	recorded := make(map[string]DatabaseMeta, len(metas))
+	// refused names the records validateRecordMeta turned down. An entry this
+	// node holds under such a name is left exactly as it is: a refused
+	// record opens nothing and releases nothing, so it is not taken for the
+	// entry's record having gone.
+	refused := make(map[string]bool)
 	valid := metas[:0:0]
 	for _, meta := range metas {
 		if verr := validateRecordMeta(keyFor(tenantID, meta.Name), meta); verr != nil {
 			m.logger.Warn("database catalog record refused: it names no valid database of the tenant",
 				slog.String("tenant", tenantID), slog.String("error", verr.Error()))
 			failures = append(failures, verr)
+			refused[meta.Name] = true
 			continue
 		}
 		recorded[meta.Name] = meta
@@ -128,6 +134,9 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			return true
 		}
 		meta, ok := recorded[k.name]
+		if !ok && refused[k.name] {
+			return true
+		}
 		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok); rerr != nil {
 			m.logger.Warn("obsolete database entry not released; it is refused until it is",
 				slog.String("tenant", k.tenant), slog.String("name", k.name),
