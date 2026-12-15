@@ -16,6 +16,7 @@ package sdk
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"sync/atomic"
 
@@ -221,6 +222,23 @@ func (c *Client) Ceremony() transport.CeremonyClient {
 // Credentials returns a CredentialClient for named credential management.
 func (c *Client) Credentials() transport.CredentialClient {
 	return capability[transport.CredentialClient](c, "Credentials")
+}
+
+// CredentialLifecycle returns the CredentialLifecycleClient for soft delete,
+// undelete, version destroy, metadata and describe.
+//
+// A transport built before these verbs existed does not carry them. For such
+// a transport it returns a *transport.CapabilityUnsupportedError rather than
+// panicking, so a caller that picks its transport at run time can report the
+// gap; Credentials still serves the older verbs on it.
+func (c *Client) CredentialLifecycle() (transport.CredentialLifecycleClient, error) {
+	lc, ok := c.transport.(transport.CredentialLifecycleClient)
+	if !ok {
+		return nil, &transport.CapabilityUnsupportedError{
+			Message: fmt.Sprintf("credential lifecycle: transport %T does not carry it", c.transport),
+		}
+	}
+	return lc, nil
 }
 
 // ABACPolicies returns an ABACPolicyClient for the tenant's stored ABAC
