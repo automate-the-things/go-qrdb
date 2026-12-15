@@ -90,6 +90,7 @@ its fixtures:
 |---|---|---|
 | Backup envelope, manifest and shard | `service.envelopeFormatVersion` | `backup-envelope.v1.json`, `backup-manifest.v1.json`, `backup-shard.v1.bin` |
 | Ceremony share envelope | `ceremony.shareEnvelopeVersion` | `share-envelope.v1.json` |
+| Credential sealed value | `credentials.sealedMagic` (`QCK1`: the version is the magic's digit) | `credential-sealed-value.v1.bin` |
 | DEK keyring and ciphertext | `dek.recordFormat` | `dek-keyring.v2.json`, `dek-ciphertext.v1.bin`, `dek-ciphertext-header.v1.bin` |
 | Delegation grant certificate extension | `delegation.Version` | `delegation-grant.v1.der` |
 | Encrypted filesystem header | `encfs.headerVersion` | `encfs-header.v1.bin` |
