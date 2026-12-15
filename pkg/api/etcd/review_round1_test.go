@@ -86,3 +86,40 @@ func TestPut_RevokedLeaseIsLeaseNotFound(t *testing.T) {
 		t.Fatalf("a refused put stored %v", got.Kvs)
 	}
 }
+
+// A value compare on an absent key fails, as etcd's does, whether it asks for
+// the empty value or for any other: the failure branch runs and the success
+// branch's put creates nothing. On a present empty value the compare holds.
+func TestTxn_ValueCompareOnAbsentKeyFails(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	for _, result := range []pb.Compare_CompareResult{pb.Compare_EQUAL, pb.Compare_NOT_EQUAL} {
+		resp, err := s.kv.Txn(ctx, &pb.TxnRequest{
+			Compare: []*pb.Compare{{
+				Key: []byte("absent"), Target: pb.Compare_VALUE, Result: result,
+				TargetUnion: &pb.Compare_Value{Value: []byte{}},
+			}},
+			Success: []*pb.RequestOp{putOp("absent", "created")},
+		})
+		if err != nil {
+			t.Fatalf("Txn %v: %v", result, err)
+		}
+		if resp.Succeeded {
+			t.Fatalf("value compare %v on an absent key succeeded", result)
+		}
+		if got := s.get(t, "absent"); len(got.Kvs) != 0 {
+			t.Fatalf("value compare %v on an absent key created it: %v", result, got.Kvs)
+		}
+	}
+	s.put(t, "empty", "")
+	resp, err := s.kv.Txn(ctx, &pb.TxnRequest{
+		Compare: []*pb.Compare{{
+			Key: []byte("empty"), Target: pb.Compare_VALUE, Result: pb.Compare_EQUAL,
+			TargetUnion: &pb.Compare_Value{Value: []byte{}},
+		}},
+		Success: []*pb.RequestOp{putOp("empty", "updated")},
+	})
+	if err != nil || !resp.Succeeded {
+		t.Fatalf("value compare on a present empty value = %v, %v; want it to hold", resp, err)
+	}
+}
