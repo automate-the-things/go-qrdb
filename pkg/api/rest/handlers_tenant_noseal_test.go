@@ -22,6 +22,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -34,6 +37,14 @@ import (
 // through pkg/tenant with a first admin bound.
 func noSealRESTServer(t *testing.T) *Server {
 	t.Helper()
+	srv, _ := noSealRESTServerWith(t)
+	return srv
+}
+
+// noSealRESTServerWith is noSealRESTServer with extra server options, and
+// returns the tenant service too so a test reads its state directly.
+func noSealRESTServerWith(t *testing.T, opts ...ServerOption) (*Server, tenant.TenantServicer) {
+	t.Helper()
 	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +52,8 @@ func noSealRESTServer(t *testing.T) *Server {
 	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
-	return NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithTenantService(svc))
+	opts = append([]ServerOption{WithTenantService(svc)}, opts...)
+	return NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", opts...), svc
 }
 
 func noSealCall(srv *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -105,4 +117,42 @@ func TestNoSealNode_UpdateToBarrier_Unprocessable(t *testing.T) {
 	rec = noSealCall(srv, http.MethodPut, "/v1/tenants/never-created", `{"isolation_type":"barrier"}`)
 	assertStatus(t, rec, http.StatusUnprocessableEntity)
 	assertStatus(t, noSealCall(srv, http.MethodGet, "/v1/tenants/never-created", ""), http.StatusNotFound)
+}
+
+// The 501 comes after the route's tenants:create authorization: on a seal-off
+// node serving through its full middleware chain, a caller with no
+// credential is refused with 401 and a caller the authorizer denies with 403;
+// neither learns from a 501 that the node has no tenant onboarding, and no
+// tenant is created. Only an authorized caller reaches the 501.
+func TestNoSealNode_CreateTenant_AuthorizationBefore501(t *testing.T) {
+	body := `{"id":"new-prefix","name":"New","isolation_type":"prefix","admin_username":"new-admin","admin_csr_pem":"-----BEGIN CERTIFICATE REQUEST-----"}`
+	ops := &auth.Identity{Subject: "ops", TenantID: "acme"}
+	cases := []struct {
+		name       string
+		authorizer auth.Authorizer
+		caller     *auth.Identity
+		want       int
+	}{
+		{"no credential", grantingAuthorizer{}, nil, http.StatusUnauthorized},
+		{"denied", denyingAuthorizer{}, ops, http.StatusForbidden},
+		{"authorized", grantingAuthorizer{}, ops, http.StatusNotImplemented},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []authmw.Option{authmw.WithRoleResolver(authtest.BuiltInRoles(t))}
+			if tc.caller != nil {
+				opts = append(opts, authmw.WithAuthenticator(authtest.NewFixedAuthenticator(tc.caller)))
+			}
+			srv, svc := noSealRESTServerWith(t, WithAuthMiddleware(authmw.New(tc.authorizer, opts...)))
+
+			rec := serve(srv, http.MethodPost, "/v1/tenants", body)
+			assertStatus(t, rec, tc.want)
+			if tc.want != http.StatusNotImplemented && strings.Contains(rec.Body.String(), "onboarding") {
+				t.Fatalf("body = %s: a refused caller must not learn the node has no tenant onboarding", rec.Body.String())
+			}
+			if _, err := svc.GetTenant(context.Background(), "new-prefix"); err == nil {
+				t.Fatal("tenant new-prefix exists after a refused create")
+			}
+		})
+	}
 }
