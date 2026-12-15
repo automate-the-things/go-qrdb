@@ -373,6 +373,23 @@ func SupportedNames() []string {
 	return names
 }
 
+// ActiveNames returns the names of the features this binary implements that
+// enabled reports on, in Supported order: the capability report's
+// activeFeatures (docs/rolling-upgrades/engineering.md, Q5). enabled is the
+// host's FeatureEnabled; a nil enabled is a host that gates nothing, a
+// standalone node, which uses every feature of its build at once and
+// commits all of them to its ledger before its shards start, so every
+// supported feature is active.
+func ActiveNames(enabled func(feature.Feature) bool) []string {
+	names := make([]string, 0, len(supported))
+	for _, f := range supported {
+		if enabled == nil || enabled(f) {
+			names = append(names, string(f))
+		}
+	}
+	return names
+}
+
 const (
 	// AdvertisementPrefix is where each node's lease-backed feature
 	// advertisement lives: "__sys:cluster/features/nodes/{replicaID}".
