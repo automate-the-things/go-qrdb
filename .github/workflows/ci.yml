@@ -2631,6 +2631,10 @@ jobs:
   #     ID are this job's outputs, and every consumer loads the artifact and
   #     refuses an image whose ID is not this one. The artifact path needs no
   #     registry credential, so a fork's pull request runs it the same way;
+  #     #2375: `it-image` is uploaded after the push to the LAN CI registry
+  #     (CI_REGISTRY, self-hosted), and skipped only when that push landed
+  #     and no GitHub-hosted integration job (#2228) will run: the
+  #     self-hosted consumers pull it from the registry by its tag first;
   #   - on a push to main (CI_PUBLISH) both are also pushed to GHCR under the
   #     repository owner with the run's own GITHUB_TOKEN, by the image ID the
   #     save recorded, tagged <content-hash>-main-<run id>-<attempt>
@@ -3097,15 +3101,6 @@ jobs:
           id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
           echo "it_id=$id" >> "$GITHUB_OUTPUT"
 
-      - name: Upload the integration image
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: it-image
-          path: ${{ runner.temp }}/it-image/image.tar
-          retention-days: 1
-          compression-level: 1
-          if-no-files-found: error
-
       # #1593: see the toolchain job.
       - name: Push the integration image to the LAN CI registry
         id: registry
@@ -3127,6 +3122,32 @@ jobs:
             docker rmi "$ref" >/dev/null 2>&1 || true
           }
           lan_push "$IT_IMAGE" it-image it_tag
+
+      # #2375: the artifact after the bounded push above, and only when a
+      # consumer needs it. A merge-group run on the self-hosted pool uploaded
+      # about 1.5 GB to the Actions artifact store, which stalled (`Upload
+      # progress stalled.`) and failed the job, evicting the group. The
+      # self-hosted consumers (image, soak, publish) pull from the LAN CI
+      # registry first and check the image ID, so a run whose push set a tag
+      # uploads nothing for them. The integration jobs, though, run on
+      # GitHub-hosted runners on every event (#2228) and cannot reach the LAN
+      # registry, so the artifact is their only copy: the upload still runs
+      # whenever one of them will run (integration-cluster off a pr-proven
+      # verdict; integration-features and integration-standalone under their
+      # own event, ci:full and INTEGRATION_PATTERN conditions, mirrored here).
+      # Keep this condition in step with theirs (test/buildgates
+      # ci_it_image_upload_test.go): a hosted consumer that finds no artifact
+      # fails. A hosted run, a run with no CI_REGISTRY or a failed push sets
+      # no tag and uploads as before.
+      - name: Upload the integration image
+        if: ${{ steps.registry.outputs.it_tag == '' || needs.preflight.outputs.verdict != 'pr-proven' || ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.integration_paths != 'false') }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
 
       - name: Tear down
         if: always()
@@ -4232,6 +4253,7 @@ jobs:
           - api-keys
           - vector
           - storage
+          - powerloss
           - rest
           - sdk-transport
           - sdk-cluster
@@ -4840,6 +4862,8 @@ jobs:
           - "1"
           - "2"
           - "3"
+          - "4"
+          - "5"
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
