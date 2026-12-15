@@ -37,9 +37,6 @@ package buildgates
 //   - a feature mapped in features.mk but in no job: its tests never run
 //     in CI, and feature_integration_coverage_test.go still passes, because
 //     it checks the mapping, not the jobs;
-//   - a feature split into legs by test name (#2418, feature_legs_gate_test.go)
-//     listed whole, or one of its legs in no entry, the rest leg included,
-//     which drops the tests that leg runs;
 //   - a feature in two entries, or twice in one, which runs twice; two
 //     entries of one name, which share a job name and a compose project; or
 //     a listed name whose features.mk entry is empty or absent, which runs
@@ -255,7 +252,7 @@ const featureMatrixFix = "add it to the " + featureListKey + " of one include en
 // featureJobProblems checks ci.yml's integration-features and
 // integration-cluster jobs against want, the features that must each run in
 // exactly one leg across the feature jobs and the cluster job.
-func featureJobProblems(body []byte, want []string, legs map[string][]string) []string {
+func featureJobProblems(body []byte, want []string) []string {
 	var wf featureWorkflow
 	if err := yaml.Unmarshal(body, &wf); err != nil {
 		return []string{"ci.yml is not a workflow this gate can read: " + err.Error()}
@@ -277,7 +274,7 @@ func featureJobProblems(body []byte, want []string, legs map[string][]string) []
 	if ff := job.Strategy.FailFast; ff == nil || *ff {
 		problems = append(problems, featureJob+" does not set fail-fast: false: one red job would cancel the rest")
 	}
-	matrixProblems, legOf, listed := featureMatrixProblems(job.Strategy.Matrix, want, legs)
+	matrixProblems, legOf, listed := featureMatrixProblems(job.Strategy.Matrix, want)
 	problems = append(problems, matrixProblems...)
 	if v := job.Env["IT_FEATURES"]; v != featureListEnv {
 		problems = append(problems, featureJob+"'s IT_FEATURES is "+strconv.Quote(v)+
@@ -292,7 +289,7 @@ func featureJobProblems(body []byte, want []string, legs map[string][]string) []
 		problems = append(problems, "ci.yml has no "+featureClusterJob+
 			" job: no pull request forms a Raft cluster before it merges")
 	} else {
-		problems = append(problems, featureClusterProblems(cluster, want, legs, legOf)...)
+		problems = append(problems, featureClusterProblems(cluster, want, legOf)...)
 	}
 	// #2228: the standalone stack runs hosted too. The fixtures may leave
 	// it out; the real workflow must have it (EveryFeatureInOneJob).
@@ -302,17 +299,11 @@ func featureJobProblems(body []byte, want []string, legs map[string][]string) []
 	// A matrix this gate cannot read lists no job; the problem says so
 	// once, not once per feature.
 	if listed {
-		for _, f := range featureUnits(want, legs) {
-			if _, ok := legOf[f]; ok {
-				continue
+		for _, f := range want {
+			if _, ok := legOf[f]; !ok {
+				problems = append(problems, featureJob+" runs no job for "+f+
+					", which `make -s print-integration-features` prints; fix: "+featureMatrixFix)
 			}
-			if base := featureLegBase(f); base != f {
-				problems = append(problems, featureJob+" runs no job for the leg "+f+" of the split feature "+base+
-					", which `make -s print-integration-legs` prints; its tests would never run; fix: "+featureMatrixFix)
-				continue
-			}
-			problems = append(problems, featureJob+" runs no job for "+f+
-				", which `make -s print-integration-features` prints; fix: "+featureMatrixFix)
 		}
 	}
 	return problems
@@ -329,7 +320,7 @@ var featureClusterFeatures = []string{"clustering", "cluster-verification"}
 // one entry and no job of integration-features, handed to the tests through
 // featureListEnv, and the job's step layout, image hand-off, teardown and
 // project-name rules. It records each feature it runs in legOf.
-func featureClusterProblems(job featureJobSpec, want []string, legs map[string][]string, legOf map[string]string) []string {
+func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]string) []string {
 	var problems []string
 	// tierCondition also strips ci-template v1.80's pr-proven skip, which
 	// ci_tiers_test.go holds to the jobs ci-gate excuses by name.
@@ -345,7 +336,6 @@ func featureClusterProblems(job featureJobSpec, want []string, legs map[string][
 			"; want "+strconv.Quote(featureListEnv)+", the list featureStep runs")
 	}
 	var listed []string
-	units := featureUnits(want, legs)
 	m := job.Strategy.Matrix
 	switch {
 	case m.Kind != yaml.MappingNode || len(m.Content) != 2 || m.Content[0].Value != "include":
@@ -380,30 +370,19 @@ func featureClusterProblems(job featureJobSpec, want []string, legs map[string][
 			continue
 		}
 		legOf[f] = featureClusterJob
-		sp := featureSplitProblem(featureClusterJob, f, legs)
 		switch {
-		case sp != "":
-			problems = append(problems, sp)
-		case !slices.Contains(units, f):
+		case !slices.Contains(want, f):
 			problems = append(problems, featureClusterJob+" lists "+strconv.Quote(f)+
 				", which `make -s print-integration-features` does not print; fix: delete it from "+featureClusterJob)
-		case !slices.Contains(featureClusterFeatures, featureLegBase(f)):
+		case !slices.Contains(featureClusterFeatures, f):
 			problems = append(problems, featureClusterJob+" runs "+f+", which is not a cluster feature (want exactly "+
 				strings.Join(featureClusterFeatures, " ")+"); fix: move it to an entry of "+featureJob)
 		}
 	}
-	// #2418: a split cluster feature runs every leg here, the rest leg too.
 	for _, f := range featureClusterFeatures {
-		for _, u := range featureUnits([]string{f}, legs) {
-			switch {
-			case slices.Contains(listed, u):
-			case u == f:
-				problems = append(problems, featureClusterJob+" does not run the cluster feature "+f+
-					"; fix: add an entry for it to "+featureClusterJob+"'s matrix and delete it from its entry of "+featureJob)
-			default:
-				problems = append(problems, featureClusterJob+" does not run "+u+", a leg of the cluster feature "+f+
-					"; fix: add an entry for it to "+featureClusterJob+"'s matrix and delete it from its entry of "+featureJob)
-			}
+		if !slices.Contains(listed, f) {
+			problems = append(problems, featureClusterJob+" does not run the cluster feature "+f+
+				"; fix: add an entry for it to "+featureClusterJob+"'s matrix and delete it from its entry of "+featureJob)
 		}
 	}
 	return append(problems, featureLegProblems(featureClusterJob, job, featureClusterProjectSuffix)...)
@@ -525,7 +504,7 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 // features is named for none of want. Each problem prints its fix. It returns the leg of each
 // listed feature, and whether it found a job list at all, for
 // featureJobProblems to report the features no job runs.
-func featureMatrixProblems(m yaml.Node, want []string, legs map[string][]string) ([]string, map[string]string, bool) {
+func featureMatrixProblems(m yaml.Node, want []string) ([]string, map[string]string, bool) {
 	legOf := map[string]string{}
 	if m.Kind != yaml.MappingNode {
 		return []string{featureJob + " has no matrix mapping; want an include: list of " +
@@ -534,7 +513,6 @@ func featureMatrixProblems(m yaml.Node, want []string, legs map[string][]string)
 	var problems []string
 	found := false
 	groups := map[string]bool{}
-	units := featureUnits(want, legs)
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		key, val := m.Content[i].Value, m.Content[i+1]
 		if key != "include" {
@@ -558,7 +536,7 @@ func featureMatrixProblems(m yaml.Node, want []string, legs map[string][]string)
 					"; fix: rename one: the group names the job and its compose project")
 			}
 			groups[group] = true
-			if len(features) > 1 && (slices.Contains(want, group) || slices.Contains(featureUnitProjects(units), group)) {
+			if len(features) > 1 && slices.Contains(want, group) {
 				problems = append(problems, featureJob+"'s entry "+group+" runs "+strings.Join(features, " ")+
 					"; fix: name it for none of the features `make -s print-integration-features` prints")
 			}
@@ -569,9 +547,7 @@ func featureMatrixProblems(m yaml.Node, want []string, legs map[string][]string)
 					continue
 				}
 				legOf[f] = featureJob
-				if sp := featureSplitProblem(featureJob, f, legs); sp != "" {
-					problems = append(problems, sp)
-				} else if !slices.Contains(units, f) {
+				if !slices.Contains(want, f) {
 					problems = append(problems, featureJob+" lists "+strconv.Quote(f)+
 						", which `make -s print-integration-features` does not print; fix: delete its entry"+
 						" (features.mk maps no test file to it)")
@@ -626,12 +602,11 @@ func featureMatrixEntry(job string, e *yaml.Node) (group string, features []stri
 		seen[f] = true
 	}
 	// The group names the job's log: a one-feature entry is named for its
-	// feature (a one-leg entry <feature>:<leg> for <feature>-<leg>), an entry
-	// of several for none of them, so no job's name claims a feature another
-	// job runs.
-	if len(features) == 1 && group != featureLegProject(features[0]) {
+	// feature, an entry of several for none of them, so no job's name
+	// claims a feature another job runs.
+	if len(features) == 1 && group != features[0] {
 		return "", nil, job + "'s entry " + group + " runs only " + features[0] +
-			"; fix: name the entry " + featureLegProject(features[0])
+			"; fix: name the entry " + features[0]
 	}
 	return group, features, ""
 }
@@ -675,8 +650,7 @@ func TestIntegrationFeatureCoverage_EveryFeatureInOneJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ci.yml: %v", err)
 	}
-	legs, _ := makefileLegs(t, root)
-	for _, p := range featureJobProblems(body, want, legs) {
+	for _, p := range featureJobProblems(body, want) {
 		t.Error(p)
 	}
 	var wf featureWorkflow
@@ -961,7 +935,7 @@ jobs:
 var featureFixtureWant = []string{"audit", "cluster-verification", "clustering", "key-value", "sql"}
 
 func TestIntegrationFeatureCoverage_JobProblemsValidFixture(t *testing.T) {
-	if p := featureJobProblems([]byte(featureJobFixture), featureFixtureWant, nil); len(p) != 0 {
+	if p := featureJobProblems([]byte(featureJobFixture), featureFixtureWant); len(p) != 0 {
 		t.Fatalf("the valid fixture must have no problems, got %v", p)
 	}
 }
@@ -995,7 +969,7 @@ func TestIntegrationFeatureCoverage_MatrixProblemsPrintTheFix(t *testing.T) {
 			if body == featureJobFixture {
 				t.Fatal("the mutation did not apply: the case tests the valid fixture")
 			}
-			got := strings.Join(featureJobProblems([]byte(body), featureFixtureWant, nil), "\n")
+			got := strings.Join(featureJobProblems([]byte(body), featureFixtureWant), "\n")
 			for _, w := range tc.want {
 				if !strings.Contains(got, w) {
 					t.Errorf("problems %q do not contain %q", got, w)
@@ -1159,7 +1133,7 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 			if tc.want != nil {
 				want = tc.want
 			}
-			p := featureJobProblems([]byte(body), want, nil)
+			p := featureJobProblems([]byte(body), want)
 			if len(p) == 0 {
 				t.Fatal("expected at least one problem, got none")
 			}

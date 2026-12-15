@@ -5055,11 +5055,8 @@ jobs:
   # entry in the hardened integration container. The job loads the
   # integration image the integration-image job built (IT_PREBUILT=1), never
   # builds one.
-  # A feature too long for one job runs as legs split by test name (#2418:
-  # IT_LEGS_ in the Makefile; an entry lists a leg as <feature>:<leg>), each
-  # leg in exactly one entry, its rest leg included. The longest entry runs
-  # about 6.5 minutes of go test; at a 4x slowdown it fits the 120-minute
-  # limit with room to spare.
+  # The longest feature, barrier-seal, measures about 580 s; at a 4x
+  # slowdown it fits the 120-minute limit with room to spare.
   integration-features:
     name: Integration (${{ matrix.group }})
     runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
@@ -5085,21 +5082,12 @@ jobs:
         # 48441187505 (2026-12-10). A feature over 6 minutes keeps an entry of
         # its own; the rest are packed, longest first, into 8 entries of about
         # 10 minutes, so a job's setup (disk, download, load: about 3 minutes)
-        # is paid 13 times a run, not 40.
-        # #2418: barrier-seal (10.1 to 11.3 min a job) and multi-tenancy (9.8
-        # to 11.6) ran over 10 minutes in merge_group run 49353923830; each
-        # runs as two legs, its slowest tests by name and the rest leg. A
-        # leg's figure is the go test seconds of the tests it names in that
-        # run; a rest leg takes the feature's remainder.
+        # is paid 11 times a run, not 40.
         include:
-          - group: barrier-seal-enable-encryption   # 289.9 s: the five ClusterEnableEncryption_*_RF3 tests
-            features: barrier-seal:enable-encryption
-          - group: barrier-seal-rest                # the remainder: ClusterSeal_* 84.5 s, CLI and SDK tests
-            features: barrier-seal:rest
-          - group: multi-tenancy-cluster            # 231.9 s of its seven measured tests, and the shorter IsolationRaft ones
-            features: multi-tenancy:cluster
-          - group: multi-tenancy-rest               # the remainder: TenantCreate_FirstAdminGrantsRoleInTenant 40.0 s, the tenant CLI tests
-            features: multi-tenancy:rest
+          - group: barrier-seal          # 9.4 min
+            features: barrier-seal
+          - group: multi-tenancy         # 9.9 min
+            features: multi-tenancy
           - group: volume-pools          # 6.4 min
             features: volume-pools
           - group: features-1            # 10.0 min
@@ -5248,10 +5236,6 @@ jobs:
   # image hand-off, teardown and project-name rules. One leg per suite, in
   # parallel: in one job the two ran one after the other, 13.6 minutes on a
   # pull request (clustering 7.0 of go test, cluster-verification 4.9).
-  # #2418: clustering grew to 18.0 minutes of go test (merge_group run
-  # 49353923830), 18.4 to 19.2 a job, the queue's longest; it runs as four
-  # legs split by test name (IT_LEGS_clustering in the Makefile), the rest
-  # leg taking every test no other leg names, so none runs over 10 minutes.
   integration-cluster:
     name: Integration (cluster) [${{ matrix.group }}]
     runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
@@ -5267,17 +5251,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A leg's figure is the go test seconds of the tests it names in run
-        # 49353923830; the rest leg takes the remainder.
         include:
-          - group: clustering-roll-forward   # 284.5 s: RollingUpgrade_RollForward_CLI
-            features: clustering:roll-forward
-          - group: clustering-upgrade        # 278.9 s: four RollingUpgrade_*_CLI tests
-            features: clustering:upgrade
-          - group: clustering-membership     # 257.3 s: leader transfer, join, T9 gating, admin cluster and two more
-            features: clustering:membership
-          - group: clustering-rest           # the remainder: 52 tests, the longest 23.9 s
-            features: clustering:rest
+          - group: clustering
+            features: clustering
           - group: cluster-verification
             features: cluster-verification
     steps:
