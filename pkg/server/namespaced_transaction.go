@@ -167,18 +167,18 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 	return out
 }
 
-// leaseRefusal is a lease ownership refusal raised before anything is
+// leaseRefusalError is a lease ownership refusal raised before anything is
 // proposed: it unwraps to the *service.LeaseNotFoundError and matches
 // service.ErrNotStored, so the quota wrapper above gives its reservation back.
-type leaseRefusal struct{ err error }
+type leaseRefusalError struct{ err error }
 
-func (e leaseRefusal) Error() string { return e.err.Error() }
+func (e leaseRefusalError) Error() string { return e.err.Error() }
 
 // Unwrap returns the *service.LeaseNotFoundError refusal.
-func (e leaseRefusal) Unwrap() error { return e.err }
+func (e leaseRefusalError) Unwrap() error { return e.err }
 
 // Is reports the refusal as proven not stored.
-func (e leaseRefusal) Is(target error) bool { return target == service.ErrNotStored }
+func (e leaseRefusalError) Is(target error) bool { return target == service.ErrNotStored }
 
 // requireOwnedLeases refuses ops when a put in them, or in a nested
 // transaction's branches, names a lease this namespace does not own. The
@@ -201,12 +201,12 @@ func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, o
 				continue
 			}
 			if s.leases == nil {
-				return leaseRefusal{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
+				return leaseRefusalError{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
 			}
 			if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
 				var notFound *service.LeaseNotFoundError
 				if errors.As(err, &notFound) {
-					return leaseRefusal{err: err}
+					return leaseRefusalError{err: err}
 				}
 				return err
 			}
