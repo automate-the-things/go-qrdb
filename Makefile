@@ -2299,6 +2299,11 @@ fmt:
 	fi; \
 	echo "All files formatted correctly"
 
+# fmt-check is the name the factory's verify gate runs; it is the same
+# check as fmt, which lists unformatted files and fails without rewriting them.
+.PHONY: fmt-check
+fmt-check: fmt
+
 # Release hygiene
 
 # The nested modules are tagged in lockstep with the root module.
