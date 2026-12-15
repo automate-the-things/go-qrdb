@@ -212,7 +212,21 @@ JSON Schema of the request message (protojson field names), the
 permission is the method's `(qrdb.v1.permission)` option, and a call
 decodes its arguments with protojson into the request message, runs the
 generated `MethodDesc.Handler` and answers the response as protojson text.
-There is no second MCP permission table.
+Each message below the request is defined once under `$defs` and
+referenced with `$ref`, so recursive and shared messages keep their
+schema; a proto2 required field is `required` and two members of one
+oneof are refused. A request message whose protojson form is not an
+object (a `Timestamp`, a `ListValue`) is taken as `{"value": <request>}`.
+A 64-bit integer is a decimal string: a JSON number there is
+invalid_argument, since it cannot carry every 64-bit value exactly. A
+method declared public through `GRPCPublicMethodLister` is derived too,
+under `identity:public` when it has no option, and is anonymous only when
+`PublicMCPTools()` lists it. Every module's `RegisterMCP` runs before any
+tool is derived, so a hand-registered tool under a derived name fails
+construction in either module order. There is no second MCP permission
+table; a module that still implements `MCPToolPermissions()` has it
+ignored, except that a tool it maps to a data permission is refused as
+public.
 
 Optional extensions:
 
