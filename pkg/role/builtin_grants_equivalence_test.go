@@ -64,7 +64,7 @@ var goldenSOPermissions = []permission.Permission{
 	permission.UsersDisable, permission.UsersSuspend, permission.UsersUnsuspend,
 	permission.UsersInvite,
 	permission.TenantsCreate, permission.TenantsRead, permission.TenantsUpdate,
-	permission.TenantsDelete, permission.TenantsList,
+	permission.TenantsDelete, permission.TenantsList, permission.TenantsSetRegistration,
 	permission.TenantsSetIsolation, permission.TenantsSetEntitlements, permission.TenantsSetStatus,
 	permission.KeysCreate, permission.KeysDelete, permission.KeysList, permission.KeysGet,
 	permission.KeysImport, permission.KeysExport,
@@ -107,7 +107,7 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.SealOfficerRegister, permission.SealOfficerList, permission.SealOfficerRevoke,
 	permission.CeremonyStatus,
 	permission.TenantsRead, permission.TenantsUpdate,
-	permission.TenantsDelete, permission.TenantsList,
+	permission.TenantsDelete, permission.TenantsList, permission.TenantsSetRegistration,
 	permission.TenantBarrierInit, permission.TenantBarrierUnseal,
 	permission.TenantBarrierSeal, permission.TenantBarrierStatus,
 	permission.TenantBarrierEnableEncryption,
@@ -156,6 +156,7 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.AuditRead, permission.AuditQuery, permission.AuditDelete,
 	permission.TenantsListCross, permission.TenantsCreateCross, permission.TenantsApprove,
 	permission.TenantsReadCross, permission.TenantsDeleteCross, permission.TenantsUpdateCross,
+	permission.TenantsSetRegistrationCross,
 	// Cross-scope reads of another tenant's roles and users, row #1768; effective only for system-tenant Admin.
 	permission.RolesReadCross, permission.RolesListCross, permission.UsersReadCross, permission.UsersListCross,
 	// Tenant provisioning, ScopeCross: effective only for system-tenant Admin.

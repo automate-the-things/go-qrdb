@@ -155,6 +155,7 @@ var expectedMethods = []string{
 	"user.Disable",
 	"user.Suspend",
 	"user.Unsuspend",
+	"user.Register",
 
 	// IAM group management (9)
 	"group.Create",
@@ -272,6 +273,8 @@ var expectedMethods = []string{
 	"tenant.Delete",
 	"tenant.UpdateQuotas",
 	"tenant.UpdateEntitlements",
+	"tenant.SetRegistration",
+	"tenant.GetRegistration",
 	"tenant.ListDeleted",
 	"tenant.ReconcileDeleted",
 	"volumepool.List",
@@ -392,7 +395,9 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// 220 = 219 + user.ActivateWithCertBinding (go-qrdb#1764), and 221 = 220
 	// + user.ActivatePending (go-qrdb#1765).
 	// 222 = 221 + mvcc.MovePrefix (go-qrdb#926).
-	const wantCount = 222
+	// 224 = 222 + tenant.SetRegistration and tenant.GetRegistration (go-qrdb#1861).
+	// 225 = 224 + user.Register, the public registration verb (go-qrdb#1861).
+	const wantCount = 225
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}
@@ -492,12 +497,12 @@ func TestBuildHandlers_CategoryCounts(t *testing.T) {
 		"index":    5,
 		"ts":       10,
 		"vector":   21,
-		"user":     16,
+		"user":     17,
 		"role":     15,
 		"cert":     8,
 		"barrier":  22,
 		"ceremony": 3,
-		"tenant":   12,
+		"tenant":   14,
 		"sql":      1,
 	}
 

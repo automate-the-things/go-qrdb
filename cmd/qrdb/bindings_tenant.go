@@ -163,6 +163,40 @@ func (b *TenantBinding) UpdateEntitlements(req *transport.UpdateTenantEntitlemen
 	return resp, nil
 }
 
+// SetRegistration sets the tenant's account registration mode
+// (invite_only, open or inherit).
+func (b *TenantBinding) SetRegistration(req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	b.logger.Debug("SetRegistration called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("SetRegistration failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().SetTenantRegistration(context.Background(), req)
+	if err != nil {
+		b.logger.Error("SetRegistration failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("SetRegistration completed", "id", resp.TenantID, "mode", resp.Mode)
+	return resp, nil
+}
+
+// GetRegistration reads the tenant's own and effective registration mode.
+func (b *TenantBinding) GetRegistration(tenantID string) (*transport.TenantRegistration, error) {
+	b.logger.Debug("GetRegistration called", "id", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("GetRegistration failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().GetTenantRegistration(context.Background(), tenantID)
+	if err != nil {
+		b.logger.Error("GetRegistration failed", "error", err)
+		return nil, err
+	}
+	return resp, nil
+}
+
 // BarrierInit initializes the per-tenant cryptographic barrier, proving
 // possession with the key of the active connection's client certificate.
 func (b *TenantBinding) BarrierInit(req *transport.TenantBarrierInitRequest) error {

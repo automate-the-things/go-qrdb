@@ -69,6 +69,8 @@ var tenantClientAuthorizationSurface = map[string]string{
 	"UpdateTenant":                    "target: " + string(permission.TenantsUpdate) + " (+ " + string(permission.TenantsSetIsolation) + " on an isolation change)",
 	"UpdateTenantQuotas":              "target: " + string(permission.TenantsSetQuotas),
 	"UpdateTenantEntitlements":        "target: " + string(permission.TenantsSetEntitlements),
+	"SetTenantRegistration":           "target: " + string(permission.TenantsSetRegistration),
+	"GetTenantRegistration":           "target: " + string(permission.TenantsRead),
 	"TenantBarrierInit":               "bootstrap: " + string(permission.TenantBarrierInit) + " (trust-on-first-init fallback)",
 	"TenantBarrierSignedInitBegin":    "bootstrap: " + string(permission.TenantBarrierInit) + " (trust-on-first-init fallback)",
 	"TenantBarrierSignedInitComplete": "bootstrap: " + string(permission.TenantBarrierInit) + " (trust-on-first-init fallback)",

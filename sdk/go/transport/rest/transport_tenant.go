@@ -438,6 +438,59 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	return &transport.UpdateTenantEntitlementsResponse{Tenant: wire.toTenantInfo()}, nil
 }
 
+// SetTenantRegistration sets a tenant's account registration mode
+// (PUT /v1/tenants/{id}/registration).
+func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
+	}
+	data, err := json.Marshal(map[string]string{"mode": req.Mode})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &jsonEncodeError{Err: err}}
+	}
+	return t.doRegistration(ctx, "SetTenantRegistration", http.MethodPut, req.TenantID, data)
+}
+
+// GetTenantRegistration reads a tenant's account registration mode
+// (GET /v1/tenants/{id}/registration).
+func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.doRegistration(ctx, "GetTenantRegistration", http.MethodGet, tenantID, nil)
+}
+
+func (t *Transport) doRegistration(ctx context.Context, method, httpMethod, tenantID string, body []byte) (*transport.TenantRegistration, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	path := "/v1/tenants/" + url.PathEscape(tenantID) + "/registration"
+	httpReq, err := http.NewRequestWithContext(ctx, httpMethod, t.baseURL+path, reader)
+	if err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	if body != nil {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := t.client.Do(httpReq)
+	if err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, t.decodeErrorResponse(method, resp)
+	}
+	var out transport.TenantRegistration
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: err}}
+	}
+	return &out, nil
+}
+
 // tenantBarrierInitBegin calls POST /v1/tenants/{id}/barrier/init/begin and
 // returns the nonce with the client-side TLS state of the connection that
 // answered, which init/complete must reuse.

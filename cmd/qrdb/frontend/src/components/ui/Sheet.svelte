@@ -70,6 +70,7 @@
     aria-describedby={description ? `${uid}-desc` : undefined}
     tabindex="-1"
     data-testid={testid}
+    data-sheet
     class="sheet fixed inset-0 z-40 flex flex-col bg-felt shadow-lg outline-none min-[900px]:inset-y-0 min-[900px]:right-0 min-[900px]:left-auto min-[900px]:w-(--sheet-width) min-[900px]:max-w-[calc(100vw-var(--rail-width-collapsed))] min-[900px]:rounded-l-lg min-[900px]:border-l min-[900px]:border-pewter"
     {onkeydown}
   >
