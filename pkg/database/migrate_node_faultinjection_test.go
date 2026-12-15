@@ -230,7 +230,7 @@ func TestNodeStoreMigration_CheckpointAfterStoreCopiedFault(t *testing.T) {
 	fm := newFaultMigration(t, &faultJournal{
 		failCheckAt:   seal.PhaseCopying,
 		failCheckErr:  errInjected,
-		failCheckSkip: 1,
+		failCheckSkip: 2, // phase entry, store A staging recorded, then store A copied
 	})
 	err := fm.run(t)
 	if !errors.Is(err, errInjected) {

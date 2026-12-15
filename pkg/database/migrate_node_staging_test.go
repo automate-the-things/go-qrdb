@@ -1,0 +1,139 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package database
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+)
+
+func stagingTestOpts() seal.MigrationOptions {
+	return seal.MigrationOptions{
+		TargetStrategy: seal.StrategyPassphrase,
+		Mechanism:      seal.MechanismSwap,
+		Availability:   seal.AvailabilityQuiesced,
+		Credentials:    seal.MustCredentials(context.Background(), []byte("pw")),
+	}
+}
+
+// A keyed sibling that exists before the migration is not the migration's
+// own: Run refuses it and leaves it, and its contents, in place. The staging
+// copy the migration did create for an earlier store is still rolled back.
+func TestNodeStoreMigration_ForeignKeyedSiblingRefusedAndSurvives(t *testing.T) {
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	source := initNoneBarrier(t, backend, "root-key")
+	target := initKeyedBarrier(t, backend, "root-key.migrating", "pw")
+
+	noneEnc := atrest.New(source)
+	dirA := filepath.Join(t.TempDir(), "pebble")
+	dirB := filepath.Join(t.TempDir(), "vector")
+	writeStore(t, dirA, noneEnc, map[string]string{"a": "1"})
+	writeStore(t, dirB, noneEnc, map[string]string{"b": "2"})
+
+	foreign := dirB + keyedSuffix
+	if err := os.MkdirAll(foreign, 0o700); err != nil {
+		t.Fatalf("mkdir foreign sibling: %v", err)
+	}
+	marker := filepath.Join(foreign, "operator-file")
+	if err := os.WriteFile(marker, []byte("keep me"), 0o600); err != nil {
+		t.Fatalf("seed foreign sibling: %v", err)
+	}
+
+	mig := &NodeStoreMigration{Source: source, Target: target, StoreDirs: []string{dirA, dirB}, Logger: reencTestLogger()}
+	err := mig.Run(ctx, stagingTestOpts())
+	if !errors.Is(err, ErrMigrationForeignStaging) {
+		t.Fatalf("Run err = %v, want ErrMigrationForeignStaging", err)
+	}
+	var dirErr *MigrateStoreDirError
+	if !errors.As(err, &dirErr) || dirErr.Dir != dirB {
+		t.Fatalf("Run err = %v, want *MigrateStoreDirError naming %s", err, dirB)
+	}
+	got, rerr := os.ReadFile(marker)
+	if rerr != nil || string(got) != "keep me" {
+		t.Fatalf("foreign sibling content = %q, %v; want it untouched", got, rerr)
+	}
+	if _, serr := os.Stat(dirA + keyedSuffix); !os.IsNotExist(serr) {
+		t.Fatalf("the migration's own staging copy of %s must be rolled back, stat err = %v", dirA, serr)
+	}
+	if got := source.Status().Strategy; got != seal.StrategyNone {
+		t.Fatalf("source strategy = %q, want none", got)
+	}
+}
+
+// stagingLockJournal fails the checkpoint that records lockDir's copy as
+// complete, after making lockDir's staging copy unremovable, so the rollback
+// that follows cannot remove it.
+type stagingLockJournal struct {
+	*seal.StorageBarrier
+	lockDir string
+	locked  bool
+}
+
+var errStagingCheckpoint = errors.New("injected checkpoint failure")
+
+func (f *stagingLockJournal) CheckpointMigration(ctx context.Context, j *seal.MigrationJournal) error {
+	if !f.locked && j.Stores[f.lockDir] {
+		f.locked = true
+		if err := os.Chmod(f.lockDir+keyedSuffix, 0o500); err != nil {
+			return err
+		}
+		return errStagingCheckpoint
+	}
+	return f.StorageBarrier.CheckpointMigration(ctx, j)
+}
+
+// A staging copy the rollback cannot remove is reported: Run returns the
+// removal error, naming the store, joined with the failure that caused the
+// rollback.
+func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions; the removal cannot be made to fail")
+	}
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	source := initNoneBarrier(t, backend, "root-key")
+	target := initKeyedBarrier(t, backend, "root-key.migrating", "pw")
+
+	dir := filepath.Join(t.TempDir(), "pebble")
+	writeStore(t, dir, atrest.New(source), map[string]string{"a": "1"})
+	t.Cleanup(func() { _ = os.Chmod(dir+keyedSuffix, 0o700) })
+
+	mig := &NodeStoreMigration{
+		Source: source, Target: target, StoreDirs: []string{dir}, Logger: reencTestLogger(),
+		journal: &stagingLockJournal{StorageBarrier: source, lockDir: dir},
+	}
+	err := mig.Run(ctx, stagingTestOpts())
+	if !errors.Is(err, errStagingCheckpoint) {
+		t.Fatalf("Run err = %v, want the checkpoint failure", err)
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("Run err = %v, want the staging removal's permission error", err)
+	}
+	var dirErr *MigrateStoreDirError
+	if !errors.As(err, &dirErr) || dirErr.Dir != dir {
+		t.Fatalf("Run err = %v, want *MigrateStoreDirError naming %s", err, dir)
+	}
+	if _, serr := os.Stat(dir + keyedSuffix); serr != nil {
+		t.Fatalf("unremovable staging copy should remain, stat err = %v", serr)
+	}
+}
