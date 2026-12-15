@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -147,5 +148,57 @@ func TestModuleRPCRoutes_GRPCOnlyModuleIsReachableOverRESTAndDeniedWithoutPermis
 	rec = serve(http.MethodPost, "/restderive.v1.Echo/Bare", `{}`)
 	if rec.Code == http.StatusOK || hits.Load() != 1 {
 		t.Fatalf("POST /restderive.v1.Echo/Bare = %d (calls %d), want refused and no call", rec.Code, hits.Load())
+	}
+}
+
+// TestModuleRPCHandler_ErrorsMapThroughTheirClass drives moduleRPCHandler
+// directly: a request body over the server's bound answers 413, a request
+// that does not parse answers 400, and an error the implementation returns
+// answers the status of its errclass class (500 when it has none).
+func TestModuleRPCHandler_ErrorsMapThroughTheirClass(t *testing.T) {
+	b := moduleRESTBinding{FullMethod: "/restderive.v1.Echo/Put"}
+	decoding := grpc.MethodDesc{MethodName: "Put", Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+		in := dynamicpb.NewMessage(rpcRouteTestService(t).Methods().ByName("Put").Input())
+		if err := dec(in); err != nil {
+			return nil, err
+		}
+		t.Fatal("a refused request reached the implementation")
+		return nil, nil
+	}}
+	failing := func(err error) grpc.MethodDesc {
+		return grpc.MethodDesc{MethodName: "Put", Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+			return nil, err
+		}}
+	}
+
+	cases := []struct {
+		name string
+		gm   grpc.MethodDesc
+		req  func(rec *httptest.ResponseRecorder) *http.Request
+		want int
+	}{
+		{"body over the bound", decoding, func(rec *httptest.ResponseRecorder) *http.Request {
+			r := httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put", strings.NewReader(`{"id":"too long"}`))
+			r.Body = http.MaxBytesReader(rec, r.Body, 4)
+			return r
+		}, http.StatusRequestEntityTooLarge},
+		{"malformed query", decoding, func(*httptest.ResponseRecorder) *http.Request {
+			return httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put?id=%ZZ", strings.NewReader(`{}`))
+		}, http.StatusBadRequest},
+		{"classed implementation error", failing(&ServiceNotImplementedError{}), func(*httptest.ResponseRecorder) *http.Request {
+			return httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put", strings.NewReader(`{}`))
+		}, http.StatusNotImplemented},
+		{"unclassified implementation error", failing(errors.New("boom")), func(*httptest.ResponseRecorder) *http.Request {
+			return httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put", strings.NewReader(`{}`))
+		}, http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			moduleRPCHandler(b, nil, tc.gm)(rec, tc.req(rec))
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
 	}
 }
