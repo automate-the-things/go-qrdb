@@ -2814,6 +2814,10 @@ message CapabilitiesResponse {
     // rag reports the RAG pipeline (docs/rag/api.md): a build with vector
     // support whose configuration names at least one embedding provider.
     bool rag = 22;
+    // active_features lists the gated cluster features activated on every
+    // member (docs/rolling-upgrades/engineering.md, Q5): an SDK sends a
+    // request field that needs a gated feature only when it is listed here.
+    repeated string active_features = 23;
 }
 
 // StartShardRequest is the request payload for StartShard.
