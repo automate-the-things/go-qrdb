@@ -51,6 +51,12 @@ type DaemonConfig struct {
 	Dir string
 	// SQL provisions a tenant SQL database on the MySQL wire.
 	SQL bool
+	// StrictSeparation runs the node under auth.separation_of_duties, the
+	// RBAC posture a FIPS 140-only node always forces: the bootstrap
+	// admin's Owner grant is inert, so it may not serve as the data
+	// principal. A default build reaches the FIPS path's authorization
+	// with it.
+	StrictSeparation bool
 	// Log receives the daemon's output; nil discards it.
 	Log io.Writer
 }
@@ -91,6 +97,10 @@ var errNotStarted = errors.New("daemon not started")
 // pebble default database. The KV writes use the client's default write
 // option, Sync, in both modes.
 const ConfigYAML = "databases:\n  - name: \"default\"\n    backend: \"pebble\"\n"
+
+// strictSeparationYAML is appended to ConfigYAML under
+// DaemonConfig.StrictSeparation.
+const strictSeparationYAML = "auth:\n  separation_of_duties: true\n"
 
 // Daemon is a qrdbd process of one run mode; it implements Target.
 type Daemon struct {
@@ -152,7 +162,11 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 		return nil, &Error{Step: "data dir", Err: err}
 	}
 	cfgPath := filepath.Join(cfg.Dir, "qrdbd.yaml")
-	if err := os.WriteFile(cfgPath, []byte(ConfigYAML), 0o600); err != nil {
+	cfgYAML := ConfigYAML
+	if cfg.StrictSeparation {
+		cfgYAML += strictSeparationYAML
+	}
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
 		return nil, &Error{Step: "config", Err: err}
 	}
 	ca, err := qrdbdharness.NewCA(cfg.Dir)

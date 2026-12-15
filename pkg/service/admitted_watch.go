@@ -313,6 +313,19 @@ func (w *admittedWatcher) Close() error {
 	return w.inner.Close()
 }
 
+// RequestProgress forwards a progress request to the inner watcher.
+func (w *admittedWatcher) RequestProgress() { watch.RequestProgress(w.inner) }
+
+// AnswersProgress reports whether the watcher it wraps answers a progress
+// request.
+func (w *admittedWatcher) AnswersProgress() bool { return watch.AnswersProgress(w.inner) }
+
+// CreatedRevision forwards to the watcher it wraps, availability included:
+// when that one cannot say, neither can this, and the caller falls back.
+func (w *admittedWatcher) CreatedRevision() (int64, bool) {
+	return watch.CreatedRevision(w.inner)
+}
+
 // Err returns the admission refusal when one ended the watch, and the
 // inner watcher's error otherwise.
 func (w *admittedWatcher) Err() error {

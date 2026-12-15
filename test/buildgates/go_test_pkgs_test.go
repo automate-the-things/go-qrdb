@@ -8,28 +8,65 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // goTestPkgsScope is the GO_TEST_PKGS value the scoped half of TestMakefileGoTestPkgs passes: one
 // package of the api-keys unit leg and one of the service leg, both in the root module.
 const goTestPkgsScope = "./pkg/api/errclass ./pkg/engine"
 
-// goTestPkgsCoverDir is the COVER_DIR the real coverage-leg and coverage-merge runs use: relative to
-// the repository root as coverage-leg requires, under the ignored coverage/ directory.
-const goTestPkgsCoverDir = "coverage/go-test-pkgs-test"
-
-// freshCoverDir empties goTestPkgsCoverDir and returns its absolute path.
-func freshCoverDir(t *testing.T) string {
+// freshCoverDir makes a new, empty COVER_DIR for a real coverage-leg or coverage-merge run and
+// returns it relative to the repository root, as coverage-leg requires, and absolute. It lies under
+// the ignored coverage/ directory and is unique to the call: two runs of this test in one checkout
+// (a second go test of the package, or make test beside make check-action-pins) once shared one
+// fixed directory, and each run's reset removed the leg profiles the other's make had just written.
+func freshCoverDir(t *testing.T) (rel, abs string) {
 	t.Helper()
-	dir := filepath.Join(repoRoot(t), goTestPkgsCoverDir)
-	if err := os.RemoveAll(dir); err != nil {
+	root := repoRoot(t)
+	parent := filepath.Join(root, "coverage")
+	if err := os.MkdirAll(parent, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	pruneStaleCoverDirs(t, parent, time.Now().Add(-staleCoverDirAge))
+	abs, err := os.MkdirTemp(parent, coverDirPrefix)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	t.Cleanup(func() { _ = os.RemoveAll(abs) })
+	rel, err = filepath.Rel(root, abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.ToSlash(rel), abs
+}
+
+// coverDirPrefix names the directories freshCoverDir makes under coverage/.
+const coverDirPrefix = "go-test-pkgs-test-"
+
+// staleCoverDirAge is the age past which a directory freshCoverDir made is left over from a run that
+// was killed before its cleanup (a CI timeout, a -timeout panic): no run of this test lasts as long.
+const staleCoverDirAge = 6 * time.Hour
+
+// pruneStaleCoverDirs removes the directories freshCoverDir made under parent that were last changed
+// before cutoff, so killed runs do not pile them up; a running test's directory is younger and stays.
+func pruneStaleCoverDirs(t *testing.T, parent string, cutoff time.Time) {
+	t.Helper()
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatalf("list %s for stale cover directories: %v", parent, err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), coverDirPrefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(parent, e.Name())); err != nil {
+			t.Fatalf("remove stale cover directory %s: %v", e.Name(), err)
+		}
+	}
 }
 
 // scopeEnv returns the environment a make run gets: this process's, without any GO_TEST_PKGS,
@@ -122,6 +159,91 @@ func recipePkgs(t *testing.T, dry, prefix string) []string {
 	return nil
 }
 
+// testGoEnv is the Makefile's TEST_GO_ENV, the prefix of test's go test command.
+const testGoEnv = "env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL"
+
+// goTestRecorder returns a GO command for make that runs the real go command for everything but
+// go test, and for go test appends to the returned log, without testing anything, its arguments
+// and the GO_BUILD_TAGS, GO_TEST_PKGS and MAKEFLAGS of its environment ("<unset>" if unset).
+func goTestRecorder(t *testing.T) (path, log string) {
+	t.Helper()
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path, log = filepath.Join(dir, "go"), filepath.Join(dir, "go-test.log")
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\nif [ \"$1\" = test ]; then\n\t{\n\t\tprintf 'run=%s\\n' \"$*\"\n")
+	for _, name := range []string{"GO_BUILD_TAGS", "GO_TEST_PKGS", "MAKEFLAGS"} {
+		fmt.Fprintf(&b, "\t\tprintf '%s=%%s\\n' \"${%s-<unset>}\"\n", name, name)
+	}
+	fmt.Fprintf(&b, "\t\techo\n\t} >>%q\n\texit 0\nfi\nexec %q \"$@\"\n", log, goBin)
+	if err := os.WriteFile(path, []byte(b.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path, log
+}
+
+// goTestRuns reads a goTestRecorder log: one map of its NAME=value lines per go test run.
+func goTestRuns(t *testing.T, log string) []map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("read the go test log: %v", err)
+	}
+	var runs []map[string]string
+	for _, block := range strings.Split(strings.TrimSpace(string(b)), "\n\n") {
+		r := map[string]string{}
+		for _, line := range strings.Split(block, "\n") {
+			name, value, _ := strings.Cut(line, "=")
+			r[name] = value
+		}
+		runs = append(runs, r)
+	}
+	return runs
+}
+
+// makefileAssignment returns "Makefile:<line>: <text>" for the line of the repository's Makefile
+// that assigns name, so a failure that compares a make target against the variable names the line
+// to read. Merge-queue runs 48840881981 and 48858171548 failed on a copy of this test that held its
+// own list beside the Makefile's: comparing against the Makefile, and naming its line, keeps the
+// two from drifting silently.
+func makefileAssignment(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return makefileAssignmentIn(string(b), name)
+}
+
+// makefileAssignmentIn returns "Makefile:<line>: <text>" for the first assignment of name in
+// makefile: a line "name = ...", with any of :=, ::=, ?= or +=, and an override or export prefix.
+// The text is the whole logical line: continuation lines ending in a backslash are joined to it.
+func makefileAssignmentIn(makefile, name string) string {
+	lines := strings.Split(makefile, "\n")
+	for i, line := range lines {
+		lhs, _, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		words := strings.Fields(strings.TrimRight(lhs, ":?+ \t"))
+		for len(words) > 1 && (words[0] == "override" || words[0] == "export") {
+			words = words[1:]
+		}
+		if len(words) != 1 || words[0] != name {
+			continue
+		}
+		text := line
+		for j := i; strings.HasSuffix(lines[j], "\\") && j+1 < len(lines); j++ {
+			text = strings.TrimSuffix(text, "\\") + " " + strings.TrimSpace(lines[j+1])
+		}
+		return fmt.Sprintf("Makefile:%d: %s", i+1, text)
+	}
+	return "no line of the Makefile assigns " + name
+}
+
 // TestMakefileGoTestPkgs holds the GO_TEST_PKGS contract (#2213): unset, the unit, race, coverage
 // and lint targets run the package lists they always ran; set, they run only the named packages,
 // a leg that names none runs nothing and succeeds, and coverage floors apply to what ran.
@@ -130,17 +252,64 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	want := strings.Fields(goTestPkgsScope)
 
 	t.Run("test", func(t *testing.T) {
-		const run = "go test -race"
+		// test's go test runs without the selection in its environment (testGoEnv), so the make
+		// runs of the packages it tests read the Makefile's defaults.
+		const run = testGoEnv + " go test -race"
 		// The unset list is the Makefile's TEST_PKGS, as print-test-pkgs prints it.
 		all := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-test-pkgs")))
 		if !slices.Contains(all, "./pkg/...") {
 			t.Fatalf("make print-test-pkgs prints %q, which does not name ./pkg/...", all)
 		}
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test")), run); !slices.Equal(got, all) {
-			t.Errorf("unset: make test runs %q, want TEST_PKGS %q", got, all)
+			t.Errorf("unset: make test runs %q, want TEST_PKGS %q (%s)", got, all, makefileAssignment(t, "TEST_PKGS"))
 		}
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test"), scoped), run); !slices.Equal(got, want) {
 			t.Errorf("scoped: make test runs %q, want %q", got, want)
+		}
+	})
+
+	// A scoped make test hands its selection to its own go test as -tags and packages, and to no
+	// make run of the packages it tests; test-clusterproof, another recipe, keeps it.
+	t.Run("test keeps its selection from the tested packages' make runs", func(t *testing.T) {
+		const tags = "go_test_pkgs_probe"
+		for _, tc := range []struct {
+			name  string
+			args  []string
+			extra []string
+		}{
+			{"command line", []string{"GO_BUILD_TAGS=" + tags, "GO_TEST_PKGS=./pkg/engine"}, nil},
+			{"environment", nil, []string{"GO_BUILD_TAGS=" + tags, "GO_TEST_PKGS=./pkg/engine"}},
+		} {
+			rec, log := goTestRecorder(t)
+			args := append([]string{"-s", "--no-print-directory", "test", "GO=" + rec}, tc.args...)
+			out := mustMake(t, exec.Command("make", args...), tc.extra...)
+			runs := goTestRuns(t, log)
+			var unit, clusterproof map[string]string
+			for _, r := range runs {
+				switch {
+				case strings.Contains(r["run"], "clusterproof"):
+					clusterproof = r
+				case strings.HasSuffix(r["run"], " ./pkg/engine"):
+					unit = r
+				}
+			}
+			if unit == nil || clusterproof == nil {
+				t.Fatalf("%s: make test ran go test %v, want test-clusterproof's run and one of ./pkg/engine\n%s", tc.name, runs, out)
+			}
+			if !strings.Contains(unit["run"], "-tags "+tags+" ") {
+				t.Errorf("%s: make test runs %q, want its selection's -tags %s", tc.name, unit["run"], tags)
+			}
+			for _, name := range []string{"GO_BUILD_TAGS", "GO_TEST_PKGS", "MAKEFLAGS"} {
+				if unit[name] != "<unset>" {
+					t.Errorf("%s: make test's go test has %s=%q in its environment, want it unset", tc.name, name, unit[name])
+				}
+			}
+			if clusterproof["GO_BUILD_TAGS"] != tags {
+				t.Errorf("%s: test-clusterproof's go test has GO_BUILD_TAGS=%q, want %s", tc.name, clusterproof["GO_BUILD_TAGS"], tags)
+			}
+			if tc.args != nil && !strings.Contains(clusterproof["MAKEFLAGS"], "GO_BUILD_TAGS="+tags) {
+				t.Errorf("%s: test-clusterproof's MAKEFLAGS = %q, want the command-line GO_BUILD_TAGS", tc.name, clusterproof["MAKEFLAGS"])
+			}
 		}
 	})
 
@@ -232,8 +401,8 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("leg with none of the packages", func(t *testing.T) {
-		dir := freshCoverDir(t)
-		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+goTestPkgsCoverDir), "COVER_LEG=tenant", scoped)
+		cover, dir := freshCoverDir(t)
+		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+cover), "COVER_LEG=tenant", scoped)
 		if !strings.Contains(out, "leg tenant runs none of GO_TEST_PKGS") {
 			t.Errorf("scoped coverage-leg tenant did not report running nothing:\n%s", out)
 		}
@@ -250,8 +419,8 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		if !slices.Equal(got, []string{"github.com/jeremyhahn/go-qrdb/pkg/engine"}) {
 			t.Errorf("scoped to %s and ./pkg/engine, leg service runs %q, want pkg/engine alone", gone, got)
 		}
-		dir := freshCoverDir(t)
-		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+goTestPkgsCoverDir), "COVER_LEG=service", "GO_TEST_PKGS="+gone)
+		cover, dir := freshCoverDir(t)
+		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+cover), "COVER_LEG=service", "GO_TEST_PKGS="+gone)
 		if !strings.Contains(out, "leg service runs none of GO_TEST_PKGS") {
 			t.Errorf("scoped to %s alone, coverage-leg service did not report running nothing:\n%s", gone, out)
 		}
@@ -269,10 +438,16 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 
 		errclass := "github.com/jeremyhahn/go-qrdb/pkg/api/errclass/errclass.go:1.1,9.2 10 "
 		legs := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-legs")))
-		// writeLegsBody writes every leg's profile as a scoped coverage-leg would: api-keys measures
-		// the given profile lines (none if body is empty), each other leg ran nothing.
+		// cover is the COVER_DIR of the latest writeLegsBody, relative to the repository root. Every
+		// coverage-merge below reads it, so each one runs right after the writeLegs or writeLegsBody
+		// that wrote its profiles (merge and scopedMerge call theirs themselves).
+		var cover string
+		// writeLegsBody writes every leg's profile into a fresh COVER_DIR, which it stores in cover
+		// and returns as an absolute path, as a scoped coverage-leg would: api-keys measures the
+		// given profile lines (none if body is empty), each other leg ran nothing.
 		writeLegsBody := func(body string) string {
-			dir := freshCoverDir(t)
+			var dir string
+			cover, dir = freshCoverDir(t)
 			for _, leg := range legs {
 				profile := "mode: atomic\n"
 				if leg == "api-keys" {
@@ -293,13 +468,13 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 		merge := func(count string, extra ...string) (string, error) {
 			writeLegs(count)
-			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), extra...)
+			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), extra...)
 		}
 
 		if out, err := merge("1", scoped); err != nil {
 			t.Fatalf("scoped coverage-merge of a fully covered errclass failed: %v\n%s", err, out)
 		}
-		cut, err := os.ReadFile(filepath.Join(repoRoot(t), goTestPkgsCoverDir, "baseline-scoped.txt"))
+		cut, err := os.ReadFile(filepath.Join(repoRoot(t), cover, "baseline-scoped.txt"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -326,7 +501,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 		scopedMerge := func(body string) (string, error) {
 			writeLegsBody(body)
-			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped)
+			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped)
 		}
 		if out, err := scopedMerge(store(9069, 931)); err != nil {
 			t.Errorf("scoped coverage-merge failed pkg/store at its 90.69 baseline: %v\n%s", err, out)
@@ -348,12 +523,12 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		if err := os.Remove(filepath.Join(dir, "leg-tenant.out")); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped); err == nil || !strings.Contains(out, "did not pass") {
+		if out, err := runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped); err == nil || !strings.Contains(out, "did not pass") {
 			t.Errorf("scoped: coverage-merge passed without leg tenant's profile (err %v):\n%s", err, out)
 		}
 
 		writeLegs("")
-		out := mustMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped)
+		out := mustMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped)
 		if !strings.Contains(out, "nothing to gate") {
 			t.Errorf("scoped coverage-merge with no leg profile did not report nothing to gate:\n%s", out)
 		}
@@ -366,4 +541,47 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 			t.Errorf("scoped coverage-baseline does not refuse (err %v):\n%s", err, out)
 		}
 	})
+}
+
+// TestMakefileAssignmentIn holds the line makefileAssignment names: the first assignment of the
+// variable in any of make's forms, joined across continuation lines, and no line that merely
+// mentions it.
+func TestMakefileAssignmentIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, makefile, want string
+	}{
+		{"plain", "A := 1\nTEST_PKGS = ./pkg/... ./cmd/...\n", "Makefile:2: TEST_PKGS = ./pkg/... ./cmd/..."},
+		{"override", "override TEST_PKGS := ./pkg/...\n", "Makefile:1: override TEST_PKGS := ./pkg/..."},
+		{"export", "export TEST_PKGS ?= ./pkg/...\n", "Makefile:1: export TEST_PKGS ?= ./pkg/..."},
+		{"append", "TEST_PKGS += ./pkg/...\n", "Makefile:1: TEST_PKGS += ./pkg/..."},
+		{"continued", "TEST_PKGS := \\\n\t./pkg/... \\\n\t./cmd/...\nX = 1\n", "Makefile:1: TEST_PKGS :=  ./pkg/...  ./cmd/..."},
+		{"other variable", "MY_TEST_PKGS = ./pkg/...\nfoo: TEST_PKGS = x\n\tsel=$(TEST_PKGS)\n", "no line of the Makefile assigns TEST_PKGS"},
+	} {
+		if got := makefileAssignmentIn(tc.makefile, "TEST_PKGS"); got != tc.want {
+			t.Errorf("%s: makefileAssignmentIn = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestPruneStaleCoverDirs holds that a cover directory a killed run left behind is removed and a
+// running test's, or anything else under coverage/, is not.
+func TestPruneStaleCoverDirs(t *testing.T) {
+	parent := t.TempDir()
+	old := time.Now().Add(-2 * staleCoverDirAge)
+	for _, name := range []string{coverDirPrefix + "stale", coverDirPrefix + "live", "other-stale"} {
+		if err := os.Mkdir(filepath.Join(parent, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{coverDirPrefix + "stale", "other-stale"} {
+		if err := os.Chtimes(filepath.Join(parent, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneStaleCoverDirs(t, parent, time.Now().Add(-staleCoverDirAge))
+	for name, want := range map[string]bool{coverDirPrefix + "stale": false, coverDirPrefix + "live": true, "other-stale": true} {
+		if _, err := os.Stat(filepath.Join(parent, name)); (err == nil) != want {
+			t.Errorf("after pruning, %s exists = %v, want %v", name, err == nil, want)
+		}
+	}
 }

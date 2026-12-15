@@ -73,12 +73,6 @@ func TestKVServiceAdapter_Exists_NilDataMeansAbsent(t *testing.T) {
 	assert.False(t, exists)
 }
 
-func TestWebUIHandler_ReturnsNil(t *testing.T) {
-	h := webUIHandler()
-	// The !qrdbd_webui build returns nil by definition.
-	assert.Nil(t, h, "webUIHandler must return nil when web UI is not embedded")
-}
-
 // ---------------------------------------------------------------------------
 // start.go: defaultAuthFactors (line 1922)
 // ---------------------------------------------------------------------------

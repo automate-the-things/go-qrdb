@@ -220,6 +220,7 @@ Supported transports:
 	kvCmd := newKVCmd()
 	rootCmd.AddCommand(kvCmd)
 	rootCmd.AddCommand(newAdminCmd())
+	rootCmd.AddCommand(newClusterCmd())
 	rootCmd.AddCommand(newTxCmd())
 	rootCmd.AddCommand(newBatchCmd())
 	rootCmd.AddCommand(newWatchCmd())

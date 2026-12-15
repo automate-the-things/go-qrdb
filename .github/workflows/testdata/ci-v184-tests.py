@@ -116,7 +116,7 @@ if CODE:
     for f in ("CHANGELOG.md", "ROADMAP.md", "icon.svg", "icon-trans.svg"):
         check(not matches(CODE, f), f"R1 CODE_PATTERN leaves out {f}")
     for f in ("pkg/x/x.go", "go.mod", "sdk/go/go.sum", "Makefile", ".github/workflows/ci.yml", ".dockerignore",
-              "docs/cluster-verification/examples/a.yaml", "docs/a.md", "cmd/qrdb/frontend/package-lock.json",
+              "docs/cluster-verification/examples/a.yaml", "docs/a.md", "sdk/typescript/package-lock.json",
               "sdk/typescript/src/wails.ts", "build/docker/devcontainer/Dockerfile", "scripts/ci-image.sh",
               "test/integration/x_test.go", "lockstep-baseline", "assets/logo.svg", "newdir/x.go", "newdir/Makefile"):
         check(matches(CODE, f), f"R1 CODE_PATTERN matches {f}")
@@ -188,7 +188,7 @@ for ev in ("push", "merge_group"):
 rc, o = scenario(["docs/plan.md"], full="true")
 check(rc == 0 and o.get("docs_only") == "true" and o.get("integration_paths") == "false",
       "F1 queue, ci:full, docs-only: docs_only=true, integration_paths=false")
-rc, o = scenario(["cmd/qrdb/frontend/src/App.svelte"], full="true")
+rc, o = scenario(["sdk/typescript/src/client.ts"], full="true")
 check(rc == 0 and o.get("web_only") == "true", "F2 queue, ci:full, web-only: web_only=true")
 rc, o = scenario(["docs/plan.md"], full="true", queue="")
 check(rc == 0 and o.get("docs_only") == "false" and o.get("code_paths") == "true",

@@ -17,6 +17,7 @@
 package etcd
 
 import (
+	"bytes"
 	"context"
 	"sort"
 
@@ -25,6 +26,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -40,14 +42,16 @@ import (
 // supported version at which the check passes.
 const ServerVersion = "3.5.13"
 
-// dbSizePage is how many keys one read of the database-size walk takes.
-const dbSizePage = 1000
-
 // allKeysStart and allKeysEnd bound the whole keyspace a client can address,
-// the interval an etcd all-keys range ("\x00", "\x00") reads.
+// the interval an etcd all-keys range ("\x00", "\x00") reads. The store has no
+// unbounded end (a nil end is a single-key read, and a namespaced view maps an
+// empty end to its prefix successor, which is nil for an empty prefix), so the
+// end is a key above every key a client can write: every client key is at most
+// protocol.MaxClientKeyLength bytes, and so sorts below MaxClientKeyLength+1
+// bytes of 0xff, including a key that starts with any run of 0xff bytes.
 var (
 	allKeysStart = []byte{0}
-	allKeysEnd   = []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	allKeysEnd   = bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength+1)
 )
 
 // servingShard returns this host's view of the Raft group that serves the
@@ -94,30 +98,28 @@ func groupMembers(si *quicraft.ShardInfo) []*pb.Member {
 }
 
 // databaseSize returns the bytes of the database's live keys and values and
-// the revision it read them at. It walks the keyspace in pages pinned to the
-// first page's revision, so the total is one consistent snapshot.
+// the revision they were read at.
+//
+// It is one Range of the live store over every key a client can write, with
+// no limit, no sort and no pinned revision. The store answers a range from
+// one read snapshot, so the sum is of one consistent state, and the revision
+// the Range reports is that state's. A read pinned to a revision is refused
+// at or below the compaction floor, which compacting to the current revision
+// puts exactly there, so the live read is the one that always answers.
+//
+// The store visits a range in its own order (key length, then bytes), which
+// no "just after the last key" cursor resumes, and a key-order sort it
+// applies only after reading the whole remaining range: paging in key order
+// read the rest of the keyspace for every page. One unsorted Range reads each
+// key once, and holds no more than the first such page already held.
 func databaseSize(ctx context.Context, mvcc service.MVCCKVServicer) (int64, int64, error) {
-	start := allKeysStart
-	var size, rev int64
-	for {
-		opts := []service.RangeOption{service.WithLimit(dbSizePage)}
-		if rev > 0 {
-			opts = append(opts, service.WithRevision(rev))
-		}
-		kvs, _, readRev, err := mvcc.Range(ctx, start, allKeysEnd, opts...)
-		if err != nil {
-			return 0, 0, err
-		}
-		if rev == 0 {
-			rev = readRev
-		}
-		for _, kv := range kvs {
-			size += int64(len(kv.Key) + len(kv.Value))
-		}
-		if len(kvs) < dbSizePage {
-			return size, rev, nil
-		}
-		last := kvs[len(kvs)-1].Key
-		start = append(append(make([]byte, 0, len(last)+1), last...), 0)
+	kvs, _, rev, err := mvcc.Range(ctx, allKeysStart, allKeysEnd)
+	if err != nil {
+		return 0, 0, err
 	}
+	var size int64
+	for _, kv := range kvs {
+		size += int64(len(kv.Key) + len(kv.Value))
+	}
+	return size, rev, nil
 }

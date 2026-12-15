@@ -494,6 +494,11 @@ func (g *GuardedMVCC) KeepsRevisionHistory() bool {
 	return !ok || r.KeepsRevisionHistory()
 }
 
+// HasLeader forwards to the wrapped service.
+func (g *GuardedMVCC) HasLeader() bool {
+	return service.ReportsLeader(g.MVCCKVServicer)
+}
+
 // CompactionPolicy forwards to the wrapped service.
 func (g *GuardedMVCC) CompactionPolicy(ctx context.Context) (*compaction.Policy, error) {
 	h, ok := g.MVCCKVServicer.(service.CompactionPolicyHolder)

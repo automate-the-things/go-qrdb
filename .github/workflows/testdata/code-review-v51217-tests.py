@@ -23,6 +23,15 @@ import pathlib
 import re
 import sys
 
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
+
 HERE = pathlib.Path(__file__).resolve().parent
 BASE_SUITE = HERE / "code-review-v51214-tests.py"
 src_text = BASE_SUITE.read_text()
@@ -41,6 +50,17 @@ HEAD, BASE, REVIEWER = h["HEAD"], h["BASE"], h["REVIEWER"]
 SHA12 = "0123456789ab"
 
 
+def not_code_sh(src):
+    """v5.21.0: the workflow env NOT_CODE_SH (cr_not_code_re, cr_split), which the code steps eval."""
+    return env_block(src, "NOT_CODE_SH") + CR_FACTS_STUB
+
+
+def env_block(src, name):
+    """v5.21.0: a workflow-level `NAME: |` block (NOT_CODE_SH, CR_STATUS_SH), de-indented."""
+    m = re.search(r"\n  " + name + r": \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    return "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+
+
 def main():
     src = WORKFLOW.read_text()
     # v5.13.0: v5.13 and later count too.
@@ -48,9 +68,9 @@ def main():
           "V the template is v5.12.17 or later")
     fix_branch = env_value(src, "FIX_BRANCH")
     base_env = {"NON_CODE_PATHS": env_value(src, "NON_CODE_PATHS"), "REVIEWED_PATHS": env_value(src, "REVIEWED_PATHS"),
-                "CONFIG_ONLY_EXCLUDE": env_value(src, "CONFIG_ONLY_EXCLUDE"), "ROW_BRANCH": env_value(src, "ROW_BRANCH"),
+                "CONFIG_ONLY_EXCLUDE": env_value(src, "CONFIG_ONLY_EXCLUDE"), "SENSITIVE_PATHS": env_value(src, "SENSITIVE_PATHS"), "ROW_BRANCH": env_value(src, "ROW_BRANCH"),
                 "FIX_BRANCH": fix_branch, "TRUSTED_AUTHORS": env_value(src, "TRUSTED_AUTHORS"),
-                "TRUSTED_PR": env_value(src, "TRUSTED_PR")}
+                "TRUSTED_PR": env_value(src, "TRUSTED_PR"), "NOT_CODE_SH": not_code_sh(src), "CR_STATUS_SH": env_block(src, "CR_STATUS_SH")}
 
     # S: the scope step's row output.
     scope = run_script(step(job(src, "scope"), "Does the change touch code, and is it a SPEC row PR?"))
@@ -93,11 +113,12 @@ def main():
     # (code-review-v51214-tests.py review_runs).
     runs = lambda ctx: h["review_runs"](src, ctx)
     check(runs(context("synchronize", ready, "true", "true")), "J1 a labelled code PR on a fix branch (row=true) runs the review")
-    check(not runs(context("synchronize", (), "true", "true")), "J2 without code-review and task:ready it does not")
+    # v5.21.0 (Tenant): on GitHub no label and no row or fix branch is needed for a code head's round.
+    check(runs(context("synchronize", (), "true", "true")), "J2 without code-review and task:ready it does too (v5.21.0)")
     fork_ctx = context("synchronize", ready, "true", "true")
     fork_ctx["github"]["event"]["pull_request"]["head"]["repo"]["full_name"] = "x/r"
     check(not runs(fork_ctx), "J3 a fork head never runs the review, whatever the scope says")
-    check(not runs(context("synchronize", ready, "true", "false")), "J4 a code PR off a row or fix branch still does not")
+    check(runs(context("synchronize", ready, "true", "false")), "J4 a code PR off a row or fix branch does too (v5.21.0)")
 
     # G: the gate.
     gate = run_script(step(job(src, "gate"), "Require a Codex approval of the head, or a no-review change"))
@@ -111,15 +132,15 @@ def main():
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ready, "APPROVED"), dict(genv, HEAD_REF=f"revert/{SHA12}"))
     check(past(out), f"G3 code on a main-fix revert branch: past the row check (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ready, "APPROVED", fork=True), dict(genv, HEAD_REF="fix/xkey-sec"))
-    check(rc == 3 and "not a SPEC row PR" in out, f"G4 a fork head on a fix branch: refused at the row check (rc={rc})")
+    check(past(out), f"G4 a fork head on a fix branch: no row check, the verdict decides (v5.21.0) (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["docs/a.md"], (), None), dict(genv, HEAD_REF="fix/docs"))
-    check(rc == 0 and "no code changed" in out, f"G5 docs-only on a fix branch: passes with no review, as before (rc={rc})")
+    check(rc == 0 and "are not code (ruling 2029" in out, f"G5 docs-only on a fix branch: passes with no review, as before (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ready, "APPROVED"), dict(genv, HEAD_REF="row/12-x"))
     check(past(out), f"G6 code on a row branch: unchanged (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ready, "APPROVED"), dict(genv, HEAD_REF="feature/x"))
-    check(rc == 3 and "not a SPEC row PR" in out, f"G7 code on any other branch: refused as before (rc={rc})")
+    check(past(out), f"G7 code on any other branch: no row check, the verdict decides (v5.21.0) (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ready, "APPROVED"), dict(genv, HEAD_REF="fix/x", FIX_BRANCH=""))
-    check(rc == 3 and "not a SPEC row PR" in out, f"G8 an empty FIX_BRANCH adds nothing (rc={rc})")
+    check(past(out), f"G8 an empty FIX_BRANCH: no row check either (v5.21.0) (rc={rc})")
 
     print(f"{'ALL PASS' if not FAILS else f'{len(FAILS)} FAILED'}")
     sys.exit(1 if FAILS else 0)

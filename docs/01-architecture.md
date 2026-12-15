@@ -613,12 +613,12 @@ two modes:
 - **Browser**: Standalone SPA served by the REST API, communicating via
   `fetch()` against the REST endpoints
 
-The frontend lives in `cmd/qrdb/frontend/` and uses Vite, TailwindCSS, and
-DaisyUI. A TypeScript SDK (`sdk/typescript/`, published as `@qrdb/sdk`) provides
+The frontend lives in the qrdb-console repository
+(https://github.com/automate-the-things/qrdb-console) and uses Vite, TailwindCSS, and DaisyUI. A TypeScript SDK (`sdk/typescript/`, published as `@qrdb/sdk`) provides
 two transport implementations (`WailsClient` and `RestClient`) that share the
 same client interface.
 
-See [GUI documentation](gui/README.md) for setup wizard, component architecture,
+See [qrdb-console](https://github.com/automate-the-things/qrdb-console) for setup wizard, component architecture,
 and build instructions.
 
 ## Cross-References
@@ -630,4 +630,4 @@ and build instructions.
 - [Operations](clustering/cli.md) -- deployment and monitoring
 - [Authentication and RBAC](auth/README.md) -- pluggable auth, RBAC authorizer, auth middleware
 - [Seal / CA Key Lifecycle](seal/README.md) -- barrier-sealed CA private key protection
-- [GUI](gui/README.md) -- desktop and browser GUI architecture
+- [qrdb-console](https://github.com/automate-the-things/qrdb-console) -- desktop and browser GUI architecture

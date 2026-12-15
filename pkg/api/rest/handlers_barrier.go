@@ -535,6 +535,11 @@ func barrierStatusToResponse(info *service.BarrierStatusInfo) map[string]interfa
 	if info.ClusterMigration != nil {
 		resp["cluster_migration"] = info.ClusterMigration
 	}
+	// Only a seal-disabled node carries it: there the UI offers no
+	// enable-encryption, which the node refuses.
+	if info.SealDisabled {
+		resp["seal_disabled"] = true
+	}
 	return resp
 }
 

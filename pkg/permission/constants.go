@@ -992,6 +992,10 @@ const (
 	// AdminStateHash reads every local replica's applied index and SHA-256
 	// state digest, isolated tenants' replicas included.
 	AdminStateHash Permission = "admin:state_hash"
+	// AdminFeatureWithdraw withdraws a cluster feature's activation that has
+	// not committed, on behalf of the node's system-shard replica, so the
+	// cluster can roll back to a release without the feature.
+	AdminFeatureWithdraw Permission = "admin:feature_withdraw"
 )
 
 // Per-user authentication-factor permissions (the user-side factor lifecycle:
@@ -1424,6 +1428,7 @@ var categories = []Category{
 		Permissions: []Permission{
 			AdminStartShard, AdminStopShard, AdminShardState, AdminTopology,
 			AdminReplicaState, AdminNodeCompaction, AdminStateHash,
+			AdminFeatureWithdraw,
 		},
 	},
 	{

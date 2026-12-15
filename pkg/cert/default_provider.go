@@ -86,6 +86,7 @@ type providerOptions struct {
 	keyProviderFactory cakey.ProviderFactory
 	watchSvc           WatchPrefixer
 	onNewCA            func()
+	onHeldCA           func(*x509.Certificate)
 	audit              audit.AuditLogger
 }
 
@@ -171,6 +172,22 @@ func WithNewCAHook(fn func()) ProviderOption {
 	}
 }
 
+// WithHeldCAObserver registers fn to receive every login CA certificate this
+// provider holds, each time it holds it: before it signs under the CA
+// (IssueClientCert, ExportPKCS12) and when Initialize or Unseal establishes
+// or loads it. The CA is committed by then -- established in the store, and
+// for a homed tenant published to the system store -- so a client-auth
+// trust pool (pkg/clienttrust.Pool.Admit) can trust it at once, without
+// reading it back, and the certificate the call then signs is admitted by
+// this node's next handshake. Unlike WithNewCAHook it is not limited to the
+// first sighting, so a CA the pool could not take then is offered again at
+// its next use. fn runs outside the provider's locks and must not block.
+func WithHeldCAObserver(fn func(*x509.Certificate)) ProviderOption {
+	return func(o *providerOptions) {
+		o.onHeldCA = fn
+	}
+}
+
 // WithAuditLogger attaches a compliance-grade audit logger (FedRAMP AU-2,
 // PCI-DSS 10.2) so every revocation (RevokeCert) leaves an audit trail --
 // cert.revoke -- regardless of which transport or internal caller reaches
@@ -226,6 +243,9 @@ type DefaultCertProvider struct {
 
 	// onNewCA is WithNewCAHook's fn, or nil.
 	onNewCA func()
+
+	// onHeldCA is WithHeldCAObserver's fn, or nil.
+	onHeldCA func(*x509.Certificate)
 
 	kvStore kvstore.MultiGuardedBatchKVStore
 	barrier seal.EncryptionBarrier
@@ -332,6 +352,7 @@ func NewDefaultProvider(kvStore kvstore.MultiGuardedBatchKVStore, barrier seal.E
 		trustDomain:        o.trustDomain,
 		watchSvc:           o.watchSvc,
 		onNewCA:            o.onNewCA,
+		onHeldCA:           o.onHeldCA,
 		audit:              o.audit,
 		now:                time.Now,
 	}
@@ -439,6 +460,7 @@ type perTenantEntry struct {
 // recently resolved" certificate would miss a runtime reseal, and could hand
 // one tenant's caller a DIFFERENT tenant's certificate under concurrent
 // resolution), so this is purely a seen-before set for the hook.
+// WithHeldCAObserver's fn receives cert on every call, before the hook.
 func (p *DefaultCertProvider) noteHeldCA(cert *x509.Certificate) {
 	fp := sha256.Sum256(cert.Raw)
 	p.mu.Lock()
@@ -450,6 +472,9 @@ func (p *DefaultCertProvider) noteHeldCA(cert *x509.Certificate) {
 		p.heldCAs[fp] = struct{}{}
 	}
 	p.mu.Unlock()
+	if p.onHeldCA != nil {
+		p.onHeldCA(cert)
+	}
 	if !known && p.onNewCA != nil {
 		p.onNewCA()
 	}

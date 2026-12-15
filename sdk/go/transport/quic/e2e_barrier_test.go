@@ -127,6 +127,22 @@ func TestE2E_BarrierStatus_HappyPath(t *testing.T) {
 	}
 }
 
+// TestE2E_BarrierStatus_SealDisabled: the proto's seal_disabled reaches the
+// transport response (#2054).
+func TestE2E_BarrierStatus_SealDisabled(t *testing.T) {
+	srv, tr := startE2EServer(t)
+	srv.SetResponder("barrier.Status", func(_ []byte) (uint16, []byte) {
+		return wire.StatusOK, mustMarshal(&pb.BarrierStatusResponse{SealDisabled: true})
+	})
+	resp, err := tr.BarrierStatus(context.Background())
+	if err != nil {
+		t.Fatalf("BarrierStatus: %v", err)
+	}
+	if !resp.SealDisabled || resp.Sealed {
+		t.Fatalf("BarrierStatus = %+v, want SealDisabled and not Sealed", resp)
+	}
+}
+
 func TestE2E_BarrierInitializeShamir_HappyPath(t *testing.T) {
 	srv, tr := startE2EServer(t)
 	srv.SetResponder("barrier.ShamirInitialize", func(_ []byte) (uint16, []byte) {

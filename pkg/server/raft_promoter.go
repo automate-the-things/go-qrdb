@@ -73,3 +73,18 @@ func (p *raftPromoter) PromoteObserver(ctx context.Context, shardID, replicaID u
 		return result.Err
 	}
 }
+
+// CommittedVoter reads shardID's committed membership linearizably and
+// reports whether replicaID is a voter in it, with its committed Raft
+// address and identity.
+func (p *raftPromoter) CommittedVoter(ctx context.Context, shardID, replicaID uint64) (string, string, bool, error) {
+	m, err := p.host.SyncGetShardMembership(ctx, shardID)
+	if err != nil || m == nil {
+		return "", "", false, err
+	}
+	addr, ok := m.Nodes[replicaID]
+	if !ok {
+		return "", "", false, nil
+	}
+	return addr, m.Identities[replicaID], true, nil
+}

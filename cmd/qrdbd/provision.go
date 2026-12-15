@@ -242,6 +242,12 @@ func validateConfiguredDatabases(f *startFlags) error {
 		if err := service.RefuseEtcdNotCompiled(cfg.Protocol.Etcd); err != nil {
 			return err
 		}
+		// cfg.Validate refused an entry that names no backend, so the
+		// backend checked here is the one the entry is created with: a
+		// configured entry never takes the node's default.
+		if err := database.RefuseEtcdWithoutRaft(cfg); err != nil {
+			return err
+		}
 	}
 	return nil
 }

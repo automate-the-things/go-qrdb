@@ -15,6 +15,7 @@
 package sdk_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -120,5 +121,38 @@ func TestSDK_AuthMethodVocabulary_FailsClosedOnWrite(t *testing.T) {
 	legacy := &sdk.User{Username: "carol", AuthMethods: []string{"legacy-otp"}}
 	if err := sdk.CheckAuthMethod(legacy, "legacy-otp"); err != nil {
 		t.Errorf("a legacy stored policy locked its own method out: %v", err)
+	}
+}
+
+// The peer-credential re-exports are identical to pkg/auth's: a pointer of
+// one type converts to the other only when the alias is the same type, and
+// each function value assigns only to pkg/auth's own signature.
+var (
+	_ *auth.PeerCredential                                                 = (*sdk.PeerCredential)(nil)
+	_ *auth.PeerCredentialMapping                                          = (*sdk.PeerCredentialMapping)(nil)
+	_ *auth.PeerCredentialAuthenticator                                    = (*sdk.PeerCredentialAuthenticator)(nil)
+	_ func(context.Context, auth.PeerCredential) context.Context           = sdk.WithPeerCredential
+	_ func(context.Context) (auth.PeerCredential, bool)                    = sdk.PeerCredentialFromContext
+	_ func([]auth.PeerCredentialMapping) *auth.PeerCredentialAuthenticator = sdk.NewPeerCredentialAuthenticator
+	_ auth.Authenticator                                                   = (*sdk.PeerCredentialAuthenticator)(nil)
+)
+
+func TestSDK_PeerCredentialReexportsAreTheServersOwn(t *testing.T) {
+	if sdk.MethodPeerCred != auth.MethodPeerCred {
+		t.Fatalf("sdk.MethodPeerCred = %q, want pkg/auth's %q", sdk.MethodPeerCred, auth.MethodPeerCred)
+	}
+
+	// A credential bound through one package reads back through the other.
+	want := sdk.PeerCredential{UID: 1000, GID: 100, PID: 42}
+	got, ok := auth.PeerCredentialFromContext(sdk.WithPeerCredential(context.Background(), want))
+	if !ok || got != want {
+		t.Fatalf("pkg/auth read %+v (bound %v) from sdk.WithPeerCredential, want %+v", got, ok, want)
+	}
+	got, ok = sdk.PeerCredentialFromContext(auth.WithPeerCredential(context.Background(), want))
+	if !ok || got != want {
+		t.Fatalf("sdk read %+v (bound %v) from auth.WithPeerCredential, want %+v", got, ok, want)
+	}
+	if _, ok := sdk.PeerCredentialFromContext(context.Background()); ok {
+		t.Fatal("sdk.PeerCredentialFromContext reported a credential on a bare context")
 	}
 }

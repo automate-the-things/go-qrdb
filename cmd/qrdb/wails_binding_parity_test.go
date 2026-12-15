@@ -29,9 +29,6 @@ import (
 // to reach the Go bindings through window.go.main.<Name>Binding.
 const wailsClientPath = "../../sdk/typescript/src/wails.ts"
 
-// wailsMockPath is the Wails double the mocked Playwright specs run against.
-const wailsMockPath = "frontend/e2e/fixtures/wails-mock.ts"
-
 // wailsBindingTypes maps every binding the desktop app binds (the manifest
 // in gui_desktop_bindings_test.go) to its Go type. A binding that wails.ts
 // reaches but this table lacks fails TestWailsBindingParity_GoMethods, so
@@ -78,10 +75,8 @@ var wailsBindingTypes = map[string]reflect.Type{
 }
 
 var (
-	wailsBindingRefRE  = regexp.MustCompile(`getBindings\(\)\.main\.([A-Za-z]+Binding)\b`)
-	wailsMethodCallRE  = regexp.MustCompile(`\bb\.([A-Z]\w*)\(`)
-	wailsMockBindingRE = regexp.MustCompile(`(?m)^        ([A-Za-z]+Binding):`)
-	wailsMockObjEndRE  = regexp.MustCompile(`(?m)^    };?$`)
+	wailsBindingRefRE = regexp.MustCompile(`getBindings\(\)\.main\.([A-Za-z]+Binding)\b`)
+	wailsMethodCallRE = regexp.MustCompile(`\bb\.([A-Z]\w*)\(`)
 )
 
 // wailsClientCalls reads wails.ts and returns, per binding name, the set of
@@ -163,60 +158,6 @@ func TestWailsBindingParity_GoMethods(t *testing.T) {
 	}
 }
 
-// TestWailsBindingParity_Mock asserts that every (binding, method) pair the
-// TypeScript Wails client calls is served by the Playwright Wails mock, so
-// a mocked spec cannot pass against a method the mock lacks or invents.
-func TestWailsBindingParity_Mock(t *testing.T) {
-	t.Parallel()
-
-	calls := wailsClientCalls(t)
-
-	src, err := os.ReadFile(wailsMockPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", wailsMockPath, err)
-	}
-	text := string(src)
-
-	heads := wailsMockBindingRE.FindAllStringSubmatchIndex(text, -1)
-	if len(heads) == 0 {
-		t.Fatalf("%s: no `        <Name>Binding:` block found", wailsMockPath)
-	}
-	blocks := make(map[string]string, len(heads))
-	for i, loc := range heads {
-		name := text[loc[2]:loc[3]]
-		var end int
-		if i+1 < len(heads) {
-			end = heads[i+1][0]
-		} else {
-			rest := text[loc[1]:]
-			end = len(text)
-			if e := wailsMockObjEndRE.FindStringIndex(rest); e != nil {
-				end = loc[1] + e[0]
-			}
-		}
-		blocks[name] = text[loc[1]:end]
-	}
-
-	var missing []string
-	for _, pair := range sortedWailsPairs(calls) {
-		binding, method, _ := strings.Cut(pair, ".")
-		block, ok := blocks[binding]
-		if !ok {
-			missing = append(missing, binding+" (no mock block)")
-			continue
-		}
-		keyRE := regexp.MustCompile(`\b` + regexp.QuoteMeta(method) + `\s*[:(]`)
-		if !keyRE.MatchString(block) {
-			missing = append(missing, pair)
-		}
-	}
-	missing = dedupeSorted(missing)
-	if len(missing) > 0 {
-		t.Errorf("%s lacks methods %s calls:\n  %s",
-			wailsMockPath, wailsClientPath, strings.Join(missing, "\n  "))
-	}
-}
-
 // dedupeSorted removes adjacent duplicates from a sorted slice.
 func dedupeSorted(in []string) []string {
 	out := in[:0]
@@ -241,7 +182,8 @@ var (
 
 // TestImportFormatsParity_TypeScriptSDK keeps the browser client's import
 // format list equal to service.ImportFormats, in order: the GUI adds no
-// server API (docs/desktop-gui/api.md), so the REST client holds the list
+// server API (the console's API notes,
+// https://github.com/automate-the-things/qrdb-console), so the REST client holds the list
 // the desktop binding's AvailableImportFormats reports from the service.
 func TestImportFormatsParity_TypeScriptSDK(t *testing.T) {
 	src, err := os.ReadFile(restClientPath)

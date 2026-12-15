@@ -34,7 +34,7 @@ export QRDB_INT_IMAGE QRDB_INT_GPU_IMAGE
 # file alone is consistent, and only the join produces the impossible pairing.
 # build/docker/devcontainer/compose.yaml is checked alone, the same as any set
 # with no legitimate overlay. Its developer services name stages of the
-# Dockerfile beside it: devcontainer, client-build, e2e and benchmark
+# Dockerfile beside it: devcontainer and benchmark
 # `target: dev-deps` (go-qrdb#294 -- see that file for why), devcontainer-gpu
 # `target: gpu`. Its CI services (integration, toolchain) build no image of
 # their own and name no target.

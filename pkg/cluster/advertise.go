@@ -353,7 +353,10 @@ type Advertiser struct {
 	closed    bool
 	closeOnce sync.Once
 	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	// abort cancels the keepalive in flight, which cancel (stopping the
+	// refresh loop) leaves to finish: see CloseContext.
+	abort context.CancelFunc
+	wg    sync.WaitGroup
 }
 
 // NewAdvertiser creates an Advertiser for the given node. store must be
@@ -414,10 +417,14 @@ func (a *Advertiser) KeepAlive(ctx context.Context) error {
 		return err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	// A keepalive in flight runs on a context stopping the loop does not
+	// cancel; its own deadline, or CloseContext's abort, ends it.
+	flightCtx, abort := context.WithCancel(context.WithoutCancel(ctx))
 	a.started = true
 	a.cancel = cancel
+	a.abort = abort
 	a.wg.Add(1)
-	go a.refresh(runCtx)
+	go a.refresh(runCtx, flightCtx)
 	return nil
 }
 
@@ -492,8 +499,10 @@ func (a *Advertiser) deregister(parent context.Context) error {
 }
 
 // refresh periodically renews the registration so its lease does not expire
-// while the node is healthy.
-func (a *Advertiser) refresh(runCtx context.Context) {
+// while the node is healthy. runCtx stops the loop; each keepalive runs on
+// flightCtx, bounded by the keep-alive interval, so stopping the loop lets a
+// keepalive in flight finish rather than cutting it off mid-answer.
+func (a *Advertiser) refresh(runCtx, flightCtx context.Context) {
 	defer a.wg.Done()
 
 	data, err := json.Marshal(a.self)
@@ -514,10 +523,10 @@ func (a *Advertiser) refresh(runCtx context.Context) {
 			// refresh is skipped, and the lease expiry sweep holds while
 			// sealed too, so the record survives until the next tick after
 			// the unseal renews it.
-			if a.sealed() {
+			if a.sealed() || runCtx.Err() != nil {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(runCtx, a.cfg.KeepAliveInterval)
+			ctx, cancel := context.WithTimeout(flightCtx, a.cfg.KeepAliveInterval)
 			if err := a.store.PutMember(ctx, a.self.NodeID, data, a.cfg.LeaseTTL); err != nil {
 				a.logger.Warn("membership keepalive failed", "node_id", a.self.NodeID, "error", err)
 			}
@@ -535,22 +544,42 @@ func (a *Advertiser) Close() error {
 // delete needs a leader of its shard; when the whole cluster is stopping
 // none can be elected, and a caller that cannot wait out the settle budget
 // bounds it here. A delete ctx cuts off leaves the record to its lease,
-// which expires on its own TTL since the refresh loop has stopped.
+// which expires on its own TTL since the refresh loop has stopped. The
+// delete follows any keepalive in flight, which ctx bounds as well.
 // Like Close it runs once: a later Close or CloseContext is a no-op.
 func (a *Advertiser) CloseContext(ctx context.Context) error {
 	var err error
 	a.closeOnce.Do(func() {
 		a.mu.Lock()
 		a.closed = true
-		cancel, started := a.cancel, a.started
+		cancel, abort, started := a.cancel, a.abort, a.started
 		a.cancel = nil
+		a.abort = nil
 		a.started = false
 		a.mu.Unlock()
 
 		if cancel != nil {
 			cancel()
 		}
-		a.wg.Wait()
+		// Wait for a keepalive in flight to answer before withdrawing:
+		// cutting it off leaves the store unsure of the lease it renews, and
+		// a store that then forgets the lease (the SDK's re-grants on its
+		// next refresh) has none to revoke, so the withdrawal would leave the
+		// record to expire with the lease (go-qrdb#2365). ctx bounds the
+		// wait as it bounds the delete.
+		done := make(chan struct{})
+		go func() {
+			a.wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		if abort != nil {
+			abort()
+		}
+		<-done
 		if started {
 			err = a.deregister(ctx)
 		}

@@ -275,6 +275,49 @@ func TestEtcdListener_SecondRaftNodeFollowsOnAccess(t *testing.T) {
 	assertEtcdStopped(t, srvB, addr)
 }
 
+// TestEtcdListener_SecondRaftNodeFollowsCatalogPush covers a setting written
+// on another raft node that this node never accesses again: the catalog watch
+// hands each change of the record to FollowCatalogRecord, and the listener
+// follows the setting through that alone, a create included.
+func TestEtcdListener_SecondRaftNodeFollowsCatalogPush(t *testing.T) {
+	dirA := t.TempDir()
+	nodeA := claimingManager(t, etcdPathLogger(), dirA)
+	t.Cleanup(func() { _ = nodeA.Close() })
+	nodeB := database.NewManager(etcdPathLogger(), t.TempDir())
+	nodeB.SetCatalog(databasetest.Catalog(dirA))
+	nodeB.SetShardIDClaimer(testShardClaimer(t))
+	t.Cleanup(func() { _ = nodeB.Close() })
+
+	ctx := etcdPathCtx()
+	if _, err := nodeA.CreateForTenant(ctx, raftDB(nil)); err != nil {
+		t.Fatalf("CreateForTenant on node A: %v", err)
+	}
+	srvB := startEtcdPathServer(t, nodeB)
+	if err := nodeB.FollowCatalogRecord(ctx, "acme", "app"); err != nil {
+		t.Fatalf("FollowCatalogRecord on node B after the create: %v", err)
+	}
+	if _, ok := nodeB.Local("app", "acme"); !ok {
+		t.Fatal("node B does not hold the database created on node A after following its record")
+	}
+	assertEtcdStopped(t, srvB, "")
+
+	if err := nodeA.UpdateEtcdForTenant(ctx, "app", etcdListenCfg); err != nil {
+		t.Fatalf("UpdateEtcdForTenant on node A: %v", err)
+	}
+	if err := nodeB.FollowCatalogRecord(ctx, "acme", "app"); err != nil {
+		t.Fatalf("FollowCatalogRecord on node B after the enable: %v", err)
+	}
+	addr := assertEtcdServing(t, srvB)
+
+	if err := nodeA.UpdateEtcdForTenant(ctx, "app", &database.EtcdConfig{Enabled: false}); err != nil {
+		t.Fatalf("UpdateEtcdForTenant(disabled) on node A: %v", err)
+	}
+	if err := nodeB.FollowCatalogRecord(ctx, "acme", "app"); err != nil {
+		t.Fatalf("FollowCatalogRecord on node B after the disable: %v", err)
+	}
+	assertEtcdStopped(t, srvB, addr)
+}
+
 // TestEtcdListener_StandaloneStartsNone covers standalone mode, where the
 // etcd listener is not offered: a database created with etcd enabled starts
 // no listener, and the node keeps serving.

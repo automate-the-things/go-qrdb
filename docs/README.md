@@ -112,7 +112,7 @@ the code, the document is wrong and gets fixed — never the reverse.
 
 | Feature | What it covers |
 |---|---|
-| [desktop-gui](desktop-gui/) | the Wails desktop application *(build tag `desktop`)* |
+| [qrdb-console](https://github.com/automate-the-things/qrdb-console) | the Wails desktop application *(build tag `desktop`)* |
 | [typescript-sdk](typescript-sdk/) | the `@qrdb/sdk` TypeScript client package, REST/Wails transports, typed errors, and contract tests |
 
 ## Feature folder coverage
@@ -149,7 +149,7 @@ They are listed below and are linked from the feature folder that owns them.
 | [seal/](seal/) — README, sealed-window, compliance, multi-tenant, enabling-encryption, so-dual-factor, auth-factors, and the design records | [barrier-seal](barrier-seal/), [shamir-custody](shamir-custody/) |
 | [sql/gorm.md](sql/gorm.md), [sql/upstream-gaps.md](sql/upstream-gaps.md), [sql/constraint-column-usage-duplication.md](sql/constraint-column-usage-duplication.md) | [sql](sql/) |
 | [credentials/secret-resolution.md](credentials/secret-resolution.md) | [credentials](credentials/) |
-| [gui/README.md](gui/README.md) | [desktop-gui](desktop-gui/) |
+| [qrdb-console](https://github.com/automate-the-things/qrdb-console) | [qrdb-console](https://github.com/automate-the-things/qrdb-console) |
 | [release/extension-seams.md](release/extension-seams.md) | [release](release/), [key-wrapping](key-wrapping/), [tenant-dek](tenant-dek/) — every composition seam an upstream composer can fill, its option, and the open gaps |
 | [decisions/](decisions/) — design decision records | [storage-engines](storage-engines/), [sqlite-vfs](sqlite-vfs/), [clustering](clustering/), [volume-pools](volume-pools/) |
 | [reference/](reference/) — unmodified copies of the standards the code implements | every feature that cites one |

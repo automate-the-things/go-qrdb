@@ -13,8 +13,8 @@ import (
 const depsBumpWorkflowName = "deps-bump.yml"
 
 // bareMakeBuild matches `make build` as a target of its own, not the
-// build-server or build-cli-headless targets: the plain build target drives
-// docker compose through build-client, which the toolchain image lacks.
+// build-server or build-cli-headless targets CI's build job runs in the
+// toolchain image (the plain build target is build-headless, #2351).
 var bareMakeBuild = regexp.MustCompile(`make build([^-\w]|$)`)
 
 // depsBumpProblems lists where deps-bump.yml departs from what CI accepts:
@@ -25,7 +25,7 @@ var bareMakeBuild = regexp.MustCompile(`make build([^-\w]|$)`)
 func depsBumpProblems(src string) []string {
 	var p []string
 	if bareMakeBuild.MatchString(src) {
-		p = append(p, "runs `make build`, which needs docker compose (build-client); run make build-server build-cli-headless as CI does")
+		p = append(p, "runs `make build`, which is not what CI builds; run make build-server build-cli-headless as CI does")
 	}
 	if !strings.Contains(src, "make build-server build-cli-headless") {
 		p = append(p, "does not run make build-server build-cli-headless")

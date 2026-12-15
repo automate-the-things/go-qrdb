@@ -345,6 +345,36 @@ func TestServiceBackendReadAhead(t *testing.T) {
 	}
 }
 
+// TestServiceBackendReadAheadDownward pins the read-ahead of a file read
+// last page first, the order PRAGMA integrity_check visits a b-tree's cells
+// and children in: each batch ends at the page read, so the scan costs as
+// many ranged reads as an upward one, not one per page (each batch from the
+// page read on brought back one page the transaction did not hold).
+func TestServiceBackendReadAheadDownward(t *testing.T) {
+	sb, d := newServiceBackend(t)
+	s, err := NewStore(sb, "app.db")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	perBatch := readAheadBytes / testPageSize
+	fills := make([]byte, 2*perBatch+3)
+	for i := range fills {
+		fills[i] = byte(i%250 + 1)
+	}
+	seed(t, s, fills...)
+	txn := begin(t, s)
+	d.calls = nil
+	for pgno := len(fills); pgno >= 1; pgno-- {
+		if got := readPage(t, txn, int64(pgno)); !bytes.Equal(got, pageOf(fills[pgno-1])) {
+			t.Fatalf("page %d read downward does not read the seeded bytes", pgno)
+		}
+	}
+	if d.calls["GetAtRevision"] != 0 || d.calls["Range"] != 3 {
+		t.Fatalf("reading %d pages last to first made %d GetAtRevision and %d Range calls, want 0 and 3 batches of at most %d pages",
+			len(fills), d.calls["GetAtRevision"], d.calls["Range"], perBatch)
+	}
+}
+
 // A page an optimistic transaction is served from a read-ahead batch is in
 // its read set: another writer's commit to that page refuses its commit.
 func TestServiceBackendReadAheadOptimisticReadSet(t *testing.T) {

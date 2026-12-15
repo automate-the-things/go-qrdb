@@ -22,6 +22,8 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/shardstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -72,6 +74,49 @@ func TestSealGatedAdminHost_KeepsTheHostsOptionalInterfaces(t *testing.T) {
 	admitter, ok := got.(service.ReplicaAdmitter)
 	if !ok || !errors.Is(admitter.AdmitReplica(1, "x"), errRefusedAddr) {
 		t.Fatal("the gated host does not forward AdmitReplica")
+	}
+}
+
+// withdrawingHost is a hashingHost whose feature gate withdraws features:
+// the raft HostAdapter's service.FeatureWithdrawHost.
+type withdrawingHost struct {
+	hashingHost
+	got *feature.Feature
+}
+
+func (h withdrawingHost) WithdrawFeature(_ context.Context, f feature.Feature) (featuregate.DecisionRecord, error) {
+	*h.got = f
+	return featuregate.DecisionRecord{Feature: f, State: featuregate.DecisionWithdrawn, WithdrawnBy: []uint64{3}}, nil
+}
+
+// TestSealGatedAdminHost_ForwardsWithdrawFeature (go-qrdb#2124): the gated
+// host withdraws a feature through the wrapped host's gate, so a clustered
+// node's admin service reaches the raft host's feature gate; a wrapped host
+// with no gate refuses with *featuregate.UngatedError.
+func TestSealGatedAdminHost_ForwardsWithdrawFeature(t *testing.T) {
+	var got feature.Feature
+	for _, pauser := range []service.ShardPauser{openGate{}, pauseOnlyPauser{}} {
+		got = ""
+		w, ok := sealGatedAdminHost(withdrawingHost{got: &got}, pauser).(service.FeatureWithdrawHost)
+		if !ok {
+			t.Fatalf("%T: the gated host lost the FeatureWithdrawHost", pauser)
+		}
+		rec, err := w.WithdrawFeature(context.Background(), "upgrade-probe")
+		if err != nil {
+			t.Fatalf("%T: WithdrawFeature: %v", pauser, err)
+		}
+		if got != "upgrade-probe" || rec.State != featuregate.DecisionWithdrawn || len(rec.WithdrawnBy) != 1 || rec.WithdrawnBy[0] != 3 {
+			t.Fatalf("%T: WithdrawFeature forwarded %q and returned %+v", pauser, got, rec)
+		}
+	}
+
+	w, ok := sealGatedAdminHost(hashingHost{}, openGate{}).(service.FeatureWithdrawHost)
+	if !ok {
+		t.Fatal("the gated host has no WithdrawFeature")
+	}
+	_, err := w.WithdrawFeature(context.Background(), "upgrade-probe")
+	if _, ungated := errors.AsType[*featuregate.UngatedError](err); !ungated {
+		t.Fatalf("WithdrawFeature over a host with no gate = %v, want *featuregate.UngatedError", err)
 	}
 }
 

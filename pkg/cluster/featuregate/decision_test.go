@@ -158,6 +158,8 @@ func TestStart_RestartAfterDecisionCommits(t *testing.T) {
 				t.Fatal(err)
 			}
 			putDecision(t, kv, f, DecisionActivated, 2)
+			markCommitted(t, kv, f, 2) // the members that were up acknowledged it
+			markCommitted(t, kv, f, 3)
 			if mirrored {
 				value, _ := json.Marshal(activationRecord{Feature: f, ReplicaID: 2})
 				if _, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(f), value); err != nil {

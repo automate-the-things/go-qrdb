@@ -578,6 +578,7 @@ type nodeOptions struct {
 	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
 	credentialRotation      credentials.RotationValueSource
+	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
@@ -3493,6 +3494,15 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err := checkNodeObjstoreConfig(cfg, true); err != nil {
 		return nil, err
 	}
+	// A binary that lacks a feature this data directory has seen activated
+	// refuses it here, read-only and before anything is opened or claimed,
+	// with *featuregate.UnsupportedFeatureError naming the feature (owner
+	// decision QR-4c Q6, ruling 1888; rolling-upgrades clause (4)).
+	if cfg.Raft.DataDir != "" {
+		if err := featuregate.CheckLedger(cfg.Raft.DataDir); err != nil {
+			return nil, err
+		}
+	}
 
 	// Seal disabled: the store opens on this call, so a data directory that
 	// holds another backend's node store is refused, read-only, before the
@@ -3563,6 +3573,16 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 	if dataDir != "" {
 		if err := lifecycle.ClaimRunMode(dataDir, capabilities.ModeStandalone); err != nil {
+			return nil, err
+		}
+		// A standalone node has no cluster to activate a feature and uses
+		// every feature of its build from its first start (it runs no
+		// feature gate), so it commits each one to the activation ledger
+		// before its store opens, as a standalone qrdbd does
+		// (checkFeatureLedger): an older binary that lacks one of them then
+		// refuses this data directory above instead of reading what it
+		// cannot.
+		if err := featuregate.RecordCommitted(dataDir, featuregate.Supported()...); err != nil {
 			return nil, err
 		}
 	}
@@ -4173,6 +4193,9 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	if nOpts != nil && nOpts.credentialRotation != nil {
 		credOpts = append(credOpts, credentials.WithRotationValueSource(nOpts.credentialRotation))
 	}
+	if nOpts != nil && nOpts.credentialKeyWrapper != nil {
+		credOpts = append(credOpts, credentials.WithKeyWrapper(nOpts.credentialKeyWrapper))
+	}
 	credCoreSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: credStrategy}, nil, log, credOpts...)
 	if credErr != nil {
@@ -4747,6 +4770,13 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// outlive wireClientAndServer's own return, for the life of the node.
 	if err := lifecycle.StartNodeWatchers(n.background(), svcNode); err != nil && n.logger != nil {
 		n.logger.Warn("node: node watchers failed to start",
+			slog.Any("error", err))
+	}
+	// Database catalog following, once BuildServices has opened the
+	// node's databases (this composer provisions none of its own): see
+	// lifecycle.StartCatalogWatch.
+	if err := lifecycle.StartCatalogWatch(n.background(), svcNode); err != nil && n.logger != nil {
+		n.logger.Warn("node: database catalog watch failed to start",
 			slog.Any("error", err))
 	}
 

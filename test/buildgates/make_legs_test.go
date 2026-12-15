@@ -148,3 +148,176 @@ func TestMakeLegs_CanFail(t *testing.T) {
 		})
 	}
 }
+
+// fullRung is what print-test-tags-full reports, and what the coverage legs
+// it names run: test-tags runs the full rung, set, over pkgs alone, so every
+// other package of all must be run under set by one of legs.
+type fullRung struct {
+	set       string
+	pkgs      []string
+	legs      []string
+	all       []string
+	buildTags string
+	// narrowed is go list of pkgs, listed of all, under set.
+	narrowed, listed []string
+	// legPkgs and legFilter are each leg's print-coverage-leg-packages and
+	// print-unit-leg-filter output.
+	legPkgs   map[string][]string
+	legFilter map[string]string
+}
+
+// unfilteredLeg is print-unit-leg-filter's output for a leg that runs every test.
+const unfilteredLeg = "run=\nskip="
+
+// fullRungProblems holds R-D3 of #2314: the full rung left test-tags only for
+// the packages the coverage legs already test under that exact set, with
+// every test (no -run or -skip filter); coverage-leg runs go test -race.
+func fullRungProblems(r fullRung) []string {
+	var problems []string
+	if want := strings.Join(strings.Fields(r.buildTags), ","); r.set != want {
+		problems = append(problems, "the full rung is "+strconv.Quote(r.set)+", but the coverage legs run under BUILD_TAGS "+strconv.Quote(want))
+	}
+	if len(r.pkgs) == 0 || len(r.narrowed) == 0 {
+		problems = append(problems, "test-tags runs the full rung over no package")
+	}
+	if len(r.legs) == 0 {
+		problems = append(problems, "no coverage leg is named to run the full rung")
+	}
+	for _, l := range r.legs {
+		if f := r.legFilter[l]; f != unfilteredLeg {
+			problems = append(problems, "coverage leg "+l+" filters its tests ("+strings.ReplaceAll(f, "\n", " ")+"): it does not run the full rung's tests")
+		}
+	}
+	for _, pkg := range r.listed {
+		if slices.Contains(r.narrowed, pkg) {
+			continue
+		}
+		covered := false
+		for _, l := range r.legs {
+			covered = covered || slices.Contains(r.legPkgs[l], pkg)
+		}
+		if !covered {
+			problems = append(problems, pkg+" left the full rung, but no coverage leg of "+strings.Join(r.legs, " ")+" runs it: add it to TEST_TAGS_FULL_PKGS")
+		}
+	}
+	return problems
+}
+
+// parseTestTagsFull reads print-test-tags-full's "key words..." lines.
+func parseTestTagsFull(out string) map[string][]string {
+	keys := map[string][]string{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) > 0 {
+			keys[f[0]] = f[1:]
+		}
+	}
+	return keys
+}
+
+// TestTestTagsFullRung checks the Makefile: every TEST_TAGS_PKGS package the
+// full rung no longer runs in test-tags is run under that set by a coverage leg.
+func TestTestTagsFullRung(t *testing.T) {
+	root := repoRoot(t)
+	keys := parseTestTagsFull(makeOutput(t, root, "print-test-tags-full"))
+	r := fullRung{
+		set:       strings.Join(keys["set"], " "),
+		pkgs:      keys["pkgs"],
+		legs:      keys["legs"],
+		all:       keys["all"],
+		buildTags: makeOutput(t, root, "print-build-tags"),
+		legPkgs:   map[string][]string{},
+		legFilter: map[string]string{},
+	}
+	var err error
+	if r.narrowed, err = listPackages(root, r.set, r.pkgs...); err != nil {
+		t.Fatal(err)
+	}
+	if r.listed, err = listPackages(root, r.set, r.all...); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range r.legs {
+		r.legPkgs[l] = strings.Fields(makeOutput(t, root, "print-coverage-leg-packages", "COVER_LEG="+l, "GO_TEST_PKGS="))
+		r.legFilter[l] = makeOutput(t, root, "print-unit-leg-filter", "UNIT_LEG="+l)
+	}
+	for _, p := range fullRungProblems(r) {
+		t.Error(p)
+	}
+}
+
+// TestTestTagsFullRungByPosition holds the position test-tags.sh narrows to the
+// full rung: the set at TEST_TAGS_FULL_AT, in every set and in leg
+// TEST_TAGS_FULL_LEG's sets, is the full rung (the coverage legs' tags), so the
+// position names it and a reduced rung equal to it in tag string is not picked.
+func TestTestTagsFullRungByPosition(t *testing.T) {
+	root := repoRoot(t)
+	keys := parseTestTagsFull(makeOutput(t, root, "print-test-tags-full"))
+	set := strings.Join(keys["set"], " ")
+	if len(keys["at"]) != 1 || len(keys["leg"]) != 1 {
+		t.Fatalf("print-test-tags-full: at %v leg %v, want one word each", keys["at"], keys["leg"])
+	}
+	at, err := strconv.Atoi(keys["at"][0])
+	if err != nil || at < 1 {
+		t.Fatalf("TEST_TAGS_FULL_AT %q is not a position", keys["at"][0])
+	}
+	for _, leg := range []string{"", keys["leg"][0]} {
+		sets := strings.Fields(makeOutput(t, root, "print-test-tags-sets", "TEST_TAGS_LEG="+leg))
+		if len(sets) < at || sets[at-1] != set {
+			t.Errorf("TEST_TAGS_LEG=%q: set %d of %v is not the full rung %q", leg, at, sets, set)
+		}
+	}
+}
+
+// TestTestTagsNarrowsOffPullRequestOnly holds ci.yml to narrowing the full
+// rung, if at all, only off pull_request: on a pull request a coverage leg can
+// run scoped (`make test` on its selection), so nothing else runs the full rung
+// over the packages narrowing drops. ci.yml that never sets TEST_TAGS_NARROW
+// leaves narrowing off everywhere.
+func TestTestTagsNarrowsOffPullRequestOnly(t *testing.T) {
+	body := string(workflowFiles(t)["ci.yml"])
+	const conditional = "TEST_TAGS_NARROW: ${{ github.event_name != 'pull_request' && '1' || '0' }}"
+	n := strings.Count(body, "TEST_TAGS_NARROW")
+	if n == 0 {
+		return // narrowing off: every run keeps the full rung over every package
+	}
+	if strings.Count(body, conditional) != 1 || n != 2 ||
+		!strings.Contains(body, "make -k test-tags TEST_TAGS_LEG='$TEST_TAGS_LEG' TEST_TAGS_NARROW='$TEST_TAGS_NARROW'") {
+		t.Errorf("ci.yml sets TEST_TAGS_NARROW other than as the test-tags step's %q, passed to make", conditional)
+	}
+}
+
+// TestFullRungProblemsFixtures proves each fullRungProblems check fails.
+func TestFullRungProblemsFixtures(t *testing.T) {
+	good := func() fullRung {
+		return fullRung{
+			set: "a,b", pkgs: []string{"./d/..."}, legs: []string{"auth", "service"},
+			all: []string{"./d/...", "./c/...", "./s"}, buildTags: "a b",
+			narrowed: []string{"m/d"}, listed: []string{"m/d", "m/c", "m/s"},
+			legPkgs:   map[string][]string{"auth": {"m/c"}, "service": {"m/s", "m/x"}},
+			legFilter: map[string]string{"auth": unfilteredLeg, "service": unfilteredLeg},
+		}
+	}
+	if p := fullRungProblems(good()); len(p) != 0 {
+		t.Fatalf("the good fixture fails: %v", p)
+	}
+	cases := map[string]struct {
+		edit func(*fullRung)
+		want string
+	}{
+		"set differs from BUILD_TAGS": {func(r *fullRung) { r.buildTags = "a b qrdb_fts" }, "coverage legs run under BUILD_TAGS"},
+		"package covered by no leg":   {func(r *fullRung) { r.legPkgs["auth"] = nil }, "m/c left the full rung"},
+		"leg filters its tests":       {func(r *fullRung) { r.legFilter["service"] = "run=^TestX\nskip=" }, "coverage leg service filters"},
+		"no narrowed package":         {func(r *fullRung) { r.narrowed = nil }, "over no package"},
+		"no leg named":                {func(r *fullRung) { r.legs = nil }, "no coverage leg is named"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := good()
+			c.edit(&r)
+			p := fullRungProblems(r)
+			if !strings.Contains(strings.Join(p, "\n"), c.want) {
+				t.Errorf("problems %v, want one containing %q", p, c.want)
+			}
+		})
+	}
+}

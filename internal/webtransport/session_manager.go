@@ -13,6 +13,12 @@ type unestablishedSession struct {
 	Streams    []streamWithHeader[*quic.Stream]
 	UniStreams []streamWithHeader[*quic.ReceiveStream]
 
+	// RejectedStreams and RejectedUniStreams count the streams refused at a
+	// buffering cap. The peer opened them for this session all the same, so
+	// they count against its stream limit once it is established.
+	RejectedStreams    uint64
+	RejectedUniStreams uint64
+
 	Timer *time.Timer
 }
 
@@ -82,6 +88,9 @@ func (m *sessionManager) AddStream(str *quic.Stream, id sessionID, headerLen uin
 	}
 	sess := m.bufferSlot(id)
 	if sess == nil {
+		if entry, ok := m.sessions[id]; ok && entry.Unestablished != nil {
+			entry.Unestablished.RejectedStreams++
+		}
 		str.CancelRead(WTBufferedStreamRejectedErrorCode)
 		str.CancelWrite(WTBufferedStreamRejectedErrorCode)
 		return
@@ -111,6 +120,9 @@ func (m *sessionManager) AddUniStream(str *quic.ReceiveStream, id sessionID, hea
 	}
 	sess := m.bufferSlot(id)
 	if sess == nil {
+		if entry, ok := m.sessions[id]; ok && entry.Unestablished != nil {
+			entry.Unestablished.RejectedUniStreams++
+		}
 		str.CancelRead(WTBufferedStreamRejectedErrorCode)
 		return
 	}
@@ -226,6 +238,11 @@ func (m *sessionManager) AddSession(id sessionID, s *Session) {
 		for _, uniStr := range entry.Unestablished.UniStreams {
 			s.addIncomingUniStream(uniStr.Stream, uniStr.HeaderLen)
 		}
+		// The 200 is sent before AddSession runs, so a peer that opens
+		// streams as soon as it reads it can hit a buffering cap: those
+		// streams still count, or a peer past the stream limit would never
+		// close the session.
+		s.addRejectedStreams(entry.Unestablished.RejectedStreams, entry.Unestablished.RejectedUniStreams)
 		m.releaseBuffered(entry.Unestablished)
 		entry.Unestablished = nil
 	}

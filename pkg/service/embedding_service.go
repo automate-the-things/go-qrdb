@@ -17,6 +17,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,10 +77,23 @@ func WithEmbeddingCache(cache EmbeddingCacher) EmbeddingServiceOption {
 	}
 }
 
+// registrationSeq numbers provider registrations for the whole process, not
+// per service: a cache passed in WithEmbeddingCache can outlive the service
+// that filled it, and a service built over it again must never hand a new
+// provider a number -- and so a cache key -- a predecessor's registration
+// already used.
+var registrationSeq atomic.Uint64
+
 // embeddingService is the production implementation of EmbeddingServicer.
 type embeddingService struct {
-	mu              sync.RWMutex
-	providers       map[string]EmbeddingProvider
+	mu        sync.RWMutex
+	providers map[string]EmbeddingProvider
+	// registrations holds each registered provider's registration number,
+	// taken from the process-wide registrationSeq when RegisterProvider
+	// stores it. It is part
+	// of the cache key, so a provider registered again under the same name
+	// never answers from the vectors its predecessor stored.
+	registrations   map[string]uint64
 	defaultProvider string
 	cache           EmbeddingCacher
 	closed          atomic.Bool
@@ -93,7 +107,8 @@ var _ EmbeddingServicer = (*embeddingService)(nil)
 // RegisterProvider.
 func NewEmbeddingService(opts ...EmbeddingServiceOption) EmbeddingServicer {
 	s := &embeddingService{
-		providers: make(map[string]EmbeddingProvider),
+		providers:     make(map[string]EmbeddingProvider),
+		registrations: make(map[string]uint64),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -109,7 +124,7 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 		return nil, &EmbeddingServiceClosedError{}
 	}
 
-	provider, err := s.resolveProvider(req.Provider)
+	provider, providerKey, err := s.resolveProviderForCache(req.Provider)
 	if err != nil {
 		return nil, err
 	}
@@ -126,9 +141,16 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 	// never answers another tenant's lookup (ruling 1350).
 	tenantID := tenant.FromContext(ctx)
 
+	// The cache is keyed by the resolved provider name and its registration
+	// too (providerKey): two providers serving the same model name never
+	// share an entry, a request naming the default provider and one naming
+	// none share one, and a provider registered again under the same name
+	// starts with an empty cache rather than its predecessor's vectors.
+	providerName := providerKey
+
 	// Fast path: all texts are in the cache.
 	if s.cache != nil && len(req.Texts) > 0 {
-		if cached, ok := s.tryCache(tenantID, model, req.Texts); ok {
+		if cached, ok := s.tryCache(tenantID, providerName, model, req.Texts); ok {
 			return &EmbedResponse{
 				Embeddings: cached,
 				Model:      model,
@@ -146,7 +168,7 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 	if s.cache != nil {
 		for i, text := range req.Texts {
 			if i < len(result.Embeddings) {
-				s.cache.Put(tenantID, model, text, result.Embeddings[i])
+				s.cache.Put(tenantID, providerName, model, text, result.Embeddings[i])
 			}
 		}
 	}
@@ -241,6 +263,10 @@ func (s *embeddingService) RegisterProvider(name string, provider EmbeddingProvi
 		}
 	}
 	s.providers[name] = provider
+	if s.registrations == nil {
+		s.registrations = make(map[string]uint64)
+	}
+	s.registrations[name] = registrationSeq.Add(1)
 	return nil
 }
 
@@ -254,6 +280,7 @@ func (s *embeddingService) DeregisterProvider(name string) error {
 		return &EmbeddingProviderNotFoundError{Provider: name}
 	}
 	delete(s.providers, name)
+	delete(s.registrations, name)
 	return nil
 }
 
@@ -297,13 +324,33 @@ func (s *embeddingService) resolveProvider(name string) (EmbeddingProvider, erro
 	return provider, nil
 }
 
+// resolveProviderForCache returns the provider a request resolves to (name,
+// or the default provider when name is empty) and the key its cache entries
+// carry: the resolved name plus the provider's registration number.
+func (s *embeddingService) resolveProviderForCache(name string) (EmbeddingProvider, string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	key := name
+	if key == "" {
+		key = s.defaultProvider
+	}
+	provider, ok := s.providers[key]
+	if !ok {
+		return nil, "", &EmbeddingProviderNotFoundError{Provider: key}
+	}
+	// The provider and its key are read under one lock, so a concurrent
+	// re-registration cannot pair the old provider with the new key.
+	return provider, key + "#" + strconv.FormatUint(s.registrations[key], 10), nil
+}
+
 // tryCache attempts to retrieve all embeddings from the cache. It returns the
 // complete slice of embeddings and true only when every text is cached;
 // otherwise it returns nil and false.
-func (s *embeddingService) tryCache(tenantID, model string, texts []string) ([][]float32, bool) {
+func (s *embeddingService) tryCache(tenantID, providerName, model string, texts []string) ([][]float32, bool) {
 	embeddings := make([][]float32, len(texts))
 	for i, text := range texts {
-		vec, ok := s.cache.Get(tenantID, model, text)
+		vec, ok := s.cache.Get(tenantID, providerName, model, text)
 		if !ok {
 			return nil, false
 		}

@@ -1,4 +1,5 @@
-# Release: validates a release tag after it is published.
+# Release: validates a release tag after it is published, then publishes the
+# GitHub release (a pre-release for an -alpha tag), its assets and the image.
 
 name: Release
 
@@ -38,7 +39,17 @@ jobs:
             exit 1
           }
 
-      # VERSION and CHANGELOG.md must name the tag's version.
+      # A release is cut from main (handbook gui-projects.md §5).
+      - name: The tag's commit is on main
+        run: |
+          set -eu
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main || {
+            echo "::error::${GITHUB_REF_NAME} (${GITHUB_SHA}) is not on main"
+            exit 1
+          }
+
+      # VERSION and CHANGELOG.md must name the tag's version; an -alpha tag may
+      # be above them (release-versioning.md §1a).
       - name: VERSION and CHANGELOG.md agree with the tag
         run: ./scripts/check-version-reconciled.sh . "${GITHUB_REF_NAME}"
 
@@ -79,6 +90,11 @@ jobs:
 
       - name: go vet
         run: make vet
+
+      # A hosted runner has no golangci-lint; ci.yml's lint job runs in the
+      # toolchain image, which does. Install the pinned one (scripts/tool-pins.sh).
+      - name: Install golangci-lint
+        run: ./scripts/require-tool.sh golangci-lint "${GOLANGCI_LINT_VERSION}" github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
       - name: golangci-lint
         run: make lint
@@ -173,41 +189,124 @@ jobs:
       - name: Coverage gate
         run: make coverage-merge
 
+  # The container image, from the repository Dockerfile, at the tag's version.
+  # This job alone may write packages.
+  image:
+    name: Build and push the container image
+    needs:
+      - validate
+      - gate
+      - gate-sweeps
+      - gate-tags
+      - coverage-merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/automate-the-things/go-qrdb
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # The same build as ci.yml's cluster-proof job, at the tag's version.
+      - name: Build the release image
+        run: |
+          set -eu
+          make docker-build-release BUILD_VERSION="${GITHUB_REF_NAME#v}"
+
+      # #2061: no cache address in the image's history or config.
+      - name: Check the release image's history and config
+        run: scripts/ci-image-history.sh "qrdbd:${GITHUB_REF_NAME#v}"
+
+      # The login lives in a config this step creates and deletes.
+      - name: Push the image to ghcr.io
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          VER="${GITHUB_REF_NAME#v}"
+          DOCKER_CONFIG=$(mktemp -d "${RUNNER_TEMP}/docker-config.XXXXXX")
+          export DOCKER_CONFIG
+          trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
+          printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          docker tag "qrdbd:${VER}" "${IMAGE}:${VER}"
+          docker push "${IMAGE}:${VER}"
+          docker logout ghcr.io
+
+  # The GitHub release: a pre-release for an -alpha tag, published with no
+  # manual step (owner ruling 2015). Its assets are exactly the ones
+  # `make release-assets-check` names (handbook gui-projects.md §4).
   publish:
-    name: Publish the release notes
-    needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge]
+    name: Publish the release
+    needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      IMAGE: ghcr.io/automate-the-things/go-qrdb
     steps:
-      # No persisted credentials: this job's token can write releases.
+      # No persisted credentials: this job's token can write releases. The
+      # whole history, for the notes since the previous release tag.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: ${{ env.GO_VERSION }}
 
-      # Build the release artifacts before the release exists.
-      - name: Build the release artifacts
-        run: make release-artifacts
+      # The Node ci.yml's TypeScript SDK job builds with.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
 
-      # The CHANGELOG section of this version.
-      - name: Extract this version's CHANGELOG section
+      # The binaries and SHA256SUMS, the server tarballs, the SDK tarball and
+      # a .sha256 beside each, then the check that dist/ holds exactly those.
+      - name: Build the release assets
+        run: make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"
+
+      # This version's CHANGELOG section when the release cut wrote one;
+      # otherwise (an -alpha cut from main, release-versioning.md §5) the
+      # commits since the previous release tag.
+      - name: Write the release notes
         run: |
           set -eu
           VER="${GITHUB_REF_NAME#v}"
+          NOTES="${RUNNER_TEMP}/release-notes.md"
           awk -v ver="${VER}" '
             $0 ~ "^## \\[" ver "\\]" { found=1; next }
             found && /^## \[/ { exit }
             found { print }
-          ' CHANGELOG.md > "${RUNNER_TEMP}/release-notes.md"
-          if [ ! -s "${RUNNER_TEMP}/release-notes.md" ]; then
-            echo "::error::found no CHANGELOG.md section for ${GITHUB_REF_NAME}"
-            exit 1
+          ' CHANGELOG.md > "${NOTES}"
+          if [ ! -s "${NOTES}" ]; then
+            PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${GITHUB_SHA}^" 2>/dev/null || true)
+            {
+              if [ -n "${PREV}" ]; then
+                echo "Changes since ${PREV}:"
+                echo
+                git log --no-merges --format='- %s' "${PREV}..${GITHUB_SHA}"
+              else
+                echo "Changes:"
+                echo
+                git log --no-merges --format='- %s' "${GITHUB_SHA}"
+              fi
+            } > "${NOTES}"
           fi
+          SDK="dist/go-qrdb-sdk-${VER}.tgz"
+          {
+            echo
+            echo "## Assets"
+            echo
+            echo "- Server for a GUI's e2e tests: \`go-qrdb-server-${VER}-linux-amd64.tar.gz\`, \`go-qrdb-server-${VER}-linux-arm64.tar.gz\`"
+            echo "- Container image: \`${IMAGE}:${VER}\`"
+            echo "- TypeScript SDK: \`go-qrdb-sdk-${VER}.tgz\`, npm integrity \`$(./scripts/release-assets.sh integrity "${SDK}")\`"
+            echo "- Every asset has a \`.sha256\` beside it; SHA256SUMS lists the qrdbd and qrdb binaries."
+          } >> "${NOTES}"
 
       # ${{ github.api_url }} is this forge's API base.
       - name: Create the release
@@ -219,7 +318,7 @@ jobs:
             --arg tag "${GITHUB_REF_NAME}" \
             --arg name "${GITHUB_REF_NAME}" \
             --rawfile body "${RUNNER_TEMP}/release-notes.md" \
-            --argjson prerelease "$(case "${GITHUB_REF_NAME}" in *-alpha) echo true ;; *) echo false ;; esac)" \
+            --argjson prerelease "$(./scripts/release-assets.sh prerelease "${GITHUB_REF_NAME}")" \
             '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: $prerelease}' \
             > "${RUNNER_TEMP}/release-payload.json"
           curl -fsS -X POST \
@@ -229,8 +328,9 @@ jobs:
             -d @"${RUNNER_TEMP}/release-payload.json" \
             -o "${RUNNER_TEMP}/release.json"
 
-      # Every file make release-artifacts wrote, SHA256SUMS included.
-      - name: Attach the release artifacts
+      # Every file in dist/, which release-assets-check proved is exactly the
+      # release's asset set.
+      - name: Attach the release assets
         env:
           FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

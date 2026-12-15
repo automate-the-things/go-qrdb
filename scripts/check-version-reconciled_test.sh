@@ -116,6 +116,39 @@ assert "tag disagrees with VERSION" 1 \
 	"tag v0.9.0-alpha names 0.9.0-alpha but VERSION is 0.10.0-alpha" \
 	"$(fixture tag-skew '0.10.0-alpha' "${RELEASED}")" "v0.9.0-alpha"
 
+# An -alpha tag is cut from main without a VERSION bump (release-versioning.md
+# §1a, owner ruling 2015): it may be ABOVE VERSION, never below or beside it.
+assert "an alpha tag above VERSION is accepted" 0 \
+	"tag v0.10.4-alpha is an -alpha cut above it" \
+	"$(fixture alpha-above '0.10.0-alpha' "${RELEASED}")" "v0.10.4-alpha"
+
+assert "an alpha tag a minor above VERSION is accepted" 0 \
+	"tag v0.11.0-alpha is an -alpha cut above it" \
+	"$(fixture alpha-above-minor '0.10.0-alpha' "${RELEASED}")" "v0.11.0-alpha"
+
+assert "an alpha tag above VERSION still needs VERSION and CHANGELOG to agree" 1 \
+	"VERSION is 0.9.0-alpha but the newest CHANGELOG release is 0.10.0-alpha" \
+	"$(fixture alpha-above-drift '0.9.0-alpha' "${RELEASED}")" "v0.10.4-alpha"
+
+assert "a release tag above VERSION is refused" 1 \
+	"only an -alpha tag may be above VERSION" \
+	"$(fixture release-above '0.10.0-alpha' "${RELEASED}")" "v0.10.4"
+
+assert "an rc tag above VERSION is refused" 1 \
+	"tag v0.10.4-rc.1 names 0.10.4-rc.1 but VERSION is 0.10.0-alpha" \
+	"$(fixture rc-above '0.10.0-alpha' "${RELEASED}")" "v0.10.4-rc.1"
+
+assert "an alpha tag below VERSION is refused" 1 \
+	"tag v0.9.9-alpha names 0.9.9-alpha but VERSION is 0.10.0-alpha" \
+	"$(fixture alpha-below '0.10.0-alpha' "${RELEASED}")" "v0.9.9-alpha"
+
+assert "an alpha tag at a released VERSION's X.Y.Z is refused" 1 \
+	"tag v0.10.0-alpha names 0.10.0-alpha but VERSION is 0.10.0" \
+	"$(fixture alpha-beside 0.10.0 '# Changelog
+
+## [0.10.0] - 2026-08-20
+')" "v0.10.0-alpha"
+
 # EVERY namespace is the same check: sdk/go/vX.Y.Z names X.Y.Z too.
 assert "sdk tag disagrees with VERSION" 1 \
 	"tag sdk/go/v0.9.0-alpha names 0.9.0-alpha but VERSION is 0.10.0-alpha" \

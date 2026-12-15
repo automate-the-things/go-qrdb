@@ -368,6 +368,7 @@ func (b *SealBinding) Status() (*SealStatus, error) {
 		SharesTotal:      resp.ShamirTotal,
 		ClusterSeal:      resp.ClusterSeal,
 		ClusterMigration: resp.ClusterMigration,
+		SealDisabled:     resp.SealDisabled,
 	}
 	b.logger.Debug("Status completed", "sealed", status.Sealed, "initialized", status.Initialized, "strategy", status.Strategy)
 	return status, nil

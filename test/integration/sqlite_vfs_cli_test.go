@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
 
 // TestSQLiteVFS_CLI_StandalonePerProtocol drives `qrdb sqlite` against a
@@ -190,17 +192,54 @@ func sqliteSeries(n int, column string) string {
 	return fmt.Sprintf("SELECT %s FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < %d) SELECT i FROM c)", column, n)
 }
 
-// sqliteExecThreshold runs stmt with --stage-threshold and returns how
-// many revisions the exec took: a staged commit writes its chunks as
-// revisions of their own before the one publish, a direct commit none.
-func sqliteExecThreshold(t *testing.T, node *multiProtoNode, proto multiProtocol, db, stmt string, threshold int) int64 {
+// sqliteExecStaged runs stmt with --stage-threshold and reports whether its
+// commit was staged. The meta record's mod revision is the revision the
+// commit published at; a staged commit's chunks are live under the
+// database's stage root from the first chunk to that publish, so they are
+// there at the revision before it, and a direct commit wrote none. Other
+// writes to the store in the meantime change neither.
+func sqliteExecStaged(t *testing.T, node *multiProtoNode, proto multiProtocol, db, stmt string, threshold int) bool {
 	t.Helper()
-	before := kvCLIRevision(t, node, proto)
 	out, err := runCLIProto(t, node, proto, "sqlite", "exec", db, stmt, "--stage-threshold", strconv.Itoa(threshold))
 	if err != nil {
 		t.Fatalf("[%s] sqlite exec --stage-threshold %d %q: %v\n%s", proto.name, threshold, stmt, err, out)
 	}
-	return kvCLIRevision(t, node, proto) - before
+	metaKey, err := sqlitevfs.MetaKey(db)
+	if err != nil {
+		t.Fatalf("[%s] meta key of %s: %v", proto.name, db, err)
+	}
+	stageRoot, err := sqlitevfs.StageRoot(db)
+	if err != nil {
+		t.Fatalf("[%s] stage root of %s: %v", proto.name, db, err)
+	}
+	meta := sqliteKVRange(t, node, proto, string(metaKey), 0)
+	if len(meta.Kvs) != 1 {
+		t.Fatalf("[%s] %s after the exec = %v, want the one meta record", proto.name, metaKey, meta.Kvs)
+	}
+	return len(sqliteKVRange(t, node, proto, string(stageRoot), meta.Kvs[0].ModRevision-1).Kvs) > 0
+}
+
+// sqliteKVRangeResult is the part of `qrdb --output json kv range` the
+// staged-commit check reads.
+type sqliteKVRangeResult struct {
+	Kvs []struct {
+		ModRevision int64 `json:"mod_revision"`
+	} `json:"kvs"`
+}
+
+// sqliteKVRange ranges over the keys with prefix (keys only) at revision rev,
+// the current one when rev is 0.
+func sqliteKVRange(t *testing.T, node *multiProtoNode, proto multiProtocol, prefix string, rev int64) sqliteKVRangeResult {
+	t.Helper()
+	out, err := runCLIProto(t, node, proto, "--output", "json", "kv", "range", prefix, "--keys-only", "--revision", strconv.FormatInt(rev, 10))
+	if err != nil {
+		t.Fatalf("[%s] kv range %q at revision %d: %v\n%s", proto.name, prefix, rev, err, out)
+	}
+	var res sqliteKVRangeResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("[%s] decode kv range %q output %q: %v", proto.name, prefix, out, err)
+	}
+	return res
 }
 
 func sqliteCount(t *testing.T, node *multiProtoNode, proto multiProtocol, db, query string) int64 {
@@ -233,22 +272,27 @@ func testSQLiteStagedCommit(t *testing.T, node *multiProtoNode, proto multiProto
 	const mib = 1 << 20
 	sqliteExec(t, node, proto, db, "CREATE TABLE s (id INTEGER PRIMARY KEY, data BLOB)")
 	insert := func(n int) string { return "INSERT INTO s (data) " + sqliteSeries(n, "zeroblob(4096)") }
-	direct := sqliteExecThreshold(t, node, proto, db, insert(512), 0)
-	staged := sqliteExecThreshold(t, node, proto, db, insert(512), mib)
-	if staged <= direct {
-		t.Fatalf("[%s] a 2 MiB insert at --stage-threshold %d took %d revisions, the default-threshold one %d: want the staged commit's chunks on top", proto.name, mib, staged, direct)
+	if sqliteExecStaged(t, node, proto, db, insert(512), 0) {
+		t.Fatalf("[%s] a 2 MiB insert at the default threshold was staged, want one direct commit", proto.name)
 	}
-	sqliteExecThreshold(t, node, proto, db, insert(1400), mib)
+	if !sqliteExecStaged(t, node, proto, db, insert(512), mib) {
+		t.Fatalf("[%s] a 2 MiB insert at --stage-threshold %d was not staged", proto.name, mib)
+	}
+	if !sqliteExecStaged(t, node, proto, db, insert(1400), mib) {
+		t.Fatalf("[%s] the bulk insert at --stage-threshold %d was not staged", proto.name, mib)
+	}
 	if got := sqliteCount(t, node, proto, db, "SELECT count(*) AS n FROM s"); got != 512+512+1400 {
 		t.Fatalf("[%s] rows after the staged bulk insert = %d, want %d", proto.name, got, 512+512+1400)
 	}
 	sqliteExec(t, node, proto, db, "DELETE FROM s WHERE id % 3 = 0")
-	sqliteExecThreshold(t, node, proto, db, "VACUUM", mib)
+	if out, err := runCLIProto(t, node, proto, "sqlite", "exec", db, "VACUUM", "--stage-threshold", strconv.Itoa(mib)); err != nil {
+		t.Fatalf("[%s] sqlite exec --stage-threshold %d VACUUM: %v\n%s", proto.name, mib, err, out)
+	}
 	if got := sqliteCount(t, node, proto, db, "SELECT count(*) AS n FROM s"); got != 1616 {
-		t.Fatalf("[%s] rows after the staged VACUUM = %d, want 1616", proto.name, got)
+		t.Fatalf("[%s] rows after the VACUUM = %d, want 1616", proto.name, got)
 	}
 	if got := sqliteCount(t, node, proto, db, "SELECT sum(length(data)) AS n FROM s"); got != 1616*4096 {
-		t.Fatalf("[%s] blob bytes after the staged VACUUM = %d, want %d", proto.name, got, 1616*4096)
+		t.Fatalf("[%s] blob bytes after the VACUUM = %d, want %d", proto.name, got, 1616*4096)
 	}
 	sqliteIntegrityOK(t, node, proto, db)
 }

@@ -76,23 +76,26 @@ def gate_step(text):
     # an env var RESULT_<JOB> (test/buildgates ci_tiers_test), not inline in
     # its script; the script under test exports them first, so the cases below
     # set and read them as the template's inline expressions. Job names may
-    # carry digits (test-e2e-desktop: RESULT_TEST_E2E_DESKTOP).
+    # carry digits (RESULT_[A-Z0-9_]+).
     pre = "".join(f"export {v}='{e}'\n" for v, e in
                   re.findall(r"\n          (RESULT_[A-Z0-9_]+): (\$\{\{ needs\.[a-z0-9-]+\.result \}\})", "\n" + s.group(1)))
     return pre + "\n".join(line[10:] for line in s.group(2).splitlines())
 
 
-def run_gate(script, results, guard="run", proof="", pull="true"):
+def run_gate(script, results, guard="run", proof="", pull="true", **extra):
     """Runs the step as a pull request's gate would, each needs.<job>.result
-    set from results. Returns (exit code, output)."""
+    set from results; guard is preflight's verdict, the gate's VERDICT (the
+    Codex review of #2322: SCHEDULE_GUARD, which the step never reads, left
+    every proven case a run case). Returns (exit code, output)."""
     body = re.sub(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}", lambda m: results.get(m.group(1), "success"), script)
     check("${{" not in body, "the gate step has an expression the test does not set")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DRAFT": "false", "FULL_TIER": "true",
-           "NIGHTLY": "false", "SCHEDULE": "false", "SCHEDULE_GUARD": guard, "PROOF": proof,
+           "NIGHTLY": "false", "SCHEDULE": "false", "VERDICT": guard, "PROOF": proof,
            "DOCS_ONLY": "false", "LINT_GATES_SEL": "true", "PULL": pull,
            "HOLD_REASON": "label needs-owner",
            "CLUSTERPROOF": "false",   # CUSTOMIZE (go-qrdb): the #1619 cluster proof selection
            "WEB_ONLY": "false"}   # CUSTOMIZE (go-qrdb): the gate fails closed on an unreadable web-only selection
+    env.update(extra)
     r = subprocess.run(["bash", "-e", "-c", body], env=env, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
@@ -114,6 +117,11 @@ def pr_cancel_cases(text):
                   f"G8 a PR run with {job} cancelled (verdict {guard}) leaves a passing CI Gate")
     rc, out = run_gate(script, {j: "cancelled" for j in jobs})
     check(rc != 0, "G9 a PR run with every job cancelled leaves a passing CI Gate")
+    # CUSTOMIZE (go-qrdb, #2351): the console front end moved to the
+    # qrdb-console repository with its test-webui-e2e and test-e2e-desktop
+    # jobs; the gate reads neither.
+    for gone in ("test-webui-e2e", "test-e2e-desktop"):
+        check(gone not in jobs, f"G9w CI Gate still reads {gone}'s result")
     # v1.70: the held step passes a held run only under the merge queue; the
     # fail-closed step runs only when it skipped and has no held branch.
     held = {j: "skipped" for j in jobs if j != "preflight"}

@@ -72,6 +72,9 @@ func setFiles(t *testing.T, dir string) []string {
 	}
 	var names []string
 	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), trailLockSuffix) {
+			continue // the writer's lock file, not part of the trail
+		}
 		names = append(names, filepath.Join(dir, e.Name()))
 	}
 	sort.Strings(names)
