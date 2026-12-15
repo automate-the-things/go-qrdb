@@ -150,6 +150,28 @@ func TestSealGatedStore_ListSealedDuringReadReturnsErrSealed(t *testing.T) {
 	}
 }
 
+// TestSealGatedStore_ReportsTheSystemSeal: the gate reports the system
+// barrier's seal state, which a credential backend that opens its own
+// store keeps (the store a non-local backend opens is refused while it
+// reports sealed).
+func TestSealGatedStore_ReportsTheSystemSeal(t *testing.T) {
+	gate := gateTestBarrier(t, "system-pass")
+	var st credentials.Store = sealGatedStore{Store: gateTestBarrier(t, "data-pass"), barrier: gate}
+	r, ok := st.(interface{ IsSealed() bool })
+	if !ok {
+		t.Fatal("sealGatedStore does not report a seal state")
+	}
+	if r.IsSealed() {
+		t.Fatal("IsSealed on an unsealed system barrier = true")
+	}
+	if err := gate.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if !r.IsSealed() {
+		t.Fatal("IsSealed on a sealed system barrier = false")
+	}
+}
+
 // TestCredentialStoreOnDataPlane_OnlyEncryptingDurableBackends: the
 // credential records go to the data plane only where the caller names an
 // engine that survives a restart and passes an enabled at-rest Encryptor.
