@@ -2702,12 +2702,15 @@ DEVCONTAINER_BUILD_FLAGS = \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
-	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
+	--build-arg IT_TAGS="$(IT_TAGS)" \
 	--build-arg IT_HARNESS_TAGS="$(IT_HARNESS_TAGS)" \
 	$(DEVCACHE_SECRETS) \
 	$(GOPROXY_SECRET) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 
+# IT_TAGS is the tag set the integration suites compile under: docker-build-it and
+# docker-build-base-cache pass it to the devcontainer build, and base-cache-hash hashes it.
+IT_TAGS = $(INT_FEATURE_TAGS)
 # IT_HARNESS_TAGS is qrdbdharness.DefaultBuildTags: the tags the integration
 # suite's harness builds qrdbd and qrdb under. The integration image prebuilds
 # both with them (#2314); test/buildgates/integration_image_binaries_test.go
@@ -2859,13 +2862,15 @@ base-cache-hash:
 	printf '%s\n' "$$stages" | grep -q '^FROM .* AS base$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no modules and base stages" >&2; exit 1; }; \
 	files=$$(printf '%s\n' "$$stages" | awk '$$1 == "COPY" && !/--from=/ { for (i = 2; i < NF; i++) if ($$i !~ /^--/) print $$i }'); \
 	printf '%s\n' "$$stages" | grep -q '^FROM base AS integration-deps$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no integration-deps stage before the toolchain stage" >&2; exit 1; }; \
-	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; echo '$(INT_FEATURE_TAGS) $(IT_HARNESS_TAGS)'; printf '%s\n' "$$stages"; sha256sum -- $$files $(ITDEPS_SRC); } | sha256sum | cut -c1-16
+	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; echo '$(IT_TAGS) $(IT_HARNESS_TAGS)'; printf '%s\n' "$$stages"; sha256sum -- $$files $(ITDEPS_SRC); } | sha256sum | cut -c1-16
 
 # docker-build-base-cache exports the build cache of the stages base-cache-hash covers to
 # BASE_CACHE_TO, a registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to
 # main alone. Its target is integration-deps (#2419), built FROM base, so the export holds modules,
-# base and the integration image's dependency compiles; the build arguments are docker-build-it's,
-# APK_INDEX_SUM included, so docker-build-it's build of those stages matches them.
+# base and the integration image's dependency compiles; the build arguments are docker-build-it's
+# (DEVCONTAINER_BUILD_FLAGS carries GO_IMAGE, IT_TAGS and IT_HARNESS_TAGS; APK_INDEX_SUM is passed
+# here as there), so docker-build-it's build of those stages matches them
+# (test/buildgates/integration_image_deps_test.go compares the two commands' build arguments).
 .PHONY: docker-build-base-cache
 docker-build-base-cache:
 	$(REQUIRE_BUILDX)

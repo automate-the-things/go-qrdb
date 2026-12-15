@@ -169,11 +169,9 @@ RUN set -eu; \
     apk upgrade --no-cache; \
     apk add --no-cache curl jq openssl
 COPY --from=integration-deps-list /itdeps/ /itdeps/
-# Files the builds create are opened to any uid as they are made (umask 0);
-# the find opens any made narrower, and leaves base's /gocache, already open,
-# out of this layer.
+# The find opens the files the builds create to any uid, and leaves base's
+# /gocache, already open, out of this layer.
 RUN set -eu; \
-    umask 0000; \
     cd /itdeps; \
     out=$(mktemp -d); \
     go vet -tags "${IT_TAGS}" ./it; \
@@ -220,10 +218,9 @@ COPY --chown=root:root . ./
 # cache instead of rebuilding it. test/buildgates/integration_image_warm_test.go
 # holds this list to the BuildBinary calls of test/integration. The packages
 # outside the repository are in /gocache already (integration-deps), so these
-# compile the repository's own; files are opened to any uid as in
-# integration-deps.
+# compile the repository's own; the files they create are opened to any uid
+# as in integration-deps.
 RUN set -eu; \
-    umask 0000; \
     test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     go vet -tags "${IT_TAGS}" ./test/integration; \

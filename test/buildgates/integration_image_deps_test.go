@@ -148,6 +148,29 @@ func stageCopiesFrom(src, stage, from string) bool {
 	return false
 }
 
+// stageSetsUmask reports whether a RUN of the named stage sets the umask: it
+// applies to everything the RUN writes, not to /gocache alone, so the stages
+// open /gocache with find instead.
+func stageSetsUmask(src, stage string) bool {
+	cur := ""
+	for _, ins := range dockerInstructions(src) {
+		fields := strings.Fields(ins)
+		switch strings.ToUpper(fields[0]) {
+		case "FROM":
+			args := slices.DeleteFunc(fields[1:], func(f string) bool { return strings.HasPrefix(f, "--") })
+			cur = ""
+			if len(args) == 3 && strings.EqualFold(args[1], "AS") {
+				cur = args[2]
+			}
+		case "RUN":
+			if cur == stage && slices.ContainsFunc(goWords(ins), func(w string) bool { return strings.Trim(w, ";") == "umask" }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func integrationDepsDefects(src string) []string {
 	var defects []string
 	stages := dockerStages(src)
@@ -166,6 +189,11 @@ func integrationDepsDefects(src string) []string {
 	}
 	if !stageCopiesFrom(src, "integration-deps", "integration-deps-list") {
 		defects = append(defects, "the integration-deps stage does not COPY --from=integration-deps-list")
+	}
+	for _, stage := range []string{"integration-deps", "integration"} {
+		if stageSetsUmask(src, stage) {
+			defects = append(defects, "a RUN of the "+stage+" stage sets the umask")
+		}
 	}
 	builds := stageGoBuilds(src, "integration")
 	if len(builds) == 0 {
@@ -208,11 +236,107 @@ func TestIntegrationImageCompilesDependenciesInTheirOwnStage(t *testing.T) {
 		t.Errorf("%s: %s", ciImageDockerfile, d)
 	}
 	// The registry cache main publishes must hold the dependency stage, built
-	// with the APK_INDEX_SUM argument docker-build-it builds it with.
-	got := makeOutput(t, root, "-n", "docker-build-base-cache", "BASE_CACHE_TO=type=registry,ref=example.invalid/cache:x")
-	for _, want := range []string{"--target integration-deps ", "--build-arg APK_INDEX_SUM="} {
-		if !strings.Contains(got, want) {
-			t.Errorf("make -n docker-build-base-cache does not pass %q:\n%s", want, got)
+	// with the build arguments docker-build-it builds it with.
+	it := makeOutput(t, root, "-n", "docker-build-it", "IT_IMAGE=qrdb-ci-it:test")
+	cache := makeOutput(t, root, "-n", "docker-build-base-cache", "BASE_CACHE_TO=type=registry,ref=example.invalid/cache:x")
+	for _, d := range baseCacheBuildDefects(it, cache) {
+		t.Error(d)
+	}
+}
+
+// baseCacheBuildArgs are the build arguments the dependency stages read: the
+// stages' cache keys hold their values, so docker-build-base-cache must pass
+// each with docker-build-it's value, or docker-build-it never hits the cache.
+var baseCacheBuildArgs = []string{"GO_IMAGE", "APK_INDEX_SUM", "IT_TAGS", "IT_HARNESS_TAGS"}
+
+// buildArgs returns the --build-arg NAME=VALUE pairs of a shell command, with
+// the value's quotes removed.
+func buildArgs(cmd string) map[string]string {
+	args := map[string]string{}
+	words := goWords(cmd)
+	for i := 0; i+1 < len(words); i++ {
+		if words[i] != "--build-arg" {
+			continue
+		}
+		if name, value, ok := strings.Cut(words[i+1], "="); ok {
+			args[name] = value
+		}
+	}
+	return args
+}
+
+// baseCacheBuildDefects compares the dry-run commands of docker-build-it and
+// docker-build-base-cache: the cache build targets integration-deps and passes
+// every argument of baseCacheBuildArgs with docker-build-it's value, and the
+// tag sets, which integration-deps-list refuses empty, are set.
+func baseCacheBuildDefects(itCmd, cacheCmd string) []string {
+	var defects []string
+	if !strings.Contains(cacheCmd, "--target integration-deps ") {
+		defects = append(defects, "docker-build-base-cache does not build --target integration-deps")
+	}
+	it, cache := buildArgs(itCmd), buildArgs(cacheCmd)
+	for _, name := range baseCacheBuildArgs {
+		want, inIt := it[name]
+		got, inCache := cache[name]
+		switch {
+		case !inIt:
+			defects = append(defects, "docker-build-it passes no --build-arg "+name)
+		case !inCache:
+			defects = append(defects, "docker-build-base-cache passes no --build-arg "+name)
+		case got != want:
+			defects = append(defects, "docker-build-base-cache passes "+name+"="+got+", docker-build-it "+name+"="+want)
+		case want == "" && (name == "IT_TAGS" || name == "IT_HARNESS_TAGS"):
+			defects = append(defects, "docker-build-it passes an empty "+name)
+		}
+	}
+	return defects
+}
+
+func TestBaseCacheBuildDefectsFixtures(t *testing.T) {
+	const it = `docker buildx build --load --build-arg GO_IMAGE=golang:1 --build-arg IT_TAGS="a,integration" --build-arg IT_HARNESS_TAGS="a b" --build-arg APK_INDEX_SUM='x' --target integration -t img .`
+	const cache = `docker buildx build --build-arg GO_IMAGE=golang:1 --build-arg IT_TAGS="a,integration" --build-arg IT_HARNESS_TAGS="a b" --build-arg APK_INDEX_SUM='x' --cache-to 'type=registry,ref=r' --target integration-deps .`
+	if d := baseCacheBuildDefects(it, cache); len(d) != 0 {
+		t.Fatalf("fixture: unexpected defects %q", d)
+	}
+	for _, tc := range []struct {
+		name, it, cache, want string
+	}{
+		{"cache build without IT_TAGS", it, strings.Replace(cache, `--build-arg IT_TAGS="a,integration" `, "", 1), "docker-build-base-cache passes no --build-arg IT_TAGS"},
+		{"cache build without IT_HARNESS_TAGS", it, strings.Replace(cache, `--build-arg IT_HARNESS_TAGS="a b" `, "", 1), "docker-build-base-cache passes no --build-arg IT_HARNESS_TAGS"},
+		{"cache build without APK_INDEX_SUM", it, strings.Replace(cache, `--build-arg APK_INDEX_SUM='x' `, "", 1), "docker-build-base-cache passes no --build-arg APK_INDEX_SUM"},
+		{"cache IT_TAGS differ", it, strings.Replace(cache, `IT_TAGS="a,integration"`, `IT_TAGS="a"`, 1), "docker-build-base-cache passes IT_TAGS=a, docker-build-it IT_TAGS=a,integration"},
+		{"cache IT_HARNESS_TAGS differ", it, strings.Replace(cache, `IT_HARNESS_TAGS="a b"`, `IT_HARNESS_TAGS="a"`, 1), "docker-build-base-cache passes IT_HARNESS_TAGS=a, docker-build-it IT_HARNESS_TAGS=a b"},
+		{"cache GO_IMAGE differ", it, strings.Replace(cache, "GO_IMAGE=golang:1", "GO_IMAGE=golang:2", 1), "docker-build-base-cache passes GO_IMAGE=golang:2"},
+		{"empty tags", strings.Replace(it, `IT_TAGS="a,integration"`, `IT_TAGS=""`, 1), strings.Replace(cache, `IT_TAGS="a,integration"`, `IT_TAGS=""`, 1), "docker-build-it passes an empty IT_TAGS"},
+		{"it build without IT_HARNESS_TAGS", strings.Replace(it, `--build-arg IT_HARNESS_TAGS="a b" `, "", 1), cache, "docker-build-it passes no --build-arg IT_HARNESS_TAGS"},
+		{"cache of another stage", it, strings.Replace(cache, "--target integration-deps .", "--target base .", 1), "does not build --target integration-deps"},
+	} {
+		if tc.it == it && tc.cache == cache {
+			t.Fatalf("%s: fixture edit matched nothing", tc.name)
+		}
+		defects := baseCacheBuildDefects(tc.it, tc.cache)
+		if !slices.ContainsFunc(defects, func(d string) bool { return strings.Contains(d, tc.want) }) {
+			t.Errorf("%s: defects %q, want one containing %q", tc.name, defects, tc.want)
+		}
+	}
+}
+
+// TestBaseCacheHashFollowsTheBuildsTagSets holds base-cache-hash to the tag
+// sets the dependency stages are built under: a change of IT_TAGS or
+// IT_HARNESS_TAGS, the values docker-build-base-cache passes, names a new hash.
+func TestBaseCacheHashFollowsTheBuildsTagSets(t *testing.T) {
+	root := repoRoot(t)
+	base := makeOutput(t, root, "base-cache-hash")
+	if base == "" {
+		t.Fatal("make base-cache-hash printed nothing")
+	}
+	for _, name := range []string{"IT_TAGS", "IT_HARNESS_TAGS"} {
+		cache := makeOutput(t, root, "-n", "docker-build-base-cache", "BASE_CACHE_TO=type=registry,ref=example.invalid/cache:x", name+"=changed_tag")
+		if got := buildArgs(cache)[name]; got != "changed_tag" {
+			t.Errorf("make docker-build-base-cache %s=changed_tag passes %s=%q", name, name, got)
+		}
+		if got := makeOutput(t, root, "base-cache-hash", name+"=changed_tag"); got == base {
+			t.Errorf("make base-cache-hash %s=changed_tag prints %s, the hash of the default %s", name, got, name)
 		}
 	}
 }
@@ -264,6 +388,8 @@ func TestIntegrationDepsDefectsFixtures(t *testing.T) {
 		{"warm tags differ", `go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_etcd" ./etcd`, `go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" ./etcd`, "integration-deps runs no go build with its flags and tags on the dependency list of ./cmd/qrdbd"},
 		{"warm flags differ", `go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" ./harness`, `go build -tags "${IT_HARNESS_TAGS}" ./harness`, "on the dependency list of ./cmd/qrdb"},
 		{"warm of another set", `./etcd`, `./harness`, "on the dependency list of ./cmd/qrdbd"},
+		{"umask in integration-deps", "RUN set -eu; cd /itdeps;", "RUN set -eu; umask 0000; cd /itdeps;", "a RUN of the integration-deps stage sets the umask"},
+		{"umask in integration", "COPY . ./\nRUN set -eu; \\\n", "COPY . ./\nRUN set -eu; \\\n    umask 0000; \\\n", "a RUN of the integration stage sets the umask"},
 	} {
 		src := strings.Replace(integrationDepsFixture, tc.old, tc.new, 1)
 		if src == integrationDepsFixture {
