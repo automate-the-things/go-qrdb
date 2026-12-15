@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
@@ -176,6 +177,10 @@ func testUsersPendingTTLOverProtocol(t *testing.T, node *multiProtoNode, proto m
 // read would be refused for it.
 var usersCreateOnlyPermissions = []string{"users:create", "admin:health"}
 
+// pendingTTLActivation bounds the wait for a fresh Raft cluster to activate
+// the pending-user-ttl feature before a TTL create is accepted.
+const pendingTTLActivation = 90 * time.Second
+
 // TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol is the regression test
 // for the Codex P1 on #1638 (sdk/go/transport/auth_types.go:312): a TTL
 // pending-user create must need only the permission the operation itself
@@ -185,7 +190,9 @@ var usersCreateOnlyPermissions = []string{"users:create", "admin:health"}
 // identity's `qrdb admin capabilities` is refused, which proves the role
 // lacks the capability read. On 2d391c5c9e every SDK transport read
 // Capabilities before sending a positive TTL, so the create failed there;
-// ruling 1354 removed that pre-flight (f54b1b1f3).
+// ruling 1354 removed that pre-flight (f54b1b1f3). The clause (5) pre-send
+// check of ruling 1888 (pendingttl.Require) reads the report again, and a
+// read refused on permissions sends the create, which this test keeps.
 //
 // It runs on a single-node node and on a three-node Raft cluster (ruling
 // 1350), where each transport's requests go to a different member so a
@@ -282,15 +289,33 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	// authentication on a follower as a role-less base identity (see
 	// AuthMiddleware.authenticate), which is refused admin:capabilities just
 	// the same. So the create waits until target has applied every system-shard
-	// entry the provisioning wrote, and then runs exactly once.
+	// entry the provisioning wrote, and then runs exactly once. A pending TTL
+	// is gated on the cluster feature pending-user-ttl, which activates only
+	// once every member has acknowledged it, learned on the next refresh: on
+	// a fresh cluster the create can be refused as not active yet, before
+	// any side effect. Only that refusal is retried; it creates nothing, so
+	// the create that succeeds still runs exactly once, and any other answer
+	// is the test's verdict.
 	awaitSystemShardApplied(t, members, target, proto)
+	// On a cluster a TTL create is refused (503, "cluster feature
+	// pending-user-ttl is not active yet") until the feature gate has
+	// activated featuregate.PendingUserTTL, which it does only once every
+	// member has committed it; on a fresh cluster that can come after the
+	// fixture is up and the provisioning above has landed. An operator meets
+	// the 503 and waits for the activation, so the create waits for each
+	// member to log it. A single node is its own whole cluster: the TTL is
+	// active from its first start.
+	awaitPendingUserTTLActive(t, members)
 	pendingName := base + "-pending"
-	out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
-		"--username", pendingName,
-		"--email", pendingName+"@example.com",
-		"--pending",
-		"--pending-ttl", "1h",
-	)
+	pollUntil(pendingTTLActivation, 250*time.Millisecond, func() bool {
+		out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
+			"--username", pendingName,
+			"--email", pendingName+"@example.com",
+			"--pending",
+			"--pending-ttl", "1h",
+		)
+		return err == nil || !strings.Contains(out, "is not active yet")
+	})
 	if err != nil {
 		t.Fatalf("[%s] users create --pending --pending-ttl 1h as the users:create-only identity: %v\noutput: %s",
 			proto.name, err, out)
@@ -330,6 +355,25 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 // node's admin. With no members (a single node) there is no replication to
 // wait for. A target that does not reach the index within the wait fails the
 // test with both indexes.
+// awaitPendingUserTTLActive waits until every member of a Raft cluster has
+// activated featuregate.PendingUserTTL or observed its activation, read from
+// each member's log (waitForFeatureActive). With no members (a single node)
+// there is no gate to wait for.
+func awaitPendingUserTTLActive(t *testing.T, members []*multiProtoNode) {
+	t.Helper()
+	if len(members) == 0 {
+		return
+	}
+	logs := make([]*nodeLog, len(members))
+	for i, member := range members {
+		if member.log == nil {
+			t.Fatalf("member %d: its fixture keeps no daemon log to read the feature gate from", i+1)
+		}
+		logs[i] = member.log
+	}
+	waitForFeatureActive(t, logs, featuregate.PendingUserTTL, 90*time.Second)
+}
+
 func awaitSystemShardApplied(t *testing.T, members []*multiProtoNode, target *multiProtoNode, proto multiProtocol) {
 	t.Helper()
 	if len(members) == 0 {

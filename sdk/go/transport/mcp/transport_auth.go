@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/pendingttl"
 )
 
 // Compile-time interface assertions.
@@ -316,6 +317,10 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 		// ignores pending_ttl and would create a pending user that never expires.
 		if _, err := req.PendingTTLDuration(); err != nil {
 			return nil, &transport.RequestError{Method: "CreateUser", Err: err}
+		}
+		// A TTL goes only to a server that lists pending-user-ttl as active.
+		if err := pendingttl.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
+			return nil, err
 		}
 		args["pending_ttl"] = req.PendingTTL
 	}
