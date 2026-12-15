@@ -1001,8 +1001,15 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// configured, AuthorizeMCP default-denies any tool absent from the
 	// registry. Only MCPPublicToolLister opens one, and only one that
 	// reaches no data.
+	//
+	// Every module's hand registrations run before any tool is derived, so
+	// the derivation's collision check sees every hand-registered name: a
+	// later module's RegisterMCP can never replace a derived handler while
+	// toolPerms still holds the derived method's permission.
 	for _, m := range s.modules {
 		m.RegisterMCP(s.mcpSrv)
+	}
+	for _, m := range s.modules {
 		s.registerModuleRPCTools(m)
 	}
 	// A sealed node answers the unseal call and nothing else: every built-in
