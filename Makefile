@@ -539,11 +539,14 @@ UNIT_LEG_api-keys      := ./pkg/api/... ./pkg/seal/encfs/... ./pkg/seal/kdf/... 
                           ./pkg/ceremony/... ./pkg/credentials/... ./pkg/firstboot/... ./pkg/pin/... \
                           ./pkg/clusterseal/... ./pkg/barrierinit/... ./pkg/authfactors/... \
                           ./pkg/keywrap/... ./pkg/dek/... ./pkg/sql/...
-# vector and storage take the slowest packages `rest` ran (#2179); `rest` keeps the remainder. The coverage
-# run of the subprocess packages is in COVER_SUBPROCESS_LEG (storage).
+# vector and storage take the slowest packages `rest` ran (#2179); `rest` keeps the remainder. powerloss
+# (#2420) is pkg/util/fsync/powerloss, 202.9 s of the 13.8-minute storage coverage job (merge_group run
+# 49353923830), and the coverage run of the subprocess packages, COVER_SUBPROCESS_LEG: storage keeps the
+# remainder of its packages and their compile, so neither leg holds both long runs.
 UNIT_LEG_vector        := ./pkg/vector/... ./pkg/storage/vector/...
-UNIT_LEG_storage       := ./pkg/util/fsync/... ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
+UNIT_LEG_storage       := ./pkg/util/fsync ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
                           ./pkg/secure/analyzer/... ./pkg/storage/objstore/... ./pkg/sqlitevfs/... ./pkg/rowlock/...
+UNIT_LEG_powerloss     := ./pkg/util/fsync/powerloss/...
 UNIT_LEG_sdk-transport := ./transport/...
 # sdk/go/node, the slowest package `sdk` ran (523 s of its 673 s step in CI), is split by test name: sdk-cluster
 # takes the clustered-node tests (335 s), sdk-node the rest of the package (187 s); `sdk` keeps the remainder.
@@ -551,7 +554,7 @@ UNIT_LEG_sdk-cluster   := ./node
 UNIT_RUN_sdk-cluster   := ^Test(Clustered|NewClustered|RunningCluster)
 UNIT_LEG_sdk-node      := ./node
 UNIT_SKIP_sdk-node      = $(call unit-skip,sdk-cluster)
-UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys vector storage
+UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys vector storage powerloss
 UNIT_SDK_LEGS  := sdk-transport sdk-cluster sdk-node
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 
@@ -1506,11 +1509,12 @@ COVER_RATCHET       = $(GO) run ./test/tools/coverratchet -profile $(COVER_DIR)/
 # Coverage runs in legs, COVER_LEGS: make coverage-leg COVER_LEG=<leg> writes $(COVER_DIR)/leg-<leg>.out.
 COVER_LEGS      := $(UNIT_LEGS)
 # COVER_SUBPROCESS_LEG also runs scripts/coverage-merge-subprocess.sh, beside its own bulk run, and appends
-# that profile to its own; every other leg, `rest` included, excludes those packages. It is `storage`, the
-# shortest leg (#2179 review: under `rest` the subprocess run kept `rest` the longest unit job).
+# that profile to its own; every other leg, `rest` included, excludes those packages. It is `powerloss`,
+# the leg of one package (#2179 review: under `rest` the subprocess run kept `rest` the longest unit job;
+# #2420: beside storage's bulk run, storage was the longest coverage job).
 # COVER_SUBPROCESS_JOBS bounds how many of those packages build and run at once, so the leg's bulk run
 # keeps CPU on a 4-vCPU hosted runner (with all nine at once its compile was CPU-starved).
-COVER_SUBPROCESS_LEG  := storage
+COVER_SUBPROCESS_LEG  := powerloss
 COVER_SUBPROCESS_JOBS := 2
 COVER_ROOT_PKGS := ./pkg/... ./cmd/...
 
@@ -2249,19 +2253,29 @@ SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterpro
 # matrix), split by measured time (minutes per set in a merge queue run; each
 # leg's first set also compiles, about 3): leg 1 the full set (5 over every
 # TEST_TAGS_PKGS package; now over TEST_TAGS_FULL_PKGS alone) and etcd off
-# (2.4), leg 2 PostgreSQL off (4.4) and the SQL family off (2.5) plus the
-# codec_cbor run (2), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud
-# step (3.4). Every set is in exactly one leg, so the legs together run
-# TEST_TAGS_SETS.
-TEST_TAGS_LEGS   := 1 2 3
+# (2.4), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud step (3.4).
+# #2420: the old leg 2 (PostgreSQL off, the SQL family off, the codec_cbor and
+# the upgrade-probe runs) took 13.5-16.0 minutes, pkg/service 216, 127, 125 and
+# 109 s of it in the four runs (merge_group run 49353923830), so it is three
+# legs: leg 2 PostgreSQL off, leg 4 the SQL family off, and leg 5 no tag set
+# but the codec_cbor and upgrade-probe runs. Every set, and each of those two
+# runs, is in exactly one leg (print-test-tags-parts), so the legs together
+# run what `make test-tags` runs unsplit.
+TEST_TAGS_LEGS   := 1 2 3 4 5
 TEST_TAGS_SETS_1 := $(LINT_TAGS) $(NOETCD_TAGS)
-TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS)
+TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS)
 TEST_TAGS_SETS_3 := $(NOMYSQL_TAGS)
+TEST_TAGS_SETS_4 := $(NOSQLFAMILY_TAGS)
+TEST_TAGS_SETS_5 :=
 TEST_TAGS_SETS   := $(foreach l,$(TEST_TAGS_LEGS),$(TEST_TAGS_SETS_$(l)))
 # TEST_TAGS_LEG names the one leg `make test-tags` runs; unset, it runs every leg.
 TEST_TAGS_LEG ?=
-# TEST_TAGS_CBOR_LEG is the leg that runs the codec_cbor packages.
-TEST_TAGS_CBOR_LEG := 2
+# TEST_TAGS_LEG_SETS is the sets test-tags runs: leg TEST_TAGS_LEG's, or every set.
+TEST_TAGS_LEG_SETS = $(strip $(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS)))
+# TEST_TAGS_CBOR_LEG is the leg that runs the codec_cbor packages,
+# TEST_TAGS_PROBE_LEG the leg that runs test-upgrade-probe.
+TEST_TAGS_CBOR_LEG  := 5
+TEST_TAGS_PROBE_LEG := 5
 
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
@@ -2308,14 +2322,22 @@ vet-tags:
 .PHONY: test-tags
 test-tags:
 	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
-	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS)
+	$(if $(TEST_TAGS_LEG_SETS),GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_LEG_SETS)" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS),@echo "test-tags: leg $(TEST_TAGS_LEG) runs no tag set: its sets are in the other legs")
 	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
-	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_CBOR_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
+	$(if $(filter-out $(TEST_TAGS_PROBE_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_PROBE_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
 
 # print-test-tags-legs prints the legs of test-tags, the names ci.yml's test-tags matrix runs.
 .PHONY: print-test-tags-legs
 print-test-tags-legs:
 	@printf '%s\n' $(TEST_TAGS_LEGS)
+
+# print-test-tags-parts prints, one per line, what test-tags runs (leg TEST_TAGS_LEG's share when
+# set): its tag sets, then codec_cbor and upgrade-probe for the codec_cbor and upgrade-probe runs.
+.PHONY: print-test-tags-parts
+print-test-tags-parts:
+	@printf '%s\n' $(TEST_TAGS_LEG_SETS) \
+		$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),,codec_cbor) \
+		$(if $(filter-out $(TEST_TAGS_PROBE_LEG),$(TEST_TAGS_LEG)),,upgrade-probe)
 
 # print-test-tags-full prints, one per line, the full rung's tag set, then
 # the packages test-tags runs under it, the coverage legs that run the rest of
@@ -2702,12 +2724,15 @@ DEVCONTAINER_BUILD_FLAGS = \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
-	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
+	--build-arg IT_TAGS="$(IT_TAGS)" \
 	--build-arg IT_HARNESS_TAGS="$(IT_HARNESS_TAGS)" \
 	$(DEVCACHE_SECRETS) \
 	$(GOPROXY_SECRET) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 
+# IT_TAGS is the tag set the integration suites compile under: docker-build-it and
+# docker-build-base-cache pass it to the devcontainer build, and base-cache-hash hashes it.
+IT_TAGS = $(INT_FEATURE_TAGS)
 # IT_HARNESS_TAGS is qrdbdharness.DefaultBuildTags: the tags the integration
 # suite's harness builds qrdbd and qrdb under. The integration image prebuilds
 # both with them (#2314); test/buildgates/integration_image_binaries_test.go
@@ -2842,28 +2867,40 @@ docker-sweep-stale:
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
 
-# base-cache-hash prints the content hash of the devcontainer's tree-independent stages, modules and
-# base: their Dockerfile text, every file they COPY from the context, GO_IMAGE and APK_INDEX_SUM
-# (base runs `apk upgrade`, so a new Alpine index names a new hash). The ghcr.io cache of those
-# stages is tagged with it (scripts/ci-base-cache.sh).
-BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS / { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
+# base-cache-hash prints the content hash of the devcontainer's stages up to the toolchain stage:
+# modules, base and the integration image's dependency stages (integration-deps-list and
+# integration-deps, #2419). It hashes their Dockerfile text, every file they COPY from the context,
+# the scripts/itdeps program integration-deps-list runs (its non-test .go files), GO_IMAGE, APK_INDEX_SUM (base and integration-deps run `apk upgrade`, so a new Alpine index names a
+# new hash) and the integration tag sets the dependency stages build under. The ghcr.io cache of
+# those stages is tagged with it (scripts/ci-base-cache.sh). integration-deps-list bind-mounts the
+# tree and copies nothing, so the tree is not in the hash: the dependency stages' cache holds main's
+# dependency compiles, and a tree whose dependency lists match main's takes them from it.
+ITDEPS_SRC = $(filter-out %_test.go,$(wildcard scripts/itdeps/*.go))
+BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS toolchain$$/ { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
 .PHONY: base-cache-hash
 base-cache-hash:
 	@set -e; \
 	stages=$$($(BASE_CACHE_STAGES)); \
 	printf '%s\n' "$$stages" | grep -q '^FROM .* AS base$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no modules and base stages" >&2; exit 1; }; \
 	files=$$(printf '%s\n' "$$stages" | awk '$$1 == "COPY" && !/--from=/ { for (i = 2; i < NF; i++) if ($$i !~ /^--/) print $$i }'); \
-	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; printf '%s\n' "$$stages"; sha256sum -- $$files; } | sha256sum | cut -c1-16
+	printf '%s\n' "$$stages" | grep -q '^FROM base AS integration-deps$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no integration-deps stage before the toolchain stage" >&2; exit 1; }; \
+	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; echo '$(IT_TAGS) $(IT_HARNESS_TAGS)'; printf '%s\n' "$$stages"; sha256sum -- $$files $(ITDEPS_SRC); } | sha256sum | cut -c1-16
 
-# docker-build-base-cache exports the modules and base stages' build cache to BASE_CACHE_TO, a
-# registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to main alone.
+# docker-build-base-cache exports the build cache of the stages base-cache-hash covers to
+# BASE_CACHE_TO, a registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to
+# main alone. Its target is integration-deps (#2419), built FROM base, so the export holds modules,
+# base and the integration image's dependency compiles; the build arguments are docker-build-it's
+# (DEVCONTAINER_BUILD_FLAGS carries GO_IMAGE, IT_TAGS and IT_HARNESS_TAGS; APK_INDEX_SUM is passed
+# here as there), so docker-build-it's build of those stages matches them
+# (test/buildgates/integration_image_deps_test.go compares the two commands' build arguments).
 .PHONY: docker-build-base-cache
 docker-build-base-cache:
 	$(REQUIRE_BUILDX)
 	@case '$(BASE_CACHE_TO)' in type=registry,ref=*) ;; *) echo "ERROR: BASE_CACHE_TO must be a registry --cache-to value" >&2; exit 2 ;; esac
 	@$(stage-gomodauth) \
 	DOCKER_BUILDKIT=1 docker buildx build $(DEVCONTAINER_BUILD_FLAGS) \
-		--cache-to '$(BASE_CACHE_TO)' --target base .
+		--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' \
+		--cache-to '$(BASE_CACHE_TO)' --target integration-deps .
 
 .PHONY: it-image
 it-image:
