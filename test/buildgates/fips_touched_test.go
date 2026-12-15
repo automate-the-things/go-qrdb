@@ -40,13 +40,17 @@ const (
 )
 
 // fipsTouchedMake runs make -s with args in the repository root, without the
-// MAKEFLAGS a calling make would pass down, and returns stdout, stderr and the
-// exit status.
+// MAKEFLAGS, BASE or TIP a calling make (test-fips-touched itself) would pass
+// down, and returns stdout, stderr and the exit status.
 func fipsTouchedMake(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
 	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory"}, args...)...)
 	cmd.Dir = repoRoot(t)
-	cmd.Env = scopeEnv()
+	for _, kv := range scopeEnv() {
+		if name, _, _ := strings.Cut(kv, "="); name != "BASE" && name != "TIP" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut

@@ -698,11 +698,11 @@ test-fips-leg:
 # The FIPS tier on the packages a range touches (#2489), so a lane can run before it pushes what the
 # merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
 # ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
-# range, a seam for that test. BASE has a default of its own (check-changelog-fragments), so both BASE and
-# TIP must come from the command line.
+# range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
+# make exports its own, so both BASE and TIP must come from the command line.
 FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
 FIPS_TOUCHED_GIT ?= git
-fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ -z '$(BASE)' ] || [ -z '$(TIP)' ]; then \
+fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || [ -z '$(BASE)' ] || [ -z '$(TIP)' ]; then \
 	echo "usage: make $@ BASE=<sha> TIP=<sha>" >&2; exit 2; fi
 
 # print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
