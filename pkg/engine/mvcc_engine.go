@@ -1980,7 +1980,7 @@ func (e *MVCCEngine) handleTransaction(s *mvcc.Store, lr *lease.Lessor, batch st
 	}
 	var notifs []Notification
 	var reads []protocol.TxnReadResult
-	if hasDecodedRead(ops) {
+	if hasDecodedRead(ops) || hasTxnRangedDelete(ops, txn.Flags) {
 		reads = make([]protocol.TxnReadResult, len(ops))
 	}
 	wrote := false
@@ -1991,6 +1991,16 @@ func (e *MVCCEngine) handleTransaction(s *mvcc.Store, lr *lease.Lessor, batch st
 				return sm.Result{}, nil, readErr
 			}
 			reads[i] = read
+			continue
+		}
+		if isTxnRangedDelete(op, txn.Flags) {
+			deleted, opNotifs, delErr := e.txnDeleteRange(s, lr, batch, op, rev, txn.Flags)
+			if delErr != nil {
+				return sm.Result{}, nil, delErr
+			}
+			reads[i] = deleted
+			notifs = append(notifs, opNotifs...)
+			wrote = wrote || deleted.Count > 0
 			continue
 		}
 		opNotifs, opErr := e.executeDecodedOpWithNotify(s, lr, batch, op, rev, txn.Flags)
@@ -2014,6 +2024,61 @@ func (e *MVCCEngine) handleTransaction(s *mvcc.Store, lr *lease.Lessor, batch st
 		return sm.Result{}, nil, err
 	}
 	return sm.Result{Value: uint64(rev), Data: data}, notifs, nil
+}
+
+// isTxnRangedDelete reports whether op is a ranged delete of a transaction
+// proposed with protocol.CmdFlagTxnRangedDelete. A delete in a command
+// without the flag deletes its one key, range end or not, as the binary that
+// proposed it applied it.
+func isTxnRangedDelete(op protocol.DecodedOp, flags byte) bool {
+	return flags&protocol.CmdFlagTxnRangedDelete != 0 && op.Type == protocol.OpMVCCDelete && len(op.RangeEnd) > 0
+}
+
+// hasTxnRangedDelete reports whether ops holds a ranged delete, which
+// answers its count in the transaction result as a read answers its keys.
+func hasTxnRangedDelete(ops []protocol.DecodedOp, flags byte) bool {
+	for _, op := range ops {
+		if isTxnRangedDelete(op, flags) {
+			return true
+		}
+	}
+	return false
+}
+
+// txnDeleteRange applies a transaction's ranged delete: every live key in
+// [op.Key, op.RangeEnd) is deleted at rev, in key order, through the batch,
+// so the delete sees every write staged before it in the same branch and the
+// keys are those every replica reads at this entry. It answers the number of
+// keys deleted. A key with no live value is not in the range's listing, so
+// it gets no tombstone and no event, as an etcd delete of an absent key
+// writes nothing. Reserved and vector-namespace keys in the range are left
+// untouched and uncounted, as txnRead answers them absent; the start key was
+// refused before the branch ran.
+func (e *MVCCEngine) txnDeleteRange(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, op protocol.DecodedOp, rev int64, flags byte) (protocol.TxnReadResult, []Notification, error) {
+	iter := batch.NewIterator(&storage.IteratorOptions{
+		LowerBound: mvcc.MetaLowerBound(),
+		UpperBound: mvcc.MetaUpperBound(),
+	})
+	var keys [][]byte
+	err := mvcc.ForEachMetaKeyInRange(iter, op.Key, op.RangeEnd, func(userKey []byte) bool {
+		if !statemachine.IsReservedKey(userKey) && !vector.IsForgedKey(userKey) {
+			keys = append(keys, append([]byte(nil), userKey...))
+		}
+		return true
+	})
+	_ = iter.Close()
+	if err != nil {
+		return protocol.TxnReadResult{}, nil, err
+	}
+	var notifs []Notification
+	for _, del := range deleteRangeOps(protocol.OpMVCCDelete, keys) {
+		opNotifs, delErr := e.executeDecodedOpWithNotify(s, lr, batch, del, rev, flags)
+		if delErr != nil {
+			return protocol.TxnReadResult{}, nil, delErr
+		}
+		notifs = append(notifs, opNotifs...)
+	}
+	return protocol.TxnReadResult{Count: int64(len(keys))}, notifs, nil
 }
 
 // hasDecodedRead reports whether ops holds a read, so a transaction without
