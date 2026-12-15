@@ -5,9 +5,11 @@ package buildgates
 // Actions artifact only when it does not. A merge-group run on the
 // self-hosted pool uploaded about 1.5 GB to the artifact store, which stalled
 // (`Upload progress stalled.`), failed the job and evicted the group; the
-// registry push is bounded and every consumer pulls from it first. So the
-// push runs before the upload, and the upload runs only when the push set no
-// tag.
+// registry push is bounded and every self-hosted consumer pulls from it
+// first. So the push runs before the upload, and the upload is skipped when
+// the push set a tag, unless a GitHub-hosted integration job (#2228) will
+// run: those cannot reach the LAN registry, and the artifact is their only
+// copy of the image.
 
 import (
 	"strings"
@@ -16,8 +18,17 @@ import (
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
-// itUploadIf is the integration image upload's condition: no LAN tag.
-const itUploadIf = "${{ steps.registry.outputs.it_tag == '' }}"
+// itUploadIf is the integration image upload's condition: no LAN tag, or a
+// hosted consumer will run. The second and third clauses mirror the `if:` of
+// integration-cluster (any verdict but pr-proven) and of
+// integration-features and integration-standalone (event, ci:full and
+// INTEGRATION_PATTERN), which run on GitHub-hosted runners and load the
+// artifact alone.
+const itUploadIf = "${{ steps.registry.outputs.it_tag == '' || " +
+	"needs.preflight.outputs.verdict != 'pr-proven' || " +
+	"((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && " +
+	"(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && " +
+	"needs.preflight.outputs.integration_paths != 'false') }}"
 
 // itUploadProblems lists every way ci.yml's integration-image job can still
 // upload the image artifact when the LAN CI registry already holds it.
@@ -59,7 +70,7 @@ func itUploadProblems(body []byte) ([]string, error) {
 	}
 	if strings.TrimSpace(uploadStep.If) != itUploadIf {
 		problems = append(problems, "integration-image's it-image upload runs under "+
-			`"`+uploadStep.If+`"; want `+itUploadIf+": no upload when the registry holds the image")
+			`"`+uploadStep.If+`"; want `+itUploadIf+": no upload when the registry holds the image and no hosted consumer runs")
 	}
 	if uploadStep.ContinueOnError != "" {
 		problems = append(problems, "integration-image's it-image upload sets continue-on-error: "+
@@ -75,6 +86,46 @@ func TestCIITImage_UploadOnlyWithoutRegistryCopy(t *testing.T) {
 	}
 	for _, p := range problems {
 		t.Error(p)
+	}
+}
+
+// itHostedConsumerClauses names, per GitHub-hosted consumer of it-image,
+// the clauses of its job `if:` that itUploadIf mirrors. A consumer whose
+// condition no longer holds them may run when the upload was skipped and
+// find no image.
+var itHostedConsumerClauses = map[string][]string{
+	"integration-cluster": {"needs.preflight.outputs.verdict != 'pr-proven'"},
+	"integration-features": {
+		"(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')",
+		"(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))",
+		"needs.preflight.outputs.integration_paths != 'false'",
+	},
+	"integration-standalone": {
+		"(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')",
+		"(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))",
+		"needs.preflight.outputs.integration_paths != 'false'",
+	},
+}
+
+func TestCIITImage_UploadMirrorsHostedConsumers(t *testing.T) {
+	var wf digestWorkflow
+	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(readCIWorkflowBytes(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	for name, clauses := range itHostedConsumerClauses {
+		job, ok := wf.Jobs[name]
+		if !ok {
+			t.Errorf("ci.yml has no %s job: update itUploadIf and itHostedConsumerClauses", name)
+			continue
+		}
+		for _, c := range clauses {
+			if !strings.Contains(job.If, c) {
+				t.Errorf("%s's if no longer holds %q, which the it-image upload mirrors: update itUploadIf", name, c)
+			}
+			if !strings.Contains(itUploadIf, c) {
+				t.Errorf("itUploadIf does not mirror %s's clause %q", name, c)
+			}
+		}
 	}
 }
 
