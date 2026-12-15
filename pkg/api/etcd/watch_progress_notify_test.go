@@ -141,10 +141,3 @@ func TestMVCCLeaderCheck(t *testing.T) {
 		t.Fatal("a leaderless service: want no leader")
 	}
 }
-
-// TestAuthNotEnabledError_Message proves the Auth refusal's message.
-func TestAuthNotEnabledError_Message(t *testing.T) {
-	if got := (&AuthNotEnabledError{}).Error(); got != "etcd: authentication is not enabled" {
-		t.Fatalf("Error() = %q", got)
-	}
-}

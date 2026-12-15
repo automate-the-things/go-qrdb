@@ -117,6 +117,75 @@ RUN set -eu; \
 ENV GOPROXY=off
 
 # ---------------------------------------------------------------------------
+# The integration image's dependency set (#2419). The integration stage builds
+# the suites and the harness binaries on every tree, and most of that compile
+# is the packages outside the repository, which change only with the
+# dependency set. This stage lists them: for each build the integration stage
+# runs, scripts/itdeps writes a package that imports
+# every package outside the repository the build's own packages import. The
+# source is bind-mounted, not copied, so no layer keeps it; the stage reruns
+# on every tree (go list alone) and its output changes only with the
+# dependency set. test/buildgates/integration_image_deps_test.go holds one
+# list to each build of the integration stage, under the same tags.
+FROM base AS integration-deps-list
+ARG IT_TAGS
+ARG IT_HARNESS_TAGS
+RUN --mount=type=bind,target=/src \
+    set -eu; \
+    test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
+    test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
+    cd /src; \
+    list=$(mktemp); \
+    itdeps() { set_dir=$1; shift; go list -deps -json "$@" > "$list"; go run ./scripts/itdeps "/itdeps/$set_dir" < "$list"; }; \
+    itdeps it -test -tags "${IT_TAGS}" ./test/integration; \
+    itdeps harness -tags "${IT_HARNESS_TAGS}" ./cmd/qrdbd ./cmd/qrdb ./test/integration/internal/keydeliverypeer; \
+    itdeps etcd -tags "${IT_HARNESS_TAGS} qrdb_etcd" ./cmd/qrdbd; \
+    itdeps sealtest -tags "${IT_HARNESS_TAGS} qrdb_sealtest" ./cmd/qrdbd; \
+    itdeps upgradeprobe -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./cmd/qrdbd; \
+    itdeps awss3 -tags "${IT_HARNESS_TAGS} awss3" ./cmd/qrdbd; \
+    rm -f "$list"; \
+    cp go.mod go.sum /itdeps/; \
+    mkdir -p /itdeps/sdk/go; \
+    cp sdk/go/go.mod sdk/go/go.sum /itdeps/sdk/go/
+
+# ---------------------------------------------------------------------------
+# The dependency compiles of the integration image (#2419), in their own
+# layers: the run-time packages, then the integration stage's builds of the
+# packages integration-deps-list lists, each with the integration stage's own
+# command and flags, so its builds find them in /gocache. The COPY is keyed on
+# the lists' content, so a tree with the same dependency set takes these
+# layers from the cache (on CI, main's registry cache: make
+# docker-build-base-cache) and the integration stage compiles the
+# repository's own packages alone.
+FROM base AS integration-deps
+# The tag sets, passed by `make docker-build-it` (see the integration stage).
+ARG IT_TAGS
+ARG IT_HARNESS_TAGS
+# The Alpine package index checksum, passed by `make docker-build-it`.
+ARG APK_INDEX_SUM
+# The standalone stack (test/integration/api/docker-compose.yml) bootstraps
+# its servers with curl, jq and openssl.
+RUN set -eu; \
+    apk upgrade --no-cache; \
+    apk add --no-cache curl jq openssl
+COPY --from=integration-deps-list /itdeps/ /itdeps/
+# The find opens the files the builds create to any uid, and leaves base's
+# /gocache, already open, out of this layer.
+RUN set -eu; \
+    cd /itdeps; \
+    out=$(mktemp -d); \
+    go vet -tags "${IT_TAGS}" ./it; \
+    go test -c -tags "${IT_TAGS}" -o "$out/it.test" ./it; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" ./harness; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_etcd" ./etcd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_sealtest" ./sealtest; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./upgradeprobe; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" ./awss3; \
+    cd /; \
+    rm -rf "$out" /itdeps; \
+    find /gocache ! -perm -0666 -exec chmod a+rwX {} +
+
+# ---------------------------------------------------------------------------
 FROM base AS toolchain
 ENV HOME=/tmp
 RUN apk add --no-cache make git curl jq shellcheck \
@@ -127,19 +196,14 @@ WORKDIR /src
 USER dev:dev
 
 # ---------------------------------------------------------------------------
-FROM base AS integration
+# integration-deps holds the run-time packages and the dependency compiles;
+# this stage builds the tree on them.
+FROM integration-deps AS integration
 # The tag set the suites compile under, passed by `make docker-build-it`.
 ARG IT_TAGS
 # The tag set sdk/go/testutil/qrdbdharness builds qrdbd and qrdb under
 # (DefaultBuildTags), passed by `make docker-build-it` (IT_HARNESS_TAGS).
 ARG IT_HARNESS_TAGS
-# The Alpine package index checksum, passed by `make docker-build-it`.
-ARG APK_INDEX_SUM
-# The standalone stack (test/integration/api/docker-compose.yml) bootstraps
-# its servers with curl, jq and openssl.
-RUN set -eu; \
-    apk upgrade --no-cache; \
-    apk add --no-cache curl jq openssl
 WORKDIR /src
 # The whole source, owned by root so the suite cannot rewrite it.
 COPY --chown=root:root . ./
@@ -152,7 +216,10 @@ COPY --chown=root:root . ./
 # upgrade-probe and awss3 tags. The build cache they fill in /gocache seeds each run's
 # gocache volume (compose.yaml), so a feature run finds every compile in the
 # cache instead of rebuilding it. test/buildgates/integration_image_warm_test.go
-# holds this list to the BuildBinary calls of test/integration.
+# holds this list to the BuildBinary calls of test/integration. The packages
+# outside the repository are in /gocache already (integration-deps), so these
+# compile the repository's own; the files they create are opened to any uid
+# as in integration-deps.
 RUN set -eu; \
     test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
@@ -167,7 +234,7 @@ RUN set -eu; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" -o "$out/qrdbd-next" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" -o "$out/qrdbd-awss3" ./cmd/qrdbd; \
     rm -rf "$out"; \
-    chmod -R a+rwX /gocache
+    find /gocache ! -perm -0666 -exec chmod a+rwX {} +
 # HOME on /tmp because the root filesystem is read-only.
 ENV HOME=/tmp
 USER dev:dev
