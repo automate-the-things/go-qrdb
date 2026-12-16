@@ -6,10 +6,28 @@ against a configured bound, and promotes it under a fencing epoch.
 
 ## Shipping
 
-A `Shipper` (`replica.NewShipper(replica.Config{...})`) reads the source
-store's revision-ordered change stream (`replica.HubSource`: a `pkg/watch.Hub`
-prefix watch opened at a start revision, which replays history and then hands
-off to live delivery). It applies each change to the replica store, mapping
+A `Shipper` reads the source store's revision-ordered change stream
+(`replica.HubSource`: a `pkg/watch.Hub` prefix watch opened at a start
+revision, which replays history and then hands off to live delivery).
+`replica.NewShipper(ctx, cfg)` validates the config and loads the persisted
+position, and returns `(*Shipper, error)`; handle the error before calling
+`Run`:
+
+```go
+sh, err := replica.NewShipper(ctx, replica.Config{
+	Source:       replica.HubSource{Hub: hub, History: history, Prefix: "/db/"},
+	Store:        replicaStore,
+	SourcePrefix: "/db/",
+	TargetPrefix: "/db/",
+	MaxLag:       5 * time.Second,
+})
+if err != nil {
+	return err
+}
+go func() { runErr <- sh.Run(ctx) }()
+```
+
+The shipper applies each change to the replica store, mapping
 `SourcePrefix` to `TargetPrefix`, and persists a resume position under
 `PositionKey`.
 
