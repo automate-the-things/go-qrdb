@@ -709,13 +709,13 @@ fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TI
 
 # print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
 # BASE..TIP touches: a file in the package's directory, or under a testdata directory of it, was added,
-# modified or deleted. A split package prints every one of its split-leg lines. It prints nothing when the
+# modified or deleted. --no-renames: a moved file counts in the directory it left and in the one it entered. A split package prints every one of its split-leg lines. It prints nothing when the
 # range touches no package the FIPS shards run.
 .PHONY: print-fips-touched-packages
 print-fips-touched-packages:
 	@$(fips-touched-check)
 	@set -e; \
-	changed=$$($(FIPS_TOUCHED_GIT) diff --name-only '$(BASE)' '$(TIP)' --); \
+	changed=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames '$(BASE)' '$(TIP)' --); \
 	if [ -z "$$changed" ]; then exit 0; fi; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
 	{ printf '%s\n' "$$changed"; echo '::fips-packages::'; printf '%s\n' "$$list"; } | \
@@ -737,7 +737,7 @@ test-fips-touched:
 	@$(fips-touched-check)
 	@set -e; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE='$(BASE)' TIP='$(TIP)'); \
-	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only '$(BASE)' '$(TIP)' -- test/clusterproof); \
+	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames '$(BASE)' '$(TIP)' -- test/clusterproof); \
 	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $(BASE)..$(TIP) touches no package the FIPS shards run"; exit 0; fi; \
 	export $(FIPS_TOUCHED_ENV); \
 	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $(BASE)..$(TIP) touches"; \
