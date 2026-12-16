@@ -83,8 +83,24 @@ promotion.
 `Shipper.Status()` reports the source revision, the applied revision and the
 resume revision. It also reports `RevisionLag`, `OldestUnappliedAge` (how long
 the oldest change not yet applied has been waiting), `MaxLag` and
-`WithinBound`. `WithinBound` is false only when `MaxLag` is set and
-`OldestUnappliedAge` exceeds it.
+`WithinBound`. The age of a pending change is measured from when the shipper
+first observed its revision (on the stream, a progress watermark or a revision
+sample), not from when the source committed it.
+
+`WithinBound` is true unless `MaxLag` is set and one of two rules breaks it:
+
+- `OldestUnappliedAge` exceeds `MaxLag`; or
+- the source is a `RevisionRefresher` (a remote source such as `EtcdSource`)
+  and its revision has not been sampled successfully within `MaxLag`. The
+  shipper then cannot see how far the source has moved, so a stale sample
+  reports `WithinBound` false even while `RevisionLag` and
+  `OldestUnappliedAge` are both zero.
+
+While sampling fails, `LastError` holds the sample's error (`qrdb/replica:
+sample source revision: ...`); otherwise it holds the last stream or apply
+error. During a source outage, read `WithinBound` false with a sample error in
+`LastError` as "lag unknown": the replica may be behind by an unmeasured
+amount, not caught up.
 
 ## Promote and fencing
 

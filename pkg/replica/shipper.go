@@ -90,7 +90,9 @@ type Config struct {
 	EpochKey string
 
 	// MaxLag is the configured lag bound: Status reports WithinBound while
-	// the oldest unapplied change is younger than it. Zero means no bound.
+	// the oldest unapplied change is younger than it and, for a
+	// RevisionRefresher source, the last successful source revision sample
+	// is too. Zero means no bound.
 	MaxLag time.Duration
 
 	// PollInterval is how often Run samples the source revision for lag
