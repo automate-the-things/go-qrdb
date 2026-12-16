@@ -1,0 +1,427 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// module_derived_carrier_test.go covers review findings #2528 on the SO gate
+// of methods derived from ServiceModule.RegisterGRPC onto QUIC: the
+// permission is read from the descriptor as it stands at construction, the
+// PIN the gate verifies is the one the decoded request holds, an invalid PIN
+// carrier fails construction, and the server-streaming path is gated as the
+// unary one is. The fixtures are protobuf files registered at run time, as a
+// module's own generated code registers its file.
+
+package quic
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
+)
+
+const (
+	gateTestPackage = "qrdbtest.sogate.v1"
+	gateTestService = gateTestPackage + ".GateService"
+	lateTestPackage = "qrdbtest.sogatelate.v1"
+	lateTestMethod  = "/" + lateTestPackage + ".LateService/Rekey"
+)
+
+// gateTestMethod is the full gRPC name of a GateService method.
+func gateTestMethod(name string) string { return "/" + gateTestService + "/" + name }
+
+var (
+	gateTestFileOnce sync.Once
+	lateTestFileOnce sync.Once
+)
+
+// soMethodProto is one RPC of a test service whose (qrdb.v1.permission)
+// option is the SO-gated seal:rekey.
+func soMethodProto(name, input, output string, serverStreams bool) *descriptorpb.MethodDescriptorProto {
+	opts := &descriptorpb.MethodOptions{}
+	proto.SetExtension(opts, qrdbv1.E_Permission, string(permission.SealRekey))
+	return &descriptorpb.MethodDescriptorProto{
+		Name:            proto.String(name),
+		InputType:       proto.String(input),
+		OutputType:      proto.String(output),
+		ServerStreaming: proto.Bool(serverStreams),
+		Options:         opts,
+	}
+}
+
+// stringField is a singular proto3 string field.
+func stringField(name string, number int32) *descriptorpb.FieldDescriptorProto {
+	return &descriptorpb.FieldDescriptorProto{
+		Name:     proto.String(name),
+		Number:   proto.Int32(number),
+		Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+		Type:     descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+		JsonName: proto.String(name),
+	}
+}
+
+// registerTestFile registers fdp in the global proto registry, as a module's
+// generated code does when its package is initialised.
+func registerTestFile(t *testing.T, fdp *descriptorpb.FileDescriptorProto) {
+	t.Helper()
+	fdp.Syntax = proto.String("proto3")
+	fdp.Dependency = []string{qrdbv1.E_Permission.TypeDescriptor().ParentFile().Path()}
+	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
+	if err != nil {
+		t.Fatalf("build %s: %v", fdp.GetName(), err)
+	}
+	if err := protoregistry.GlobalFiles.RegisterFile(fd); err != nil {
+		t.Fatalf("register %s: %v", fdp.GetName(), err)
+	}
+}
+
+// registerGateTestFile registers GateService: SO-gated methods whose
+// requests carry so_pin in every shape the registrar must judge.
+func registerGateTestFile(t *testing.T) {
+	t.Helper()
+	gateTestFileOnce.Do(func() {
+		pinNumber := stringField("so_pin", 1)
+		pinNumber.Type = descriptorpb.FieldDescriptorProto_TYPE_INT32.Enum()
+		pinRepeated := stringField("so_pin", 1)
+		pinRepeated.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+		pinOneof, tokenOneof := stringField("so_pin", 1), stringField("token", 2)
+		pinOneof.OneofIndex, tokenOneof.OneofIndex = proto.Int32(0), proto.Int32(0)
+		pinOptional := stringField("so_pin", 1)
+		pinOptional.OneofIndex, pinOptional.Proto3Optional = proto.Int32(0), proto.Bool(true)
+		msg := func(name string, fields ...*descriptorpb.FieldDescriptorProto) *descriptorpb.DescriptorProto {
+			return &descriptorpb.DescriptorProto{Name: proto.String(name), Field: fields}
+		}
+		oneofMsg := msg("OneofPinRequest", pinOneof, tokenOneof)
+		oneofMsg.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("factor")}}
+		optionalMsg := msg("OptionalPinRequest", pinOptional)
+		optionalMsg.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("_so_pin")}}
+		q := func(name string) string { return "." + gateTestPackage + "." + name }
+		registerTestFile(t, &descriptorpb.FileDescriptorProto{
+			Name:    proto.String("qrdbtest/sogate/v1/gate.proto"),
+			Package: proto.String(gateTestPackage),
+			MessageType: []*descriptorpb.DescriptorProto{
+				msg("PinRequest", stringField("so_pin", 1), stringField("name", 2)),
+				msg("NoPinRequest", stringField("name", 1)),
+				msg("NumberPinRequest", pinNumber),
+				msg("RepeatedPinRequest", pinRepeated),
+				oneofMsg,
+				optionalMsg,
+				msg("Reply"),
+			},
+			Service: []*descriptorpb.ServiceDescriptorProto{{
+				Name: proto.String("GateService"),
+				Method: []*descriptorpb.MethodDescriptorProto{
+					soMethodProto("NoPin", q("NoPinRequest"), q("Reply"), false),
+					soMethodProto("NumberPin", q("NumberPinRequest"), q("Reply"), false),
+					soMethodProto("RepeatedPin", q("RepeatedPinRequest"), q("Reply"), false),
+					soMethodProto("OneofPin", q("OneofPinRequest"), q("Reply"), false),
+					soMethodProto("OptionalPin", q("OptionalPinRequest"), q("Reply"), false),
+					soMethodProto("Watch", q("PinRequest"), q("Reply"), true),
+				},
+			}},
+		})
+	})
+}
+
+// gateTestMessage returns a new dynamic message of a GateService type.
+func gateTestMessage(t *testing.T, name string) *dynamicpb.Message {
+	t.Helper()
+	d, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(gateTestPackage + "." + name))
+	if err != nil {
+		t.Fatalf("find %s: %v", name, err)
+	}
+	return dynamicpb.NewMessage(d.(protoreflect.MessageDescriptor))
+}
+
+// gateTestUnaryDesc projects one unary GateService method whose handler
+// decodes the request and records that it ran and the so_pin it decoded.
+func gateTestUnaryDesc(t *testing.T, method, request string, called *atomic.Bool, decodedPIN *atomic.Value) *grpc.ServiceDesc {
+	t.Helper()
+	req := gateTestMessage(t, request)
+	return &grpc.ServiceDesc{
+		ServiceName: gateTestService,
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{{
+			MethodName: method,
+			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				in := req.New().Interface()
+				if err := dec(in); err != nil {
+					return nil, err
+				}
+				called.Store(true)
+				if decodedPIN != nil {
+					fd := in.ProtoReflect().Descriptor().Fields().ByName(soPINField)
+					decodedPIN.Store(in.ProtoReflect().Get(fd).String())
+				}
+				return gateTestMessage(t, "Reply"), nil
+			},
+		}},
+	}
+}
+
+// gateTestStreamDesc projects the server-streaming GateService/Watch: its
+// handler reads the one request and sends one reply.
+func gateTestStreamDesc(t *testing.T, called *atomic.Bool) *grpc.ServiceDesc {
+	t.Helper()
+	req, reply := gateTestMessage(t, "PinRequest"), gateTestMessage(t, "Reply")
+	return &grpc.ServiceDesc{
+		ServiceName: gateTestService,
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{{
+			StreamName:    "Watch",
+			ServerStreams: true,
+			Handler: func(_ any, stream grpc.ServerStream) error {
+				if err := stream.RecvMsg(req.New().Interface()); err != nil {
+					return err
+				}
+				called.Store(true)
+				return stream.SendMsg(reply)
+			},
+		}},
+	}
+}
+
+// pinRequestPayload encodes a GateService/Watch request.
+func pinRequestPayload(t *testing.T, pin string) []byte {
+	t.Helper()
+	m := gateTestMessage(t, "PinRequest")
+	fields := m.Descriptor().Fields()
+	m.Set(fields.ByName("name"), protoreflect.ValueOfString("w"))
+	if pin != "" {
+		m.Set(fields.ByName(soPINField), protoreflect.ValueOfString(pin))
+	}
+	return mustMarshal(t, m)
+}
+
+// requirePanicNames fails unless r is a panic whose message names each want.
+func requirePanicNames(t *testing.T, r any, wants ...string) {
+	t.Helper()
+	if r == nil {
+		t.Fatal("NewServer must panic")
+	}
+	msg := fmt.Sprint(r)
+	for _, want := range wants {
+		if !strings.Contains(msg, want) {
+			t.Errorf("panic %q does not name %q", msg, want)
+		}
+	}
+}
+
+// TestDerivedQUICPermissionSurvivesCachedMiss: a descriptor lookup made
+// before a module registers its protobuf file caches a miss in
+// authmw.LookupGRPCFromDescriptor. QUIC construction still reads the SO
+// option from the descriptor as it now stands, so a public declaration of
+// the gated method fails construction instead of serving it with no SO gate
+// (#2528 finding 1).
+func TestDerivedQUICPermissionSurvivesCachedMiss(t *testing.T) {
+	lateTestFileOnce.Do(func() {
+		if _, ok := authmw.LookupGRPCFromDescriptor(lateTestMethod); ok {
+			t.Fatalf("%s resolved before its file was registered", lateTestMethod)
+		}
+		q := "." + lateTestPackage + ".RekeyRequest"
+		registerTestFile(t, &descriptorpb.FileDescriptorProto{
+			Name:    proto.String("qrdbtest/sogatelate/v1/late.proto"),
+			Package: proto.String(lateTestPackage),
+			MessageType: []*descriptorpb.DescriptorProto{{
+				Name:  proto.String("RekeyRequest"),
+				Field: []*descriptorpb.FieldDescriptorProto{stringField("so_pin", 1)},
+			}},
+			Service: []*descriptorpb.ServiceDescriptorProto{{
+				Name:   proto.String("LateService"),
+				Method: []*descriptorpb.MethodDescriptorProto{soMethodProto("Rekey", q, q, false)},
+			}},
+		})
+	})
+	if got := descriptorPermission(lateTestMethod); got != permission.SealRekey {
+		t.Fatalf("descriptorPermission(%s) = %q, want %q", lateTestMethod, got, permission.SealRekey)
+	}
+	var called atomic.Bool
+	module := &grpcOnlyModule{
+		descs: []*grpc.ServiceDesc{{
+			ServiceName: lateTestPackage + ".LateService",
+			HandlerType: (*any)(nil),
+			Methods: []grpc.MethodDesc{{
+				MethodName: "Rekey",
+				Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+					called.Store(true)
+					return nil, nil
+				},
+			}},
+		}},
+		publicMethods: []string{lateTestMethod},
+	}
+	requirePanicNames(t, newServerPanic(t, module), lateTestMethod, string(permission.SealRekey), "Security Officer")
+}
+
+// TestDerivedQUICInvalidPINCarrierPanics: an SO-gated method whose request
+// has no so_pin, a non-string so_pin or a repeated so_pin could never
+// present a PIN on QUIC; construction refuses it and names the method and
+// its request message (#2528 finding 3).
+func TestDerivedQUICInvalidPINCarrierPanics(t *testing.T) {
+	registerGateTestFile(t)
+	for _, tc := range []struct{ method, request string }{
+		{"NoPin", "NoPinRequest"},
+		{"NumberPin", "NumberPinRequest"},
+		{"RepeatedPin", "RepeatedPinRequest"},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			var called atomic.Bool
+			module := &grpcOnlyModule{descs: []*grpc.ServiceDesc{gateTestUnaryDesc(t, tc.method, tc.request, &called, nil)}}
+			requirePanicNames(t, newServerPanic(t, module),
+				gateTestMethod(tc.method), gateTestPackage+"."+tc.request, soPINField, string(permission.SealRekey))
+		})
+	}
+	t.Run("proto3 optional so_pin registers", func(t *testing.T) {
+		var called atomic.Bool
+		module := &grpcOnlyModule{descs: []*grpc.ServiceDesc{gateTestUnaryDesc(t, "OptionalPin", "OptionalPinRequest", &called, nil)}}
+		if r := newServerPanic(t, module); r != nil {
+			t.Fatalf("NewServer panicked on a proto3 optional so_pin: %v", r)
+		}
+	})
+}
+
+// TestSOPINFromMessageHonoursOneof: proto.Unmarshal clears so_pin when a
+// later field sets another member of its oneof, so the scan yields no PIN
+// then, and the PIN when so_pin is the last member set (#2528 finding 2).
+func TestSOPINFromMessageHonoursOneof(t *testing.T) {
+	registerGateTestFile(t)
+	desc := gateTestMessage(t, "OneofPinRequest").Descriptor()
+	pin := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), soTestPIN)
+	token := protowire.AppendString(protowire.AppendTag(nil, 2, protowire.BytesType), "t")
+	cases := []struct {
+		name    string
+		payload []byte
+		want    string
+	}{
+		{"pin alone", pin, soTestPIN},
+		{"sibling supersedes pin", append(append([]byte(nil), pin...), token...), ""},
+		{"pin supersedes sibling", append(append([]byte(nil), token...), pin...), soTestPIN},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := string(soPINFromMessage(desc, tc.payload))
+			decoded := dynamicpb.NewMessage(desc)
+			if err := proto.Unmarshal(tc.payload, decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if inRequest := decoded.Get(desc.Fields().ByName(soPINField)).String(); got != inRequest || got != tc.want {
+				t.Fatalf("scanned PIN %q, decoded request PIN %q, want %q", got, inRequest, tc.want)
+			}
+		})
+	}
+	optional := gateTestMessage(t, "OptionalPinRequest").Descriptor()
+	if got := string(soPINFromMessage(optional, pin)); got != soTestPIN {
+		t.Fatalf("proto3 optional so_pin scanned as %q, want %q", got, soTestPIN)
+	}
+}
+
+// TestDerivedQUICOneofSiblingSupersedesPIN: over QUIC, an officer whose
+// request sets so_pin and then its oneof sibling presents no PIN in the
+// decoded request, and the gate refuses it before the handler runs (#2528
+// finding 2).
+func TestDerivedQUICOneofSiblingSupersedesPIN(t *testing.T) {
+	registerGateTestFile(t)
+	officer := authtest.SOIdentity(soTestTenant, "officer")
+	pin := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), soTestPIN)
+	token := protowire.AppendString(protowire.AppendTag(nil, 2, protowire.BytesType), "t")
+	cases := []struct {
+		name    string
+		payload []byte
+		status  uint16
+		served  bool
+	}{
+		{"pin is served", pin, wire.StatusOK, true},
+		{"sibling after pin is refused", append(append([]byte(nil), pin...), token...), wire.StatusUnauthenticated, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var called atomic.Bool
+			var decoded atomic.Value
+			module := &grpcOnlyModule{descs: []*grpc.ServiceDesc{gateTestUnaryDesc(t, "OneofPin", "OneofPinRequest", &called, &decoded)}}
+			f := newSOFixture(t, true, WithServiceModules([]apimodule.ServiceModule{module}))
+			f.caller.Set(officer)
+			status, _ := credentialE2ERoundTrip(t, f.addr, f.clientCfg, gateTestMethod("OneofPin"), tc.payload)
+			if status != tc.status {
+				t.Fatalf("status = %s, want %s", wire.StatusName(status), wire.StatusName(tc.status))
+			}
+			if called.Load() != tc.served {
+				t.Fatalf("handler reached = %v, want %v", called.Load(), tc.served)
+			}
+			if tc.served && decoded.Load() != soTestPIN {
+				t.Fatalf("handler decoded so_pin %v, want the verified PIN", decoded.Load())
+			}
+		})
+	}
+}
+
+// TestDerivedQUICStreamSOGate: a server-streaming method whose descriptor
+// permission is SO-gated keeps the gate on QUIC: a public declaration fails
+// construction, an officer with a valid PIN is served, and a missing PIN or
+// a non-SO caller is refused before the stream handler runs (#2528
+// finding 4).
+func TestDerivedQUICStreamSOGate(t *testing.T) {
+	registerGateTestFile(t)
+	method := gateTestMethod("Watch")
+	t.Run("public declaration panics", func(t *testing.T) {
+		var called atomic.Bool
+		module := &grpcOnlyModule{descs: []*grpc.ServiceDesc{gateTestStreamDesc(t, &called)}, publicMethods: []string{method}}
+		requirePanicNames(t, newServerPanic(t, module), method, string(permission.SealRekey), "Security Officer")
+	})
+	officer := authtest.SOIdentity(soTestTenant, "officer")
+	token := authtest.GrantedNonSOIdentity(soTestTenant, "token", permission.SealRekey)
+	cases := []struct {
+		name   string
+		caller *auth.Identity
+		pin    string
+		status uint16
+		served bool
+	}{
+		{"officer with PIN is served", officer, soTestPIN, wire.StatusOK, true},
+		{"officer without PIN is refused", officer, "", wire.StatusUnauthenticated, false},
+		{"officer with wrong PIN is refused", officer, "wrong", wire.StatusUnauthenticated, false},
+		{"authorized non-SO caller is refused", token, soTestPIN, wire.StatusPermissionDenied, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var called atomic.Bool
+			module := &grpcOnlyModule{descs: []*grpc.ServiceDesc{gateTestStreamDesc(t, &called)}}
+			f := newSOFixture(t, true, WithServiceModules([]apimodule.ServiceModule{module}))
+			f.caller.Set(tc.caller)
+			status, _ := credentialE2ERoundTrip(t, f.addr, f.clientCfg, method, pinRequestPayload(t, tc.pin))
+			if status != tc.status {
+				t.Fatalf("status = %s, want %s", wire.StatusName(status), wire.StatusName(tc.status))
+			}
+			if called.Load() != tc.served {
+				t.Fatalf("stream handler reached = %v, want %v", called.Load(), tc.served)
+			}
+		})
+	}
+}
