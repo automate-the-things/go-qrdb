@@ -137,6 +137,67 @@ func TestImpliedGrant_ScopePermissionsAreNotWidened(t *testing.T) {
 	}
 }
 
+// policyDecorated returns a wrap for impliedFixture that puts policies in
+// front of the RBAC authorizer.
+func policyDecorated(t *testing.T, policies ...*abac.Policy) func(auth.Authorizer) auth.Authorizer {
+	return func(inner auth.Authorizer) auth.Authorizer {
+		authz, err := abac.Decorate(inner, abac.WithPolicies(policies))
+		if err != nil {
+			t.Fatalf("abac.Decorate: %v", err)
+		}
+		return authz
+	}
+}
+
+// acmePolicy returns an acme policy, for any subject, with one rule of
+// effect over resource:action.
+func acmePolicy(name string, effect abac.Effect, perm permission.Permission) *abac.Policy {
+	return &abac.Policy{
+		APIVersion: "abac.qrdb.io/v1",
+		Kind:       abac.PolicyKind,
+		Metadata:   abac.PolicyMetadata{Name: name, Tenant: "acme"},
+		Spec: abac.PolicySpec{
+			Subjects: abac.SubjectSelector{Any: true},
+			Rules: []abac.Rule{{
+				Name: name, Effect: effect,
+				Resources: []string{permission.Resource(perm)}, Actions: []string{permission.Action(perm)},
+			}},
+		},
+	}
+}
+
+// A provisioner whose users:create only an ABAC allow admits, with no role
+// granting it and no policy on admin:capabilities, reads the capability
+// report as a role holder does, so the Go SDK still sends its pending-user
+// TTL (review finding #2529). An explicit denial of the report stays final,
+// and a delegated or token identity is not widened by the policy.
+func TestImpliedGrant_ABACOnlyProvisionerReadsCapabilities(t *testing.T) {
+	m, _ := impliedFixture(t, policyDecorated(t, acmePolicy("abac-provisioner", abac.EffectAllow, permission.UsersCreate)))
+	prov := &auth.Identity{Subject: "prov", TenantID: "acme"}
+	if err := enforcedAndAnswered(t, m, prov, permission.UsersCreate); err != nil {
+		t.Fatalf("ABAC-allowed users:create refused: %v", err)
+	}
+	if err := enforcedAndAnswered(t, m, prov, permission.AdminCapabilities); err != nil {
+		t.Fatalf("ABAC-only provisioner, admin:capabilities refused: %v", err)
+	}
+	// One-way, and confined to admin:capabilities.
+	if err := enforcedAndAnswered(t, m, prov, permission.AdminStatus); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("ABAC-only provisioner, admin:status = %v; want ErrUnauthorized", err)
+	}
+	scoped := &auth.Identity{Subject: "svc", TenantID: "acme", ScopePermissions: []string{string(permission.UsersCreate)}}
+	if err := enforcedAndAnswered(t, m, scoped, permission.AdminCapabilities); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("scoped identity under an ABAC users:create allow, admin:capabilities = %v; want ErrUnauthorized", err)
+	}
+
+	denied, _ := impliedFixture(t, policyDecorated(t,
+		acmePolicy("abac-provisioner", abac.EffectAllow, permission.UsersCreate),
+		acmePolicy("no-capabilities", abac.EffectDeny, permission.AdminCapabilities)))
+	var policyDenied *abac.PolicyDeniedError
+	if err := enforcedAndAnswered(t, denied, prov, permission.AdminCapabilities); !errors.As(err, &policyDenied) {
+		t.Fatalf("ABAC-only provisioner under a report denial = %v; want *abac.PolicyDeniedError", err)
+	}
+}
+
 // failingResolve is a role store whose permission resolution fails.
 type failingResolve struct {
 	role.RoleServicer
