@@ -165,3 +165,24 @@ func TestTombstone_DeletionTombstoneIsRetired(t *testing.T) {
 	assert.Equal(t, TombstoneRetired, legacy.State)
 	assert.False(t, legacy.Undone())
 }
+
+// TestUndoAvailable_ReportsTheGate pins UndoAvailable's three answers: a
+// service built without the activation check says the undo is not wired
+// (so an undo would retire the id), and a wired check's answer is passed
+// through as it is, nil while the feature is active.
+func TestUndoAvailable_ReportsTheGate(t *testing.T) {
+	store := seal.NewMemoryBackend()
+	svc, _ := newTestServiceWithStore(t, store)
+
+	err := svc.UndoAvailable()
+	var notWired *UndoNotWiredError
+	require.ErrorAs(t, err, &notWired)
+	assert.Contains(t, err.Error(), "not wired")
+	assert.Contains(t, err.Error(), "retires the id")
+
+	WithTenantUndoGate(func() error { return errUndoInactive })(svc)
+	assert.ErrorIs(t, svc.UndoAvailable(), errUndoInactive)
+
+	WithTenantUndoGate(undoActive)(svc)
+	assert.NoError(t, svc.UndoAvailable())
+}
