@@ -118,6 +118,14 @@ func (it *pebbleIterator) sealedAfterCopy(vals ...[]byte) error {
 // so whether a key lies in a range) is not revealed across the seal.
 func (it *pebbleIterator) moved(ok bool) bool {
 	if !ok {
+		// A positioning call that failed on a read leaves the cause in the
+		// Pebble iterator's error; end-of-iteration leaves it nil. Record it
+		// now, so Error reports it ahead of a seal or a store Close that
+		// comes later -- either would otherwise be the answer, and the read
+		// error that actually stopped the iterator would be lost.
+		if err := it.iter.Error(); err != nil {
+			it.recordErr(err)
+		}
 		return false
 	}
 	if err := it.sealedAfterCopy(); err != nil {
@@ -248,7 +256,7 @@ func (it *pebbleIterator) Value() []byte {
 	}
 	v, err := it.iter.ValueAndErr()
 	if err != nil {
-		it.err = err
+		it.recordErr(err)
 		return nil
 	}
 	out := make([]byte, len(v))
@@ -261,17 +269,42 @@ func (it *pebbleIterator) Value() []byte {
 	return out
 }
 
+// recordErr keeps err as the iterator's error unless one is already recorded:
+// Error reports the first failure, not the last.
+func (it *pebbleIterator) recordErr(err error) {
+	if it.err == nil {
+		it.err = err
+	}
+}
+
 // Error returns any accumulated error encountered during iteration, or the
-// error that prevented iterator creation.
+// error that prevented iterator creation. It reports the first error
+// recorded: neither a store Close that releases the iterator afterwards
+// (*storage.ClosedError) nor a barrier that seals afterwards (*SealedError)
+// masks it. An iterator records at most one of a read error and a seal, since
+// either makes it unusable, so whichever it holds is the first; only an
+// iterator holding neither asks the barrier again.
 func (it *pebbleIterator) Error() error {
+	// it.err is read only after enter: the store's Close records the Pebble
+	// iterator's error into it under the gate's write lock, so a read before
+	// the gate races that write. enter's read lock orders this read after a
+	// Close it observed, in both branches.
 	if !it.enter() {
-		// The store's Close released the iterator under it.
+		// The store's Close released the iterator under it. A read error
+		// recorded first -- by this iterator or by the release -- is the
+		// answer, ahead of the seal and the closed store.
+		if it.err != nil {
+			return &storage.IteratorError{Err: it.err}
+		}
 		if it.sealed != nil {
 			return it.sealed
 		}
 		return &storage.ClosedError{}
 	}
 	defer it.leave()
+	if it.err != nil {
+		return &storage.IteratorError{Err: it.err}
+	}
 	if it.sealed == nil && it.iter != nil && !it.closed.Load() {
 		if err := it.readable(); err != nil {
 			it.sealed = err
@@ -279,9 +312,6 @@ func (it *pebbleIterator) Error() error {
 	}
 	if it.sealed != nil {
 		return it.sealed
-	}
-	if it.err != nil {
-		return &storage.IteratorError{Err: it.err}
 	}
 	if it.iter == nil {
 		return nil

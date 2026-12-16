@@ -24,6 +24,19 @@ type Source interface {
 	CurrentRevision() int64
 }
 
+// RevisionRefresher is a Source whose CurrentRevision is a cached sample of a
+// remote store's revision. The shipper's poll calls RefreshRevision every
+// PollInterval, so the sample keeps moving when the stream stalls: lag is
+// then measured against the source, not against what the stream delivered.
+// A failed sample is reported in Status.LastError, and a sample older than
+// MaxLag makes Status.WithinBound false.
+type RevisionRefresher interface {
+	RefreshRevision(ctx context.Context) error
+}
+
+// defaultSampleTimeout bounds one RefreshRevision call when MaxLag is unset.
+const defaultSampleTimeout = 5 * time.Second
+
 // HubSource is a Source over a store's watch hub and the history replayer
 // attached to it (watch.Hub.SetHistory), confined to Prefix.
 type HubSource struct {
@@ -54,7 +67,8 @@ type Config struct {
 	Source Source
 
 	// Store is the replica's store, written by the shipper only; clients
-	// read it through NewReplica(Store). Required.
+	// use it through Shipper.Replica, the view Promote makes writable.
+	// Required.
 	Store kvstore.KVStore
 
 	// SourcePrefix is stripped from each source key, and TargetPrefix put in
@@ -76,7 +90,9 @@ type Config struct {
 	EpochKey string
 
 	// MaxLag is the configured lag bound: Status reports WithinBound while
-	// the oldest unapplied change is younger than it. Zero means no bound.
+	// the oldest unapplied change is younger than it and, for a
+	// RevisionRefresher source, the last successful source revision sample
+	// is too. Zero means no bound.
 	MaxLag time.Duration
 
 	// PollInterval is how often Run samples the source revision for lag
@@ -108,11 +124,14 @@ type Status struct {
 	OldestUnappliedAge time.Duration
 	// MaxLag echoes Config.MaxLag.
 	MaxLag time.Duration
-	// WithinBound is false only when MaxLag is set and exceeded.
+	// WithinBound is false only when MaxLag is set and exceeded: by
+	// OldestUnappliedAge, or, for a RevisionRefresher source, by the time
+	// since the source revision was last sampled.
 	WithinBound bool
 	// Streaming is true while a source stream is open.
 	Streaming bool
-	// LastError is the last stream or apply error, empty if none.
+	// LastError is the last source revision sample's error while sampling
+	// fails, else the last stream or apply error; empty if none.
 	LastError string
 	// Epoch is the replica's fencing epoch: 0 until it is promoted, then the
 	// promotion's epoch.
@@ -159,6 +178,11 @@ type Shipper struct {
 	lastErr   error
 	refused   int64  // shipped keys skipped as replica state keys
 	lastRef   string // the last of them
+
+	// The source revision samples of a RevisionRefresher source.
+	sampling  bool      // the poll samples the source
+	sampledAt time.Time // the last successful sample, or when sampling began
+	sampleErr error     // the last sample's error, nil once one succeeds
 }
 
 // NewShipper validates cfg and loads the persisted position from the store.
@@ -243,7 +267,15 @@ func (s *Shipper) Status() Status {
 	if s.cfg.MaxLag > 0 && st.OldestUnappliedAge > s.cfg.MaxLag {
 		st.WithinBound = false
 	}
-	if s.lastErr != nil {
+	// A source revision not sampled within MaxLag is no measure of the lag:
+	// the source may have moved on unseen.
+	if s.sampling && s.cfg.MaxLag > 0 && s.cfg.Now().Sub(s.sampledAt) > s.cfg.MaxLag {
+		st.WithinBound = false
+	}
+	switch {
+	case s.sampleErr != nil:
+		st.LastError = s.sampleErr.Error()
+	case s.lastErr != nil:
 		st.LastError = s.lastErr.Error()
 	}
 	return st
@@ -356,8 +388,9 @@ type Promotion struct {
 //
 // epoch must be above both the source's epoch (Config.Epoch) and the
 // replica's current one, so a second promote with the same or a lower epoch
-// is refused with a FenceError. Fencing the old source itself is a matter
-// of raising its Fence to epoch.
+// is refused with a FenceError. Promote does not fence the old source: the
+// caller raises the Fence its writers share to epoch, or disables source
+// writes that bypass a Fence, before letting clients write the replica.
 func (s *Shipper) Promote(ctx context.Context, epoch int64) (Promotion, error) {
 	s.fence.mu.Lock()
 	defer s.fence.mu.Unlock()
@@ -390,6 +423,14 @@ func (s *Shipper) Replica() *Replica {
 // poll samples the source revision so lag is seen while the stream is quiet
 // or stalled.
 func (s *Shipper) poll(ctx context.Context, stop <-chan struct{}) {
+	refresher, _ := s.cfg.Source.(RevisionRefresher)
+	if refresher != nil {
+		s.mu.Lock()
+		if !s.sampling {
+			s.sampling, s.sampledAt = true, s.cfg.Now()
+		}
+		s.mu.Unlock()
+	}
 	t := time.NewTicker(s.cfg.PollInterval)
 	defer t.Stop()
 	for {
@@ -399,9 +440,34 @@ func (s *Shipper) poll(ctx context.Context, stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
+			if refresher != nil {
+				s.sample(ctx, refresher)
+			}
 			s.observe(s.cfg.Source.CurrentRevision())
 		}
 	}
+}
+
+// sample refreshes a remote source's revision and records the outcome.
+func (s *Shipper) sample(ctx context.Context, r RevisionRefresher) {
+	timeout := s.cfg.MaxLag
+	if timeout <= 0 {
+		timeout = defaultSampleTimeout
+	}
+	sctx, cancel := context.WithTimeout(ctx, timeout)
+	err := r.RefreshRevision(sctx)
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.sampleErr = fmt.Errorf("qrdb/replica: sample source revision: %w", err)
+		return
+	}
+	s.sampleErr = nil
+	s.sampledAt = s.cfg.Now()
 }
 
 // stream opens one source stream after the persisted position and applies

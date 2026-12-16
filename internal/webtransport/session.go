@@ -48,9 +48,10 @@ type Session struct {
 	applicationProtocol string
 	flowControlEnabled  bool
 
-	ctx      context.Context
-	closeMx  sync.Mutex
-	closeErr error // not nil once the session is closed
+	ctx       context.Context
+	ctxCancel context.CancelFunc // run by the CONNECT stream loops as they end
+	closeMx   sync.Mutex
+	closeErr  error // not nil once the session is closed
 
 	capsuleQueueMx      sync.Mutex
 	capsuleQueue        []capsule
@@ -82,6 +83,23 @@ func newSession(
 	applicationProtocol string,
 	fc sessionFlowControl,
 ) *Session {
+	c := newUnstartedSession(ctx, sessionID, conn, str, applicationProtocol, fc)
+	c.start()
+	return c
+}
+
+// newUnstartedSession returns a session whose CONNECT stream loops do not run
+// yet: it accepts the peer's streams, and queues capsules, until start. The
+// server adds it to the session manager before the 200 is sent, when writes
+// to the stream still fail.
+func newUnstartedSession(
+	ctx context.Context,
+	sessionID sessionID,
+	conn *quic.Conn,
+	str http3Stream,
+	applicationProtocol string,
+	fc sessionFlowControl,
+) *Session {
 	ctx, ctxCancel := context.WithCancel(ctx)
 	c := &Session{
 		sessionID:           sessionID,
@@ -90,6 +108,7 @@ func newSession(
 		applicationProtocol: applicationProtocol,
 		flowControlEnabled:  fc.Enabled,
 		ctx:                 ctx,
+		ctxCancel:           ctxCancel,
 		capsuleQueueUpdated: make(chan struct{}, 1),
 	}
 	if fc.Enabled {
@@ -134,16 +153,20 @@ func newSession(
 		c.outgoingDataFC,
 		c.queueCapsule,
 	)
-
-	go func() {
-		defer ctxCancel()
-		c.readFromConnectStream()
-	}()
-	go func() {
-		defer ctxCancel()
-		c.writeToConnectStream()
-	}()
 	return c
+}
+
+// start runs the session's CONNECT stream reader and writer; the session's
+// context ends when either does.
+func (s *Session) start() {
+	go func() {
+		defer s.ctxCancel()
+		s.readFromConnectStream()
+	}()
+	go func() {
+		defer s.ctxCancel()
+		s.writeToConnectStream()
+	}()
 }
 
 func (s *Session) readFromConnectStream() {
@@ -379,6 +402,20 @@ func (s *Session) addIncomingUniStream(qstr *quic.ReceiveStream, streamHeaderLen
 	}
 }
 
+// addRejectedStreams counts bidi and uni streams the peer opened for this
+// session that were refused before it was established. A count past the
+// session's stream limit closes it with WT_FLOW_CONTROL_ERROR, as the stream
+// past the limit would have.
+func (s *Session) addRejectedStreams(bidi, uni uint64) {
+	if err := s.incomingStreams.addRejected(bidi); err != nil {
+		s.closeWithError(err, nil)
+		return
+	}
+	if err := s.incomingUniStreams.addRejected(uni); err != nil {
+		s.closeWithError(err, nil)
+	}
+}
+
 // Context returns a context that is closed when the session is closed.
 func (s *Session) Context() context.Context {
 	return s.ctx
@@ -504,6 +541,17 @@ func (s *Session) SendDatagram(b []byte) error {
 
 func (s *Session) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	return s.str.ReceiveDatagram(ctx)
+}
+
+// closed reports whether markClosed has run. Every close path runs it
+// before the CONNECT stream's FIN or WT_CLOSE_SESSION is queued and before
+// the context ends (which makes the session manager forget the session), so
+// a peer that has seen the session end and then opens a stream for it always
+// finds the session closed here, however far the teardown has got.
+func (s *Session) closed() bool {
+	s.closeMx.Lock()
+	defer s.closeMx.Unlock()
+	return s.closeErr != nil
 }
 
 // markClosed records closeErr and closes the stream maps. It reports false
