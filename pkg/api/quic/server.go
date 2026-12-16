@@ -111,13 +111,13 @@ type Server struct {
 	replicatedAudit   *service.OptInAuditLogger
 
 	// soGate is the SO dual-factor gate; nil leaves it off. See WithSOGate.
-	soGate            *authmw.SOGate
+	soGate *authmw.SOGate
 	// moduleSOPINCarriers is soPINCarriers for derived module methods: the
 	// request descriptor of each SO-gated method a module registers, keyed
 	// by its full gRPC method name. Filled once at construction by
 	// moduleGRPCRegistrar; read-only after.
 	moduleSOPINCarriers map[string]protoreflect.MessageDescriptor
-	sealedWindowProbe sealedWindowProbe
+	sealedWindowProbe   sealedWindowProbe
 	// sealedWindowListener is the boot-time sealed-window listener's probe,
 	// and selects that listener's gate. Nil for a regular listener.
 	sealedWindowListener sealedwindow.ListenerProbe
