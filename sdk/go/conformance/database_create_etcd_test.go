@@ -15,11 +15,14 @@
 package conformance
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -40,7 +43,7 @@ func seedDatabaseCreateIdentity(t *testing.T, n *node.Node) (roleID string) {
 	r, err := svc.Role.CreateRole(ctx, &role.CreateRoleRequest{
 		Name:        "conformance-db-create",
 		TenantID:    tenantid.System,
-		Permissions: []permission.Permission{permission.DatabasesCreate, permission.AdminHealth, permission.AdminStatus},
+		Permissions: []permission.Permission{permission.DatabasesCreate, permission.DatabasesCreateRaft, permission.AdminHealth, permission.AdminStatus},
 	})
 	if err != nil {
 		t.Fatalf("create role: %v", err)
@@ -95,8 +98,10 @@ func TestDatabaseCreate_WithEtcd_EveryTransport(t *testing.T) {
 			}
 
 			info, err := client.Database().CreateDatabase(ctx, transport.CreateDatabaseRequest{
-				Name:    "etcd-" + string(tk),
-				Backend: "memory",
+				Name: "etcd-" + string(tk),
+				// raft: the etcd protocol serves only a raft-backed
+				// database, and create refuses it on any other backend.
+				Backend: "raft",
 				Protocol: transport.ProtocolConfig{
 					Etcd: &transport.EtcdProtocolConfig{
 						Enabled:    true,
@@ -104,6 +109,13 @@ func TestDatabaseCreate_WithEtcd_EveryTransport(t *testing.T) {
 					},
 				},
 			})
+			if !capabilities.Has("etcd") {
+				// A build without qrdb_etcd must refuse the etcd block with
+				// a typed capability refusal on every transport, never
+				// accept it and drop it.
+				assertEtcdNotCompiledRefusal(t, tk, err)
+				return
+			}
 			if err != nil {
 				t.Fatalf("%s: CreateDatabase with etcd: %v", tk, err)
 			}
@@ -117,5 +129,17 @@ func TestDatabaseCreate_WithEtcd_EveryTransport(t *testing.T) {
 				t.Fatalf("%s: etcd listen addr = %q, want %q", tk, info.Protocol.Etcd.ListenAddr, "127.0.0.1:0")
 			}
 		})
+	}
+}
+
+// assertEtcdNotCompiledRefusal requires the typed refusal a build without the
+// qrdb_etcd tag gives an etcd block: transport.CapabilityUnsupportedError
+// across a listener, the service's own CapabilityUnsupportedError in process.
+func assertEtcdNotCompiledRefusal(t *testing.T, tk transportKind, err error) {
+	t.Helper()
+	var remote *transport.CapabilityUnsupportedError
+	var local *service.CapabilityUnsupportedError
+	if !errors.As(err, &remote) && !errors.As(err, &local) {
+		t.Fatalf("%s: CreateDatabase with etcd on a build without qrdb_etcd = %v, want a typed capability refusal", tk, err)
 	}
 }

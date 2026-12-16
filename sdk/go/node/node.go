@@ -130,6 +130,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -218,6 +219,17 @@ func WithAuthenticators(position auth.ChainPosition, authenticators ...auth.Auth
 // The in-process embedded transport has no peer and is not gated.
 func WithPeerAttestationGate(gate *middleware.PeerAttestationGate) NodeOption {
 	return func(o *nodeOptions) { o.peerAttestation = gate }
+}
+
+// WithJoinAttestation makes the node's feature gate admit a replica to any
+// of its Raft groups only on a node with fresh, passing attestation (SPEC row
+// ephemeral-replica-join): every path that adds a replica asks the gate
+// first, and a refusal (joinattest.ErrRefused) adds nothing. qrdb owns only
+// this seam; the verifier is go-xkms's. Build the gate with joinattest.New
+// (sdk.NewJoinAttestationGate). A node with no Raft transport adds no
+// replica of another node and asks nothing.
+func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
+	return func(o *nodeOptions) { o.joinAttestation = gate }
 }
 
 // WithRateLimitPolicies installs the single-source per-permission request
@@ -315,6 +327,49 @@ func bindReplicaStorage(f ReplicaStorageFactory, encryptor *atrest.Encryptor) st
 
 func WithReplicaStorageFactory(f ReplicaStorageFactory) NodeOption {
 	return func(o *nodeOptions) { o.replicaStorageFactory = f }
+}
+
+// WithObjectStorage supplies the opener a standalone node's database manager
+// uses for a `backend: objstore` database with an Objstore block of its own
+// (one with no block lives in the node's configured provider and opens
+// through a database.ObjstoreOpener, row #1862). The SDK node does not link
+// the object-storage engine itself, so an embedder that wants it passes
+// objstoredb.Open (pkg/database/objstoredb). Without it such a database is
+// refused with *database.ObjectStorageNotWiredError, and an opener whose
+// store does not implement storage.Reclaimer with
+// *database.ObjectStorageNotReclaimableError; a sealed node refuses
+// such a database with *database.SealedNodeBackendError either way (one with
+// no block is served from the node's provider under the node barrier).
+func WithObjectStorage(open database.ObjectStorageOpener) NodeOption {
+	return func(o *nodeOptions) { o.objectStorage = open }
+}
+
+// WithObjectStorageValidator supplies the settings validator the standalone
+// database manager runs on a database's Objstore block before the catalog
+// write (pkg/database/objstoredb.ValidateSettings refuses an inline
+// credential). Without it a database with an Objstore block is refused with
+// *database.ObjectStorageNotWiredError.
+func WithObjectStorageValidator(validate database.ObjectStorageSettingsValidator) NodeOption {
+	return func(o *nodeOptions) { o.objectStorageValidate = validate }
+}
+
+// WithObjectStorageNamespace supplies the namespacer the standalone database
+// manager uses to tell whether a dropped object-storage database's namespace
+// is the one a re-created database of its name holds
+// (pkg/database/objstoredb.Namespace). Without it such a namespace release is
+// kept pending, never guessed.
+func WithObjectStorageNamespace(ns database.ObjectStorageNamespacer) NodeOption {
+	return func(o *nodeOptions) { o.objectStorageNamespace = ns }
+}
+
+// WithObjectStorageMarkerCheck supplies the owner-marker check the standalone
+// database manager runs before it releases a dropped object-storage
+// database's namespace (pkg/database/objstoredb.OwnerMarkerHeld). Without it
+// the release cannot be shown safe, so the drop's owner marker, release entry
+// and catalog claim stay and the name cannot be created again on that
+// namespace.
+func WithObjectStorageMarkerCheck(check database.ObjectStorageMarkerCheck) NodeOption {
+	return func(o *nodeOptions) { o.objectStorageCheck = check }
 }
 
 // WithDEKProvider replaces the software tenant DEK keyring with a composer's
@@ -529,8 +584,13 @@ type nodeOptions struct {
 	backupSinkSet           bool // WithBackupSink was applied, nil sink included
 	storageFactory          server.StorageFactory
 	replicaStorageFactory   ReplicaStorageFactory
+	objectStorage           database.ObjectStorageOpener
+	objectStorageValidate   database.ObjectStorageSettingsValidator
+	objectStorageNamespace  database.ObjectStorageNamespacer
+	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
 	credentialRotation      credentials.RotationValueSource
+	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
@@ -590,6 +650,10 @@ type nodeOptions struct {
 	// peerAttestation is the attested-caller gate installed on every network
 	// transport's auth middleware. See WithPeerAttestationGate.
 	peerAttestation *middleware.PeerAttestationGate
+
+	// joinAttestation is the fresh-attestation check the feature gate runs
+	// before admitting a replica. See WithJoinAttestation.
+	joinAttestation *joinattest.Gate
 
 	// rateLimitPolicies and rateLimiter carry the embedder's request-
 	// throttling configuration into wiring.AuthMiddlewareConfig. See
@@ -1451,6 +1515,10 @@ type Node struct {
 	// constructor to wireClientAndServer.
 	peerAttestation *middleware.PeerAttestationGate
 
+	// joinAttestation carries WithJoinAttestation from the node constructor
+	// to the feature gate (raftbackend.NewFeatureGate).
+	joinAttestation *joinattest.Gate
+
 	// trustPool is the dynamic client-auth trust pool (pkg/clienttrust)
 	// wireClientAndServer builds, exactly once, and wires onto BOTH the
 	// auth.IssuerVerifier the mTLS authenticator and on-behalf forwarding
@@ -1560,6 +1628,23 @@ type Node struct {
 	// consult it after Unseal completes (nodeOptions is a local variable in the
 	// constructor).
 	tenantIsolation bool
+
+	// objectStorage is the WithObjectStorage opener, copied from nodeOptions
+	// so the standalone database manager's factory can open a
+	// `backend: objstore` database; nil refuses one.
+	objectStorage database.ObjectStorageOpener
+
+	// objectStorageValidate is the WithObjectStorageValidator validator,
+	// copied from nodeOptions; nil refuses an Objstore block.
+	objectStorageValidate database.ObjectStorageSettingsValidator
+
+	// objectStorageNamespace is the WithObjectStorageNamespace namespacer,
+	// copied from nodeOptions; nil keeps a re-created name's release pending.
+	objectStorageNamespace database.ObjectStorageNamespacer
+
+	// objectStorageCheck is the WithObjectStorageMarkerCheck check, copied
+	// from nodeOptions; nil keeps a dropped namespace's release pending.
+	objectStorageCheck database.ObjectStorageMarkerCheck
 
 	// watchHubOpts configures every watch hub this node builds, its own and
 	// its tenants': watch.buffer_size and the one watch.max_watchers limit
@@ -2168,6 +2253,11 @@ func (n *Node) startLeaseExpiryStandalone(lr *lease.Lessor, leaseSvc service.Lea
 // (standaloneDatabaseDefaults), as the daemon's does.
 func (n *Node) newStandaloneDatabaseManager(dataDir string, cfg *qrdbconfig.Config) *database.Manager {
 	dbManager := database.NewManager(n.logger, dataDir, database.WithDefaults(standaloneDatabaseDefaults(cfg)),
+		database.WithSealedNode(cfg.Seal.Enabled),
+		database.WithBackendFactory(database.NewEmbeddedBackendFactory(database.WithObjectStorage(n.objectStorage),
+			database.WithObjectStorageValidator(n.objectStorageValidate),
+			database.WithObjectStorageNamespace(n.objectStorageNamespace),
+			database.WithObjectStorageMarkerCheck(n.objectStorageCheck))),
 		n.databaseObjstoreOpener(dataDir, cfg))
 	n.dbManager = dbManager
 	return dbManager
@@ -2628,7 +2718,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir)
+	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir, n.joinAttestation)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -3424,6 +3514,15 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err := checkNodeObjstoreConfig(cfg, true); err != nil {
 		return nil, err
 	}
+	// A binary that lacks a feature this data directory has seen activated
+	// refuses it here, read-only and before anything is opened or claimed,
+	// with *featuregate.UnsupportedFeatureError naming the feature (owner
+	// decision QR-4c Q6, ruling 1888; rolling-upgrades clause (4)).
+	if cfg.Raft.DataDir != "" {
+		if err := featuregate.CheckLedger(cfg.Raft.DataDir); err != nil {
+			return nil, err
+		}
+	}
 
 	// Seal disabled: the store opens on this call, so a data directory that
 	// holds another backend's node store is refused, read-only, before the
@@ -3465,6 +3564,10 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		identityHydrator:          nOpts.identityHydrator,
 		contextBinder:             nOpts.contextBinder,
 		tenantIsolation:           nOpts.tenantIsolation,
+		objectStorage:             nOpts.objectStorage,
+		objectStorageValidate:     nOpts.objectStorageValidate,
+		objectStorageNamespace:    nOpts.objectStorageNamespace,
+		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
 		abacPolicies:              nOpts.abacPolicies,
@@ -3473,6 +3576,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		extraAuthenticators:       nOpts.extraAuthenticators,
 		authorizerWrapper:         nOpts.authorizerWrapper,
 		peerAttestation:           nOpts.peerAttestation,
+		joinAttestation:           nOpts.joinAttestation,
 		rateLimitPolicies:         nOpts.rateLimitPolicies,
 		rateLimiter:               nOpts.rateLimiter,
 		clusterCAKeyProvider:      nOpts.clusterCAKeyProvider,
@@ -3490,6 +3594,16 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 	if dataDir != "" {
 		if err := lifecycle.ClaimRunMode(dataDir, capabilities.ModeStandalone); err != nil {
+			return nil, err
+		}
+		// A standalone node has no cluster to activate a feature and uses
+		// every feature of its build from its first start (it runs no
+		// feature gate), so it commits each one to the activation ledger
+		// before its store opens, as a standalone qrdbd does
+		// (checkFeatureLedger): an older binary that lacks one of them then
+		// refuses this data directory above instead of reading what it
+		// cannot.
+		if err := featuregate.RecordCommitted(dataDir, featuregate.Supported()...); err != nil {
 			return nil, err
 		}
 	}
@@ -3715,6 +3829,10 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		identityHydrator:          nOpts.identityHydrator,
 		contextBinder:             nOpts.contextBinder,
 		tenantIsolation:           nOpts.tenantIsolation,
+		objectStorage:             nOpts.objectStorage,
+		objectStorageValidate:     nOpts.objectStorageValidate,
+		objectStorageNamespace:    nOpts.objectStorageNamespace,
+		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
 		abacPolicies:              nOpts.abacPolicies,
@@ -3723,6 +3841,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		extraAuthenticators:       nOpts.extraAuthenticators,
 		authorizerWrapper:         nOpts.authorizerWrapper,
 		peerAttestation:           nOpts.peerAttestation,
+		joinAttestation:           nOpts.joinAttestation,
 		rateLimitPolicies:         nOpts.rateLimitPolicies,
 		rateLimiter:               nOpts.rateLimiter,
 		clusterCAKeyProvider:      nOpts.clusterCAKeyProvider,
@@ -3833,7 +3952,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir)
+	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir, n.joinAttestation)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}
@@ -4095,6 +4214,9 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	}
 	if nOpts != nil && nOpts.credentialRotation != nil {
 		credOpts = append(credOpts, credentials.WithRotationValueSource(nOpts.credentialRotation))
+	}
+	if nOpts != nil && nOpts.credentialKeyWrapper != nil {
+		credOpts = append(credOpts, credentials.WithKeyWrapper(nOpts.credentialKeyWrapper))
 	}
 	credCoreSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: credStrategy}, nil, log, credOpts...)
@@ -4672,6 +4794,13 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		n.logger.Warn("node: node watchers failed to start",
 			slog.Any("error", err))
 	}
+	// Database catalog following, once BuildServices has opened the
+	// node's databases (this composer provisions none of its own): see
+	// lifecycle.StartCatalogWatch.
+	if err := lifecycle.StartCatalogWatch(n.background(), svcNode); err != nil && n.logger != nil {
+		n.logger.Warn("node: database catalog watch failed to start",
+			slog.Any("error", err))
+	}
 
 	// The dynamic client-auth trust pool (pkg/clienttrust) is built ONCE,
 	// here, and is BOTH the auth.IssuerVerifier the mTLS authenticator and
@@ -4765,12 +4894,15 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		// delegating tenant through a certificate that tenant's CA issued.
 		DelegatedPrincipal:  n.servicePrincipal,
 		PendingTenantAdmins: svcNode.PendingAdmins,
-		CertTargetGuard:     svcNode.CertTargets,
-		RevocationCacheTTL:  revocationTTL,
-		MTLSBindingPolicy:   bindingPolicy,
-		PeerAttestation:     n.peerAttestation,
-		RateLimitPolicies:   n.rateLimitPolicies,
-		RateLimiter:         n.rateLimiter,
+		// A pending first admin presenting its onboarded certificate
+		// completes its account on that request (go-qrdb#1851).
+		PendingAdminCompleter: svcNode,
+		CertTargetGuard:       svcNode.CertTargets,
+		RevocationCacheTTL:    revocationTTL,
+		MTLSBindingPolicy:     bindingPolicy,
+		PeerAttestation:       n.peerAttestation,
+		RateLimitPolicies:     n.rateLimitPolicies,
+		RateLimiter:           n.rateLimiter,
 		// A principal of a suspended or disabled tenant is refused.
 		TenantStatusReader: svcNode.Tenant,
 		// unix.peer_credentials: a Unix-socket caller's SO_PEERCRED uid/gid
