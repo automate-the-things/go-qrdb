@@ -16,11 +16,13 @@ package quic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	quicgo "github.com/quic-go/quic-go"
 	"google.golang.org/grpc"
@@ -233,20 +235,28 @@ func projectGRPCMethod(fullMethod string, impl any, md grpc.MethodDesc) methodHa
 // method's error. Either way the server waits for the client's
 // acknowledgement, as a unary reply does, so Stop cannot discard the tail.
 // The method's context is cancelled when the client closes or resets the
-// stream and when Stop begins, so an open stream never holds Stop's drain.
+// stream and when Stop begins, and a message write blocked on flow control
+// is woken then too, so an open stream never holds Stop's drain.
 // The returned status is the one the call ended with, for the request log.
 func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.StreamDesc) streamMethodHandler {
 	return func(ctx context.Context, stream *quicgo.Stream, requestID uint64, payload []byte) uint16 {
 		callCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		watchDone := make(chan struct{})
 		go func() {
+			defer close(watchDone)
 			select {
 			case <-stream.Context().Done():
-				cancel()
 			case <-s.stopping:
-				cancel()
 			case <-callCtx.Done():
+				return
 			}
+			cancel()
+			// A send already blocked on flow control -- a client that keeps
+			// the connection open but stopped reading -- does not watch the
+			// context. An expired write deadline wakes it, so Stop is not
+			// held for its whole grace period.
+			_ = stream.SetWriteDeadline(time.Now())
 		}()
 
 		ss := &moduleServerStream{
@@ -256,9 +266,27 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 			requestID: requestID,
 			payload:   payload,
 		}
-		if err := sd.Handler(impl, ss); err != nil {
+		err := sd.Handler(impl, ss)
+		// Settle the watcher before the call's end is written, so the
+		// deadline it may set cannot land on the terminal frame; that frame
+		// gets its own bound instead, for a client that is not reading.
+		cancel()
+		<-watchDone
+		_ = stream.SetWriteDeadline(time.Now().Add(moduleStreamEndWriteTimeout))
+		if ss.writeFailed() {
+			// A message frame failed part-way: the stream may hold a torn
+			// frame, so nothing written after it -- an error frame or a FIN
+			// -- can tell the client how the call ended. Reset instead.
+			stream.CancelWrite(moduleStreamAbortCode)
+			if err == nil {
+				return wire.StatusError
+			}
+			st, _ := mapServiceError(err)
+			return st
+		}
+		if err != nil {
 			st, body := mapServiceError(err)
-			if wErr := s.writeResponse(stream, requestID, st, body); wErr != nil {
+			if wErr := endModuleStreamWithError(stream, requestID, st, body); wErr != nil {
 				slog.Debug("quic: module stream error frame not delivered",
 					"method", fullMethod, "error", err, "write_error", wErr)
 			}
@@ -268,6 +296,43 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 		awaitStreamAck(stream)
 		return wire.StatusOK
 	}
+}
+
+// moduleStreamAbortCode is the application error code a module stream's
+// write side is reset with when the call's end cannot be delivered as a
+// frame. A reset, unlike a FIN, never reads as "every message arrived".
+const moduleStreamAbortCode quicgo.StreamErrorCode = 1
+
+// moduleStreamEndWriteTimeout bounds the write of a module stream's terminal
+// error frame: a client that stopped reading must not hold the call, and
+// with it Stop's drain, while flow control blocks the frame.
+const moduleStreamEndWriteTimeout = time.Second
+
+// moduleStreamErrorTooLargeMessage replaces an error whose frame would exceed
+// wire.MaxPayloadSize, so the call still ends with an error frame.
+const moduleStreamErrorTooLargeMessage = "error message too large for a frame"
+
+// errModuleStreamBroken refuses a send after an earlier frame write failed.
+var errModuleStreamBroken = errors.New("an earlier message frame was not written")
+
+// endModuleStreamWithError ends a module stream with the error frame
+// (st, body) and waits for the client's acknowledgement, as writeResponse
+// does. A body too large for a frame is replaced by a bounded one carrying
+// the same status. If the frame still cannot be written the write side is
+// reset: the deferred Close in handleStream would otherwise send a clean
+// FIN, and a client that already read OK frames would take the partial
+// result as complete.
+func endModuleStreamWithError(stream *quicgo.Stream, requestID uint64, st uint16, body []byte) error {
+	if len(body) > wire.MaxPayloadSize {
+		st, body = errorFrameBody(st, wire.ErrorPayload{Message: moduleStreamErrorTooLargeMessage})
+	}
+	if err := wire.WriteResponse(stream, requestID, st, body); err != nil {
+		stream.CancelWrite(moduleStreamAbortCode)
+		return err
+	}
+	_ = stream.Close()
+	awaitStreamAck(stream)
+	return nil
 }
 
 // moduleServerStream is the grpc.ServerStream a projected server-streaming
@@ -285,6 +350,16 @@ type moduleServerStream struct {
 	// than one goroutine must not interleave two frames on the stream.
 	mu       sync.Mutex
 	received bool
+	// failed records that a message frame write failed, possibly after
+	// part of the frame reached the stream.
+	failed bool
+}
+
+// writeFailed reports whether a message frame write failed.
+func (m *moduleServerStream) writeFailed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.failed
 }
 
 // Context returns the call's context: the request's authenticated context,
@@ -321,7 +396,10 @@ func (m *moduleServerStream) RecvMsg(v any) error {
 
 // SendMsg writes v as the next StatusOK frame of the call. It refuses once
 // the call's context is done -- the client is gone or the server stopping --
-// so a method that keeps sending learns to stop.
+// so a method that keeps sending learns to stop. A write already blocked on
+// flow control when that happens is woken by the stream's write deadline
+// (see projectGRPCServerStream) and fails; after a failed write every later
+// send is refused, since the stream may hold a torn frame.
 func (m *moduleServerStream) SendMsg(v any) error {
 	msg, ok := v.(proto.Message)
 	if !ok {
@@ -336,7 +414,17 @@ func (m *moduleServerStream) SendMsg(v any) error {
 	if err := m.ctx.Err(); err != nil {
 		return fmt.Errorf("quic: send %s message: %w", m.method, err)
 	}
+	if m.failed {
+		return fmt.Errorf("quic: send %s message: %w", m.method, errModuleStreamBroken)
+	}
 	if err := wire.WriteResponse(m.stream, m.requestID, wire.StatusOK, data); err != nil {
+		// Only a failed stream write can leave a torn frame; a message
+		// refused as too large wrote nothing, and the call can still end
+		// with an error frame.
+		var we *wire.WriteError
+		if errors.As(err, &we) {
+			m.failed = true
+		}
 		return fmt.Errorf("quic: send %s message: %w", m.method, err)
 	}
 	return nil

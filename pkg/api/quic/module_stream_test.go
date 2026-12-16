@@ -77,6 +77,29 @@ func streamingDesc(count int, endErr error, called *atomic.Bool) *grpc.ServiceDe
 	}
 }
 
+// handlerDesc builds a ServiceDesc whose one server-streaming method, under
+// moduleWatchMethod's identity, runs handler.
+func handlerDesc(handler func(any, grpc.ServerStream) error) *grpc.ServiceDesc {
+	return &grpc.ServiceDesc{
+		ServiceName: "qrdb.v1.QRDBService",
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{
+			{StreamName: "Watch", ServerStreams: true, Handler: handler},
+		},
+	}
+}
+
+// startModuleStreamServer starts a server carrying one streaming module
+// whose method runs handler, and returns it with a client connection.
+func startModuleStreamServer(t *testing.T, handler func(any, grpc.ServerStream) error) (*integrationEnv, *quicgo.Conn) {
+	t.Helper()
+	module := &grpcModule{desc: handlerDesc(handler), impl: struct{}{}}
+	env := startIntegrationServer(t, &mockKVService{}, &mockAdminService{},
+		WithServiceModules([]apimodule.ServiceModule{module}),
+	)
+	return env, env.dialServer(t)
+}
+
 // streamFrame is one frame a client read off a module stream.
 type streamFrame struct {
 	id      uint64
@@ -263,4 +286,186 @@ func firstStatus(frames []streamFrame) string {
 		return "none"
 	}
 	return wire.StatusName(frames[0].status)
+}
+
+// TestModuleServerStreamPanicEndsUnderRequestID (#2505): a method that sends
+// one message and then panics ends the call with an error frame carrying
+// the request's own ID, the ID its OK frame carried, not zero.
+func TestModuleServerStreamPanicEndsUnderRequestID(t *testing.T) {
+	_, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		if err := stream.SendMsg(&pb.WatchResponse{Revision: 1}); err != nil {
+			return err
+		}
+		panic("widget feed exploded")
+	})
+
+	frames := readStream(t, conn, moduleWatchMethod, 9, nil)
+	if len(frames) != 2 {
+		t.Fatalf("got %d frames, want 1 message and 1 error frame", len(frames))
+	}
+	if f := frames[0]; f.id != 9 || f.status != wire.StatusOK {
+		t.Fatalf("first frame = (id %d, %s), want (id 9, OK)", f.id, wire.StatusName(f.status))
+	}
+	if f := frames[1]; f.id != 9 || f.status != wire.StatusError {
+		t.Fatalf("terminal frame = (id %d, %s), want (id 9, Error)", f.id, wire.StatusName(f.status))
+	}
+}
+
+// TestModuleServerStreamOversizedErrorStillEndsWithErrorFrame (#2505): a
+// method that sends a message and then fails with an error too large for a
+// frame still ends the call with an error frame -- a bounded one under the
+// same status -- rather than a clean end of stream the client would take
+// for a complete result.
+func TestModuleServerStreamOversizedErrorStillEndsWithErrorFrame(t *testing.T) {
+	_, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		if err := stream.SendMsg(&pb.WatchResponse{Revision: 1}); err != nil {
+			return err
+		}
+		return errors.New(strings.Repeat("x", wire.MaxPayloadSize))
+	})
+
+	frames := readStream(t, conn, moduleWatchMethod, 4, nil)
+	if len(frames) != 2 {
+		t.Fatalf("got %d frames, want 1 message and 1 error frame", len(frames))
+	}
+	last := frames[1]
+	if last.id != 4 || last.status == wire.StatusOK {
+		t.Fatalf("terminal frame = (id %d, %s), want a non-OK frame for request 4", last.id, wire.StatusName(last.status))
+	}
+	if len(last.payload) > 1024 {
+		t.Fatalf("terminal frame body is %d bytes, want the bounded fallback", len(last.payload))
+	}
+}
+
+// openUndrainedStream sends one request for moduleWatchMethod on a fresh
+// stream and returns the stream without reading it: a client that keeps its
+// connection open but has stopped draining the call.
+func openUndrainedStream(t *testing.T, conn *quicgo.Conn, requestID uint64) *quicgo.Stream {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if err := wire.WriteRequest(stream, moduleWatchMethod, "", requestID, nil); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	return stream
+}
+
+// stopPromptly is how long Stop may take once an open module stream is the
+// only thing in flight: well under quicStopGracePeriod, which a stream that
+// held the drain would run out.
+const stopPromptly = quicStopGracePeriod / 2
+
+// stopAndTime runs Stop and fails the test if it ran out the grace period
+// rather than returning promptly.
+func stopAndTime(t *testing.T, srv *Server) {
+	t.Helper()
+	start := time.Now()
+	srv.Stop()
+	if elapsed := time.Since(start); elapsed >= stopPromptly {
+		t.Fatalf("Stop took %v, want under %v: the open module stream held the drain", elapsed, stopPromptly)
+	}
+}
+
+// TestModuleServerStreamStopInterruptsBlockedSend (#2505): a method whose
+// SendMsg is blocked on flow control, because the client keeps the
+// connection open but stopped reading, is woken when Stop begins; Stop does
+// not wait out its grace period behind it.
+func TestModuleServerStreamStopInterruptsBlockedSend(t *testing.T) {
+	filler := strings.Repeat("x", 256<<10)
+	var sent atomic.Int64
+	returned := make(chan error, 1)
+	env, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		for {
+			if err := stream.SendMsg(&pb.WatchResponse{CancelReason: filler}); err != nil {
+				returned <- err
+				return err
+			}
+			sent.Add(1)
+		}
+	})
+	_ = openUndrainedStream(t, conn, 5)
+
+	// Wait until the sends stall: flow control now blocks SendMsg.
+	deadline := time.Now().Add(10 * time.Second)
+	last, stable := int64(-1), 0
+	for stable < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("SendMsg never blocked (%d messages sent)", sent.Load())
+		}
+		time.Sleep(100 * time.Millisecond)
+		if n := sent.Load(); n > 0 && n == last {
+			stable++
+		} else {
+			last, stable = n, 0
+		}
+	}
+
+	stopAndTime(t, env.srv)
+	select {
+	case err := <-returned:
+		if err == nil {
+			t.Fatal("the blocked SendMsg returned no error")
+		}
+	default:
+		t.Fatal("the blocked SendMsg had not returned when Stop did")
+	}
+}
+
+// idleHandler is a streaming method that sends nothing: it signals entered,
+// waits for its context to end, signals exited and returns the context's
+// error. It ends only if the server cancels the call.
+func idleHandler(entered, exited chan<- struct{}) func(any, grpc.ServerStream) error {
+	return func(_ any, stream grpc.ServerStream) error {
+		close(entered)
+		<-stream.Context().Done()
+		close(exited)
+		return stream.Context().Err()
+	}
+}
+
+// waitSignal fails the test unless ch closes within d.
+func waitSignal(t *testing.T, ch <-chan struct{}, d time.Duration, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+		return
+	default:
+	}
+	select {
+	case <-ch:
+	case <-time.After(d):
+		t.Fatalf("%s did not happen within %v", what, d)
+	}
+}
+
+// TestModuleServerStreamClientCancelEndsIdleHandler (#2505): a method idle
+// on its context, sending nothing, has that context cancelled when the
+// client abandons the stream, and returns.
+func TestModuleServerStreamClientCancelEndsIdleHandler(t *testing.T) {
+	entered, exited := make(chan struct{}), make(chan struct{})
+	_, conn := startModuleStreamServer(t, idleHandler(entered, exited))
+	stream := openUndrainedStream(t, conn, 6)
+	waitSignal(t, entered, 10*time.Second, "the handler's entry")
+
+	stream.CancelRead(0)
+	stream.CancelWrite(0)
+	waitSignal(t, exited, 2*time.Second, "the idle handler's exit after the client cancelled")
+}
+
+// TestModuleServerStreamStopEndsIdleHandler (#2505): a method idle on its
+// context has that context cancelled when Stop begins, with the client still
+// connected and the stream open, so Stop returns promptly and the method
+// has returned by then.
+func TestModuleServerStreamStopEndsIdleHandler(t *testing.T) {
+	entered, exited := make(chan struct{}), make(chan struct{})
+	env, conn := startModuleStreamServer(t, idleHandler(entered, exited))
+	_ = openUndrainedStream(t, conn, 8)
+	waitSignal(t, entered, 10*time.Second, "the handler's entry")
+
+	stopAndTime(t, env.srv)
+	waitSignal(t, exited, 0, "the idle handler's exit by the time Stop returned")
 }
