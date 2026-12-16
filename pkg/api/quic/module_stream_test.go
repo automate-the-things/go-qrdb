@@ -77,6 +77,30 @@ func streamingDesc(count int, endErr error, called *atomic.Bool) *grpc.ServiceDe
 	}
 }
 
+
+// handlerDesc builds a ServiceDesc whose one server-streaming method, under
+// moduleWatchMethod's identity, runs handler.
+func handlerDesc(handler func(any, grpc.ServerStream) error) *grpc.ServiceDesc {
+	return &grpc.ServiceDesc{
+		ServiceName: "qrdb.v1.QRDBService",
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{
+			{StreamName: "Watch", ServerStreams: true, Handler: handler},
+		},
+	}
+}
+
+// startModuleStreamServer starts a server carrying one streaming module
+// whose method runs handler, and returns it with a client connection.
+func startModuleStreamServer(t *testing.T, handler func(any, grpc.ServerStream) error) (*integrationEnv, *quicgo.Conn) {
+	t.Helper()
+	module := &grpcModule{desc: handlerDesc(handler), impl: struct{}{}}
+	env := startIntegrationServer(t, &mockKVService{}, &mockAdminService{},
+		WithServiceModules([]apimodule.ServiceModule{module}),
+	)
+	return env, env.dialServer(t)
+}
+
 // streamFrame is one frame a client read off a module stream.
 type streamFrame struct {
 	id      uint64
@@ -263,4 +287,28 @@ func firstStatus(frames []streamFrame) string {
 		return "none"
 	}
 	return wire.StatusName(frames[0].status)
+}
+
+
+// TestModuleServerStreamPanicEndsUnderRequestID (#2505): a method that sends
+// one message and then panics ends the call with an error frame carrying
+// the request's own ID, the ID its OK frame carried, not zero.
+func TestModuleServerStreamPanicEndsUnderRequestID(t *testing.T) {
+	_, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		if err := stream.SendMsg(&pb.WatchResponse{Revision: 1}); err != nil {
+			return err
+		}
+		panic("widget feed exploded")
+	})
+
+	frames := readStream(t, conn, moduleWatchMethod, 9, nil)
+	if len(frames) != 2 {
+		t.Fatalf("got %d frames, want 1 message and 1 error frame", len(frames))
+	}
+	if f := frames[0]; f.id != 9 || f.status != wire.StatusOK {
+		t.Fatalf("first frame = (id %d, %s), want (id 9, OK)", f.id, wire.StatusName(f.status))
+	}
+	if f := frames[1]; f.id != 9 || f.status != wire.StatusError {
+		t.Fatalf("terminal frame = (id %d, %s), want (id 9, Error)", f.id, wire.StatusName(f.status))
+	}
 }
