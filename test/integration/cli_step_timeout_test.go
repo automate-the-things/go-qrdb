@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -28,10 +30,18 @@ import (
 	"time"
 )
 
-// cliStallHelperEnv makes TestMain run cliStallHelper instead of the tests:
-// the test binary re-executed as a CLI that never returns. Its value is the
-// path of the file the helper creates once it is ready to stall.
-const cliStallHelperEnv = "QRDB_INTEGRATION_CLI_STALL_HELPER"
+// cliStallHelperEnv set to cliStallHelperMode makes TestMain run
+// cliStallHelper instead of the tests: the test binary re-executed as a CLI
+// that never returns. Any other value is ignored, and the helper reports
+// readiness only on the pipe its parent passes it, never on a path named by
+// the environment, so an inherited value cannot touch a file.
+const (
+	cliStallHelperEnv  = "QRDB_INTEGRATION_CLI_STALL_HELPER"
+	cliStallHelperMode = "stall"
+	// cliStallReadyFD is the descriptor of the readiness pipe's write end
+	// in the helper: the first of cmd.ExtraFiles.
+	cliStallReadyFD = 3
+)
 
 const (
 	// cliStallStartupWatchdog bounds how long the re-executed test binary may
@@ -46,19 +56,38 @@ const (
 	cliStallCPUWork = 50 * time.Millisecond
 )
 
-// cliStallHelper burns cliStallCPUWork of CPU, creates the ready file, then
-// blocks forever, standing in for a qrdb CLI stalled past its step deadline.
-// It is a named function so a goroutine dump names it.
-func cliStallHelper(ready string) {
+// cliStallHelper burns cliStallCPUWork of CPU, writes one byte to the
+// readiness pipe on cliStallReadyFD, then blocks forever, standing in for a
+// qrdb CLI stalled past its step deadline. It is a named function so a
+// goroutine dump names it.
+func cliStallHelper() {
 	if err := burnCPU(cliStallCPUWork); err != nil {
 		fmt.Fprintln(os.Stderr, "cliStallHelper:", err)
 		os.Exit(2)
 	}
-	if err := os.WriteFile(ready, nil, 0o600); err != nil {
+	if err := signalCLIStallReady(os.NewFile(cliStallReadyFD, "ready")); err != nil {
 		fmt.Fprintln(os.Stderr, "cliStallHelper:", err)
 		os.Exit(2)
 	}
 	select {}
+}
+
+// signalCLIStallReady writes one byte to ready, refusing anything but a pipe:
+// a process that inherited the helper mode without a parent's pipe exits.
+func signalCLIStallReady(ready *os.File) error {
+	if ready == nil {
+		return fmt.Errorf("no readiness pipe on fd %d", cliStallReadyFD)
+	}
+	defer ready.Close()
+	fi, err := ready.Stat()
+	if err != nil {
+		return fmt.Errorf("readiness fd %d: %w", cliStallReadyFD, err)
+	}
+	if fi.Mode()&os.ModeNamedPipe == 0 {
+		return fmt.Errorf("readiness fd %d is not a pipe (mode %v)", cliStallReadyFD, fi.Mode())
+	}
+	_, err = ready.Write([]byte{1})
+	return err
 }
 
 // burnCPU spins until this process has used at least d of CPU time.
@@ -82,20 +111,46 @@ func burnCPU(d time.Duration) error {
 // cliStallSink keeps burnCPU's loop from being optimised away.
 var cliStallSink uint64
 
-// awaitCLIStallReady polls for the stall helper's ready file until
-// cliStallStartupWatchdog passes.
-func awaitCLIStallReady(ready string) error {
-	watchdog := time.Now().Add(cliStallStartupWatchdog)
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			return nil
-		} else if !errors.Is(err, os.ErrNotExist) {
+// awaitCLIStallReady reads the stall helper's readiness byte from ready
+// until cliStallStartupWatchdog passes. EOF means the helper exited first.
+func awaitCLIStallReady(ready *os.File) error {
+	if err := ready.SetReadDeadline(time.Now().Add(cliStallStartupWatchdog)); err != nil {
+		return err
+	}
+	var b [1]byte
+	_, err := ready.Read(b[:])
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, io.EOF):
+		return errors.New("stall helper exited before it was ready")
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return fmt.Errorf("stall helper not ready after %v", cliStallStartupWatchdog)
+	default:
+		return err
+	}
+}
+
+// cliStallHelperOptions sets the environment and returns the step options that run the
+// test binary as the stall helper: awaitReady returns once the helper is
+// stalled and then calls onReady.
+func cliStallHelperOptions(t *testing.T, onReady func()) cliStepOptions {
+	t.Helper()
+	t.Setenv(cliStallHelperEnv, cliStallHelperMode)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("readiness pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	return cliStepOptions{
+		extraFiles: []*os.File{w},
+		awaitReady: func() error {
+			err := awaitCLIStallReady(r)
+			if err == nil && onReady != nil {
+				onReady()
+			}
 			return err
-		}
-		if time.Now().After(watchdog) {
-			return fmt.Errorf("stall helper not ready after %v", cliStallStartupWatchdog)
-		}
-		time.Sleep(10 * time.Millisecond)
+		},
 	}
 }
 
@@ -106,8 +161,6 @@ func awaitCLIStallReady(ready string) error {
 // and the flake no cause; it also reports the CPU time the CLI used. The deadline starts once the child reports itself
 // stalled, so a slow start-up cannot deliver SIGQUIT during package init.
 func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
-	ready := filepath.Join(t.TempDir(), "stalled")
-	t.Setenv(cliStallHelperEnv, ready)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("test binary path: %v", err)
@@ -115,11 +168,7 @@ func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 
 	const limit = 2 * time.Second
 	var start time.Time
-	_, err = runCLIStep(t, limit, func() error {
-		err := awaitCLIStallReady(ready)
-		start = time.Now()
-		return err
-	}, self)
+	_, err = runCLIStep(t, limit, cliStallHelperOptions(t, func() { start = time.Now() }), self)
 	if bound := limit + cliWaitDelay + cliStallReapSlack; !start.IsZero() && time.Since(start) > bound {
 		t.Errorf("stalled step returned %v after it was ready; want within %v (deadline %v + WaitDelay %v + slack %v)",
 			time.Since(start), bound, limit, cliWaitDelay, cliStallReapSlack)
@@ -142,5 +191,37 @@ func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("step timeout error does not contain %q:\n%v", want, err)
 		}
+	}
+}
+
+// TestCLIStallHelper_RefusesNonPipeReadiness proves the stall helper cannot
+// truncate or write a file (#2526): handed an existing regular file where
+// its readiness pipe belongs, as an inherited environment would, it exits
+// without stalling and leaves the file's content as it was.
+func TestCLIStallHelper_RefusesNonPipeReadiness(t *testing.T) {
+	t.Setenv(cliStallHelperEnv, cliStallHelperMode)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("test binary path: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "existing")
+	const content = "must survive"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLIStep(t, cliStallStartupWatchdog, cliStepOptions{extraFiles: []*os.File{f}}, self)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+		t.Fatalf("stall helper with a regular file on fd %d = %v, want exit status 2; output:\n%s", cliStallReadyFD, err, out)
+	}
+	if !strings.Contains(out, "is not a pipe") {
+		t.Errorf("stall helper output does not name the refused descriptor:\n%s", out)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != content {
+		t.Errorf("file after the stall helper ran = %q, %v; want %q unchanged", got, err, content)
 	}
 }

@@ -852,14 +852,24 @@ func runCLI(t *testing.T, binary string, args ...string) (string, error) {
 // answers.
 func runCLIWithin(t *testing.T, limit time.Duration, binary string, args ...string) (string, error) {
 	t.Helper()
-	return runCLIStep(t, limit, nil, binary, args...)
+	return runCLIStep(t, limit, cliStepOptions{}, binary, args...)
 }
 
-// runCLIStep runs one CLI step bounded by limit. awaitReady, when not nil, is
-// called once the process has started and returns when the CLI reports itself
-// ready, or an error: the deadline starts only then, so process start-up and
-// package init on a loaded runner do not eat into it.
-func runCLIStep(t *testing.T, limit time.Duration, awaitReady func() error, binary string, args ...string) (string, error) {
+// cliStepOptions are the optional parts of a runCLIStep call.
+type cliStepOptions struct {
+	// extraFiles are passed to the CLI as file descriptors 3 onwards (a
+	// readiness pipe's write end). runCLIStep closes the parent's copies once
+	// the CLI has started, so a read end sees EOF if the CLI exits.
+	extraFiles []*os.File
+	// awaitReady, when not nil, is called once the process has started and
+	// returns when the CLI reports itself ready, or an error: the deadline
+	// starts only then, so process start-up and package init on a loaded
+	// runner do not eat into it.
+	awaitReady func() error
+}
+
+// runCLIStep runs one CLI step bounded by limit, as opts say.
+func runCLIStep(t *testing.T, limit time.Duration, opts cliStepOptions, binary string, args ...string) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
@@ -874,11 +884,16 @@ func runCLIStep(t *testing.T, limit time.Duration, awaitReady func() error, bina
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGQUIT) }
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
+	cmd.ExtraFiles = opts.extraFiles
+	err := cmd.Start()
+	for _, f := range opts.extraFiles {
+		_ = f.Close()
+	}
+	if err != nil {
 		return "", err
 	}
-	if awaitReady != nil {
-		if err := awaitReady(); err != nil {
+	if opts.awaitReady != nil {
+		if err := opts.awaitReady(); err != nil {
 			cancel(err)
 			_ = cmd.Wait()
 			return out.String(), fmt.Errorf("qrdb %s: not ready: %w", strings.Join(args, " "), err)
@@ -886,7 +901,7 @@ func runCLIStep(t *testing.T, limit time.Duration, awaitReady func() error, bina
 	}
 	deadline := time.AfterFunc(limit, func() { cancel(context.DeadlineExceeded) })
 	defer deadline.Stop()
-	err := cmd.Wait()
+	err = cmd.Wait()
 	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 		stepErr := &cliStepTimeoutError{args: args, limit: limit, err: err, dump: out.String()}
 		if ps := cmd.ProcessState; ps != nil {
