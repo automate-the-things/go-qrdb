@@ -88,17 +88,22 @@ func ListOwnPermissions(ctx context.Context, svc RoleServicer, strict bool) ([]P
 		return nil, auth.ErrUnauthenticated
 	}
 	ctx = tenant.WithTenantID(ctx, identity.TenantID)
-	perms, err := EffectivePermissions(ctx, svc, identity.Roles)
+	// The roles Authorize resolves in the caller's own tenant: those it holds
+	// directly and those a RoleBinding in that tenant gives it. A caller whose
+	// role is held only through a binding lists what that role grants, and
+	// the grants it implies, as Authorize allows them.
+	home := tenantid.Normalize(identity.TenantID)
+	ids := slices.Clone(identity.Roles)
+	for _, b := range identity.RoleBindings {
+		if b.TenantID == home && !slices.Contains(ids, b.RoleID) {
+			ids = append(ids, b.RoleID)
+		}
+	}
+	perms, err := EffectivePermissions(ctx, svc, ids)
 	if err != nil {
 		return nil, err
 	}
 	if tenantid.IsSystem(identity.TenantID) {
-		ids := slices.Clone(identity.Roles)
-		for _, b := range identity.RoleBindings {
-			if b.TenantID == identity.TenantID {
-				ids = append(ids, b.RoleID)
-			}
-		}
 		if grants := StrictSOGrants(strict, ids, identity.TenantID); len(grants) > 0 {
 			perms = append(slices.Clone(perms), grants...)
 			slices.Sort(perms)
