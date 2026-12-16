@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -237,6 +238,8 @@ func projectGRPCMethod(fullMethod string, impl any, md grpc.MethodDesc) methodHa
 // The method's context is cancelled when the client closes or resets the
 // stream and when Stop begins, and a message write blocked on flow control
 // is woken then too, so an open stream never holds Stop's drain.
+// A method that panics ends the call as one that returned an internal error
+// (runModuleStreamMethod).
 // The returned status is the one the call ended with, for the request log.
 func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.StreamDesc) streamMethodHandler {
 	return func(ctx context.Context, stream *quicgo.Stream, requestID uint64, payload []byte) uint16 {
@@ -266,7 +269,7 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 			requestID: requestID,
 			payload:   payload,
 		}
-		err := sd.Handler(impl, ss)
+		panicked, err := runModuleStreamMethod(fullMethod, sd.Handler, impl, ss)
 		// Settle the watcher before the call's end is written, so the
 		// deadline it may set cannot land on the terminal frame; that frame
 		// gets its own bound instead (endModuleStreamWithError), for a client
@@ -278,14 +281,20 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 			// frame, so nothing written after it -- an error frame or a FIN
 			// -- can tell the client how the call ended. Reset instead.
 			abortModuleStream(stream)
-			if err == nil {
+			if panicked || err == nil {
 				return wire.StatusError
 			}
 			st, _ := mapServiceError(err)
 			return st
 		}
-		if err != nil {
-			st, body := mapServiceError(err)
+		if panicked || err != nil {
+			// A panic ends the call like a returned error, through the same
+			// bounded error-or-reset path, answering the internal error the
+			// server answers any recovered handler panic with.
+			st, body := errorFrameBody(wire.StatusError, wire.ErrorPayload{Message: internalErrorMessage})
+			if !panicked {
+				st, body = mapServiceError(err)
+			}
 			if wErr := endModuleStreamWithError(stream, requestID, st, body); wErr != nil {
 				slog.Debug("quic: module stream error frame not delivered",
 					"method", fullMethod, "error", err, "write_error", wErr)
@@ -296,6 +305,27 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 		awaitStreamAck(stream)
 		return wire.StatusOK
 	}
+}
+
+// runModuleStreamMethod runs a projected server-streaming method and
+// recovers a panic in it, reporting panicked instead. The panic is
+// recovered here, where the call's stream state is still at hand, rather
+// than by handleStream's outer recovery: that one answers with a single
+// unbounded write after the call's watcher may already have expired the
+// stream's write deadline, and its failure would leave the deferred Close
+// to send a clean FIN after the OK frames already sent.
+func runModuleStreamMethod(fullMethod string, h grpc.StreamHandler, impl any, ss grpc.ServerStream) (panicked bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("quic: module stream method panic recovered",
+				"method", fullMethod,
+				"panic", r,
+				"stack", string(debug.Stack()),
+			)
+			panicked, err = true, nil
+		}
+	}()
+	return false, h(impl, ss)
 }
 
 // moduleStreamAbortCode is the application error code a module stream's

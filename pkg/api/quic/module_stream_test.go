@@ -599,3 +599,28 @@ func TestModuleServerStreamTornMessageResets(t *testing.T) {
 
 	expectModuleStreamReset(t, stream)
 }
+
+// TestModuleServerStreamPanicAfterExpiredDeadlineEndsWithErrorFrame (#2530):
+// a method that panics after the call's write deadline has expired -- as
+// the watcher leaves it once Stop or the client cancels -- still ends the
+// call with an error frame under the request's ID: the panic takes the same
+// bounded terminal path as a returned error, which gives the frame its own
+// fresh bound, rather than an unbounded write whose failure left a clean
+// FIN after the OK frame.
+func TestModuleServerStreamPanicAfterExpiredDeadlineEndsWithErrorFrame(t *testing.T) {
+	_, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		if err := stream.SendMsg(&pb.WatchResponse{Revision: 1}); err != nil {
+			return err
+		}
+		_ = stream.(*moduleServerStream).stream.SetWriteDeadline(time.Now())
+		panic("widget feed exploded after the deadline")
+	})
+
+	frames := readStream(t, conn, moduleWatchMethod, 14, nil)
+	if len(frames) != 2 {
+		t.Fatalf("got %d frames, want 1 message and 1 error frame", len(frames))
+	}
+	if f := frames[1]; f.id != 14 || f.status != wire.StatusError {
+		t.Fatalf("terminal frame = (id %d, %s), want (id 14, Error)", f.id, wire.StatusName(f.status))
+	}
+}
