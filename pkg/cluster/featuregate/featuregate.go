@@ -78,6 +78,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
@@ -562,6 +563,12 @@ type Config struct {
 	// ledger (LedgerFile). The gate records a feature there before it
 	// enables it; empty records nothing (a gate with no data directory).
 	LedgerDir string
+
+	// JoinAttestation, when set, makes AdmitReplica and AdmitReplicaAt
+	// refuse a replica whose node has no fresh, passing attestation (SPEC
+	// row ephemeral-replica-join), before any other check. Nil asks for no
+	// attestation.
+	JoinAttestation *joinattest.Gate
 }
 
 // viewKey identifies one advertisement: the store it came from and the node
@@ -577,9 +584,13 @@ type viewKey struct {
 type Gate struct {
 	self        Self
 	systemShard uint64
-	members     MembershipSource
-	refresh     time.Duration
-	logger      *slog.Logger
+
+	// attest is Config.JoinAttestation: nil admits without attestation.
+	attest *joinattest.Gate
+
+	members MembershipSource
+	refresh time.Duration
+	logger  *slog.Logger
 
 	// activated holds one flag per supported feature; a feature this binary
 	// does not implement has no flag and is never enabled.
@@ -735,6 +746,7 @@ func New(cfg Config) (*Gate, error) {
 		refresh:     cfg.RefreshInterval,
 		logger:      cfg.Logger,
 		ledgerDir:   cfg.LedgerDir,
+		attest:      cfg.JoinAttestation,
 		activated:   make(map[feature.Feature]*atomic.Bool, len(supported)),
 		features:    slices.Clone(supported),
 		fenceStop:   make(chan struct{}),
@@ -887,6 +899,18 @@ func (g *Gate) Supports(raftAddr string, feature feature.Feature) bool {
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error {
 	_, err := g.AdmitReplicaAt(shardID, raftAddr)
 	return err
+}
+
+// admitAttested refuses, with a *joinattest.RefusedError, a replica of
+// shardID on raftAddr whose node has no fresh, passing attestation, when the
+// gate was configured with Config.JoinAttestation. It runs before every
+// other admission check, so an unattested node is never compared, bound or
+// told anything.
+func (g *Gate) admitAttested(shardID uint64, raftAddr string) error {
+	if g.attest == nil {
+		return nil
+	}
+	return g.attest.Admit(context.Background(), joinattest.Candidate{ShardID: shardID, RaftAddr: raftAddr})
 }
 
 // ConfigBinding is the system-shard configuration an admission verdict holds
@@ -1292,6 +1316,9 @@ func parseIntents(keys []string) []releaseIntent {
 // change index is a different counter) or when no membership was compared
 // (the node itself).
 func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) {
+	if err := g.admitAttested(shardID, raftAddr); err != nil {
+		return ConfigBinding{}, err
+	}
 	binding, err := g.admitRelease(shardID, raftAddr)
 	if err != nil {
 		return ConfigBinding{}, err

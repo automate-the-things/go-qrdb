@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -127,14 +128,29 @@ func createDatabaseWithEtcd(t *testing.T, ca *testCA, adminPort int, dbName stri
 	}
 
 	createURL := fmt.Sprintf("https://127.0.0.1:%d/v1/databases", adminPort)
-	resp, err := client.Post(createURL, "application/json", bytes.NewReader(createJSON))
-	if err != nil {
-		t.Fatalf("createDatabaseWithEtcd: POST: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("createDatabaseWithEtcd: POST status %d, body: %s", resp.StatusCode, body)
+	// A raft database claims a cluster-wide shard ID, which needs the cluster
+	// feature cluster-shard-ids. It activates only once every member has
+	// acknowledged it, learned on the next refresh: right after the cluster
+	// turns healthy the create can be refused as not active yet (503),
+	// before any side effect. Only that refusal is retried, as
+	// cluster_enable_encryption_test.go does; any other answer is the
+	// test's verdict.
+	var (
+		body   []byte
+		status int
+	)
+	pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+		resp, err := client.Post(createURL, "application/json", bytes.NewReader(createJSON))
+		if err != nil {
+			t.Fatalf("createDatabaseWithEtcd: POST: %v", err)
+		}
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		status = resp.StatusCode
+		return status != http.StatusServiceUnavailable || !strings.Contains(string(body), "is not active yet")
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("createDatabaseWithEtcd: POST status %d, body: %s", status, body)
 	}
 
 	// Step 2: Enable etcd protocol via PATCH.
@@ -154,7 +170,7 @@ func createDatabaseWithEtcd(t *testing.T, ca *testCA, adminPort int, dbName stri
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("createDatabaseWithEtcd: PATCH: %v", err)
 	}
