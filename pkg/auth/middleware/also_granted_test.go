@@ -29,7 +29,7 @@ import (
 )
 
 // A holder of users:create reads the capability report without
-// admin:capabilities (role.ImpliedGrants): the Go SDK reads it to confirm
+// admin:capabilities (pkg/internal/impliedgrant): the Go SDK reads it to confirm
 // pending-user-ttl before it sends a TTL (clause (5), review finding #2465).
 // These tests drive the real RBAC authorizer and role store, so enforcement
 // (AuthorizeTenant) and the Authorize endpoint's answer

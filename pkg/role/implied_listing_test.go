@@ -23,48 +23,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-func heldBy(perms ...permission.Permission) func(permission.Permission) bool {
-	set := make(map[permission.Permission]struct{}, len(perms))
-	for _, p := range perms {
-		set[p] = struct{}{}
-	}
-	return func(p permission.Permission) bool { return permission.Granted(set, p) }
-}
-
-// users:create implies admin:capabilities, and nothing else implies
-// anything: the grant is one-way and confined to that one permission.
-func TestImpliedGrants(t *testing.T) {
-	if got := ImpliedGrants(heldBy(permission.UsersCreate)); !slices.Equal(got, []permission.Permission{permission.AdminCapabilities}) {
-		t.Fatalf("users:create implies %v; want [admin:capabilities]", got)
-	}
-	if got := ImpliedGrants(heldBy(permission.Permission("users:*"))); !slices.Equal(got, []permission.Permission{permission.AdminCapabilities}) {
-		t.Fatalf("users:* implies %v; want [admin:capabilities]", got)
-	}
-	for _, held := range [][]permission.Permission{
-		nil,
-		{permission.AdminCapabilities},
-		{permission.UsersCreate, permission.AdminCapabilities},
-		{permission.UsersRead, permission.UsersDelete, permission.AdminStatus},
-	} {
-		if got := ImpliedGrants(heldBy(held...)); got != nil {
-			t.Fatalf("%v implies %v; want nothing", held, got)
-		}
-	}
-}
-
-// The returned slice is the caller's: changing it does not change what the
-// next call grants.
-func TestImpliedGrants_ReturnsAFreshSlice(t *testing.T) {
-	got := ImpliedGrants(heldBy(permission.UsersCreate))
-	got[0] = permission.Permission("*:*")
-	if again := ImpliedGrants(heldBy(permission.UsersCreate)); !slices.Equal(again, []permission.Permission{permission.AdminCapabilities}) {
-		t.Fatalf("after the caller changed its slice, users:create implies %v", again)
-	}
-}
-
 // The effective-permissions listing shows the implied grant Authorize
-// extends, so a users:create provisioner sees it may read the capability
-// report.
+// extends (pkg/internal/impliedgrant), so a users:create provisioner sees it may
+// read the capability report.
 func TestEffectivePermissions_ListsImpliedGrants(t *testing.T) {
 	svc := &tenantRoutedResolver{grants: map[string]map[string][]permission.Permission{
 		"acme": {"prov": {permission.UsersCreate}, "reader": {permission.UsersRead}},
