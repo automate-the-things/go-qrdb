@@ -49,7 +49,8 @@ type PermissionInfo struct {
 // registered permissions it matches: a wildcard is how the authorizer
 // matches a name, not a permission, and has no scope of its own to report.
 // The roles are resolved in the context tenant, as ResolvePermissions
-// resolves them.
+// resolves them. The grants those permissions imply (ImpliedGrants) are
+// listed too, as Authorize extends them.
 func EffectivePermissions(ctx context.Context, svc RoleServicer, roleIDs []string) ([]permission.Permission, error) {
 	if svc == nil {
 		return nil, &ServiceRequiredError{}
@@ -58,6 +59,13 @@ func EffectivePermissions(ctx context.Context, svc RoleServicer, roleIDs []strin
 	if err != nil {
 		return nil, err
 	}
+	held := make(map[permission.Permission]struct{}, len(perms))
+	for _, p := range perms {
+		held[p] = struct{}{}
+	}
+	perms = append(slices.Clone(perms), ImpliedGrants(func(p permission.Permission) bool {
+		return permission.Granted(held, p)
+	})...)
 	return permission.ExpandAll(perms), nil
 }
 
