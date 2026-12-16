@@ -274,6 +274,37 @@ func TestValidateAssignable_AssignerMustHoldTheRolesPermissions(t *testing.T) {
 	}
 }
 
+// A role carrying users:create also grants admin:capabilities
+// (pkg/internal/impliedgrant), so a grantor permitted users:create but denied
+// admin:capabilities can neither write such a role nor assign it: the
+// refusal names the implied permission (docs/SPEC.md role-grant-rule).
+func TestValidateGrantable_ImpliedGrantMustBeHeld(t *testing.T) {
+	provisioner := []permission.Permission{permission.UsersCreate}
+	denied := holding("acme", permission.UsersCreate)
+	wantExceeds(t, ValidateGrantable(principal("acme"), denied, "acme", provisioner), permission.AdminCapabilities)
+	wantExceeds(t, ValidateGrantable(principal("acme"), holding("acme", permission.Expand("users:*")...), "acme", []permission.Permission{"users:*"}), permission.AdminCapabilities)
+	if err := ValidateGrantable(principal("acme"), holding("acme", permission.UsersCreate, permission.AdminCapabilities), "acme", provisioner); err != nil {
+		t.Fatalf("ValidateGrantable(users:create, holder of both) = %v", err)
+	}
+
+	svc := newTestStore(t)
+	r, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "prov", TenantID: "acme", Permissions: provisioner})
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	exceeds := wantExceeds(t, ValidateAssignable(principal("acme"), svc, denied, r.ID, "acme"), permission.AdminCapabilities)
+	if exceeds.RoleID != r.ID {
+		t.Fatalf("refusal names role %q, want %q", exceeds.RoleID, r.ID)
+	}
+	if err := ValidateAssignable(principal("acme"), svc, holding("acme", permission.UsersCreate, permission.AdminCapabilities), r.ID, "acme"); err != nil {
+		t.Fatalf("ValidateAssignable(holder of both) = %v", err)
+	}
+
+	guarded := NewGrantGuard(newTestStore(t), denied)
+	_, err = guarded.CreateRole(principal("acme"), &CreateRoleRequest{Name: "prov", TenantID: "acme", Permissions: provisioner})
+	wantExceeds(t, err, permission.AdminCapabilities)
+}
+
 func TestValidateAssignable_TenantMismatchIsReportedBeforeTheGrantRule(t *testing.T) {
 	svc := newTestStore(t)
 	r := createTestRole(t, svc, "ops", "acme")
