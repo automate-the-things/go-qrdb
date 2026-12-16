@@ -187,10 +187,12 @@ type ServiceModule interface {
 	// A method the module declares public (GRPCPublicMethodLister) is served
 	// without authentication, as on gRPC; any other method with no declared
 	// permission fails the QUIC server's default-deny startup assertion,
-	// exactly like an undeclared REST route. Streaming methods
-	// (grpc.ServiceDesc.Streams) are NOT projected — QUIC's frame protocol has no
-	// generic streaming path — so a module whose surface is entirely streaming
-	// leaves this a no-op via BaseModule.
+	// exactly like an undeclared REST route. A server-streaming method is
+	// projected too, under the same key, permission and public carve-out: each
+	// message it sends reaches the client as one OK frame on the request's
+	// stream. Client-streaming and bidirectional methods are NOT projected — the
+	// frame protocol carries one request per stream — and stay unreachable over
+	// QUIC.
 	RegisterQUIC(reg grpc.ServiceRegistrar)
 
 	// Start acquires the module's background resources (connection pools, hardware

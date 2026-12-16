@@ -86,9 +86,13 @@ methods carry, and its payload is decoded/encoded with the same protobuf
 messages the generated `Handler` already expects. A module that implements
 only `RegisterGRPC` is therefore reachable over QUIC; a `RegisterQUIC` that
 delegates to `RegisterGRPC` registers nothing twice, because the registrar
-skips a method the same module's `RegisterGRPC` already registered. Streaming methods are
-not projected — QUIC's frame protocol has no generic streaming path — so a
-module whose surface is entirely streaming leaves this hook a no-op.
+skips a method the same module's `RegisterGRPC` already registered. A
+server-streaming method is projected too, under the same frame key, permission
+and public carve-out: each message the method sends reaches the client as one
+`OK` frame tagged with the request's ID on the request's own stream, in send
+order; the stream's FIN ends a successful call and one error frame ends a
+failed one. Client-streaming and bidirectional methods are not projected — the
+frame protocol carries one request per stream — and stay unreachable over QUIC.
 
 **The MCP transport carries a module's tools too**, through `RegisterMCP`, and
 a module typically implements them over the code that serves its gRPC surface —
