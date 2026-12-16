@@ -35,6 +35,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -92,6 +93,7 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 		Dependency: []string{
 			qrdbv1.File_qrdb_v1_permission_proto.Path(), timestamppb.File_google_protobuf_timestamp_proto.Path(),
 			emptypb.File_google_protobuf_empty_proto.Path(), structpb.File_google_protobuf_struct_proto.Path(),
+			anypb.File_google_protobuf_any_proto.Path(),
 		},
 		EnumType: []*descriptorpb.EnumDescriptorProto{{
 			Name: proto.String("Color"),
@@ -121,6 +123,7 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 					field("flag", 9, opt, descriptorpb.FieldDescriptorProto_TYPE_BOOL, ""),
 					field("score", 10, opt, descriptorpb.FieldDescriptorProto_TYPE_DOUBLE, ""),
 					field("page_size", 11, opt, descriptorpb.FieldDescriptorProto_TYPE_INT32, ""),
+					field("packed", 12, opt, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".google.protobuf.Any"),
 				},
 				NestedType: []*descriptorpb.DescriptorProto{{
 					Name:    proto.String("CountsEntry"),
@@ -161,7 +164,52 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 	if err := protoregistry.GlobalFiles.RegisterFile(fd); err != nil {
 		panic(err)
 	}
+	// Inner is a type an Any argument may pack, as a generated type is.
+	if err := protoregistry.GlobalTypes.RegisterMessage(dynamicpb.NewMessageType(fd.Messages().ByName("Inner"))); err != nil {
+		panic(err)
+	}
+	registerMCPDeriveExtFile(permitted)
 	return fd
+}
+
+// mcpDeriveExtRequest is the proto2 request of
+// mcpderive.v1.ExtService/Get, which the int64 extension
+// mcpderive.v1.big (registered in the global type registry) extends.
+const mcpDeriveExtRequest = "mcpderive.v1.ExtRequest"
+
+func registerMCPDeriveExtFile(permitted *descriptorpb.MethodOptions) {
+	fdp := &descriptorpb.FileDescriptorProto{
+		Name:       proto.String("qrdb/mcpderive/v1/ext.proto"),
+		Package:    proto.String("mcpderive.v1"),
+		Syntax:     proto.String("proto2"),
+		Dependency: []string{qrdbv1.File_qrdb_v1_permission_proto.Path(), "qrdb/mcpderive/v1/widget.proto"},
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: proto.String("ExtRequest"),
+			Field: []*descriptorpb.FieldDescriptorProto{{
+				Name: proto.String("key"), Number: proto.Int32(1),
+				Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+			}},
+			ExtensionRange: []*descriptorpb.DescriptorProto_ExtensionRange{{Start: proto.Int32(100), End: proto.Int32(200)}},
+		}},
+		Extension: []*descriptorpb.FieldDescriptorProto{{
+			Name: proto.String("big"), Number: proto.Int32(100), Extendee: proto.String(".mcpderive.v1.ExtRequest"),
+			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum(),
+		}},
+		Service: []*descriptorpb.ServiceDescriptorProto{{Name: proto.String("ExtService"), Method: []*descriptorpb.MethodDescriptorProto{{
+			Name: proto.String("Get"), InputType: proto.String(".mcpderive.v1.ExtRequest"),
+			OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: permitted,
+		}}}},
+	}
+	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
+	if err != nil {
+		panic(err)
+	}
+	if err := protoregistry.GlobalFiles.RegisterFile(fd); err != nil {
+		panic(err)
+	}
+	if err := protoregistry.GlobalTypes.RegisterExtension(dynamicpb.NewExtensionType(fd.Extensions().Get(0))); err != nil {
+		panic(err)
+	}
 }
 
 // widgetGetHandler is the generated-handler shape of a unary method: it
@@ -299,6 +347,7 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 			"flag":     map[string]any{"type": "boolean"},
 			"score":    map[string]any{"type": "number"},
 			"pageSize": map[string]any{"type": "integer"},
+			"packed":   map[string]any{"type": "object"},
 		},
 		"$defs": map[string]any{
 			"mcpderive.v1.Inner": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
@@ -570,9 +619,12 @@ func TestModuleRPCTool_CallWithoutArgumentsMember(t *testing.T) {
 	if res.IsError || !ran || toolText(t, res) != `{}` {
 		t.Fatalf("call without arguments = %+v (handler ran %v); want the empty response", res, ran)
 	}
-	res = callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_EmptyService_Ping","arguments":[1]}}`)
-	if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
-		t.Fatalf("array arguments = %+v; want invalid_argument", res)
+	for _, args := range []string{`[1]`, `null`} {
+		ran = false
+		res = callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_EmptyService_Ping","arguments":`+args+`}}`)
+		if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument || ran {
+			t.Fatalf("arguments %s = %+v (handler ran %v); want invalid_argument", args, res, ran)
+		}
 	}
 }
 
@@ -678,21 +730,106 @@ func TestModuleRPCTool_64BitIntegerMustBeADecimalString(t *testing.T) {
 	call := func(args string) *mcpgo.CallToolResult {
 		return callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+widgetTool+`","arguments":`+args+`}}`)
 	}
+	const (
+		int64Any = `"@type":"type.googleapis.com/google.protobuf.Int64Value"`
+		innerAny = `"@type":"type.googleapis.com/mcpderive.v1.Inner"`
+	)
 	for name, args := range map[string]string{
-		"top-level field": `{"key":"w1","revision":9007199254740993}`,
-		"nested field":    `{"key":"w1","inner":{"size":9007199254740993}}`,
-		"recursive field": `{"key":"w1","inner":{"child":{"size":9007199254740993}}}`,
-		"list element":    `{"key":"w1","inner":{"sizes":["1",9007199254740993]}}`,
-		"small number":    `{"key":"w1","revision":7}`,
+		"top-level field":         `{"key":"w1","revision":9007199254740993}`,
+		"nested field":            `{"key":"w1","inner":{"size":9007199254740993}}`,
+		"recursive field":         `{"key":"w1","inner":{"child":{"size":9007199254740993}}}`,
+		"list element":            `{"key":"w1","inner":{"sizes":["1",9007199254740993]}}`,
+		"small number":            `{"key":"w1","revision":7}`,
+		"null":                    `{"key":"w1","revision":null}`,
+		"null list element":       `{"key":"w1","inner":{"sizes":[null]}}`,
+		"exponent string":         `{"key":"w1","revision":"1e3"}`,
+		"plus sign":               `{"key":"w1","revision":"+5"}`,
+		"empty string":            `{"key":"w1","revision":""}`,
+		"negative unsigned":       `{"key":"w1","inner":{"size":"-1"}}`,
+		"signed overflow":         `{"key":"w1","revision":"9223372036854775808"}`,
+		"unsigned overflow":       `{"key":"w1","inner":{"size":"18446744073709551616"}}`,
+		"packed Int64Value":       `{"key":"w1","packed":{` + int64Any + `,"value":9007199254740993}}`,
+		"packed message field":    `{"key":"w1","packed":{` + innerAny + `,"size":9007199254740993}}`,
+		"packed message recursed": `{"key":"w1","packed":{` + innerAny + `,"child":{"sizes":[9007199254740993]}}}`,
 	} {
 		res := call(args)
 		if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
 			t.Errorf("%s: call = %+v; want invalid_argument", name, res)
 		}
 	}
-	res := call(`{"key":"w1","revision":"9007199254740993","inner":{"size":"18446744073709551615"}}`)
-	if res.IsError || toolText(t, res) != `{"value":"w1@9007199254740993"}` {
-		t.Fatalf("decimal-string call = %+v; want the exact revision", res)
+	for args, want := range map[string]string{
+		`{"key":"w1","revision":"9007199254740993","inner":{"size":"18446744073709551615"}}`: `{"value":"w1@9007199254740993"}`,
+		`{"key":"w1","revision":"-9223372036854775808"}`:                                     `{"value":"w1@-9223372036854775808"}`,
+		`{"key":"w1","packed":{` + int64Any + `,"value":"9007199254740993"}}`:                `{"value":"w1@0"}`,
+		`{"key":"w1","packed":{` + innerAny + `,"size":"9007199254740993"}}`:                 `{"value":"w1@0"}`,
+		`{"key":"w1"}`: `{"value":"w1@0"}`,
+	} {
+		res := call(args)
+		if res.IsError || toolText(t, res) != want {
+			t.Errorf("call %s = %+v; want %s", args, res, want)
+		}
+	}
+}
+
+// TestModuleRPCTool_ExtensionArgumentRefused proves a registered protobuf
+// extension cannot carry a value past the argument check: protojson would
+// resolve [mcpderive.v1.big] and accept a JSON number for it, so any
+// extension member is refused before the method runs.
+func TestModuleRPCTool_ExtensionArgumentRefused(t *testing.T) {
+	ran := false
+	ext := &grpc.ServiceDesc{ServiceName: "mcpderive.v1.ExtService", HandlerType: (*any)(nil), Methods: []grpc.MethodDesc{{
+		MethodName: "Get",
+		Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+			md, err := protoregistry.GlobalFiles.FindDescriptorByName(mcpDeriveExtRequest)
+			if err != nil {
+				return nil, err
+			}
+			if err := dec(dynamicpb.NewMessage(md.(protoreflect.MessageDescriptor))); err != nil {
+				return nil, err
+			}
+			ran = true
+			return widgetResponse("ran"), nil
+		},
+	}}}
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0",
+		WithServiceModules([]apimodule.ServiceModule{&grpcOnlyModule{descs: []*grpc.ServiceDesc{ext}}}))
+	call := func(args string) *mcpgo.CallToolResult {
+		return callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_ExtService_Get","arguments":`+args+`}}`)
+	}
+	for _, args := range []string{`{"key":"k","[mcpderive.v1.big]":9007199254740993}`, `{"key":"k","[mcpderive.v1.big]":"5"}`} {
+		res := call(args)
+		if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument || ran {
+			t.Fatalf("extension argument %s = %+v (handler ran %v); want invalid_argument", args, res, ran)
+		}
+	}
+	if res := call(`{"key":"k"}`); res.IsError || !ran {
+		t.Fatalf("call without an extension = %+v; want the response", res)
+	}
+}
+
+// TestModuleRPCTool_ArgumentNestingIsBounded proves the argument check
+// refuses a request nested deeper than maxArgumentDepth before decoding it,
+// serves one within the bound, and names the path of a refused value.
+func TestModuleRPCTool_ArgumentNestingIsBounded(t *testing.T) {
+	s := newWidgetServer(t, ":0")
+	nested := func(depth int) string {
+		return `{"key":"w1","inner":` + strings.Repeat(`{"child":`, depth) + `{}` + strings.Repeat(`}`, depth) + `}`
+	}
+	res := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+widgetTool+`","arguments":`+nested(maxArgumentDepth+1)+`}}`)
+	if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
+		t.Fatalf("over-deep call = %+v; want invalid_argument", res)
+	}
+	res = callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+widgetTool+`","arguments":`+nested(maxArgumentDepth-2)+`}}`)
+	if res.IsError || toolText(t, res) != `{"value":"w1@0"}` {
+		t.Fatalf("call within the bound = %+v; want the response", res)
+	}
+	var args any
+	if err := json.Unmarshal([]byte(`{"inner":{"child":{"sizes":["1",2]}}}`), &args); err != nil {
+		t.Fatal(err)
+	}
+	err := checkArguments(mcpDeriveFile.Messages().ByName("GetRequest"), args)
+	if err == nil || !strings.HasPrefix(err.Error(), "inner.child.sizes[1]: ") {
+		t.Fatalf("checkArguments = %v; want a refusal naming inner.child.sizes[1]", err)
 	}
 }
 
@@ -746,7 +883,6 @@ func TestModuleRPCTool_CallerWithoutPermissionIsDenied(t *testing.T) {
 		})
 	}
 }
-
 
 // TestModuleRPCTool_UnlistedPublicMethodServesAuthenticatedCallers proves a
 // gRPC-public method the module does not list in PublicMCPTools is a tool
