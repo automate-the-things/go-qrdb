@@ -414,3 +414,58 @@ func TestModuleServerStreamStopInterruptsBlockedSend(t *testing.T) {
 		t.Fatal("the blocked SendMsg had not returned when Stop did")
 	}
 }
+
+// idleHandler is a streaming method that sends nothing: it signals entered,
+// waits for its context to end, signals exited and returns the context's
+// error. It ends only if the server cancels the call.
+func idleHandler(entered, exited chan<- struct{}) func(any, grpc.ServerStream) error {
+	return func(_ any, stream grpc.ServerStream) error {
+		close(entered)
+		<-stream.Context().Done()
+		close(exited)
+		return stream.Context().Err()
+	}
+}
+
+// waitSignal fails the test unless ch closes within d.
+func waitSignal(t *testing.T, ch <-chan struct{}, d time.Duration, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+		return
+	default:
+	}
+	select {
+	case <-ch:
+	case <-time.After(d):
+		t.Fatalf("%s did not happen within %v", what, d)
+	}
+}
+
+// TestModuleServerStreamClientCancelEndsIdleHandler (#2505): a method idle
+// on its context, sending nothing, has that context cancelled when the
+// client abandons the stream, and returns.
+func TestModuleServerStreamClientCancelEndsIdleHandler(t *testing.T) {
+	entered, exited := make(chan struct{}), make(chan struct{})
+	_, conn := startModuleStreamServer(t, idleHandler(entered, exited))
+	stream := openUndrainedStream(t, conn, 6)
+	waitSignal(t, entered, 10*time.Second, "the handler's entry")
+
+	stream.CancelRead(0)
+	stream.CancelWrite(0)
+	waitSignal(t, exited, 2*time.Second, "the idle handler's exit after the client cancelled")
+}
+
+// TestModuleServerStreamStopEndsIdleHandler (#2505): a method idle on its
+// context has that context cancelled when Stop begins, with the client still
+// connected and the stream open, so Stop returns promptly and the method
+// has returned by then.
+func TestModuleServerStreamStopEndsIdleHandler(t *testing.T) {
+	entered, exited := make(chan struct{}), make(chan struct{})
+	env, conn := startModuleStreamServer(t, idleHandler(entered, exited))
+	_ = openUndrainedStream(t, conn, 8)
+	waitSignal(t, entered, 10*time.Second, "the handler's entry")
+
+	stopAndTime(t, env.srv)
+	waitSignal(t, exited, 0, "the idle handler's exit by the time Stop returned")
+}
