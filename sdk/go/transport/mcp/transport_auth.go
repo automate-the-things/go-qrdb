@@ -322,7 +322,10 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 		if err := pendingttl.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
 			return nil, err
 		}
-		args["pending_ttl"] = req.PendingTTL
+		// A zero TTL ("0s") is no expiry, like an omitted one: no argument.
+		if ttl := pendingttl.Wire(req); ttl != "" {
+			args["pending_ttl"] = ttl
+		}
 	}
 
 	text, err := t.callTool(ctx, "qrdb_user_create", args)
