@@ -16,7 +16,9 @@
 //     moving a file out of a package does not list the package it left;
 //   - BASE or TIP missing, naming no commit, carrying shell code that runs,
 //     or TIP not checked out (HEAD) does not exit 2;
-//   - the environment test-fips-touched sets is not ci.yml's FIPS_ENV.
+//   - the environment test-fips-touched sets is not ci.yml's FIPS_ENV, or a
+//     range selecting packages does not run each of their go tests under it,
+//     or a failing go test does not fail the target.
 //
 // The ranges are commits of a throwaway repository with this repository's
 // paths, read through the FIPS_TOUCHED_GIT seam; the packages are this
@@ -26,6 +28,7 @@ package buildgates
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -307,6 +310,82 @@ func TestFIPSTouched_TipIsHead(t *testing.T) {
 		if code != 2 || !strings.Contains(errOut, "HEAD is not TIP") || out != "" {
 			t.Errorf("make %s with HEAD past TIP exited %d, stdout %q, stderr %q; want exit 2 and HEAD is not TIP", target, code, out, errOut)
 		}
+	}
+}
+
+// TestFIPSTouched_RunsTheSelection runs test-fips-touched on a range that
+// selects a whole root package and two split packages, with a GOTEST stub
+// that records each call (#2506): it wants one go test per split leg, in
+// its module's directory, and one for the root package, each under ci.yml's
+// FIPS environment, and a failing go test to fail the target after the
+// others still ran.
+func TestFIPSTouched_RunsTheSelection(t *testing.T) {
+	dir, c := fipsTouchedRepo(t, []string{
+		"pkg/credentials/fips_touched.go",
+		"sdk/go/node/fips_touched_test.go",
+		"pkg/server/testdata/fips-touched/fixture.json",
+	})
+	seam := fipsTouchedSeam(t, dir, c[1])
+	out, errOut, code := fipsTouchedMake(t, "print-fips-touched-packages", "BASE="+c[0], "TIP="+c[1], seam)
+	if code != 0 {
+		t.Fatalf("print-fips-touched-packages exited %d\n%s", code, errOut)
+	}
+	root := repoRoot(t)
+	credentials := localModule + "/pkg/credentials"
+	wantDirs := map[string]int{root: 1} // the whole-package go test of pkg/credentials
+	for _, l := range fipsLines(out) {
+		f := strings.Fields(l)
+		if len(f) == 3 {
+			wantDirs[filepath.Join(root, f[0])]++
+		} else if f[1] != credentials {
+			t.Fatalf("print-fips-touched-packages lists %q; the range touches no other whole package", l)
+		}
+	}
+	if len(wantDirs) != 2 {
+		t.Fatalf("print-fips-touched-packages lists split legs in %v; want legs of the root and the sdk module", wantDirs)
+	}
+	stub := fipsTouchedScript(t, "gotest", `printf '%s|%s|%s|%s\n' "$PWD" "$GOFIPS140" "$GODEBUG" "$*" >>"$FIPS_TOUCHED_LOG"
+case "$*" in $FIPS_TOUCHED_FAIL) exit 3 ;; esac
+`)
+	for _, tc := range []struct {
+		name, fail string
+		wantCode   bool
+	}{
+		{"all pass", "", false},
+		{"root package fails", "*" + credentials, true},
+		{"split legs fail", "*-run*", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			log := filepath.Join(t.TempDir(), "gotest.log")
+			env := []string{"FIPS_TOUCHED_LOG=" + log, "FIPS_TOUCHED_FAIL=" + tc.fail}
+			out, errOut, code := fipsTouchedMakeEnv(t, env, "test-fips-touched", "BASE="+c[0], "TIP="+c[1], seam, "GOTEST="+stub)
+			if (code != 0) != tc.wantCode {
+				t.Errorf("test-fips-touched exited %d; want failure %v\n%s\n%s", code, tc.wantCode, out, errOut)
+			}
+			rec, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatalf("test-fips-touched ran no go test: %v\n%s\n%s", err, out, errOut)
+			}
+			gotDirs := map[string]int{}
+			ranCredentials := false
+			for _, r := range fipsLines(string(rec)) {
+				f := strings.SplitN(r, "|", 4)
+				if len(f) != 4 {
+					t.Fatalf("stub record %q", r)
+				}
+				gotDirs[f[0]]++
+				if f[1] != "latest" || f[2] != "fips140=only" {
+					t.Errorf("go test %q ran with GOFIPS140=%q GODEBUG=%q; want ci.yml's FIPS_ENV", f[3], f[1], f[2])
+				}
+				if f[0] == root && strings.HasSuffix(f[3], " "+credentials) {
+					ranCredentials = true
+				}
+			}
+			if !maps.Equal(gotDirs, wantDirs) || !ranCredentials {
+				t.Errorf("test-fips-touched ran go test %v times per directory, pkg/credentials %v; want %v and true\n%s", gotDirs, ranCredentials, wantDirs, rec)
+			}
+		})
 	}
 }
 
