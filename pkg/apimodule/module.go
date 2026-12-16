@@ -122,8 +122,10 @@ func (h *HTTPRegistrar) Freeze() {
 //
 //	RegisterGRPC -> gRPC AND unix (unix serves the same gRPC wire over a UDS)
 //	RegisterHTTP -> REST (chi)
-//	RegisterMCP  -> MCP (the real mcp-go server)
-//	RegisterQUIC -> QUIC (the native frame transport)
+//	RegisterGRPC -> MCP too: one derived tool per unary method
+//	RegisterMCP  -> MCP (hand-registered tools on the real mcp-go server)
+//	RegisterGRPC -> QUIC too: every unary method projected onto the frames
+//	RegisterQUIC -> QUIC (additions on the native frame transport)
 //
 // Transport coverage caveat: embedded is the in-process transport, and remains
 // each capability owner's own SDK surface (e.g. go-xkms's sdk/go/embedded),
@@ -131,8 +133,9 @@ func (h *HTTPRegistrar) Freeze() {
 //
 // Permissions are NOT declared here: an operation's required permission lives on
 // its gRPC method (the proto option, enforced by the shared interceptor) and is
-// referenced by the chi route, the MCP tool, and — via RegisterQUIC — the QUIC
-// frame dispatch table. Embed BaseModule and override only the hooks a module
+// referenced by the chi route, read by the MCP tool derived from the method
+// (RegisterGRPC; there is no second MCP permission table), and by the QUIC
+// frame dispatch table (RegisterGRPC, and RegisterQUIC). Embed BaseModule and override only the hooks a module
 // actually uses.
 type ServiceModule interface {
 	// Name uniquely identifies the module (logs, duplicate detection, metrics).
@@ -140,7 +143,12 @@ type ServiceModule interface {
 
 	// RegisterGRPC attaches the module's gRPC service(s) to the shared server by
 	// calling the module's own generated pb.Register<X>Server(reg, impl). Invoked
-	// once per gRPC-wire transport (gRPC and unix).
+	// once per gRPC-wire transport (gRPC and unix), once more by the QUIC
+	// server, which projects every unary method onto its frame protocol (see
+	// RegisterQUIC), and once more by the MCP server, which derives one tool per unary method from the registered
+	// service: its input schema from the request message descriptor, its
+	// permission from the method's (qrdb.v1.permission) option. The call must
+	// therefore only register, with no other side effect.
 	RegisterGRPC(reg grpc.ServiceRegistrar)
 
 	// RegisterHTTP attaches the module's routes through the server's
@@ -152,31 +160,39 @@ type ServiceModule interface {
 	// server's built-in routes.
 	RegisterHTTP(r *HTTPRegistrar)
 
-	// RegisterMCP adds the module's tools (and resources/prompts, if any) to the
-	// shared MCP server.
+	// RegisterMCP adds the module's own tools (and resources/prompts, if any)
+	// to the shared MCP server, beside the tools derived from RegisterGRPC.
+	// A hand-registered tool carries no permission, so on an authenticated
+	// server it is refused unless MCPPublicToolLister declares it public; a
+	// tool that reaches data is a gRPC method with a permission option.
 	RegisterMCP(m *mcpserver.MCPServer)
 
-	// RegisterQUIC attaches the module's gRPC service(s) to go-qrdb's native QUIC
-	// transport. go-qrdb's QUIC transport is a bespoke frame protocol
+	// RegisterQUIC attaches additional gRPC service(s) to go-qrdb's native QUIC
+	// transport; a module needs it only for services it does not register
+	// through RegisterGRPC. go-qrdb's QUIC transport is a bespoke frame protocol
 	// (method-keyed dispatch), not HTTP-over-chi and not a real *grpc.Server, so
-	// it cannot share RegisterGRPC's registration call the way unix does. Instead
-	// the QUIC server hands RegisterQUIC a grpc.ServiceRegistrar that PROJECTS
+	// it cannot share the gRPC server the way unix does. Instead the QUIC server
+	// hands RegisterGRPC, and then RegisterQUIC, a grpc.ServiceRegistrar that PROJECTS
 	// each unary method of the registered grpc.ServiceDesc onto the frame
 	// protocol: the frame's method key is the RPC's full gRPC method name
 	// ("/package.Service/Method"), the frame payload is decoded/encoded with the
 	// same protobuf messages the generated Handler expects, and the method's
 	// permission is read from the identical (qrdb.v1.permission) proto option
-	// RegisterGRPC's methods use — no second permission declaration. Because the
-	// signature is identical to RegisterGRPC, most modules implement this by
-	// calling the same pb.Register<X>Server(reg, impl) a second time (or simply
-	// delegating: `func (m *M) RegisterQUIC(r grpc.ServiceRegistrar) { m.RegisterGRPC(r) }`).
+	// RegisterGRPC's methods use — no second permission declaration. A module
+	// that implements only RegisterGRPC is therefore reachable over QUIC. A
+	// method RegisterQUIC registers that the same module's RegisterGRPC already
+	// registered is skipped, so a RegisterQUIC that delegates
+	// (`func (m *M) RegisterQUIC(r grpc.ServiceRegistrar) { m.RegisterGRPC(r) }`)
+	// registers each method once.
 	// A method the module declares public (GRPCPublicMethodLister) is served
 	// without authentication, as on gRPC; any other method with no declared
 	// permission fails the QUIC server's default-deny startup assertion,
-	// exactly like an undeclared REST route. Streaming methods
-	// (grpc.ServiceDesc.Streams) are NOT projected — QUIC's frame protocol has no
-	// generic streaming path — so a module whose surface is entirely streaming
-	// leaves this a no-op via BaseModule.
+	// exactly like an undeclared REST route. A server-streaming method is
+	// projected too, under the same key, permission and public carve-out: each
+	// message it sends reaches the client as one OK frame on the request's
+	// stream. Client-streaming and bidirectional methods are NOT projected — the
+	// frame protocol carries one request per stream — and stay unreachable over
+	// QUIC.
 	RegisterQUIC(reg grpc.ServiceRegistrar)
 
 	// Start acquires the module's background resources (connection pools, hardware
@@ -187,18 +203,6 @@ type ServiceModule interface {
 	// Stop releases the module's resources during graceful shutdown (LIFO with the
 	// server's own stop).
 	Stop(ctx context.Context) error
-}
-
-// MCPToolPermissioner is an optional ServiceModule extension. A module that
-// registers MCP tools implements it to declare each tool's required
-// permission; the unified server feeds the declarations into its MCP tool
-// registry so the authorization middleware can authorize module tool calls
-// instead of default-denying them. Use permission.IdentityGated for tools
-// whose authorization is deferred to the module's own handler. A module
-// tool registered via RegisterMCP without a matching declaration here stays
-// fail-closed on an authenticated server.
-type MCPToolPermissioner interface {
-	MCPToolPermissions() map[string]permission.Permission
 }
 
 // ModuleAuthFallback is implemented by modules whose HTTP surface accepts
@@ -234,7 +238,7 @@ type ModuleAuthFallback interface {
 // fails server startup loudly instead of silently staying auth-gated.
 //
 // The native QUIC transport reads the same declaration: a method listed here
-// and registered through RegisterQUIC is served without a client
+// and registered through RegisterGRPC or RegisterQUIC is served without a client
 // certificate, skipping authentication and authorization, as on gRPC and
 // unix. One list is the module's public set on every gRPC-shaped transport.
 type GRPCPublicMethodLister interface {
@@ -255,8 +259,8 @@ type GRPCPublicMethodLister interface {
 // vector, admin, IAM or seal verb -- with
 // *middleware.PublicMCPToolRefusedError, and a declared name no tool on the
 // server answers with *mcp.UnknownPublicToolError. A module's own public
-// tool therefore declares no permission in MCPToolPermissions, and its
-// handler must not reach data on the caller's behalf: there is no caller
+// tool therefore declares no permission (a hand-registered tool has none),
+// and its handler must not reach data on the caller's behalf: there is no caller
 // identity to authorize it against.
 type MCPPublicToolLister interface {
 	PublicMCPTools() []string
