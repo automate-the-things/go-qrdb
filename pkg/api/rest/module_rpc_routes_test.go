@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"google.golang.org/genproto/googleapis/api/annotations"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -27,6 +28,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 )
@@ -151,10 +153,43 @@ func TestModuleRPCRoutes_GRPCOnlyModuleIsReachableOverRESTAndDeniedWithoutPermis
 	if rec.Code != http.StatusBadRequest || hits.Load() != 1 {
 		t.Fatalf("malformed query = %d (calls %d), want 400 and no call", rec.Code, hits.Load())
 	}
-	// A method with no permission option and no public declaration gets no route.
+	// A method with no permission option and no public declaration gets no
+	// route: it is in neither the serving router nor the permission registry,
+	// so a request for it is not found rather than denied.
+	if srv.router.Match(chi.NewRouteContext(), http.MethodPost, "/restderive.v1.Echo/Bare") {
+		t.Fatal("POST /restderive.v1.Echo/Bare is in the serving router; want no route")
+	}
+	if _, _, ok := srv.routePerms.Lookup(http.MethodPost, "/restderive.v1.Echo/Bare"); ok {
+		t.Fatal("POST /restderive.v1.Echo/Bare is in the permission registry; want no route")
+	}
 	rec = serve(http.MethodPost, "/restderive.v1.Echo/Bare", `{}`)
-	if rec.Code == http.StatusOK || hits.Load() != 1 {
-		t.Fatalf("POST /restderive.v1.Echo/Bare = %d (calls %d), want refused and no call", rec.Code, hits.Load())
+	if rec.Code != http.StatusNotFound || hits.Load() != 1 {
+		t.Fatalf("POST /restderive.v1.Echo/Bare = %d (calls %d), want 404 and no call", rec.Code, hits.Load())
+	}
+}
+
+// publicEchoModule is grpcOnlyModule declaring Bare, which has no permission
+// option, public.
+type publicEchoModule struct{ grpcOnlyModule }
+
+func (publicEchoModule) PublicGRPCMethods() []string { return []string{"/restderive.v1.Echo/Bare"} }
+
+func TestModuleRPCRoutes_DeclaredPublicMethodServesAnonymouslyBesideAProtectedOne(t *testing.T) {
+	hits := &atomic.Int32{}
+	srv := optionalModuleServer(t, publicEchoModule{grpcOnlyModule{svc: rpcRouteTestService(t), hits: hits}})
+	if _, kind, ok := srv.routePerms.Lookup(http.MethodPost, "/restderive.v1.Echo/Bare"); !ok || kind != authmw.RESTRoutePublic {
+		t.Fatalf("POST /restderive.v1.Echo/Bare registry kind %v (found %v), want public", kind, ok)
+	}
+	rec := httptest.NewRecorder()
+	srv.server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Bare", strings.NewReader(`{"id":"anon"}`)))
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"id":"anon"}` || hits.Load() != 1 {
+		t.Fatalf("anonymous POST /restderive.v1.Echo/Bare = %d %s (calls %d), want 200 {\"id\":\"anon\"}", rec.Code, rec.Body.String(), hits.Load())
+	}
+	if rec := serveAuthorized(srv, "/v1/echo/x", ""); rec.Code != http.StatusUnauthorized || hits.Load() != 1 {
+		t.Fatalf("anonymous GET /v1/echo/x = %d (calls %d), want 401 and no call", rec.Code, hits.Load())
+	}
+	if rec := serveAuthorized(srv, "/v1/echo/x", "Bearer good"); rec.Code != http.StatusOK || hits.Load() != 2 {
+		t.Fatalf("authenticated GET /v1/echo/x = %d %s (calls %d), want 200", rec.Code, rec.Body.String(), hits.Load())
 	}
 }
 
