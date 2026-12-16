@@ -77,7 +77,6 @@ func streamingDesc(count int, endErr error, called *atomic.Bool) *grpc.ServiceDe
 	}
 }
 
-
 // handlerDesc builds a ServiceDesc whose one server-streaming method, under
 // moduleWatchMethod's identity, runs handler.
 func handlerDesc(handler func(any, grpc.ServerStream) error) *grpc.ServiceDesc {
@@ -289,7 +288,6 @@ func firstStatus(frames []streamFrame) string {
 	return wire.StatusName(frames[0].status)
 }
 
-
 // TestModuleServerStreamPanicEndsUnderRequestID (#2505): a method that sends
 // one message and then panics ends the call with an error frame carrying
 // the request's own ID, the ID its OK frame carried, not zero.
@@ -310,5 +308,31 @@ func TestModuleServerStreamPanicEndsUnderRequestID(t *testing.T) {
 	}
 	if f := frames[1]; f.id != 9 || f.status != wire.StatusError {
 		t.Fatalf("terminal frame = (id %d, %s), want (id 9, Error)", f.id, wire.StatusName(f.status))
+	}
+}
+
+// TestModuleServerStreamOversizedErrorStillEndsWithErrorFrame (#2505): a
+// method that sends a message and then fails with an error too large for a
+// frame still ends the call with an error frame -- a bounded one under the
+// same status -- rather than a clean end of stream the client would take
+// for a complete result.
+func TestModuleServerStreamOversizedErrorStillEndsWithErrorFrame(t *testing.T) {
+	_, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		if err := stream.SendMsg(&pb.WatchResponse{Revision: 1}); err != nil {
+			return err
+		}
+		return errors.New(strings.Repeat("x", wire.MaxPayloadSize))
+	})
+
+	frames := readStream(t, conn, moduleWatchMethod, 4, nil)
+	if len(frames) != 2 {
+		t.Fatalf("got %d frames, want 1 message and 1 error frame", len(frames))
+	}
+	last := frames[1]
+	if last.id != 4 || last.status == wire.StatusOK {
+		t.Fatalf("terminal frame = (id %d, %s), want a non-OK frame for request 4", last.id, wire.StatusName(last.status))
+	}
+	if len(last.payload) > 1024 {
+		t.Fatalf("terminal frame body is %d bytes, want the bounded fallback", len(last.payload))
 	}
 }
