@@ -27,7 +27,13 @@ import (
 )
 
 // registerModules projects each registered capability module's gRPC
-// service(s) onto the QUIC frame dispatch table via its RegisterQUIC hook.
+// service(s) onto the QUIC frame dispatch table. The module's RegisterGRPC
+// hook is the source: every unary method it registers is derived onto QUIC,
+// so a module that implements only RegisterGRPC answers here too (row
+// module-single-descriptor). RegisterQUIC then runs on the same registrar,
+// for a module that registers more over QUIC; a method it registers that
+// RegisterGRPC already derived for this module is skipped, so a module whose
+// RegisterQUIC delegates to RegisterGRPC registers each method once.
 // buildHandlers calls this after every built-in handler is registered: a
 // module's frame key is always a full gRPC method name
 // ("/package.Service/Method"), which can never collide with a built-in's
@@ -37,19 +43,28 @@ import (
 // built-ins use.
 func (s *Server) registerModules() {
 	for _, m := range s.modules {
-		m.RegisterQUIC(&moduleGRPCRegistrar{s: s, module: m})
+		reg := &moduleGRPCRegistrar{s: s, module: m, derived: make(map[string]struct{})}
+		m.RegisterGRPC(reg)
+		reg.fromQUICHook = true
+		m.RegisterQUIC(reg)
 	}
 }
 
 // moduleGRPCRegistrar is the grpc.ServiceRegistrar the QUIC server hands to
-// one module's ServiceModule.RegisterQUIC. It projects every unary method
+// one module's ServiceModule.RegisterGRPC and then RegisterQUIC. It projects every unary method
 // the module registers onto the native QUIC frame protocol: see
 // RegisterService. module is the registering module itself, consulted only
 // to check apimodule.GRPCPublicMethodLister for the public-method carve-out
-// RegisterService documents.
+// RegisterService documents. derived holds the full method names (and the
+// "/" + service names, for the streaming log) the module's RegisterGRPC pass
+// registered; fromQUICHook is set for the RegisterQUIC pass, which skips
+// those, so the same method registered by both hooks is one frame handler.
+// A duplicate within one pass still panics in s.handle.
 type moduleGRPCRegistrar struct {
-	s      *Server
-	module apimodule.ServiceModule
+	s            *Server
+	module       apimodule.ServiceModule
+	derived      map[string]struct{}
+	fromQUICHook bool
 }
 
 // RegisterService implements grpc.ServiceRegistrar. For each unary method in
@@ -82,7 +97,12 @@ type moduleGRPCRegistrar struct {
 // streaming RPCs stay unreachable over QUIC. This is logged, not fatal --
 // the module's unary methods still deserve to be reachable.
 func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
-	if len(desc.Streams) > 0 {
+	serviceKey := "/" + desc.ServiceName
+	_, serviceDerived := r.derived[serviceKey]
+	if !r.fromQUICHook {
+		r.derived[serviceKey] = struct{}{}
+	}
+	if len(desc.Streams) > 0 && (!r.fromQUICHook || !serviceDerived) {
 		skipped := make([]string, len(desc.Streams))
 		for i, sd := range desc.Streams {
 			skipped[i] = "/" + desc.ServiceName + "/" + sd.StreamName
@@ -93,6 +113,15 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 
 	for _, md := range desc.Methods {
 		fullMethod := "/" + desc.ServiceName + "/" + md.MethodName
+		if r.fromQUICHook {
+			if _, ok := r.derived[fullMethod]; ok {
+				// RegisterGRPC already derived this method for this
+				// module: the RegisterQUIC hook delegates to it.
+				continue
+			}
+		} else {
+			r.derived[fullMethod] = struct{}{}
+		}
 		h := projectGRPCMethod(fullMethod, impl, md)
 		// A method the module declares public is served without
 		// authentication, read from the same GRPCPublicMethodLister the gRPC
