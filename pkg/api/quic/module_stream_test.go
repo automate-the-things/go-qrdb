@@ -470,7 +470,6 @@ func TestModuleServerStreamStopEndsIdleHandler(t *testing.T) {
 	waitSignal(t, exited, 0, "the idle handler's exit by the time Stop returned")
 }
 
-
 // slowError is an error whose message takes longer than
 // moduleStreamEndWriteTimeout to produce, the first time it is asked for:
 // classifying and encoding it outlasts the terminal frame's write bound.
@@ -502,4 +501,101 @@ func TestModuleServerStreamErrorEncodingDoesNotSpendWriteBound(t *testing.T) {
 	if last := frames[1]; last.id != 11 || last.status == wire.StatusOK {
 		t.Fatalf("terminal frame = (id %d, %s), want a non-OK frame for request 11", last.id, wire.StatusName(last.status))
 	}
+}
+
+// stalledFrameSize is larger than the stream flow-control window a client
+// that never reads grants, so a frame of this size stalls part-way.
+const stalledFrameSize = 8 << 20
+
+// expectModuleStreamReset reads stream, which the client has not drained,
+// until it fails, and fails the test unless the failure is the server's
+// reset with moduleStreamAbortCode: a clean end of stream would read as
+// "every message arrived". It then checks the server cancelled its read
+// side as well, so the aborted call frees its stream slot: a write by the
+// client must fail with the same code.
+func expectModuleStreamReset(t *testing.T, stream *quicgo.Stream) {
+	t.Helper()
+	if err := stream.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	for {
+		_, st, _, err := wire.ReadResponse(stream)
+		if err == nil {
+			if st != wire.StatusOK {
+				t.Fatalf("read a %s frame, want the stream reset", wire.StatusName(st))
+			}
+			continue
+		}
+		var se *quicgo.StreamError
+		if !errors.As(err, &se) || !se.Remote || se.ErrorCode != moduleStreamAbortCode {
+			t.Fatalf("stream ended with %v, want a remote reset with code %d", err, moduleStreamAbortCode)
+		}
+		break
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_ = stream.SetWriteDeadline(time.Now().Add(time.Second))
+		_, err := stream.Write([]byte("x"))
+		var se *quicgo.StreamError
+		if errors.As(err, &se) {
+			if !se.Remote || se.ErrorCode != moduleStreamAbortCode {
+				t.Fatalf("request side ended with %v, want STOP_SENDING with code %d", err, moduleStreamAbortCode)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the server never cancelled the request side (last write error %v)", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestModuleServerStreamStalledErrorFrameResets (#2530): a terminal error
+// frame that cannot be written within its bound -- the client keeps the
+// connection and its request side open but has stopped reading -- ends the
+// call with a reset carrying moduleStreamAbortCode on both halves of the
+// stream, not with a clean FIN after the messages already sent.
+func TestModuleServerStreamStalledErrorFrameResets(t *testing.T) {
+	returned := make(chan struct{})
+	_, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		defer close(returned)
+		if err := stream.SendMsg(&pb.WatchResponse{Revision: 1}); err != nil {
+			return err
+		}
+		return errors.New(strings.Repeat("x", stalledFrameSize))
+	})
+	stream := openUndrainedStream(t, conn, 12)
+	waitSignal(t, returned, 10*time.Second, "the handler's return")
+	// Outlast the terminal frame's write bound before draining.
+	time.Sleep(moduleStreamEndWriteTimeout + time.Second)
+
+	expectModuleStreamReset(t, stream)
+}
+
+// TestModuleServerStreamTornMessageResets (#2530): a message frame whose
+// write fails part-way leaves a torn frame on the stream, so even a method
+// that then returns no error ends the call with a reset carrying
+// moduleStreamAbortCode on both halves, never a clean FIN.
+func TestModuleServerStreamTornMessageResets(t *testing.T) {
+	sendErr := make(chan error, 1)
+	_, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		// Stall the message write past a short bound while the connection
+		// stays up: the frame is torn part-way through.
+		_ = stream.(*moduleServerStream).stream.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+		sendErr <- stream.SendMsg(&pb.WatchResponse{CancelReason: strings.Repeat("x", stalledFrameSize)})
+		return nil
+	})
+	stream := openUndrainedStream(t, conn, 13)
+	select {
+	case err := <-sendErr:
+		var we *wire.WriteError
+		if !errors.As(err, &we) {
+			t.Fatalf("SendMsg = %v, want a failed frame write", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stalled SendMsg never returned")
+	}
+
+	expectModuleStreamReset(t, stream)
 }
