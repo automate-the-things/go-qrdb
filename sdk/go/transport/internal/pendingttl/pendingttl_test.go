@@ -116,6 +116,15 @@ func TestRequire_DeniedReadRefused(t *testing.T) {
 			t.Fatalf("refusal %q does not name %s", err, want)
 		}
 	}
+	// The server's refusal stays in the chain beside the capability refusal,
+	// with its status for the caller to inspect.
+	var reqErr *transport.RequestError
+	if !errors.As(err, &reqErr) || reqErr != cause || reqErr.StatusCode != denied {
+		t.Fatalf("Require after a permission-denied read = %v; want the server's *transport.RequestError in its chain", err)
+	}
+	if !errors.Is(err, cause) {
+		t.Fatalf("Require after a permission-denied read = %v; want errors.Is to find the read's error", err)
+	}
 }
 
 // Any other failure of the read refuses the create and keeps its cause.

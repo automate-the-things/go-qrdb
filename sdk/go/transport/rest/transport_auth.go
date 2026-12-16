@@ -135,8 +135,9 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 
 	// A zero TTL ("0s") is no expiry, like an omitted one: it goes as no
 	// field at all, never as a string an older server would drop.
+	// A nil request is sent as before, for the server to refuse.
 	body := req
-	if ttl := pendingttl.Wire(req); ttl != req.PendingTTL {
+	if ttl := pendingttl.Wire(req); req != nil && ttl != req.PendingTTL {
 		trimmed := *req
 		trimmed.PendingTTL = ttl
 		body = &trimmed

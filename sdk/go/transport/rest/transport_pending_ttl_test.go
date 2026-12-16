@@ -248,3 +248,35 @@ func TestRESTCreateUser_ZeroPendingTTLOmitted(t *testing.T) {
 		}
 	}
 }
+
+
+// A nil request is no TTL: CreateUser sends it without reading the
+// capability report and returns the server's answer, never a panic.
+func TestRESTCreateUser_NilRequestDoesNotPanic(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	var creates int
+	rs.handle(exactPath(http.MethodPost, "/users"), func(w http.ResponseWriter, _ *http.Request) {
+		creates++
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("the capability report was read for a nil request")
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	var user *transport.User
+	var err error
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Fatalf("CreateUser(nil) panicked: %v", p)
+			}
+		}()
+		user, err = rt.CreateUser(context.Background(), nil)
+	}()
+	if err == nil || user != nil {
+		t.Fatalf("CreateUser(nil) = (%v, %v); want the server's refusal", user, err)
+	}
+	if creates != 1 {
+		t.Fatalf("%d create(s) arrived; want 1", creates)
+	}
+}
