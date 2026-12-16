@@ -86,6 +86,15 @@ type Capabilities struct {
 	// through the barrier. Empty when seal is off or everything on disk is
 	// encrypted. It is a report, not a refusal: the node runs, and says so.
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`
+
+	// ActiveFeatures lists the gated cluster features (pkg/cluster/featuregate)
+	// this node's services use: activated on every member, or every feature
+	// of the build on a host that gates nothing. The admin service fills it
+	// from its host on each report (service.AdminService.Capabilities); the
+	// process-wide profile (Get) leaves it empty. A client sends a request
+	// field that needs a gated feature only when the feature is listed
+	// (docs/rolling-upgrades/engineering.md, Q5).
+	ActiveFeatures []string `json:"activeFeatures"`
 }
 
 var (

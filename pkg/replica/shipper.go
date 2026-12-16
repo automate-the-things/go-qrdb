@@ -67,7 +67,8 @@ type Config struct {
 	Source Source
 
 	// Store is the replica's store, written by the shipper only; clients
-	// read it through NewReplica(Store). Required.
+	// use it through Shipper.Replica, the view Promote makes writable.
+	// Required.
 	Store kvstore.KVStore
 
 	// SourcePrefix is stripped from each source key, and TargetPrefix put in
@@ -89,7 +90,9 @@ type Config struct {
 	EpochKey string
 
 	// MaxLag is the configured lag bound: Status reports WithinBound while
-	// the oldest unapplied change is younger than it. Zero means no bound.
+	// the oldest unapplied change is younger than it and, for a
+	// RevisionRefresher source, the last successful source revision sample
+	// is too. Zero means no bound.
 	MaxLag time.Duration
 
 	// PollInterval is how often Run samples the source revision for lag
@@ -385,8 +388,9 @@ type Promotion struct {
 //
 // epoch must be above both the source's epoch (Config.Epoch) and the
 // replica's current one, so a second promote with the same or a lower epoch
-// is refused with a FenceError. Fencing the old source itself is a matter
-// of raising its Fence to epoch.
+// is refused with a FenceError. Promote does not fence the old source: the
+// caller raises the Fence its writers share to epoch, or disables source
+// writes that bypass a Fence, before letting clients write the replica.
 func (s *Shipper) Promote(ctx context.Context, epoch int64) (Promotion, error) {
 	s.fence.mu.Lock()
 	defer s.fence.mu.Unlock()
