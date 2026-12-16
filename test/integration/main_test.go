@@ -29,6 +29,9 @@ import (
 // outlives each test, so no t.Cleanup can remove them, and each is a full
 // race-built binary left in os.TempDir.
 func TestMain(m *testing.M) {
+	if ready := os.Getenv(cliStallHelperEnv); ready != "" {
+		cliStallHelper(ready)
+	}
 	code := m.Run()
 	if err := qrdbdharness.RemoveBuilds(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
