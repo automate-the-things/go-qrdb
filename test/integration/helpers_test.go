@@ -852,8 +852,17 @@ func runCLI(t *testing.T, binary string, args ...string) (string, error) {
 // answers.
 func runCLIWithin(t *testing.T, limit time.Duration, binary string, args ...string) (string, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	defer cancel()
+	return runCLIStep(t, limit, nil, binary, args...)
+}
+
+// runCLIStep runs one CLI step bounded by limit. awaitReady, when not nil, is
+// called once the process has started and returns when the CLI reports itself
+// ready, or an error: the deadline starts only then, so process start-up and
+// package init on a loaded runner do not eat into it.
+func runCLIStep(t *testing.T, limit time.Duration, awaitReady func() error, binary string, args ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	cmd := exec.CommandContext(ctx, binary, args...)
 	// A killed CLI whose output pipe is still held open must not stall the
 	// test past its step deadline: Wait gives up on the pipe after WaitDelay.
@@ -863,15 +872,29 @@ func runCLIWithin(t *testing.T, limit time.Duration, binary string, args ...stri
 	// it stalled (#2264: a CLI starved of CPU was still in package init at the
 	// deadline). One that outlives the signal is killed after WaitDelay.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGQUIT) }
-	out, err := cmd.CombinedOutput()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		stepErr := &cliStepTimeoutError{args: args, limit: limit, err: err, dump: string(out)}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	if awaitReady != nil {
+		if err := awaitReady(); err != nil {
+			cancel(err)
+			_ = cmd.Wait()
+			return out.String(), fmt.Errorf("qrdb %s: not ready: %w", strings.Join(args, " "), err)
+		}
+	}
+	deadline := time.AfterFunc(limit, func() { cancel(context.DeadlineExceeded) })
+	defer deadline.Stop()
+	err := cmd.Wait()
+	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		stepErr := &cliStepTimeoutError{args: args, limit: limit, err: err, dump: out.String()}
 		if ps := cmd.ProcessState; ps != nil {
 			stepErr.user, stepErr.sys = ps.UserTime(), ps.SystemTime()
 		}
-		return string(out), stepErr
+		return out.String(), stepErr
 	}
-	return string(out), err
+	return out.String(), err
 }
 
 // cliStepTimeout bounds one qrdb CLI invocation end to end; cliWaitDelay

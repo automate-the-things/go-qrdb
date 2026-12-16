@@ -133,8 +133,17 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 		return nil, err
 	}
 
+	// A zero TTL ("0s") is no expiry, like an omitted one: it goes as no
+	// field at all, never as a string an older server would drop.
+	// A nil request is sent as before, for the server to refuse.
+	body := req
+	if ttl := pendingttl.Wire(req); req != nil && ttl != req.PendingTTL {
+		trimmed := *req
+		trimmed.PendingTTL = ttl
+		body = &trimmed
+	}
 	var user transport.User
-	if err := t.postJSONDecode(ctx, "CreateUser", "/users", req, &user); err != nil {
+	if err := t.postJSONDecode(ctx, "CreateUser", "/users", body, &user); err != nil {
 		return nil, err
 	}
 	// An older server ignores pending_ttl: undo its immortal account.

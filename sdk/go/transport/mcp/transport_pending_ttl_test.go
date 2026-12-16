@@ -112,6 +112,31 @@ func TestTransport_CreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
 	}
 }
 
+// TestTransport_CreateUser_ZeroPendingTTLOmitted: a TTL that parses to zero
+// is no expiry, like an omitted one, so the qrdb_user_create call carries no
+// pending_ttl argument at all (clause (5): an older server would drop it).
+// The probe server has no tools, so the call fails after it has arrived and
+// been recorded; the capability report is never read (no admin tool either).
+func TestTransport_CreateUser_ZeroPendingTTLOmitted(t *testing.T) {
+	for _, ttl := range []string{"0s", "0h", "0"} {
+		tr, rec := newWireProbe(t)
+		_, _ = tr.CreateUser(context.Background(), &transport.CreateUserRequest{
+			WithoutEmailLoginKey: true, Username: "zero", TenantID: "system",
+			Pending: true, PendingTTL: ttl,
+		})
+		call := rec.last(t)
+		if call.Name != "qrdb_user_create" {
+			t.Fatalf("pending_ttl=%q: the call that arrived is %q; want qrdb_user_create (no capability read)", ttl, call.Name)
+		}
+		if v, ok := call.Arguments["pending_ttl"]; ok {
+			t.Fatalf("pending_ttl=%q went on the wire as %v; want the argument absent", ttl, v)
+		}
+		if call.Arguments["pending"] != true {
+			t.Fatalf("pending_ttl=%q: the call lost pending: %v", ttl, call.Arguments)
+		}
+	}
+}
+
 // TestTransport_CreateUser_DroppedPendingTTLUndone keeps the post-response
 // check: a server that lists pending-user-ttl and still answers without an
 // expiry has its unexpiring account deleted, and the create fails with
