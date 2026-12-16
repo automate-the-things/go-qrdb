@@ -15,6 +15,8 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sort"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -23,6 +25,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
+	"github.com/jeremyhahn/go-qrdb/internal/publicpath"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -53,7 +56,9 @@ func (c *moduleServiceCapture) RegisterService(desc *grpc.ServiceDesc, impl any)
 // QUIC. A method with neither a (qrdb.v1.permission) option nor a public
 // declaration gets no route: REST cannot authorize it, and gRPC denies it.
 // A service whose descriptor is not in the protobuf registry, or a rule
-// that cannot be served, fails construction with *ModuleHTTPRuleError.
+// that cannot be served, fails construction with *ModuleHTTPRuleError, and
+// so, once the built-ins have registered, does a route that overlaps a
+// built-in or exempt path (assertNoDerivedRouteOverlaps).
 func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func(method, pattern string, perm permission.Permission, h http.HandlerFunc)) {
 	capture := &moduleServiceCapture{}
 	m.RegisterGRPC(capture)
@@ -86,6 +91,7 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 				continue
 			}
 			for _, b := range bindings {
+				s.derivedRoutes = append(s.derivedRoutes, derivedModuleRoute{module: m.Name(), binding: b})
 				h := moduleRPCHandler(b, svc.impl, gm)
 				if isPublic {
 					s.public(b.HTTPMethod, b.Pattern, h)
@@ -95,6 +101,177 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 			}
 		}
 	}
+}
+
+// derivedModuleRoute is one REST route registerModuleRPCRoutes derived, and
+// the module it was derived for.
+type derivedModuleRoute struct {
+	module  string
+	binding moduleRESTBinding
+}
+
+// reservedRoutePath is a path pattern no derived module route may overlap,
+// and what it is, for the construction error.
+type reservedRoutePath struct {
+	pattern string
+	what    string
+}
+
+// assertNoDerivedRouteOverlaps refuses, with *ModuleHTTPRuleError, a derived
+// module route whose pattern can match a request path that something other
+// than the route's own registration authenticates or authorizes
+// (go-qrdb#2477):
+//
+//   - a pre-authentication path (publicpath): RESTMiddleware exempts it from
+//     authentication on every method before it looks the route up, so a
+//     module method on another verb of it would run anonymously;
+//   - a sealed-window or awaiting-admin-credential allowlist entry: those
+//     gates dispatch an allowlisted request straight to the router;
+//   - the path of any built-in route, enabled or not: routeIf and publicIf
+//     record a disabled built-in in the permission matcher but not in the
+//     router, so where a derived template overlaps it the matcher would
+//     authorize a request by the built-in's declaration (public, for a
+//     disabled invitation redemption) while the router serves the module.
+//
+// Every list is checked on every method, and the overlap is decided by
+// routePatternsOverlap. The built-ins register after the modules, so this
+// runs once construction has registered them all.
+func (s *Server) assertNoDerivedRouteOverlaps() {
+	if len(s.derivedRoutes) == 0 {
+		return
+	}
+	var reserved []reservedRoutePath
+	for _, p := range publicpath.Paths() {
+		reserved = append(reserved, reservedRoutePath{pattern: p, what: "the pre-authentication path " + p})
+	}
+	for _, e := range SealedWindowAllowlist {
+		reserved = append(reserved, reservedRoutePath{pattern: allowlistEntryPattern(e), what: fmt.Sprintf("the sealed-window allowlist entry %q", e)})
+	}
+	for _, e := range AwaitingAdminCredentialAllowlist {
+		reserved = append(reserved, reservedRoutePath{pattern: allowlistEntryPattern(e), what: fmt.Sprintf("the awaiting-admin-credential allowlist entry %q", e)})
+	}
+	builtins := make([]string, 0, len(s.routeOwners))
+	for key, owner := range s.routeOwners {
+		if owner == builtinRouteOwner {
+			builtins = append(builtins, key)
+		}
+	}
+	sort.Strings(builtins)
+	for _, key := range builtins {
+		_, pattern, _ := strings.Cut(key, " ")
+		reserved = append(reserved, reservedRoutePath{pattern: pattern, what: "the built-in route " + key})
+	}
+	for _, d := range s.derivedRoutes {
+		var overlaps []string
+		for _, r := range reserved {
+			if routePatternsOverlap(d.binding.Pattern, r.pattern) {
+				overlaps = append(overlaps, r.what)
+			}
+		}
+		if len(overlaps) > 0 {
+			panic(&ModuleHTTPRuleError{
+				FullMethod: d.binding.FullMethod,
+				Template:   d.binding.Template,
+				Reason: fmt.Sprintf("module %s's route %s %s overlaps %s; a path that matches both could take its authentication exemption or authorization",
+					d.module, d.binding.HTTPMethod, d.binding.Pattern, strings.Join(overlaps, ", ")),
+			})
+		}
+	}
+}
+
+// allowlistEntryPattern is the path pattern of a sealedwindow REST allowlist
+// entry: its method qualifier, if any, is dropped (the overlap check covers
+// every method), and a prefix entry ("/a/") becomes a catch-all ("/a/*").
+func allowlistEntryPattern(entry string) string {
+	if _, path, qualified := strings.Cut(entry, " "); qualified {
+		entry = path
+	}
+	if strings.HasSuffix(entry, "/") {
+		return entry + "*"
+	}
+	return entry
+}
+
+// routeSegmentKind classifies one segment of a route pattern.
+type routeSegmentKind int
+
+const (
+	// routeSegmentLiteral matches exactly its text.
+	routeSegmentLiteral routeSegmentKind = iota
+	// routeSegmentVariable ({name}, {name:regexp}, {p0}:verb) matches any
+	// single segment.
+	routeSegmentVariable
+	// routeSegmentRest (*, **, or a segment with a trailing *) matches the
+	// remainder of the path, any number of segments.
+	routeSegmentRest
+)
+
+type routeSegment struct {
+	kind    routeSegmentKind
+	literal string
+}
+
+// routePatternsOverlap reports whether a single concrete request path can
+// match both route patterns a and b. The patterns are compared segment by
+// segment: a variable segment matches any single segment and a rest segment
+// matches the remainder, so "/v1/{a}/x" overlaps "/v1/invitations/x" and
+// "/v1/{a}/x" overlaps "/v1/b/{c}". The answer errs towards overlap: a
+// segment that mixes text and a variable counts as a variable.
+func routePatternsOverlap(a, b string) bool {
+	as, bs := routePatternSegments(a), routePatternSegments(b)
+	for len(as) > 0 && len(bs) > 0 {
+		if as[0].kind == routeSegmentRest || bs[0].kind == routeSegmentRest {
+			return true
+		}
+		if as[0].kind == routeSegmentLiteral && bs[0].kind == routeSegmentLiteral && as[0].literal != bs[0].literal {
+			return false
+		}
+		as, bs = as[1:], bs[1:]
+	}
+	if len(as) == len(bs) {
+		return true
+	}
+	left := as
+	if len(left) == 0 {
+		left = bs
+	}
+	return left[0].kind == routeSegmentRest
+}
+
+// routePatternSegments splits a route pattern into its segments, without
+// splitting inside a {variable} (whose regexp may contain a slash).
+func routePatternSegments(pattern string) []routeSegment {
+	pattern = strings.TrimPrefix(pattern, "/")
+	var parts []string
+	depth, start := 0, 0
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+			}
+		case '/':
+			if depth == 0 {
+				parts = append(parts, pattern[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, pattern[start:])
+	segs := make([]routeSegment, 0, len(parts))
+	for _, p := range parts {
+		switch {
+		case strings.HasSuffix(p, "*"):
+			segs = append(segs, routeSegment{kind: routeSegmentRest})
+		case strings.Contains(p, "{"):
+			segs = append(segs, routeSegment{kind: routeSegmentVariable})
+		default:
+			segs = append(segs, routeSegment{kind: routeSegmentLiteral, literal: p})
+		}
+	}
+	return segs
 }
 
 // moduleRPCHandler serves one derived route: it transcodes the request into
