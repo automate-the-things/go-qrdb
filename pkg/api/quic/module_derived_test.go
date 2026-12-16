@@ -140,6 +140,29 @@ func TestModuleDelegatingRegisterQUICRegistersEachMethodOnce(t *testing.T) {
 	}
 }
 
+// TestModuleDelegatingRegisterQUICRegistersStreamOnce: a server-streaming
+// method reached through both hooks (RegisterGRPC derives it, a delegating
+// RegisterQUIC offers it again) is one stream handler, and it serves.
+func TestModuleDelegatingRegisterQUICRegistersStreamOnce(t *testing.T) {
+	const count = 3
+	var called atomic.Bool
+	module := &delegatingModule{grpcOnlyModule{descs: []*grpc.ServiceDesc{streamingDesc(count, nil, &called)}}}
+
+	env := startIntegrationServer(t, &mockKVService{}, &mockAdminService{},
+		WithServiceModules([]apimodule.ServiceModule{module}),
+	)
+	if got := module.grpcCalls.Load(); got != 2 {
+		t.Fatalf("RegisterGRPC calls = %d, want 2 (derivation and the delegating RegisterQUIC)", got)
+	}
+	conn := env.dialServer(t)
+	frames := readStream(t, conn, moduleWatchMethod, 5,
+		mustMarshal(t, &pb.WatchRequest{Key: []byte("widget")}))
+	if !called.Load() || len(frames) != count {
+		t.Fatalf("called = %v frames = %d (first status %v), want the handler reached and %d frames",
+			called.Load(), len(frames), firstStatus(frames), count)
+	}
+}
+
 // TestDerivedQUICDuplicateAcrossModulesPanics: the skip is per module; a
 // second module registering the same method still fails construction.
 func TestDerivedQUICDuplicateAcrossModulesPanics(t *testing.T) {
