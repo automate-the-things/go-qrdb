@@ -257,12 +257,15 @@ func TestModuleRESTRule_BodyStarAndPathVariable(t *testing.T) {
 		Body:    "*",
 	})
 	b := mustBindings(t, md)[0]
-	got, err := serveBinding(t, b, http.MethodPut, "/v1/widgets/fromPath", `{"id":"fromBody","size":"2"}`)
+	got, err := serveBinding(t, b, http.MethodPut, "/v1/widgets/fromPath", `{"size":"2"}`)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if want := `{"id":"fromPath","size":"2"}`; jsonOf(t, got) != want {
 		t.Fatalf("request = %s, want %s (the path variable sets its field)", jsonOf(t, got), want)
+	}
+	if _, err := serveBinding(t, b, http.MethodPut, "/v1/widgets/fromPath", `{"id":"fromBody","size":"2"}`); !isRequestError(err) {
+		t.Fatalf("body also names the path-bound id: err %v, want *ModuleRESTRequestError", err)
 	}
 	if _, err := serveBinding(t, b, http.MethodPut, "/v1/widgets/x?size=1", `{}`); !isRequestError(err) {
 		t.Fatalf("query parameter on a body:* route: err %v, want *ModuleRESTRequestError", err)
@@ -473,9 +476,33 @@ func TestModuleRESTRule_OneofSetTwiceAcrossSourcesIsRefused(t *testing.T) {
 	if !isRequestError(err) || jsonOf(t, got) != "{}" {
 		t.Fatalf("body sets name, path sets number: request %s, err %v; want refusal and an untouched message", jsonOf(t, got), err)
 	}
-	got, err = serveBinding(t, b, http.MethodPut, "/v1/numbers/4", `{"number":9,"size":"2"}`)
+	got, err = serveBinding(t, b, http.MethodPut, "/v1/numbers/4", `{"size":"2"}`)
 	if err != nil || jsonOf(t, got) != `{"size":"2","number":4}` {
-		t.Fatalf("one member from body and path: request %s, err %v; want the path's number", jsonOf(t, got), err)
+		t.Fatalf("number from the path only: request %s, err %v; want the path's number", jsonOf(t, got), err)
+	}
+}
+
+func TestModuleRESTRule_WildcardBodyNamingAPathFieldIsRefused(t *testing.T) {
+	b := mustBindings(t, ruleTestMethod(t, &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Put{Put: "/v1/numbers/{number}/{inner.count}"},
+		Body:    "*",
+	}))[0]
+	for _, body := range []string{
+		`{"number":9,"size":"2"}`,
+		`{"number":0}`,
+		`{"number":4}`,
+		`{"number":null}`,
+		`{"inner":{"count":0}}`,
+		`{"inner":{"count":7,"note":"n"}}`,
+	} {
+		got, err := serveBinding(t, b, http.MethodPut, "/v1/numbers/4/7", body)
+		if !isRequestError(err) || jsonOf(t, got) != "{}" {
+			t.Fatalf("body %s with path-bound fields: request %s, err %v; want refusal before the module", body, jsonOf(t, got), err)
+		}
+	}
+	got, err := serveBinding(t, b, http.MethodPut, "/v1/numbers/4/7", `{"inner":{"note":"n"},"size":"2"}`)
+	if err != nil || jsonOf(t, got) != `{"size":"2","inner":{"note":"n","count":7},"number":4}` {
+		t.Fatalf("disjoint body and path: request %s, err %v", jsonOf(t, got), err)
 	}
 }
 
