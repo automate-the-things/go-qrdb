@@ -194,6 +194,35 @@ func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 	}
 }
 
+// TestRunCLIWithin_StepDeadlineCoversLaunch proves an ordinary CLI step (no
+// readiness callback) counts its launch against its deadline (#2526): a
+// launch that takes longer than the step limit is cancelled once it ends,
+// not given another full step budget after Start.
+func TestRunCLIWithin_StepDeadlineCoversLaunch(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("test binary path: %v", err)
+	}
+	const limit = 2 * time.Second
+	const launch = limit + time.Second
+	opts := cliStallHelperOptions(t, nil)
+	opts.awaitReady = nil
+	opts.beforeStart = func() { time.Sleep(launch) }
+	begin := time.Now()
+	_, err = runCLIStep(t, limit, opts, self)
+	elapsed := time.Since(begin)
+	var stepErr *cliStepTimeoutError
+	if !errors.As(err, &stepErr) {
+		t.Fatalf("runCLIStep after a launch longer than its limit = %v, want *cliStepTimeoutError", err)
+	}
+	// A deadline armed after Start would let the stalled child run a further
+	// full limit: the step would end no sooner than launch + limit.
+	if elapsed >= launch+limit {
+		t.Errorf("step with a %v launch returned after %v; want before %v (launch + limit): the launch did not count against the %v deadline",
+			launch, elapsed, launch+limit, limit)
+	}
+}
+
 // TestCLIStallHelper_RefusesNonPipeReadiness proves the stall helper cannot
 // truncate or write a file (#2526): handed an existing regular file where
 // its readiness pipe belongs, as an inherited environment would, it exits
