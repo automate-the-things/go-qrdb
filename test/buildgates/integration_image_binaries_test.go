@@ -300,7 +300,6 @@ func TestITTagHashesITTags(t *testing.T) {
 	}
 }
 
-
 // TestITTagSeparatesTagLists pins #2513: IT_TAGS and IT_HARNESS_TAGS are
 // separate build arguments, so moving a tag from the end of one list to the
 // start of the other must name a new image.
