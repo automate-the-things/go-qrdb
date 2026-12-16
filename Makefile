@@ -610,8 +610,10 @@ print-fips-packages:
 	$(foreach l,$(FIPS_SPLIT),p=$$(cd $(call unit-leg-dir,$(l)) && $(GO) list $(TAG_FLAG) $(UNIT_LEG_$(l))); \
 		[ "$$(printf '%s\n' $$p | wc -w)" -eq 1 ] || { echo "print-fips-packages: split leg $(l) must name one package: $$p" >&2; exit 1; }; \
 		printf '%s %s %s\n' '$(call unit-leg-dir,$(l))' "$$p" '$(l)'; split="$$split$$p "; ) \
-	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS) | LC_ALL=C sort -u); \
-	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./... | LC_ALL=C sort -u); \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)) || { echo "print-fips-packages: go list $(TEST_PKGS) failed" >&2; exit 1; }; \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...) || { echo "print-fips-packages: go list ./... in $(SDK_DIR) failed" >&2; exit 1; }; \
+	all=$$(printf '%s\n' $$all | LC_ALL=C sort -u); \
+	sdk=$$(printf '%s\n' $$sdk | LC_ALL=C sort -u); \
 	for p in $$all; do case " $$split" in *" $$p "*) ;; *) printf '. %s\n' "$$p" ;; esac; done; \
 	for p in $$sdk; do case " $$split" in *" $$p "*) ;; *) printf '%s %s\n' '$(SDK_DIR)' "$$p" ;; esac; done
 
