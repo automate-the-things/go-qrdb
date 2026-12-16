@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"google.golang.org/genproto/googleapis/api/annotations"
@@ -600,6 +601,11 @@ func moduleParseScalar(fd protoreflect.FieldDescriptor, raw string) (protoreflec
 	}
 	switch fd.Kind() {
 	case protoreflect.StringKind:
+		// URL decoding yields arbitrary bytes; a proto3 string must be
+		// UTF-8. Bytes fields carry arbitrary data through base64.
+		if !utf8.ValidString(raw) {
+			return protoreflect.Value{}, fmt.Errorf("value of string field %s is not valid UTF-8", fd.Name())
+		}
 		return protoreflect.ValueOfString(raw), nil
 	case protoreflect.BytesKind:
 		// protobuf JSON accepts standard and URL-safe base64, padded or not.

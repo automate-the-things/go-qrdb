@@ -497,6 +497,26 @@ func TestModuleRESTRule_PercentInPathVariableIsTheIdentifier(t *testing.T) {
 	}
 }
 
+func TestModuleRESTRule_InvalidUTF8StringIsRefused(t *testing.T) {
+	b := mustBindings(t, ruleTestMethod(t, &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Get{Get: "/v1/widgets/{id}"},
+	}))[0]
+	for _, target := range []string{
+		"/v1/widgets/a%FFb",
+		"/v1/widgets/w?inner.note=%C3",
+		"/v1/widgets/w?tags=ok&tags=%80",
+	} {
+		got, err := serveBinding(t, b, http.MethodGet, target, "")
+		if !isRequestError(err) || jsonOf(t, got) != "{}" {
+			t.Fatalf("GET %s: request %s, err %v; want refusal before the module", target, jsonOf(t, got), err)
+		}
+	}
+	got, err := serveBinding(t, b, http.MethodGet, "/v1/widgets/%C3%A9?data=-_8", "")
+	if err != nil || jsonOf(t, got) != `{"id":"é","data":"+/8="}` {
+		t.Fatalf("valid UTF-8 id and arbitrary bytes: request %s, err %v", jsonOf(t, got), err)
+	}
+}
+
 func TestModuleRESTRule_OneofSetTwiceAcrossSourcesIsRefused(t *testing.T) {
 	b := mustBindings(t, ruleTestMethod(t, &annotations.HttpRule{
 		Pattern: &annotations.HttpRule_Put{Put: "/v1/numbers/{number}"},
