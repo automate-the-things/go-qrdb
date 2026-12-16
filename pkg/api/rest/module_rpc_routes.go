@@ -209,6 +209,9 @@ const (
 type routeSegment struct {
 	kind    routeSegmentKind
 	literal string
+	// prefix and suffix are the literal text a variable segment requires
+	// before its first and after its last variable, as in "{id}:cancel".
+	prefix, suffix string
 }
 
 // routePatternsOverlap reports whether a single concrete request path can
@@ -223,7 +226,7 @@ func routePatternsOverlap(a, b string) bool {
 		if as[0].kind == routeSegmentRest || bs[0].kind == routeSegmentRest {
 			return true
 		}
-		if as[0].kind == routeSegmentLiteral && bs[0].kind == routeSegmentLiteral && as[0].literal != bs[0].literal {
+		if !routeSegmentsOverlap(as[0], bs[0]) {
 			return false
 		}
 		as, bs = as[1:], bs[1:]
@@ -236,6 +239,24 @@ func routePatternsOverlap(a, b string) bool {
 		left = bs
 	}
 	return left[0].kind == routeSegmentRest
+}
+
+// routeSegmentsOverlap reports whether one concrete path segment can match
+// both segments a and b. A variable segment matches only a segment carrying
+// its literal prefix and suffix, so "{id}:cancel" never matches "health".
+func routeSegmentsOverlap(a, b routeSegment) bool {
+	switch {
+	case a.kind == routeSegmentLiteral && b.kind == routeSegmentLiteral:
+		return a.literal == b.literal
+	case a.kind == routeSegmentLiteral:
+		a, b = b, a
+		fallthrough
+	case b.kind == routeSegmentLiteral:
+		return len(b.literal) >= len(a.prefix)+len(a.suffix) &&
+			strings.HasPrefix(b.literal, a.prefix) && strings.HasSuffix(b.literal, a.suffix)
+	}
+	return (strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix)) &&
+		(strings.HasSuffix(a.suffix, b.suffix) || strings.HasSuffix(b.suffix, a.suffix))
 }
 
 // routePatternSegments splits a route pattern into its segments, without
@@ -266,7 +287,8 @@ func routePatternSegments(pattern string) []routeSegment {
 		case strings.HasSuffix(p, "*"):
 			segs = append(segs, routeSegment{kind: routeSegmentRest})
 		case strings.Contains(p, "{"):
-			segs = append(segs, routeSegment{kind: routeSegmentVariable})
+			segs = append(segs, routeSegment{kind: routeSegmentVariable,
+				prefix: p[:strings.Index(p, "{")], suffix: p[strings.LastIndex(p, "}")+1:]})
 		default:
 			segs = append(segs, routeSegment{kind: routeSegmentLiteral, literal: p})
 		}
