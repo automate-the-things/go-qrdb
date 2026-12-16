@@ -2,22 +2,29 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/genproto/googleapis/api/annotations"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -200,5 +207,56 @@ func TestModuleRPCHandler_ErrorsMapThroughTheirClass(t *testing.T) {
 				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
 			}
 		})
+	}
+}
+
+// TestModuleRPCHandler_StatusErrorsMapThroughRESTConventions: a qrdb class
+// beats a gRPC status carried beside it, and a status-only error maps its
+// code through the REST class table with its message, ErrorInfo and
+// RetryInfo intact.
+func TestModuleRPCHandler_StatusErrorsMapThroughRESTConventions(t *testing.T) {
+	b := moduleRESTBinding{FullMethod: "/restderive.v1.Echo/Put"}
+	answer := func(err error) *httptest.ResponseRecorder {
+		gm := grpc.MethodDesc{MethodName: "Put", Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+			return nil, err
+		}}
+		rec := httptest.NewRecorder()
+		moduleRPCHandler(b, nil, gm)(rec, httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put", strings.NewReader(`{}`)))
+		return rec
+	}
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"OutOfRange":         {status.Error(codes.OutOfRange, "past the end"), http.StatusRequestedRangeNotSatisfiable},
+		"FailedPrecondition": {status.Error(codes.FailedPrecondition, "not yet"), http.StatusConflict},
+		"InvalidArgument":    {status.Error(codes.InvalidArgument, "bad"), http.StatusBadRequest},
+		"Unknown":            {status.Error(codes.Unknown, "what"), http.StatusInternalServerError},
+		"class beats status": {fmt.Errorf("%w: %w", &ServiceNotImplementedError{}, status.Error(codes.InvalidArgument, "bad")), http.StatusNotImplemented},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if rec := answer(tc.err); rec.Code != tc.want {
+				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
+	}
+
+	st, err := status.New(codes.ResourceExhausted, "slow down").WithDetails(
+		&errdetails.ErrorInfo{Reason: "QUOTA", Metadata: map[string]string{"bucket": "b1"}},
+		&errdetails.RetryInfo{RetryDelay: durationpb.New(7 * time.Second)},
+	)
+	if err != nil {
+		t.Fatalf("status details: %v", err)
+	}
+	rec := answer(st.Err())
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "7" {
+		t.Fatalf("status = %d Retry-After %q, want 429 and 7", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	var body errorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body %s: %v", rec.Body.String(), err)
+	}
+	if body.Error != "slow down" || body.Code != "QUOTA" || body.Metadata["bucket"] != "b1" {
+		t.Fatalf("body = %+v, want the status message, reason and metadata", body)
 	}
 }

@@ -10,14 +10,17 @@ package rest
 // (qrdb.v1.permission) proto option.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -325,11 +328,7 @@ func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.Ha
 			return
 		}
 		if err != nil {
-			if st, ok := status.FromError(err); ok {
-				writeErrorJSON(w, moduleRPCHTTPStatus(st.Code()), errors.New(st.Message()))
-				return
-			}
-			writeErrorJSON(w, mapHTTPError(err), err)
+			writeModuleRPCError(w, err)
 			return
 		}
 		msg, ok := out.(proto.Message)
@@ -350,8 +349,6 @@ func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.Ha
 	}
 }
 
-// moduleRPCHTTPStatus maps a gRPC status code to the HTTP status a REST
-// caller gets, as google.api.http transcoding maps them.
 // ErrorClass reports a request that does not fit the method's rule: a body
 // over the server's byte bound is TooLarge (the caller can send less), any
 // other part that cannot be read or decoded is InvalidArgument.
@@ -363,30 +360,66 @@ func (e *ModuleRESTRequestError) ErrorClass() errclass.Class {
 	return errclass.InvalidArgument
 }
 
-func moduleRPCHTTPStatus(c codes.Code) int {
-	switch c {
-	case codes.OK:
-		return http.StatusOK
-	case codes.Canceled:
-		return 499
-	case codes.InvalidArgument, codes.OutOfRange, codes.FailedPrecondition:
-		return http.StatusBadRequest
-	case codes.DeadlineExceeded:
-		return http.StatusGatewayTimeout
-	case codes.NotFound:
-		return http.StatusNotFound
-	case codes.AlreadyExists, codes.Aborted:
-		return http.StatusConflict
-	case codes.PermissionDenied:
-		return http.StatusForbidden
-	case codes.Unauthenticated:
-		return http.StatusUnauthorized
-	case codes.ResourceExhausted:
-		return http.StatusTooManyRequests
-	case codes.Unimplemented:
-		return http.StatusNotImplemented
-	case codes.Unavailable:
-		return http.StatusServiceUnavailable
+// moduleClassByGRPCCode reads a module's gRPC status code as the class of
+// failure it names, so a status-only error renders through the same
+// class-to-status table as every other REST answer (OutOfRange is 416,
+// FailedPrecondition 409). Unknown, and any code not listed, is
+// Unclassified.
+var moduleClassByGRPCCode = map[codes.Code]errclass.Class{
+	codes.Canceled:           errclass.Canceled,
+	codes.InvalidArgument:    errclass.InvalidArgument,
+	codes.DeadlineExceeded:   errclass.DeadlineExceeded,
+	codes.NotFound:           errclass.NotFound,
+	codes.AlreadyExists:      errclass.AlreadyExists,
+	codes.PermissionDenied:   errclass.PermissionDenied,
+	codes.ResourceExhausted:  errclass.ResourceExhausted,
+	codes.FailedPrecondition: errclass.FailedPrecondition,
+	codes.Aborted:            errclass.Aborted,
+	codes.OutOfRange:         errclass.OutOfRange,
+	codes.Unimplemented:      errclass.Unimplemented,
+	codes.Internal:           errclass.Internal,
+	codes.Unavailable:        errclass.Unavailable,
+	codes.DataLoss:           errclass.DataLoss,
+	codes.Unauthenticated:    errclass.Unauthenticated,
+}
+
+// writeModuleRPCError answers a module method's error. A recognised qrdb
+// class takes precedence, as on MCP and QUIC, so a wrapped error carrying
+// both a class and a gRPC status keeps its class, refusal and retry delay.
+// Only an otherwise unclassified error falls back to its gRPC status: its
+// code picks the class, its message is the error text, a
+// google.rpc.ErrorInfo detail is the refusal's code and metadata, and a
+// google.rpc.RetryInfo detail is the Retry-After header.
+func writeModuleRPCError(w http.ResponseWriter, err error) {
+	if errclass.Classify(err) != errclass.Unclassified {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
 	}
-	return http.StatusInternalServerError
+	st, ok := status.FromError(err)
+	if !ok {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	class, known := moduleClassByGRPCCode[st.Code()]
+	if !known {
+		class = errclass.Unclassified
+	}
+	body := errorResponse{Error: st.Message()}
+	for _, d := range st.Details() {
+		switch d := d.(type) {
+		case *errdetails.ErrorInfo:
+			if body.Code == "" {
+				body.Code, body.Metadata = d.GetReason(), d.GetMetadata()
+			}
+		case *errdetails.RetryInfo:
+			if delay := d.GetRetryDelay(); delay != nil && delay.IsValid() {
+				w.Header().Set("Retry-After", strconv.FormatInt(authmw.RetryAfterSeconds(delay.AsDuration()), 10))
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(httpStatusByClass[class])
+	if encErr := json.NewEncoder(w).Encode(body); encErr != nil {
+		slog.Error("rest: JSON encode error", "error", encErr)
+	}
 }
