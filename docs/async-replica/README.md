@@ -155,7 +155,27 @@ An unplanned failover, with the source unreachable, promotes what has been
 applied: the replica may lack the source's last changes and may hold part of
 its last transaction.
 
-The old source is fenced by raising its `Fence` (`replica.OpenFence`) to the
-new epoch. After that, a writer that still holds the older epoch
-(`Fence.Writer(store, epoch)`) has every `Put` and `Delete` refused with a
-`FenceError`.
+### Fencing the old source
+
+`Promote` makes the target writable at once; it does nothing to the source.
+Fence the old source before any client writes to the target, or both sides
+can accept writes after the cutover.
+
+A source writer is fenced only through the `Fence` instance it was built from
+(`fence.Writer(store, epoch)`): its `Put` and `Delete` check that instance's
+epoch in memory and are refused with a `FenceError` once the epoch is above
+theirs. So:
+
+- Raise the fence the active source writers share: `fence.Raise(ctx, epoch)`
+  on the same `*Fence` their `FencedStore`s came from, to the promotion's
+  epoch. A `Fence` newly opened with `replica.OpenFence` on the same store and
+  key does store the new epoch durably, but writers attached to another
+  instance keep the epoch they loaded and keep writing until they reopen it.
+- Writers that do not go through a `Fence` are not fenced by it. The source's
+  etcd listener, which an `EtcdSource` ships from, has no `Fence.Writer`
+  integration: etcd clients writing to it are never refused by an epoch.
+  Disable those writes independently (stop the listener or the writing
+  clients, or revoke their access) before allowing target writes.
+
+Only when every source write path is fenced or disabled does a write at the
+older epoch get refused, as `docs/SPEC.md` row `async-replica` requires.

@@ -388,8 +388,9 @@ type Promotion struct {
 //
 // epoch must be above both the source's epoch (Config.Epoch) and the
 // replica's current one, so a second promote with the same or a lower epoch
-// is refused with a FenceError. Fencing the old source itself is a matter
-// of raising its Fence to epoch.
+// is refused with a FenceError. Promote does not fence the old source: the
+// caller raises the Fence its writers share to epoch, or disables source
+// writes that bypass a Fence, before letting clients write the replica.
 func (s *Shipper) Promote(ctx context.Context, epoch int64) (Promotion, error) {
 	s.fence.mu.Lock()
 	defer s.fence.mu.Unlock()

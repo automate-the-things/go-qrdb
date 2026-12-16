@@ -194,6 +194,48 @@ func TestStaleEpochWriteIsRefusedAndReplicaUnchanged(t *testing.T) {
 	}
 }
 
+// TestFenceRaiseReachesOnlyWritersOfThatInstance is why the guide says to
+// raise the fence the source writers share (docs/async-replica/README.md,
+// "Fencing the old source"): a Fence opened afresh on the same store stores
+// the new epoch, but a writer built from another instance keeps writing until
+// that instance is raised.
+func TestFenceRaiseReachesOnlyWritersOfThatInstance(t *testing.T) {
+	ctx := context.Background()
+	fenceStore := kvstore.NewMemoryKVStore()
+	shared, err := OpenFence(ctx, fenceStore, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := shared.Writer(kvstore.NewMemoryKVStore(), 1)
+	if err := writer.Put(ctx, "k", []byte("before")); err != nil {
+		t.Fatalf("write at the current epoch: %v", err)
+	}
+
+	other, err := OpenFence(ctx, fenceStore, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Raise(ctx, 2); err != nil {
+		t.Fatalf("raise a fresh fence: %v", err)
+	}
+	if reopened, err := OpenFence(ctx, fenceStore, ""); err != nil || reopened.Epoch() != 2 {
+		t.Fatalf("stored epoch = %v, %v; want 2", reopened, err)
+	}
+	if err := writer.Put(ctx, "k", []byte("still")); err != nil {
+		t.Fatalf("writer of another fence instance after a fresh fence's raise = %v; want accepted", err)
+	}
+
+	if err := shared.Raise(ctx, 2); err != nil {
+		t.Fatalf("raise the shared fence: %v", err)
+	}
+	if err := writer.Put(ctx, "k", []byte("stale")); !errors.Is(err, ErrFenced) {
+		t.Fatalf("writer after its own fence's raise = %v; want ErrFenced", err)
+	}
+	if err := writer.Delete(ctx, "k"); !errors.Is(err, ErrFenced) {
+		t.Fatalf("delete after its own fence's raise = %v; want ErrFenced", err)
+	}
+}
+
 func TestPromoteEpochSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
 	src := newMemSource()
