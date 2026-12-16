@@ -63,6 +63,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -517,6 +518,9 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 			return err
 		}
 		if err := cfg.ValidateCapabilities(); err != nil {
+			return err
+		}
+		if err := rejectInlineObjstoreCredentials(cfg); err != nil {
 			return err
 		}
 		applyConfigToFlags(cmd, f, cfg)
@@ -1373,6 +1377,18 @@ func checkObjstoreSections(f *startFlags) error {
 			Err:    err,
 		}
 	}
+	// A database's own objstore block is checked here too, so a credential
+	// reference its provider ignores is refused before any data dir or
+	// store is created, not when the store opens.
+	for i, db := range f.databases {
+		if db.Objstore == nil {
+			continue
+		}
+		field := "databases[" + strconv.Itoa(i) + "].objstore"
+		if err := lifecycle.CheckObjstoreConfig(field, *db.Objstore, ""); err != nil {
+			return err
+		}
+	}
 	if d := f.backupDestination; d != nil {
 		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
 	}
@@ -1690,6 +1706,7 @@ func runStart(f *startFlags) (err error) {
 	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
 	var dbObjstoreBarriers atomic.Pointer[seal.BarrierRegistry]
 	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
+		database.WithSealedNode(f.sealConfig.Enabled), database.WithBackendFactory(objstoredb.NewBackendFactory()),
 		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load,
 			lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(f.dataDir,
 				dbObjstoreNode.Load, dbObjstoreBarriers.Load)))))
@@ -2356,6 +2373,13 @@ func runStart(f *startFlags) (err error) {
 				}
 				return err
 			}
+			// Follow the database catalog only now that boot has opened
+			// the databases it provisions: the watch's first pass opens
+			// every recorded database, and node2's boot must not find its
+			// own system database mid-open by that pass (go-qrdb#2311).
+			if err := lifecycle.StartCatalogWatch(sigCtx, svcNode); err != nil {
+				slog.Warn("database catalog watch failed to start", slog.Any("error", err))
+			}
 
 			// Refuse to run under a cluster that has activated a feature this
 			// binary lacks, then advertise this binary's features and start
@@ -2595,7 +2619,7 @@ func runStart(f *startFlags) (err error) {
 			// already initialized above and reused here.
 			var authResult *authBootstrapResult
 			if f.authEnabled {
-				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
+				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, pendingAdminCompleter(svcNode), firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
 					// Context cancellation from signal is a clean shutdown, not an error.
@@ -3309,7 +3333,7 @@ func runStart(f *startFlags) (err error) {
 				serverOpts = append(serverOpts, server.WithRAG(svcNode.RAG))
 			}
 			if h := webUIHandler(); h != nil {
-				serverOpts = append(serverOpts, server.WithWebUI(h))
+				serverOpts = append(serverOpts, server.WithBundledWebUI(h))
 			}
 
 			// Build per-database service registry for multi-database routing.
@@ -4971,7 +4995,7 @@ func daemonPendingTTLGate(host service.Host) (func() error, user.Option) {
 // sdk/go/node.Node calls when wiring an embedded unified server — so a
 // daemon-run node and an embedded node (go-xkms xkmsd, go-quicbaas
 // quicbaasd) enforce authn/authz identically.
-func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, dataDir string, node raftNode, complianceAudit audit.AuditLogger, strictSoD bool, clusterTrustDomain string, abacCfg qrdbconfig.AuthABACConfig, certProv cert.CertProvider, issuerVerifier auth.IssuerVerifier, pendingAdmins middleware.PendingTenantAdmins, pins middleware.FirstAdminPins, certTargets middleware.CertTargetGuard, revocationCacheTTL string, auditFailurePolicy string, mtlsBindingPolicy string, awaitingAdminCredentialProbe *firstboot.AwaitingAdminCredentialProbe, watchSvc firstboot.AdminRecordWatcher, peerCreds []auth.PeerCredentialMapping) (*authBootstrapResult, error) {
+func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, dataDir string, node raftNode, complianceAudit audit.AuditLogger, strictSoD bool, clusterTrustDomain string, abacCfg qrdbconfig.AuthABACConfig, certProv cert.CertProvider, issuerVerifier auth.IssuerVerifier, pendingAdmins middleware.PendingTenantAdmins, pendingCompleter middleware.PendingAdminCompleter, pins middleware.FirstAdminPins, certTargets middleware.CertTargetGuard, revocationCacheTTL string, auditFailurePolicy string, mtlsBindingPolicy string, awaitingAdminCredentialProbe *firstboot.AwaitingAdminCredentialProbe, watchSvc firstboot.AdminRecordWatcher, peerCreds []auth.PeerCredentialMapping) (*authBootstrapResult, error) {
 	_ = node
 	var adminWatchWG sync.WaitGroup
 	// watchCtx is a child of ctx (sigCtx) with its OWN cancel
@@ -5168,6 +5192,9 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 		// init window of a dedicated tenant's barrier admits only the admin
 		// that tenant was onboarded with.
 		PendingTenantAdmins: pendingAdmins,
+		// A pending first admin presenting its onboarded certificate
+		// completes its account on that request (go-qrdb#1851).
+		PendingAdminCompleter: pendingCompleter,
 		// The first admin pinned for each barrier at onboarding: what that
 		// window admits on a node initializing after the record is consumed.
 		FirstAdminPins: pins,
@@ -5216,6 +5243,16 @@ func firstAdminPins(init *lifecycle.BarrierInit) middleware.FirstAdminPins {
 		return nil
 	}
 	return init
+}
+
+// pendingAdminCompleter is the node as the auth middleware's completer of a
+// pending first admin (go-qrdb#1851), nil when the node keeps no pending
+// admins to complete (a nil interface, never a typed nil).
+func pendingAdminCompleter(svcNode *lifecycle.Node) middleware.PendingAdminCompleter {
+	if svcNode == nil || svcNode.PendingAdmins == nil {
+		return nil
+	}
+	return svcNode
 }
 
 // soTrustSeams carries the node's trust-anchor registry and client-trust
