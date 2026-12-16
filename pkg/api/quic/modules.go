@@ -102,7 +102,7 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 	if !r.fromQUICHook {
 		r.derived[serviceKey] = struct{}{}
 	}
-	if len(desc.Streams) > 0 && !(r.fromQUICHook && serviceDerived) {
+	if len(desc.Streams) > 0 && (!r.fromQUICHook || !serviceDerived) {
 		skipped := make([]string, len(desc.Streams))
 		for i, sd := range desc.Streams {
 			skipped[i] = "/" + desc.ServiceName + "/" + sd.StreamName
