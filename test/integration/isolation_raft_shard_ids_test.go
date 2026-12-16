@@ -26,6 +26,7 @@ package integration_test
 // through a forwarding leader: a create runs on the node that receives it.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -179,15 +180,51 @@ func (c *shardIDsCluster) waitForTenantOn(t *testing.T, node int) {
 	url := fmt.Sprintf("https://127.0.0.1:%d/v1/databases/list", c.adminPorts[node])
 	var body []byte
 	var st int
+	var err error
 	if !pollUntil(120*time.Second, 500*time.Millisecond, func() bool {
-		body, st = iraftAPIGet(t, c.tenant, url)
+		body, st, err = c.do(http.MethodGet, url, nil)
+		if err != nil {
+			return false
+		}
 		if st != http.StatusOK && st != http.StatusServiceUnavailable {
 			t.Fatalf("tenant not served by node %d: status %d, body %s", node+1, st, body)
 		}
 		return st == http.StatusOK
 	}) {
-		t.Fatalf("tenant not served by node %d: status %d, body %s", node+1, st, body)
+		t.Fatalf("tenant not served by node %d: status %d, body %s, last error %v", node+1, st, body, err)
 	}
+}
+
+// do sends one request as the tenant and returns the answer. A transport
+// error -- most often the client's timeout on a node slowed by a loaded
+// runner -- is returned rather than failing the test, so each caller can
+// retry it within its own deadline (go-qrdb#2447).
+func (c *shardIDsCluster) do(method, url string, payload any) ([]byte, int, error) {
+	var reqBody io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, 0, fmt.Errorf("marshal %s %s: %w", method, url, err)
+		}
+		reqBody = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, url, reqBody)
+	if err != nil {
+		return nil, 0, fmt.Errorf("build %s %s: %w", method, url, err)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.tenant.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%s %s: %w", method, url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read %s %s answer: %w", method, url, err)
+	}
+	return body, resp.StatusCode, nil
 }
 
 // createThrough creates a single-replica raft database through the node at
@@ -203,23 +240,39 @@ func (c *shardIDsCluster) createThrough(t *testing.T, node int, name string) uin
 // createDatabase creates the named database through url and returns its
 // shard ID. Placement answers 503 while fewer nodes than replicas are
 // admissible -- a peer's feature advertisement or volume-pool report has
-// lapsed and not yet been re-published -- so a 503 is retried, bounded by a
-// deadline; any other status, or a 503 past the deadline, fails with the last
-// status and body the node returned.
+// lapsed and not yet been re-published -- so a 503 is retried, and so is a
+// request the client timed out on a loaded runner; both are bounded by a
+// deadline. A 409 after either is the earlier attempt's create, read back.
+// Any other status, or a retry past the deadline, fails with the last status
+// and body the node returned (go-qrdb#2447).
 func (c *shardIDsCluster) createDatabase(t *testing.T, url, what, name string, replicas int) uint64 {
 	t.Helper()
 	var body []byte
 	var st int
-	if !pollUntil(60*time.Second, 500*time.Millisecond, func() bool {
-		body, st = iraftAPIPost(t, c.tenant, url, map[string]interface{}{
+	var err error
+	// ambiguous records that an earlier attempt may have created the
+	// database without the test seeing the answer: its request timed out, or
+	// the node answered 503 after the create had gone through. A 409 that
+	// follows one is that create, read back; a 409 on the first attempt
+	// is a real conflict and fails (go-qrdb#2447).
+	ambiguous := false
+	if !pollUntil(90*time.Second, 500*time.Millisecond, func() bool {
+		body, st, err = c.do(http.MethodPost, url, map[string]interface{}{
 			"name": name, "backend": "pebble", "replicas": replicas,
 		})
-		if st != http.StatusCreated && st != http.StatusOK && st != http.StatusServiceUnavailable {
+		switch {
+		case err != nil, st == http.StatusServiceUnavailable:
+			ambiguous = true
+			return false
+		case st == http.StatusConflict && ambiguous:
+			body, st, err = c.do(http.MethodGet, url+"/"+name, nil)
+			return err == nil && st == http.StatusOK
+		case st != http.StatusCreated && st != http.StatusOK:
 			t.Fatalf("%s: status %d, body %s", what, st, body)
 		}
-		return st != http.StatusServiceUnavailable
+		return true
 	}) {
-		t.Fatalf("%s: status %d, body %s", what, st, body)
+		t.Fatalf("%s: status %d, body %s, last error %v", what, st, body, err)
 	}
 	var info struct {
 		ShardID uint64 `json:"shardId"`
@@ -240,11 +293,12 @@ func (c *shardIDsCluster) placedShardID(t *testing.T, node int, name string) uin
 	url := fmt.Sprintf("https://127.0.0.1:%d/v1/databases/%s", c.adminPorts[node], name)
 	var body []byte
 	var st int
+	var err error
 	if !pollUntil(60*time.Second, 500*time.Millisecond, func() bool {
-		body, st = iraftAPIGet(t, c.tenant, url)
-		return st == http.StatusOK
+		body, st, err = c.do(http.MethodGet, url, nil)
+		return err == nil && st == http.StatusOK
 	}) {
-		t.Fatalf("read %s through node %d: status %d, body %s", name, node+1, st, body)
+		t.Fatalf("read %s through node %d: status %d, body %s, last error %v", name, node+1, st, body, err)
 	}
 	var info struct {
 		ShardID uint64 `json:"shardId"`
@@ -261,24 +315,24 @@ func (c *shardIDsCluster) dropThrough(t *testing.T, node int, name string) {
 	url := fmt.Sprintf("https://127.0.0.1:%d/v1/databases/%s", c.adminPorts[node], name)
 	var body []byte
 	var st int
-	if !pollUntil(60*time.Second, 500*time.Millisecond, func() bool {
-		req, err := http.NewRequest(http.MethodDelete, url, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := c.tenant.Do(req)
-		if err != nil {
-			t.Fatalf("drop %s through node %d: %v", name, node+1, err)
-		}
-		body, _ = io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		st = resp.StatusCode
-		if st != http.StatusNoContent && st != http.StatusOK && st != http.StatusServiceUnavailable {
+	var err error
+	// As in createDatabase: a 404 after an attempt whose answer was lost is
+	// that attempt's drop, done.
+	ambiguous := false
+	if !pollUntil(90*time.Second, 500*time.Millisecond, func() bool {
+		body, st, err = c.do(http.MethodDelete, url, nil)
+		switch {
+		case err != nil, st == http.StatusServiceUnavailable:
+			ambiguous = true
+			return false
+		case st == http.StatusNotFound && ambiguous:
+			return true
+		case st != http.StatusNoContent && st != http.StatusOK:
 			t.Fatalf("drop %s through node %d: status %d, body %s", name, node+1, st, body)
 		}
-		return st != http.StatusServiceUnavailable
+		return true
 	}) {
-		t.Fatalf("drop %s through node %d: status %d, body %s", name, node+1, st, body)
+		t.Fatalf("drop %s through node %d: status %d, body %s, last error %v", name, node+1, st, body, err)
 	}
 }
 
