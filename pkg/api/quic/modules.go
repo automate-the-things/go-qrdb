@@ -277,7 +277,7 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 			// A message frame failed part-way: the stream may hold a torn
 			// frame, so nothing written after it -- an error frame or a FIN
 			// -- can tell the client how the call ended. Reset instead.
-			stream.CancelWrite(moduleStreamAbortCode)
+			abortModuleStream(stream)
 			if err == nil {
 				return wire.StatusError
 			}
@@ -315,14 +315,26 @@ const moduleStreamErrorTooLargeMessage = "error message too large for a frame"
 // errModuleStreamBroken refuses a send after an earlier frame write failed.
 var errModuleStreamBroken = errors.New("an earlier message frame was not written")
 
+// abortModuleStream resets both halves of a module stream whose end cannot be
+// delivered as a frame. The write side is reset so a client never reads a
+// clean FIN as "every message arrived"; the read side is cancelled too,
+// since no acknowledgement will be read on it: left open, a client that
+// keeps its request side open would hold the stream -- one of the
+// connection's limited stream slots -- after the call has ended.
+func abortModuleStream(stream *quicgo.Stream) {
+	stream.CancelWrite(moduleStreamAbortCode)
+	stream.CancelRead(moduleStreamAbortCode)
+}
+
 // endModuleStreamWithError ends a module stream with the error frame
 // (st, body) and waits for the client's acknowledgement, as writeResponse
 // does. A body too large for a frame is replaced by a bounded one carrying
 // the same status. The frame's write is bounded by
 // moduleStreamEndWriteTimeout, from the moment the body is ready. If the
-// frame still cannot be written the write side is reset: the deferred Close in handleStream would otherwise send a clean
-// FIN, and a client that already read OK frames would take the partial
-// result as complete.
+// frame still cannot be written the stream is aborted (abortModuleStream):
+// the deferred Close in handleStream would otherwise send a clean FIN, and
+// a client that already read OK frames would take the partial result as
+// complete.
 func endModuleStreamWithError(stream *quicgo.Stream, requestID uint64, st uint16, body []byte) error {
 	if len(body) > wire.MaxPayloadSize {
 		st, body = errorFrameBody(st, wire.ErrorPayload{Message: moduleStreamErrorTooLargeMessage})
@@ -333,7 +345,7 @@ func endModuleStreamWithError(stream *quicgo.Stream, requestID uint64, st uint16
 	// reach a client that is draining the stream.
 	_ = stream.SetWriteDeadline(time.Now().Add(moduleStreamEndWriteTimeout))
 	if err := wire.WriteResponse(stream, requestID, st, body); err != nil {
-		stream.CancelWrite(moduleStreamAbortCode)
+		abortModuleStream(stream)
 		return err
 	}
 	_ = stream.Close()
