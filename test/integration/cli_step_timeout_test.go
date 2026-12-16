@@ -158,8 +158,10 @@ func cliStallHelperOptions(t *testing.T, onReady func()) cliStepOptions {
 // its deadline reports where it stalled (#2264): runCLIWithin sends the stalled
 // process SIGQUIT, and the step's error carries the goroutine dump the Go
 // runtime printed, naming the stalled function. A SIGKILL leaves no output,
-// and the flake no cause; it also reports the CPU time the CLI used. The deadline starts once the child reports itself
-// stalled, so a slow start-up cannot deliver SIGQUIT during package init.
+// and the flake no cause; it also reports the CPU time the CLI used. The
+// deadline starts once the child reports itself stalled, so a slow start-up
+// cannot deliver SIGQUIT during package init: a start-up wait longer than the
+// step limit still leaves the full limit after readiness (#2526).
 func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -167,8 +169,21 @@ func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 	}
 
 	const limit = 2 * time.Second
+	// The start-up wait outlasts the step limit: a deadline armed before
+	// readiness would fire as soon as awaitReady returns.
+	const startupWait = limit + time.Second
 	var start time.Time
-	_, err = runCLIStep(t, limit, cliStallHelperOptions(t, func() { start = time.Now() }), self)
+	_, err = runCLIStep(t, limit, cliStallHelperOptions(t, func() {
+		time.Sleep(startupWait)
+		start = time.Now()
+	}), self)
+	if start.IsZero() {
+		t.Fatalf("stall helper never reported ready: %v", err)
+	}
+	if got := time.Since(start); got < limit {
+		t.Errorf("stalled step returned %v after a %v start-up wait and readiness; want the full %v step budget after readiness",
+			got, startupWait, limit)
+	}
 	if bound := limit + cliWaitDelay + cliStallReapSlack; !start.IsZero() && time.Since(start) > bound {
 		t.Errorf("stalled step returned %v after it was ready; want within %v (deadline %v + WaitDelay %v + slack %v)",
 			time.Since(start), bound, limit, cliWaitDelay, cliStallReapSlack)
