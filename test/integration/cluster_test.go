@@ -549,27 +549,6 @@ func waitForSettledFollowerView(t *testing.T, ca *testCA, port int, timeout time
 // end, exactly as if it had been issued directly to the leader.
 func TestCluster_MembershipAdd_ForwardsToLeader(t *testing.T) {
 	adminPorts, ca, spare := startThreeNodeClusterWithSpareSPIFFE(t, "pebble")
-	leaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
-
-	var followerPort int
-	for _, p := range adminPorts {
-		if p != leaderPort {
-			followerPort = p
-			break
-		}
-	}
-	if followerPort == 0 {
-		t.Fatal("no follower admin port found in a 3-node cluster")
-	}
-
-	// The election that produced leaderPort may still be settling on the
-	// other nodes: a replica that recently lost (or never held) leadership
-	// can briefly report a stale/self leader hint until it processes the
-	// new leader's first heartbeat. Wait for the follower's OWN /status to
-	// report a settled, non-self leader view before issuing the forwarded
-	// request, so the test exercises "follower forwards to a genuinely
-	// different leader" rather than racing the election.
-	waitForSettledFollowerView(t, ca, followerPort, 30*time.Second)
 
 	// The replica being added uses spare's real ADDRESS: a real 4th node,
 	// still running, whose address is a valid joiner of the cluster's
@@ -588,49 +567,87 @@ func TestCluster_MembershipAdd_ForwardsToLeader(t *testing.T) {
 	// refusal -- are about the address a replica is CURRENTLY using, not
 	// its history.
 	shardID, newReplicaID := spare.shardID, spare.replicaID+1
+	identity := ca.newMemberIdentity(t)
 
-	// Issue the add against the FOLLOWER. A 500 here means the
-	// leader-forward fix regressed; a 200 means the follower forwarded the
-	// request and the leader committed the membership change.
-	code, body := httpMembershipAdd(t, ca, followerPort, shardID, newReplicaID, spare.raftAddr, ca.newMemberIdentity(t))
-	if code != http.StatusOK {
-		t.Fatalf("POST /membership/add to follower (port %d): status %d, body %s, want 200 (forwarded to leader)",
-			followerPort, code, body)
-	}
+	// Issue the add against a FOLLOWER. A 500 (or any status other than
+	// 200 and 503) means the leader-forward fix regressed; a 200 means the
+	// follower forwarded the request and the leader committed the
+	// membership change. A 503 is the endpoint's documented "leadership is
+	// still settling" answer (membershipChangeStatus): addViaFollower
+	// re-resolves the leader and a follower and tries again (#2436).
+	leaderPort := addViaFollower(t, ca, adminPorts, shardID, newReplicaID, spare.raftAddr, identity, 90*time.Second)
 
-	// Confirm the leader actually applied the membership change.
-	peers := httpPeers(t, ca, leaderPort)
-	shardsPeers, ok := peers["shards"].([]interface{})
-	if !ok || len(shardsPeers) == 0 {
-		t.Fatalf("leader /peers missing shards: %v", peers)
-	}
-	found := false
-	for _, raw := range shardsPeers {
-		sp, ok := raw.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		sid, _ := sp["shard_id"].(float64)
-		if uint64(sid) != shardID {
-			continue
-		}
-		peerList, ok := sp["peers"].([]interface{})
-		if !ok {
-			continue
-		}
-		for _, pRaw := range peerList {
-			p, ok := pRaw.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			rid, _ := p["replica_id"].(float64)
-			if uint64(rid) == newReplicaID {
-				found = true
-			}
-		}
-	}
-	if !found {
+	// Confirm the leader actually applied the membership change. The port
+	// addViaFollower resolved as leader before its last attempt may have
+	// stepped down since and apply the committed change a moment later.
+	var peers map[string]interface{}
+	if !pollUntil(10*time.Second, 100*time.Millisecond, func() bool {
+		peers = httpPeers(t, ca, leaderPort)
+		return membershipPeersContainsReplica(peers, shardID, newReplicaID)
+	}) {
 		t.Fatalf("leader /peers does not report new replica_id=%d after forwarded add: %v", newReplicaID, peers)
+	}
+}
+
+// addViaFollower adds replica replicaID (at address, with identity) to
+// shardID by POSTing /membership/add to a follower of the 3-node cluster
+// behind ports, so the follower must forward it to the leader. It returns
+// the admin port of the leader the add was last forwarded to.
+//
+// A leader change during the call ("leader lost" in the node logs) makes
+// the endpoint answer 503: the follower's leader hint is stale or points
+// at itself, or the leader stepped down with the change in its log
+// (MaybeAppliedError). Those are transient by the endpoint's own contract
+// (membershipChangeStatus), so a 503 is retried against a freshly resolved
+// leader and follower until window expires -- after first reading the new
+// leader's membership, since a change that may have applied must not be
+// proposed twice. Any other non-200 status fails the test at once: that is
+// the forwarding regression this test exists to catch (#2436).
+func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID uint64, address, identity string, window time.Duration) int {
+	t.Helper()
+	deadline := time.Now().Add(window)
+	for attempt := 1; ; attempt++ {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("POST /membership/add via a follower: still 503 after %v (%d attempts)", window, attempt-1)
+		}
+		leaderPort := waitForLeaderViaAdmin(t, ca, ports, remaining)
+		if attempt > 1 && membershipPeersContainsReplica(httpPeers(t, ca, leaderPort), shardID, replicaID) {
+			// The previous attempt's change committed despite its 503.
+			return leaderPort
+		}
+		followerPort := 0
+		for _, p := range ports {
+			if p != leaderPort {
+				followerPort = p
+				break
+			}
+		}
+		if followerPort == 0 {
+			t.Fatal("no follower admin port found in a 3-node cluster")
+		}
+		// The election that produced leaderPort may still be settling on
+		// the other nodes: a replica that recently lost (or never held)
+		// leadership can briefly report a stale/self leader hint until it
+		// processes the new leader's first heartbeat. Wait for the
+		// follower's OWN /status to report a settled, non-self leader view
+		// before issuing the forwarded request, so the test exercises
+		// "follower forwards to a genuinely different leader" rather than
+		// racing the election.
+		waitForSettledFollowerView(t, ca, followerPort, 30*time.Second)
+
+		code, body := httpMembershipAdd(t, ca, followerPort, shardID, replicaID, address, identity)
+		switch code {
+		case http.StatusOK:
+			return leaderPort
+		case http.StatusServiceUnavailable:
+			t.Logf("POST /membership/add to follower (port %d), attempt %d: 503 while leadership settles, retrying: %s",
+				followerPort, attempt, body)
+			time.Sleep(250 * time.Millisecond)
+		default:
+			t.Fatalf("POST /membership/add to follower (port %d): status %d, body %s, want 200 (forwarded to leader)",
+				followerPort, code, body)
+		}
 	}
 }
 
