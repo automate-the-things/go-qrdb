@@ -227,31 +227,45 @@ func TestRollingLeaderTermsAndHandersOn(t *testing.T) {
 	if got := leaderTermsIn(log, 3); len(got) != 0 {
 		t.Errorf("leaderTermsIn(shard 3) = %v, want none", got)
 	}
-	for _, tc := range []struct {
-		term uint64
-		want bool
-	}{{3, true}, {6, true}, {7, false}, {9, false}} {
-		if got := ledAfter(log, 1, tc.term); got != tc.want {
-			t.Errorf("ledAfter(shard 1, term %d) = %v, want %v", tc.term, got, tc.want)
-		}
-	}
 
 	handOnLine := func(node string) string {
 		return `time=t level=INFO msg="cluster-migration step handed on" scope=system generation=1 node=` + node + " catch_up_index=12\n"
+	}
+	elected := func(shard, term int) string {
+		return fmt.Sprintf("time=t level=INFO msg=\"became leader\" shard=%d replica=2 term=%d\n", shard, term)
+	}
+	for _, tc := range []struct {
+		name string
+		log  string
+		term uint64
+		want bool
+	}{
+		{"elected later then handed on", elected(1, 7) + handOnLine("n2"), 6, true},
+		{"election in the log before at a later term", log + "\n" + handOnLine("n2"), 6, true},
+		{"elected at the coordinator's term", elected(1, 6) + handOnLine("n2"), 6, false},
+		{"elected at an earlier term", elected(1, 5) + handOnLine("n2"), 6, false},
+		{"elected for another shard", elected(2, 7) + handOnLine("n2"), 6, false},
+		{"election logged after the hand-on", handOnLine("n2") + elected(1, 7), 6, false},
+		{"elected, then another owner's hand-on, then the owner's", handOnLine("n3") + elected(1, 7) + handOnLine("n2"), 6, true},
+		{"elected, no hand-on of the owner", elected(1, 7) + handOnLine("n3"), 6, false},
+	} {
+		if got := ledBeforeHandOn(tc.log, 1, tc.term, "n2"); got != tc.want {
+			t.Errorf("%s: ledBeforeHandOn(shard 1, term %d, n2) = %v, want %v", tc.name, tc.term, got, tc.want)
+		}
 	}
 	logs := []*nodeLog{{}, {}, {}}
 	logs[0].buf.WriteString(handOnLine("n2"))
 	since := []int{logs[0].buf.Len(), 0, 0}
 	logs[0].buf.WriteString(handOnLine("n3"))
 	logs[1].buf.WriteString(handOnLine("n2"))
-	if got, want := handersOn(logs, since, "n2"), []int{1}; !slices.Equal(got, want) {
+	if got, want := handersOn(logsSince(logs, since), "n2"), []int{1}; !slices.Equal(got, want) {
 		t.Errorf("handersOn(n2) = %v, want %v: a hand-on before the point is not counted", got, want)
 	}
 	logs[2].buf.WriteString(handOnLine("n2"))
-	if got, want := handersOn(logs, since, "n2"), []int{1, 2}; !slices.Equal(got, want) {
+	if got, want := handersOn(logsSince(logs, since), "n2"), []int{1, 2}; !slices.Equal(got, want) {
 		t.Errorf("handersOn(n2) = %v, want %v: every hand-on is counted", got, want)
 	}
-	if got := handersOn(logs, since, "n1"); len(got) != 0 {
+	if got := handersOn(logsSince(logs, since), "n1"); len(got) != 0 {
 		t.Errorf("handersOn(n1) = %v, want none", got)
 	}
 }
@@ -715,19 +729,24 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 	// (Coordinator.Advance hands on only on the node that coordinates the
 	// shard). So the hand-on is looked for in every node's log since the
 	// restart: there is exactly one, made by the coordinator or by a node
-	// that led shard 1 at a term later than the coordinator's.
+	// that became leader of shard 1, at a term later than the coordinator's,
+	// before it handed on. The hand-on and that election are read in order
+	// from the one snapshot the poll found the hand-on in, so an election
+	// logged after the hand-on does not excuse it.
 	migrate(2, second)
 	var handers []int
+	var snaps []string
 	if !pollUntil(60*time.Second, 250*time.Millisecond, func() bool {
-		handers = handersOn(c.logs, restartedAt, secondID)
+		snaps = logsSince(c.logs, restartedAt)
+		handers = handersOn(snaps, secondID)
 		return len(handers) > 0
 	}) {
 		t.Errorf("no node handed on %s's turn after the coordinator, node %d, restarted", secondID, coord+1)
 	} else if len(handers) != 1 {
 		t.Errorf("%s's turn was handed on %d times after the restart (by node indexes %v), want once", secondID, len(handers), handers)
 	} else if by := handers[0]; by != coord {
-		if !ledAfter(c.logs[by].String()[restartedAt[by]:], 1, coordTerm) {
-			t.Errorf("node %d handed on %s's turn without leading shard 1 after term %d, at which the restarted coordinator, node %d, led",
+		if !ledBeforeHandOn(snaps[by], 1, coordTerm, secondID) {
+			t.Errorf("node %d handed on %s's turn before it led shard 1 after term %d, at which the restarted coordinator, node %d, led",
 				by+1, secondID, coordTerm, coord+1)
 		}
 		t.Logf("leadership of shard 1 moved from the restarted coordinator, node %d (term %d); node %d handed on %s's turn", coord+1, coordTerm, by+1, secondID)
@@ -962,19 +981,27 @@ func handOnsIn(logs []*nodeLog) []handOn {
 func handOnsInText(log string) []handOn {
 	var got []handOn
 	for _, line := range strings.Split(log, "\n") {
-		if !strings.Contains(line, "cluster-migration step handed on") {
-			continue
+		if h, ok := handOnInLine(line); ok {
+			got = append(got, h)
 		}
-		h := handOn{}
-		if m := handOnNodeRE.FindStringSubmatch(line); m != nil {
-			h.node = m[1]
-		}
-		if m := handOnIndexRE.FindStringSubmatch(line); m != nil {
-			h.catchUpIndex, _ = strconv.ParseUint(m[1], 10, 64)
-		}
-		got = append(got, h)
 	}
 	return got
+}
+
+// handOnInLine parses one log line as a hand-on, reporting false for any
+// other line.
+func handOnInLine(line string) (handOn, bool) {
+	if !strings.Contains(line, "cluster-migration step handed on") {
+		return handOn{}, false
+	}
+	h := handOn{}
+	if m := handOnNodeRE.FindStringSubmatch(line); m != nil {
+		h.node = m[1]
+	}
+	if m := handOnIndexRE.FindStringSubmatch(line); m != nil {
+		h.catchUpIndex, _ = strconv.ParseUint(m[1], 10, 64)
+	}
+	return h, true
 }
 
 var (
@@ -986,41 +1013,71 @@ var (
 // text this is became leader of shardID: quicraft logs "became leader", with
 // the shard and the term, on the node that takes a shard's leadership.
 func leaderTermsIn(log string, shardID uint64) []uint64 {
-	want := strconv.FormatUint(shardID, 10)
 	var got []uint64
 	for _, line := range strings.Split(log, "\n") {
-		if !strings.Contains(line, "became leader") {
-			continue
+		if term, ok := leaderTermInLine(line, shardID); ok {
+			got = append(got, term)
 		}
-		if m := leaderShardRE.FindStringSubmatch(line); m == nil || m[1] != want {
-			continue
-		}
-		m := leaderTermRE.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		term, err := strconv.ParseUint(m[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		got = append(got, term)
 	}
 	return got
 }
 
-// ledAfter reports whether a node's log records it becoming leader of
-// shardID at a term later than term.
-func ledAfter(log string, shardID, term uint64) bool {
-	return slices.ContainsFunc(leaderTermsIn(log, shardID), func(t uint64) bool { return t > term })
+// leaderTermInLine parses one log line as the node becoming leader of
+// shardID and returns the term, reporting false for any other line.
+func leaderTermInLine(line string, shardID uint64) (uint64, bool) {
+	if !strings.Contains(line, "became leader") {
+		return 0, false
+	}
+	if m := leaderShardRE.FindStringSubmatch(line); m == nil || m[1] != strconv.FormatUint(shardID, 10) {
+		return 0, false
+	}
+	m := leaderTermRE.FindStringSubmatch(line)
+	if m == nil {
+		return 0, false
+	}
+	term, err := strconv.ParseUint(m[1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return term, true
 }
 
-// handersOn returns the index of the node that logged each hand-on of
-// owner's turn, reading node i's log from byte since[i] on: one entry per
-// hand-on, so a turn handed on twice shows twice.
-func handersOn(logs []*nodeLog, since []int, owner string) []int {
-	var got []int
+// ledBeforeHandOn reports whether a node's log text records it becoming
+// leader of shardID at a term later than term before it logs a hand-on of
+// owner's turn. It reads the one text in order, so an election logged after
+// the hand-on does not count: the node had yet to lead when it handed on.
+// A log with no hand-on of owner's turn reports false.
+func ledBeforeHandOn(log string, shardID, term uint64, owner string) bool {
+	led := false
+	for _, line := range strings.Split(log, "\n") {
+		if t, ok := leaderTermInLine(line, shardID); ok && t > term {
+			led = true
+			continue
+		}
+		if h, ok := handOnInLine(line); ok && h.node == owner {
+			return led
+		}
+	}
+	return false
+}
+
+// logsSince snapshots each node's log text from byte since[i] on, so that
+// every check made of one poll reads the same text.
+func logsSince(logs []*nodeLog, since []int) []string {
+	got := make([]string, len(logs))
 	for i, l := range logs {
-		for _, h := range handOnsInText(l.String()[since[i]:]) {
+		got[i] = l.String()[since[i]:]
+	}
+	return got
+}
+
+// handersOn returns the index of the node whose log text logged each
+// hand-on of owner's turn: one entry per hand-on, so a turn handed on twice
+// shows twice.
+func handersOn(texts []string, owner string) []int {
+	var got []int
+	for i, text := range texts {
+		for _, h := range handOnsInText(text) {
 			if h.node == owner {
 				got = append(got, i)
 			}
