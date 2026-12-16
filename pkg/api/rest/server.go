@@ -2072,12 +2072,42 @@ func (s *Server) claimRoute(method, pattern string) {
 	key := authmw.RESTRouteKey(method, pattern)
 	claimant := s.routeClaimant()
 	if holder, taken := s.routeOwners[key]; taken {
-		panic(&RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder})
+		collision := &RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder}
+		if d, derived := s.derivedRouteAt(key); derived {
+			// A derived route answers for its method and template, as the
+			// overlap check does: the construction error names both.
+			panic(&ModuleHTTPRuleError{FullMethod: d.binding.FullMethod, Template: d.binding.Template,
+				Reason: fmt.Sprintf("module %s's route %s %s is exactly a route of %s: %v",
+					d.module, d.binding.HTTPMethod, d.binding.Pattern, otherRouteParty(d.module, claimant, holder), collision)})
+		}
+		panic(collision)
 	}
 	s.routeOwners[key] = claimant
 	if s.registeringModule != "" {
 		s.routePerms.RegisterModulePrefix(moduleRoutePrefix(pattern))
 	}
+}
+
+// derivedRouteAt reports the most recently derived module route whose route
+// key is key: the claimant, when a derived route is being claimed, else the
+// derived route that holds it.
+func (s *Server) derivedRouteAt(key string) (derivedModuleRoute, bool) {
+	for i := len(s.derivedRoutes) - 1; i >= 0; i-- {
+		d := s.derivedRoutes[i]
+		if authmw.RESTRouteKey(d.binding.HTTPMethod, d.binding.Pattern) == key {
+			return d, true
+		}
+	}
+	return derivedModuleRoute{}, false
+}
+
+// otherRouteParty names the side of a route collision that is not the
+// derived route's module: the built-in surface or another module.
+func otherRouteParty(module, claimant, holder string) string {
+	if claimant == "module "+module {
+		return holder
+	}
+	return claimant
 }
 
 // moduleRoutePrefix is the subtree a module route claims: the static segments
