@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 )
 
 // fakeRBACEndpoints answers like a server: it records what it was asked and
@@ -155,6 +156,32 @@ func TestRemoteRBACClient_ListPermissionsExpandsTheResolvedRoles(t *testing.T) {
 		if got[i] != info {
 			t.Fatalf("permission %d = %+v, want %+v", i, got[i], info)
 		}
+	}
+}
+
+// The network listing of a users:create role carries the admin:capabilities
+// that role implies, as the embedded listing (role.EffectivePermissions) and
+// the server's Authorize do (docs/SPEC.md rbac-list-own-permissions, review
+// finding #2529).
+func TestRemoteRBACClient_ListPermissionsListsImpliedGrants(t *testing.T) {
+	f := &fakeRBACEndpoints{resolved: []string{string(permission.UsersCreate)}}
+	got, err := NewRemoteRBACClient(f).ListPermissions(context.Background(), alice)
+	if err != nil {
+		t.Fatalf("ListPermissions: %v", err)
+	}
+	embedded, err := role.EffectivePermissions(context.Background(), &endpointResolver{endpoints: f}, alice.Roles)
+	if err != nil {
+		t.Fatalf("EffectivePermissions: %v", err)
+	}
+	if want := []permission.Permission{permission.AdminCapabilities, permission.UsersCreate}; !slices.Equal(embedded, want) {
+		t.Fatalf("embedded listing = %v, want %v", embedded, want)
+	}
+	names := make([]permission.Permission, len(got))
+	for i, p := range got {
+		names[i] = permission.Permission(p.Name)
+	}
+	if !slices.Equal(names, embedded) {
+		t.Fatalf("network listing = %v, embedded listing = %v", names, embedded)
 	}
 }
 
