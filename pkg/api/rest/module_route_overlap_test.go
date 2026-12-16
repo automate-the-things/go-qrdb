@@ -37,6 +37,10 @@ var overlapRules = map[string]*annotations.HttpRule{
 	"SealedWindow": {Pattern: &annotations.HttpRule_Post{Post: "/v1/barrier/officers/{id}/claim/{name}"}},
 	// A template over the cluster key-transport prefix allowlist entry.
 	"ClusterPrefix": {Pattern: &annotations.HttpRule_Get{Get: "/v1/cluster/{id}/{name}"}},
+	// The exact verb and pattern of a built-in route.
+	"SameRoute": {Pattern: &annotations.HttpRule_Get{Get: "/v1/tenants/list"}},
+	// A literal verb suffix keeps it apart from every one-segment built-in.
+	"VerbSuffix": {Pattern: &annotations.HttpRule_Get{Get: "/{id}:cancel"}},
 	// No built-in, exempt or allowlisted path matches it.
 	"Free": {Pattern: &annotations.HttpRule_Get{Get: "/v1/overlapfree/{id}"}},
 }
@@ -117,6 +121,16 @@ func TestDerivedRouteOverlap_ExemptPathOnAnotherVerbIsRefused(t *testing.T) {
 	}
 }
 
+func TestDerivedRouteOverlap_ExactBuiltInRouteIsARuleError(t *testing.T) {
+	rule := overlapConstructionError(t, "SameRoute")
+	if rule.Template != "/v1/tenants/list" {
+		t.Fatalf("template = %q, want /v1/tenants/list", rule.Template)
+	}
+	if !strings.Contains(rule.Reason, "GET /v1/tenants/list is exactly a route of built-in") {
+		t.Fatalf("reason = %q, want it to name the built-in it collides with", rule.Reason)
+	}
+}
+
 func TestDerivedRouteOverlap_DisabledBuiltInPublicRouteIsRefused(t *testing.T) {
 	method, path := publicverbs.RESTRoute(publicverbs.VerbInvitationRedeem)
 	// Precondition: without an invitation service the redemption route is
@@ -156,12 +170,26 @@ func TestDerivedRouteOverlap_NonOverlappingRouteServesAuthenticatedOnly(t *testi
 	}
 }
 
+func TestDerivedRouteOverlap_LiteralVerbSuffixIsDisjoint(t *testing.T) {
+	srv := optionalModuleServer(t, grpcOnlyModule{svc: overlapService(t, "VerbSuffix"), hits: &atomic.Int32{}})
+	rec := serveAuthorized(srv, "/x:cancel", "Bearer good")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"id":"x"}` {
+		t.Fatalf("GET /x:cancel = %d %s, want 200 {\"id\":\"x\"}", rec.Code, rec.Body.String())
+	}
+	if rec := serveAuthorized(srv, "/health", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /health = %d %s, want the built-in's 200", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRoutePatternsOverlap(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		want bool
 	}{
 		{"/v1/{p0}/x", "/v1/invitations/x", true},
+		// A "{" with no closing "}" after it is a literal segment, not a variable.
+		{"/v1/{a", "/v1/b", false},
+		{"/v1/{a", "/v1/{a", true},
 		{"/v1/{p0}/x", "/v1/b/{c}", true},
 		{"/v1/{p0}/x", "/v1/b/y", false},
 		{"/v1/a", "/v1/a", true},
@@ -171,7 +199,16 @@ func TestRoutePatternsOverlap(t *testing.T) {
 		{"/v1/cluster", "/v1/cluster/*", true},
 		{"/v1/clusters/{p0}", "/v1/cluster/*", false},
 		{"/assets/x", "/assets/*", true},
-		{"/{p0}:cancel", "/health", true},
+		{"/{p0}:cancel", "/health", false},
+		{"/{p0}:cancel", "/x:cancel", true},
+		{"/{p0}:cancel", "/:cancel", true},
+		{"/{p0}:cancel", "/{p1}", true},
+		{"/{p0}:cancel", "/{p1}:run", false},
+		{"/{p0}:cancel", "/{p1}cancel", true},
+		{"/v{p0}", "/health", false},
+		{"/v{p0}", "/v1", true},
+		{"/v{p0}", "/w{p1}", false},
+		{"/v{p0}", "/{p1}:cancel", true},
 		{"/kv/{:[a-z/]+}/x", "/kv/{}/x", true},
 		{"/kv/{:[a-z/]+}/x", "/kv/{}/y", false},
 		{"/a.v1.S/M", "/v1/ca/bootstrap", false},

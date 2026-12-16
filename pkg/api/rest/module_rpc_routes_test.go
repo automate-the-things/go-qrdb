@@ -2,24 +2,33 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/go-chi/chi/v5"
 	"google.golang.org/genproto/googleapis/api/annotations"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 )
@@ -144,10 +153,43 @@ func TestModuleRPCRoutes_GRPCOnlyModuleIsReachableOverRESTAndDeniedWithoutPermis
 	if rec.Code != http.StatusBadRequest || hits.Load() != 1 {
 		t.Fatalf("malformed query = %d (calls %d), want 400 and no call", rec.Code, hits.Load())
 	}
-	// A method with no permission option and no public declaration gets no route.
+	// A method with no permission option and no public declaration gets no
+	// route: it is in neither the serving router nor the permission registry,
+	// so a request for it is not found rather than denied.
+	if srv.router.Match(chi.NewRouteContext(), http.MethodPost, "/restderive.v1.Echo/Bare") {
+		t.Fatal("POST /restderive.v1.Echo/Bare is in the serving router; want no route")
+	}
+	if _, _, ok := srv.routePerms.Lookup(http.MethodPost, "/restderive.v1.Echo/Bare"); ok {
+		t.Fatal("POST /restderive.v1.Echo/Bare is in the permission registry; want no route")
+	}
 	rec = serve(http.MethodPost, "/restderive.v1.Echo/Bare", `{}`)
-	if rec.Code == http.StatusOK || hits.Load() != 1 {
-		t.Fatalf("POST /restderive.v1.Echo/Bare = %d (calls %d), want refused and no call", rec.Code, hits.Load())
+	if rec.Code != http.StatusNotFound || hits.Load() != 1 {
+		t.Fatalf("POST /restderive.v1.Echo/Bare = %d (calls %d), want 404 and no call", rec.Code, hits.Load())
+	}
+}
+
+// publicEchoModule is grpcOnlyModule declaring Bare, which has no permission
+// option, public.
+type publicEchoModule struct{ grpcOnlyModule }
+
+func (publicEchoModule) PublicGRPCMethods() []string { return []string{"/restderive.v1.Echo/Bare"} }
+
+func TestModuleRPCRoutes_DeclaredPublicMethodServesAnonymouslyBesideAProtectedOne(t *testing.T) {
+	hits := &atomic.Int32{}
+	srv := optionalModuleServer(t, publicEchoModule{grpcOnlyModule{svc: rpcRouteTestService(t), hits: hits}})
+	if _, kind, ok := srv.routePerms.Lookup(http.MethodPost, "/restderive.v1.Echo/Bare"); !ok || kind != authmw.RESTRoutePublic {
+		t.Fatalf("POST /restderive.v1.Echo/Bare registry kind %v (found %v), want public", kind, ok)
+	}
+	rec := httptest.NewRecorder()
+	srv.server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Bare", strings.NewReader(`{"id":"anon"}`)))
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"id":"anon"}` || hits.Load() != 1 {
+		t.Fatalf("anonymous POST /restderive.v1.Echo/Bare = %d %s (calls %d), want 200 {\"id\":\"anon\"}", rec.Code, rec.Body.String(), hits.Load())
+	}
+	if rec := serveAuthorized(srv, "/v1/echo/x", ""); rec.Code != http.StatusUnauthorized || hits.Load() != 1 {
+		t.Fatalf("anonymous GET /v1/echo/x = %d (calls %d), want 401 and no call", rec.Code, hits.Load())
+	}
+	if rec := serveAuthorized(srv, "/v1/echo/x", "Bearer good"); rec.Code != http.StatusOK || hits.Load() != 2 {
+		t.Fatalf("authenticated GET /v1/echo/x = %d %s (calls %d), want 200", rec.Code, rec.Body.String(), hits.Load())
 	}
 }
 
@@ -200,5 +242,56 @@ func TestModuleRPCHandler_ErrorsMapThroughTheirClass(t *testing.T) {
 				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
 			}
 		})
+	}
+}
+
+// TestModuleRPCHandler_StatusErrorsMapThroughRESTConventions: a qrdb class
+// beats a gRPC status carried beside it, and a status-only error maps its
+// code through the REST class table with its message, ErrorInfo and
+// RetryInfo intact.
+func TestModuleRPCHandler_StatusErrorsMapThroughRESTConventions(t *testing.T) {
+	b := moduleRESTBinding{FullMethod: "/restderive.v1.Echo/Put"}
+	answer := func(err error) *httptest.ResponseRecorder {
+		gm := grpc.MethodDesc{MethodName: "Put", Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+			return nil, err
+		}}
+		rec := httptest.NewRecorder()
+		moduleRPCHandler(b, nil, gm)(rec, httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put", strings.NewReader(`{}`)))
+		return rec
+	}
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"OutOfRange":         {status.Error(codes.OutOfRange, "past the end"), http.StatusRequestedRangeNotSatisfiable},
+		"FailedPrecondition": {status.Error(codes.FailedPrecondition, "not yet"), http.StatusConflict},
+		"InvalidArgument":    {status.Error(codes.InvalidArgument, "bad"), http.StatusBadRequest},
+		"Unknown":            {status.Error(codes.Unknown, "what"), http.StatusInternalServerError},
+		"class beats status": {fmt.Errorf("%w: %w", &ServiceNotImplementedError{}, status.Error(codes.InvalidArgument, "bad")), http.StatusNotImplemented},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if rec := answer(tc.err); rec.Code != tc.want {
+				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
+	}
+
+	st, err := status.New(codes.ResourceExhausted, "slow down").WithDetails(
+		&errdetails.ErrorInfo{Reason: "QUOTA", Metadata: map[string]string{"bucket": "b1"}},
+		&errdetails.RetryInfo{RetryDelay: durationpb.New(7 * time.Second)},
+	)
+	if err != nil {
+		t.Fatalf("status details: %v", err)
+	}
+	rec := answer(st.Err())
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "7" {
+		t.Fatalf("status = %d Retry-After %q, want 429 and 7", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	var body errorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body %s: %v", rec.Body.String(), err)
+	}
+	if body.Error != "slow down" || body.Code != "QUOTA" || body.Metadata["bucket"] != "b1" {
+		t.Fatalf("body = %+v, want the status message, reason and metadata", body)
 	}
 }
