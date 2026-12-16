@@ -1971,9 +1971,16 @@ lint-workflows:
 GO_LINT_PKGS ?= $(or $(GO_TEST_PKGS),./...)
 LINT_ROOT_PKGS = $(strip $(filter-out ./$(SDK_DIR) ./$(SDK_DIR)/%,$(GO_LINT_PKGS)))
 
+# LINT_BASE scopes lint to what base..LINT_TIP touched (lane-verify's touched gate, #2540):
+# scripts/lint-scope.sh lints the touched packages and their importers under LINT_TAGS, and
+# sdk/go whole when it changed or imports one of them. Nothing on a docs-only change; the
+# full lint on go.mod, go.sum, go.work, .golangci* or Makefile changes. Unset, lint is unchanged.
+LINT_BASE ?=
+LINT_TIP  ?=
+
 .PHONY: lint
 lint: lint-workflows
-	$(if $(LINT_ROOT_PKGS),$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" $(LINT_ROOT_PKGS),$(call go-scope-none,lint))
+	$(if $(LINT_BASE),GO="$(GO)" GOLINT="$(GOLINT)" LINT_TAGS="$(LINT_TAGS)" LINT_FLAGS="--output.text.print-issued-lines=false" ./scripts/lint-scope.sh --lint "$(LINT_BASE)" "$(LINT_TIP)",$(if $(LINT_ROOT_PKGS),$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" $(LINT_ROOT_PKGS),$(call go-scope-none,lint)))
 
 # ./... does not cross a module boundary, so sdk/go is linted separately.
 .PHONY: lint-sdk
@@ -2001,7 +2008,7 @@ LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gose
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
-	test-touched-features test-touched-packages \
+	test-touched-features test-touched-packages test-lint-scope \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules test-test-tags \
 	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet vet-sdk lint-sdk
@@ -2065,6 +2072,11 @@ test-touched-features:
 
 test-touched-packages:
 	@GO="$(GO)" ./scripts/touched-packages_test.sh
+
+# Tests for scripts/lint-scope.sh, the scope of lint LINT_BASE= and vet-tags VET_BASE=.
+.PHONY: test-lint-scope
+test-lint-scope:
+	@GO="$(GO)" ./scripts/lint-scope_test.sh
 
 # check-public-releasable scans the tracked tree for internal addresses, host names and home paths.
 .PHONY: check-public-releasable
@@ -2311,11 +2323,17 @@ CODEC_CBOR_TAGS := $(LINT_TAGS),codec_cbor
 CODEC_CBOR_TEST_PKGS := ./pkg/dao ./pkg/service
 
 # vet-tags vets every Go module in the tree under each of its tag sets.
+# VET_BASE scopes it to what base..VET_TIP touched (lane-verify's touched gate, #2540): the
+# packages scripts/lint-scope.sh selects, under every SUPPORTED_TAG_SETS set (GORM_TAGS for
+# the gorm conformance module). Unset, vet-tags is unchanged.
+VET_BASE ?=
+VET_TIP  ?=
+
 .PHONY: vet-tags
 vet-tags:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)"
+	$(if $(VET_BASE),GO="$(GO)" GOVET="$(GOVET)" GOLIST="$(GO) list" TAG_SETS="$(SUPPORTED_TAG_SETS)" GORM_TAGS="$(GORM_TAGS)" ./scripts/lint-scope.sh --vet "$(VET_BASE)" "$(VET_TIP)",GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)")
 
 # test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS,
 # or under the rungs of leg TEST_TAGS_LEG alone.
@@ -2499,7 +2517,7 @@ export GOVULNCHECK_VERSION
 export BUF_VERSION
 export TRIVY_VERSION
 export TRIVY_IMAGE
-# The compose dev services need GO_IMAGE and TRIVY_IMAGE for the Dockerfile's global FROMs.
+# The compose dev services need GO_IMAGE for the Dockerfile's global FROMs.
 export GO_IMAGE
 
 # Direct docker builds pass the scanner pins explicitly.
@@ -2511,15 +2529,15 @@ SCANNER_BUILD_ARGS := \
   --build-arg XNET_VERSION=$(XNET_VERSION) \
   --build-arg GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION) \
   --build-arg BUF_VERSION=$(BUF_VERSION) \
-  --build-arg TRIVY_VERSION=$(TRIVY_VERSION) \
-  --build-arg TRIVY_IMAGE=$(TRIVY_IMAGE)
+  --build-arg TRIVY_VERSION=$(TRIVY_VERSION)
 
 # gosec's install hint builds it as the images do: in a throwaway module with the
 # pinned x/tools and x/net, its version stamped by -ldflags.
 GOSEC_INSTALL       := rm -rf /tmp/gosec-build && mkdir /tmp/gosec-build && cd /tmp/gosec-build && go mod init gosec-build && go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) golang.org/x/tools@$(XTOOLS_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec && cd / && rm -rf /tmp/gosec-build
 GOVULNCHECK_INSTALL := go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-# trivy is copied from the official image pinned by digest, as the images install it.
-TRIVY_INSTALL       := docker create --name trivy-pin $(TRIVY_IMAGE) && docker cp trivy-pin:/usr/local/bin/trivy /usr/local/bin/trivy && docker rm trivy-pin
+# trivy's install hint builds it as the images do (#2556): from source in a throwaway
+# module with the pinned x/net, its version stamped by -ldflags.
+TRIVY_INSTALL       := rm -rf /tmp/trivy-build && mkdir /tmp/trivy-build && cd /tmp/trivy-build && go mod init trivy-build && go get github.com/aquasecurity/trivy/cmd/trivy@$(TRIVY_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=$(patsubst v%,%,$(TRIVY_VERSION))' github.com/aquasecurity/trivy/cmd/trivy && cd / && rm -rf /tmp/trivy-build
 
 # gosec scans with LINT_TAGS, comma-joined, over the root module; gosec-sdk scans sdk/go.
 GOSEC_FLAGS := -concurrency 4 -tests -exclude-generated -tags "$(LINT_TAGS)" -exclude=$(GOSEC_EXCLUDE) -exclude-rules='_test\.go$$:G104' -severity=low -confidence=medium
@@ -2672,7 +2690,7 @@ APK_INDEX_SUM ?=
 apk-index-sum:
 	@APK_BASE_IMAGES='$(GO_IMAGE)' scripts/apk-index-sum.sh
 IT_TAG     = $(shell if git rev-parse -q --verify 'HEAD^{tree}' >/dev/null 2>&1; then \
-	{ echo '$(GO_IMAGE) $(INT_FEATURE_TAGS) $(IT_HARNESS_TAGS) $(APK_INDEX_SUM)'; git rev-parse 'HEAD^{tree}'; git diff --no-ext-diff --binary HEAD; \
+	{ echo 'GO_IMAGE=$(GO_IMAGE)'; echo 'IT_TAGS=$(IT_TAGS)'; echo 'IT_HARNESS_TAGS=$(IT_HARNESS_TAGS)'; echo 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; git rev-parse 'HEAD^{tree}'; git diff --no-ext-diff --binary HEAD; \
 	  git ls-files -z -o --exclude-standard | xargs -0r sha256sum --; } | sha256sum | cut -c1-16; \
 	else echo $(DOCKER_TAG); fi)
 IT_IMAGE   ?= qrdb-ci-it:$(IT_TAG)
@@ -2723,7 +2741,6 @@ DEVCONTAINER_BUILD = $(if $(BASE_CACHE_CONFIG),DOCKER_CONFIG='$(BASE_CACHE_CONFI
 DEVCONTAINER_BUILD_FLAGS = \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
-	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
 	--build-arg IT_TAGS="$(IT_TAGS)" \
 	--build-arg IT_HARNESS_TAGS="$(IT_HARNESS_TAGS)" \
 	$(DEVCACHE_SECRETS) \

@@ -2021,7 +2021,7 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				host = h
-				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV, f.dataDir)
+				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV, f.dataDir, nil)
 				if gerr != nil {
 					_ = shutdownNode(host)
 					return gerr

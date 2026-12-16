@@ -37,8 +37,9 @@ type Replica struct {
 	fence *Fence // nil: never writable
 }
 
-// NewReplica wraps store as a read-only replica view. The shipper keeps the
-// unwrapped store; clients get the Replica.
+// NewReplica wraps store as a read-only replica view that never becomes
+// writable: it has no fence, so a promote does not reach it. For a replica
+// that will be promoted, give clients Shipper.Replica instead.
 func NewReplica(store kvstore.KVStore) *Replica {
 	return &Replica{KVStore: store}
 }

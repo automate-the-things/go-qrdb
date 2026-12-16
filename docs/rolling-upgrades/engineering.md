@@ -75,7 +75,7 @@ release "0.60.0-alpha"`. The error class table maps it to
 | QUIC frame protocol (clients and replica forwarding) | TLS ALPN (RFC 7301) from `wire.Protocols()`: the current identifier first and at most one previous; today `qrdb-quic/3` only (`protocols_release.go`; the test-only `qrdb_upgrade_probe` and `qrdb_upgrade_gap` builds swap the list) | the TLS 1.3 handshake | alert 120 `no_application_protocol` (QUIC error `0x178`), never a decode failure; the Go SDK reports it as a typed, non-retryable refusal; the replica `FrameForwarder` returns `*clusterkeys.WireVersionError`, channel `quic`, at once without retrying | `pkg/api/quic/wire`, `pkg/api/quic` (`replica_forward.go`), `sdk/go/transport/quic` |
 | Raft transport | unchanged: ALPN `quicraft`, go-quicraft `WireVersion` / `WireWindow`, internal to go-quicraft | go-quicraft | go-quicraft `ErrUnsupportedVersion` | go-quicraft (seam Q3, clause (7), open) |
 | Raft command encoding | `[op:1][payload]`, no version; a new command is used only after its feature activates (clause (4)) | the feature gate, before proposing | `UnsupportedFeatureError` / the documented pre-activation fallback | `pkg/protocol`, `pkg/cluster/featuregate` |
-| SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` is listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; a read refused on permissions (a caller without `admin:capabilities`) sends the create, any other failed read refuses it. After the create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
+| SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` is listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included (review finding #2465), and `users:create` also grants the capability report (`role.ImpliedGrants`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). After the create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
 
 **Feature gate (clause (4)).** Each node advertises its features.
 `Gate.Enabled` is true only once a feature is activated cluster-wide (every
@@ -302,12 +302,17 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    that predates the list, or one where the feature is not active yet),
    returns `*transport.CapabilityUnsupportedError` without sending the
    create. A report that cannot be read refuses the create too, the read
-   error wrapped, with one exception: a caller refused the report on
-   permissions (it holds `users:create` but not `admin:capabilities`, the
-   case `TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol` keeps) sends
-   the create. For that caller only the post-response check above guards
-   an older server, and its compensating delete can fail for a provisioner
-   holding only `users:create`. Ruling 1354 (owner decision 224: alpha
+   error wrapped, a read refused on permissions included (review finding
+   #2465). So that a provisioner holding `users:create` but not
+   `admin:capabilities` (the case
+   `TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol` keeps) can still
+   send its TTL, a role grant of `users:create` also grants the capability
+   report (`role.ImpliedGrants`, applied in the RBAC authorizer's role-grant
+   resolution, so an ABAC denial of `admin:capabilities` stays final and a
+   delegation's scope is never widened; the permissions listing and the
+   Authorize endpoint report the same). The permission refusal stays in the
+   error chain beside the `CapabilityUnsupportedError`. An older server lacks that grant and refuses the
+   report, so such a caller's TTL create is refused there. Ruling 1354 (owner decision 224: alpha
    releases carry no backward compatibility) removed the row's earlier
    pending-user-ttl capability bit and SDK pre-flight; the per-feature
    entry of ruling 1888 replaces them. `EnforcePendingTTL` and
@@ -317,6 +322,20 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    fallback. The permission a
    TTL-bearing create needs is an owner question (owner-questions.md,
    12-05) and is not changed here.
+6. **An N binary that meets an N+1 command in its log** (clause (3): never a
+   decode failure or divergence). The owner decided (ruling 1888, Q7 (b)):
+   the activation check runs before log replay, so the case cannot occur.
+   An N+1 command enters the log only once its feature is activated, and
+   activation waits until every system-shard member has committed the
+   feature to its ledger (see Rollback, above). Every start reads that
+   ledger (`featuregate.CheckLedger`) before any shard starts: `qrdbd`
+   through `checkFeatureLedger` (`cmd/qrdbd/feature_gate.go`), the Go SDK's
+   clustered host in `sdk/go/node/node.go` and its standalone node in
+   `node.NewStandaloneNode`. An N binary on a member's data directory
+   therefore refuses with `*featuregate.UnsupportedFeatureError` naming the
+   feature before its replica is handed any entry, and applies none.
+   Tested by T4, which commits gated commands while the member is down so
+   that its log has entries the N binary has no handler for.
 
 ## Test plan
 
@@ -350,11 +369,11 @@ row. Each test states which pair of builds it runs on:
 | T1 | Roll a three-node cluster N → N+1 one node at a time under a recorded workload. The clusterproof linearizability checker (`test/clusterproof/cmd/historycheck`) passes on the history, and no write is lost. | `TestRollingUpgrade_RollForward_CLI` |
 | T2 | Mid-upgrade clusters, 2×N + 1×(N+1) and 1×N + 2×(N+1). Every transport serves through the CLI on every node, and forwarding works in both directions. | `TestRollingUpgrade_MixedCluster_CLI` |
 | T3 | Roll back N+1 → N before activation. Data written during the mixed phase reads back. | `TestRollingUpgrade_RollBackBeforeActivation_CLI` |
-| T4 | After activation, an N binary refuses to start, with the typed error naming the feature (the test-only feature on the synthetic pair). The `pending-user-ttl` case on the fixed historical pair waits on that release. | `TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` |
+| T4 | After activation, an N binary refuses to start, with the typed error naming the feature (the test-only feature on the synthetic pair). Probe commands committed while the member is down are in the log the N binary would replay: its log shows no apply of `OpUpgradeProbe` and no unknown-opcode or absent-capability refusal. After the member rejoins on N+1, every shard's replicas agree on state hash and record count at one applied index (clause (3), Q7 (b)). The `pending-user-ttl` case on the fixed historical pair waits on that release. | `TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` |
 | T5 | Version-gap refusal (N and N+2): enrolment returns the typed refusal naming both releases and the founders keep exactly their members on every transport; a QUIC client offering no protocol the node speaks ends in alert 120; a candidate with no announced release is refused. The Raft `WireWindow` leg waits on Q3. | `TestRollingUpgrade_VersionGapRefused_CLI`, `TestRollingUpgrade_UnannouncedCandidateRefused_CLI` |
 | T6 | Enrolment across versions: an N+1 node joins an N cluster, and an N node joins an N+1 cluster before activation. | `TestRollingUpgrade_EnrolmentAcrossVersions_CLI` |
 | T7 | Key delivery across versions, in both directions. | `TestRollingUpgrade_KeyDeliveryAcrossVersions_CLI` |
-| T8 | An SDK with the TTL field → a server whose capability report does not list `pending-user-ttl`: the create is refused with `*transport.CapabilityUnsupportedError` before it is sent, on every SDK transport, and a create without a TTL still succeeds. A server that lists it and still answers without `PendingExpiresAt`: the account is deleted again and the create returns the same error (`EnforcePendingTTL`). A report read denied on permissions sends the create; any other failed read refuses it. The CLI run against a real older server waits on the released pair. | `TestRESTCreateUser_OlderServerRefusesPendingTTL`, `TestGRPCUser_CreateUser_OlderServerRefusesPendingTTL`, `TestE2E_CreateUser_OlderServerRefusesPendingTTL` (QUIC), `TestUnixRT_CreateUser_OlderServerRefusesPendingTTL`, `TestTransport_CreateUser_OlderServerRefusesPendingTTL` (MCP), the matching `*_DroppedPendingTTLUndone` tests, `TestRESTCreateUser_CapabilityReadDeniedSends`, `TestRESTCreateUser_CapabilityReadFailureRefuses`, `TestE2E_CreateUser_CapabilityReadDeniedSends`, `TestRequire_*`, `TestEnforcePendingTTL_*`, `TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol` |
+| T8 | An SDK with the TTL field → a server whose capability report does not list `pending-user-ttl`: the create is refused with `*transport.CapabilityUnsupportedError` before it is sent, on every SDK transport, and a create without a TTL still succeeds. A server that lists it and still answers without `PendingExpiresAt`: the account is deleted again and the create returns the same error (`EnforcePendingTTL`). Any failed report read refuses it, one denied on permissions included; `users:create` grants the report. A zero TTL is not sent. The CLI run against a real older server waits on the released pair. | `TestRESTCreateUser_OlderServerRefusesPendingTTL`, `TestGRPCUser_CreateUser_OlderServerRefusesPendingTTL`, `TestE2E_CreateUser_OlderServerRefusesPendingTTL` (QUIC), `TestUnixRT_CreateUser_OlderServerRefusesPendingTTL`, `TestTransport_CreateUser_OlderServerRefusesPendingTTL` (MCP), the matching `*_DroppedPendingTTLUndone` tests, `TestRESTCreateUser_CapabilityReadDeniedRefuses`, `TestRESTCreateUser_CapabilityReadFailureRefuses`, `TestE2E_CreateUser_CapabilityReadDeniedRefuses`, the `*_ZeroPendingTTLOmitted` tests, `TestWire_ZeroIsOmitted`, `TestAuthorize_UsersCreateAlsoGrantsCapabilities`, `TestAlsoGrantedBy`, `TestRequire_*`, `TestEnforcePendingTTL_*`, `TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol` |
 | T9 | Pre-activation gating. In both mixed configurations, the test-only gated operation invoked on an N+1 member is refused with the typed not-yet-active error (or takes the N path) on every transport, no member's Raft log carries the new command, and the N members keep applying. After every member runs N+1 and the feature activates, the same operation succeeds and replicates to every member. | `TestT9_PreActivationGating` |
 
 ## Delivery
@@ -400,6 +419,22 @@ What remains open:
   window waits on the go-quicraft seam.
 - **Released-pair runs**: they start once a release carrying this row is
   tagged.
+- **The Q7 backstop**: ruling 1888 decided Q7 (b), and that recommendation
+  keeps option (a), a replica that stops on a command it has no handler
+  for, as a backstop behind the ledger check. That backstop is not built.
+  Each state machine answers such an entry with a capability refusal and
+  moves past it (`TestPebbleStateMachineRefusesUnknownOpcodeWithoutHalting`,
+  `TestMVCCEngineUpdateRefusesUnknownOpcodeWithoutHalting`). Only the
+  ledger check keeps the entry from reaching an N binary. The backstop waits
+  on an owner decision, because it reverses an earlier fix: a replica that
+  stops on an opcode it has no handler for lets any client that can propose
+  stop the shard, so such an entry was made a capability refusal under
+  every build (the two tests above pin that). An N binary cannot tell an
+  N+1 opcode from a client's unknown one, so the backstop cannot halt on
+  the first alone. Options: (a) leave the ledger check as the only guard;
+  (b) halt only on an entry that carries a feature marker no client can
+  set, which needs a log format change; (c) halt as Q7 (a) says and accept
+  that a client can stop a shard again.
 - **Clause (5) send-side refusal (Q5, decided (b) by ruling 1888)**: the
   per-feature capability entry is built: `activeFeatures` in the capability
   report on every transport (REST, gRPC and Unix `active_features`, QUIC,
@@ -411,7 +446,6 @@ What remains open:
   `TestActiveNames`. The SDK refusal before a TTL-bearing `CreateUser` to a
   server that does not list `pending-user-ttl` is built on every Go SDK
   transport (`pendingttl.Require`, T8). Open: its CLI run against a real
-  older server, which waits on the released pair; and a caller without
-  `admin:capabilities`, whose create is still sent and guarded only by the
-  post-response check (the permission a TTL-bearing create needs is the
-  12-05 owner question).
+  older server, which waits on the released pair. A caller without
+  `admin:capabilities` reads the report through `users:create`
+  (`role.ImpliedGrants`, review finding #2465).

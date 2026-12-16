@@ -37,8 +37,8 @@ func (healthModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
 }
 
 // PublicGRPCMethods declares the health service's unary methods public: they
-// carry no (qrdb.v1.permission) option, and a module method with neither
-// fails construction of every transport that derives it (REST among them).
+// carry no (qrdb.v1.permission) option, so without the declaration QUIC and
+// MCP refuse the module and REST derives no route for them.
 func (healthModule) PublicGRPCMethods() []string {
 	return []string{healthpb.Health_Check_FullMethodName, healthpb.Health_List_FullMethodName}
 }
