@@ -852,17 +852,49 @@ func runCLI(t *testing.T, binary string, args ...string) (string, error) {
 // answers.
 func runCLIWithin(t *testing.T, limit time.Duration, binary string, args ...string) (string, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	defer cancel()
+	return runCLIStep(t, limit, nil, binary, args...)
+}
+
+// runCLIStep runs one CLI step bounded by limit. awaitReady, when not nil, is
+// called once the process has started and returns when the CLI reports itself
+// ready, or an error: the deadline starts only then, so process start-up and
+// package init on a loaded runner do not eat into it.
+func runCLIStep(t *testing.T, limit time.Duration, awaitReady func() error, binary string, args ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	cmd := exec.CommandContext(ctx, binary, args...)
 	// A killed CLI whose output pipe is still held open must not stall the
 	// test past its step deadline: Wait gives up on the pipe after WaitDelay.
 	cmd.WaitDelay = cliWaitDelay
-	out, err := cmd.CombinedOutput()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return string(out), &cliStepTimeoutError{args: args, limit: limit, err: err}
+	// A CLI stalled at its step deadline is sent SIGQUIT, not SIGKILL: the Go
+	// runtime prints every goroutine's stack and exits, so the log names where
+	// it stalled (#2264: a CLI starved of CPU was still in package init at the
+	// deadline). One that outlives the signal is killed after WaitDelay.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGQUIT) }
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		return "", err
 	}
-	return string(out), err
+	if awaitReady != nil {
+		if err := awaitReady(); err != nil {
+			cancel(err)
+			_ = cmd.Wait()
+			return out.String(), fmt.Errorf("qrdb %s: not ready: %w", strings.Join(args, " "), err)
+		}
+	}
+	deadline := time.AfterFunc(limit, func() { cancel(context.DeadlineExceeded) })
+	defer deadline.Stop()
+	err := cmd.Wait()
+	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		stepErr := &cliStepTimeoutError{args: args, limit: limit, err: err, dump: out.String()}
+		if ps := cmd.ProcessState; ps != nil {
+			stepErr.user, stepErr.sys = ps.UserTime(), ps.SystemTime()
+		}
+		return out.String(), stepErr
+	}
+	return out.String(), err
 }
 
 // cliStepTimeout bounds one qrdb CLI invocation end to end; cliWaitDelay
@@ -874,15 +906,25 @@ const (
 
 // cliStepTimeoutError reports a qrdb CLI invocation that runCLI killed at
 // its step deadline, naming the command so a stalled step is identifiable
-// from the failure alone.
+// from the failure alone, and carrying the goroutine dump the CLI printed
+// when runCLI sent it SIGQUIT, so the failure also names where it stalled.
 type cliStepTimeoutError struct {
 	args  []string
 	limit time.Duration
 	err   error
+	dump  string
+	// user and sys are the CPU time the CLI used: near the deadline, it was
+	// computing; far below it, it was waiting (on the server, or for a CPU).
+	user, sys time.Duration
 }
 
 func (e *cliStepTimeoutError) Error() string {
-	return fmt.Sprintf("qrdb %s: step exceeded its %v deadline: %v", strings.Join(e.args, " "), e.limit, e.err)
+	msg := fmt.Sprintf("qrdb %s: step exceeded its %v deadline (CPU user %v, sys %v): %v",
+		strings.Join(e.args, " "), e.limit, e.user.Round(time.Millisecond), e.sys.Round(time.Millisecond), e.err)
+	if e.dump == "" {
+		return msg
+	}
+	return msg + "\ngoroutine dump:\n" + e.dump
 }
 
 func (e *cliStepTimeoutError) Unwrap() []error { return []error{context.DeadlineExceeded, e.err} }

@@ -502,20 +502,15 @@ func (s *Server) Upgrade(w http.ResponseWriter, r *http.Request) (*Session, erro
 		}
 		return nil, errors.New("webtransport: response writer does not expose the HTTP/3 stream")
 	}
-	w.WriteHeader(http.StatusOK)
-	if err := http.NewResponseController(w).Flush(); err != nil {
-		if reserved {
-			sessMgr.releaseReservation()
-		}
-		// The 200 response was not sent, so no session exists: refuse it.
-		// WriteHeader already ran, so the caller must not write again.
-		return nil, &streamTakenOverError{err: fmt.Errorf("webtransport: sending the response header: %w", err)}
-	}
-	// Nothing but the header was written to w, so HTTPStream cannot panic.
+	// The session is established before its 200 is sent: a peer may open
+	// streams as soon as it reads the 200, and they belong in the session's
+	// accept queue (patch 3), not in the pre-session buffer and its caps
+	// (patch 2). Nothing was written to w, so HTTPStream cannot panic; it
+	// sends no header, and the session's CONNECT stream loops start only once
+	// the header is sent.
 	str := streamer.HTTPStream()
 	sessID := sessionID(str.StreamID())
-
-	sess := newSession(
+	sess := newUnstartedSession(
 		context.WithoutCancel(r.Context()),
 		sessID,
 		conn,
@@ -525,6 +520,18 @@ func (s *Server) Upgrade(w http.ResponseWriter, r *http.Request) (*Session, erro
 	)
 	// AddSession turns the reservation into the established session.
 	sessMgr.AddSession(sessID, sess)
+	w.WriteHeader(http.StatusOK)
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		err = fmt.Errorf("webtransport: sending the response header: %w", err)
+		// The 200 response was not sent: refuse the session. Closing it
+		// rejects the streams it queued; its loops then end its context,
+		// which removes it from the session manager.
+		sess.closeWithError(err, nil)
+		sess.start()
+		// WriteHeader already ran, so the caller must not write again.
+		return nil, &streamTakenOverError{err: err}
+	}
+	sess.start()
 	return sess, nil
 }
 
