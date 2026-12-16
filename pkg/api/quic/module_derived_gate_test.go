@@ -183,7 +183,6 @@ func TestDerivedQUICMethodOverFrameLimitPanics(t *testing.T) {
 	}
 }
 
-
 // TestDerivedQUICStreamOverFrameLimitPanics: a server-streaming method is
 // projected onto the same frame key, so the same limit fails construction.
 func TestDerivedQUICStreamOverFrameLimitPanics(t *testing.T) {
