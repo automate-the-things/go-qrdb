@@ -2499,7 +2499,7 @@ export GOVULNCHECK_VERSION
 export BUF_VERSION
 export TRIVY_VERSION
 export TRIVY_IMAGE
-# The compose dev services need GO_IMAGE and TRIVY_IMAGE for the Dockerfile's global FROMs.
+# The compose dev services need GO_IMAGE for the Dockerfile's global FROMs.
 export GO_IMAGE
 
 # Direct docker builds pass the scanner pins explicitly.
@@ -2511,15 +2511,15 @@ SCANNER_BUILD_ARGS := \
   --build-arg XNET_VERSION=$(XNET_VERSION) \
   --build-arg GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION) \
   --build-arg BUF_VERSION=$(BUF_VERSION) \
-  --build-arg TRIVY_VERSION=$(TRIVY_VERSION) \
-  --build-arg TRIVY_IMAGE=$(TRIVY_IMAGE)
+  --build-arg TRIVY_VERSION=$(TRIVY_VERSION)
 
 # gosec's install hint builds it as the images do: in a throwaway module with the
 # pinned x/tools and x/net, its version stamped by -ldflags.
 GOSEC_INSTALL       := rm -rf /tmp/gosec-build && mkdir /tmp/gosec-build && cd /tmp/gosec-build && go mod init gosec-build && go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) golang.org/x/tools@$(XTOOLS_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec && cd / && rm -rf /tmp/gosec-build
 GOVULNCHECK_INSTALL := go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-# trivy is copied from the official image pinned by digest, as the images install it.
-TRIVY_INSTALL       := docker create --name trivy-pin $(TRIVY_IMAGE) && docker cp trivy-pin:/usr/local/bin/trivy /usr/local/bin/trivy && docker rm trivy-pin
+# trivy's install hint builds it as the images do (#2556): from source in a throwaway
+# module with the pinned x/net, its version stamped by -ldflags.
+TRIVY_INSTALL       := rm -rf /tmp/trivy-build && mkdir /tmp/trivy-build && cd /tmp/trivy-build && go mod init trivy-build && go get github.com/aquasecurity/trivy/cmd/trivy@$(TRIVY_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=$(patsubst v%,%,$(TRIVY_VERSION))' github.com/aquasecurity/trivy/cmd/trivy && cd / && rm -rf /tmp/trivy-build
 
 # gosec scans with LINT_TAGS, comma-joined, over the root module; gosec-sdk scans sdk/go.
 GOSEC_FLAGS := -concurrency 4 -tests -exclude-generated -tags "$(LINT_TAGS)" -exclude=$(GOSEC_EXCLUDE) -exclude-rules='_test\.go$$:G104' -severity=low -confidence=medium
@@ -2723,7 +2723,6 @@ DEVCONTAINER_BUILD = $(if $(BASE_CACHE_CONFIG),DOCKER_CONFIG='$(BASE_CACHE_CONFI
 DEVCONTAINER_BUILD_FLAGS = \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
-	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
 	--build-arg IT_TAGS="$(IT_TAGS)" \
 	--build-arg IT_HARNESS_TAGS="$(IT_HARNESS_TAGS)" \
 	$(DEVCACHE_SECRETS) \
