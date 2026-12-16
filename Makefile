@@ -2672,7 +2672,7 @@ APK_INDEX_SUM ?=
 apk-index-sum:
 	@APK_BASE_IMAGES='$(GO_IMAGE)' scripts/apk-index-sum.sh
 IT_TAG     = $(shell if git rev-parse -q --verify 'HEAD^{tree}' >/dev/null 2>&1; then \
-	{ echo '$(GO_IMAGE) $(INT_FEATURE_TAGS) $(IT_HARNESS_TAGS) $(APK_INDEX_SUM)'; git rev-parse 'HEAD^{tree}'; git diff --no-ext-diff --binary HEAD; \
+	{ echo 'GO_IMAGE=$(GO_IMAGE)'; echo 'IT_TAGS=$(IT_TAGS)'; echo 'IT_HARNESS_TAGS=$(IT_HARNESS_TAGS)'; echo 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; git rev-parse 'HEAD^{tree}'; git diff --no-ext-diff --binary HEAD; \
 	  git ls-files -z -o --exclude-standard | xargs -0r sha256sum --; } | sha256sum | cut -c1-16; \
 	else echo $(DOCKER_TAG); fi)
 IT_IMAGE   ?= qrdb-ci-it:$(IT_TAG)

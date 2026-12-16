@@ -119,6 +119,7 @@ func (s *Server) handleStreamOnly(method string, perm permission.Permission) {
 // share-holder quorum retired.
 func (s *Server) buildHandlers() {
 	s.handlers = make(map[string]methodHandler)
+	s.streamHandlers = make(map[string]streamMethodHandler)
 	s.methodPerms = authmw.NewQUICMethodRegistry()
 
 	// KV handlers are registered when a KV service is reachable — either the
@@ -597,13 +598,18 @@ func (s *Server) buildHandlers() {
 }
 
 // assertMethodsAuthorized is the DEFAULT-DENY startup assertion: it walks the
-// dispatch map and panics if any registered handler is missing from the
+// dispatch maps (unary and stream) and panics if any registered handler is missing from the
 // methodPerms registry (i.e. was assigned to s.handlers directly instead of
 // through s.handle/s.handleIf, and would therefore be denied at runtime).
 // This mirrors the REST server's assertRoutesAuthorized structural invariant.
 func (s *Server) assertMethodsAuthorized() {
 	var missing []string
 	for method := range s.handlers {
+		if !s.methodPerms.Covered(method) {
+			missing = append(missing, method)
+		}
+	}
+	for method := range s.streamHandlers {
 		if !s.methodPerms.Covered(method) {
 			missing = append(missing, method)
 		}

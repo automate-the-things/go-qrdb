@@ -60,10 +60,10 @@ A capability module registers itself into the shared server:
 ```go
 type ServiceModule interface {
 	Name() string
-	RegisterGRPC(reg grpc.ServiceRegistrar)   // once per gRPC-wire transport (gRPC and unix)
+	RegisterGRPC(reg grpc.ServiceRegistrar)   // gRPC and unix; MCP and QUIC derive from it
 	RegisterHTTP(r *HTTPRegistrar)
 	RegisterMCP(m *mcpserver.MCPServer)
-	RegisterQUIC(reg grpc.ServiceRegistrar)   // projected onto the native QUIC frame protocol
+	RegisterQUIC(reg grpc.ServiceRegistrar)   // optional additions on the native QUIC frame protocol
 	Start(ctx context.Context) error
 	Stop(ctx context.Context) error
 }
@@ -74,19 +74,25 @@ permission lives on its gRPC method (the proto option) and is *referenced* by
 the chi route, the MCP tool, and the QUIC frame projection. One source, four
 readers.
 
-`RegisterQUIC` shares `RegisterGRPC`'s exact signature on purpose: go-qrdb's
-native QUIC transport is a bespoke, method-keyed frame protocol, not a real
-`*grpc.Server`, so it cannot simply be handed to `RegisterGRPC` a second time
-the way the unix transport reuses the gRPC wire. Instead the QUIC server
-passes `RegisterQUIC` a `grpc.ServiceRegistrar` that PROJECTS the registered
+go-qrdb's native QUIC transport is a bespoke, method-keyed frame protocol, not
+a real `*grpc.Server`, so it cannot reuse the gRPC wire the way the unix
+transport does. Instead the QUIC server passes the module's `RegisterGRPC`,
+and then its `RegisterQUIC` (which shares the signature on purpose), a
+`grpc.ServiceRegistrar` that PROJECTS the registered
 `grpc.ServiceDesc` onto the frame protocol: each unary method's frame key
 becomes its full gRPC method name (`/package.Service/Method`), its permission
 is resolved from the same `(qrdb.v1.permission)` proto option `RegisterGRPC`'s
 methods carry, and its payload is decoded/encoded with the same protobuf
-messages the generated `Handler` already expects. A module typically
-implements it by delegating straight to `RegisterGRPC`. Streaming methods are
-not projected — QUIC's frame protocol has no generic streaming path — so a
-module whose surface is entirely streaming leaves this hook a no-op.
+messages the generated `Handler` already expects. A module that implements
+only `RegisterGRPC` is therefore reachable over QUIC; a `RegisterQUIC` that
+delegates to `RegisterGRPC` registers nothing twice, because the registrar
+skips a method the same module's `RegisterGRPC` already registered. A
+server-streaming method is projected too, under the same frame key, permission
+and public carve-out: each message the method sends reaches the client as one
+`OK` frame tagged with the request's ID on the request's own stream, in send
+order; the stream's FIN ends a successful call and one error frame ends a
+failed one. Client-streaming and bidirectional methods are not projected — the
+frame protocol carries one request per stream — and stay unreachable over QUIC.
 
 **The MCP transport carries a module's tools too**, through `RegisterMCP`, and
 a module typically implements them over the code that serves its gRPC surface —

@@ -1,0 +1,204 @@
+package rest
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"google.golang.org/genproto/googleapis/api/annotations"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
+)
+
+var (
+	rpcRouteFileOnce sync.Once
+	rpcRouteService  protoreflect.ServiceDescriptor
+)
+
+// rpcRouteTestService registers, once per process, restderive.v1.Echo in
+// the global protobuf registry: Get is annotated GET /v1/echo/{id} under
+// kv:get, Put has no annotation (its default route) under admin:drain, and
+// Bare has no permission option and is not public.
+func rpcRouteTestService(t *testing.T) protoreflect.ServiceDescriptor {
+	t.Helper()
+	rpcRouteFileOnce.Do(func() {
+		method := func(name string, perm permission.Permission, rule *annotations.HttpRule) *descriptorpb.MethodDescriptorProto {
+			m := &descriptorpb.MethodDescriptorProto{
+				Name:       proto.String(name),
+				InputType:  proto.String(".restderive.v1.EchoReq"),
+				OutputType: proto.String(".restderive.v1.EchoResp"),
+				Options:    &descriptorpb.MethodOptions{},
+			}
+			if perm != "" {
+				proto.SetExtension(m.Options, qrdbv1.E_Permission, string(perm))
+			}
+			if rule != nil {
+				proto.SetExtension(m.Options, annotations.E_Http, rule)
+			}
+			return m
+		}
+		str := descriptorpb.FieldDescriptorProto_TYPE_STRING
+		fdp := &descriptorpb.FileDescriptorProto{
+			Name:    proto.String("restderive/v1/echo_rpc_routes_test.proto"),
+			Package: proto.String("restderive.v1"),
+			Syntax:  proto.String("proto3"),
+			MessageType: []*descriptorpb.DescriptorProto{
+				{Name: proto.String("EchoReq"), Field: []*descriptorpb.FieldDescriptorProto{ruleField("id", 1, str, "", false)}},
+				{Name: proto.String("EchoResp"), Field: []*descriptorpb.FieldDescriptorProto{ruleField("id", 1, str, "", false)}},
+			},
+			Service: []*descriptorpb.ServiceDescriptorProto{{
+				Name: proto.String("Echo"),
+				Method: []*descriptorpb.MethodDescriptorProto{
+					method("Get", permission.KVGet, &annotations.HttpRule{Pattern: &annotations.HttpRule_Get{Get: "/v1/echo/{id}"}}),
+					method("Put", permission.AdminDrain, nil),
+					method("Bare", "", nil),
+				},
+			}},
+		}
+		fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
+		if err != nil {
+			panic(err)
+		}
+		if err := protoregistry.GlobalFiles.RegisterFile(fd); err != nil {
+			panic(err)
+		}
+		rpcRouteService = fd.Services().Get(0)
+	})
+	return rpcRouteService
+}
+
+// grpcOnlyModule registers restderive.v1.Echo through RegisterGRPC alone:
+// it has no REST code. Every method echoes the request id.
+type grpcOnlyModule struct {
+	apimodule.BaseModule
+	svc  protoreflect.ServiceDescriptor
+	hits *atomic.Int32
+}
+
+func (grpcOnlyModule) Name() string { return "grpc-only" }
+
+func (m grpcOnlyModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
+	desc := &grpc.ServiceDesc{ServiceName: string(m.svc.FullName()), HandlerType: (*any)(nil)}
+	for i := 0; i < m.svc.Methods().Len(); i++ {
+		md := m.svc.Methods().Get(i)
+		desc.Methods = append(desc.Methods, grpc.MethodDesc{
+			MethodName: string(md.Name()),
+			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				in := dynamicpb.NewMessage(md.Input())
+				if err := dec(in); err != nil {
+					return nil, err
+				}
+				m.hits.Add(1)
+				out := dynamicpb.NewMessage(md.Output())
+				out.Set(md.Output().Fields().ByName("id"), in.Get(md.Input().Fields().ByName("id")))
+				return out, nil
+			},
+		})
+	}
+	reg.RegisterService(desc, m)
+}
+
+func TestModuleRPCRoutes_GRPCOnlyModuleIsReachableOverRESTAndDeniedWithoutPermission(t *testing.T) {
+	hits := &atomic.Int32{}
+	mod := grpcOnlyModule{svc: rpcRouteTestService(t), hits: hits}
+	kvGet := permission.KVGet
+	authz := &permAuthorizer{granted: map[string]bool{
+		permission.Resource(kvGet) + ":" + permission.Action(kvGet): true,
+	}}
+	srv := authedServer(t, authz, WithServiceModules([]apimodule.ServiceModule{mod}))
+	serve := func(method, target, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.server.Handler.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(body)))
+		return rec
+	}
+
+	// Authorized, on the annotated route, with a percent-containing id.
+	rec := serve(http.MethodGet, "/v1/echo/50%25", "")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"id":"50%"}` {
+		t.Fatalf("GET /v1/echo/50%%25 = %d %s, want 200 {\"id\":\"50%%\"}", rec.Code, rec.Body.String())
+	}
+	// Denied: the caller lacks admin:drain, Put's permission, on its default route.
+	rec = serve(http.MethodPost, "/restderive.v1.Echo/Put", `{"id":"x"}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /restderive.v1.Echo/Put without admin:drain = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("implementation calls = %d, want 1: the denied call must not reach it", n)
+	}
+	// A request that does not fit the rule is refused before the implementation.
+	rec = serve(http.MethodGet, "/v1/echo/a?id=%ZZ", "")
+	if rec.Code != http.StatusBadRequest || hits.Load() != 1 {
+		t.Fatalf("malformed query = %d (calls %d), want 400 and no call", rec.Code, hits.Load())
+	}
+	// A method with no permission option and no public declaration gets no route.
+	rec = serve(http.MethodPost, "/restderive.v1.Echo/Bare", `{}`)
+	if rec.Code == http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("POST /restderive.v1.Echo/Bare = %d (calls %d), want refused and no call", rec.Code, hits.Load())
+	}
+}
+
+// TestModuleRPCHandler_ErrorsMapThroughTheirClass drives moduleRPCHandler
+// directly: a request body over the server's bound answers 413, a request
+// that does not parse answers 400, and an error the implementation returns
+// answers the status of its errclass class (500 when it has none).
+func TestModuleRPCHandler_ErrorsMapThroughTheirClass(t *testing.T) {
+	b := moduleRESTBinding{FullMethod: "/restderive.v1.Echo/Put"}
+	decoding := grpc.MethodDesc{MethodName: "Put", Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+		in := dynamicpb.NewMessage(rpcRouteTestService(t).Methods().ByName("Put").Input())
+		if err := dec(in); err != nil {
+			return nil, err
+		}
+		t.Fatal("a refused request reached the implementation")
+		return nil, nil
+	}}
+	failing := func(err error) grpc.MethodDesc {
+		return grpc.MethodDesc{MethodName: "Put", Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+			return nil, err
+		}}
+	}
+
+	cases := []struct {
+		name string
+		gm   grpc.MethodDesc
+		req  func(rec *httptest.ResponseRecorder) *http.Request
+		want int
+	}{
+		{"body over the bound", decoding, func(rec *httptest.ResponseRecorder) *http.Request {
+			r := httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put", strings.NewReader(`{"id":"too long"}`))
+			r.Body = http.MaxBytesReader(rec, r.Body, 4)
+			return r
+		}, http.StatusRequestEntityTooLarge},
+		{"malformed query", decoding, func(*httptest.ResponseRecorder) *http.Request {
+			return httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put?id=%ZZ", strings.NewReader(`{}`))
+		}, http.StatusBadRequest},
+		{"classed implementation error", failing(&ServiceNotImplementedError{}), func(*httptest.ResponseRecorder) *http.Request {
+			return httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put", strings.NewReader(`{}`))
+		}, http.StatusNotImplemented},
+		{"unclassified implementation error", failing(errors.New("boom")), func(*httptest.ResponseRecorder) *http.Request {
+			return httptest.NewRequest(http.MethodPost, "/restderive.v1.Echo/Put", strings.NewReader(`{}`))
+		}, http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			moduleRPCHandler(b, nil, tc.gm)(rec, tc.req(rec))
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
+	}
+}
