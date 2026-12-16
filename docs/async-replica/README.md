@@ -27,6 +27,36 @@ if err != nil {
 go func() { runErr <- sh.Run(ctx) }()
 ```
 
+### Shipping from another cluster
+
+`HubSource` needs the source's in-process hub and its attached history
+replayer, so it only ships a database served by the same process. To ship a
+database from another cluster, use `replica.EtcdSource`, built with the
+`qrdb_etcd` build tag. It reads the keys under `Prefix` from the source
+database's etcd listener with an etcd client watch, and samples the source
+revision for lag (it is a `RevisionRefresher`).
+
+The caller dials and owns `Client`: an authenticated `clientv3.Client` with TLS
+and the client certificate the source's etcd listener asks for. `EtcdSource`
+never dials, reads a credential or closes the client. Use it by pointer:
+
+```go
+// Built with -tags qrdb_etcd.
+sh, err := replica.NewShipper(ctx, replica.Config{
+	Source:       &replica.EtcdSource{Client: cli, Prefix: "/db/"},
+	Store:        replicaStore,
+	SourcePrefix: "/db/",
+	TargetPrefix: "/db/",
+	MaxLag:       5 * time.Second,
+})
+```
+
+`TestReplicaShipsFromAnotherClusterOverEtcd`
+(`test/integration/replica_etcd_source_test.go`, tags `integration` and
+`qrdb_etcd`) ships this way from a node's etcd listener.
+
+### Applying changes
+
 The shipper applies each change to the replica store, mapping
 `SourcePrefix` to `TargetPrefix`, and persists a resume position under
 `PositionKey`.
