@@ -322,6 +322,20 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    fallback. The permission a
    TTL-bearing create needs is an owner question (owner-questions.md,
    12-05) and is not changed here.
+6. **An N binary that meets an N+1 command in its log** (clause (3): never a
+   decode failure or divergence). The owner decided (ruling 1888, Q7 (b)):
+   the activation check runs before log replay, so the case cannot occur.
+   An N+1 command enters the log only once its feature is activated, and
+   activation waits until every system-shard member has committed the
+   feature to its ledger (see Rollback, above). Every start reads that
+   ledger (`featuregate.CheckLedger`) before any shard starts: `qrdbd`
+   through `checkFeatureLedger` (`cmd/qrdbd/feature_gate.go`), the Go SDK's
+   clustered host in `sdk/go/node/node.go` and its standalone node in
+   `node.NewStandaloneNode`. An N binary on a member's data directory
+   therefore refuses with `*featuregate.UnsupportedFeatureError` naming the
+   feature before its replica is handed any entry, and applies none.
+   Tested by T4, which commits gated commands while the member is down so
+   that its log has entries the N binary has no handler for.
 
 ## Test plan
 
@@ -355,7 +369,7 @@ row. Each test states which pair of builds it runs on:
 | T1 | Roll a three-node cluster N → N+1 one node at a time under a recorded workload. The clusterproof linearizability checker (`test/clusterproof/cmd/historycheck`) passes on the history, and no write is lost. | `TestRollingUpgrade_RollForward_CLI` |
 | T2 | Mid-upgrade clusters, 2×N + 1×(N+1) and 1×N + 2×(N+1). Every transport serves through the CLI on every node, and forwarding works in both directions. | `TestRollingUpgrade_MixedCluster_CLI` |
 | T3 | Roll back N+1 → N before activation. Data written during the mixed phase reads back. | `TestRollingUpgrade_RollBackBeforeActivation_CLI` |
-| T4 | After activation, an N binary refuses to start, with the typed error naming the feature (the test-only feature on the synthetic pair). The `pending-user-ttl` case on the fixed historical pair waits on that release. | `TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` |
+| T4 | After activation, an N binary refuses to start, with the typed error naming the feature (the test-only feature on the synthetic pair). Probe commands committed while the member is down are in the log the N binary would replay: its log shows no apply of `OpUpgradeProbe` and no unknown-opcode or absent-capability refusal. After the member rejoins on N+1, every shard's replicas agree on state hash and record count at one applied index (clause (3), Q7 (b)). The `pending-user-ttl` case on the fixed historical pair waits on that release. | `TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` |
 | T5 | Version-gap refusal (N and N+2): enrolment returns the typed refusal naming both releases and the founders keep exactly their members on every transport; a QUIC client offering no protocol the node speaks ends in alert 120; a candidate with no announced release is refused. The Raft `WireWindow` leg waits on Q3. | `TestRollingUpgrade_VersionGapRefused_CLI`, `TestRollingUpgrade_UnannouncedCandidateRefused_CLI` |
 | T6 | Enrolment across versions: an N+1 node joins an N cluster, and an N node joins an N+1 cluster before activation. | `TestRollingUpgrade_EnrolmentAcrossVersions_CLI` |
 | T7 | Key delivery across versions, in both directions. | `TestRollingUpgrade_KeyDeliveryAcrossVersions_CLI` |
@@ -405,6 +419,13 @@ What remains open:
   window waits on the go-quicraft seam.
 - **Released-pair runs**: they start once a release carrying this row is
   tagged.
+- **The Q7 backstop**: ruling 1888 decided Q7 (b), and that recommendation
+  keeps option (a), a replica that stops on a command it has no handler
+  for, as a backstop behind the ledger check. That backstop is not built.
+  Each state machine answers such an entry with a capability refusal and
+  moves past it (`TestPebbleStateMachineRefusesUnknownOpcodeWithoutHalting`,
+  `TestMVCCEngineUpdateRefusesUnknownOpcodeWithoutHalting`). Only the
+  ledger check keeps the entry from reaching an N binary.
 - **Clause (5) send-side refusal (Q5, decided (b) by ruling 1888)**: the
   per-feature capability entry is built: `activeFeatures` in the capability
   report on every transport (REST, gRPC and Unix `active_features`, QUIC,
