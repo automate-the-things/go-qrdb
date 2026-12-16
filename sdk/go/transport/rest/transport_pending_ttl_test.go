@@ -249,7 +249,6 @@ func TestRESTCreateUser_ZeroPendingTTLOmitted(t *testing.T) {
 	}
 }
 
-
 // A nil request is no TTL: CreateUser sends it without reading the
 // capability report and returns the server's answer, never a panic.
 func TestRESTCreateUser_NilRequestDoesNotPanic(t *testing.T) {
