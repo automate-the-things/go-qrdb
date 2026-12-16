@@ -269,10 +269,10 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 		err := sd.Handler(impl, ss)
 		// Settle the watcher before the call's end is written, so the
 		// deadline it may set cannot land on the terminal frame; that frame
-		// gets its own bound instead, for a client that is not reading.
+		// gets its own bound instead (endModuleStreamWithError), for a client
+		// that is not reading.
 		cancel()
 		<-watchDone
-		_ = stream.SetWriteDeadline(time.Now().Add(moduleStreamEndWriteTimeout))
 		if ss.writeFailed() {
 			// A message frame failed part-way: the stream may hold a torn
 			// frame, so nothing written after it -- an error frame or a FIN
@@ -318,14 +318,20 @@ var errModuleStreamBroken = errors.New("an earlier message frame was not written
 // endModuleStreamWithError ends a module stream with the error frame
 // (st, body) and waits for the client's acknowledgement, as writeResponse
 // does. A body too large for a frame is replaced by a bounded one carrying
-// the same status. If the frame still cannot be written the write side is
-// reset: the deferred Close in handleStream would otherwise send a clean
+// the same status. The frame's write is bounded by
+// moduleStreamEndWriteTimeout, from the moment the body is ready. If the
+// frame still cannot be written the write side is reset: the deferred Close in handleStream would otherwise send a clean
 // FIN, and a client that already read OK frames would take the partial
 // result as complete.
 func endModuleStreamWithError(stream *quicgo.Stream, requestID uint64, st uint16, body []byte) error {
 	if len(body) > wire.MaxPayloadSize {
 		st, body = errorFrameBody(st, wire.ErrorPayload{Message: moduleStreamErrorTooLargeMessage})
 	}
+	// The bound starts only now, with the final body in hand: classifying
+	// and encoding the error -- an oversized one is serialised in full
+	// before it is replaced -- must not spend the time the frame has to
+	// reach a client that is draining the stream.
+	_ = stream.SetWriteDeadline(time.Now().Add(moduleStreamEndWriteTimeout))
 	if err := wire.WriteResponse(stream, requestID, st, body); err != nil {
 		stream.CancelWrite(moduleStreamAbortCode)
 		return err

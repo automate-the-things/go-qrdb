@@ -469,3 +469,37 @@ func TestModuleServerStreamStopEndsIdleHandler(t *testing.T) {
 	stopAndTime(t, env.srv)
 	waitSignal(t, exited, 0, "the idle handler's exit by the time Stop returned")
 }
+
+
+// slowError is an error whose message takes longer than
+// moduleStreamEndWriteTimeout to produce, the first time it is asked for:
+// classifying and encoding it outlasts the terminal frame's write bound.
+type slowError struct{ asked atomic.Bool }
+
+func (e *slowError) Error() string {
+	if !e.asked.Swap(true) {
+		time.Sleep(moduleStreamEndWriteTimeout + 300*time.Millisecond)
+	}
+	return "widget feed broke slowly"
+}
+
+// TestModuleServerStreamErrorEncodingDoesNotSpendWriteBound (#2530): the
+// terminal frame's write bound starts once its body is ready, so an error
+// that is slow to classify and encode still reaches a client that is
+// draining the stream as an error frame, not as a reset.
+func TestModuleServerStreamErrorEncodingDoesNotSpendWriteBound(t *testing.T) {
+	_, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		if err := stream.SendMsg(&pb.WatchResponse{Revision: 1}); err != nil {
+			return err
+		}
+		return &slowError{}
+	})
+
+	frames := readStream(t, conn, moduleWatchMethod, 11, nil)
+	if len(frames) != 2 {
+		t.Fatalf("got %d frames, want 1 message and 1 error frame", len(frames))
+	}
+	if last := frames[1]; last.id != 11 || last.status == wire.StatusOK {
+		t.Fatalf("terminal frame = (id %d, %s), want a non-OK frame for request 11", last.id, wire.StatusName(last.status))
+	}
+}
