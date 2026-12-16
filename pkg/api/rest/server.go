@@ -225,6 +225,11 @@ type Server struct {
 	routeOwners       map[string]string
 	registeringModule string
 
+	// derivedRoutes are the REST routes derived from modules' gRPC
+	// registrations (registerModuleRPCRoutes), checked once every built-in
+	// has registered by assertNoDerivedRouteOverlaps. Construction-time only.
+	derivedRoutes []derivedModuleRoute
+
 	// router is the top-level chi router carrying every route natively:
 	// capability-module routes (ServiceModule.RegisterHTTP) are registered
 	// first, then qrdb's own built-in routes. NotFound falls through to the
@@ -1296,18 +1301,37 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 			}
 		}
 		s.registeringModule = m.Name()
-		reg := apimodule.NewHTTPRegistrar(r, routeFn, s.public, optionalFn)
+		// A module that registers no REST route of its own is served over
+		// REST from its gRPC registration (module-rest-derivation, #2355).
+		ownRoutes := 0
+		countedRoute := func(method, pattern string, perm permission.Permission, h http.HandlerFunc) {
+			ownRoutes++
+			routeFn(method, pattern, perm, h)
+		}
+		countedPublic := func(method, pattern string, h http.HandlerFunc) {
+			ownRoutes++
+			s.public(method, pattern, h)
+		}
+		countedOptional := func(method, pattern string, h http.HandlerFunc) {
+			ownRoutes++
+			optionalFn(method, pattern, h)
+		}
+		reg := apimodule.NewHTTPRegistrar(r, countedRoute, countedPublic, countedOptional)
 		m.RegisterHTTP(reg)
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
 		directRoutes[m.Name()] = reg.DirectRoutes()
+		if ownRoutes == 0 && len(directRoutes[m.Name()]) == 0 {
+			s.registerModuleRPCRoutes(m, routeFn)
+		}
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
 	s.registerWebUIBootstrap()
 	s.registerWebTransport()
 	s.assertNoDirectRouteCollisions(directRoutes)
+	s.assertNoDerivedRouteOverlaps()
 
 	// Requests matching no route fall through to the embedded web UI when
 	// configured (SPA fallback), otherwise 404.

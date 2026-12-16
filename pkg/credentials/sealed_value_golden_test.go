@@ -59,11 +59,12 @@ func decodeSealedV1(dataKey []byte, key string, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// NewGCMWithRandomNonce is the GCM constructor fips140=only allows. Its
-	// Open reads the nonce from the front of the ciphertext, which is the v1
-	// frame after the magic: nonce || ciphertext || tag. It carries the nonce
-	// inside the ciphertext, so its NonceSize is 0 and its Overhead is the
-	// nonce and the tag; both are checked against the pinned v1 literals.
+	// NewGCMWithRandomNonce is the GCM constructor fips140=only allows;
+	// NewGCMWithNonceSize is refused there. Its Open reads the nonce from the
+	// front of the ciphertext, which is the v1 frame after the magic:
+	// nonce || ciphertext || tag. It carries the nonce inside the ciphertext,
+	// so its NonceSize is 0 and its Overhead is the nonce and the tag; both are
+	// checked against the pinned v1 literals, and the AAD stays checked.
 	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, err
