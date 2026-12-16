@@ -1083,28 +1083,31 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal transfer request: %v", err)
 	}
-	transferred := false
-	var lastBody string
-	for _, port := range adminPorts {
-		resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
-		if err != nil {
-			lastBody = err.Error()
-			continue
+	// One transfer request is not enough: the group can change leaders on its
+	// own around the request (an election just after start, a transfer that
+	// times out), so the request is repeated until Status names the target
+	// (#2434).
+	transfer := func() string {
+		var lastBody string
+		for _, port := range adminPorts {
+			resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
+			if err != nil {
+				lastBody = err.Error()
+				continue
+			}
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return ""
+			}
+			lastBody = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
 		}
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			transferred = true
-			break
-		}
-		lastBody = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
-	}
-	if !transferred {
-		t.Fatalf("transfer group %d to replica %d: %s", group, target, lastBody)
+		return lastBody
 	}
 
 	var after *clientv3.StatusResponse
-	deadline = time.Now().Add(60 * time.Second)
+	var lastTransfer string
+	deadline = time.Now().Add(90 * time.Second)
 	for {
 		st, err := cli.Status(ctx, endpoint)
 		if err == nil && st.Leader == target {
@@ -1112,7 +1115,10 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("Status never named replica %d leader after the transfer: %v, %v", target, st, err)
+			t.Fatalf("Status never named replica %d leader of group %d after the transfer: %v, %v; last transfer: %q", target, group, st, err, lastTransfer)
+		}
+		if err == nil && st.Leader != 0 {
+			lastTransfer = transfer()
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
