@@ -19,7 +19,9 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -153,6 +155,9 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 				OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: permitted,
 			}, {
 				Name: proto.String("Count"), InputType: proto.String(".google.protobuf.ListValue"),
+				OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: permitted,
+			}, {
+				Name: proto.String("Echo"), InputType: proto.String(".google.protobuf.Value"),
 				OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: permitted,
 			}}},
 		},
@@ -657,8 +662,57 @@ func scalarModule() *grpcOnlyModule {
 				}
 				return widgetResponse(strconv.Itoa(len(in.GetValues()))), nil
 			},
+		}, {
+			MethodName: "Echo",
+			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				in := &structpb.Value{}
+				if err := dec(in); err != nil {
+					return nil, err
+				}
+				obj := in.GetStructValue()
+				if obj == nil {
+					return widgetResponse(fmt.Sprintf("not an object: %v", in.AsInterface())), nil
+				}
+				keys := make([]string, 0, len(obj.GetFields()))
+				for k := range obj.GetFields() {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				return widgetResponse("object:" + strings.Join(keys, ",")), nil
+			},
 		}},
 	}}}
+}
+
+// TestModuleRPCTool_ValueRequestKeepsItsObjectMeaning proves a
+// google.protobuf.Value request is not wrapped: its arguments object is the
+// Value, so {"value": 5} reaches the method as an object with one key
+// "value", not as the number 5, and the schema is a plain object.
+func TestModuleRPCTool_ValueRequestKeepsItsObjectMeaning(t *testing.T) {
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0",
+		WithServiceModules([]apimodule.ServiceModule{scalarModule()}))
+	const echo = "mcpderive_v1_ScalarService_Echo"
+	tool, ok := listedTools(t, s)[echo]
+	if !ok {
+		t.Fatalf("tools/list does not list %s", echo)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(tool.RawInputSchema, &schema); err != nil {
+		t.Fatalf("schema %s: %v", tool.RawInputSchema, err)
+	}
+	if got, _ := json.Marshal(schema); string(got) != `{"type":"object"}` {
+		t.Errorf("schema = %s; want {\"type\":\"object\"}", got)
+	}
+	for args, want := range map[string]string{
+		`{"value":5}`:           `{"value":"object:value"}`,
+		`{"a":1,"b":{"c":"d"}}`: `{"value":"object:a,b"}`,
+		`{}`:                    `{"value":"object:"}`,
+	} {
+		res := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+echo+`","arguments":`+args+`}}`)
+		if res.IsError || toolText(t, res) != want {
+			t.Errorf("arguments %s: call = %+v; want %s", args, res, want)
+		}
+	}
 }
 
 // TestModuleRPCTool_NonObjectRequestIsWrapped proves a request message

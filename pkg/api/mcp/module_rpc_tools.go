@@ -225,11 +225,17 @@ func derivedToolName(fullMethod string) string {
 // MCP requires an object input schema and object arguments, so a request
 // message whose protojson form is not an object (a well-known type such as
 // google.protobuf.Timestamp or ListValue) is wrapped: the arguments are
-// {"value": <request>}, and the handler unwraps them before decoding.
+// {"value": <request>}, and the handler unwraps them before decoding. A
+// google.protobuf.Value request is the exception: its arguments object is
+// the Value itself, so its schema is a plain object.
 func derivedToolSchema(msg protoreflect.MessageDescriptor) map[string]any {
 	b := &schemaBuilder{defs: map[string]any{}}
 	var root map[string]any
 	switch wkt, ok := wellKnownSchema(msg.FullName()); {
+	case msg.FullName() == valueMessage:
+		// A Value request takes the arguments object as its value, so
+		// {"value": 5} is the object {"value": 5}, not the number 5.
+		root = map[string]any{"type": "object"}
 	case rootWrapped(msg):
 		root = map[string]any{
 			"type":                 "object",
@@ -254,9 +260,19 @@ func derivedToolSchema(msg protoreflect.MessageDescriptor) map[string]any {
 // has no object form: it holds the request's protojson value.
 const wrappedRootArgument = "value"
 
+// valueMessage is google.protobuf.Value. Its protojson form may be any JSON
+// value, an object among them, so a Value request is not wrapped: MCP
+// arguments are always an object, and that object is the Value.
+const valueMessage protoreflect.FullName = "google.protobuf.Value"
+
 // rootWrapped reports whether a request message's protojson form is not a
-// JSON object, so its tool takes the request as wrappedRootArgument.
+// JSON object, so its tool takes the request as wrappedRootArgument. A
+// google.protobuf.Value request is never wrapped: its arguments object is
+// the Value, keeping the object meaning of a top-level Value.
 func rootWrapped(msg protoreflect.MessageDescriptor) bool {
+	if msg.FullName() == valueMessage {
+		return false
+	}
 	wkt, ok := wellKnownSchema(msg.FullName())
 	return ok && wkt["type"] != "object"
 }
