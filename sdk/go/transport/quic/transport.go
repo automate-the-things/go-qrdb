@@ -419,6 +419,10 @@ func (t *Transport) probeHealth(ctx context.Context) error {
 // and an Unauthenticated answer is a typed refusal Connect returns as
 // such. See the identical
 // helper in sdk/go/transport/grpc/transport.go for the full rationale.
+// permissionDeniedStatus is the RequestError.StatusCode of a call the server
+// refused on the caller's permissions.
+const permissionDeniedStatus = int(wire.StatusPermissionDenied)
+
 func reachableButUnauthorized(err error) bool {
 	var reqErr *transport.RequestError
 	if !errors.As(err, &reqErr) {
@@ -859,6 +863,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		RAG:         resp.GetRag(),
 
 		UnencryptedAtRest: resp.GetUnencryptedAtRest(),
+		ActiveFeatures:    resp.GetActiveFeatures(),
 	}, nil
 }
 
