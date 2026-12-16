@@ -158,6 +158,29 @@ func (s *incomingStreamsMap[T]) AddStream(id quic.StreamID, str T) error {
 	return nil
 }
 
+// addRejected counts n streams the peer opened that were refused before the
+// session was established. They used stream credit like any other stream,
+// and it is returned as accepted streams are removed. A count past the
+// advertised limit is a session error (WT_FLOW_CONTROL_ERROR).
+func (s *incomingStreamsMap[T]) addRejected(n uint64) error {
+	if n == 0 {
+		return nil
+	}
+	s.mx.Lock()
+	defer s.mx.Unlock()
+	if context.Cause(s.ctx) != nil {
+		return nil
+	}
+	if n > s.maxStreams-s.numStreams {
+		return &http3.Error{
+			ErrorCode:    http3.ErrCode(WTFlowControlErrorCode),
+			ErrorMessage: fmt.Sprintf("webtransport: peer opened more than %d streams", s.maxStreams),
+		}
+	}
+	s.numStreams += n
+	return nil
+}
+
 func (s *incomingStreamsMap[T]) RemoveStream(id quic.StreamID) {
 	s.mx.Lock()
 	if _, ok := s.m[id]; !ok {
@@ -216,6 +239,13 @@ func (s *incomingStreamsMap[T]) AcceptStream(ctx context.Context) (T, error) {
 		case <-s.ctx.Done():
 			return zero, context.Cause(s.ctx)
 		case <-ctx.Done():
+			// A session close cancels s.ctx and then the session's context,
+			// which the caller's ctx usually derives from, so both can be
+			// done by the time this select runs, and select picks either:
+			// the session's close error wins over the context's end.
+			if closeErr := context.Cause(s.ctx); closeErr != nil {
+				return zero, closeErr
+			}
 			return zero, ctx.Err()
 		case <-s.acceptQueue.c:
 		}
