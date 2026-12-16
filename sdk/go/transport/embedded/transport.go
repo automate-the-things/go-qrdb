@@ -1317,6 +1317,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	}, nil
 }
 

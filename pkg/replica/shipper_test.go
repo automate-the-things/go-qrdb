@@ -28,8 +28,8 @@ type memSource struct {
 	state     map[string][]byte
 }
 
-func newMemSource() *memSource {
-	s := &memSource{hub: watch.NewHub(), state: map[string][]byte{}}
+func newMemSource(opts ...watch.HubOption) *memSource {
+	s := &memSource{hub: watch.NewHub(opts...), state: map[string][]byte{}}
 	s.hub.SetHistory(s)
 	return s
 }
