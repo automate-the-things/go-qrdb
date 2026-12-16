@@ -405,6 +405,10 @@ func (b moduleRESTBinding) decodeRequest(msg proto.Message, pathParam func(strin
 		return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "body", Err: err}
 	}
 	for _, v := range b.vars {
+		if b.body == "*" && moduleJSONSupplies(body, v.field) {
+			return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "path variable " + v.Path,
+				Err: fmt.Errorf("the field %s is bound by the path and also given in the body", moduleFieldPathName(v.field))}
+		}
 		if err := moduleSetScalar(m, v.field, pathParam(v.Param)); err != nil {
 			return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "path variable " + v.Path, Err: err}
 		}
@@ -448,6 +452,29 @@ func (b moduleRESTBinding) decodeBody(m protoreflect.Message, body []byte) error
 		m.Set(b.bodyField, scratch.Get(b.bodyField))
 	}
 	return nil
+}
+
+// moduleJSONSupplies reports whether the JSON object body names the field at
+// the end of fields, by its JSON or its proto name, at any nesting, whatever
+// its value: an explicit zero or null is a supplied value all the same, which
+// proto3 presence alone cannot tell from an absent field.
+func moduleJSONSupplies(body []byte, fields []protoreflect.FieldDescriptor) bool {
+	raw := json.RawMessage(body)
+	for _, fd := range fields {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+			return false
+		}
+		next, ok := obj[fd.JSONName()]
+		if !ok {
+			next, ok = obj[string(fd.Name())]
+		}
+		if !ok {
+			return false
+		}
+		raw = next
+	}
+	return true
 }
 
 // decodeQuery sets each query parameter's field. Only a field the body and
