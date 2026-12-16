@@ -701,21 +701,34 @@ test-fips-leg:
 # merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
 # ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
 # range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
-# make exports its own, so both BASE and TIP must come from the command line.
+# make exports its own, so both BASE and TIP must come from the command line. A revision is text another
+# contributor may have chosen, so neither reaches the shell's source: both targets export them unexpanded
+# (as check-changelog-fragments does) as FIPS_TOUCHED_BASE and FIPS_TOUCHED_TIP, and fips-touched-resolve
+# turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses.
 FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
 FIPS_TOUCHED_GIT ?= git
-fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || [ -z '$(BASE)' ] || [ -z '$(TIP)' ]; then \
+fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || \
+	[ -z "$$FIPS_TOUCHED_BASE" ] || [ -z "$$FIPS_TOUCHED_TIP" ]; then \
 	echo "usage: make $@ BASE=<sha> TIP=<sha>" >&2; exit 2; fi
+fips-touched-resolve = \
+	base=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_BASE^{commit}") || \
+		{ echo "$@: BASE names no commit" >&2; exit 2; }; \
+	tip=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_TIP^{commit}") || \
+		{ echo "$@: TIP names no commit" >&2; exit 2; }
+print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_BASE := $(value BASE)
+print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_TIP := $(value TIP)
 
 # print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
 # BASE..TIP touches: a file in the package's directory, or under a testdata directory of it, was added,
-# modified or deleted. --no-renames: a moved file counts in the directory it left and in the one it entered. A split package prints every one of its split-leg lines. It prints nothing when the
-# range touches no package the FIPS shards run.
+# modified or deleted (--no-renames: a moved file counts in the directory it left and in the one it entered).
+# A split package prints every one of its split-leg lines. It prints nothing when the range touches no
+# package the FIPS shards run.
 .PHONY: print-fips-touched-packages
 print-fips-touched-packages:
 	@$(fips-touched-check)
 	@set -e; \
-	changed=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames '$(BASE)' '$(TIP)' --); \
+	$(fips-touched-resolve); \
+	changed=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames "$$base" "$$tip" --); \
 	if [ -z "$$changed" ]; then exit 0; fi; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
 	{ printf '%s\n' "$$changed"; echo '::fips-packages::'; printf '%s\n' "$$list"; } | \
@@ -736,11 +749,12 @@ print-fips-touched-packages:
 test-fips-touched:
 	@$(fips-touched-check)
 	@set -e; \
-	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE='$(BASE)' TIP='$(TIP)'); \
-	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames '$(BASE)' '$(TIP)' -- test/clusterproof); \
-	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $(BASE)..$(TIP) touches no package the FIPS shards run"; exit 0; fi; \
+	$(fips-touched-resolve); \
+	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE="$$base" TIP="$$tip"); \
+	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames "$$base" "$$tip" -- test/clusterproof); \
+	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $$base..$$tip touches no package the FIPS shards run"; exit 0; fi; \
 	export $(FIPS_TOUCHED_ENV); \
-	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $(BASE)..$(TIP) touches"; \
+	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $$base..$$tip touches"; \
 	root=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = . ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
 	sdk=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = '$(SDK_DIR)' ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
 	legs=" $$(printf '%s\n' "$$list" | while read -r d p l; do if [ -n "$$l" ]; then printf '%s ' "$$l"; fi; done)"; \
