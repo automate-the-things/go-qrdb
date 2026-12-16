@@ -22,6 +22,7 @@ package integration_test
 // answer.
 
 import (
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -232,5 +233,33 @@ func TestReplicaForwarding_KillTheLeader(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFwdActivationPending: the tenant create in startFwdClusterWith retries
+// the two feature-activation refusals and nothing else -- go-qrdb#2524's 503
+// from a node that had not yet observed guarded-writes was the test's verdict
+// before.
+func TestFwdActivationPending(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"guarded writes not active (#2524)", http.StatusServiceUnavailable,
+			`{"error":"bootstrap: tenant record creation failed: barrierinit: claim init record: barrierinit: guarded writes are not active on this cluster"}`, true},
+		{"per-node-barrier-keys not active", http.StatusServiceUnavailable,
+			`{"error":"featuregate: cluster feature \"per-node-barrier-keys\" is not active yet: every node must run a release that supports it"}`, true},
+		{"other 503", http.StatusServiceUnavailable, `{"error":"barrier is sealed"}`, false},
+		{"guarded writes text on a 500", http.StatusInternalServerError,
+			`{"error":"barrierinit: guarded writes are not active on this cluster"}`, false},
+		{"created", http.StatusCreated, `{}`, false},
+		{"conflict", http.StatusConflict, `{"error":"tenant already exists"}`, false},
+	}
+	for _, tc := range cases {
+		if got := fwdActivationPending(tc.status, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: fwdActivationPending(%d, %s) = %v; want %v", tc.name, tc.status, tc.body, got, tc.want)
+		}
 	}
 }
