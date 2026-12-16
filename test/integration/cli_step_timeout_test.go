@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -40,18 +41,46 @@ const (
 	// cliStallReapSlack is the scheduling slack, beyond the step deadline and
 	// WaitDelay, for the runtime to print its dump and the child to be reaped.
 	cliStallReapSlack = 5 * time.Second
+	// cliStallCPUWork is the CPU time the stall helper burns before it
+	// blocks, so the step's reported CPU times are measurably nonzero.
+	cliStallCPUWork = 50 * time.Millisecond
 )
 
-// cliStallHelper creates the ready file, then blocks forever, standing in for
-// a qrdb CLI stalled past its step deadline. It is a named function so a
-// goroutine dump names it.
+// cliStallHelper burns cliStallCPUWork of CPU, creates the ready file, then
+// blocks forever, standing in for a qrdb CLI stalled past its step deadline.
+// It is a named function so a goroutine dump names it.
 func cliStallHelper(ready string) {
+	if err := burnCPU(cliStallCPUWork); err != nil {
+		fmt.Fprintln(os.Stderr, "cliStallHelper:", err)
+		os.Exit(2)
+	}
 	if err := os.WriteFile(ready, nil, 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, "cliStallHelper:", err)
 		os.Exit(2)
 	}
 	select {}
 }
+
+// burnCPU spins until this process has used at least d of CPU time.
+func burnCPU(d time.Duration) error {
+	var sink uint64
+	for {
+		var ru syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+			return err
+		}
+		if time.Duration(ru.Utime.Nano()+ru.Stime.Nano()) >= d {
+			cliStallSink = sink
+			return nil
+		}
+		for i := range uint64(1 << 16) {
+			sink += i * i
+		}
+	}
+}
+
+// cliStallSink keeps burnCPU's loop from being optimised away.
+var cliStallSink uint64
 
 // awaitCLIStallReady polls for the stall helper's ready file until
 // cliStallStartupWatchdog passes.
@@ -74,7 +103,7 @@ func awaitCLIStallReady(ready string) error {
 // its deadline reports where it stalled (#2264): runCLIWithin sends the stalled
 // process SIGQUIT, and the step's error carries the goroutine dump the Go
 // runtime printed, naming the stalled function. A SIGKILL leaves no output,
-// and the flake no cause. The deadline starts once the child reports itself
+// and the flake no cause; it also reports the CPU time the CLI used. The deadline starts once the child reports itself
 // stalled, so a slow start-up cannot deliver SIGQUIT during package init.
 func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 	ready := filepath.Join(t.TempDir(), "stalled")
@@ -102,7 +131,14 @@ func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("step timeout error %v does not match context.DeadlineExceeded", err)
 	}
-	for _, want := range []string{"SIGQUIT", "goroutine dump:", "cliStallHelper"} {
+	// The CPU times come from the reaped child's ProcessState: the helper
+	// burned cliStallCPUWork before it stalled, so they cannot both be zero.
+	if total := stepErr.user + stepErr.sys; total < cliStallCPUWork {
+		t.Errorf("step timeout error reports CPU user %v + sys %v = %v; want at least the %v the child burned",
+			stepErr.user, stepErr.sys, total, cliStallCPUWork)
+	}
+	cpu := fmt.Sprintf("(CPU user %v, sys %v)", stepErr.user.Round(time.Millisecond), stepErr.sys.Round(time.Millisecond))
+	for _, want := range []string{cpu, "SIGQUIT", "goroutine dump:", "cliStallHelper"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("step timeout error does not contain %q:\n%v", want, err)
 		}
