@@ -120,7 +120,9 @@ func ruleTestService(t *testing.T, rules map[string]*annotations.HttpRule) proto
 			{Name: proto.String("Resp"), Field: []*descriptorpb.FieldDescriptorProto{
 				ruleField("widget", 1, msg, ".widget.v1.Widget", false),
 				ruleField("total", 2, i32, "", false),
-			}},
+				ruleOneofField(ruleField("label", 3, str, "", false)),
+				ruleOneofField(ruleField("found", 4, msg, ".widget.v1.Widget", false)),
+			}, OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("outcome")}}},
 		},
 		Service: []*descriptorpb.ServiceDescriptorProto{svc},
 	}
@@ -257,12 +259,15 @@ func TestModuleRESTRule_BodyStarAndPathVariable(t *testing.T) {
 		Body:    "*",
 	})
 	b := mustBindings(t, md)[0]
-	got, err := serveBinding(t, b, http.MethodPut, "/v1/widgets/fromPath", `{"id":"fromBody","size":"2"}`)
+	got, err := serveBinding(t, b, http.MethodPut, "/v1/widgets/fromPath", `{"size":"2"}`)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if want := `{"id":"fromPath","size":"2"}`; jsonOf(t, got) != want {
 		t.Fatalf("request = %s, want %s (the path variable sets its field)", jsonOf(t, got), want)
+	}
+	if _, err := serveBinding(t, b, http.MethodPut, "/v1/widgets/fromPath", `{"id":"fromBody","size":"2"}`); !isRequestError(err) {
+		t.Fatalf("body also names the path-bound id: err %v, want *ModuleRESTRequestError", err)
 	}
 	if _, err := serveBinding(t, b, http.MethodPut, "/v1/widgets/x?size=1", `{}`); !isRequestError(err) {
 		t.Fatalf("query parameter on a body:* route: err %v, want *ModuleRESTRequestError", err)
@@ -298,6 +303,34 @@ func TestModuleRESTRule_BodyFieldAndResponseBody(t *testing.T) {
 	whole, err := mustBindings(t, ruleTestMethod(t, nil))[0].encodeResponse(resp)
 	if err != nil || strings.ReplaceAll(string(whole), " ", "") != `{"widget":{"displayName":"Big"},"total":3}` {
 		t.Fatalf("default response = %s, err %v; want the whole message", whole, err)
+	}
+}
+
+func TestModuleRESTRule_ResponseBodyOneofMember(t *testing.T) {
+	for _, tc := range []struct {
+		field, resp, want string
+	}{
+		{"label", `{"label":"hi"}`, `"hi"`},
+		{"label", `{"label":""}`, `""`},
+		{"label", `{"found":{"displayName":"w"}}`, `null`},
+		{"label", `{}`, `null`},
+		{"found", `{"found":{"displayName":"w"}}`, `{"displayName":"w"}`},
+		{"found", `{"found":{}}`, `{"displayName":""}`},
+		{"found", `{"label":"hi"}`, `null`},
+	} {
+		md := ruleTestMethod(t, &annotations.HttpRule{
+			Pattern:      &annotations.HttpRule_Get{Get: "/v1/widgets/{id}"},
+			ResponseBody: tc.field,
+		})
+		b := mustBindings(t, md)[0]
+		resp := dynamicpb.NewMessage(md.Output())
+		if err := protojson.Unmarshal([]byte(tc.resp), resp); err != nil {
+			t.Fatal(err)
+		}
+		out, err := b.encodeResponse(resp)
+		if err != nil || strings.ReplaceAll(string(out), " ", "") != tc.want {
+			t.Fatalf("response_body %s of %s = %s, err %v; want %s", tc.field, tc.resp, out, err, tc.want)
+		}
 	}
 }
 
@@ -464,6 +497,26 @@ func TestModuleRESTRule_PercentInPathVariableIsTheIdentifier(t *testing.T) {
 	}
 }
 
+func TestModuleRESTRule_InvalidUTF8StringIsRefused(t *testing.T) {
+	b := mustBindings(t, ruleTestMethod(t, &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Get{Get: "/v1/widgets/{id}"},
+	}))[0]
+	for _, target := range []string{
+		"/v1/widgets/a%FFb",
+		"/v1/widgets/w?inner.note=%C3",
+		"/v1/widgets/w?tags=ok&tags=%80",
+	} {
+		got, err := serveBinding(t, b, http.MethodGet, target, "")
+		if !isRequestError(err) || jsonOf(t, got) != "{}" {
+			t.Fatalf("GET %s: request %s, err %v; want refusal before the module", target, jsonOf(t, got), err)
+		}
+	}
+	got, err := serveBinding(t, b, http.MethodGet, "/v1/widgets/%C3%A9?data=-_8", "")
+	if err != nil || jsonOf(t, got) != `{"id":"é","data":"+/8="}` {
+		t.Fatalf("valid UTF-8 id and arbitrary bytes: request %s, err %v", jsonOf(t, got), err)
+	}
+}
+
 func TestModuleRESTRule_OneofSetTwiceAcrossSourcesIsRefused(t *testing.T) {
 	b := mustBindings(t, ruleTestMethod(t, &annotations.HttpRule{
 		Pattern: &annotations.HttpRule_Put{Put: "/v1/numbers/{number}"},
@@ -473,9 +526,33 @@ func TestModuleRESTRule_OneofSetTwiceAcrossSourcesIsRefused(t *testing.T) {
 	if !isRequestError(err) || jsonOf(t, got) != "{}" {
 		t.Fatalf("body sets name, path sets number: request %s, err %v; want refusal and an untouched message", jsonOf(t, got), err)
 	}
-	got, err = serveBinding(t, b, http.MethodPut, "/v1/numbers/4", `{"number":9,"size":"2"}`)
+	got, err = serveBinding(t, b, http.MethodPut, "/v1/numbers/4", `{"size":"2"}`)
 	if err != nil || jsonOf(t, got) != `{"size":"2","number":4}` {
-		t.Fatalf("one member from body and path: request %s, err %v; want the path's number", jsonOf(t, got), err)
+		t.Fatalf("number from the path only: request %s, err %v; want the path's number", jsonOf(t, got), err)
+	}
+}
+
+func TestModuleRESTRule_WildcardBodyNamingAPathFieldIsRefused(t *testing.T) {
+	b := mustBindings(t, ruleTestMethod(t, &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Put{Put: "/v1/numbers/{number}/{inner.count}"},
+		Body:    "*",
+	}))[0]
+	for _, body := range []string{
+		`{"number":9,"size":"2"}`,
+		`{"number":0}`,
+		`{"number":4}`,
+		`{"number":null}`,
+		`{"inner":{"count":0}}`,
+		`{"inner":{"count":7,"note":"n"}}`,
+	} {
+		got, err := serveBinding(t, b, http.MethodPut, "/v1/numbers/4/7", body)
+		if !isRequestError(err) || jsonOf(t, got) != "{}" {
+			t.Fatalf("body %s with path-bound fields: request %s, err %v; want refusal before the module", body, jsonOf(t, got), err)
+		}
+	}
+	got, err := serveBinding(t, b, http.MethodPut, "/v1/numbers/4/7", `{"inner":{"note":"n"},"size":"2"}`)
+	if err != nil || jsonOf(t, got) != `{"size":"2","inner":{"note":"n","count":7},"number":4}` {
+		t.Fatalf("disjoint body and path: request %s, err %v", jsonOf(t, got), err)
 	}
 }
 
