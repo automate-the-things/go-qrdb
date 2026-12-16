@@ -52,9 +52,14 @@ authenticated transports. A role that grants `users:create` also grants
 (`docs/rolling-upgrades/engineering.md`), so a provisioner who may create
 users can read the whole report. It discloses the node's mode, limits,
 compiled-in and configured features, the cluster's activated gated features
-and whether data is unencrypted at rest; it carries no tenant data. The grant
-is a role grant only: a delegation or token scope of `users:create` does not
-carry it, and an ABAC policy that denies `admin:capabilities` still denies it.
+and whether data is unencrypted at rest; it carries no tenant data. A role's
+holder or an ABAC policy allowing `users:create` earns it; a delegation or
+token scope of `users:create` does not carry it, and an ABAC policy that
+denies `admin:capabilities` still denies it. Because the role's holder
+receives it, granting such a role (create, update or assign) needs the
+grantor to hold `admin:capabilities` too, and every listing
+(`ListPermissions` on every transport, `ListOwnPermissions`, bindings
+included) shows it.
 The permissions listing and the Authorize endpoint report it as enforced.
 
 The report does not grant access to the reported feature; each feature still
