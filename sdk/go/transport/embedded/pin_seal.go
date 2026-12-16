@@ -35,17 +35,14 @@ func sealOptionalPIN(ctx context.Context, p []byte) (*secure.Secret, error) {
 // provisionInitializePINs seals the SO and User PINs of a barrier
 // initialize request into the *secure.Secret values the service takes
 // (QR-3a (c), ruling 1888) and provisions them through
-// service.ProvisionInitializePINs. so and user may share one buffer, so each
-// is copied out before either is wiped, and sealing one never zeroes the
-// other. Both request buffers are zero once this returns (the network
-// transports' consumed-PIN contract) and both Secrets are destroyed on
-// return.
+// service.ProvisionInitializePINs. so and user may share one buffer, and
+// either may share one with the request's barrier secret, so each is sealed
+// from its own copy and the request buffers are left as they are: the
+// caller's deferred WipePINs zeroes them once the whole call, barrier
+// initialization included, has returned (the network transports'
+// consumed-PIN contract). Both Secrets are destroyed on return.
 func (t *Transport) provisionInitializePINs(ctx context.Context, so, user transport.Secret) error {
 	soCopy, userCopy := bytes.Clone(so), bytes.Clone(user)
-	defer func() {
-		so.Wipe()
-		user.Wipe()
-	}()
 	soPIN, err := sealOptionalPIN(ctx, soCopy)
 	if err != nil {
 		secure.Wipe(userCopy)
