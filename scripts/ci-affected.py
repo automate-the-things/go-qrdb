@@ -36,7 +36,9 @@ embedded and not in a declared non-Go component (a test may read it at run
 time); a diff that cannot be read; a go list that fails; a Makefile that does
 not take the package list. Build tags: a pull request builds with
 CI_CORE_TAGS plus every tag of GO_BUILD_TAGS that a //go:build line of any
-file of a selected package names, so every tag-dependent file of the
+file of a selected package, or of a package of the module that a selected
+package imports, directly or transitively (test imports included), names, so
+a selected package always builds and every tag-dependent file of the
 selection is compiled as the full build compiles it.
 
 Exit status: select 0 always once it has written its outputs (an error makes
@@ -319,12 +321,33 @@ class Selector:
                 sel.add(ip)
         return sel
 
+    def build_set(self, sel):
+        """The selected packages and every package of the module that their
+        builds or tests compile: the transitive in-module imports of each
+        selected package, its test and external-test imports included."""
+        g = self.graph
+        seen = set(sel)
+        todo = []
+        for ip in sel:
+            p = g.pkgs[ip]
+            todo.extend(p["imports"] | p["testimports"])
+        while todo:
+            ip = todo.pop()
+            if ip in seen or ip not in g.pkgs:
+                continue
+            seen.add(ip)
+            todo.extend(g.pkgs[ip]["imports"])
+        return seen
+
     def tags_for(self, sel):
         scoped = set(self.full) - set(self.core)
         if not scoped:
             return sorted(self.full)
         need = set()
-        for ip in sel:
+        # A selected package builds only when every in-module package it
+        # imports does: a tag that constrains an import (pkg/sql/mysql names
+        # qrdb_mysql, its imports qrdb_sql) is named by the import's files.
+        for ip in self.build_set(sel):
             # Every Go file in the package's directory, whatever the listed
             # tag sets excluded: a file no listing compiled still names its tags.
             d = os.path.join(self.workdir, self.graph.pkgs[ip]["dir"])
