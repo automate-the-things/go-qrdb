@@ -46,8 +46,19 @@ gaps are reported in `unencryptedAtRest` and logged at startup by
 ## Trust Boundaries
 
 The capability report is an admin read guarded by `admin:capabilities` on
-authenticated transports. It does not grant access to the reported feature; each
-feature still authorizes its own operations.
+authenticated transports. A role that grants `users:create` also grants
+`admin:capabilities` (`role.ImpliedGrants`): the Go SDK reads the report's
+`activeFeatures` before it sends a pending-user TTL
+(`docs/rolling-upgrades/engineering.md`), so a provisioner who may create
+users can read the whole report. It discloses the node's mode, limits,
+compiled-in and configured features, the cluster's activated gated features
+and whether data is unencrypted at rest; it carries no tenant data. The grant
+is a role grant only: a delegation or token scope of `users:create` does not
+carry it, and an ABAC policy that denies `admin:capabilities` still denies it.
+The permissions listing and the Authorize endpoint report it as enforced.
+
+The report does not grant access to the reported feature; each feature still
+authorizes its own operations.
 
 ## Out Of Scope
 

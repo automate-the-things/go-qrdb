@@ -21,6 +21,8 @@
 package buildgates
 
 import (
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -290,6 +292,119 @@ func TestCoverageLegs_CanFail(t *testing.T) {
 				mergeJobProblems(body, mergeJob{"ci.yml", "coverage-merge", "coverage"})...)
 			if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, c.want) }) {
 				t.Fatalf("want a problem containing %q, got %v", c.want, problems)
+			}
+		})
+	}
+}
+
+// coverLegPartitionProblems checks that the coverage legs measure every
+// package of the suite once (#2420): legPkgs[l] is what leg l measures, the
+// subprocess leg's share with the packages coverage-merge-subprocess.sh
+// covers, and split names the legs that run their package under a test-name
+// filter (UNIT_RUN_<leg> or UNIT_SKIP_<leg>). A package only split legs share is measured once
+// (fips_split_test.go proves those legs select each of its tests once); any
+// other package in two legs is measured twice, and one in no leg not at all.
+func coverLegPartitionProblems(suite, legs []string, legPkgs map[string][]string, split map[string]bool) []string {
+	var problems []string
+	owners := map[string][]string{}
+	for _, l := range legs {
+		if len(legPkgs[l]) == 0 {
+			problems = append(problems, "coverage leg "+l+" measures no package")
+		}
+		for _, p := range legPkgs[l] {
+			if !slices.Contains(suite, p) {
+				problems = append(problems, "coverage leg "+l+" measures "+p+", which is not in the coverage suite")
+			}
+			owners[p] = append(owners[p], l)
+		}
+	}
+	for _, p := range suite {
+		ls := owners[p]
+		switch {
+		case len(ls) == 0:
+			problems = append(problems, p+" is in no coverage leg; fix: name it in a UNIT_LEG_<leg> or leave it to rest")
+		case len(ls) > 1 && slices.ContainsFunc(ls, func(l string) bool { return !split[l] }):
+			problems = append(problems, p+" is in more than one coverage leg ("+strings.Join(ls, " ")+
+				"), not all of them split by test name; fix: name it in one leg")
+		}
+	}
+	return problems
+}
+
+// coverSuite is every package the coverage legs measure together: the root
+// module's COVER_ROOT_PKGS and the SDK module's packages under BUILD_TAGS,
+// less the generated proto and example packages coverage leaves out.
+func coverSuite(t *testing.T, root string) []string {
+	t.Helper()
+	tags := makeOutput(t, root, "print-build-tags")
+	pkgs := append(goList(t, root, tags, strings.Fields(makeOutput(t, root, "print-cover-root-pkgs"))...),
+		goList(t, filepath.Join(root, fipsSDKDir), tags, "./...")...)
+	return slices.DeleteFunc(pkgs, func(p string) bool {
+		return strings.Contains(p, "/proto/") || strings.Contains(p, "/sdk/go/examples/")
+	})
+}
+
+// TestCoverageLegs_PartitionThePackages holds the Makefile's coverage legs to
+// the suite: every package is in exactly one leg (or in split legs alone), so
+// moving a package to a leg of its own (powerloss, #2420) neither drops nor
+// repeats one.
+func TestCoverageLegs_PartitionThePackages(t *testing.T) {
+	root := repoRoot(t)
+	legs := strings.Fields(makeOutput(t, root, "print-coverage-legs"))
+	if len(legs) < coverLegFloor {
+		t.Fatalf("`make -s print-coverage-legs` printed %d legs, under the floor of %d", len(legs), coverLegFloor)
+	}
+	subLeg := makeOutput(t, root, "print-cover-subprocess-leg")
+	if !slices.Contains(legs, subLeg) {
+		t.Fatalf("COVER_SUBPROCESS_LEG %q is not one of the coverage legs %v", subLeg, legs)
+	}
+	cmd := exec.Command("./scripts/coverage-merge-subprocess.sh", "--list")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("coverage-merge-subprocess.sh --list: %v", err)
+	}
+	legPkgs := map[string][]string{subLeg: strings.Fields(string(out))}
+	split := map[string]bool{}
+	for _, l := range legs {
+		legPkgs[l] = append(legPkgs[l], strings.Fields(makeOutput(t, root, "print-coverage-leg-packages", "COVER_LEG="+l, "GO_TEST_PKGS="))...)
+		split[l] = unitLegFilter(t, root, l).split()
+	}
+	for _, p := range coverLegPartitionProblems(coverSuite(t, root), legs, legPkgs, split) {
+		t.Error(p)
+	}
+}
+
+// TestCoverLegPartitionProblems_CanFail proves the partition check fails on a
+// package in no leg, a package in two legs, a package a split and an unsplit
+// leg share, a leg that measures nothing and a package outside the suite.
+func TestCoverLegPartitionProblems_CanFail(t *testing.T) {
+	suite := []string{"p/a", "p/b", "p/c", "p/d"}
+	legs := []string{"x", "y", "split-1", "split-2"}
+	split := map[string]bool{"split-1": true, "split-2": true}
+	valid := func() map[string][]string {
+		return map[string][]string{"x": {"p/a", "p/b"}, "y": {"p/c"}, "split-1": {"p/d"}, "split-2": {"p/d"}}
+	}
+	if p := coverLegPartitionProblems(suite, legs, valid(), split); len(p) != 0 {
+		t.Fatalf("valid partition: %v", p)
+	}
+	cases := map[string]struct {
+		edit func(m map[string][]string)
+		want string
+	}{
+		"a package in no leg":            {func(m map[string][]string) { m["x"] = []string{"p/a"} }, "p/b is in no coverage leg"},
+		"a package in two legs":          {func(m map[string][]string) { m["y"] = []string{"p/b", "p/c"} }, "p/b is in more than one coverage leg"},
+		"a split package in a whole leg": {func(m map[string][]string) { m["y"] = []string{"p/c", "p/d"} }, "p/d is in more than one coverage leg"},
+		"a leg that measures nothing":    {func(m map[string][]string) { m["y"] = nil; m["x"] = []string{"p/a", "p/b", "p/c"} }, "coverage leg y measures no package"},
+		"a package outside the suite":    {func(m map[string][]string) { m["y"] = []string{"p/c", "p/e"} }, "p/e, which is not in the coverage suite"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := valid()
+			c.edit(m)
+			p := coverLegPartitionProblems(suite, legs, m, split)
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
 			}
 		})
 	}
