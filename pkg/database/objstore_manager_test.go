@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // localObjstore is a `backend: objstore` database on go-objstore's "local"
@@ -281,6 +282,101 @@ func TestManager_DropReclaimsAClosedOrFailedBackendsObjects(t *testing.T) {
 				t.Fatalf("Drop left journal objects: %v", left)
 			}
 		})
+	}
+}
+
+
+// TestManager_DropLeavesSiblingAndOtherTenantNamespacesIntact pins that a
+// drop reclaims and releases its own namespace only (go-qrdb#1599, I3): on a
+// provider root several databases share, databases whose names extend the
+// dropped name (db10, db1x) and a database of the same name in another
+// tenant keep every object byte for byte, their owner markers included, and
+// still serve their data.
+func TestManager_DropLeavesSiblingAndOtherTenantNamespacesIntact(t *testing.T) {
+	ctxA := tenant.WithTenantID(context.Background(), "tenant-a")
+	ctxB := tenant.WithTenantID(context.Background(), "tenant-b")
+	root := filepath.Join(t.TempDir(), "objects")
+	mgr := newManager(t, t.TempDir())
+
+	type member struct {
+		ctx    context.Context
+		tenant string
+		name   string
+	}
+	members := []member{
+		{ctxA, "tenant-a", "db1"},
+		{ctxA, "tenant-a", "db10"},
+		{ctxA, "tenant-a", "db1x"},
+		{ctxB, "tenant-b", "db1"},
+	}
+	for _, m := range members {
+		db, err := mgr.CreateForTenant(m.ctx, localObjstore(m.name, root))
+		if err != nil {
+			t.Fatalf("CreateForTenant(%s/%s): %v", m.tenant, m.name, err)
+		}
+		if err := db.Backend().Put(m.ctx, []byte("key"), []byte(m.tenant+"/"+m.name)); err != nil {
+			t.Fatalf("Put(%s/%s): %v", m.tenant, m.name, err)
+		}
+	}
+
+	dropped := database.DatabaseScopedPath(root, "tenant-a", "db1")
+	ownedByDropped := func(path string) bool {
+		return path == dropped ||
+			strings.HasPrefix(path, dropped+string(filepath.Separator)) ||
+			strings.HasPrefix(path, dropped+".journal"+string(filepath.Separator))
+	}
+	before := fileContents(t, root)
+	want := make(map[string]string)
+	owned := 0
+	for path, data := range before {
+		if ownedByDropped(path) {
+			owned++
+			continue
+		}
+		want[path] = data
+	}
+	if owned == 0 {
+		t.Fatalf("no provider object under %s before the drop; objects: %v", dropped, slices.Sorted(maps.Keys(before)))
+	}
+	if len(want) == 0 {
+		t.Fatal("no provider object of another database before the drop")
+	}
+
+	if err := mgr.DropForTenant(ctxA, "db1"); err != nil {
+		t.Fatalf("DropForTenant(tenant-a/db1): %v", err)
+	}
+
+	after := fileContents(t, root)
+	for path := range after {
+		if ownedByDropped(path) {
+			t.Errorf("the drop left its own object %s", path)
+		}
+	}
+	for path, data := range want {
+		got, ok := after[path]
+		if !ok {
+			t.Errorf("the drop deleted %s, an object of another database", path)
+			continue
+		}
+		if got != data {
+			t.Errorf("the drop changed %s, an object of another database", path)
+		}
+	}
+	for path := range after {
+		if _, ok := want[path]; !ok && !ownedByDropped(path) {
+			t.Errorf("the drop wrote %s", path)
+		}
+	}
+
+	for _, m := range members[1:] {
+		db, err := mgr.GetForTenant(m.ctx, m.name)
+		if err != nil {
+			t.Fatalf("GetForTenant(%s/%s) after the drop: %v", m.tenant, m.name, err)
+		}
+		got, err := db.Backend().Get(m.ctx, []byte("key"))
+		if err != nil || string(got) != m.tenant+"/"+m.name {
+			t.Fatalf("Get(%s/%s) after the drop = %q, %v; want %q", m.tenant, m.name, got, err, m.tenant+"/"+m.name)
+		}
 	}
 }
 
