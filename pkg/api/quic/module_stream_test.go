@@ -336,3 +336,81 @@ func TestModuleServerStreamOversizedErrorStillEndsWithErrorFrame(t *testing.T) {
 		t.Fatalf("terminal frame body is %d bytes, want the bounded fallback", len(last.payload))
 	}
 }
+
+// openUndrainedStream sends one request for moduleWatchMethod on a fresh
+// stream and returns the stream without reading it: a client that keeps its
+// connection open but has stopped draining the call.
+func openUndrainedStream(t *testing.T, conn *quicgo.Conn, requestID uint64) *quicgo.Stream {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if err := wire.WriteRequest(stream, moduleWatchMethod, "", requestID, nil); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	return stream
+}
+
+// stopPromptly is how long Stop may take once an open module stream is the
+// only thing in flight: well under quicStopGracePeriod, which a stream that
+// held the drain would run out.
+const stopPromptly = quicStopGracePeriod / 2
+
+// stopAndTime runs Stop and fails the test if it ran out the grace period
+// rather than returning promptly.
+func stopAndTime(t *testing.T, srv *Server) {
+	t.Helper()
+	start := time.Now()
+	srv.Stop()
+	if elapsed := time.Since(start); elapsed >= stopPromptly {
+		t.Fatalf("Stop took %v, want under %v: the open module stream held the drain", elapsed, stopPromptly)
+	}
+}
+
+// TestModuleServerStreamStopInterruptsBlockedSend (#2505): a method whose
+// SendMsg is blocked on flow control, because the client keeps the
+// connection open but stopped reading, is woken when Stop begins; Stop does
+// not wait out its grace period behind it.
+func TestModuleServerStreamStopInterruptsBlockedSend(t *testing.T) {
+	filler := strings.Repeat("x", 256<<10)
+	var sent atomic.Int64
+	returned := make(chan error, 1)
+	env, conn := startModuleStreamServer(t, func(_ any, stream grpc.ServerStream) error {
+		for {
+			if err := stream.SendMsg(&pb.WatchResponse{CancelReason: filler}); err != nil {
+				returned <- err
+				return err
+			}
+			sent.Add(1)
+		}
+	})
+	_ = openUndrainedStream(t, conn, 5)
+
+	// Wait until the sends stall: flow control now blocks SendMsg.
+	deadline := time.Now().Add(10 * time.Second)
+	last, stable := int64(-1), 0
+	for stable < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("SendMsg never blocked (%d messages sent)", sent.Load())
+		}
+		time.Sleep(100 * time.Millisecond)
+		if n := sent.Load(); n > 0 && n == last {
+			stable++
+		} else {
+			last, stable = n, 0
+		}
+	}
+
+	stopAndTime(t, env.srv)
+	select {
+	case err := <-returned:
+		if err == nil {
+			t.Fatal("the blocked SendMsg returned no error")
+		}
+	default:
+		t.Fatal("the blocked SendMsg had not returned when Stop did")
+	}
+}
