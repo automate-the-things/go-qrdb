@@ -149,8 +149,15 @@ func deriveGetHandler(srv any, _ context.Context, dec func(any) error, _ grpc.Un
 	}
 	srv.(*deriveModule).calls.Add(1)
 	key := in.Get(in.Descriptor().Fields().ByName("key")).String()
-	if key == "missing" {
+	switch key {
+	case "missing":
 		return nil, status.Error(codes.NotFound, "no such widget")
+	case "forbidden":
+		return nil, status.Error(codes.PermissionDenied, "widget is sealed")
+	case "busy":
+		return nil, status.Error(codes.Unavailable, "widget store is down")
+	case "bad":
+		return nil, status.Error(codes.InvalidArgument, "widget key is malformed")
 	}
 	rev := in.Get(in.Descriptor().Fields().ByName("revision")).Int()
 	out := dynamicpb.NewMessage(msgs.ByName("GetResponse"))
@@ -319,6 +326,29 @@ func TestModuleRPCRoute_RefusalsAndErrors(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "no such widget") {
 		t.Fatalf("NotFound body %q does not carry the status message", rec.Body)
+	}
+}
+
+// TestModuleRPCRoute_ServiceErrorClassDecidesStatus proves the derived
+// route answers a method's refusal with the HTTP status of its error class
+// (mapHTTPError), not a fixed status.
+func TestModuleRPCRoute_ServiceErrorClassDecidesStatus(t *testing.T) {
+	mod := newDeriveModule()
+	srv := authedServer(t, kvGetAuthorizer(), WithServiceModules([]apimodule.ServiceModule{mod}))
+
+	for _, tc := range []struct {
+		key  string
+		want int
+	}{
+		{"missing", http.StatusNotFound},
+		{"forbidden", http.StatusForbidden},
+		{"busy", http.StatusServiceUnavailable},
+		{"bad", http.StatusBadRequest},
+	} {
+		rec := serveDerive(srv, http.MethodPost, deriveWidgetGet, `{"key":"`+tc.key+`"}`)
+		if rec.Code != tc.want {
+			t.Fatalf("method refusal for key %q = %d %s, want %d", tc.key, rec.Code, rec.Body, tc.want)
+		}
 	}
 }
 
