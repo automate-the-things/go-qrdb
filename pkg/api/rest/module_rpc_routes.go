@@ -286,12 +286,13 @@ func routePatternSegments(pattern string) []routeSegment {
 	parts = append(parts, pattern[start:])
 	segs := make([]routeSegment, 0, len(parts))
 	for _, p := range parts {
+		i, j := strings.IndexByte(p, '{'), strings.LastIndexByte(p, '}')
 		switch {
 		case strings.HasSuffix(p, "*"):
 			segs = append(segs, routeSegment{kind: routeSegmentRest})
-		case strings.Contains(p, "{"):
+		case i >= 0 && j > i:
 			segs = append(segs, routeSegment{kind: routeSegmentVariable,
-				prefix: p[:strings.Index(p, "{")], suffix: p[strings.LastIndex(p, "}")+1:]})
+				prefix: p[:i], suffix: p[j+1:]})
 		default:
 			segs = append(segs, routeSegment{kind: routeSegmentLiteral, literal: p})
 		}

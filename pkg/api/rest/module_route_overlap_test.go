@@ -187,6 +187,9 @@ func TestRoutePatternsOverlap(t *testing.T) {
 		want bool
 	}{
 		{"/v1/{p0}/x", "/v1/invitations/x", true},
+		// A "{" with no closing "}" after it is a literal segment, not a variable.
+		{"/v1/{a", "/v1/b", false},
+		{"/v1/{a", "/v1/{a", true},
 		{"/v1/{p0}/x", "/v1/b/{c}", true},
 		{"/v1/{p0}/x", "/v1/b/y", false},
 		{"/v1/a", "/v1/a", true},
