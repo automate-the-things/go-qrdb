@@ -30,10 +30,11 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 
 | etcd service | RPC | Backed by | Permission |
 |---|---|---|---|
-| `KV` | `Range` | `MVCCKVService.Range` / `GetRevision` | `kv:range` |
-| `KV` | `Put` | `MVCCKVService.PutWithLease` | `kv:put` |
-| `KV` | `DeleteRange` | `MVCCKVService.Delete` | `kv:delete` |
-| `KV` | `Txn` | compares through `MVCCKVService.GetRevision`, then the chosen branch's ops as above, as separate operations, with an absent key failing every compare, until the SPEC row etcd-txn makes the `Txn` one atomic entry; `Unimplemented` when the database has no `TransactionService` | `transaction:execute` |
+| `KV` | `Range` | one `MVCCKVService.Range` read (`RangeWithConsistency` at eventual consistency, the local replica, when `serializable`); `count`, `more`, sort, limit and the revision bounds are answered from that read, as etcd does | `kv:range` |
+| `KV` | `RangeStream` | — | `kv:range`; answers `UNIMPLEMENTED`, so a client pages with `Range` |
+| `KV` | `Put` | a one-put `TransactionService.Execute`, whose entry answers `prev_kv` and applies `ignore_value` and `ignore_lease`; without a `TransactionService`, `MVCCKVService.GetRevision` then `PutWithLease` as two operations, refusing both ignore flags | `kv:put` |
+| `KV` | `DeleteRange` | a one-delete `TransactionService.Execute`: every key of the range in one entry at one revision, with `deleted` and `prev_kvs` from that entry; a range never removes a SQLite key (it deletes the parts of the range outside the SQLite key space, and refuses a range wholly inside it); without a `TransactionService`, a single key only, through `MVCCKVService.GetRevision` then `Delete`, and a range answers `Unimplemented` | `kv:delete` |
+| `KV` | `Txn` | one `TransactionService.Execute`: the state machine evaluates every compare and applies the chosen branch at one revision. A compare on an absent key reads its version, create and mod revision as 0, and a value compare on it fails, as etcd's does. A compare with a range end or on a lease, a range op at a past revision and a nested txn answer `Unimplemented`; so does the whole `Txn` when the database has no `TransactionService` | `transaction:execute` |
 | `KV` | `Compact` | `MVCCKVService.Compact` (this database only) | `mvcc:compact` |
 | `Watch` | `Watch` | `WatchService.Watch` / `WatchPrefix` | `watch:watch_prefix` |
 | `Lease` | `LeaseGrant` | `LeaseService.Grant` | `lease:grant` |
@@ -44,11 +45,11 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 | `Cluster` | `MemberList` | `AdminService.Peers` | `admin:peers` |
 | `Maintenance` | `Status` | current revision | `admin:status` |
 | `Maintenance` | `Alarm` | — | `admin:status`; returns no alarms |
-| every other RPC — `KV.RangeStream`, `Auth.*`, member changes, `Defragment`, `Snapshot`, `Hash`, `HashKV`, `MoveLeader`, `Downgrade` | | — | **refused** with `PERMISSION_DENIED` (`etcd.MethodNotAllowedError`) before any handler runs |
+| every other RPC — `Auth.*`, member changes, `Defragment`, `Snapshot`, `Hash`, `HashKV`, `MoveLeader`, `Downgrade` | | — | **refused** with `PERMISSION_DENIED` (`etcd.MethodNotAllowedError`) before any handler runs |
 
 A long range read pages with `Range` and `RangeRequest.limit`, continuing from
-the last key returned. The `more` flag is served by the SPEC row
-etcd-range-delete.
+the last key returned; `more` says the limit cut the answer short and `count`
+is every key in the range at the header's revision.
 
 ## Key namespacing
 
@@ -113,7 +114,7 @@ connection time.
 | A revision already compacted, or above the current one | `OUT_OF_RANGE` (etcd's `ErrGRPCCompacted` / `ErrGRPCFutureRev`) |
 | Database sealed, or a feature the database has not activated | `UNAVAILABLE` |
 | Database dropped | `NOT_FOUND` |
-| `Txn` on a database with no transaction service | `UNIMPLEMENTED` |
+| `Txn` on a database with no transaction service, or `RangeStream` | `UNIMPLEMENTED` |
 | Any other service error | `INTERNAL`, with the operation named |
 
 The qrdb transports carry no etcd RPC, so this API has no row in the
