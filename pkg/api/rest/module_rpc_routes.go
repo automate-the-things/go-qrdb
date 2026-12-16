@@ -10,14 +10,17 @@ package rest
 // (qrdb.v1.permission) proto option.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -209,6 +212,9 @@ const (
 type routeSegment struct {
 	kind    routeSegmentKind
 	literal string
+	// prefix and suffix are the literal text a variable segment requires
+	// before its first and after its last variable, as in "{id}:cancel".
+	prefix, suffix string
 }
 
 // routePatternsOverlap reports whether a single concrete request path can
@@ -223,7 +229,7 @@ func routePatternsOverlap(a, b string) bool {
 		if as[0].kind == routeSegmentRest || bs[0].kind == routeSegmentRest {
 			return true
 		}
-		if as[0].kind == routeSegmentLiteral && bs[0].kind == routeSegmentLiteral && as[0].literal != bs[0].literal {
+		if !routeSegmentsOverlap(as[0], bs[0]) {
 			return false
 		}
 		as, bs = as[1:], bs[1:]
@@ -236,6 +242,24 @@ func routePatternsOverlap(a, b string) bool {
 		left = bs
 	}
 	return left[0].kind == routeSegmentRest
+}
+
+// routeSegmentsOverlap reports whether one concrete path segment can match
+// both segments a and b. A variable segment matches only a segment carrying
+// its literal prefix and suffix, so "{id}:cancel" never matches "health".
+func routeSegmentsOverlap(a, b routeSegment) bool {
+	switch {
+	case a.kind == routeSegmentLiteral && b.kind == routeSegmentLiteral:
+		return a.literal == b.literal
+	case a.kind == routeSegmentLiteral:
+		a, b = b, a
+		fallthrough
+	case b.kind == routeSegmentLiteral:
+		return len(b.literal) >= len(a.prefix)+len(a.suffix) &&
+			strings.HasPrefix(b.literal, a.prefix) && strings.HasSuffix(b.literal, a.suffix)
+	}
+	return (strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix)) &&
+		(strings.HasSuffix(a.suffix, b.suffix) || strings.HasSuffix(b.suffix, a.suffix))
 }
 
 // routePatternSegments splits a route pattern into its segments, without
@@ -262,11 +286,13 @@ func routePatternSegments(pattern string) []routeSegment {
 	parts = append(parts, pattern[start:])
 	segs := make([]routeSegment, 0, len(parts))
 	for _, p := range parts {
+		i, j := strings.IndexByte(p, '{'), strings.LastIndexByte(p, '}')
 		switch {
 		case strings.HasSuffix(p, "*"):
 			segs = append(segs, routeSegment{kind: routeSegmentRest})
-		case strings.Contains(p, "{"):
-			segs = append(segs, routeSegment{kind: routeSegmentVariable})
+		case i >= 0 && j > i:
+			segs = append(segs, routeSegment{kind: routeSegmentVariable,
+				prefix: p[:i], suffix: p[j+1:]})
 		default:
 			segs = append(segs, routeSegment{kind: routeSegmentLiteral, literal: p})
 		}
@@ -303,11 +329,7 @@ func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.Ha
 			return
 		}
 		if err != nil {
-			if st, ok := status.FromError(err); ok {
-				writeErrorJSON(w, moduleRPCHTTPStatus(st.Code()), errors.New(st.Message()))
-				return
-			}
-			writeErrorJSON(w, mapHTTPError(err), err)
+			writeModuleRPCError(w, err)
 			return
 		}
 		msg, ok := out.(proto.Message)
@@ -328,8 +350,6 @@ func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.Ha
 	}
 }
 
-// moduleRPCHTTPStatus maps a gRPC status code to the HTTP status a REST
-// caller gets, as google.api.http transcoding maps them.
 // ErrorClass reports a request that does not fit the method's rule: a body
 // over the server's byte bound is TooLarge (the caller can send less), any
 // other part that cannot be read or decoded is InvalidArgument.
@@ -341,30 +361,66 @@ func (e *ModuleRESTRequestError) ErrorClass() errclass.Class {
 	return errclass.InvalidArgument
 }
 
-func moduleRPCHTTPStatus(c codes.Code) int {
-	switch c {
-	case codes.OK:
-		return http.StatusOK
-	case codes.Canceled:
-		return 499
-	case codes.InvalidArgument, codes.OutOfRange, codes.FailedPrecondition:
-		return http.StatusBadRequest
-	case codes.DeadlineExceeded:
-		return http.StatusGatewayTimeout
-	case codes.NotFound:
-		return http.StatusNotFound
-	case codes.AlreadyExists, codes.Aborted:
-		return http.StatusConflict
-	case codes.PermissionDenied:
-		return http.StatusForbidden
-	case codes.Unauthenticated:
-		return http.StatusUnauthorized
-	case codes.ResourceExhausted:
-		return http.StatusTooManyRequests
-	case codes.Unimplemented:
-		return http.StatusNotImplemented
-	case codes.Unavailable:
-		return http.StatusServiceUnavailable
+// moduleClassByGRPCCode reads a module's gRPC status code as the class of
+// failure it names, so a status-only error renders through the same
+// class-to-status table as every other REST answer (OutOfRange is 416,
+// FailedPrecondition 409). Unknown, and any code not listed, is
+// Unclassified.
+var moduleClassByGRPCCode = map[codes.Code]errclass.Class{
+	codes.Canceled:           errclass.Canceled,
+	codes.InvalidArgument:    errclass.InvalidArgument,
+	codes.DeadlineExceeded:   errclass.DeadlineExceeded,
+	codes.NotFound:           errclass.NotFound,
+	codes.AlreadyExists:      errclass.AlreadyExists,
+	codes.PermissionDenied:   errclass.PermissionDenied,
+	codes.ResourceExhausted:  errclass.ResourceExhausted,
+	codes.FailedPrecondition: errclass.FailedPrecondition,
+	codes.Aborted:            errclass.Aborted,
+	codes.OutOfRange:         errclass.OutOfRange,
+	codes.Unimplemented:      errclass.Unimplemented,
+	codes.Internal:           errclass.Internal,
+	codes.Unavailable:        errclass.Unavailable,
+	codes.DataLoss:           errclass.DataLoss,
+	codes.Unauthenticated:    errclass.Unauthenticated,
+}
+
+// writeModuleRPCError answers a module method's error. A recognised qrdb
+// class takes precedence, as on MCP and QUIC, so a wrapped error carrying
+// both a class and a gRPC status keeps its class, refusal and retry delay.
+// Only an otherwise unclassified error falls back to its gRPC status: its
+// code picks the class, its message is the error text, a
+// google.rpc.ErrorInfo detail is the refusal's code and metadata, and a
+// google.rpc.RetryInfo detail is the Retry-After header.
+func writeModuleRPCError(w http.ResponseWriter, err error) {
+	if errclass.Classify(err) != errclass.Unclassified {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
 	}
-	return http.StatusInternalServerError
+	st, ok := status.FromError(err)
+	if !ok {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	class, known := moduleClassByGRPCCode[st.Code()]
+	if !known {
+		class = errclass.Unclassified
+	}
+	body := errorResponse{Error: st.Message()}
+	for _, d := range st.Details() {
+		switch d := d.(type) {
+		case *errdetails.ErrorInfo:
+			if body.Code == "" {
+				body.Code, body.Metadata = d.GetReason(), d.GetMetadata()
+			}
+		case *errdetails.RetryInfo:
+			if delay := d.GetRetryDelay(); delay != nil && delay.IsValid() {
+				w.Header().Set("Retry-After", strconv.FormatInt(authmw.RetryAfterSeconds(delay.AsDuration()), 10))
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(httpStatusByClass[class])
+	if encErr := json.NewEncoder(w).Encode(body); encErr != nil {
+		slog.Error("rest: JSON encode error", "error", encErr)
+	}
 }
