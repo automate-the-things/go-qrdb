@@ -1971,9 +1971,16 @@ lint-workflows:
 GO_LINT_PKGS ?= $(or $(GO_TEST_PKGS),./...)
 LINT_ROOT_PKGS = $(strip $(filter-out ./$(SDK_DIR) ./$(SDK_DIR)/%,$(GO_LINT_PKGS)))
 
+# LINT_BASE scopes lint to what base..LINT_TIP touched (lane-verify's touched gate, #2540):
+# scripts/lint-scope.sh lints the touched packages and their importers under LINT_TAGS, and
+# sdk/go whole when it changed or imports one of them. Nothing on a docs-only change; the
+# full lint on go.mod, go.sum, go.work, .golangci* or Makefile changes. Unset, lint is unchanged.
+LINT_BASE ?=
+LINT_TIP  ?=
+
 .PHONY: lint
 lint: lint-workflows
-	$(if $(LINT_ROOT_PKGS),$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" $(LINT_ROOT_PKGS),$(call go-scope-none,lint))
+	$(if $(LINT_BASE),GO="$(GO)" GOLINT="$(GOLINT)" LINT_TAGS="$(LINT_TAGS)" LINT_FLAGS="--output.text.print-issued-lines=false" ./scripts/lint-scope.sh --lint "$(LINT_BASE)" "$(LINT_TIP)",$(if $(LINT_ROOT_PKGS),$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" $(LINT_ROOT_PKGS),$(call go-scope-none,lint)))
 
 # ./... does not cross a module boundary, so sdk/go is linted separately.
 .PHONY: lint-sdk
@@ -2001,7 +2008,7 @@ LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gose
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
-	test-touched-features test-touched-packages \
+	test-touched-features test-touched-packages test-lint-scope \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules test-test-tags \
 	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet vet-sdk lint-sdk
@@ -2065,6 +2072,11 @@ test-touched-features:
 
 test-touched-packages:
 	@GO="$(GO)" ./scripts/touched-packages_test.sh
+
+# Tests for scripts/lint-scope.sh, the scope of lint LINT_BASE= and vet-tags VET_BASE=.
+.PHONY: test-lint-scope
+test-lint-scope:
+	@GO="$(GO)" ./scripts/lint-scope_test.sh
 
 # check-public-releasable scans the tracked tree for internal addresses, host names and home paths.
 .PHONY: check-public-releasable
@@ -2311,11 +2323,17 @@ CODEC_CBOR_TAGS := $(LINT_TAGS),codec_cbor
 CODEC_CBOR_TEST_PKGS := ./pkg/dao ./pkg/service
 
 # vet-tags vets every Go module in the tree under each of its tag sets.
+# VET_BASE scopes it to what base..VET_TIP touched (lane-verify's touched gate, #2540): the
+# packages scripts/lint-scope.sh selects, under every SUPPORTED_TAG_SETS set (GORM_TAGS for
+# the gorm conformance module). Unset, vet-tags is unchanged.
+VET_BASE ?=
+VET_TIP  ?=
+
 .PHONY: vet-tags
 vet-tags:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)"
+	$(if $(VET_BASE),GO="$(GO)" GOVET="$(GOVET)" GOLIST="$(GO) list" TAG_SETS="$(SUPPORTED_TAG_SETS)" GORM_TAGS="$(GORM_TAGS)" ./scripts/lint-scope.sh --vet "$(VET_BASE)" "$(VET_TIP)",GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)")
 
 # test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS,
 # or under the rungs of leg TEST_TAGS_LEG alone.
