@@ -13,7 +13,7 @@ ACTIONLINT_VERSION=v1.7.12
 GOSEC_VERSION=v2.30.0
 # gosec is built against this x/tools: the v0.49.0 its go.mod names cannot read
 # the export data (version 5) Go 1.27 writes, so every import fails to type-check.
-XTOOLS_VERSION=v0.52.0
+XTOOLS_VERSION=v0.53.0
 # gosec, buf and trivy are built against this x/net too: the versions their
 # go.mods name carry fixed vulnerabilities the toolchain image's trivy gate
 # rejects (DS-11199, #2556).
