@@ -747,6 +747,49 @@ func TestModuleRPCTool_CallerWithoutPermissionIsDenied(t *testing.T) {
 	}
 }
 
+
+// TestModuleRPCTool_UnlistedPublicMethodServesAuthenticatedCallers proves a
+// gRPC-public method the module does not list in PublicMCPTools is a tool
+// any authenticated caller sees in tools/list and may call: its
+// identity:public permission admits an identity, not anonymous calls, and
+// needs no role grant (the sentinel cannot be granted).
+func TestModuleRPCTool_UnlistedPublicMethodServesAuthenticatedCallers(t *testing.T) {
+	ping := derivedToolName(publicPing)
+	caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})
+	mw := authmw.New(onePermAuthorizer{allow: permission.KVPut}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+		authmw.WithAuthenticator(caller), authmw.WithUserService(authtest.NewBindingUsers()))
+	tlsCfg := testTLSConfig(t)
+	srv := newWidgetServer(t, "127.0.0.1:0", WithTLS(tlsCfg), WithAuthMiddleware(mw))
+	if srv.toolPerms.IsPublic(ping) {
+		t.Fatalf("%s is public without a PublicMCPTools declaration", ping)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	client := dialMCP(t, srv.Addr(), &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: tlsCfg.RootCAs, ServerName: "localhost", MinVersion: tls.VersionTLS13,
+	}}})
+	list, err := client.ListTools(callCtx(t), mcpgo.ListToolsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	for _, tool := range list.Tools {
+		listed = listed || tool.Name == ping
+	}
+	if !listed {
+		t.Fatalf("tools/list for an authenticated caller omits %s", ping)
+	}
+	req := mcpgo.CallToolRequest{}
+	req.Params.Name = ping
+	req.Params.Arguments = map[string]any{"key": "p1"}
+	res, err := client.CallTool(callCtx(t), req)
+	if err != nil || res.IsError || toolText(t, res) != `{"value":"p1@0"}` {
+		t.Fatalf("authenticated call of %s = %+v, %v; want the response", ping, res, err)
+	}
+}
+
 func constructionPanic(t *testing.T, mod apimodule.ServiceModule) (recovered any) {
 	t.Helper()
 	defer func() { recovered = recover() }()
