@@ -37,6 +37,8 @@ var overlapRules = map[string]*annotations.HttpRule{
 	"SealedWindow": {Pattern: &annotations.HttpRule_Post{Post: "/v1/barrier/officers/{id}/claim/{name}"}},
 	// A template over the cluster key-transport prefix allowlist entry.
 	"ClusterPrefix": {Pattern: &annotations.HttpRule_Get{Get: "/v1/cluster/{id}/{name}"}},
+	// The exact verb and pattern of a built-in route.
+	"SameRoute": {Pattern: &annotations.HttpRule_Get{Get: "/v1/tenants/list"}},
 	// A literal verb suffix keeps it apart from every one-segment built-in.
 	"VerbSuffix": {Pattern: &annotations.HttpRule_Get{Get: "/{id}:cancel"}},
 	// No built-in, exempt or allowlisted path matches it.
@@ -116,6 +118,16 @@ func TestDerivedRouteOverlap_ExemptPathOnAnotherVerbIsRefused(t *testing.T) {
 	rule := overlapConstructionError(t, "ExemptPath")
 	if !strings.Contains(rule.Reason, "the pre-authentication path /v1/ca/bootstrap") {
 		t.Fatalf("reason = %q, want it to name the pre-authentication path", rule.Reason)
+	}
+}
+
+func TestDerivedRouteOverlap_ExactBuiltInRouteIsARuleError(t *testing.T) {
+	rule := overlapConstructionError(t, "SameRoute")
+	if rule.Template != "/v1/tenants/list" {
+		t.Fatalf("template = %q, want /v1/tenants/list", rule.Template)
+	}
+	if !strings.Contains(rule.Reason, "GET /v1/tenants/list is exactly a route of built-in") {
+		t.Fatalf("reason = %q, want it to name the built-in it collides with", rule.Reason)
 	}
 }
 
