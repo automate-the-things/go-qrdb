@@ -48,13 +48,8 @@ trivy-results.sarif
 # build's context must not carry the last image.
 it-image.tar
 
-# Node and frontend artifacts. The Go integration suite needs none of it, and
+# Node artifacts. The Go integration suite needs none of it, and
 # node_modules alone dwarfs the rest of the context.
-cmd/qrdb/frontend/node_modules/
-cmd/qrdb/frontend/dist/
-cmd/qrdb/frontend/src/lib/wails/
-cmd/qrdb/frontend/playwright-report*/
-cmd/qrdb/frontend/test-results/
 sdk/typescript/node_modules/
 sdk/typescript/dist/
 sdk/typescript/test-results/

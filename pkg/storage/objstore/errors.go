@@ -42,6 +42,20 @@ func (e *InvalidRemoteError) Error() string {
 	return "objstore: invalid remote storage (" + e.Reason + "): prefix " + strconv.Quote(e.Prefix)
 }
 
+// MissingRootSettingError refuses a filesystem provider configuration that
+// names no root path: an empty root would resolve to the working directory.
+type MissingRootSettingError struct {
+	// Provider is the filesystem provider, e.g. "local".
+	Provider string
+	// Setting is the settings key that must name the root.
+	Setting string
+}
+
+func (e *MissingRootSettingError) Error() string {
+	return "objstore: provider " + strconv.Quote(e.Provider) + " needs a non-empty " +
+		strconv.Quote(e.Setting) + " setting"
+}
+
 // InvalidCachedRemoteError indicates NewCachedRemote was given a nil inner
 // storage or an empty cache directory.
 type InvalidCachedRemoteError struct {
@@ -83,6 +97,105 @@ func (e *InvalidEncryptedRemoteError) Error() string {
 // object name — and opening it in this layout would silently hide or
 // overwrite them rather than refuse an upgrade this project does not support
 // in place. An EMPTY store is not refused: New writes the marker and proceeds.
+// NamespaceOwnedError is returned by New when the provider namespace it opens
+// is already recorded as another owner's (see WithOwner).
+type NamespaceOwnedError struct {
+	Provider string
+	Owner    string
+	Want     string
+}
+
+func (e *NamespaceOwnedError) Error() string {
+	return "objstore: " + strconv.Quote(e.Provider) + " namespace is owned by " + strconv.Quote(e.Owner) +
+		", not " + strconv.Quote(e.Want)
+}
+
+// NamespaceOwnedByAnother marks the refusal for a caller that cannot import
+// this package: the namespace is held by another owner, so an open as the
+// wanted owner reaches none of its objects.
+func (e *NamespaceOwnedError) NamespaceOwnedByAnother() bool { return true }
+
+// NamespaceRetainedError is returned by Engine.ReleaseOwner when the
+// namespace still holds objects this engine did not write: they stay, and
+// so does the owner marker that reserves the namespace for them. The
+// release is not done; a later ReleaseOwner, once those objects are gone,
+// deletes the marker. It names no object.
+type NamespaceRetainedError struct {
+	// Provider is the namespace's provider.
+	Provider string
+	// Remaining is the number of objects, other than the owner marker,
+	// left in the namespace.
+	Remaining int
+}
+
+func (e *NamespaceRetainedError) Error() string {
+	return "objstore: " + e.Provider + " namespace keeps its owner marker: " +
+		strconv.Itoa(e.Remaining) + " object(s) not written by this owner remain"
+}
+
+// ReclaimSupersededError is returned by Engine.Reclaim and
+// Engine.ReleaseOwner when the namespace's owner marker no longer names this
+// engine's owner part-way through the reclamation: another member took the
+// drop over and released the namespace, and a successor may already be
+// writing to it. The reclamation stops before its next provider delete, so
+// no object written after the takeover is deleted by name from this
+// engine's earlier listing. It names no object.
+type ReclaimSupersededError struct {
+	// Provider is the namespace's provider.
+	Provider string
+}
+
+func (e *ReclaimSupersededError) Error() string {
+	return "objstore: " + e.Provider + " reclamation superseded: the namespace's owner marker no longer names this owner"
+}
+
+// ClaimUndoError is returned by New when an open that wrote its owner marker
+// failed afterwards (Err) and giving that claim back failed too (Undo): the
+// namespace may stay reserved for an owner whose open never completed, so
+// the caller records it for a later release, as that owner (ReleaseOwner).
+// The open claimed only a namespace that held nothing of anyone else's
+// (*UnownedNamespaceError), so the release reclaims it whole.
+type ClaimUndoError struct {
+	// Provider is the provider of the failed open.
+	Provider string
+	// Err is the failure of the open.
+	Err error
+	// Undo is the failure of giving the claim back.
+	Undo error
+}
+
+func (e *ClaimUndoError) Error() string {
+	return "objstore: " + strconv.Quote(e.Provider) + " open failed (" + e.Err.Error() +
+		") and its namespace claim was not given back: " + e.Undo.Error()
+}
+
+// Unwrap returns the open's failure and the undo's.
+func (e *ClaimUndoError) Unwrap() []error { return []error{e.Err, e.Undo} }
+
+// NamespaceClaimUndoFailed marks the error for a caller that cannot import
+// this package: the namespace claim of a failed open is still in place.
+func (e *ClaimUndoError) NamespaceClaimUndoFailed() bool { return true }
+
+// UnownedNamespaceError refuses an owned open (WithOwner) of a namespace that
+// carries no owner marker but holds objects other than the format marker:
+// they were written by an unowned open or by something else, and an owned
+// open never adopts them, since a later release as its owner would reclaim
+// data it never wrote. The refusal writes and deletes nothing. One qrdb
+// process or cluster uses a bucket or prefix; a database's namespace starts
+// empty. It names no object.
+type UnownedNamespaceError struct {
+	// Provider is the namespace's provider.
+	Provider string
+	// Objects is the number of objects, other than the format marker, the
+	// namespace holds.
+	Objects int
+}
+
+func (e *UnownedNamespaceError) Error() string {
+	return "objstore: " + strconv.Quote(e.Provider) + " namespace holds " + strconv.Itoa(e.Objects) +
+		" object(s) and no owner marker: an owned open does not adopt data no owner recorded"
+}
+
 type FormatMarkerMissingError struct {
 	// Provider is the go-objstore provider whose store was refused.
 	Provider string

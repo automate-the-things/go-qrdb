@@ -106,7 +106,7 @@ def main():
             ipat = None
         must = ("pkg/server/server.go", "cmd/qrdbd/main.go", "sdk/go/node/node.go", "test/integration/x_test.go",
                 "go.mod", "Makefile", ".github/workflows/ci.yml", "build/docker/devcontainer/Dockerfile")
-        never = ("docs/SPEC.md", "cmd/qrdb/frontend/src/App.tsx", "ROADMAP.md")
+        never = ("docs/SPEC.md", "sdk/typescript/src/rest.ts", "ROADMAP.md")
         pat_ok = (ipat is not None and all(ipat.search(p) for p in must)
                   and not any(ipat.search(p) for p in never))
     for job in ("integration-features", "integration-standalone"):
@@ -115,7 +115,7 @@ def main():
               and pat_ok,
               f"M24 {job} needs preflight's integration_paths, and INTEGRATION_PATTERN (ERE-safe) matches the"
               " Go code, integration test, module, Makefile, ci.yml and devcontainer paths but not docs,"
-              " ROADMAP or the web UI frontend")
+              " ROADMAP or the TypeScript SDK")
     diff = pre and re.search(r"integration_paths=true\n(.*?)\n          fi\n          if \[", pre.group(1), re.S)
     check(diff is not None and diff.group(1).lstrip().startswith('if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" = true ]; then')
           and diff.group(1).count("integration_paths=false") == 1,
