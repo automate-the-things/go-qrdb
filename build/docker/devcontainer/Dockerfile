@@ -117,6 +117,75 @@ RUN set -eu; \
 ENV GOPROXY=off
 
 # ---------------------------------------------------------------------------
+# The integration image's dependency set (#2419). The integration stage builds
+# the suites and the harness binaries on every tree, and most of that compile
+# is the packages outside the repository, which change only with the
+# dependency set. This stage lists them: for each build the integration stage
+# runs, scripts/itdeps writes a package that imports
+# every package outside the repository the build's own packages import. The
+# source is bind-mounted, not copied, so no layer keeps it; the stage reruns
+# on every tree (go list alone) and its output changes only with the
+# dependency set. test/buildgates/integration_image_deps_test.go holds one
+# list to each build of the integration stage, under the same tags.
+FROM base AS integration-deps-list
+ARG IT_TAGS
+ARG IT_HARNESS_TAGS
+RUN --mount=type=bind,target=/src \
+    set -eu; \
+    test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
+    test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
+    cd /src; \
+    list=$(mktemp); \
+    itdeps() { set_dir=$1; shift; go list -deps -json "$@" > "$list"; go run ./scripts/itdeps "/itdeps/$set_dir" < "$list"; }; \
+    itdeps it -test -tags "${IT_TAGS}" ./test/integration; \
+    itdeps harness -tags "${IT_HARNESS_TAGS}" ./cmd/qrdbd ./cmd/qrdb ./test/integration/internal/keydeliverypeer; \
+    itdeps etcd -tags "${IT_HARNESS_TAGS} qrdb_etcd" ./cmd/qrdbd; \
+    itdeps sealtest -tags "${IT_HARNESS_TAGS} qrdb_sealtest" ./cmd/qrdbd; \
+    itdeps upgradeprobe -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./cmd/qrdbd; \
+    itdeps awss3 -tags "${IT_HARNESS_TAGS} awss3" ./cmd/qrdbd; \
+    rm -f "$list"; \
+    cp go.mod go.sum /itdeps/; \
+    mkdir -p /itdeps/sdk/go; \
+    cp sdk/go/go.mod sdk/go/go.sum /itdeps/sdk/go/
+
+# ---------------------------------------------------------------------------
+# The dependency compiles of the integration image (#2419), in their own
+# layers: the run-time packages, then the integration stage's builds of the
+# packages integration-deps-list lists, each with the integration stage's own
+# command and flags, so its builds find them in /gocache. The COPY is keyed on
+# the lists' content, so a tree with the same dependency set takes these
+# layers from the cache (on CI, main's registry cache: make
+# docker-build-base-cache) and the integration stage compiles the
+# repository's own packages alone.
+FROM base AS integration-deps
+# The tag sets, passed by `make docker-build-it` (see the integration stage).
+ARG IT_TAGS
+ARG IT_HARNESS_TAGS
+# The Alpine package index checksum, passed by `make docker-build-it`.
+ARG APK_INDEX_SUM
+# The standalone stack (test/integration/api/docker-compose.yml) bootstraps
+# its servers with curl, jq and openssl.
+RUN set -eu; \
+    apk upgrade --no-cache; \
+    apk add --no-cache curl jq openssl
+COPY --from=integration-deps-list /itdeps/ /itdeps/
+# The find opens the files the builds create to any uid, and leaves base's
+# /gocache, already open, out of this layer.
+RUN set -eu; \
+    cd /itdeps; \
+    out=$(mktemp -d); \
+    go vet -tags "${IT_TAGS}" ./it; \
+    go test -c -tags "${IT_TAGS}" -o "$out/it.test" ./it; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" ./harness; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_etcd" ./etcd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_sealtest" ./sealtest; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./upgradeprobe; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" ./awss3; \
+    cd /; \
+    rm -rf "$out" /itdeps; \
+    find /gocache ! -perm -0666 -exec chmod a+rwX {} +
+
+# ---------------------------------------------------------------------------
 FROM base AS toolchain
 ENV HOME=/tmp
 RUN apk add --no-cache make git curl jq shellcheck \
@@ -127,24 +196,45 @@ WORKDIR /src
 USER dev:dev
 
 # ---------------------------------------------------------------------------
-FROM base AS integration
+# integration-deps holds the run-time packages and the dependency compiles;
+# this stage builds the tree on them.
+FROM integration-deps AS integration
 # The tag set the suites compile under, passed by `make docker-build-it`.
 ARG IT_TAGS
-# The Alpine package index checksum, passed by `make docker-build-it`.
-ARG APK_INDEX_SUM
-# The standalone stack (test/integration/api/docker-compose.yml) bootstraps
-# its servers with curl, jq and openssl.
-RUN set -eu; \
-    apk upgrade --no-cache; \
-    apk add --no-cache curl jq openssl
+# The tag set sdk/go/testutil/qrdbdharness builds qrdbd and qrdb under
+# (DefaultBuildTags), passed by `make docker-build-it` (IT_HARNESS_TAGS).
+ARG IT_HARNESS_TAGS
 WORKDIR /src
 # The whole source, owned by root so the suite cannot rewrite it.
 COPY --chown=root:root . ./
-# Compile the suites here, so a broken build fails the image.
+# Compile the suites here, so a broken build fails the image, and build
+# everything each feature run builds (#2314): the suite's test binary under
+# IT_TAGS (`go test -c` also fills the vet cache `go test` reads), and qrdbd and
+# qrdb exactly as qrdbdharness.BuildBinary builds them (`go build -buildvcs=false
+# -tags <DefaultBuildTags>` from /src), with the other harness builds the
+# suites ask for: keydeliverypeer, and qrdbd under the etcd, sealtest,
+# upgrade-probe and awss3 tags. The build cache they fill in /gocache seeds each run's
+# gocache volume (compose.yaml), so a feature run finds every compile in the
+# cache instead of rebuilding it. test/buildgates/integration_image_warm_test.go
+# holds this list to the BuildBinary calls of test/integration. The packages
+# outside the repository are in /gocache already (integration-deps), so these
+# compile the repository's own; the files they create are opened to any uid
+# as in integration-deps.
 RUN set -eu; \
     test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
+    test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     go vet -tags "${IT_TAGS}" ./test/integration; \
-    chmod -R a+rwX /gocache
+    out=$(mktemp -d); \
+    go test -c -tags "${IT_TAGS}" -o "$out/integration.test" ./test/integration; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdbd" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdb" ./cmd/qrdb; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/keydeliverypeer" ./test/integration/internal/keydeliverypeer; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_etcd" -o "$out/qrdbd-etcd" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_sealtest" -o "$out/qrdbd-sealtest" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" -o "$out/qrdbd-next" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" -o "$out/qrdbd-awss3" ./cmd/qrdbd; \
+    rm -rf "$out"; \
+    find /gocache ! -perm -0666 -exec chmod a+rwX {} +
 # HOME on /tmp because the root filesystem is read-only.
 ENV HOME=/tmp
 USER dev:dev
@@ -192,7 +282,7 @@ RUN --mount=type=secret,id=devcache_apt \
     && rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/01devcache
 
-# Install Node.js 20 from NodeSource.
+# Install Node.js 20 from NodeSource (the TypeScript SDK, make test-typescript).
 RUN --mount=type=secret,id=devcache_apt --mount=type=secret,id=devcache_npm \
     set -eu; \
     proxy=""; \
@@ -209,37 +299,6 @@ RUN --mount=type=secret,id=devcache_apt --mount=type=secret,id=devcache_npm \
     if [ -n "$registry" ] && curl -fsS --max-time 3 -o /dev/null "$registry"; then \
         npm config set registry "$registry" --global; \
     fi
-
-# Install Playwright Chromium dependencies for E2E tests.
-RUN --mount=type=secret,id=devcache_apt \
-    set -eu; \
-    proxy=""; \
-    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
-    if [ -n "$proxy" ] && curl -fsS --max-time 3 -o /dev/null "$proxy"; then \
-        printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
-    fi; \
-    apt-get update && apt-get install -y --no-install-recommends \
-    libnss3 \
-    libnspr4 \
-    libdbus-1-3 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
-    libdrm2 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libpango-1.0-0 \
-    libcairo2 \
-    libasound2 \
-    libatspi2.0-0 \
-    libxshmfence1 \
-    xvfb \
-    xauth \
-    && rm -rf /var/lib/apt/lists/*; \
-    rm -f /etc/apt/apt.conf.d/01devcache
 
 # Install CI and protobuf tooling.
 ARG GOLANGCI_LINT_VERSION=v2.14.0
@@ -297,26 +356,6 @@ RUN for i in 1 2 3; do \
     done; \
     echo "tool install failed after 3 attempts"; exit 1
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
-
-# The wails CLI runs the desktop e2e tier (`make _test-e2e-desktop`: wails dev
-# under xvfb-run). Its version is the wails module go.mod requires, so the CLI
-# and the app's runtime agree; it builds in its own module with XTOOLS_VERSION,
-# as gosec does, because wails' own go.mod pins an x/tools older than the Go
-# toolchain this image ships.
-ARG WAILS_VERSION=v2.17.1
-RUN set -eu; \
-    [ -n "${WAILS_VERSION:-}" ] || { echo "ERROR: WAILS_VERSION is empty" >&2; exit 1; }; \
-    for i in 1 2 3; do \
-        ( d="$(mktemp -d)" && cd "$d" && \
-          go mod init wails-build && \
-          go get "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" && \
-          go build -o /usr/local/bin/wails github.com/wailsapp/wails/v2/cmd/wails && \
-          cd / && rm -rf "$d" ) && \
-        wails version && \
-        exit 0; \
-        echo "wails install attempt $i failed; retrying"; sleep 10; \
-    done; \
-    echo "wails install failed after 3 attempts"; exit 1
 
 # Every scanner `make security` runs must be present at its pinned version.
 COPY scripts/require-tool.sh /usr/local/bin/require-tool.sh
@@ -412,32 +451,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libwebkit2gtk-4.1-dev \
     ca-certificates \
     gnupg \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Node.js 20 from NodeSource (required for @tailwindcss/oxide).
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
-    apt-get install -y nodejs && \
-    rm -rf /var/lib/apt/lists/*
-
-# Install Playwright Chromium dependencies for E2E tests.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libnss3 \
-    libnspr4 \
-    libdbus-1-3 \
-    libatk1.0-0t64 \
-    libatk-bridge2.0-0t64 \
-    libcups2t64 \
-    libdrm2 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libpango-1.0-0 \
-    libcairo2 \
-    libasound2t64 \
-    libatspi2.0-0t64 \
-    libxshmfence1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install CI and protobuf tooling.
