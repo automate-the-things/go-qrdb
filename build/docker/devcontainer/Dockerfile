@@ -303,7 +303,7 @@ RUN --mount=type=secret,id=devcache_apt --mount=type=secret,id=devcache_npm \
 # Install CI and protobuf tooling.
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 ARG GOSEC_VERSION=v2.30.0
-ARG XTOOLS_VERSION=v0.52.0
+ARG XTOOLS_VERSION=v0.53.0
 ARG XNET_VERSION=v0.65.0
 ARG GOVULNCHECK_VERSION=v1.8.0
 ARG BUF_VERSION=v1.75.0
@@ -462,7 +462,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install CI and protobuf tooling.
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 ARG GOSEC_VERSION=v2.30.0
-ARG XTOOLS_VERSION=v0.52.0
+ARG XTOOLS_VERSION=v0.53.0
 ARG XNET_VERSION=v0.65.0
 ARG GOVULNCHECK_VERSION=v1.8.0
 ARG BUF_VERSION=v1.75.0
