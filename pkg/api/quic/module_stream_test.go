@@ -1,0 +1,266 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// module_stream_test.go covers SPEC row module-quic-streaming (#2359): a
+// capability module's server-streaming gRPC method, registered once through
+// RegisterQUIC, delivers its messages over QUIC in the order it sends them,
+// authorized by the same (qrdb.v1.permission) option gRPC and unix read.
+
+package quic
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	quicgo "github.com/quic-go/quic-go"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+)
+
+// moduleWatchMethod reuses the full gRPC identity of the real
+// qrdb.v1.QRDBService/Watch server-streaming RPC so its (qrdb.v1.permission)
+// option ("watch:watch") resolves through the global proto registry, as a
+// module's own compiled proto would; the Handler is hand-built and has
+// nothing to do with the built-in watch.Watch frame method.
+const moduleWatchMethod = "/qrdb.v1.QRDBService/Watch"
+
+// streamingDesc builds a ServiceDesc whose one server-streaming method reads
+// its WatchRequest, sends count WatchResponses numbered 1..count in
+// Revision, then returns endErr. called flips when the Handler runs.
+func streamingDesc(count int, endErr error, called *atomic.Bool) *grpc.ServiceDesc {
+	return &grpc.ServiceDesc{
+		ServiceName: "qrdb.v1.QRDBService",
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{
+			{
+				StreamName:    "Watch",
+				ServerStreams: true,
+				Handler: func(_ any, stream grpc.ServerStream) error {
+					called.Store(true)
+					var req pb.WatchRequest
+					if err := stream.RecvMsg(&req); err != nil {
+						return err
+					}
+					if err := stream.RecvMsg(&pb.WatchRequest{}); !errors.Is(err, io.EOF) {
+						return errors.New("a second RecvMsg must report io.EOF")
+					}
+					for i := 1; i <= count; i++ {
+						resp := &pb.WatchResponse{Revision: int64(i), WatchId: int64(len(req.GetKey()))}
+						if err := stream.SendMsg(resp); err != nil {
+							return err
+						}
+					}
+					return endErr
+				},
+			},
+		},
+	}
+}
+
+// streamFrame is one frame a client read off a module stream.
+type streamFrame struct {
+	id      uint64
+	status  uint16
+	payload []byte
+}
+
+// readStream sends one request on a fresh stream and reads every frame until
+// the server ends the stream, returning the frames in arrival order.
+func readStream(t *testing.T, conn *quicgo.Conn, method string, requestID uint64, payload []byte) []streamFrame {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+	if err := stream.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	if err := wire.WriteRequest(stream, method, "", requestID, payload); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	var frames []streamFrame
+	for {
+		id, st, body, err := wire.ReadResponse(stream)
+		if errors.Is(err, io.EOF) {
+			return frames
+		}
+		if err != nil {
+			t.Fatalf("read frame %d: %v", len(frames), err)
+		}
+		frames = append(frames, streamFrame{id: id, status: st, payload: body})
+	}
+}
+
+// TestModuleServerStreamDeliversOrderedMessages is the row's acceptance: a
+// module's server-streaming method delivers its messages over QUIC, every
+// one as a StatusOK frame carrying the request's ID, in the order the
+// method sent them, and the stream then ends. Before the projection the
+// method was skipped and the call answered StatusUnimplemented.
+func TestModuleServerStreamDeliversOrderedMessages(t *testing.T) {
+	const count = 50
+	var called atomic.Bool
+	module := &grpcModule{desc: streamingDesc(count, nil, &called), impl: struct{}{}}
+	env := startIntegrationServer(t, &mockKVService{}, &mockAdminService{},
+		WithServiceModules([]apimodule.ServiceModule{module}),
+	)
+	conn := env.dialServer(t)
+
+	payload, err := proto.Marshal(&pb.WatchRequest{Key: []byte("widget")})
+	if err != nil {
+		t.Fatalf("marshal WatchRequest: %v", err)
+	}
+	frames := readStream(t, conn, moduleWatchMethod, 7, payload)
+
+	if !called.Load() {
+		t.Fatal("the module's streaming Handler was never invoked")
+	}
+	if len(frames) != count {
+		t.Fatalf("got %d frames, want %d (first status %v)", len(frames), count, firstStatus(frames))
+	}
+	for i, f := range frames {
+		if f.id != 7 || f.status != wire.StatusOK {
+			t.Fatalf("frame %d = (id %d, %s), want (id 7, OK)", i, f.id, wire.StatusName(f.status))
+		}
+		var resp pb.WatchResponse
+		if err := proto.Unmarshal(f.payload, &resp); err != nil {
+			t.Fatalf("unmarshal frame %d: %v", i, err)
+		}
+		if resp.GetRevision() != int64(i+1) {
+			t.Fatalf("frame %d carries message %d: messages arrived out of order", i, resp.GetRevision())
+		}
+		if resp.GetWatchId() != int64(len("widget")) {
+			t.Fatalf("frame %d WatchId = %d: the request message did not reach the method", i, resp.GetWatchId())
+		}
+	}
+}
+
+// TestModuleServerStreamErrorEndsWithErrorFrame drives the error path: a
+// method that fails after sending delivers what it sent, then one error
+// frame, and the stream ends.
+func TestModuleServerStreamErrorEndsWithErrorFrame(t *testing.T) {
+	var called atomic.Bool
+	module := &grpcModule{desc: streamingDesc(2, errors.New("widget feed broke"), &called), impl: struct{}{}}
+	env := startIntegrationServer(t, &mockKVService{}, &mockAdminService{},
+		WithServiceModules([]apimodule.ServiceModule{module}),
+	)
+	conn := env.dialServer(t)
+
+	frames := readStream(t, conn, moduleWatchMethod, 3, nil)
+	if len(frames) != 3 {
+		t.Fatalf("got %d frames, want 2 messages and 1 error frame", len(frames))
+	}
+	for i, f := range frames[:2] {
+		if f.status != wire.StatusOK {
+			t.Fatalf("frame %d status = %s, want OK", i, wire.StatusName(f.status))
+		}
+	}
+	if last := frames[2]; last.status == wire.StatusOK || last.id != 3 {
+		t.Fatalf("last frame = (id %d, %s), want a non-OK frame for request 3", last.id, wire.StatusName(last.status))
+	}
+}
+
+// TestModuleServerStreamRefusesCallerWithoutCredential: on an authenticating
+// server a caller with no client certificate is refused StatusUnauthenticated
+// before the streaming method runs, as for a module's unary method.
+func TestModuleServerStreamRefusesCallerWithoutCredential(t *testing.T) {
+	var called atomic.Bool
+	module := &grpcModule{desc: streamingDesc(3, nil, &called), impl: struct{}{}}
+	_, env := certlessMatrixEnv(t, WithServiceModules([]apimodule.ServiceModule{module}))
+	conn := env.dialServer(t)
+
+	frames := readStream(t, conn, moduleWatchMethod, 1, nil)
+	if len(frames) != 1 || frames[0].status != wire.StatusUnauthenticated {
+		t.Fatalf("frames = %d (first %v), want one StatusUnauthenticated frame", len(frames), firstStatus(frames))
+	}
+	if called.Load() {
+		t.Fatal("a caller without a credential reached the module's streaming method")
+	}
+}
+
+// TestNewServerPanicsWhenModuleStreamHasNoPermission: a server-streaming
+// method whose descriptor carries no (qrdb.v1.permission) option fails
+// construction, the same default-deny assertion unary methods get.
+func TestNewServerPanicsWhenModuleStreamHasNoPermission(t *testing.T) {
+	module := &grpcModule{
+		impl: struct{}{},
+		desc: &grpc.ServiceDesc{
+			ServiceName: "testmodule.v1.WidgetService",
+			HandlerType: (*any)(nil),
+			Streams: []grpc.StreamDesc{
+				{StreamName: "WatchWidgets", ServerStreams: true, Handler: func(any, grpc.ServerStream) error { return nil }},
+			},
+		},
+	}
+	bundle := generateIntegrationTLS(t)
+	defer func() {
+		msg, _ := recover().(string)
+		if !strings.Contains(msg, "/testmodule.v1.WidgetService/WatchWidgets") || !strings.Contains(msg, "without a permission") {
+			t.Fatalf("panic = %q, want the default-deny panic naming the method", msg)
+		}
+	}()
+	_ = NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0",
+		WithTLS(bundle.serverCfg),
+		WithServiceModules([]apimodule.ServiceModule{module}),
+	)
+}
+
+// TestModuleServerStreamDeclaredPublic: a server-streaming method the module
+// declares through GRPCPublicMethodLister is registered public, like a
+// unary one, even with no permission option.
+func TestModuleServerStreamDeclaredPublic(t *testing.T) {
+	const method = "/testmodule.v1.WidgetService/WatchWidgets"
+	module := &grpcModule{
+		impl:          struct{}{},
+		publicMethods: []string{method},
+		desc: &grpc.ServiceDesc{
+			ServiceName: "testmodule.v1.WidgetService",
+			HandlerType: (*any)(nil),
+			Streams: []grpc.StreamDesc{
+				{StreamName: "WatchWidgets", ServerStreams: true, Handler: func(any, grpc.ServerStream) error { return nil }},
+			},
+		},
+	}
+	bundle := generateIntegrationTLS(t)
+	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0",
+		WithTLS(bundle.serverCfg),
+		WithServiceModules([]apimodule.ServiceModule{module}),
+	)
+	t.Cleanup(srv.Stop)
+	if !srv.methodPerms.IsPublic(method) {
+		t.Fatal("a declared-public streaming method must be registered public")
+	}
+	if _, ok := srv.streamHandlers[method]; !ok {
+		t.Fatal("a declared-public streaming method must be in the stream dispatch map")
+	}
+}
+
+// firstStatus names the first frame's status, for failure messages.
+func firstStatus(frames []streamFrame) string {
+	if len(frames) == 0 {
+		return "none"
+	}
+	return wire.StatusName(frames[0].status)
+}

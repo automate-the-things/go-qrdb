@@ -183,6 +183,27 @@ func TestDerivedQUICMethodOverFrameLimitPanics(t *testing.T) {
 	}
 }
 
+
+// TestDerivedQUICStreamOverFrameLimitPanics: a server-streaming method is
+// projected onto the same frame key, so the same limit fails construction.
+func TestDerivedQUICStreamOverFrameLimitPanics(t *testing.T) {
+	var called atomic.Bool
+	desc := streamingDesc(1, nil, &called)
+	desc.ServiceName = "testmodule.v1." + strings.Repeat("W", wire.MaxMethodLen)
+	module := &grpcOnlyModule{descs: []*grpc.ServiceDesc{desc}}
+	r := newServerPanic(t, module)
+	if r == nil {
+		t.Fatal("NewServer must panic when a derived stream method name exceeds the QUIC frame limit")
+	}
+	msg := fmt.Sprint(r)
+	fullMethod := "/" + desc.ServiceName + "/Watch"
+	for _, want := range []string{fullMethod, fmt.Sprintf("limit of %d bytes", wire.MaxMethodLen)} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("panic %q does not contain %q", msg, want)
+		}
+	}
+}
+
 // TestDerivedQUICMethodAtFrameLimitRegisters: a name of exactly
 // wire.MaxMethodLen bytes is within the limit and registers.
 func TestDerivedQUICMethodAtFrameLimitRegisters(t *testing.T) {

@@ -205,8 +205,12 @@ frame protocol: each unary method's frame key is its full gRPC method name
 its permission comes from the same `(qrdb.v1.permission)` proto descriptor
 option `LookupGRPCFromDescriptor` resolves for gRPC and unix, and its payload
 is decoded/encoded with the request/response messages the generated
-`MethodDesc.Handler` already expects. Streaming methods
-(`grpc.ServiceDesc.Streams`) are not projected — logged, not fatal.
+`MethodDesc.Handler` already expects. A server-streaming method
+(`grpc.StreamDesc` with `ServerStreams` and not `ClientStreams`) is served on
+the request's stream: its messages are `OK` frames in send order, a FIN ends
+the call, an error ends it with one error frame, and its context is cancelled
+when the client goes or `Stop` begins. Client-streaming and bidirectional
+methods are not projected — logged, not fatal.
 
 The MCP server reads the same `RegisterGRPC` registration (it calls the
 hook once more with its own registrar) and derives one tool per unary
