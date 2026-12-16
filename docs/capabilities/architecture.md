@@ -47,7 +47,7 @@ gaps are reported in `unencryptedAtRest` and logged at startup by
 
 The capability report is an admin read guarded by `admin:capabilities` on
 authenticated transports. A role that grants `users:create` also grants
-`admin:capabilities` (`pkg/internal/impliedgrant`): the Go SDK reads the report's
+`admin:capabilities` (`internal/impliedgrant`): the Go SDK reads the report's
 `activeFeatures` before it sends a pending-user TTL
 (`docs/rolling-upgrades/engineering.md`), so a provisioner who may create
 users can read the whole report. It discloses the node's mode, limits,

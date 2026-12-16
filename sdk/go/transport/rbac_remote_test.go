@@ -163,13 +163,24 @@ func TestRemoteRBACClient_ListPermissionsExpandsTheResolvedRoles(t *testing.T) {
 // that role implies, as the embedded listing (role.EffectivePermissions) and
 // the server's Authorize do (docs/SPEC.md rbac-list-own-permissions, review
 // finding #2529).
+// staticResolver is a role service whose roles resolve to its permissions;
+// role.EffectivePermissions calls nothing else on it.
+type staticResolver struct {
+	role.RoleServicer
+	perms []permission.Permission
+}
+
+func (r staticResolver) ResolvePermissions(context.Context, []string) ([]permission.Permission, error) {
+	return r.perms, nil
+}
+
 func TestRemoteRBACClient_ListPermissionsListsImpliedGrants(t *testing.T) {
 	f := &fakeRBACEndpoints{resolved: []string{string(permission.UsersCreate)}}
 	got, err := NewRemoteRBACClient(f).ListPermissions(context.Background(), alice)
 	if err != nil {
 		t.Fatalf("ListPermissions: %v", err)
 	}
-	embedded, err := role.EffectivePermissions(context.Background(), &endpointResolver{endpoints: f}, alice.Roles)
+	embedded, err := role.EffectivePermissions(context.Background(), staticResolver{perms: []permission.Permission{permission.UsersCreate}}, alice.Roles)
 	if err != nil {
 		t.Fatalf("EffectivePermissions: %v", err)
 	}

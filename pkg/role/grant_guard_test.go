@@ -275,7 +275,7 @@ func TestValidateAssignable_AssignerMustHoldTheRolesPermissions(t *testing.T) {
 }
 
 // A role carrying users:create also grants admin:capabilities
-// (pkg/internal/impliedgrant), so a grantor permitted users:create but denied
+// (internal/impliedgrant), so a grantor permitted users:create but denied
 // admin:capabilities can neither write such a role nor assign it: the
 // refusal names the implied permission (docs/SPEC.md role-grant-rule).
 func TestValidateGrantable_ImpliedGrantMustBeHeld(t *testing.T) {

@@ -17,9 +17,9 @@ package transport
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
-	"github.com/jeremyhahn/go-qrdb/pkg/role"
 )
 
 // AuthorizeRequest asks the server whether Identity may perform Action on
@@ -131,18 +131,24 @@ func (c *remoteRBACClient) Authorize(ctx context.Context, identity *Identity, re
 // ListPermissions resolves the identity's roles through the server's
 // ResolvePermissions endpoint, behind its permissions:resolve guard, and
 // expands the result as the embedded client does (role.EffectivePermissions):
-// wildcard grants become the concrete permissions they cover, and the grants
-// they imply (admin:capabilities with users:create) are listed as the
-// server's Authorize allows them. The listing is sorted by name, each
-// permission with its declared scope.
+// the grants the resolved permissions imply (admin:capabilities with
+// users:create, internal/impliedgrant) are added, as the server's Authorize
+// allows them, and wildcard grants become the concrete permissions they
+// cover. The listing is sorted by name, each permission with its declared
+// scope.
 func (c *remoteRBACClient) ListPermissions(ctx context.Context, identity *Identity) ([]PermissionInfo, error) {
 	if err := validateIdentity(identity); err != nil {
 		return nil, err
 	}
-	names, err := role.EffectivePermissions(ctx, &endpointResolver{endpoints: c.endpoints}, identity.Roles)
+	resp, err := c.endpoints.ResolvePermissions(ctx, &ResolvePermissionsRequest{RoleIDs: identity.Roles})
 	if err != nil {
 		return nil, err
 	}
+	granted := make([]permission.Permission, len(resp.Permissions))
+	for i, name := range resp.Permissions {
+		granted[i] = permission.Permission(name)
+	}
+	names := permission.ExpandAll(impliedgrant.With(granted))
 	out := make([]PermissionInfo, len(names))
 	for i, p := range names {
 		info, err := PermissionInfoFromDomain(p)
@@ -152,29 +158,6 @@ func (c *remoteRBACClient) ListPermissions(ctx context.Context, identity *Identi
 		out[i] = info
 	}
 	return out, nil
-}
-
-// endpointResolver is the role service role.EffectivePermissions resolves
-// through on a network transport: its ResolvePermissions asks the server's
-// endpoint. EffectivePermissions calls no other method; the embedded
-// RoleServicer is nil, so any other call fails loudly rather than answering
-// from the client.
-type endpointResolver struct {
-	role.RoleServicer
-	endpoints RBACEndpoints
-}
-
-// ResolvePermissions returns the permissions the server resolves roleIDs to.
-func (r *endpointResolver) ResolvePermissions(ctx context.Context, roleIDs []string) ([]permission.Permission, error) {
-	resp, err := r.endpoints.ResolvePermissions(ctx, &ResolvePermissionsRequest{RoleIDs: roleIDs})
-	if err != nil {
-		return nil, err
-	}
-	granted := make([]permission.Permission, len(resp.Permissions))
-	for i, name := range resp.Permissions {
-		granted[i] = permission.Permission(name)
-	}
-	return granted, nil
 }
 
 // ListOwnPermissions returns the server's answer for the authenticated

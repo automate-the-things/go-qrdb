@@ -18,8 +18,8 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -272,7 +272,7 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 }
 
 // allowsImplying reports whether a policy explicitly allows the identity a
-// permission that implies the requested one (pkg/internal/impliedgrant:
+// permission that implies the requested one (internal/impliedgrant:
 // users:create implies admin:capabilities). An ABAC allow authorizes
 // users:create without adding it to the identity's RBAC permission set, so
 // the inner authorizer, which extends only role grants, would refuse the

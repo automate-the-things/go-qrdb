@@ -25,7 +25,7 @@ import (
 )
 
 // The effective-permissions listing shows the implied grant Authorize
-// extends (pkg/internal/impliedgrant), so a users:create provisioner sees it may
+// extends (internal/impliedgrant), so a users:create provisioner sees it may
 // read the capability report.
 func TestEffectivePermissions_ListsImpliedGrants(t *testing.T) {
 	svc := &tenantRoutedResolver{grants: map[string]map[string][]permission.Permission{

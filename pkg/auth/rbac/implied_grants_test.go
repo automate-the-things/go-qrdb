@@ -35,7 +35,7 @@ func usersCreatorAuthorizer(t *testing.T) (*RBACAuthorizer, string) {
 
 // TestAuthorize_ImpliedGrant_UsersCreateReadsCapabilities checks a role
 // holding users:create alone is granted admin:capabilities in its own tenant
-// (pkg/internal/impliedgrant), so the SDK can read the capability report before a
+// (internal/impliedgrant), so the SDK can read the capability report before a
 // pending-TTL create.
 func TestAuthorize_ImpliedGrant_UsersCreateReadsCapabilities(t *testing.T) {
 	a, roleID := usersCreatorAuthorizer(t)

@@ -56,8 +56,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -723,7 +723,7 @@ func (a *RBACAuthorizer) Authorize(ctx context.Context, identity *auth.Identity,
 		}
 	}
 
-	// The grants the identity's ROLE permissions imply (pkg/internal/impliedgrant:
+	// The grants the identity's ROLE permissions imply (internal/impliedgrant:
 	// admin:capabilities to a holder of users:create). Applied here, to the
 	// role-resolved set only and before the token scope below is unioned in,
 	// so a delegation or platform token, which carries scope and no roles,

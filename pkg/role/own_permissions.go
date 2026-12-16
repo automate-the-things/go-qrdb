@@ -18,8 +18,8 @@ import (
 	"context"
 	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -52,7 +52,7 @@ type PermissionInfo struct {
 // The roles are resolved in the context tenant, as ResolvePermissions
 // resolves them. The grants those permissions imply are
 // listed too, as Authorize extends them
-// (pkg/internal/impliedgrant).
+// (internal/impliedgrant).
 func EffectivePermissions(ctx context.Context, svc RoleServicer, roleIDs []string) ([]permission.Permission, error) {
 	if svc == nil {
 		return nil, &ServiceRequiredError{}
