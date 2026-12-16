@@ -67,7 +67,8 @@ type Config struct {
 	Source Source
 
 	// Store is the replica's store, written by the shipper only; clients
-	// read it through NewReplica(Store). Required.
+	// use it through Shipper.Replica, the view Promote makes writable.
+	// Required.
 	Store kvstore.KVStore
 
 	// SourcePrefix is stripped from each source key, and TargetPrefix put in

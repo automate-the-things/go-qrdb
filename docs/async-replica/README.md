@@ -70,8 +70,13 @@ The shipper applies each change to the replica store, mapping
   (`PositionKey`, `EpochKey`, or anything under `StateKeyPrefix`) is skipped
   and counted in `Status.RefusedKeys`.
 
-Clients read the replica through `replica.NewReplica(store)`. Until the replica
-is promoted, every client write to it is refused with `ErrReadOnlyReplica`.
+Clients use the replica through `shipper.Replica()`, the view that shares the
+shipper's fence: until the replica is promoted, every client write to it is
+refused with `ErrReadOnlyReplica`, and after `Promote` (or after a restart on a
+promoted store) it accepts writes. Do not hand clients
+`replica.NewReplica(store)` for a replica you will promote: that view has no
+fence, so it refuses writes with `ErrReadOnlyReplica` even after a successful
+promotion.
 
 ## Lag
 
