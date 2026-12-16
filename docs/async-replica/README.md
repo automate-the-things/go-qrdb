@@ -107,10 +107,53 @@ amount, not caught up.
 `Shipper.Promote(ctx, epoch)` makes the replica writable. The epoch must be
 above both the source's epoch (`Config.Epoch`) and the replica's current
 epoch; if it is not, the call is refused with a `FenceError` (`ErrFenced`).
-Promote waits for any batch being applied to finish, persists the position,
-stores the epoch durably under `EpochKey` and stops shipping. `Run` then
-returns a `FenceError`, and a shipper opened later on the same store applies
-nothing.
+Promote waits for any batch being applied to finish, persists the applied
+revision as the position, stores the epoch durably under `EpochKey` and stops
+shipping. `Run` then returns a `FenceError`, and a shipper opened later on the
+same store applies nothing.
+
+### What a promote keeps
+
+A shipper batch is one source watch response, with any `Fragment` responses
+before it joined to it. Each batch is applied whole, under the fence, and a
+promote lands between batches, never inside one. A batch is not always a whole
+source transaction:
+
+- A revision replayed from history arrives as one batch, so it is kept whole
+  or not at all.
+- `HubSource` delivers a live revision one event per response. A multi-key
+  transaction committed while the shipper streams therefore spans several
+  batches, and a promote can fall between them: the replica keeps part of the
+  transaction, and `Promotion.AppliedRevision` (the persisted position) still
+  names its revision.
+- `EtcdSource` joins a response the listener fragments, but a source that sends
+  one revision as several whole responses splits it the same way.
+
+`Promote` does not wait for changes still queued at the source or in the
+stream, and does not check `MaxLag` or `WithinBound`: it keeps exactly what
+was applied when it ran.
+
+### Planned cutover
+
+To promote with nothing lost and no transaction split:
+
+1. Quiesce the source: stop every source write, by raising the fence its
+   writers share or by disabling writes outright (see "Fencing the old
+   source").
+2. Read the source's final revision `R` (for `EtcdSource`, the header revision
+   of a read on the source; for `HubSource`, `History.CurrentRevision()`).
+3. Wait until `Shipper.Status().ResumeRevision` is at least `R`.
+   `AppliedRevision` is not enough: it reaches `R` as soon as the first batch
+   at `R` is applied, while the persisted position stays at `R-1` until the
+   source's progress watermark (sent while the source is idle) shows `R`
+   delivered whole. A `pkg/watch.Hub` offers one every
+   `watch.DefaultProgressInterval` (10s) unless built with
+   `watch.WithProgressInterval`.
+4. Call `Promote` with an epoch above the source's.
+
+An unplanned failover, with the source unreachable, promotes what has been
+applied: the replica may lack the source's last changes and may hold part of
+its last transaction.
 
 The old source is fenced by raising its `Fence` (`replica.OpenFence`) to the
 new epoch. After that, a writer that still holds the older epoch
