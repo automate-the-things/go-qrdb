@@ -1006,6 +1006,8 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// the derivation's collision check sees every hand-registered name: a
 	// later module's RegisterMCP can never replace a derived handler while
 	// toolPerms still holds the derived method's permission.
+	// The built-in no-login tools are read before any module tool exists.
+	builtinPublic := s.installedBuiltinPublicTools()
 	for _, m := range s.modules {
 		m.RegisterMCP(s.mcpSrv)
 		if _, legacy := m.(legacyMCPToolPermissioner); legacy {
@@ -1028,7 +1030,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	// Public tools are declared last, once every tool carries its
 	// permission, so a declared tool that reaches data is refused.
-	s.publicToolsErr = s.registerPublicTools()
+	s.publicToolsErr = s.registerPublicTools(builtinPublic)
 
 	return s
 }

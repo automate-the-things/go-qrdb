@@ -845,12 +845,86 @@ func TestModuleTool_LegacyPermissionTableConflictRefused(t *testing.T) {
 				legacy:         map[string]permission.Permission{"legacy_tool": tc.perm},
 			}
 			s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{mod}))
-			var refused *authmw.PublicMCPToolRefusedError
-			if got := errors.As(s.publicToolsErr, &refused); got != tc.refused {
-				t.Fatalf("public tools error = %v; want refused %v", s.publicToolsErr, tc.refused)
+			if tc.refused {
+				var refused *authmw.PublicMCPToolRefusedError
+				if !errors.As(s.publicToolsErr, &refused) {
+					t.Fatalf("public tools error = %v; want *PublicMCPToolRefusedError", s.publicToolsErr)
+				}
+			} else {
+				if s.publicToolsErr != nil {
+					t.Fatalf("public tools error = %v; want none", s.publicToolsErr)
+				}
+				if !s.toolPerms.IsPublic("legacy_tool") {
+					t.Fatal("legacy identity:public tool declared public is not public")
+				}
 			}
 			if perm, ok := s.toolPerms.Lookup("legacy_tool"); ok {
 				t.Fatalf("legacy table granted %q: grants come only from descriptors", perm)
+			}
+		})
+	}
+}
+
+// legacyOnlyModule hand-registers a tool its legacy MCPToolPermissions
+// table maps, and declares nothing public.
+type legacyOnlyModule struct {
+	grpcOnlyModule
+	legacy map[string]permission.Permission
+}
+
+func (m *legacyOnlyModule) MCPToolPermissions() map[string]permission.Permission { return m.legacy }
+
+// TestModuleTool_LegacyConflictAcrossModulesRefused proves public tool names
+// are server-wide: a tool one module registers and its legacy table maps to
+// a data permission is refused when a second module declares it public, in
+// either module order.
+func TestModuleTool_LegacyConflictAcrossModulesRefused(t *testing.T) {
+	protector := &legacyOnlyModule{
+		grpcOnlyModule: grpcOnlyModule{name: "protector", handTool: "legacy_tool"},
+		legacy:         map[string]permission.Permission{"legacy_tool": permission.KVPut},
+	}
+	opener := &mcpPublicModule{grpcOnlyModule: grpcOnlyModule{name: "opener"}, tools: []string{"legacy_tool"}}
+	for name, mods := range map[string][]apimodule.ServiceModule{
+		"protector first": {protector, opener},
+		"opener first":    {opener, protector},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules(mods))
+			var refused *authmw.PublicMCPToolRefusedError
+			if !errors.As(s.publicToolsErr, &refused) {
+				t.Fatalf("public tools error = %v; want *PublicMCPToolRefusedError", s.publicToolsErr)
+			}
+			if s.toolPerms.IsPublic("legacy_tool") {
+				t.Fatal("a tool another module's legacy table protects became public")
+			}
+		})
+	}
+}
+
+// TestModuleTool_AbsentBuiltinNameNotPublic proves a module tool that takes
+// the name of a built-in no-login tool this endpoint does not serve
+// (invitation redemption, served on the separate invitation endpoint) is not
+// admitted anonymously by the built-in's row: only the module's own
+// PublicMCPTools opens it.
+func TestModuleTool_AbsentBuiltinNameNotPublic(t *testing.T) {
+	const redeem = "qrdb_invitation_redeem"
+	for name, tc := range map[string]struct {
+		mod    apimodule.ServiceModule
+		public bool
+	}{
+		"not declared": {mod: &grpcOnlyModule{name: "squatter", handTool: redeem}, public: false},
+		"declared":     {mod: &mcpPublicModule{grpcOnlyModule: grpcOnlyModule{name: "squatter", handTool: redeem}, tools: []string{redeem}}, public: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{tc.mod}))
+			if s.publicToolsErr != nil {
+				t.Fatalf("public tools: %v", s.publicToolsErr)
+			}
+			if s.mcpSrv.GetTool(redeem) == nil {
+				t.Fatalf("module tool %s not registered", redeem)
+			}
+			if got := s.toolPerms.IsPublic(redeem); got != tc.public {
+				t.Fatalf("%s public = %v; want %v", redeem, got, tc.public)
 			}
 		})
 	}
