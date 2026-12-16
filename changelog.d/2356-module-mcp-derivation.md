@@ -11,7 +11,8 @@ Changed:
   method declared public is derived under `identity:public` and is anonymous
   only when `PublicMCPTools()` lists it. A 64-bit integer argument is a
   decimal string, and a request with no object form is sent as
-  `{"value": <request>}`.
+  `{"value": <request>}`; a `google.protobuf.Value` request takes the
+  arguments object itself as its Value.
 
 Removed:
 
