@@ -426,15 +426,15 @@ What remains open:
   moves past it (`TestPebbleStateMachineRefusesUnknownOpcodeWithoutHalting`,
   `TestMVCCEngineUpdateRefusesUnknownOpcodeWithoutHalting`). Only the
   ledger check keeps the entry from reaching an N binary. The backstop waits
-  on an owner decision, because it reverses go-qrdb#520: a replica that
+  on an owner decision, because it reverses an earlier fix: a replica that
   stops on an opcode it has no handler for lets any client that can propose
-  stop the shard, which #520 fixed by making such an entry a capability
-  refusal under every build (the two tests above pin that). An N binary
-  cannot tell an N+1 opcode from a client's unknown one, so the backstop
-  cannot halt on the first alone. Options: (a) leave the ledger check as the
-  only guard; (b) halt only on an entry that carries a feature marker no
-  client can set, which needs a log format change; (c) halt as Q7 (a) says
-  and accept the #520 exposure.
+  stop the shard, so such an entry was made a capability refusal under
+  every build (the two tests above pin that). An N binary cannot tell an
+  N+1 opcode from a client's unknown one, so the backstop cannot halt on
+  the first alone. Options: (a) leave the ledger check as the only guard;
+  (b) halt only on an entry that carries a feature marker no client can
+  set, which needs a log format change; (c) halt as Q7 (a) says and accept
+  that a client can stop a shard again.
 - **Clause (5) send-side refusal (Q5, decided (b) by ruling 1888)**: the
   per-feature capability entry is built: `activeFeatures` in the capability
   report on every transport (REST, gRPC and Unix `active_features`, QUIC,
