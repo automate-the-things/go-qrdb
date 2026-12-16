@@ -704,7 +704,8 @@ test-fips-leg:
 # make exports its own, so both BASE and TIP must come from the command line. A revision is text another
 # contributor may have chosen, so neither reaches the shell's source: both targets export them unexpanded
 # (as check-changelog-fragments does) as FIPS_TOUCHED_BASE and FIPS_TOUCHED_TIP, and fips-touched-resolve
-# turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses.
+# turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses. The
+# packages and their tests are the work tree's, so TIP must be HEAD (as in scripts/touched-packages.sh).
 FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
 FIPS_TOUCHED_GIT ?= git
 fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || \
@@ -714,7 +715,10 @@ fips-touched-resolve = \
 	base=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_BASE^{commit}") || \
 		{ echo "$@: BASE names no commit" >&2; exit 2; }; \
 	tip=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_TIP^{commit}") || \
-		{ echo "$@: TIP names no commit" >&2; exit 2; }
+		{ echo "$@: TIP names no commit" >&2; exit 2; }; \
+	head=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet HEAD) || { echo "$@: HEAD names no commit" >&2; exit 2; }; \
+	if [ "$$head" != "$$tip" ]; then \
+		echo "$@: HEAD is not TIP; packages are read from the work tree, so check out TIP first" >&2; exit 2; fi
 print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_BASE := $(value BASE)
 print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_TIP := $(value TIP)
 

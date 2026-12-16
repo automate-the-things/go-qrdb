@@ -14,7 +14,8 @@
 //     or a range touching a split package (FIPS_SPLIT) does not list every one
 //     of its split legs, from a code file or from its testdata, or a range
 //     moving a file out of a package does not list the package it left;
-//   - BASE or TIP missing does not exit 2 with a usage line;
+//   - BASE or TIP missing, naming no commit, carrying shell code that runs,
+//     or TIP not checked out (HEAD) does not exit 2;
 //   - the environment test-fips-touched sets is not ci.yml's FIPS_ENV.
 //
 // The ranges are commits of a throwaway repository with this repository's
@@ -84,14 +85,7 @@ func fipsTouchedRepo(t *testing.T, changes ...[]string) (string, []string) {
 	dir := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=fips-touched", "-c", "user.email=fips-touched@example.invalid",
-			"-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
-		return strings.TrimSpace(string(out))
+		return fipsTouchedGit(t, dir, args...)
 	}
 	write := func(rel string) {
 		t.Helper()
@@ -126,6 +120,29 @@ func fipsTouchedRepo(t *testing.T, changes ...[]string) (string, []string) {
 	return dir, commits
 }
 
+// fipsTouchedGit runs git in dir, without the caller's git configuration,
+// and returns its trimmed output.
+func fipsTouchedGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=fips-touched", "-c", "user.email=fips-touched@example.invalid",
+		"-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// fipsTouchedSeam returns the FIPS_TOUCHED_GIT assignment that reads repo
+// from a work tree checked out at commit, as a range's TIP must be.
+func fipsTouchedSeam(t *testing.T, repo, commit string) string {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), "wt")
+	fipsTouchedGit(t, repo, "worktree", "add", "-q", "--detach", wt, commit)
+	return "FIPS_TOUCHED_GIT=git -C " + wt
+}
+
 // fipsPackageLines returns the lines of print-fips-packages whose import path
 // is pkg.
 func fipsPackageLines(all []string, pkg string) []string {
@@ -158,7 +175,6 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		// detection would name only the destination.
 		[]string{"pkg/credentials/fips_touched.go=>notes/fips_touched.go"},
 	)
-	seam := "FIPS_TOUCHED_GIT=git -C " + dir
 	out, errOut, code := fipsTouchedMake(t, "print-fips-packages")
 	if code != 0 {
 		t.Fatalf("make -s print-fips-packages exited %d\n%s", code, errOut)
@@ -189,6 +205,7 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		{"empty range", c[5], c[5], nil},
 	}
 	for _, tc := range cases {
+		seam := fipsTouchedSeam(t, dir, tc.tip)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if tc.want != nil && len(tc.want) == 0 {
@@ -204,9 +221,10 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		})
 	}
 
+	docsSeam := fipsTouchedSeam(t, dir, c[1])
 	t.Run("test-fips-touched passes a docs-only range", func(t *testing.T) {
 		t.Parallel()
-		out, errOut, code := fipsTouchedMake(t, "test-fips-touched", "BASE="+c[0], "TIP="+c[1], seam)
+		out, errOut, code := fipsTouchedMake(t, "test-fips-touched", "BASE="+c[0], "TIP="+c[1], docsSeam)
 		if code != 0 || !strings.Contains(out, fipsTouchedNone) {
 			t.Errorf("test-fips-touched on a docs-only range exited %d with %q; want 0 and %q\n%s", code, out, fipsTouchedNone, errOut)
 		}
@@ -276,6 +294,19 @@ func TestFIPSTouched_RevisionsAreData(t *testing.T) {
 	}
 	if ran, err := os.ReadDir(mark); err != nil || len(ran) != 0 {
 		t.Errorf("a revision ran code: %v %v", ran, err)
+	}
+}
+
+// TestFIPSTouched_TipIsHead holds both targets to a TIP that is HEAD
+// (#2506): the packages and their tests are the work tree's, so a range
+// whose TIP is not checked out exits 2 before it selects anything.
+func TestFIPSTouched_TipIsHead(t *testing.T) {
+	dir, c := fipsTouchedRepo(t, []string{"docs/fips-touched.md"}, []string{"pkg/credentials/fips_touched.go"})
+	for _, target := range []string{"print-fips-touched-packages", "test-fips-touched"} {
+		out, errOut, code := fipsTouchedMake(t, target, "BASE="+c[0], "TIP="+c[1], "FIPS_TOUCHED_GIT=git -C "+dir)
+		if code != 2 || !strings.Contains(errOut, "HEAD is not TIP") || out != "" {
+			t.Errorf("make %s with HEAD past TIP exited %d, stdout %q, stderr %q; want exit 2 and HEAD is not TIP", target, code, out, errOut)
+		}
 	}
 }
 
