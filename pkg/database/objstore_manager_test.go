@@ -285,7 +285,6 @@ func TestManager_DropReclaimsAClosedOrFailedBackendsObjects(t *testing.T) {
 	}
 }
 
-
 // TestManager_DropLeavesSiblingAndOtherTenantNamespacesIntact pins that a
 // drop reclaims and releases its own namespace only (go-qrdb#1599, I3): on a
 // provider root several databases share, databases whose names extend the
