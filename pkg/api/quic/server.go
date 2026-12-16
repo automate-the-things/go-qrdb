@@ -62,6 +62,14 @@ import (
 // the serialized response payload or an error.
 type methodHandler func(ctx context.Context, payload []byte) ([]byte, error)
 
+// streamMethodHandler serves one server-streaming method on the request's own
+// QUIC stream: it writes each response message as a StatusOK frame tagged
+// with requestID, in the order the method sends them, and ends the call --
+// a FIN after the last message, or one error frame -- itself. A module's
+// server-streaming gRPC methods are projected onto this shape (see
+// projectGRPCServerStream).
+type streamMethodHandler func(ctx context.Context, stream *quicgo.Stream, requestID uint64, payload []byte) uint16
+
 // Server is the native QUIC transport server for QRDB. It listens for
 // QUIC connections, accepts bidirectional streams, and dispatches
 // requests to the service layer using a binary wire protocol.
@@ -154,6 +162,13 @@ type Server struct {
 	// declares.
 	listener connlimit.QUICAcceptor
 	handlers map[string]methodHandler
+
+	// streamHandlers holds the server-streaming methods served on the
+	// request's own stream rather than as one unary reply: a module's
+	// projected server-streaming gRPC methods. Each is declared in
+	// methodPerms like a unary handler, and assertMethodsAuthorized walks
+	// this map too.
+	streamHandlers map[string]streamMethodHandler
 
 	// udpConn and transport are the socket and the quic-go Transport the
 	// listener runs on. Start creates them itself rather than through
@@ -1132,6 +1147,12 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	defer s.streamWG.Done()
 	defer func() { _ = stream.Close() }()
 
+	// requestID is declared before the recovery below so a handler that
+	// panics after the request frame was decoded -- a projected streaming
+	// method may already have sent OK frames tagged with it -- ends the call
+	// with an error frame under the same ID, not under zero.
+	var requestID uint64
+
 	// Recover from panics in handlers.
 	defer func() {
 		if r := recover(); r != nil {
@@ -1140,15 +1161,16 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 				"stack", string(debug.Stack()),
 			)
 			st, body := errorFrameBody(wire.StatusError, wire.ErrorPayload{Message: internalErrorMessage})
-			_ = s.writeResponse(stream, 0, st, body)
+			_ = s.writeResponse(stream, requestID, st, body)
 		}
 	}()
 
-	method, database, requestID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
+	method, database, reqID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
 	if err != nil {
 		slog.Debug("quic: failed to read request", "error", err)
 		return
 	}
+	requestID = reqID
 
 	start := time.Now()
 
@@ -1296,6 +1318,14 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	if isWatchMethod(method) {
 		s.handleWatchStream(ctx, stream, requestID, method == watchPrefixMethodKey, payload)
 		s.logRequest(method, requestID, wire.StatusOK, start)
+		return
+	}
+
+	// A module's server-streaming method writes its messages as frames on
+	// this same stream, in order, and ends the call itself.
+	if streamHandler, ok := s.streamHandlers[method]; ok {
+		st := streamHandler(ctx, stream, requestID, payload)
+		s.logRequest(method, requestID, st, start)
 		return
 	}
 

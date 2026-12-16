@@ -225,6 +225,11 @@ type Server struct {
 	routeOwners       map[string]string
 	registeringModule string
 
+	// derivedRoutes are the REST routes derived from modules' gRPC
+	// registrations (registerModuleRPCRoutes), checked once every built-in
+	// has registered by assertNoDerivedRouteOverlaps. Construction-time only.
+	derivedRoutes []derivedModuleRoute
+
 	// router is the top-level chi router carrying every route natively:
 	// capability-module routes (ServiceModule.RegisterHTTP) are registered
 	// first, then qrdb's own built-in routes. NotFound falls through to the
@@ -274,6 +279,7 @@ type Server struct {
 	clusterJoinAdvertiser clusterenroll.FeatureAdvertiser
 
 	webUI       http.Handler      // optional embedded web UI file server
+	webUIPublic bool              // WithPublicWebUIBootstrap: the web UI's page and assets load without a credential
 	auditLogger audit.AuditLogger // optional compliance-grade audit logger
 
 	// replicatedAudit is the cluster-wide, per-tenant-opt-in replicated audit
@@ -1007,8 +1013,28 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 // WithWebUI attaches an http.Handler that serves embedded web UI static
 // files. When set, any request that does not match an API route is forwarded
 // to this handler. The handler should serve index.html for SPA fallback.
+//
+// The fallback sits behind authentication like any other request: a caller
+// without a credential gets 401. Only WithPublicWebUIBootstrap makes the
+// page and its assets public, and only for the handler set before it:
+// options apply in order, and WithWebUI clears an earlier
+// WithPublicWebUIBootstrap, so a handler that replaces the bundled one stays
+// behind authentication.
 func WithWebUI(h http.Handler) ServerOption {
-	return func(s *Server) { s.webUI = h }
+	return func(s *Server) {
+		s.webUI = h
+		s.webUIPublic = false
+	}
+}
+
+// WithPublicWebUIBootstrap makes the web UI's page ("/", "/index.html"), icon
+// and bundle assets ("/assets/*") public routes for GET and HEAD, so a browser
+// without a credential loads the app and reaches invitation redemption from
+// it. It is for the bundled web UI only (qrdbd), whose files are static and
+// identical for every caller; a custom WithWebUI handler stays behind
+// authentication. It has no effect without WithWebUI.
+func WithPublicWebUIBootstrap() ServerOption {
+	return func(s *Server) { s.webUIPublic = true }
 }
 
 // WithAuditLogger attaches a compliance-grade AuditLogger to the REST server.
@@ -1275,17 +1301,37 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 			}
 		}
 		s.registeringModule = m.Name()
-		reg := apimodule.NewHTTPRegistrar(r, routeFn, s.public, optionalFn)
+		// A module that registers no REST route of its own is served over
+		// REST from its gRPC registration (module-rest-derivation, #2355).
+		ownRoutes := 0
+		countedRoute := func(method, pattern string, perm permission.Permission, h http.HandlerFunc) {
+			ownRoutes++
+			routeFn(method, pattern, perm, h)
+		}
+		countedPublic := func(method, pattern string, h http.HandlerFunc) {
+			ownRoutes++
+			s.public(method, pattern, h)
+		}
+		countedOptional := func(method, pattern string, h http.HandlerFunc) {
+			ownRoutes++
+			optionalFn(method, pattern, h)
+		}
+		reg := apimodule.NewHTTPRegistrar(r, countedRoute, countedPublic, countedOptional)
 		m.RegisterHTTP(reg)
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
 		directRoutes[m.Name()] = reg.DirectRoutes()
+		if ownRoutes == 0 && len(directRoutes[m.Name()]) == 0 {
+			s.registerModuleRPCRoutes(m, routeFn)
+		}
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
+	s.registerWebUIBootstrap()
 	s.registerWebTransport()
 	s.assertNoDirectRouteCollisions(directRoutes)
+	s.assertNoDerivedRouteOverlaps()
 
 	// Requests matching no route fall through to the embedded web UI when
 	// configured (SPA fallback), otherwise 404.
@@ -1879,6 +1925,57 @@ func (s *Server) routeIf(enabled bool, method, pattern string, perm permission.P
 	s.recordStaticRoute(method, pattern, h)
 }
 
+// registerWebUIBootstrap registers the GET and HEAD routes that load the
+// embedded web UI -- its page and the bundle's hashed assets -- as public
+// routes, when a web UI is configured with WithPublicWebUIBootstrap (the
+// bundled UI). They are public so a browser without a client certificate or
+// session can load the app and reach invitation redemption (the no-login
+// verb) from it; every API route still authenticates. A public route skips
+// authentication entirely, so a request that does present a credential is
+// served anonymous here: the files are static and identical for every
+// caller, and the app's API calls authenticate on their own routes. Each
+// path is spelled as a literal so test/buildgates' public-surface gate sees
+// and reviews it. Without the opt-in none of them is registered: a custom
+// WithWebUI handler is reached only through the authenticated not-found
+// fallback, and without a web UI "/" stays an authenticated 404. A route a
+// capability module already registered stays the module's.
+func (s *Server) registerWebUIBootstrap() {
+	if s.webUI == nil || !s.webUIPublic {
+		return
+	}
+	if s.webUIRouteFree(http.MethodGet, "/") {
+		s.public(http.MethodGet, "/", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/") {
+		s.public(http.MethodHead, "/", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/index.html") {
+		s.public(http.MethodGet, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/index.html") {
+		s.public(http.MethodHead, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/favicon.ico") {
+		s.public(http.MethodGet, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/favicon.ico") {
+		s.public(http.MethodHead, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/assets/*") {
+		s.public(http.MethodGet, "/assets/*", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/assets/*") {
+		s.public(http.MethodHead, "/assets/*", s.webUI.ServeHTTP)
+	}
+}
+
+// webUIRouteFree reports whether no route is registered yet for method and
+// pattern.
+func (s *Server) webUIRouteFree(method, pattern string) bool {
+	_, taken := s.routeOwners[authmw.RESTRouteKey(method, pattern)]
+	return !taken
+}
+
 // public registers a route that is reachable WITHOUT authentication. The
 // route must also be on RESTMiddleware's pre-authentication exact-path
 // allowlist; the registry marker makes the exemption explicit for the
@@ -2155,6 +2252,7 @@ func (s *Server) registerRoutes() {
 	s.routeIf(adminOn, http.MethodGet, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleGetNodeCompaction)
 	s.routeIf(adminOn, http.MethodPut, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleSetNodeCompaction)
 	s.routeIf(adminOn, http.MethodGet, "/admin/state-hashes", permission.AdminStateHash, s.handleGetStateHashes)
+	s.routeIf(adminOn, http.MethodPost, "/admin/features/withdraw", permission.AdminFeatureWithdraw, s.handleWithdrawFeature)
 
 	// Admin per-shard path-param routes (always attached; the handler
 	// nil-checks the admin service).
@@ -2768,6 +2866,11 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions", permission.CredentialsListVersions, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions/{version}", permission.CredentialsRetrieveVersion, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/value", permission.CredentialsRetrieve, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/soft-delete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/undelete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/destroy", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPut, "/v1/credentials/{name}/metadata", permission.CredentialsStore, s.handleCredentialByPath)
+	s.route(http.MethodGet, "/v1/credentials/{name}/describe", permission.CredentialsListVersions, s.handleCredentialByPath)
 
 	// Tenant DEK keyring routes. Every route acts on the caller's own tenant.
 	dekOn := s.dekSvc != nil
