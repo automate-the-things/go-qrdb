@@ -140,11 +140,6 @@ type BaseModule = apimodule.BaseModule
 // chi.Router.
 type ModuleHTTPRegistrar = apimodule.HTTPRegistrar
 
-// ModuleMCPToolPermissioner is the optional ServiceModule extension through
-// which a module declares its MCP tools' permissions, admitting them into
-// the unified server's single MCP authorization path.
-type ModuleMCPToolPermissioner = apimodule.MCPToolPermissioner
-
 // ModuleGRPCPublicMethodLister is the optional ServiceModule extension
 // through which a module declares which of its gRPC methods (registered via
 // RegisterGRPC) must be reachable without authentication, admitting them
