@@ -300,6 +300,18 @@ func TestITTagHashesITTags(t *testing.T) {
 	}
 }
 
+// TestITTagSeparatesTagLists pins #2513: IT_TAGS and IT_HARNESS_TAGS are
+// separate build arguments, so moving a tag from the end of one list to the
+// start of the other must name a new image.
+func TestITTagSeparatesTagLists(t *testing.T) {
+	root := repoRoot(t)
+	a := makeOutput(t, root, "it-hash", "IT_TAGS=a qrdb_etcd", "IT_HARNESS_TAGS=b")
+	b := makeOutput(t, root, "it-hash", "IT_TAGS=a", "IT_HARNESS_TAGS=qrdb_etcd b")
+	if a == "" || a == b {
+		t.Errorf("make it-hash gives %q and %q when qrdb_etcd moves from IT_TAGS to IT_HARNESS_TAGS, want two hashes", a, b)
+	}
+}
+
 func TestIntegrationGocacheSeededFromImage(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), composeFile))
 	if err != nil {
