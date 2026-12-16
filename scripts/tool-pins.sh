@@ -14,18 +14,23 @@ GOSEC_VERSION=v2.30.0
 # gosec is built against this x/tools: the v0.49.0 its go.mod names cannot read
 # the export data (version 5) Go 1.27 writes, so every import fails to type-check.
 XTOOLS_VERSION=v0.52.0
-# gosec is built against this x/net too: the version its go.mod names carries
-# fixed vulnerabilities the toolchain image's trivy gate rejects (DS-11199).
-XNET_VERSION=v0.62.0
+# gosec, buf and trivy are built against this x/net too: the versions their
+# go.mods name carry fixed vulnerabilities the toolchain image's trivy gate
+# rejects (DS-11199, #2556).
+XNET_VERSION=v0.65.0
 GOVULNCHECK_VERSION=v1.8.0
 # buf runs make check-proto-breaking; installed by go install, never a module dependency.
 BUF_VERSION=v1.75.0
 
-# trivy: the binary is copied out of upstream's official image. Its multi-arch
-# index digest is the integrity pin (it replaced the release-archive sha256s),
-# and the build checks the binary reports TRIVY_VERSION.
+# trivy: the images build it from source at TRIVY_VERSION, in a throwaway
+# module with GO_IMAGE's Go and XNET_VERSION, and check the binary reports
+# TRIVY_VERSION. Upstream's release binary (and so its official image) is built
+# with an older Go and x/net that carry fixed HIGH CVEs, which the toolchain
+# image's own trivy gate rejects, and no release with them fixed exists (#2556).
+# TRIVY_IMAGE, the official image by multi-arch index digest, stays pinned for
+# the scans.yml and nightly.yml jobs that still run it.
 # Upstream's trivy_0.77.0_checksums.txt, recorded so a reader can cross-check a
-# release tarball against the image; go-qrdb never downloads the tarball:
+# release tarball; go-qrdb never downloads the tarball:
 #   trivy_0.77.0_Linux-64bit.tar.gz  c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 #   trivy_0.77.0_Linux-ARM64.tar.gz  fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 TRIVY_VERSION=v0.77.0

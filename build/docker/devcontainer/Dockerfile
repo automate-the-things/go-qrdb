@@ -1,8 +1,6 @@
 # go-qrdb CI image: one Dockerfile, the shipped stages built from base.
 
 ARG GO_IMAGE
-# The official Trivy image by digest (scripts/tool-pins.sh).
-ARG TRIVY_IMAGE
 # Build-time module and tool downloads go through the Go proxy chain in the
 # goproxy BuildKit secret (DS-11899; `make` passes GO_BUILD_PROXY, else
 # GOPROXY), mounted only in the RUNs that fetch and exported for that RUN
@@ -12,14 +10,13 @@ ARG TRIVY_IMAGE
 # (dependency-resolution.md, "No direct fetch, anywhere").
 
 # ---------------------------------------------------------------------------
-FROM ${TRIVY_IMAGE} AS trivy
-
-# ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
 # buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
+# trivy builds from source the same way, with this image's Go and XNET_VERSION: its release binary
+# carries a Go and an x/net with fixed HIGH CVEs this image's own trivy gate rejects (#2556).
 RUN --mount=type=secret,id=goproxy \
     set -eu; \
     GOPROXY=https://proxy.golang.org; \
@@ -38,9 +35,12 @@ RUN --mount=type=secret,id=goproxy \
       go mod init buf-build; \
       go get "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}" "golang.org/x/net@${XNET_VERSION}"; \
       go install github.com/bufbuild/buf/cmd/buf; \
+      cd /; rm -rf "$d" ); \
+    ( d="$(mktemp -d)"; cd "$d"; \
+      go mod init trivy-build; \
+      go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}" "golang.org/x/net@${XNET_VERSION}"; \
+      go install -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy; \
       cd /; rm -rf "$d" )
-# trivy comes from its official image, pinned by digest.
-COPY --from=trivy /usr/local/bin/trivy /out/trivy
 COPY scripts/check-trivy-version.sh /tmp/check-trivy-version.sh
 RUN set -eu; \
     . /tmp/tool-pins.sh; \
@@ -304,7 +304,7 @@ RUN --mount=type=secret,id=devcache_apt --mount=type=secret,id=devcache_npm \
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 ARG GOSEC_VERSION=v2.30.0
 ARG XTOOLS_VERSION=v0.52.0
-ARG XNET_VERSION=v0.62.0
+ARG XNET_VERSION=v0.65.0
 ARG GOVULNCHECK_VERSION=v1.8.0
 ARG BUF_VERSION=v1.75.0
 ARG TRIVY_VERSION=v0.77.0
@@ -336,6 +336,8 @@ RUN set -eu; \
 
 # gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
 # buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
+# trivy builds from source the same way, with this image's Go and XNET_VERSION: its release binary
+# carries a Go and an x/net with fixed HIGH CVEs this image's own trivy gate rejects (#2556).
 RUN for i in 1 2 3; do \
         go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION} && \
         ( d="$(mktemp -d)" && cd "$d" && \
@@ -349,13 +351,17 @@ RUN for i in 1 2 3; do \
           go get "github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
           go install github.com/bufbuild/buf/cmd/buf && \
           cd / && rm -rf "$d" ) && \
+        ( d="$(mktemp -d)" && cd "$d" && \
+          go mod init trivy-build && \
+          go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
+          go install -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy && \
+          cd / && rm -rf "$d" ) && \
         go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
         go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest && \
         exit 0; \
         echo "tool install attempt $i failed; retrying"; sleep 10; \
     done; \
     echo "tool install failed after 3 attempts"; exit 1
-COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 
 # Every scanner `make security` runs must be present at its pinned version.
 COPY scripts/require-tool.sh /usr/local/bin/require-tool.sh
@@ -457,7 +463,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 ARG GOSEC_VERSION=v2.30.0
 ARG XTOOLS_VERSION=v0.52.0
-ARG XNET_VERSION=v0.62.0
+ARG XNET_VERSION=v0.65.0
 ARG GOVULNCHECK_VERSION=v1.8.0
 ARG BUF_VERSION=v1.75.0
 
