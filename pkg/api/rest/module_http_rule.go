@@ -699,6 +699,11 @@ func (b moduleRESTBinding) encodeResponse(msg proto.Message) ([]byte, error) {
 		return nil, fmt.Errorf("module method %s: encode response field %s: %w", b.FullMethod, b.responseBody.Name(), err)
 	}
 	field, ok := fields[b.responseBody.JSONName()]
+	if !ok && b.responseBody.ContainingOneof() != nil && !m.Has(b.responseBody) {
+		// EmitUnpopulated omits an unselected oneof member: the response
+		// selected another member, or none, so the projection is absent.
+		return []byte("null"), nil
+	}
 	if !ok {
 		return nil, fmt.Errorf("module method %s: encode response field %s: field missing from the encoded message", b.FullMethod, b.responseBody.Name())
 	}

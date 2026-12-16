@@ -120,7 +120,9 @@ func ruleTestService(t *testing.T, rules map[string]*annotations.HttpRule) proto
 			{Name: proto.String("Resp"), Field: []*descriptorpb.FieldDescriptorProto{
 				ruleField("widget", 1, msg, ".widget.v1.Widget", false),
 				ruleField("total", 2, i32, "", false),
-			}},
+				ruleOneofField(ruleField("label", 3, str, "", false)),
+				ruleOneofField(ruleField("found", 4, msg, ".widget.v1.Widget", false)),
+			}, OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("outcome")}}},
 		},
 		Service: []*descriptorpb.ServiceDescriptorProto{svc},
 	}
@@ -301,6 +303,34 @@ func TestModuleRESTRule_BodyFieldAndResponseBody(t *testing.T) {
 	whole, err := mustBindings(t, ruleTestMethod(t, nil))[0].encodeResponse(resp)
 	if err != nil || strings.ReplaceAll(string(whole), " ", "") != `{"widget":{"displayName":"Big"},"total":3}` {
 		t.Fatalf("default response = %s, err %v; want the whole message", whole, err)
+	}
+}
+
+func TestModuleRESTRule_ResponseBodyOneofMember(t *testing.T) {
+	for _, tc := range []struct {
+		field, resp, want string
+	}{
+		{"label", `{"label":"hi"}`, `"hi"`},
+		{"label", `{"label":""}`, `""`},
+		{"label", `{"found":{"displayName":"w"}}`, `null`},
+		{"label", `{}`, `null`},
+		{"found", `{"found":{"displayName":"w"}}`, `{"displayName":"w"}`},
+		{"found", `{"found":{}}`, `{"displayName":""}`},
+		{"found", `{"label":"hi"}`, `null`},
+	} {
+		md := ruleTestMethod(t, &annotations.HttpRule{
+			Pattern:      &annotations.HttpRule_Get{Get: "/v1/widgets/{id}"},
+			ResponseBody: tc.field,
+		})
+		b := mustBindings(t, md)[0]
+		resp := dynamicpb.NewMessage(md.Output())
+		if err := protojson.Unmarshal([]byte(tc.resp), resp); err != nil {
+			t.Fatal(err)
+		}
+		out, err := b.encodeResponse(resp)
+		if err != nil || strings.ReplaceAll(string(out), " ", "") != tc.want {
+			t.Fatalf("response_body %s of %s = %s, err %v; want %s", tc.field, tc.resp, out, err, tc.want)
+		}
 	}
 }
 
