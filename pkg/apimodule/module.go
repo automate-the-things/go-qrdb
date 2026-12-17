@@ -143,7 +143,11 @@ type ServiceModule interface {
 
 	// RegisterGRPC attaches the module's gRPC service(s) to the shared server by
 	// calling the module's own generated pb.Register<X>Server(reg, impl). Invoked
-\1	// service: its input schema from the request message descriptor, its
+	// once per gRPC-wire transport (gRPC and unix), once more by the QUIC
+	// server, which projects every unary method onto its frame protocol (see
+	// RegisterQUIC), once more by the MCP server, which derives one tool per
+	// unary method from the registered
+	// service: its input schema from the request message descriptor, its
 	// permission from the method's (qrdb.v1.permission) option, and once more
 	// by the REST server, which derives each unary method's routes from its
 	// google.api.http rule, or POST /<package.Service>/<Method> without one,
