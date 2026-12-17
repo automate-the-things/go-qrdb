@@ -809,6 +809,12 @@ committed meanwhile is kept rather than refused.
   with the principal and the target tenant, and an admitted read whose record
   cannot be written is refused. There is no cross-tenant create, update or
   delete of a role or user.
+- **An auth-off caller is the system tenant.** With authentication disabled,
+  a request runs as the `system` tenant, so its role and user create and list
+  calls name no tenant (or name `system`): the record lands in, and is listed
+  from, the system tenant. A body or query naming any other tenant,
+  `default` included, is refused with `CrossTenantDeniedError` (403), as it
+  is for every caller (#2113).
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
@@ -1453,18 +1459,24 @@ refuses a namespace create from a caller acting as the system tenant
 (`service.WithClusterIsolationPolicyReader`). Nothing else reads the policy:
 authorization does not consult the effective policy.
 
+**Built: the system tenant has no lift into another tenant's IAM records.**
+`tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant
+that differs from the caller's, for a system-tenant caller as for any other,
+with `tenant.CrossTenantDeniedError` (HTTP 403). The role and user routing
+services (`pkg/role/routing.go`, `pkg/user/routing.go`) resolve every create,
+read and list through it, and `user.NormalizeRoleBindings` refuses a binding
+that names a tenant other than the holder's. A request with authentication
+off runs as the system tenant: to create or list roles and users it omits
+`tenant_id`, or names `system`. Naming any other tenant, `default` included,
+is refused (#2113). The one way across is the system admin's read-only
+`roles:*:cross` and `users:*:cross` path described under
+[Strict tenant isolation](#strict-tenant-isolation--design).
+
 **Not built: the rest of the design.**
 
 - **`ScopeSelf` loses its system lift.** The system tenant would be confined
   to its own tenant like every other, and `permission.ScopeSelfStrict` would
   fold into `ScopeSelf`.
-- **`tenant.EffectiveTenant` stops honouring a requested tenant from a
-  system-tenant caller**, refusing with `tenant.CrossTenantDeniedError` unless
-  the operation is cross-scope. `tenant.OwnTenant` (`sdk.OwnTenant`) already
-  gives a caller this rule: it is `EffectiveTenant` with no system-tenant
-  exception, a second function rather than a flag.
-- **Role bindings name the holder's own tenant only.** The system-tenant
-  exception in `user.NormalizeRoleBindings` would be removed.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
   system-tenant records (registry, placement, pools, membership, node
   barriers, the platform audit trail) and are unaffected by the policy. The

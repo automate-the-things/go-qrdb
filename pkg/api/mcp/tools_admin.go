@@ -122,6 +122,11 @@ func adminTools(adminSvc service.AdminServicer) []serverTool {
 			Handler: handleStateHashes(adminSvc),
 		},
 		{
+			Tool:    toolFeatureWithdraw(),
+			Perm:    permission.AdminFeatureWithdraw,
+			Handler: handleFeatureWithdraw(adminSvc),
+		},
+		{
 			Tool:    toolMintJoinToken(),
 			Perm:    permission.ClusterJoinToken,
 			Handler: handleMintJoinToken(adminSvc),

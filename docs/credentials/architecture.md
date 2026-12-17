@@ -312,7 +312,7 @@ A tenant's store is refused, never substituted, in four cases:
 
 | Tenant | Result |
 |---|---|
-| On the shared system barrier (`prefix` isolation) | `CapabilityUnsupportedError`: the tenant has no dedicated barrier to keep a credential store under |
+| On the shared system barrier (`prefix` isolation) | `NoTenantCredentialStoreError` (FailedPrecondition): the tenant has no dedicated barrier to keep a credential store under |
 | With a dedicated barrier that is sealed | `BarrierSealedError` |
 | On a node with no barrier registry bound | `CapabilityUnsupportedError`: tenant credential stores are not bound |
 | On a node whose tenant home stores are not attached yet | `CapabilityUnsupportedError`: tenant home stores are not attached; the node-local barrier is never used as the store instead |
