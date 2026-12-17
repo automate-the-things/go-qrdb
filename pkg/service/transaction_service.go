@@ -425,7 +425,8 @@ func encodeServiceOp(op Op) ([]byte, error) {
 // invalid value -- fails closed with UnsupportedTransactionOpError rather
 // than silently defaulting to a write, which would otherwise let a caller's
 // request corrupt the target key with an empty-value put. With ext set, the
-// op may be a nested transaction and may carry the prev_kv flag.
+// op may be a nested transaction and may carry the prev_kv flag, and a
+// read the count_only flag.
 //
 // An empty key is refused here, before anything is proposed: no state machine
 // can store one, and refusing at the proposer is the early answer to the
@@ -459,10 +460,17 @@ func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 	default:
 		encoded, err = protocol.EncodeOp(protocolOp, op.Key, op.Value, op.RangeEnd, op.LeaseID)
 	}
-	if err != nil || !ext || !op.PrevKV {
+	if err != nil || !ext {
 		return encoded, err
 	}
-	return protocol.EncodeOpExt(encoded, protocol.OpFlagPrevKV), nil
+	var flags byte
+	if op.PrevKV {
+		flags |= protocol.OpFlagPrevKV
+	}
+	if op.CountOnly && (op.Type == OpGet || op.Type == OpRange) {
+		flags |= protocol.OpFlagCountOnly
+	}
+	return protocol.EncodeOpExt(encoded, flags), nil
 }
 
 // encodeTxnParts encodes a transaction's compares and branches, in the
@@ -538,8 +546,9 @@ func (s *TransactionService) extended(compares []Compare, successOps, failureOps
 // txnShape is what a transaction's compares and ops, nested ones included,
 // use.
 type txnShape struct {
-	// ext: a range or lease compare, a prev_kv, a ranged delete or a
-	// nested transaction, which only the extended format carries.
+	// ext: a range or lease compare, a prev_kv, a count-only read, a
+	// ranged delete or a nested transaction, which only the extended
+	// format carries.
 	ext bool
 	// del: a delete.
 	del bool
@@ -554,7 +563,7 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 	}
 	for _, ops := range opSets {
 		for _, op := range ops {
-			if op.PrevKV {
+			if op.PrevKV || (op.CountOnly && (op.Type == OpGet || op.Type == OpRange)) {
 				shape.ext = true
 			}
 			switch op.Type {

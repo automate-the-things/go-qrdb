@@ -19,6 +19,8 @@ package etcd
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -371,7 +373,6 @@ func TestTxnRequests_RangeSortBoundsLimit(t *testing.T) {
 	}
 }
 
-
 // An ascending key range inside a Txn answers in bytewise key order, as
 // Range does, whatever order the store visits keys of unequal length in:
 // with p/b and p/aa, the first key of a limit-1 range is p/aa.
@@ -397,6 +398,30 @@ func TestTxnRequests_RangeAscendUnequalKeyLengths(t *testing.T) {
 	}
 }
 
+// A count-only range inside a Txn answers the count of keys whose values
+// together pass the 4 MiB reply bound, as a standalone count-only Range
+// does, and the Txn's put is written.
+func TestTxnRequests_RangeCountOnlyOverReplyBound(t *testing.T) {
+	s := newTxnStack(t)
+	big := strings.Repeat("x", 1<<20)
+	for i := 0; i < 5; i++ {
+		s.put(t, fmt.Sprintf("c/%d", i), big)
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("c/"), RangeEnd: []byte("c0"), CountOnly: true}),
+		{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("written"), Value: []byte("v")}}},
+	}})
+	rr := resp.Responses[0].GetResponseRange()
+	if rr.Count != 5 || len(rr.Kvs) != 0 {
+		t.Fatalf("count-only range = count %d, %d kvs; want count 5, no kvs", rr.Count, len(rr.Kvs))
+	}
+	got := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("written")}),
+	}})
+	if kvs := got.Responses[0].GetResponseRange().Kvs; len(kvs) != 1 || string(kvs[0].Value) != "v" {
+		t.Fatalf("written = %v, want v", kvs)
+	}
+}
 
 // hookedMVCC runs after once a GetRevision of key has answered, before the
 // Txn that read it is proposed: a deterministic write between the read and
