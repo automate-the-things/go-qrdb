@@ -4809,9 +4809,22 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// node's identity recorded as admitted whenever it holds a cluster CA
 	// key (its own Key A, or a WithClusterCAKeyProvider provider), and, with
 	// cluster_join.enabled, the join listener and the join-token verb bound
-	// to one store. Started once for the node's life.
+	// to one store. Started once for the node's life. A join this call
+	// starts is stopped when the boot fails after it (a refused method rule
+	// at srv.Start, say), so its listener does not keep its port for the
+	// life of the process (#2632).
+	joinBefore := n.clusterJoin
 	if err := n.startClusterJoin(ctx, svcNode, cfg, standalone); err != nil {
 		return err
+	}
+	wired := false
+	if cj := n.clusterJoin; cj != nil && cj != joinBefore {
+		defer func() {
+			if !wired {
+				cj.Stop()
+				n.clusterJoin = joinBefore
+			}
+		}()
 	}
 
 	// The node's long-lived watchers (Key B cache eviction, undone tenant
@@ -4875,7 +4888,6 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// below stops it before its caller closes that storage.
 	n.startTrustPoolRefresh(pool)
 	n.trustPool.Store(pool)
-	wired := false
 	defer func() {
 		if !wired {
 			n.stopTrustPool()
