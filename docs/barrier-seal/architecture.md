@@ -25,8 +25,8 @@ go-quicraft/pkg/seal/          Interfaces + go-enclave protected memory + minima
         ↑
 go-qrdb/pkg/seal/              StorageBarrier: multi-tenant, storage wrapping, recovery, root tokens,
                                share exchange, StrategyRegistry (Software + None pre-registered)
-go-qrdb/pkg/keydelivery/       Node-to-node HPKE envelope over mTLS (no tenant key)
-go-qrdb/pkg/clusterkeys/       Node-identity and peer-authentication for key delivery
+go-qrdb/pkg/keydelivery/       HPKE envelope and suites (ceremony share envelopes; no tenant key)
+go-qrdb/pkg/clusterkeys/       Node-identity and peer-authentication (no key route)
 go-qrdb/pkg/clusterseal/       Replicated seal records, per-node enforcement, the serving lease
         ↑
 go-xkms/pkg/seal/              Hardware strategies (TPM2, PKCS#11, AWS KMS, GCP KMS, Azure KV, Vault)
@@ -256,10 +256,10 @@ qrdb uses a **per-node-independent key model** (not a shared cluster-wide DEK):
   ([Per-node barrier keys](#per-node-barrier-keys)). Every other strategy does the same: each
   serving node keys itself from the barrier owner's signed init statement, and no root key or
   sealed blob crosses nodes.
-- **Key plane**: `pkg/keydelivery/` implements a node-to-node HPKE envelope (it carries no tenant
-  root key; the receiver refuses every envelope at its mode dispatch until verifier delivery is
-  built) over the cluster mTLS control plane, with HPKE encryption to bind the payload to the recipient
-  node's certificate. `pkg/clusterkeys/` handles node-identity authentication — chain validity, the
+- **Key plane**: `pkg/keydelivery/` implements the HPKE envelope and suites the ceremony share
+  envelopes use. No route carries it between nodes: `POST /v1/cluster/keydelivery` and
+  `GET /v1/cluster/nodekey` are removed, and each node makes its own tenant barrier key from the
+  barrier owner's signed init statement. `pkg/clusterkeys/` handles node-identity authentication — chain validity, the
   node SPIFFE SAN, the placement gate, and **certificate revocation**, on both the receiving and the
   sending side. It does not authenticate the recipient by measured state: a deployment that requires
   attestation uses a `KeyRef` strategy whose key is released on evidence, and the SPEC row
@@ -1514,7 +1514,7 @@ changes how it is resolved and recorded:
 - **No new Raft opcode.** Statements use `OpGuarded`, and the first admin
   uses guarded writes.
 - **`per-node-barrier-keys`** is activation-based, like `cluster-seal`.
-  - A binary without it would wait for a key delivery that never comes.
+  - A binary without it would never key itself from the init statement.
   - Until activation, creating an isolated tenant on a cluster of more than one
     member is refused with `NotActiveError` (503). A single-member cluster
     activates at once.
@@ -1532,11 +1532,14 @@ sender and the lifecycle key sender, the `keydelivery.ModeSelfManaged` mode
 and the receiver's import handler for it, the sealed-blob
 export and import and `BarrierRegistry`'s import path in `pkg/seal`, and the
 database service's distributor, its key step in `inviteReplicas` and the
-rebalance deliverer. *Not implemented:* every row below is still in the code.
+rebalance deliverer. The `/v1/cluster/keydelivery` and `/v1/cluster/nodekey`
+routes, their receiver and sender, `rest.WithClusterKeyReceiver`,
+`server.WithClusterKeyReceiver` and `node.WithKeyDeliveryDecrypter` are deleted
+too: each node makes its own key, and `pkg/clusterkeys` keeps only node
+identity. *Not implemented:* every row below is still in the code.
 
 | Where | What |
 |---|---|
-| `pkg/clusterkeys` | The `/v1/cluster/keydelivery` and `/v1/cluster/nodekey` routes, which now refuse every envelope at the mode dispatch until verifier delivery registers a mode. The package keeps node identity and the HPKE envelope. |
 | `sdk/go/node` | `WithSealStrategy` (§11). |
 | `pkg/clustermig` | the tenant arm, tenant `NodeMigrationStatus`, the tenant credential files (`seal.migration_credentials_dir`). |
 

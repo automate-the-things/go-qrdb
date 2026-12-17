@@ -52,7 +52,6 @@ remaining gap, listed under [Open gaps](#open-gaps).
 | Per-tenant signing (login CA Key B) | `cakey.ProviderFactory` (`sdk.CAKeyProviderFactory`) | `WithCertKeyProviderFactory` on `pkg/server` and `sdk/go/node`, forwarded in both boot paths | Y | none. Mutually exclusive with `WithCertProvider`, which replaces the login CA the factory keys: a node given both fails to build with `CertProviderConflictError`. |
 | Holder signing (share claims) | `ceremony.SignShareClaim(crypto.Signer, ...)` | caller supplies the signer | Y | none |
 | Holder envelope decryption | `keydelivery.Decrypter` (`hpke.PrivateKey`); `keydelivery.NewDecrypter` over an `ecdh.KeyExchanger` (and a `crypto.Decapsulator` for the hybrid KEM) | caller: `ShareEnvelope.Open(keydelivery.Decrypter)` | Y | none. A device-held key opens through `keydelivery.NewDecrypter`, which sends the key agreement to the device; `OpenWithKey` remains the software path. |
-| Node key delivery (HPKE receiver) | `keydelivery.NewReceiver(keydelivery.Decrypter, nodeID, ...)` | `WithKeyDeliveryDecrypter`; `RaftTenantClusterConfig.Decrypter` | Y | none. The receiver opens through the decrypter, which must be the DHKEM(P-256) key of the node's mTLS certificate; a mismatch turns the key plane off. Unset, the default composition converts the node's software key. |
 | Seal strategy (system barrier) | `seal.SealingStrategy`, resolved through `seal.NewSystemStrategyRegistry` | `node.WithSealStrategy` (registered under its ID); `server.WithStrategyRegistry` | Y | none. Both boot paths resolve the system barrier's strategies through the registry. |
 | Seal strategy registry (system, tenant and database barriers) | `seal.StrategyRegistry` | `server.WithStrategyRegistry`, passed as a node server option; `Infra.StrategyRegistry` | Y | none. `sdk/go/node` overlays it on the system barrier's software strategies; `pkg/database` resolves per-database barriers through it, and `pkg/tenant` through the default `BarrierKeyProvider` over it (next row). |
 | Tenant barrier key (per node) | `seal.BarrierKeyProvider`: asked with a `BarrierKeyRequest` (barrier, node, strategy, opaque `KeyRef`, epoch), it returns the `SealingStrategy` plus the `CredentialKind` and `Custody` it declares | `server.WithBarrierKeyProvider`, passed as a node server option; `Infra.BarrierKeyProvider` | Y | none. An injected provider wins; otherwise `seal.NewBarrierKeyProvider` resolves over the `StrategyRegistry`. qrdb never parses a `KeyRef`. |
@@ -125,15 +124,16 @@ remaining gap, listed under [Open gaps](#open-gaps).
   refuse the option with `statemachine.ReplicaStorageNotApplicableError`
   rather than ignore it. `WithStorageFactory` reaches only the standalone
   data plane.
-- **`keydelivery.Decrypter`** is the HPKE receive seam. The receiver and
-  `ShareEnvelope.Open` open through it, so a device that performs the key
-  agreement never exposes the private key. `WithClock` on the receiver anchors
-  its freshness window and replay guard to the node's clock.
+- **`keydelivery.Decrypter`** is the HPKE receive seam. `ShareEnvelope.Open`
+  opens through it, so a device that performs the key agreement never exposes
+  the private key. No node key delivery seam remains: no barrier key travels
+  between nodes, each node makes its own, so `WithKeyDeliveryDecrypter` and
+  `RaftTenantClusterConfig.Decrypter` are removed.
 
 ### The clock
 
 `clock.Clock` is threaded through the lessor (lease time and its expiry
-sweeper), the key-delivery receiver (freshness and replay window), invitation
+sweeper), invitation
 expiry, the token buckets behind the redeem and holder-act limiters, the SO PIN
 lockout over the node's seal store (`pin.WithLockoutClock`: its backoffs,
 aggregate window and stale-counter eviction), and a share holder's claim
