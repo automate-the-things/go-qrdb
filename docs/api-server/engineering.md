@@ -249,9 +249,16 @@ field, as protojson. Each route is registered under the method's
 `PublicGRPCMethods()`. A request that does not fit its rule answers 400 and
 never reaches the handler; a gRPC status the handler returns answers the
 HTTP status of its class, with its `ErrorInfo` and `RetryInfo` details.
-A module with REST routes of its own keeps them as its REST surface and gets
-no derived route. Streaming methods get no route. So a method with
-no REST code is reachable over REST and denied without its permission.
+Each binding is derived on its own: a route the module registers itself
+(`Handle`, `HandlePublic`, `HandleOptional` or a direct route) on the same
+HTTP method and pattern, path-variable names aside, takes precedence over
+that binding alone, and the method's other bindings and the module's other
+methods keep their derived routes. A module-RPC error answer carries its
+`ErrorInfo` reason as `code`; one from a domain other than qrdb's carries
+that `domain` too, and one with no domain carries no `code`, so the REST
+replica forwarder acts only on qrdb's own `NOT_A_REPLICA`, as the gRPC
+forwarder does. Streaming methods get no route. So a method with no REST
+code is reachable over REST and denied without its permission.
 
 Optional extensions:
 
@@ -344,7 +351,9 @@ request.
 - **A unary `RegisterGRPC` method with no `(qrdb.v1.permission)` option that
   is not in `PublicGRPCMethods()` fails MCP server construction**, as it fails
   QUIC; so does a derived tool name another tool already holds.
-- **The same method gets no derived REST route** (logged). A service whose
+- **The same method fails REST server construction**
+  (`*rest.ModuleMethodDescriptorError`), so a REST-only deployment never
+  starts with the endpoint missing. A service whose
   descriptor is not in the protobuf registry, a `google.api.http` rule the
   server cannot serve, and a derived route that another module or a built-in
   holds or overlaps fail REST server construction
