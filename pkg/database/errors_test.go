@@ -838,7 +838,6 @@ func TestSingleWriterBackendError_Message(t *testing.T) {
 	}
 }
 
-
 // TestUnmigratedDatabasesError_Message pins the refusal to what the upgrade
 // page says: nothing is migrated, nothing was changed, and the way on is an
 // export with the old build or an empty data directory.
