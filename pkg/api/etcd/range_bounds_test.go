@@ -24,10 +24,38 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 
+	kv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
+
+// TestTxnRangeResponse_KeyOrderBeforeLimit: a Txn range op answers in key
+// order, as Range does, whatever order the transaction's read returned the
+// keys in, and its limit keeps the first keys of that order.
+func TestTxnRangeResponse_KeyOrderBeforeLimit(t *testing.T) {
+	read := service.OpResponse{Count: 4, Kvs: []*kv.KeyValue{
+		{Key: []byte("s")}, {Key: []byte("\xff")}, {Key: []byte("a")}, {Key: []byte("\x00z")},
+	}}
+	keys := func(resp *pb.RangeResponse) []string {
+		out := make([]string, 0, len(resp.Kvs))
+		for _, kv := range resp.Kvs {
+			out = append(out, string(kv.Key))
+		}
+		return out
+	}
+	all := txnRangeResponse(&pb.RangeRequest{}, read, nil)
+	if got, want := strings.Join(keys(all), ","), "\x00z,a,s,\xff"; got != want {
+		t.Fatalf("keys = %q, want %q", got, want)
+	}
+	limited := txnRangeResponse(&pb.RangeRequest{Limit: 2}, read, nil)
+	if got, want := strings.Join(keys(limited), ","), "\x00z,a"; got != want || !limited.More || limited.Count != 4 {
+		t.Fatalf("limit 2: keys = %q more = %v count = %d, want %q true 4", got, limited.More, limited.Count, want)
+	}
+	if string(read.Kvs[0].Key) != "s" {
+		t.Fatal("txnRangeResponse reordered the read it was given")
+	}
+}
 
 // TestEtcdRangeBounds: each form of key and range_end maps onto the
 // interval the store addresses, the same for every floor except where a range
