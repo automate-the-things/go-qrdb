@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -34,6 +35,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
@@ -49,7 +52,9 @@ import (
 // in the global registry, as generated code registers its own at init:
 // mcpderive.v1.WidgetService (Get carries kv:get, Watch streams),
 // PublicService (Ping, no option, declared public by the module) and
-// BareService (Get, no option, not public).
+// BareService (Get, no option, not public) and EmptyService (Ping takes
+// google.protobuf.Empty, kv:get) and ScalarService (At takes a
+// google.protobuf.Timestamp, Count a google.protobuf.ListValue, kv:get).
 const (
 	widgetGet   = "/mcpderive.v1.WidgetService/Get"
 	widgetWatch = "/mcpderive.v1.WidgetService/Watch"
@@ -81,10 +86,13 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 		}
 	}
 	fdp := &descriptorpb.FileDescriptorProto{
-		Name:       proto.String("qrdb/mcpderive/v1/widget.proto"),
-		Package:    proto.String("mcpderive.v1"),
-		Syntax:     proto.String("proto3"),
-		Dependency: []string{qrdbv1.File_qrdb_v1_permission_proto.Path(), timestamppb.File_google_protobuf_timestamp_proto.Path()},
+		Name:    proto.String("qrdb/mcpderive/v1/widget.proto"),
+		Package: proto.String("mcpderive.v1"),
+		Syntax:  proto.String("proto3"),
+		Dependency: []string{
+			qrdbv1.File_qrdb_v1_permission_proto.Path(), timestamppb.File_google_protobuf_timestamp_proto.Path(),
+			emptypb.File_google_protobuf_empty_proto.Path(), structpb.File_google_protobuf_struct_proto.Path(),
+		},
 		EnumType: []*descriptorpb.EnumDescriptorProto{{
 			Name: proto.String("Color"),
 			Value: []*descriptorpb.EnumValueDescriptorProto{
@@ -96,6 +104,8 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 			{Name: proto.String("Inner"), Field: []*descriptorpb.FieldDescriptorProto{
 				{Name: proto.String("label"), Number: proto.Int32(1), Label: opt, Type: str},
 				field("child", 2, opt, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".mcpderive.v1.Inner"),
+				field("size", 3, opt, descriptorpb.FieldDescriptorProto_TYPE_UINT64, ""),
+				field("sizes", 4, rep, descriptorpb.FieldDescriptorProto_TYPE_INT64, ""),
 			}},
 			{
 				Name: proto.String("GetRequest"),
@@ -131,6 +141,17 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 			}},
 			{Name: proto.String("PublicService"), Method: []*descriptorpb.MethodDescriptorProto{method("Ping", nil, false)}},
 			{Name: proto.String("BareService"), Method: []*descriptorpb.MethodDescriptorProto{method("Get", nil, false)}},
+			{Name: proto.String("EmptyService"), Method: []*descriptorpb.MethodDescriptorProto{{
+				Name: proto.String("Ping"), InputType: proto.String(".google.protobuf.Empty"),
+				OutputType: proto.String(".google.protobuf.Empty"), Options: permitted,
+			}}},
+			{Name: proto.String("ScalarService"), Method: []*descriptorpb.MethodDescriptorProto{{
+				Name: proto.String("At"), InputType: proto.String(".google.protobuf.Timestamp"),
+				OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: permitted,
+			}, {
+				Name: proto.String("Count"), InputType: proto.String(".google.protobuf.ListValue"),
+				OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: permitted,
+			}}},
 		},
 	}
 	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
@@ -174,12 +195,18 @@ func serviceDesc(service string, methods ...string) *grpc.ServiceDesc {
 // derived from its descriptors.
 type grpcOnlyModule struct {
 	apimodule.BaseModule
+	name     string
 	descs    []*grpc.ServiceDesc
 	public   []string
 	handTool string
 }
 
-func (m *grpcOnlyModule) Name() string { return "grpc-only" }
+func (m *grpcOnlyModule) Name() string {
+	if m.name != "" {
+		return m.name
+	}
+	return "grpc-only"
+}
 
 func (m *grpcOnlyModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	for _, d := range m.descs {
@@ -264,10 +291,7 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 			"key":      map[string]any{"type": "string"},
 			"revision": map[string]any{"type": "string", "format": "int64"},
 			"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"inner": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-				"label": map[string]any{"type": "string"},
-				"child": map[string]any{"type": "object"},
-			}},
+			"inner":    map[string]any{"$ref": "#/$defs/mcpderive.v1.Inner"},
 			"counts":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}},
 			"color":    map[string]any{"type": "string", "enum": []any{"COLOR_UNSPECIFIED", "COLOR_RED"}},
 			"blob":     map[string]any{"type": "string", "contentEncoding": "base64"},
@@ -275,6 +299,14 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 			"flag":     map[string]any{"type": "boolean"},
 			"score":    map[string]any{"type": "number"},
 			"pageSize": map[string]any{"type": "integer"},
+		},
+		"$defs": map[string]any{
+			"mcpderive.v1.Inner": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
+				"label": map[string]any{"type": "string"},
+				"child": map[string]any{"$ref": "#/$defs/mcpderive.v1.Inner"},
+				"size":  map[string]any{"type": "string", "format": "int64"},
+				"sizes": map[string]any{"type": "array", "items": map[string]any{"type": "string", "format": "int64"}},
+			}},
 		},
 	}
 	gotJSON, _ := json.Marshal(got)
@@ -285,10 +317,171 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 	if perm, ok := s.toolPerms.Lookup(widgetTool); !ok || perm != permission.KVGet {
 		t.Fatalf("%s permission = %q, %v; want the proto option's kv:get", widgetTool, perm, ok)
 	}
-	for _, name := range []string{derivedToolName(widgetWatch), derivedToolName(publicPing)} {
-		if _, ok := tools[name]; ok {
-			t.Errorf("%s is listed: a streaming or public method gets no derived tool", name)
+	if _, ok := tools[derivedToolName(widgetWatch)]; ok {
+		t.Errorf("%s is listed: a streaming method gets no derived tool", widgetWatch)
+	}
+	if _, ok := tools[derivedToolName(publicPing)]; !ok {
+		t.Errorf("%s is not listed: a declared-public unary method gets a derived tool", publicPing)
+	}
+}
+
+// schemaTestMessage builds a file descriptor for a schema test, resolved
+// against the global registry but not registered in it, and returns its
+// message name.
+func schemaTestMessage(t *testing.T, fdp *descriptorpb.FileDescriptorProto, name string) protoreflect.MessageDescriptor {
+	t.Helper()
+	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := fd.Messages().ByName(protoreflect.Name(name))
+	if msg == nil {
+		t.Fatalf("no message %s", name)
+	}
+	return msg
+}
+
+func msgField(name string, num int32, typeName string) *descriptorpb.FieldDescriptorProto {
+	return &descriptorpb.FieldDescriptorProto{
+		Name: proto.String(name), Number: proto.Int32(num),
+		Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+		Type:  descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(), TypeName: proto.String(typeName),
+	}
+}
+
+// TestModuleRPCTool_SharedMessageDefinedOnce proves a message used on
+// several branches is defined once and referenced, so the schema does not
+// grow with each path to it.
+func TestModuleRPCTool_SharedMessageDefinedOnce(t *testing.T) {
+	str := descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+	opt := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum()
+	msg := schemaTestMessage(t, &descriptorpb.FileDescriptorProto{
+		Name: proto.String("qrdb/mcpderive/v1/shared.proto"), Package: proto.String("mcpshared.v1"), Syntax: proto.String("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{
+			{Name: proto.String("Leaf"), Field: []*descriptorpb.FieldDescriptorProto{{Name: proto.String("v"), Number: proto.Int32(1), Label: opt, Type: str}}},
+			{Name: proto.String("Branch"), Field: []*descriptorpb.FieldDescriptorProto{
+				msgField("a", 1, ".mcpshared.v1.Leaf"), msgField("b", 2, ".mcpshared.v1.Leaf"),
+			}},
+			{Name: proto.String("Root"), Field: []*descriptorpb.FieldDescriptorProto{
+				msgField("x", 1, ".mcpshared.v1.Branch"), msgField("y", 2, ".mcpshared.v1.Branch"),
+			}},
+		},
+	}, "Root")
+	schema := derivedToolSchema(msg)
+	defs, _ := schema["$defs"].(map[string]any)
+	if len(defs) != 2 || defs["mcpshared.v1.Leaf"] == nil || defs["mcpshared.v1.Branch"] == nil {
+		t.Fatalf("$defs = %v; want one definition each of Leaf and Branch", defs)
+	}
+	props := schema["properties"].(map[string]any)
+	for _, f := range []string{"x", "y"} {
+		if ref := props[f].(map[string]any)["$ref"]; ref != "#/$defs/mcpshared.v1.Branch" {
+			t.Errorf("%s = %v; want a $ref to Branch", f, props[f])
 		}
+	}
+}
+
+// TestModuleRPCTool_SchemaCarriesRequiredAndOneofConstraints proves the
+// schema lists a proto2 required field as required and refuses two members
+// of one real oneof, the two requests protojson refuses, while a proto3
+// optional field's synthetic oneof adds no constraint.
+func TestModuleRPCTool_SchemaCarriesRequiredAndOneofConstraints(t *testing.T) {
+	str := descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+	opt := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum()
+	req := descriptorpb.FieldDescriptorProto_LABEL_REQUIRED.Enum()
+	member := func(name string, num int32) *descriptorpb.FieldDescriptorProto {
+		return &descriptorpb.FieldDescriptorProto{Name: proto.String(name), Number: proto.Int32(num), Label: opt, Type: str, OneofIndex: proto.Int32(0)}
+	}
+	msg := schemaTestMessage(t, &descriptorpb.FileDescriptorProto{
+		Name: proto.String("qrdb/mcpderive/v1/constraints.proto"), Package: proto.String("mcpconstraints.v1"), Syntax: proto.String("proto2"),
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: proto.String("Req"),
+			Field: []*descriptorpb.FieldDescriptorProto{
+				{Name: proto.String("record_id"), Number: proto.Int32(1), Label: req, Type: str},
+				member("a", 2), member("b", 3), member("c", 4),
+				{Name: proto.String("note"), Number: proto.Int32(5), Label: opt, Type: str},
+			},
+			OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("choice")}},
+		}},
+	}, "Req")
+	got, _ := json.Marshal(derivedToolSchema(msg))
+	var schema struct {
+		Required []string `json:"required"`
+		Not      struct {
+			AnyOf []struct {
+				Required []string `json:"required"`
+			} `json:"anyOf"`
+		} `json:"not"`
+	}
+	if err := json.Unmarshal(got, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if len(schema.Required) != 1 || schema.Required[0] != "recordId" {
+		t.Errorf("required = %v; want [recordId] (%s)", schema.Required, got)
+	}
+	var pairs []string
+	for _, p := range schema.Not.AnyOf {
+		pairs = append(pairs, strings.Join(p.Required, "+"))
+	}
+	if strings.Join(pairs, ",") != "a+b,a+c,b+c" {
+		t.Errorf("oneof exclusions = %v; want every pair of a, b, c (%s)", pairs, got)
+	}
+
+	optional := schemaTestMessage(t, &descriptorpb.FileDescriptorProto{
+		Name: proto.String("qrdb/mcpderive/v1/optional.proto"), Package: proto.String("mcpoptional.v1"), Syntax: proto.String("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: proto.String("Req"),
+			Field: []*descriptorpb.FieldDescriptorProto{{
+				Name: proto.String("note"), Number: proto.Int32(1), Label: opt, Type: str,
+				OneofIndex: proto.Int32(0), Proto3Optional: proto.Bool(true),
+			}},
+			OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("_note")}},
+		}},
+	}, "Req")
+	if s := derivedToolSchema(optional); s["not"] != nil || s["required"] != nil {
+		t.Errorf("a proto3 optional field constrains the schema: %v", s)
+	}
+}
+
+// mcpPublicModule declares derived tools public through PublicMCPTools.
+type mcpPublicModule struct {
+	grpcOnlyModule
+	tools []string
+}
+
+func (m *mcpPublicModule) PublicMCPTools() []string { return m.tools }
+
+// TestModuleRPCTool_DeclaredPublicMethodIsDerived proves a unary method the
+// module declares public on gRPC still gets its tool, under identity:public
+// when it has no option, and is admitted anonymously only when
+// PublicMCPTools names it: listing it there no longer fails Start.
+func TestModuleRPCTool_DeclaredPublicMethodIsDerived(t *testing.T) {
+	ping := derivedToolName(publicPing)
+	for name, tc := range map[string]struct {
+		tools  []string
+		public bool
+	}{
+		"listed in PublicMCPTools":     {tools: []string{ping}, public: true},
+		"not listed in PublicMCPTools": {tools: nil, public: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mod := &mcpPublicModule{grpcOnlyModule: *widgetModule(), tools: tc.tools}
+			s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{mod}))
+			if s.publicToolsErr != nil {
+				t.Fatalf("public tools: %v", s.publicToolsErr)
+			}
+			if perm, ok := s.toolPerms.Lookup(ping); !ok || perm != permission.Public {
+				t.Fatalf("%s permission = %q, %v; want identity:public", ping, perm, ok)
+			}
+			if got := s.toolPerms.IsPublic(ping); got != tc.public {
+				t.Fatalf("%s public = %v; want %v", ping, got, tc.public)
+			}
+		})
+	}
+	widget := &mcpPublicModule{grpcOnlyModule: *widgetModule(), tools: []string{widgetTool}}
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{widget}))
+	var refused *authmw.PublicMCPToolRefusedError
+	if !errors.As(s.publicToolsErr, &refused) {
+		t.Fatalf("declaring the kv:get tool public = %v; want *PublicMCPToolRefusedError", s.publicToolsErr)
 	}
 }
 
@@ -340,6 +533,121 @@ func TestModuleRPCTool_CallDecodesArgumentsAsTheRequest(t *testing.T) {
 	}
 }
 
+// callRaw sends one raw tools/call message and returns its result.
+func callRaw(t *testing.T, s *Server, msg string) *mcpgo.CallToolResult {
+	t.Helper()
+	raw, err := json.Marshal(s.MCPServer().HandleMessage(context.Background(), []byte(msg)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Result *mcpgo.CallToolResult `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil || reply.Result == nil {
+		t.Fatalf("tools/call answered %s (%v)", raw, err)
+	}
+	return reply.Result
+}
+
+// TestModuleRPCTool_CallWithoutArgumentsMember proves a tools/call that
+// omits the optional arguments member, as a client calling a no-argument
+// tool sends it, runs an Empty-request method instead of decoding null.
+func TestModuleRPCTool_CallWithoutArgumentsMember(t *testing.T) {
+	ran := false
+	empty := &grpc.ServiceDesc{ServiceName: "mcpderive.v1.EmptyService", HandlerType: (*any)(nil), Methods: []grpc.MethodDesc{{
+		MethodName: "Ping",
+		Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+			if err := dec(&emptypb.Empty{}); err != nil {
+				return nil, err
+			}
+			ran = true
+			return &emptypb.Empty{}, nil
+		},
+	}}}
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0",
+		WithServiceModules([]apimodule.ServiceModule{&grpcOnlyModule{descs: []*grpc.ServiceDesc{empty}}}))
+	res := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_EmptyService_Ping"}}`)
+	if res.IsError || !ran || toolText(t, res) != `{}` {
+		t.Fatalf("call without arguments = %+v (handler ran %v); want the empty response", res, ran)
+	}
+	res = callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_EmptyService_Ping","arguments":[1]}}`)
+	if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
+		t.Fatalf("array arguments = %+v; want invalid_argument", res)
+	}
+}
+
+func widgetResponse(value string) proto.Message {
+	out := dynamicpb.NewMessage(mcpDeriveFile.Messages().ByName("GetResponse"))
+	out.Set(out.Descriptor().Fields().ByName("value"), protoreflect.ValueOfString(value))
+	return out
+}
+
+// scalarModule serves ScalarService: At answers its timestamp in RFC 3339,
+// Count the length of its list.
+func scalarModule() *grpcOnlyModule {
+	return &grpcOnlyModule{descs: []*grpc.ServiceDesc{{
+		ServiceName: "mcpderive.v1.ScalarService", HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{{
+			MethodName: "At",
+			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				in := &timestamppb.Timestamp{}
+				if err := dec(in); err != nil {
+					return nil, err
+				}
+				return widgetResponse(in.AsTime().UTC().Format("2006-01-02T15:04:05Z")), nil
+			},
+		}, {
+			MethodName: "Count",
+			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				in := &structpb.ListValue{}
+				if err := dec(in); err != nil {
+					return nil, err
+				}
+				return widgetResponse(strconv.Itoa(len(in.GetValues()))), nil
+			},
+		}},
+	}}}
+}
+
+// TestModuleRPCTool_NonObjectRequestIsWrapped proves a request message
+// with no object form (a Timestamp, a ListValue) is listed with an object
+// schema holding it as "value", and a call with {"value": <request>}
+// reaches the method, as MCP requires object arguments.
+func TestModuleRPCTool_NonObjectRequestIsWrapped(t *testing.T) {
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0",
+		WithServiceModules([]apimodule.ServiceModule{scalarModule()}))
+	tools := listedTools(t, s)
+	for tool, inner := range map[string]string{
+		"mcpderive_v1_ScalarService_At":    `{"format":"date-time","type":"string"}`,
+		"mcpderive_v1_ScalarService_Count": `{"type":"array"}`,
+	} {
+		var schema map[string]any
+		if err := json.Unmarshal(tools[tool].RawInputSchema, &schema); err != nil {
+			t.Fatalf("%s schema %s: %v", tool, tools[tool].RawInputSchema, err)
+		}
+		got, _ := json.Marshal(schema)
+		want := `{"additionalProperties":false,"properties":{"value":` + inner + `},"required":["value"],"type":"object"}`
+		if string(got) != want {
+			t.Errorf("%s schema\n got %s\nwant %s", tool, got, want)
+		}
+	}
+	for name, tc := range map[string]struct {
+		msg, want string
+	}{
+		"timestamp": {`{"name":"mcpderive_v1_ScalarService_At","arguments":{"value":"2026-12-15T08:00:00Z"}}`, `{"value":"2026-12-15T08:00:00Z"}`},
+		"list":      {`{"name":"mcpderive_v1_ScalarService_Count","arguments":{"value":[1,"a",true]}}`, `{"value":"3"}`},
+	} {
+		res := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+tc.msg+`}`)
+		if res.IsError || toolText(t, res) != tc.want {
+			t.Errorf("%s: call = %+v; want %s", name, res, tc.want)
+		}
+	}
+	res := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_ScalarService_At","arguments":{}}}`)
+	if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
+		t.Fatalf("unwrapped timestamp call = %+v; want invalid_argument", res)
+	}
+}
+
 // TestModuleRPCTool_ErrorsAreClassified proves arguments that are not the
 // request message are an invalid argument, and a handler's gRPC status is
 // the tool's error code.
@@ -358,6 +666,33 @@ func TestModuleRPCTool_ErrorsAreClassified(t *testing.T) {
 		if !res.IsError || !ok || payload.Code != tc.code {
 			t.Errorf("%s: result %+v (%+v); want code %s", name, res, payload, tc.code)
 		}
+	}
+}
+
+// TestModuleRPCTool_64BitIntegerMustBeADecimalString proves a 64-bit
+// integer above 2^53 sent as a JSON number, which the decoded arguments
+// round, is refused at every depth instead of reaching the method with a
+// different value, and the advertised decimal string keeps it exact.
+func TestModuleRPCTool_64BitIntegerMustBeADecimalString(t *testing.T) {
+	s := newWidgetServer(t, ":0")
+	call := func(args string) *mcpgo.CallToolResult {
+		return callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+widgetTool+`","arguments":`+args+`}}`)
+	}
+	for name, args := range map[string]string{
+		"top-level field": `{"key":"w1","revision":9007199254740993}`,
+		"nested field":    `{"key":"w1","inner":{"size":9007199254740993}}`,
+		"recursive field": `{"key":"w1","inner":{"child":{"size":9007199254740993}}}`,
+		"list element":    `{"key":"w1","inner":{"sizes":["1",9007199254740993]}}`,
+		"small number":    `{"key":"w1","revision":7}`,
+	} {
+		res := call(args)
+		if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
+			t.Errorf("%s: call = %+v; want invalid_argument", name, res)
+		}
+	}
+	res := call(`{"key":"w1","revision":"9007199254740993","inner":{"size":"18446744073709551615"}}`)
+	if res.IsError || toolText(t, res) != `{"value":"w1@9007199254740993"}` {
+		t.Fatalf("decimal-string call = %+v; want the exact revision", res)
 	}
 }
 
@@ -428,9 +763,9 @@ func TestModuleRPCTool_UnderivableMethodFailsConstruction(t *testing.T) {
 		"no descriptor":        serviceDesc("mcpderive.v1.Unregistered", "Get"),
 	} {
 		got := constructionPanic(t, &grpcOnlyModule{descs: []*grpc.ServiceDesc{desc}})
-		var derr *ModuleMethodDescriptorError
+		var derr *moduleMethodDescriptorError
 		if err, ok := got.(error); !ok || !errors.As(err, &derr) || derr.Module != "grpc-only" {
-			t.Errorf("%s: construction recovered %v; want *ModuleMethodDescriptorError", name, got)
+			t.Errorf("%s: construction recovered %v; want *moduleMethodDescriptorError", name, got)
 		}
 	}
 	if got := constructionPanic(t, &grpcOnlyModule{descs: []*grpc.ServiceDesc{serviceDesc("mcpderive.v1.BareService", "Get")}, public: []string{bareGet}}); got != nil {
@@ -444,8 +779,79 @@ func TestModuleRPCTool_NameCollisionFailsConstruction(t *testing.T) {
 	mod := widgetModule()
 	mod.handTool = widgetTool
 	got := constructionPanic(t, mod)
-	var cerr *ModuleToolNameCollisionError
+	var cerr *moduleToolNameCollisionError
 	if err, ok := got.(error); !ok || !errors.As(err, &cerr) || cerr.Tool != widgetTool {
-		t.Fatalf("construction recovered %v; want *ModuleToolNameCollisionError", got)
+		t.Fatalf("construction recovered %v; want *moduleToolNameCollisionError", got)
+	}
+}
+
+// TestModuleRPCTool_CrossModuleCollisionFailsConstruction proves a tool
+// another module registers by hand under a derived name is a collision in
+// either module order: a later module's RegisterMCP never replaces the
+// derived handler while toolPerms holds the derived method's permission.
+func TestModuleRPCTool_CrossModuleCollisionFailsConstruction(t *testing.T) {
+	for name, handFirst := range map[string]bool{
+		"hand module first":    true,
+		"derived module first": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			hand := &grpcOnlyModule{name: "hand", handTool: widgetTool}
+			derived := widgetModule()
+			derived.name = "derived"
+			mods := []apimodule.ServiceModule{derived, hand}
+			if handFirst {
+				mods = []apimodule.ServiceModule{hand, derived}
+			}
+			got := func() (recovered any) {
+				defer func() { recovered = recover() }()
+				NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules(mods))
+				return nil
+			}()
+			var cerr *moduleToolNameCollisionError
+			if err, ok := got.(error); !ok || !errors.As(err, &cerr) || cerr.Tool != widgetTool || cerr.Module != "derived" {
+				t.Fatalf("construction recovered %v; want *moduleToolNameCollisionError of the derived module", got)
+			}
+		})
+	}
+}
+
+// legacyPermsModule still carries the removed MCPToolPermissions table and
+// declares its hand-registered tool public through PublicMCPTools.
+type legacyPermsModule struct {
+	grpcOnlyModule
+	legacy map[string]permission.Permission
+}
+
+func (m *legacyPermsModule) MCPToolPermissions() map[string]permission.Permission { return m.legacy }
+
+func (m *legacyPermsModule) PublicMCPTools() []string { return []string{m.handTool} }
+
+// TestModuleTool_LegacyPermissionTableConflictRefused proves dropping the
+// second permission table opens no protected tool to anonymous calls: a
+// tool the legacy table maps to a data permission and PublicMCPTools names
+// is refused at startup as before, the legacy table grants nothing, and a
+// legacy identity:public entry stays public.
+func TestModuleTool_LegacyPermissionTableConflictRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		perm    permission.Permission
+		refused bool
+	}{
+		"data permission": {perm: permission.KVPut, refused: true},
+		"identity:public": {perm: permission.Public, refused: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mod := &legacyPermsModule{
+				grpcOnlyModule: grpcOnlyModule{name: "legacy", handTool: "legacy_tool"},
+				legacy:         map[string]permission.Permission{"legacy_tool": tc.perm},
+			}
+			s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{mod}))
+			var refused *authmw.PublicMCPToolRefusedError
+			if got := errors.As(s.publicToolsErr, &refused); got != tc.refused {
+				t.Fatalf("public tools error = %v; want refused %v", s.publicToolsErr, tc.refused)
+			}
+			if perm, ok := s.toolPerms.Lookup("legacy_tool"); ok {
+				t.Fatalf("legacy table granted %q: grants come only from descriptors", perm)
+			}
+		})
 	}
 }

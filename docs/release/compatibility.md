@@ -96,6 +96,7 @@ its fixtures:
 | Encrypted filesystem header | `encfs.headerVersion` | `encfs-header.v1.bin` |
 | File store layout and journal | `file.formatVersion` | `file-store.v4.tar`, `file-journal.v1.bin` |
 | Numeric index term | `index.NumericEncodingVersion` | `numeric-index-term.v1.bin` |
+| Text index term | `index.TextEncodingVersion` | `text-index-term.v1.bin` |
 | Object store layout, LSM and journal | `objstore.formatVersion`, `objstore.lsmFormatVersion` | `objstore-layout.v2.tar`, `objstore-lsm.v3.tar`, `objstore-journal.v1.bin` |
 | Row-lock record | `rowlock.recordVersion` | `rowlock-record.v1.bin` |
 | Seal format sentinel | `seal.CurrentFormatVersion` | `format-sentinel.v1.bin` |
