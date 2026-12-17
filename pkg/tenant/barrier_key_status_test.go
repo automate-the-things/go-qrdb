@@ -21,6 +21,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -330,8 +331,8 @@ func TestTenantBarrierStatus_InitWithoutKeyRefClears(t *testing.T) {
 		tenantID: tenantID,
 		config:   barrierKeyConfig{strategy: keyStatusStrategy, keyRef: "kms://old-key", epoch: 1},
 		outcome:  seal.BarrierKeyReleased,
+		order:    svc.keyAttempts.begin(),
 		custody:  seal.CustodyOwner,
-		at:       time.Now().UTC().Truncate(time.Second),
 	})
 
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, seal.StrategyNone, nil); err != nil {
@@ -358,5 +359,105 @@ func TestTenantBarrierStatus_TeardownForgets(t *testing.T) {
 	}
 	if st := f.svc.keyAttempts.status("acme"); st != nil {
 		t.Fatalf("key provider after teardown = %+v, want none", *st)
+	}
+}
+
+// gatedKeyProvider answers through inner at once but, while gate is set,
+// holds the answer of the next call until gate is closed, announcing on
+// entered that it holds one.
+type gatedKeyProvider struct {
+	inner   seal.BarrierKeyProvider
+	mu      sync.Mutex
+	gate    chan struct{}
+	entered chan struct{}
+}
+
+func (p *gatedKeyProvider) hold() (entered, release chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.gate, p.entered = make(chan struct{}), make(chan struct{})
+	return p.entered, p.gate
+}
+
+func (p *gatedKeyProvider) BarrierStrategy(ctx context.Context, req seal.BarrierKeyRequest) (seal.BarrierKeyStrategy, error) {
+	resolved, err := p.inner.BarrierStrategy(ctx, req)
+	p.mu.Lock()
+	gate, entered := p.gate, p.entered
+	p.gate, p.entered = nil, nil
+	p.mu.Unlock()
+	if gate != nil {
+		close(entered)
+		<-gate
+	}
+	return resolved, err
+}
+
+// TestTenantBarrierStatus_LateAnswerDoesNotReplaceNewer keeps the answer to
+// the newer of two concurrent provider calls: the older call's release,
+// completing last, does not replace the refusal the newer one recorded, and
+// each attempt is timed from when it asked.
+func TestTenantBarrierStatus_LateAnswerDoesNotReplaceNewer(t *testing.T) {
+	const tenantID = "key-order"
+	inner := sealtest.NewKeyProvider()
+	provider := &gatedKeyProvider{inner: inner}
+	svc := newKeyProviderService(t, tenantID, provider, WithNodeID("node-a"))
+	ctx := WithTenantID(context.Background(), tenantID)
+	resolve := func() error {
+		_, attempt, err := svc.resolveStrategy(ctx, tenantID, keyStatusStrategy, providerUnsealKeyRef, 1)
+		svc.keyAttempts.commit(attempt)
+		return err
+	}
+
+	entered, release := provider.hold()
+	asked := time.Now().UTC().Truncate(time.Second)
+	older := make(chan error, 1)
+	go func() { older <- resolve() }()
+	<-entered
+
+	inner.Refuse("revoked")
+	if err := resolve(); !errors.Is(err, seal.ErrBarrierKeyRefused) {
+		t.Fatalf("newer attempt = %v, want ErrBarrierKeyRefused", err)
+	}
+	close(release)
+	if err := <-older; err != nil {
+		t.Fatalf("older attempt = %v, want a release", err)
+	}
+	if st := svc.keyAttempts.status(tenantID); st == nil || st.Outcome != string(seal.BarrierKeyRefused) {
+		t.Fatalf("key provider after a late release = %+v, want the newer refusal", st)
+	}
+
+	// An attempt answered more than a second after it asked is timed from
+	// when it asked.
+	inner.Allow()
+	entered, release = provider.hold()
+	slow := make(chan error, 1)
+	go func() { slow <- resolve() }()
+	<-entered
+	time.Sleep(1100 * time.Millisecond)
+	close(release)
+	if err := <-slow; err != nil {
+		t.Fatalf("slow attempt = %v, want a release", err)
+	}
+	answered := time.Now().UTC().Truncate(time.Second)
+	st := svc.keyAttempts.status(tenantID)
+	if st == nil || st.Outcome != string(seal.BarrierKeyReleased) {
+		t.Fatalf("key provider after a slow release = %+v, want it", st)
+	}
+	if st.AttemptedAt.Before(asked) || !st.AttemptedAt.Before(answered) {
+		t.Fatalf("attempted at %v, want when it asked: from %v, before it was answered at %v", st.AttemptedAt, asked, answered)
+	}
+
+	// An attempt begun before the record is cleared is not recorded after it.
+	entered, release = provider.hold()
+	cleared := make(chan error, 1)
+	go func() { cleared <- resolve() }()
+	<-entered
+	svc.keyAttempts.forget(tenantID)
+	close(release)
+	if err := <-cleared; err != nil {
+		t.Fatalf("attempt across the clearing = %v, want a release", err)
+	}
+	if st := svc.keyAttempts.status(tenantID); st != nil {
+		t.Fatalf("key provider after the clearing = %+v, want none", *st)
 	}
 }
