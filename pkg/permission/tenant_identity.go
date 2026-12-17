@@ -11,9 +11,9 @@ package permission
 // Holding the permission is not enough. The access is admitted only when
 // the target tenant's effective isolation policy is operator-access
 // (tenant.EffectiveIsolationPolicy); a strict tenant refuses it. Every
-// admitted or refused access is recorded in both audit trails: the
-// platform trail and the target tenant's own (see
-// middleware.AuthorizeOperatorIdentityAccess).
+// admitted or refused access is recorded in the platform trail, and the
+// decisions about a holder of the permission also in the target tenant's
+// own trail (see middleware.AuthorizeOperatorIdentityAccess).
 const (
 	// UsersReadTenant reads another tenant's users and their credentials.
 	UsersReadTenant Permission = "users:read:tenant"

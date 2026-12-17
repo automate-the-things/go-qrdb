@@ -7,6 +7,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -239,8 +240,92 @@ func TestOperatorIdentityAccess_TenantAdminRefused(t *testing.T) {
 	if _, err := m.AuthorizeOperatorIdentityAccess(ctx, "acme", permission.UsersReadTenant); err == nil {
 		t.Fatal("a tenant admin reached another tenant's users, want refused (ScopeCross)")
 	}
-	if len(sink.entries) != 2 {
-		t.Fatalf("wrote %d audit records, want 2", len(sink.entries))
+	wantPlatformTrailOnly(t, sink, "globex", "acme")
+}
+
+// wantPlatformTrailOnly asserts that a refused access was recorded once, as
+// Denied, in the platform trail of the caller's tenant, and that nothing was
+// written to the target tenant's trail.
+func wantPlatformTrailOnly(t *testing.T, sink *mockAuditLogger, callerTenant, target string) {
+	t.Helper()
+	if len(sink.entries) != 1 {
+		t.Fatalf("wrote %d audit records, want 1 (the platform trail only)", len(sink.entries))
+	}
+	e := sink.entries[0]
+	if e.Action != OperatorIdentityAccessAction || e.Result != audit.ResultDenied {
+		t.Fatalf("record %+v, want action %q result %q", e, OperatorIdentityAccessAction, audit.ResultDenied)
+	}
+	if e.TenantID != tenantid.Normalize(callerTenant) || e.Metadata[OperatorAccessTargetMetadataKey] != target {
+		t.Fatalf("record in trail %q naming %q, want the platform trail %q naming %q",
+			e.TenantID, e.Metadata[OperatorAccessTargetMetadataKey], tenantid.Normalize(callerTenant), target)
+	}
+}
+
+// A caller without the tenant-qualified permission writes nothing to the
+// trail of the tenant it names, for any of the four permissions and whether
+// that tenant exists or not: each refusal is a platform-trail record only, so
+// no caller can add records (and raft proposals) to another tenant's chain.
+func TestOperatorIdentityAccess_RefusalWithoutPermissionSkipsTenantTrail(t *testing.T) {
+	for _, target := range []string{"acme", "no-such-tenant"} {
+		for _, perm := range []permission.Permission{
+			permission.UsersReadTenant, permission.UsersWriteTenant,
+			permission.RolesReadTenant, permission.RolesWriteTenant,
+		} {
+			sink := &mockAuditLogger{}
+			m := builtInMiddleware(t, withOperatorTrails(sink),
+				WithIsolationPolicyReader(policyFixture(tenant.ClusterIsolationPolicyOperatorAccess, tenant.TenantIsolationPolicyStrict)))
+			ctx := as(authtest.AdminIdentity("globex", "globex-admin"))
+			if _, err := m.AuthorizeOperatorIdentityAccess(ctx, target, perm); err == nil {
+				t.Fatalf("globex admin %s on %s admitted, want refused", perm, target)
+			}
+			wantPlatformTrailOnly(t, sink, "globex", target)
+		}
+	}
+}
+
+// An operator that holds the permission but names a tenant that does not
+// exist is refused as unresolved, recorded on the platform trail only.
+func TestOperatorIdentityAccess_UnknownTenantSkipsTenantTrail(t *testing.T) {
+	sink := &mockAuditLogger{}
+	m := builtInMiddleware(t, withOperatorTrails(sink),
+		WithIsolationPolicyReader(policyFixture(tenant.ClusterIsolationPolicyOperatorAccess, tenant.TenantIsolationPolicyInherit)))
+	_, err := m.AuthorizeOperatorIdentityAccess(operatorCtx(), "no-such-tenant", permission.UsersReadTenant)
+	var unresolved *OperatorAccessUnresolvedError
+	if !errors.As(err, &unresolved) {
+		t.Fatalf("access to a tenant that does not exist = %v, want *OperatorAccessUnresolvedError", err)
+	}
+	wantPlatformTrailOnly(t, sink, tenantid.System, "no-such-tenant")
+}
+
+// A tenant-local identity whose custom role grants the tenant-qualified
+// permissions is still refused another tenant's identity records: they are
+// ScopeCross, which the authorizer admits only for a system-tenant identity.
+// The same role on a system-tenant identity is admitted, so the refusal is
+// the scope rule, not a missing grant.
+func TestOperatorIdentityAccess_CustomRoleOnTenantAdminRefused(t *testing.T) {
+	perms := []permission.Permission{
+		permission.UsersReadTenant, permission.UsersWriteTenant,
+		permission.RolesReadTenant, permission.RolesWriteTenant,
+	}
+	newMW := func(sink *mockAuditLogger) *AuthMiddleware {
+		return newTestMiddleware(rbac.New(&certAuthzRoles{perms: perms}), withOperatorTrails(sink),
+			WithIsolationPolicyReader(policyFixture(tenant.ClusterIsolationPolicyOperatorAccess, tenant.TenantIsolationPolicyInherit)))
+	}
+	for _, perm := range perms {
+		sink := &mockAuditLogger{}
+		ctx := as(authtest.AdminIdentity("globex", "globex-admin"))
+		_, err := newMW(sink).AuthorizeOperatorIdentityAccess(ctx, "acme", perm)
+		var denied *rbac.PermissionDeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("globex admin holding %s through a custom role = %v, want *rbac.PermissionDeniedError", perm, err)
+		}
+		wantPlatformTrailOnly(t, sink, "globex", "acme")
+
+		sink = &mockAuditLogger{}
+		if _, err := newMW(sink).AuthorizeOperatorIdentityAccess(operatorCtx(), "acme", perm); err != nil {
+			t.Fatalf("system operator holding %s through the same role = %v, want admitted", perm, err)
+		}
+		wantBothTrails(t, sink, "acme", audit.ResultSuccess)
 	}
 }
 

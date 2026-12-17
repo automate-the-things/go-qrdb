@@ -126,9 +126,15 @@ func (e *OperatorAccessUnauditedError) Unwrap() error { return e.Err }
 // operator access: every tenant, shared (prefix) or isolated, does when its
 // effective policy (tenant.EffectiveIsolationPolicy of the cluster floor and
 // its own) is operator-access, and refuses it under strict -- a strict
-// cluster floor governs a prefix tenant too (owner, ruling 1873 item 7). Every decision, admitted or refused, is recorded in the platform
-// trail and in the target tenant's trail; an access that cannot be recorded
-// in both is refused.
+// cluster floor governs a prefix tenant too (owner, ruling 1873 item 7).
+//
+// Every decision, admitted or refused, is recorded in the platform trail.
+// The target tenant's trail records only the decisions of a caller that
+// holds perm about a tenant that exists: a caller without perm, or one
+// naming a tenant that does not exist, is refused on the platform trail
+// alone, so it cannot add records (and raft proposals) to another tenant's
+// chain. An access that cannot be recorded in every trail it is owed to is
+// refused.
 func (m *AuthMiddleware) AuthorizeOperatorIdentityAccess(ctx context.Context, tenantID string, perm permission.Permission) (context.Context, error) {
 	if m == nil {
 		// No authorizer: authentication is disabled on this node, and a
@@ -149,8 +155,8 @@ func (m *AuthMiddleware) AuthorizeOperatorIdentityAccess(ctx context.Context, te
 	if tenantID == "" || target == tenantid.Normalize(identity.TenantID) {
 		return ctx, nil
 	}
-	decision := m.decideOperatorIdentityAccess(ctx, identity, target, perm)
-	auditErr := m.auditOperatorIdentityAccess(ctx, identity, target, perm, decision)
+	tenantTrail, decision := m.decideOperatorIdentityAccess(ctx, identity, target, perm)
+	auditErr := m.auditOperatorIdentityAccess(ctx, identity, target, perm, decision, tenantTrail)
 	// A refused access stays refused with its own reason; an unrecordable
 	// record only turns an admitted access into a refusal.
 	if decision != nil {
@@ -202,9 +208,13 @@ func operatorAdmittedWrite(ctx context.Context, target string) bool {
 	return a.perm == permission.RolesWriteTenant || a.perm == permission.UsersWriteTenant
 }
 
-func (m *AuthMiddleware) decideOperatorIdentityAccess(ctx context.Context, identity *auth.Identity, target string, perm permission.Permission) error {
+// decideOperatorIdentityAccess decides the access. tenantTrail reports whether
+// the decision is owed to the target tenant's trail: true once the caller has
+// passed the permission decision for perm (and its peer-attestation gate) and
+// the target has resolved to an existing tenant.
+func (m *AuthMiddleware) decideOperatorIdentityAccess(ctx context.Context, identity *auth.Identity, target string, perm permission.Permission) (tenantTrail bool, err error) {
 	if err := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, perm); err != nil {
-		return err
+		return false, err
 	}
 	// The tenant-qualified permission is a second admission decision, made
 	// here rather than in authorize, so the peer-attestation gate that
@@ -213,35 +223,35 @@ func (m *AuthMiddleware) decideOperatorIdentityAccess(ctx context.Context, ident
 	// by naming another tenant. A refusal is audited as its own event, as
 	// authorize records it.
 	if err := m.checkPeerAttestation(ctx, identity, perm); err != nil {
-		return err
+		return false, err
 	}
 	if m.isolation == nil {
-		return &OperatorAccessUnresolvedError{TenantID: target}
+		return false, &OperatorAccessUnresolvedError{TenantID: target}
 	}
 	info, err := m.isolation.GetTenant(ctx, target)
 	if err != nil {
-		return &OperatorAccessUnresolvedError{TenantID: target, Err: err}
+		return false, &OperatorAccessUnresolvedError{TenantID: target, Err: err}
 	}
 	if info == nil {
-		return &OperatorAccessUnresolvedError{TenantID: target}
+		return false, &OperatorAccessUnresolvedError{TenantID: target}
 	}
 	// The policy governs every tenant whatever its isolation type: a strict
 	// cluster floor refuses the operator a shared (prefix) tenant as it
 	// refuses an isolated one (owner, ruling 1873 item 7).
 	floor, err := m.isolation.ClusterIsolationPolicy(ctx)
 	if err != nil {
-		return &OperatorAccessUnresolvedError{TenantID: target, Err: err}
+		return true, &OperatorAccessUnresolvedError{TenantID: target, Err: err}
 	}
 	if eff := tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy); eff == tenant.ClusterIsolationPolicyStrict {
-		return &OperatorAccessRefusedError{TenantID: target, Policy: eff}
+		return true, &OperatorAccessRefusedError{TenantID: target, Policy: eff}
 	}
-	return nil
+	return true, nil
 }
 
 // auditOperatorIdentityAccess writes the decision to the platform trail (the
-// operator's tenant) and to the target tenant's trail. Both writes are
-// attempted; the first failure refuses the access.
-func (m *AuthMiddleware) auditOperatorIdentityAccess(ctx context.Context, identity *auth.Identity, target string, perm permission.Permission, decision error) error {
+// operator's tenant) and, when tenantTrail is set, to the target tenant's
+// trail. Every owed write is attempted; the first failure refuses the access.
+func (m *AuthMiddleware) auditOperatorIdentityAccess(ctx context.Context, identity *auth.Identity, target string, perm permission.Permission, decision error, tenantTrail bool) error {
 	result := audit.ResultSuccess
 	if decision != nil {
 		result = audit.ResultDenied
@@ -272,6 +282,12 @@ func (m *AuthMiddleware) auditOperatorIdentityAccess(ctx context.Context, identi
 		},
 	}); err != nil {
 		first = fail("platform", err)
+	}
+	if !tenantTrail {
+		// A caller without perm, or a target that is not a tenant: the
+		// refusal is the platform's record only (see
+		// AuthorizeOperatorIdentityAccess).
+		return first
 	}
 	// The tenant trail: the target tenant's own replicated chain, which a
 	// sealed, unavailable or unsupported home refuses.
