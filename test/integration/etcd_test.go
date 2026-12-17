@@ -33,6 +33,7 @@ import (
 	"time"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
@@ -40,6 +41,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -441,6 +443,144 @@ func TestEtcd_DeleteRange(t *testing.T) {
 		if len(getResp.Kvs) != 1 {
 			t.Errorf("Get %s: expected 1 kv, got %d", k, len(getResp.Kvs))
 		}
+	}
+}
+
+// TestEtcd_RangeBounds: through the listener a key and range_end address the
+// same keys in Range, in DeleteRange and in the compares and operations of a
+// Txn: the all-keys range (key and range_end one 0x00 byte) includes a key
+// beginning with 0x00 the listener accepted and the longest key of 0xff bytes
+// a client can write; a range_end of one 0x00 byte is every key from the key
+// on. A DeleteRange spanning the SQLite key space deletes the keys outside it;
+// one wholly inside it is refused.
+func TestEtcd_RangeBounds(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	zeroKey := "\x00zero"
+	// The longest key of 0xff bytes a client of this database can write: the
+	// database's namespace takes part of protocol.MaxClientKeyLength, so the
+	// length is found by putting keys, each probe deleted again.
+	lo, hi := 2, protocol.MaxClientKeyLength
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		probe := strings.Repeat("\xff", mid)
+		if _, err := cli.Put(ctx, probe, "v"); err != nil {
+			hi = mid - 1
+			continue
+		}
+		if _, err := cli.Delete(ctx, probe); err != nil {
+			t.Fatalf("Delete probe key of %d bytes: %v", mid, err)
+		}
+		lo = mid
+	}
+	longest := strings.Repeat("\xff", lo)
+	keys := []string{"rb/a", "rb/b", "s", "z", "\xff\xff", longest}
+	for _, k := range keys {
+		if _, err := cli.Put(ctx, k, "v"); err != nil {
+			t.Fatalf("Put key of %d bytes: %v", len(k), err)
+		}
+	}
+	if _, err := cli.Put(ctx, zeroKey, "v"); err == nil {
+		keys = append(keys, zeroKey)
+	} else if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Put of a 0x00 key: %v", err)
+	}
+	slices.Sort(keys)
+
+	// shortKeys names keys in a failure message, a long key by its first
+	// bytes and its length.
+	shortKeys := func(ks []string) []string {
+		out := make([]string, 0, len(ks))
+		for _, k := range ks {
+			if len(k) > 8 {
+				k = fmt.Sprintf("%s...(%d bytes)", k[:4], len(k))
+			}
+			out = append(out, k)
+		}
+		return out
+	}
+	keysOf := func(kvs []*mvccpb.KeyValue) []string {
+		out := make([]string, 0, len(kvs))
+		for _, kv := range kvs {
+			out = append(out, string(kv.Key))
+		}
+		return out
+	}
+	// Each form: a key, the options of a Get and a Delete, the compare's
+	// range end, and the keys of keys it addresses.
+	forms := []struct {
+		name string
+		key  string
+		opts []clientv3.OpOption
+		end  string
+		want []string
+	}{
+		{"range", "rb/a", []clientv3.OpOption{clientv3.WithRange("rb/c")}, "rb/c", []string{"rb/a", "rb/b"}},
+		{"from key", "s", []clientv3.OpOption{clientv3.WithFromKey()}, "\x00", nil},
+		{"all keys", "\x00", []clientv3.OpOption{clientv3.WithFromKey()}, "\x00", keys},
+	}
+	for _, k := range keys {
+		if k >= "s" {
+			forms[1].want = append(forms[1].want, k)
+		}
+	}
+	for _, f := range forms {
+		got, err := cli.Get(ctx, f.key, f.opts...)
+		if err != nil {
+			t.Fatalf("%s: Get: %v", f.name, err)
+		}
+		if !slices.Equal(keysOf(got.Kvs), f.want) || got.Count != int64(len(f.want)) {
+			t.Fatalf("%s: Get = %d keys (count %d), want %d", f.name, len(got.Kvs), got.Count, len(f.want))
+		}
+		txn, err := cli.Txn(ctx).
+			If(clientv3.Compare(clientv3.Version(f.key).WithRange(f.end), "=", 1)).
+			Then(clientv3.OpGet(f.key, f.opts...)).
+			Commit()
+		if err != nil {
+			t.Fatalf("%s: Txn: %v", f.name, err)
+		}
+		if !txn.Succeeded {
+			t.Fatalf("%s: version compare over the range failed; every key is at version 1", f.name)
+		}
+		if read := txn.Responses[0].GetResponseRange(); !slices.Equal(keysOf(read.Kvs), f.want) {
+			t.Fatalf("%s: Txn range = %q, want %q", f.name, shortKeys(keysOf(read.Kvs)), shortKeys(f.want))
+		}
+	}
+
+	// A range wholly inside the SQLite key space is refused; one spanning it
+	// deletes the keys outside it, in one entry.
+	if _, err := cli.Delete(ctx, "sqlite/app", clientv3.WithRange("sqlite/apq")); err == nil {
+		t.Fatal("DeleteRange wholly inside the SQLite key space succeeded")
+	}
+	before, err := cli.Get(ctx, "rb/a")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	del, err := cli.Delete(ctx, "rb/a", clientv3.WithRange("t"), clientv3.WithPrevKV())
+	if err != nil {
+		t.Fatalf("DeleteRange spanning the SQLite key space: %v", err)
+	}
+	if want := []string{"rb/a", "rb/b", "s"}; !slices.Equal(keysOf(del.PrevKvs), want) || del.Deleted != 3 {
+		t.Fatalf("DeleteRange = deleted %d %q, want %q", del.Deleted, keysOf(del.PrevKvs), want)
+	}
+	if del.Header.Revision != before.Header.Revision+1 {
+		t.Fatalf("DeleteRange revision %d, want one entry at %d", del.Header.Revision, before.Header.Revision+1)
+	}
+
+	// The all-keys delete removes every key the all-keys Get read.
+	all, err := cli.Delete(ctx, "\x00", clientv3.WithFromKey())
+	if err != nil {
+		t.Fatalf("Delete all keys: %v", err)
+	}
+	if all.Deleted != int64(len(keys)-3) {
+		t.Fatalf("Delete all keys = %d, want %d", all.Deleted, len(keys)-3)
+	}
+	left, err := cli.Get(ctx, "\x00", clientv3.WithFromKey(), clientv3.WithCountOnly())
+	if err != nil || left.Count != 0 {
+		t.Fatalf("keys left after the all-keys delete = %v (err %v), want 0", left.Count, err)
 	}
 }
 
