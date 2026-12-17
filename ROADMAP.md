@@ -198,6 +198,9 @@ The cluster engine and database system for every project in the stack: embedded,
 - **dao-guarded-unit-of-work** — a DAO unit of work carries guarded create, swap and delete — [#2568](../../issues/2568), [docs/transactions/](docs/transactions/) — open
 - **index-key-order** — text index entries are stored in value order — [#2569](../../issues/2569), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — open
+- **credential-store-backends** — the credential store keeps values through a registered backend that names its custody class, with one exported conformance suite; consumers go-xkms and go-quicbaas — [#2227](../../issues/2227), [docs/credentials/](docs/credentials/) — open
+- **credential-expected-version** — a credential is written only at the version the caller expects — [#2577](../../issues/2577), [docs/credentials/](docs/credentials/) — open
+- **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — open
 
 ## Future
 
