@@ -1047,7 +1047,9 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		if e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope)) {
+		// A command asking for another text encoding (IndexTextEncodingChanged)
+		// rebuilds the index from its records, as a value-type change does.
+		if e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope)) && !IndexTextEncodingChanged(existing, opts) {
 			return sm.Result{}, nil
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
@@ -1092,6 +1094,9 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// A create builds the index now, so its terms are written at the current
 	// encoding; the clear below removes any written earlier.
 	cfg.EncodingVersion = index.NumericEncodingVersion
+	// Text entries are written in the encoding the command asks for, which
+	// it asks for only once every replica can (featuregate.IndexKeyOrder).
+	cfg.TextEncoding = IndexCreateTextEncoding(opts)
 
 	log := e.logger
 	if log == nil {

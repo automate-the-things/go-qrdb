@@ -139,6 +139,17 @@ type IndexConfig struct {
 	Owner string
 }
 
+// TextEncodingOf returns the text entry encoding idx stores its entries at:
+// TextEncodingVersion for an index that orders its text entries
+// (IndexConfig.OrdersText), 0 for a numeric index, a text index at encoding
+// 0, and an implementation that does not report one.
+func TextEncodingOf(idx Index) int {
+	if t, ok := idx.(interface{ TextEncoding() int }); ok {
+		return t.TextEncoding()
+	}
+	return 0
+}
+
 // OrdersText reports whether c stores its single-field text entries at
 // TextEncodingVersion (EncodeTextValue), in value order. A numeric index and
 // a text index recorded at any other version store entries as before.
