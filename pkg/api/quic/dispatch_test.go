@@ -52,6 +52,7 @@ var expectedMethods = []string{
 	"admin.GetNodeCompaction",
 	"admin.SetNodeCompaction",
 	"admin.GetStateHashes",
+	"admin.WithdrawFeature",
 	"admin.MintJoinToken",
 	"admin.AddObserverMember",
 	"admin.ListPendingJoinRequests",
@@ -405,7 +406,9 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// 224 = 223 + mvcc.MovePrefix (go-qrdb#926).
 	// 226 = 224 + tenant.SetRegistration and tenant.GetRegistration (go-qrdb#1861).
 	// 227 = 226 + user.Register, the public registration verb (go-qrdb#1861).
-	const wantCount = 227
+	// 226 = 225 + admin.WithdrawFeature, the operator's withdrawal of a
+	// cluster feature activation (go-qrdb#2124).
+	const wantCount = 228
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}
@@ -496,7 +499,7 @@ func TestBuildHandlers_CategoryCounts(t *testing.T) {
 
 	expectedCounts := map[string]int{
 		"kv":       8,
-		"admin":    24,
+		"admin":    25,
 		"mvcc":     8,
 		"tx":       1,
 		"batch":    5,

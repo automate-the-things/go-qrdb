@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -91,19 +92,6 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 	return err
 }
 
-// FollowCatalog brings this node in line with every catalog record, as
-// FollowCatalogRecord does for one: the catalog watch runs it once it is
-// registered and after every gap in it, when a change may have been applied
-// with no event delivered. It follows every tenant the system store records
-// a database of, and every tenant this node holds a database of. The latter
-// covers an isolated tenant, whose records live in its home store: the
-// node's watch does not see that store's writes, so this pass is the one
-// that releases or updates what the tenant changed through another node.
-// A tenant that fails to follow does not stop the others; their errors are
-// joined, and so are those of every record that did not open or release, so
-// the watch retries the pass. A record whose tenant or name is not a valid
-// one, or whose content names another database than its key, is refused
-// (*InvalidCatalogRecordError): nothing is opened or released for it.
 // SetCatalogTenants sets the function FollowCatalog asks for the tenants
 // whose catalog records live in a home of their own (isolated tenants). The
 // system catalog does not list them, so without it a pass never finds an
@@ -117,12 +105,29 @@ func (m *Manager) SetCatalogTenants(fn func() []string) {
 	m.catalogTenants.Store(&fn)
 }
 
+// FollowCatalog brings this node in line with every catalog record, as
+// FollowCatalogRecord does for one: the catalog watch runs it once it is
+// registered and after every gap in it, when a change may have been applied
+// with no event delivered. It follows every tenant the system store records
+// a database of, and every tenant this node holds a database of. The latter
+// covers an isolated tenant, whose records live in its home store: the
+// node's watch does not see that store's writes, so this pass is the one
+// that releases or updates what the tenant changed through another node.
+// A tenant that fails to follow does not stop the others; their errors are
+// joined, and so are those of every record that did not open or release, so
+// the watch retries the pass. A record whose tenant or name is not a valid
+// one, or whose content names another database than its key, is refused
+// (*InvalidCatalogRecordError): nothing is opened or released for it.
+// Each tenant's follow, and the catalog read before them, runs on its own
+// timeout, so a pass over many tenants reaches every one of them.
 func (m *Manager) FollowCatalog(ctx context.Context) error {
 	cat, err := m.catalog("follow database catalog")
 	if err != nil {
 		return err
 	}
-	metas, err := cat.List(ctx)
+	lctx, cancel := context.WithTimeout(ctx, m.followTimeoutOrDefault())
+	metas, err := cat.List(lctx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -157,7 +162,12 @@ func (m *Manager) FollowCatalog(ctx context.Context) error {
 		}
 	}
 	for t := range tenants {
-		_, failed, err := m.followTenant(ctx, cat, t)
+		// Each tenant on its own clock: a tenant whose opens wait out their
+		// claims cannot use up the time of the tenants after it, so a pass
+		// over many tenants reaches every one of them.
+		tctx, cancel := context.WithTimeout(ctx, m.followTimeoutOrDefault())
+		_, failed, err := m.followTenant(tctx, cat, t)
+		cancel()
 		if _, ok := homeOnly[t]; ok && err != nil {
 			// Its home is not readable here (sealed, or not attached yet):
 			// it holds no database on this node, so there is nothing to
@@ -175,6 +185,15 @@ func (m *Manager) FollowCatalog(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// followTimeoutOrDefault is the bound of one step of a FollowCatalog pass:
+// the manager's followTimeout, or catalogTimeout when that is unset.
+func (m *Manager) followTimeoutOrDefault() time.Duration {
+	if m.followTimeout > 0 {
+		return m.followTimeout
+	}
+	return catalogTimeout
 }
 
 // InvalidCatalogRecordError is returned when a catalog record a follow was

@@ -130,6 +130,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -218,6 +219,17 @@ func WithAuthenticators(position auth.ChainPosition, authenticators ...auth.Auth
 // The in-process embedded transport has no peer and is not gated.
 func WithPeerAttestationGate(gate *middleware.PeerAttestationGate) NodeOption {
 	return func(o *nodeOptions) { o.peerAttestation = gate }
+}
+
+// WithJoinAttestation makes the node's feature gate admit a replica to any
+// of its Raft groups only on a node with fresh, passing attestation (SPEC row
+// ephemeral-replica-join): every path that adds a replica asks the gate
+// first, and a refusal (joinattest.ErrRefused) adds nothing. qrdb owns only
+// this seam; the verifier is go-xkms's. Build the gate with joinattest.New
+// (sdk.NewJoinAttestationGate). A node with no Raft transport adds no
+// replica of another node and asks nothing.
+func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
+	return func(o *nodeOptions) { o.joinAttestation = gate }
 }
 
 // WithRateLimitPolicies installs the single-source per-permission request
@@ -578,6 +590,7 @@ type nodeOptions struct {
 	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
 	credentialRotation      credentials.RotationValueSource
+	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
@@ -637,6 +650,10 @@ type nodeOptions struct {
 	// peerAttestation is the attested-caller gate installed on every network
 	// transport's auth middleware. See WithPeerAttestationGate.
 	peerAttestation *middleware.PeerAttestationGate
+
+	// joinAttestation is the fresh-attestation check the feature gate runs
+	// before admitting a replica. See WithJoinAttestation.
+	joinAttestation *joinattest.Gate
 
 	// rateLimitPolicies and rateLimiter carry the embedder's request-
 	// throttling configuration into wiring.AuthMiddlewareConfig. See
@@ -1523,6 +1540,10 @@ type Node struct {
 	// peerAttestation carries WithPeerAttestationGate from the node
 	// constructor to wireClientAndServer.
 	peerAttestation *middleware.PeerAttestationGate
+
+	// joinAttestation carries WithJoinAttestation from the node constructor
+	// to the feature gate (raftbackend.NewFeatureGate).
+	joinAttestation *joinattest.Gate
 
 	// trustPool is the dynamic client-auth trust pool (pkg/clienttrust)
 	// wireClientAndServer builds, exactly once, and wires onto BOTH the
@@ -2723,7 +2744,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir)
+	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir, n.joinAttestation)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -3521,6 +3542,15 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err := checkNodeObjstoreConfig(cfg, true); err != nil {
 		return nil, err
 	}
+	// A binary that lacks a feature this data directory has seen activated
+	// refuses it here, read-only and before anything is opened or claimed,
+	// with *featuregate.UnsupportedFeatureError naming the feature (owner
+	// decision QR-4c Q6, ruling 1888; rolling-upgrades clause (4)).
+	if cfg.Raft.DataDir != "" {
+		if err := featuregate.CheckLedger(cfg.Raft.DataDir); err != nil {
+			return nil, err
+		}
+	}
 
 	// Seal disabled: the store opens on this call, so a data directory that
 	// holds another backend's node store is refused, read-only, before the
@@ -3574,6 +3604,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		extraAuthenticators:       nOpts.extraAuthenticators,
 		authorizerWrapper:         nOpts.authorizerWrapper,
 		peerAttestation:           nOpts.peerAttestation,
+		joinAttestation:           nOpts.joinAttestation,
 		rateLimitPolicies:         nOpts.rateLimitPolicies,
 		rateLimiter:               nOpts.rateLimiter,
 		clusterCAKeyProvider:      nOpts.clusterCAKeyProvider,
@@ -3591,6 +3622,16 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 	if dataDir != "" {
 		if err := lifecycle.ClaimRunMode(dataDir, capabilities.ModeStandalone); err != nil {
+			return nil, err
+		}
+		// A standalone node has no cluster to activate a feature and uses
+		// every feature of its build from its first start (it runs no
+		// feature gate), so it commits each one to the activation ledger
+		// before its store opens, as a standalone qrdbd does
+		// (checkFeatureLedger): an older binary that lacks one of them then
+		// refuses this data directory above instead of reading what it
+		// cannot.
+		if err := featuregate.RecordCommitted(dataDir, featuregate.Supported()...); err != nil {
 			return nil, err
 		}
 	}
@@ -3829,6 +3870,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		extraAuthenticators:       nOpts.extraAuthenticators,
 		authorizerWrapper:         nOpts.authorizerWrapper,
 		peerAttestation:           nOpts.peerAttestation,
+		joinAttestation:           nOpts.joinAttestation,
 		rateLimitPolicies:         nOpts.rateLimitPolicies,
 		rateLimiter:               nOpts.rateLimiter,
 		clusterCAKeyProvider:      nOpts.clusterCAKeyProvider,
@@ -3939,7 +3981,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir)
+	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir, n.joinAttestation)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}
@@ -4204,6 +4246,9 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	}
 	if nOpts != nil && nOpts.credentialRotation != nil {
 		credOpts = append(credOpts, credentials.WithRotationValueSource(nOpts.credentialRotation))
+	}
+	if nOpts != nil && nOpts.credentialKeyWrapper != nil {
+		credOpts = append(credOpts, credentials.WithKeyWrapper(nOpts.credentialKeyWrapper))
 	}
 	credCoreSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: credStrategy}, nil, log, credOpts...)

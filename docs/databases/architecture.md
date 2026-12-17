@@ -1555,6 +1555,16 @@ Each choice is kept with the alternatives not taken and the reason each lost.
    it). A non-Ed25519 owner key signs ECDSA P-256 with SHA-256, the other
    RFC 9162 type and signed-note type `0x02`
    ([Open questions](#open-questions), ruled (b)).
+   Cosignatures (#2231) follow C2SP `tlog-cosignature`, Ed25519 type `0x04`:
+   a log's descriptor names its cosigners (`Descriptor.Cosigners`) and a
+   threshold (`CosignThreshold`, 1 to 15, since the log's own signature takes
+   one of the note's 16 lines). `Descriptor.Cosigned` reports a checkpoint
+   co-signed when that many configured cosigners signed it, and a bad line from
+   a configured cosigner fails the note. A `vlog.Cosigner` signs only a
+   checkpoint the log signed that extends the last one it signed, checked with
+   a consistency proof, and refuses any other with
+   `CheckpointNotExtendingError`. These are library types: no transport or
+   command serves them yet.
 3. **Hashing at apply** (§4): the tree is always current and atomic with the
    entry, with one proposal per append and about two SHA-256 and two record
    writes per entry. Not taken: an integrator proposing tree hashes after commit

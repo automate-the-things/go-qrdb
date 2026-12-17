@@ -494,7 +494,7 @@ func TestRoutingUserService_GetUserByEmail(t *testing.T) {
 // lift was removed (owner ruling, 2026-10-01). This is now symmetric with the
 // non-system case TestRoutingUserService_AllRequestTenantMethodsReconciled
 // already covers.
-func TestRoutingUserService_SystemCallerMayTargetTenant(t *testing.T) {
+func TestRoutingUserService_SystemCallerMayNotTargetTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -512,6 +512,83 @@ func TestRoutingUserService_SystemCallerMayTargetTenant(t *testing.T) {
 	}
 	if _, err := svc.ListUsers(sctx, &ListUsersRequest{TenantID: "b"}); !errors.As(err, &denied) {
 		t.Fatalf("ListUsers(system->b) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+}
+
+// TestRoutingUserService_SystemCallerActsInItsOwnTenant pins the path an
+// auth-off client takes (#2113): the request runs as the system tenant, so a
+// create that omits TenantID, or names "system", lands in the system tenant
+// and is listed and read back with no tenant filter. Naming any other tenant
+// ("default" included) is refused, as
+// TestRoutingUserService_SystemCallerMayNotTargetTenant shows.
+func TestRoutingUserService_SystemCallerActsInItsOwnTenant(t *testing.T) {
+	// An auth-off REST request reaches routing with no tenant bound, and
+	// tenant.FromContext resolves it to the system tenant. The unbound case
+	// is that auth-off path; the bound case is a system caller with a binding.
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"unbound", context.Background()},
+		{"bound-system", tenant.WithTenantID(context.Background(), tenantid.System)},
+	} {
+		t.Run(tc.name, func(t *testing.T) { systemCallerUserRoundTrip(t, tc.ctx) })
+	}
+}
+
+// systemCallerUserRoundTrip creates, reads and lists users as the system caller sctx: an omitted or
+// `system` tenant lands in the system tenant, and `default` is refused.
+func systemCallerUserRoundTrip(t *testing.T, sctx context.Context) {
+	svc, storeA, storeB := crossTenantSetup(t)
+
+	omitted, err := svc.CreateUser(sctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: "omitted"})
+	if err != nil {
+		t.Fatalf("CreateUser(system, no tenant): %v", err)
+	}
+	named, err := svc.CreateUser(sctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: "named", TenantID: tenantid.System})
+	if err != nil {
+		t.Fatalf("CreateUser(system, tenant=system): %v", err)
+	}
+	for _, u := range []*User{omitted, named} {
+		if u.TenantID != tenantid.System {
+			t.Fatalf("created %q in tenant %q, want %q", u.Username, u.TenantID, tenantid.System)
+		}
+	}
+	if len(storeA.m) != 0 || len(storeB.m) != 0 {
+		t.Fatal("a system-tenant create reached another tenant's store")
+	}
+
+	if _, err := svc.CreateUser(sctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: "elsewhere", TenantID: "default"}); err == nil {
+		t.Fatal("CreateUser(system->default) succeeded, want *tenant.CrossTenantDeniedError")
+	} else {
+		var denied *tenant.CrossTenantDeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("CreateUser(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+		}
+	}
+
+	var listDenied *tenant.CrossTenantDeniedError
+	if _, err := svc.ListUsers(sctx, &ListUsersRequest{TenantID: "default"}); !errors.As(err, &listDenied) {
+		t.Fatalf("ListUsers(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+
+	list, err := svc.ListUsers(sctx, &ListUsersRequest{})
+	if err != nil {
+		t.Fatalf("ListUsers(system, no tenant): %v", err)
+	}
+	seen := map[string]bool{}
+	for _, u := range list.Users {
+		seen[u.Username] = true
+	}
+	if !seen["omitted"] || !seen["named"] {
+		t.Fatalf("ListUsers(system) = %v, want both system-tenant users", seen)
+	}
+	got, err := svc.GetUser(sctx, omitted.ID)
+	if err != nil {
+		t.Fatalf("GetUser(system, %d): %v", omitted.ID, err)
+	}
+	if got.Username != "omitted" {
+		t.Fatalf("GetUser(system) = %q, want omitted", got.Username)
 	}
 }
 

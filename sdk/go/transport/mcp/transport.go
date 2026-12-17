@@ -767,6 +767,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		RAG:         raw.RAG,
 
 		UnencryptedAtRest: raw.UnencryptedAtRest,
+		ActiveFeatures:    raw.ActiveFeatures,
 	}, nil
 }
 
@@ -1111,6 +1112,7 @@ type serverCapabilities struct {
 	RAG         bool   `json:"rag"`
 
 	UnencryptedAtRest []string `json:"unencryptedAtRest"`
+	ActiveFeatures    []string `json:"activeFeatures"`
 }
 
 // serverShardState mirrors service.ShardStateResponse for JSON decoding.

@@ -1,0 +1,451 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package mcp
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"testing"
+
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
+)
+
+// The test services live in one file descriptor built here and registered
+// in the global registry, as generated code registers its own at init:
+// mcpderive.v1.WidgetService (Get carries kv:get, Watch streams),
+// PublicService (Ping, no option, declared public by the module) and
+// BareService (Get, no option, not public).
+const (
+	widgetGet   = "/mcpderive.v1.WidgetService/Get"
+	widgetWatch = "/mcpderive.v1.WidgetService/Watch"
+	publicPing  = "/mcpderive.v1.PublicService/Ping"
+	bareGet     = "/mcpderive.v1.BareService/Get"
+	widgetTool  = "mcpderive_v1_WidgetService_Get"
+)
+
+var mcpDeriveFile = registerMCPDeriveFile()
+
+func registerMCPDeriveFile() protoreflect.FileDescriptor {
+	str := descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+	opt := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum()
+	rep := descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+	field := func(name string, num int32, label *descriptorpb.FieldDescriptorProto_Label, typ descriptorpb.FieldDescriptorProto_Type, typeName string) *descriptorpb.FieldDescriptorProto {
+		f := &descriptorpb.FieldDescriptorProto{Name: proto.String(name), Number: proto.Int32(num), Label: label, Type: typ.Enum()}
+		if typeName != "" {
+			f.TypeName = proto.String(typeName)
+		}
+		return f
+	}
+	permitted := &descriptorpb.MethodOptions{}
+	proto.SetExtension(permitted, qrdbv1.E_Permission, string(permission.KVGet))
+	method := func(name string, opts *descriptorpb.MethodOptions, streaming bool) *descriptorpb.MethodDescriptorProto {
+		return &descriptorpb.MethodDescriptorProto{
+			Name: proto.String(name), InputType: proto.String(".mcpderive.v1.GetRequest"),
+			OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: opts,
+			ServerStreaming: proto.Bool(streaming),
+		}
+	}
+	fdp := &descriptorpb.FileDescriptorProto{
+		Name:       proto.String("qrdb/mcpderive/v1/widget.proto"),
+		Package:    proto.String("mcpderive.v1"),
+		Syntax:     proto.String("proto3"),
+		Dependency: []string{qrdbv1.File_qrdb_v1_permission_proto.Path(), timestamppb.File_google_protobuf_timestamp_proto.Path()},
+		EnumType: []*descriptorpb.EnumDescriptorProto{{
+			Name: proto.String("Color"),
+			Value: []*descriptorpb.EnumValueDescriptorProto{
+				{Name: proto.String("COLOR_UNSPECIFIED"), Number: proto.Int32(0)},
+				{Name: proto.String("COLOR_RED"), Number: proto.Int32(1)},
+			},
+		}},
+		MessageType: []*descriptorpb.DescriptorProto{
+			{Name: proto.String("Inner"), Field: []*descriptorpb.FieldDescriptorProto{
+				{Name: proto.String("label"), Number: proto.Int32(1), Label: opt, Type: str},
+				field("child", 2, opt, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".mcpderive.v1.Inner"),
+			}},
+			{
+				Name: proto.String("GetRequest"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					{Name: proto.String("key"), Number: proto.Int32(1), Label: opt, Type: str},
+					field("revision", 2, opt, descriptorpb.FieldDescriptorProto_TYPE_INT64, ""),
+					{Name: proto.String("tags"), Number: proto.Int32(3), Label: rep, Type: str},
+					field("inner", 4, opt, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".mcpderive.v1.Inner"),
+					field("counts", 5, rep, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".mcpderive.v1.GetRequest.CountsEntry"),
+					field("color", 6, opt, descriptorpb.FieldDescriptorProto_TYPE_ENUM, ".mcpderive.v1.Color"),
+					field("blob", 7, opt, descriptorpb.FieldDescriptorProto_TYPE_BYTES, ""),
+					field("at", 8, opt, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".google.protobuf.Timestamp"),
+					field("flag", 9, opt, descriptorpb.FieldDescriptorProto_TYPE_BOOL, ""),
+					field("score", 10, opt, descriptorpb.FieldDescriptorProto_TYPE_DOUBLE, ""),
+					field("page_size", 11, opt, descriptorpb.FieldDescriptorProto_TYPE_INT32, ""),
+				},
+				NestedType: []*descriptorpb.DescriptorProto{{
+					Name:    proto.String("CountsEntry"),
+					Options: &descriptorpb.MessageOptions{MapEntry: proto.Bool(true)},
+					Field: []*descriptorpb.FieldDescriptorProto{
+						{Name: proto.String("key"), Number: proto.Int32(1), Label: opt, Type: str},
+						field("value", 2, opt, descriptorpb.FieldDescriptorProto_TYPE_INT32, ""),
+					},
+				}},
+			},
+			{Name: proto.String("GetResponse"), Field: []*descriptorpb.FieldDescriptorProto{
+				{Name: proto.String("value"), Number: proto.Int32(1), Label: opt, Type: str},
+			}},
+		},
+		Service: []*descriptorpb.ServiceDescriptorProto{
+			{Name: proto.String("WidgetService"), Method: []*descriptorpb.MethodDescriptorProto{
+				method("Get", permitted, false), method("Watch", permitted, true),
+			}},
+			{Name: proto.String("PublicService"), Method: []*descriptorpb.MethodDescriptorProto{method("Ping", nil, false)}},
+			{Name: proto.String("BareService"), Method: []*descriptorpb.MethodDescriptorProto{method("Get", nil, false)}},
+		},
+	}
+	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
+	if err != nil {
+		panic(err)
+	}
+	if err := protoregistry.GlobalFiles.RegisterFile(fd); err != nil {
+		panic(err)
+	}
+	return fd
+}
+
+// widgetGetHandler is the generated-handler shape of a unary method: it
+// allocates the request, decodes into it and answers "<key>@<revision>",
+// or NotFound for the key "missing".
+func widgetGetHandler(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+	msgs := mcpDeriveFile.Messages()
+	in := dynamicpb.NewMessage(msgs.ByName("GetRequest"))
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	key := in.Get(in.Descriptor().Fields().ByName("key")).String()
+	if key == "missing" {
+		return nil, status.Error(codes.NotFound, "no such widget")
+	}
+	rev := in.Get(in.Descriptor().Fields().ByName("revision")).Int()
+	out := dynamicpb.NewMessage(msgs.ByName("GetResponse"))
+	out.Set(out.Descriptor().Fields().ByName("value"), protoreflect.ValueOfString(key+"@"+strconv.FormatInt(rev, 10)))
+	return out, nil
+}
+
+func serviceDesc(service string, methods ...string) *grpc.ServiceDesc {
+	d := &grpc.ServiceDesc{ServiceName: service, HandlerType: (*any)(nil)}
+	for _, m := range methods {
+		d.Methods = append(d.Methods, grpc.MethodDesc{MethodName: m, Handler: widgetGetHandler})
+	}
+	return d
+}
+
+// grpcOnlyModule implements only RegisterGRPC: every MCP tool it has is
+// derived from its descriptors.
+type grpcOnlyModule struct {
+	apimodule.BaseModule
+	descs    []*grpc.ServiceDesc
+	public   []string
+	handTool string
+}
+
+func (m *grpcOnlyModule) Name() string { return "grpc-only" }
+
+func (m *grpcOnlyModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
+	for _, d := range m.descs {
+		reg.RegisterService(d, struct{}{})
+	}
+}
+
+func (m *grpcOnlyModule) RegisterMCP(s *mcpserver.MCPServer) {
+	if m.handTool != "" {
+		s.AddTool(mcpgo.NewTool(m.handTool), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			return mcpgo.NewToolResultText("hand"), nil
+		})
+	}
+}
+
+func (m *grpcOnlyModule) PublicGRPCMethods() []string { return m.public }
+
+func widgetModule() *grpcOnlyModule {
+	widget := serviceDesc("mcpderive.v1.WidgetService", "Get")
+	widget.Streams = []grpc.StreamDesc{{StreamName: "Watch", ServerStreams: true}}
+	return &grpcOnlyModule{
+		descs:  []*grpc.ServiceDesc{widget, serviceDesc("mcpderive.v1.PublicService", "Ping")},
+		public: []string{publicPing},
+	}
+}
+
+func newWidgetServer(t *testing.T, addr string, opts ...ServerOption) *Server {
+	t.Helper()
+	return NewServer(newMockKVService(), newMockAdminService(), addr,
+		append(opts, WithServiceModules([]apimodule.ServiceModule{widgetModule()}))...)
+}
+
+// listedTools returns tools/list's answer through the real mcp-go server.
+func listedTools(t *testing.T, s *Server) map[string]mcpgo.Tool {
+	t.Helper()
+	msg := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	raw, err := json.Marshal(s.MCPServer().HandleMessage(context.Background(), msg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Result struct {
+			Tools []json.RawMessage `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		t.Fatalf("decode tools/list %s: %v", raw, err)
+	}
+	out := map[string]mcpgo.Tool{}
+	for _, rt := range reply.Result.Tools {
+		var tool struct {
+			Name        string          `json:"name"`
+			InputSchema json.RawMessage `json:"inputSchema"`
+		}
+		if err := json.Unmarshal(rt, &tool); err != nil {
+			t.Fatal(err)
+		}
+		out[tool.Name] = mcpgo.Tool{Name: tool.Name, RawInputSchema: tool.InputSchema}
+	}
+	return out
+}
+
+// TestModuleRPCTool_ListedWithSchemaFromRequestMessage is the row's
+// acceptance on MCP: the method of a module with no MCP code is listed by
+// tools/list with the schema of its request message, under the permission
+// its proto option carries.
+func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
+	s := newWidgetServer(t, ":0")
+	tools := listedTools(t, s)
+	tool, ok := tools[widgetTool]
+	if !ok {
+		t.Fatalf("tools/list does not list %s", widgetTool)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(tool.RawInputSchema, &got); err != nil {
+		t.Fatalf("schema %s: %v", tool.RawInputSchema, err)
+	}
+	want := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"key":      map[string]any{"type": "string"},
+			"revision": map[string]any{"type": "string", "format": "int64"},
+			"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"inner": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
+				"label": map[string]any{"type": "string"},
+				"child": map[string]any{"type": "object"},
+			}},
+			"counts":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}},
+			"color":    map[string]any{"type": "string", "enum": []any{"COLOR_UNSPECIFIED", "COLOR_RED"}},
+			"blob":     map[string]any{"type": "string", "contentEncoding": "base64"},
+			"at":       map[string]any{"type": "string", "format": "date-time"},
+			"flag":     map[string]any{"type": "boolean"},
+			"score":    map[string]any{"type": "number"},
+			"pageSize": map[string]any{"type": "integer"},
+		},
+	}
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("schema\n got %s\nwant %s", gotJSON, wantJSON)
+	}
+	if perm, ok := s.toolPerms.Lookup(widgetTool); !ok || perm != permission.KVGet {
+		t.Fatalf("%s permission = %q, %v; want the proto option's kv:get", widgetTool, perm, ok)
+	}
+	for _, name := range []string{derivedToolName(widgetWatch), derivedToolName(publicPing)} {
+		if _, ok := tools[name]; ok {
+			t.Errorf("%s is listed: a streaming or public method gets no derived tool", name)
+		}
+	}
+}
+
+func callWidget(t *testing.T, s *Server, args map[string]any) *mcpgo.CallToolResult {
+	t.Helper()
+	msg, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": widgetTool, "arguments": args},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(s.MCPServer().HandleMessage(context.Background(), msg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Result *mcpgo.CallToolResult `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil || reply.Result == nil {
+		t.Fatalf("tools/call answered %s (%v)", raw, err)
+	}
+	return reply.Result
+}
+
+func toolText(t *testing.T, res *mcpgo.CallToolResult) string {
+	t.Helper()
+	if len(res.Content) != 1 {
+		t.Fatalf("content = %+v; want one text item", res.Content)
+	}
+	text, ok := res.Content[0].(mcpgo.TextContent)
+	if !ok {
+		t.Fatalf("content = %T; want text", res.Content[0])
+	}
+	return text.Text
+}
+
+// TestModuleRPCTool_CallDecodesArgumentsAsTheRequest proves the tool's
+// arguments are the protojson request and its result the protojson
+// response.
+func TestModuleRPCTool_CallDecodesArgumentsAsTheRequest(t *testing.T) {
+	s := newWidgetServer(t, ":0")
+	res := callWidget(t, s, map[string]any{"key": "w1", "revision": "7", "tags": []any{"a"}, "pageSize": 3})
+	if res.IsError {
+		t.Fatalf("call failed: %+v", res)
+	}
+	if got := toolText(t, res); got != `{"value":"w1@7"}` {
+		t.Fatalf("result = %s; want the protojson response", got)
+	}
+}
+
+// TestModuleRPCTool_ErrorsAreClassified proves arguments that are not the
+// request message are an invalid argument, and a handler's gRPC status is
+// the tool's error code.
+func TestModuleRPCTool_ErrorsAreClassified(t *testing.T) {
+	s := newWidgetServer(t, ":0")
+	for name, tc := range map[string]struct {
+		args map[string]any
+		code wire.Code
+	}{
+		"unknown field": {args: map[string]any{"nope": 1}, code: wire.CodeInvalidArgument},
+		"wrong type":    {args: map[string]any{"key": 5}, code: wire.CodeInvalidArgument},
+		"not found":     {args: map[string]any{"key": "missing"}, code: wire.CodeNotFound},
+	} {
+		res := callWidget(t, s, tc.args)
+		payload, ok := wire.DecodeErrorPayload(res.StructuredContent)
+		if !res.IsError || !ok || payload.Code != tc.code {
+			t.Errorf("%s: result %+v (%+v); want code %s", name, res, payload, tc.code)
+		}
+	}
+}
+
+// onePermAuthorizer grants one permission and refuses every other.
+type onePermAuthorizer struct{ allow permission.Permission }
+
+func (a onePermAuthorizer) Authorize(_ context.Context, _ *auth.Identity, resource, action string) error {
+	if permission.Permission(resource+":"+action) == a.allow {
+		return nil
+	}
+	return errors.New("permission denied: " + resource + ":" + action)
+}
+
+// TestModuleRPCTool_CallerWithoutPermissionIsDenied drives the derived tool
+// over a real authenticated session: a caller granted the proto option's
+// kv:get is served, and one without it is refused before the handler runs.
+func TestModuleRPCTool_CallerWithoutPermissionIsDenied(t *testing.T) {
+	for name, tc := range map[string]struct {
+		grant  permission.Permission
+		served bool
+	}{
+		"granted kv:get": {grant: permission.KVGet, served: true},
+		"granted kv:put": {grant: permission.KVPut, served: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})
+			mw := authmw.New(onePermAuthorizer{allow: tc.grant}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+				authmw.WithAuthenticator(caller), authmw.WithUserService(authtest.NewBindingUsers()))
+			tlsCfg := testTLSConfig(t)
+			srv := newWidgetServer(t, "127.0.0.1:0", WithTLS(tlsCfg), WithAuthMiddleware(mw))
+			if err := srv.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(srv.Stop)
+			client := dialMCP(t, srv.Addr(), &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+				RootCAs: tlsCfg.RootCAs, ServerName: "localhost", MinVersion: tls.VersionTLS13,
+			}}})
+			req := mcpgo.CallToolRequest{}
+			req.Params.Name = widgetTool
+			req.Params.Arguments = map[string]any{"key": "w1", "revision": "2"}
+			res, err := client.CallTool(callCtx(t), req)
+			if tc.served {
+				if err != nil || res.IsError || toolText(t, res) != `{"value":"w1@2"}` {
+					t.Fatalf("authorized call = %+v, %v; want the response", res, err)
+				}
+				return
+			}
+			if err == nil && !res.IsError {
+				t.Fatalf("a caller without kv:get was served: %+v", res)
+			}
+		})
+	}
+}
+
+func constructionPanic(t *testing.T, mod apimodule.ServiceModule) (recovered any) {
+	t.Helper()
+	defer func() { recovered = recover() }()
+	NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{mod}))
+	return nil
+}
+
+// TestModuleRPCTool_UnderivableMethodFailsConstruction proves a unary
+// method with no permission option, or with no descriptor at all, fails
+// construction with the typed error instead of being registered open.
+func TestModuleRPCTool_UnderivableMethodFailsConstruction(t *testing.T) {
+	for name, desc := range map[string]*grpc.ServiceDesc{
+		"no permission option": serviceDesc("mcpderive.v1.BareService", "Get"),
+		"no descriptor":        serviceDesc("mcpderive.v1.Unregistered", "Get"),
+	} {
+		got := constructionPanic(t, &grpcOnlyModule{descs: []*grpc.ServiceDesc{desc}})
+		var derr *ModuleMethodDescriptorError
+		if err, ok := got.(error); !ok || !errors.As(err, &derr) || derr.Module != "grpc-only" {
+			t.Errorf("%s: construction recovered %v; want *ModuleMethodDescriptorError", name, got)
+		}
+	}
+	if got := constructionPanic(t, &grpcOnlyModule{descs: []*grpc.ServiceDesc{serviceDesc("mcpderive.v1.BareService", "Get")}, public: []string{bareGet}}); got != nil {
+		t.Errorf("a declared public method failed construction: %v", got)
+	}
+}
+
+// TestModuleRPCTool_NameCollisionFailsConstruction proves a derived tool
+// never silently replaces a tool the module registered by hand.
+func TestModuleRPCTool_NameCollisionFailsConstruction(t *testing.T) {
+	mod := widgetModule()
+	mod.handTool = widgetTool
+	got := constructionPanic(t, mod)
+	var cerr *ModuleToolNameCollisionError
+	if err, ok := got.(error); !ok || !errors.As(err, &cerr) || cerr.Tool != widgetTool {
+		t.Fatalf("construction recovered %v; want *ModuleToolNameCollisionError", got)
+	}
+}

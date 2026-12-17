@@ -739,6 +739,11 @@ var placementRules = []rule{
 	as(&featuregate.UnsupportedReplicaError{}, FailedPrecondition),
 	// A system-shard candidate with no live advertisement: the operator enrols the node first.
 	as(&featuregate.UnannouncedCandidateError{}, FailedPrecondition),
+	// A withdrawal of a feature whose activation committed: the decision is
+	// the point past which rollback is refused, not a request to retry.
+	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
+	// A withdrawal naming a feature this node's binary does not gate.
+	as(&featuregate.UnknownFeatureError{}, InvalidArgument),
 	// A peer runs a release that is not adjacent to this node's (SPEC row
 	// rolling-upgrades): the request is well formed and the operator
 	// resolves it by running an adjacent release.
@@ -934,6 +939,7 @@ var clusterJoinTokenRules = []rule{
 	as(&service.ClusterJoinTokenNotConfiguredError{}, Unimplemented),
 	as(&service.MemberPromotionUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateHashesUnsupportedError{}, Unimplemented),
+	as(&service.FeatureWithdrawUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateReadUnsupportedError{}, Unimplemented),
 	as(&service.StateMachineHashUnsupportedError{}, Unimplemented),
@@ -1322,6 +1328,17 @@ var tenantRules = []rule{
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
 	is(credentials.ErrCredentialNotFound, NotFound),
+	// A soft-deleted credential exists and keeps its versions; reads are
+	// refused until it is undeleted or stored again.
+	is(credentials.ErrCredentialDeleted, FailedPrecondition),
+	// A destroyed version's data is gone for good, like an expired one.
+	is(credentials.ErrVersionDestroyed, NotFound),
+	is(credentials.ErrInvalidMetadata, InvalidArgument),
+	is(credentials.ErrStrategyNotSupported, Unimplemented),
+	// The configured key-wrap strategy does not match the stored data key.
+	is(credentials.ErrKeyWrapStrategyMismatch, FailedPrecondition),
+	is(credentials.ErrDataKeyMissing, DataLoss),
+	is(credentials.ErrSealedValueCorrupt, DataLoss),
 	// Expired and never-existed are one documented answer: the version the
 	// caller named is not there.
 	is(credentials.ErrVersionNotFound, NotFound),
