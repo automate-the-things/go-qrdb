@@ -139,7 +139,11 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	vlog.ReasonExpireNotAllowed: func(md map[string]string) error {
 		return vlog.ExpireNotAllowedFromMetadata(md)
 	},
-	ReasonEmbeddedOnly: EmbeddedOnlyFromMetadata,
+	ReasonEmbeddedOnly:                  EmbeddedOnlyFromMetadata,
+	ReasonPlacementPolicyRefused:        PlacementPolicyRefusedFromMetadata,
+	ReasonPlacementPolicyEpochConflict:  PlacementPolicyEpochConflictFromMetadata,
+	ReasonPlacementPolicyTooFewNodes:    PlacementPolicyTooFewNodesFromMetadata,
+	ReasonPlacementPolicyTenantMismatch: PlacementPolicyTenantMismatchFromMetadata,
 }
 
 // RefusalError returns the typed error a structured refusal names, or nil
