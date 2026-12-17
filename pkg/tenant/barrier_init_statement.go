@@ -344,7 +344,8 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	if strategyID == seal.StrategySystemBarrier {
 		return s.platformSelfInit(ctx, info)
 	}
-	resolved, err := s.resolveStrategy(ctx, tenantID, strategyID, keyRef, 1)
+	resolved, attempt, err := s.resolveStrategy(ctx, tenantID, strategyID, keyRef, 1)
+	s.keyAttempts.commit(attempt)
 	if err != nil {
 		return err
 	}
@@ -466,7 +467,8 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		}
 		return s.unsealRegistered(ctx, info.ID, creds)
 	}
-	resolved, err := s.resolveStrategy(ctx, info.ID, terms.StrategyID, terms.KeyRef, terms.Epoch)
+	resolved, attempt, err := s.resolveStrategy(ctx, info.ID, terms.StrategyID, terms.KeyRef, terms.Epoch)
+	s.keyAttempts.commit(attempt)
 	if err != nil {
 		return err
 	}
