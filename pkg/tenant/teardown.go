@@ -187,7 +187,6 @@ func WithKeyspaceReclaimer(r KeyspaceReclaimer) TenantServiceOption {
 	return func(s *TenantService) { s.SetKeyspaceReclaimer(r) }
 }
 
-
 // undoWithoutHome reports whether the bottom-up refusal's listing failure
 // listErr may be passed over: the teardown undoes a create (tomb is an undone
 // tombstone) of a tenant that never left StatusProvisioning, and the listing

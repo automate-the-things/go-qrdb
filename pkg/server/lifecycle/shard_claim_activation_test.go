@@ -78,7 +78,6 @@ func TestNewShardClaimer_OtherFeaturesDoNotActivateClaims(t *testing.T) {
 	}
 }
 
-
 // An isolated tenant is admitted only once its home group's shard ID can be
 // claimed (#2624): on a gated host the admission refuses with
 // cluster-shard-ids until it is active, after per-node-barrier-keys, so the

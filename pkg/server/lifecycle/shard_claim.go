@@ -50,7 +50,6 @@ func newShardClaimer(store kvstore.KVStore, host service.Host) (*shard.Claimer, 
 	return claimer, nil
 }
 
-
 // isolatedTenantRequired is the tenant service's isolated-tenant admission
 // (tenant.WithPerNodeBarrierKeysGate): perNodeKeys, and on a host whose
 // groups can hold other binaries, cluster-shard-ids too. An isolated tenant's
