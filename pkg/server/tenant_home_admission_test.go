@@ -259,7 +259,7 @@ func admittedHomesFixture(t *testing.T) (*seal.BarrierRegistry, *TenantHostRegis
 	if _, err := hostReg.Services(ctx, "vt"); err != nil {
 		t.Fatalf("Services(pre-migrate): %v", err)
 	}
-	homes, err := tenant.NewLocalHomes(reg, tenant.WithHomeAdmission(hostReg))
+	homes, err := newWiredLocalHomes(reg, hostReg)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}
@@ -322,6 +322,9 @@ func TestTenantHostRegistry_MigrateEncryption_FencesStandaloneHomeWrites(t *test
 			return
 		}
 		requireMigrationRefusal(t, string(phase)+": fresh Put", fresh.Put(ctx, key, []byte("racer")))
+		if held := localHomesOf(reg).isHeld(tenantID); held != (phase != seal.PhasePending) {
+			t.Errorf("%s: home held closed = %v; want held from the drain until the keyed barrier is installed", phase, held)
+		}
 	}
 	if err := hostReg.MigrateEncryption(ctx, "vt", passphraseMigration(ctx)); err != nil {
 		t.Fatalf("MigrateEncryption: %v", err)
@@ -337,7 +340,7 @@ func TestTenantHostRegistry_MigrateEncryption_FencesStandaloneHomeWrites(t *test
 	}
 
 	// A home source built after the migration has no cache from before it.
-	after, err := tenant.NewLocalHomes(reg)
+	after, err := newWiredLocalHomes(reg, nil)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}
@@ -493,7 +496,7 @@ func TestTenantHostRegistry_MigrateEncryption_InvalidHomeGateFailsClosed(t *test
 	if _, err := hostReg.Services(ctx, "vt"); err != nil {
 		t.Fatalf("Services after the failed migration = %v; the migration guard must be lifted", err)
 	}
-	homes, err := tenant.NewLocalHomes(reg)
+	homes, err := newWiredLocalHomes(reg, nil)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}
