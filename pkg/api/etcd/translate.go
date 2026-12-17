@@ -97,14 +97,20 @@ var clientKeysStart = []byte{1}
 // floor is the lowest key a client can write: allKeysStart where the store
 // accepts a key that begins with 0x00 (a namespaced database, whose keys all
 // sit under its prefix), clientKeysStart where it keeps that namespace for its
-// own records. A range that starts below floor and ends above it starts at
-// floor, so it names no key the store refuses to address; it names no fewer
-// keys a client wrote, as none lies below floor.
-func etcdRangeBounds(key, rangeEnd, floor []byte) ([]byte, []byte) {
-	var start, end []byte
+// own records (see service.ReservesZeroNamespace). A range that starts below
+// floor and ends above it starts at floor, so it names no key the store
+// refuses to address; it names no fewer keys a client wrote, as none lies
+// below floor. A range that starts below floor and ends at or below it holds
+// no key a client can write: none reports it as the empty intersection,
+// which reads no key, deletes none and compares as an absent key, and is
+// never sent to the store.
+//
+// start and end are not copies: each is the request's own key or range_end,
+// floor, or the shared allKeysEnd, which no caller modifies.
+func etcdRangeBounds(key, rangeEnd, floor []byte) (start, end []byte, none bool) {
 	switch {
 	case len(rangeEnd) == 0:
-		return key, nil
+		return key, nil, false
 	case isAllKeys(key, rangeEnd):
 		start, end = allKeysStart, allKeysEnd
 	case len(rangeEnd) == 1 && rangeEnd[0] == 0:
@@ -112,16 +118,11 @@ func etcdRangeBounds(key, rangeEnd, floor []byte) ([]byte, []byte) {
 	default:
 		start, end = key, rangeEnd
 	}
-	if bytes.Compare(start, floor) < 0 && bytes.Compare(end, floor) > 0 {
+	if bytes.Compare(start, floor) < 0 {
+		if bytes.Compare(end, floor) <= 0 {
+			return nil, nil, true
+		}
 		start = floor
 	}
-	return bytes.Clone(start), bytes.Clone(end)
-}
-
-// startsInZeroNamespace reports whether the range a key and range_end name
-// starts inside the 0x00 namespace: a range (range_end set) whose key begins
-// with 0x00. Such a range is the one a store keeping that namespace for its
-// own records refuses unless it starts at clientKeysStart instead.
-func startsInZeroNamespace(key, rangeEnd []byte) bool {
-	return len(rangeEnd) != 0 && len(key) > 0 && key[0] == 0
+	return start, end, false
 }

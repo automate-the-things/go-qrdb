@@ -38,6 +38,7 @@ import (
 // txnStack is a real kvServer over a real MVCC engine: every Txn below goes
 // through TransactionService.Execute and the engine's one-proposal apply.
 type txnStack struct {
+	host     *countingHost
 	kv       *kvServer
 	leaseSvc service.LeaseServicer
 	watchSvc service.WatchServicer
@@ -52,9 +53,10 @@ func newTxnStack(t *testing.T) *txnStack {
 	if err != nil {
 		t.Fatalf("NewMVCCEngine: %v", err)
 	}
-	host := backend.NewLocalBackend(eng)
+	host := &countingHost{LocalBackend: backend.NewLocalBackend(eng)}
 	t.Cleanup(func() { _ = host.Close() })
 	return &txnStack{
+		host: host,
 		kv: &kvServer{
 			mvccSvc: service.NewMVCCKVService(host, 1),
 			txSvc:   service.NewTransactionService(host, 1),

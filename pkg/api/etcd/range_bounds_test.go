@@ -65,30 +65,33 @@ func TestEtcdRangeBounds(t *testing.T) {
 		name               string
 		key, end, floor    []byte
 		wantStart, wantEnd []byte
+		wantNone           bool
 	}{
-		{"single key", []byte("k"), nil, allKeysStart, []byte("k"), nil},
-		{"range", []byte("a"), []byte("c"), allKeysStart, []byte("a"), []byte("c")},
-		{"from key", []byte("m"), []byte{0}, allKeysStart, []byte("m"), allKeysEnd},
-		{"all keys, 0x00 accepted", []byte{0}, []byte{0}, allKeysStart, []byte{0}, allKeysEnd},
-		{"all keys, 0x00 reserved", []byte{0}, []byte{0}, clientKeysStart, []byte{1}, allKeysEnd},
-		{"from a 0x00 key, 0x00 reserved", []byte{0, 'a'}, []byte{0}, clientKeysStart, []byte{1}, allKeysEnd},
-		{"from a 0x00 key, 0x00 accepted", []byte{0, 'a'}, []byte{0}, allKeysStart, []byte{0, 'a'}, allKeysEnd},
-		{"range inside 0x00, 0x00 reserved", []byte{0, 'a'}, []byte{0, 'b'}, clientKeysStart, []byte{0, 'a'}, []byte{0, 'b'}},
-		{"0xff key from key", []byte{0xff, 0xff}, []byte{0}, clientKeysStart, []byte{0xff, 0xff}, allKeysEnd},
+		{"single key", []byte("k"), nil, allKeysStart, []byte("k"), nil, false},
+		{"range", []byte("a"), []byte("c"), allKeysStart, []byte("a"), []byte("c"), false},
+		{"from key", []byte("m"), []byte{0}, allKeysStart, []byte("m"), allKeysEnd, false},
+		{"all keys, 0x00 accepted", []byte{0}, []byte{0}, allKeysStart, []byte{0}, allKeysEnd, false},
+		{"all keys, 0x00 reserved", []byte{0}, []byte{0}, clientKeysStart, []byte{1}, allKeysEnd, false},
+		{"from a 0x00 key, 0x00 reserved", []byte{0, 'a'}, []byte{0}, clientKeysStart, []byte{1}, allKeysEnd, false},
+		{"from a 0x00 key, 0x00 accepted", []byte{0, 'a'}, []byte{0}, allKeysStart, []byte{0, 'a'}, allKeysEnd, false},
+		{"range inside 0x00, 0x00 reserved", []byte{0, 'a'}, []byte{0, 'b'}, clientKeysStart, nil, nil, true},
+		{"[0x00, 0x01), 0x00 reserved", []byte{0}, []byte{1}, clientKeysStart, nil, nil, true},
+		{"[0x00, 0x01), 0x00 accepted", []byte{0}, []byte{1}, allKeysStart, []byte{0}, []byte{1}, false},
+		{"0xff key from key", []byte{0xff, 0xff}, []byte{0}, clientKeysStart, []byte{0xff, 0xff}, allKeysEnd, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			start, end := etcdRangeBounds(tc.key, tc.end, tc.floor)
-			if !bytes.Equal(start, tc.wantStart) || !bytes.Equal(end, tc.wantEnd) || (tc.wantEnd == nil) != (end == nil) {
-				t.Fatalf("etcdRangeBounds(%x, %x, %x) = [%x, %.8x), want [%x, %.8x)",
-					tc.key, tc.end, tc.floor, start, end, tc.wantStart, tc.wantEnd)
+			start, end, none := etcdRangeBounds(tc.key, tc.end, tc.floor)
+			if none != tc.wantNone || !bytes.Equal(start, tc.wantStart) || !bytes.Equal(end, tc.wantEnd) || (tc.wantEnd == nil) != (end == nil) {
+				t.Fatalf("etcdRangeBounds(%x, %x, %x) = [%x, %.8x) none=%v, want [%x, %.8x) none=%v",
+					tc.key, tc.end, tc.floor, start, end, none, tc.wantStart, tc.wantEnd, tc.wantNone)
 			}
 		})
 	}
 	// The longest key of 0xff bytes a client can write sorts below the end
 	// of every range to the end of the keyspace.
 	longest := bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength)
-	if _, end := etcdRangeBounds([]byte{0}, []byte{0}, allKeysStart); bytes.Compare(longest, end) >= 0 {
+	if _, end, _ := etcdRangeBounds([]byte{0}, []byte{0}, allKeysStart); bytes.Compare(longest, end) >= 0 {
 		t.Fatal("the longest 0xff key is not inside the all-keys range")
 	}
 }
@@ -252,28 +255,27 @@ func TestRangeBounds_DeleteRangeAddressesTheSameKeys(t *testing.T) {
 	}
 }
 
-// TestRangeBounds_ZeroNamespaceRefusedFloorsAtClientKeys: a store that keeps
-// the 0x00 namespace for its own records refuses a put of a key beginning
-// with 0x00, and the all-keys range through a Txn reads, compares and deletes
-// every key a client can write there, as Range reads them.
-func TestRangeBounds_ZeroNamespaceRefusedFloorsAtClientKeys(t *testing.T) {
+// TestRangeBounds_ZeroNamespaceReservedFloorsAtClientKeys: a store that keeps
+// the 0x00 namespace for its own records says so before anything is
+// proposed, refuses a put of a key beginning with 0x00, and the all-keys
+// range through a Txn reads every key a client can write there, as Range
+// reads them, in one proposal.
+func TestRangeBounds_ZeroNamespaceReservedFloorsAtClientKeys(t *testing.T) {
 	s := newTxnStack(t)
+	if !bytes.Equal(s.kv.keyFloor(), clientKeysStart) {
+		t.Fatalf("keyFloor = %x, want %x", s.kv.keyFloor(), clientKeysStart)
+	}
 	seedBoundsKeys(t, s)
 	if _, err := s.kv.Put(context.Background(), &pb.PutRequest{Key: []byte{0, 'k'}, Value: []byte("v")}); err == nil {
 		t.Fatal("put of a 0x00 key succeeded on a store that keeps that namespace")
 	}
-	if s.kv.zeroRefused.Load() {
-		t.Fatal("floor settled before any transaction")
-	}
+	before := s.host.proposals.Load()
 	read := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}})}})
 	if got := read.Responses[0].GetResponseRange(); !sameKeys(keysOf(got), boundsKeys) {
 		t.Fatalf("Txn all-keys range = %d keys, want %d", len(got.Kvs), len(boundsKeys))
 	}
-	if !s.kv.zeroRefused.Load() {
-		t.Fatal("the refused 0x00 range did not settle the floor at clientKeysStart")
-	}
-	if !bytes.Equal(s.kv.keyFloor(), clientKeysStart) {
-		t.Fatalf("keyFloor = %x, want %x", s.kv.keyFloor(), clientKeysStart)
+	if n := s.host.proposals.Load() - before; n != 1 {
+		t.Fatalf("all-keys Txn proposed %d times, want 1", n)
 	}
 }
 
