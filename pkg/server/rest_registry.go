@@ -1154,6 +1154,7 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 	}
 	if svcs.Transaction != nil {
 		txn := newNamespacedTransactionService(svcs.Transaction, prefix)
+		txn.leases = owned
 		txn.dbGuard = g
 		txn.leases = owned
 		out.Transaction = txn

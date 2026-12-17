@@ -1,3 +1,5 @@
+//go:build qrdb_etcd && !integration
+
 // Copyright 2026 Jeremy Hahn
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -12,542 +14,595 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build qrdb_etcd && !integration
-
 package etcd
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
-	"sync"
+	"reflect"
 	"testing"
-	"time"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/backend"
-	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
-	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
-// txnStack is a real kvServer over a real MVCC engine: every Txn below goes
-// through TransactionService.Execute and the engine's one-proposal apply.
-type txnStack struct {
-	kv       *kvServer
-	leaseSvc service.LeaseServicer
-	watchSvc service.WatchServicer
+// recordingTx records the one Execute call a Txn makes and answers it.
+type recordingTx struct {
+	service.TransactionServicer
+	calls    int
+	compares []service.Compare
+	success  []service.Op
+	failure  []service.Op
+	resp     *service.TransactionResponse
+	err      error
 }
 
-func newTxnStack(t *testing.T) *txnStack {
-	t.Helper()
-	hub := watch.NewHub()
-	lessor := lease.NewLessor()
-	eng, err := engine.NewMVCCEngine(memory.NewStorage(),
-		engine.WithMVCCLessor(lessor), engine.WithMVCCWatchHub(hub))
-	if err != nil {
-		t.Fatalf("NewMVCCEngine: %v", err)
+func (r *recordingTx) Execute(_ context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+	r.calls++
+	r.compares, r.success, r.failure = compares, success, failure
+	markDeletedCounted(r.resp)
+	return r.resp, r.err
+}
+
+// markDeletedCounted marks resp, nested responses included, as an etcd-txn
+// entry's answer, which counts each delete's removed keys in Deleted, as the
+// transaction service answers every etcd Txn.
+func markDeletedCounted(resp *service.TransactionResponse) {
+	if resp == nil {
+		return
 	}
-	host := backend.NewLocalBackend(eng)
-	t.Cleanup(func() { _ = host.Close() })
-	return &txnStack{
-		kv: &kvServer{
-			mvccSvc: service.NewMVCCKVService(host, 1),
-			txSvc:   service.NewTransactionService(host, 1),
+	resp.DeletedCounted = true
+	for _, r := range resp.Responses {
+		markDeletedCounted(r.Txn)
+	}
+}
+
+// noReadsMVCC fails the test on any read or write: a Txn goes to the
+// transaction service as one entry and touches the MVCC service not at all.
+func noReadsMVCC(t *testing.T) *mockMVCCKVServicer {
+	t.Helper()
+	fail := func(what string) { t.Errorf("Txn called the MVCC service's %s", what) }
+	return &mockMVCCKVServicer{
+		getRevisionFn: func(context.Context, string) (*service.KeyValue, error) {
+			fail("GetRevision")
+			return nil, errors.New("no")
 		},
-		leaseSvc: service.NewLeaseService(host, 1),
-		watchSvc: service.NewWatchService(hub),
+		putWithLeaseFn: func(context.Context, string, []byte, int64) (*service.KeyValue, error) {
+			fail("PutWithLease")
+			return nil, errors.New("no")
+		},
+		deleteFn: func(context.Context, string) error { fail("Delete"); return errors.New("no") },
 	}
 }
 
-func (s *txnStack) put(t *testing.T, key, value string) *pb.PutResponse {
-	t.Helper()
-	resp, err := s.kv.Put(context.Background(), &pb.PutRequest{Key: []byte(key), Value: []byte(value)})
-	if err != nil {
-		t.Fatalf("Put(%q): %v", key, err)
+// TestTxn_IsOneTransactionServiceEntry: an etcd Txn is translated whole,
+// compares (range_end and lease included, a range end of one 0x00 byte as
+// the explicit bound rangeUpperBound), every op kind and a nested
+// transaction, into one TransactionService.Execute call; the MVCC service is
+// not read or written, and the answer carries the entry's revision and each
+// op's own response.
+func TestTxn_IsOneTransactionServiceEntry(t *testing.T) {
+	tx := &recordingTx{resp: &service.TransactionResponse{
+		Succeeded: true,
+		Revision:  42,
+		Responses: []service.OpResponse{
+			{Kvs: []*kv.KeyValue{{Key: []byte("a"), Value: []byte("1"), ModRevision: 40}, {Key: []byte("b"), Value: []byte("2"), ModRevision: 41}}, Count: 2},
+			{PrevKvs: []*kv.KeyValue{{Key: []byte("k"), Value: []byte("old"), ModRevision: 39}}},
+			{Txn: &service.TransactionResponse{Succeeded: true, Revision: 42, Responses: []service.OpResponse{
+				{Deleted: 2, PrevKvs: []*kv.KeyValue{{Key: []byte("d1")}, {Key: []byte("d2")}}},
+				{Deleted: 1, PrevKvs: []*kv.KeyValue{{Key: []byte("d3")}}},
+			}}},
+			{Txn: &service.TransactionResponse{Succeeded: false, Revision: 42, Responses: []service.OpResponse{{Kvs: []*kv.KeyValue{{Key: []byte("n")}}, Count: 1}}}},
+		},
+	}}
+	srv := newTestKVServer(noReadsMVCC(t), tx)
+	req := &pb.TxnRequest{
+		Compare: []*pb.Compare{
+			{Key: []byte("k"), Target: pb.Compare_MOD, Result: pb.Compare_EQUAL, TargetUnion: &pb.Compare_ModRevision{ModRevision: 0}},
+			{Key: []byte("p/"), RangeEnd: []byte("p0"), Target: pb.Compare_VALUE, Result: pb.Compare_NOT_EQUAL, TargetUnion: &pb.Compare_Value{Value: []byte("x")}},
+			{Key: []byte("l"), Target: pb.Compare_LEASE, Result: pb.Compare_GREATER, TargetUnion: &pb.Compare_Lease{Lease: 7}},
+			{Key: []byte("v"), RangeEnd: []byte{0}, Target: pb.Compare_VERSION, Result: pb.Compare_LESS, TargetUnion: &pb.Compare_Version{Version: 3}},
+		},
+		Success: []*pb.RequestOp{
+			{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("c")}}},
+			{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("b"), Value: []byte("new"), Lease: 9, PrevKv: true}}},
+			{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("d"), RangeEnd: []byte{0}, PrevKv: true}}},
+			{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{
+				Compare: []*pb.Compare{{Key: []byte("n"), Target: pb.Compare_CREATE, Result: pb.Compare_EQUAL, TargetUnion: &pb.Compare_CreateRevision{CreateRevision: 5}}},
+				Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("c0"), Value: []byte("x")}}}},
+				Failure: []*pb.RequestOp{{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("n")}}}},
+			}}},
+		},
+		Failure: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("f"), Value: []byte("y")}}}},
 	}
-	return resp
-}
-
-func (s *txnStack) get(t *testing.T, key string) *pb.RangeResponse {
-	t.Helper()
-	resp, err := s.kv.Range(context.Background(), &pb.RangeRequest{Key: []byte(key)})
-	if err != nil {
-		t.Fatalf("Range(%q): %v", key, err)
-	}
-	return resp
-}
-
-func (s *txnStack) txn(t *testing.T, req *pb.TxnRequest) *pb.TxnResponse {
-	t.Helper()
-	resp, err := s.kv.Txn(context.Background(), req)
+	resp, err := srv.Txn(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Txn: %v", err)
 	}
-	return resp
-}
-
-func putOp(key, value string) *pb.RequestOp {
-	return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{
-		RequestPut: &pb.PutRequest{Key: []byte(key), Value: []byte(value)}}}
-}
-
-func rangeOp(r *pb.RangeRequest) *pb.RequestOp {
-	return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: r}}
-}
-
-func deleteOp(r *pb.DeleteRangeRequest) *pb.RequestOp {
-	return &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: r}}
-}
-
-func versionCmp(key string, result pb.Compare_CompareResult, v int64) *pb.Compare {
-	return &pb.Compare{Key: []byte(key), Result: result, Target: pb.Compare_VERSION,
-		TargetUnion: &pb.Compare_Version{Version: v}}
-}
-
-func createCmp(key string, result pb.Compare_CompareResult, v int64) *pb.Compare {
-	return &pb.Compare{Key: []byte(key), Result: result, Target: pb.Compare_CREATE,
-		TargetUnion: &pb.Compare_CreateRevision{CreateRevision: v}}
-}
-
-func modCmp(key string, result pb.Compare_CompareResult, v int64) *pb.Compare {
-	return &pb.Compare{Key: []byte(key), Result: result, Target: pb.Compare_MOD,
-		TargetUnion: &pb.Compare_ModRevision{ModRevision: v}}
-}
-
-func valueCmp(key string, result pb.Compare_CompareResult, v string) *pb.Compare {
-	return &pb.Compare{Key: []byte(key), Result: result, Target: pb.Compare_VALUE,
-		TargetUnion: &pb.Compare_Value{Value: []byte(v)}}
-}
-
-func TestTxn_CreateIfAbsentSucceedsOnceThenFails(t *testing.T) {
-	s := newTxnStack(t)
-	req := func(v string) *pb.TxnRequest {
-		return &pb.TxnRequest{
-			Compare: []*pb.Compare{createCmp("lock", pb.Compare_EQUAL, 0)},
-			Success: []*pb.RequestOp{putOp("lock", v)},
-			Failure: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("lock")})},
-		}
+	if tx.calls != 1 {
+		t.Fatalf("Execute called %d times, want once", tx.calls)
 	}
 
-	first := s.txn(t, req("a"))
-	if !first.Succeeded {
-		t.Fatal("first create-if-absent: Succeeded = false, want true")
+	wantCompares := []service.Compare{
+		{Key: []byte("k"), Target: service.CompareModRevision, Result: service.CompareEqual},
+		{Key: []byte("p/"), RangeEnd: []byte("p0"), Target: service.CompareValue, Result: service.CompareNotEqual, Value: []byte("x")},
+		{Key: []byte("p/"), RangeEnd: []byte("p0"), Target: service.CompareVersion, Result: service.CompareGreater},
+		{Key: []byte("l"), Target: service.CompareLease, Result: service.CompareGreater, Lease: 7},
+		{Key: []byte("v"), RangeEnd: rangeUpperBound(), Target: service.CompareVersion, Result: service.CompareLess, Version: 3},
 	}
-	second := s.txn(t, req("b"))
-	if second.Succeeded {
-		t.Fatal("second create-if-absent: Succeeded = true, want false")
+	if !reflect.DeepEqual(tx.compares, wantCompares) {
+		t.Fatalf("compares = %+v\nwant %+v", tx.compares, wantCompares)
 	}
-	got := second.Responses[0].GetResponseRange()
-	if got == nil || len(got.Kvs) != 1 || string(got.Kvs[0].Value) != "a" {
-		t.Fatalf("failure branch range = %+v, want the first writer's value", got)
+	wantSuccess := []service.Op{
+		{Type: service.OpGet, Key: []byte("a"), RangeEnd: []byte("c")},
+		{Type: service.OpPut, Key: []byte("b"), Value: []byte("new"), LeaseID: 9, PrevKV: true},
+		// The open range from "d" spans the SQLite key space, so it deletes
+		// the parts on either side of it, as one nested transaction.
+		{Type: service.OpTxn, Txn: &service.TxnOp{Success: []service.Op{
+			{Type: service.OpDelete, Key: []byte("d"), RangeEnd: []byte("sqlite/"), PrevKV: true},
+			{Type: service.OpDelete, Key: []byte("sqlite0"), RangeEnd: rangeUpperBound(), PrevKV: true},
+		}}},
+		{Type: service.OpTxn, Txn: &service.TxnOp{
+			Compares: []service.Compare{{Key: []byte("n"), Target: service.CompareCreateRevision, Result: service.CompareEqual, CreateRevision: 5}},
+			Success:  []service.Op{{Type: service.OpPut, Key: []byte("c0"), Value: []byte("x")}},
+			Failure:  []service.Op{{Type: service.OpGet, Key: []byte("n")}},
+		}},
 	}
-	if v := string(s.get(t, "lock").Kvs[0].Value); v != "a" {
-		t.Fatalf("lock = %q, want %q", v, "a")
+	if !reflect.DeepEqual(tx.success, wantSuccess) {
+		t.Fatalf("success = %+v\nwant %+v", tx.success, wantSuccess)
+	}
+	if wantFailure := []service.Op{{Type: service.OpPut, Key: []byte("f"), Value: []byte("y")}}; !reflect.DeepEqual(tx.failure, wantFailure) {
+		t.Fatalf("failure = %+v, want %+v", tx.failure, wantFailure)
+	}
+
+	if !resp.Succeeded || resp.Header.Revision != 42 || len(resp.Responses) != 4 {
+		t.Fatalf("resp = %+v, want succeeded at revision 42 with 4 responses", resp)
+	}
+	rng := resp.Responses[0].GetResponseRange()
+	if rng == nil || rng.Count != 2 || len(rng.Kvs) != 2 || string(rng.Kvs[1].Value) != "2" || rng.Header.Revision != 42 {
+		t.Fatalf("range response = %+v", rng)
+	}
+	put := resp.Responses[1].GetResponsePut()
+	if put == nil || put.PrevKv == nil || string(put.PrevKv.Value) != "old" || put.Header.Revision != 42 {
+		t.Fatalf("put response = %+v, want prev_kv old at revision 42", put)
+	}
+	del := resp.Responses[2].GetResponseDeleteRange()
+	if del == nil || del.Deleted != 3 || len(del.PrevKvs) != 3 {
+		t.Fatalf("delete response = %+v, want 3 deleted with their prev_kvs", del)
+	}
+	nested := resp.Responses[3].GetResponseTxn()
+	if nested == nil || nested.Succeeded || nested.Header.Revision != 42 || len(nested.Responses) != 1 ||
+		!bytes.Equal(nested.Responses[0].GetResponseRange().Kvs[0].Key, []byte("n")) {
+		t.Fatalf("nested response = %+v, want its failure branch's read of n", nested)
 	}
 }
 
-func TestTxn_AbsentKeyRevisionComparesReadZero(t *testing.T) {
-	cases := []struct {
-		name string
-		cmp  func(string, pb.Compare_CompareResult, int64) *pb.Compare
-	}{
-		{"version", versionCmp},
-		{"create", createCmp},
-		{"mod", modCmp},
+// TestTxn_OpenRangeReachesTheHardConfinedCheckBounded: an etcd range end of
+// one 0x00 byte ("every key from key on") reaches the embedded store's
+// hard-confined check as the explicit bound the store applies, so an open
+// range from below a confined prefix is refused before the transaction
+// service sees it, as a compare and as a range read.
+func TestTxn_OpenRangeReachesTheHardConfinedCheckBounded(t *testing.T) {
+	cases := map[string]*pb.TxnRequest{
+		"compare": {Compare: []*pb.Compare{{
+			Key: []byte("_"), RangeEnd: []byte{0}, Target: pb.Compare_VERSION, Result: pb.Compare_GREATER,
+			TargetUnion: &pb.Compare_Version{Version: 0},
+		}}},
+		"range read": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestRange{
+			RequestRange: &pb.RangeRequest{Key: []byte("_"), RangeEnd: []byte{0}},
+		}}}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newTxnStack(t)
-			checks := []struct {
-				result pb.Compare_CompareResult
-				target int64
-				want   bool
-			}{
-				{pb.Compare_EQUAL, 0, true},
-				{pb.Compare_GREATER, 0, false},
-				{pb.Compare_LESS, 1, true},
-				{pb.Compare_NOT_EQUAL, 0, false},
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			inner := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 1}}
+			srv := newTestKVServer(noReadsMVCC(t), service.NewHardConfinedTransaction(inner))
+			if _, err := srv.Txn(context.Background(), req); err == nil {
+				t.Fatal("an open range over the confined keys was answered, want a refusal")
 			}
-			for _, c := range checks {
-				resp := s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{tc.cmp("absent", c.result, c.target)}})
-				if resp.Succeeded != c.want {
-					t.Errorf("%s %v %d on absent key: Succeeded = %v, want %v",
-						tc.name, c.result, c.target, resp.Succeeded, c.want)
-				}
+			if inner.calls != 0 {
+				t.Fatalf("the transaction service ran %d times, want the refusal before it", inner.calls)
 			}
 		})
 	}
 }
 
-func TestTxn_AbsentKeyValueCompareFails(t *testing.T) {
-	s := newTxnStack(t)
-	// etcd fails every value compare on an absent key, whatever its result
-	// and target: the key has no value to compare.
-	checks := []struct {
-		result pb.Compare_CompareResult
-		target string
+// TestTxn_FailureBranchAnswersItsOwnOps: when the compares fail the
+// responses follow the failure ops, and a put asked for no prev_kv answers
+// none.
+func TestTxn_FailureBranchAnswersItsOwnOps(t *testing.T) {
+	tx := &recordingTx{resp: &service.TransactionResponse{
+		Succeeded: false, Revision: 8,
+		Responses: []service.OpResponse{{PrevKvs: []*kv.KeyValue{{Key: []byte("f")}}}},
+	}}
+	srv := newTestKVServer(noReadsMVCC(t), tx)
+	resp, err := srv.Txn(context.Background(), &pb.TxnRequest{
+		Success: []*pb.RequestOp{
+			{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("s")}}},
+			{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("s2")}}},
+		},
+		Failure: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("f"), Value: []byte("v")}}}},
+	})
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	if resp.Succeeded || resp.Header.Revision != 8 || len(resp.Responses) != 1 {
+		t.Fatalf("resp = %+v, want the failure branch at revision 8", resp)
+	}
+	if put := resp.Responses[0].GetResponsePut(); put == nil || put.PrevKv != nil {
+		t.Fatalf("put response = %+v, want no prev_kv", put)
+	}
+}
+
+// TestTxn_RefusesWhatTheServiceCannotExpress: requests the transaction
+// service has no field for are refused InvalidArgument before anything is
+// executed.
+func TestTxn_RefusesWhatTheServiceCannotExpress(t *testing.T) {
+	get := func(r *pb.RangeRequest) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: r}}
+	}
+	cases := map[string]*pb.TxnRequest{
+		"empty compare key":   {Compare: []*pb.Compare{{Target: pb.Compare_VERSION}}},
+		"unknown target":      {Compare: []*pb.Compare{{Key: []byte("k"), Target: pb.Compare_CompareTarget(99)}}},
+		"unknown result":      {Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_CompareResult(99)}}},
+		"empty range key":     {Success: []*pb.RequestOp{get(&pb.RangeRequest{})}},
+		"put ignore value":    {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("k"), IgnoreValue: true}}}}},
+		"empty put key":       {Failure: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{}}}}},
+		"empty delete key":    {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{}}}}},
+		"unknown op":          {Success: []*pb.RequestOp{{}}},
+		"bad op in a nested":  {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Success: []*pb.RequestOp{{}}}}}}},
+		"bad compare, nested": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Compare: []*pb.Compare{{}}}}}}},
+	}
+	for name, req := range cases {
+		tx := &recordingTx{}
+		_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), req)
+		if status.Code(err) != codes.InvalidArgument || tx.calls != 0 {
+			t.Errorf("%s: err = %v, %d Execute calls; want InvalidArgument and none", name, err, tx.calls)
+		}
+	}
+}
+
+// TestTxn_ServiceErrorsMapToStatus: the service's refusals keep their kind.
+func TestTxn_ServiceErrorsMapToStatus(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want codes.Code
 	}{
-		{pb.Compare_EQUAL, ""},
-		{pb.Compare_EQUAL, "x"},
-		{pb.Compare_NOT_EQUAL, "x"},
-		{pb.Compare_LESS, "x"},
-		{pb.Compare_GREATER, ""},
+		{"encode refusal", &service.EncodeRequestError{Err: errors.New("inverted range")}, codes.InvalidArgument},
+		{"rejected write", &service.CommandRejectedError{}, codes.FailedPrecondition},
+		{"inactive feature", &feature.NotActiveError{}, codes.Unavailable},
+		{"other", errors.New("boom"), codes.Internal},
 	}
-	for _, c := range checks {
-		resp := s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{valueCmp("absent", c.result, c.target)}})
-		if resp.Succeeded {
-			t.Errorf("value %v %q on absent key: Succeeded = true, want false", c.result, c.target)
+	for _, c := range cases {
+		tx := &recordingTx{err: c.err}
+		_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{})
+		if status.Code(err) != c.want {
+			t.Errorf("%s: code = %v (%v), want %v", c.name, status.Code(err), err, c.want)
 		}
 	}
 }
 
-func TestTxn_ResponseRevisionIsTheWriteRevision(t *testing.T) {
-	s := newTxnStack(t)
-	s.put(t, "x", "0")
-
-	resp := s.txn(t, &pb.TxnRequest{
-		Compare: []*pb.Compare{versionCmp("x", pb.Compare_EQUAL, 1)},
-		Success: []*pb.RequestOp{putOp("a", "1"), putOp("b", "2"), putOp("x", "3")},
-	})
-	if !resp.Succeeded {
-		t.Fatal("Succeeded = false, want true")
-	}
-	rev := resp.Header.Revision
-	for _, key := range []string{"a", "b", "x"} {
-		kvs := s.get(t, key).Kvs
-		if len(kvs) != 1 || kvs[0].ModRevision != rev {
-			t.Fatalf("%s = %+v, want ModRevision %d (the response revision)", key, kvs, rev)
-		}
-	}
-	if cur := s.get(t, "x").Header.Revision; cur != rev {
-		t.Fatalf("store revision = %d, want %d: the txn must write one revision", cur, rev)
-	}
-
-	// A branch with no writes answers the current revision.
-	readOnly := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("a")})}})
-	if readOnly.Header.Revision != rev {
-		t.Fatalf("read-only txn revision = %d, want %d", readOnly.Header.Revision, rev)
-	}
-}
-
-func TestTxn_ConcurrentCompareAndSwap(t *testing.T) {
-	s := newTxnStack(t)
-	ctx := context.Background()
-	const rounds = 200
-	s.put(t, "cas", "init")
-
-	for round := 0; round < rounds; round++ {
-		modRev := s.get(t, "cas").Kvs[0].ModRevision
-		var (
-			wg   sync.WaitGroup
-			mu   sync.Mutex
-			wins []string
-			errs []error
-		)
-		for w := 0; w < 2; w++ {
-			value := fmt.Sprintf("r%d-w%d", round, w)
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				resp, err := s.kv.Txn(ctx, &pb.TxnRequest{
-					Compare: []*pb.Compare{modCmp("cas", pb.Compare_EQUAL, modRev)},
-					Success: []*pb.RequestOp{putOp("cas", value)},
-				})
-				mu.Lock()
-				defer mu.Unlock()
-				if err != nil {
-					errs = append(errs, err)
-					return
-				}
-				if resp.Succeeded {
-					wins = append(wins, value)
-				}
-			}()
-		}
-		wg.Wait()
-		if len(errs) != 0 {
-			t.Fatalf("round %d: Txn errors: %v", round, errs)
-		}
-		if len(wins) != 1 {
-			t.Fatalf("round %d: %d writers won the CAS on ModRevision %d, want exactly 1 (%v)",
-				round, len(wins), modRev, wins)
-		}
-		if v := string(s.get(t, "cas").Kvs[0].Value); v != wins[0] {
-			t.Fatalf("round %d: value = %q, want the winner's %q", round, v, wins[0])
+// TestTxn_LeaseNotFoundIsEtcdsError: a put whose lease was never granted,
+// expired or was revoked answers etcd's lease-not-found status, whether the
+// service or the lessor names it and however it is wrapped.
+func TestTxn_LeaseNotFoundIsEtcdsError(t *testing.T) {
+	put := &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("k"), Value: []byte("v"), Lease: 7}}}}}
+	for name, svcErr := range map[string]error{
+		"service":         &service.LeaseNotFoundError{LeaseID: 7},
+		"wrapped service": fmt.Errorf("apply: %w", &service.LeaseNotFoundError{LeaseID: 7}),
+		"lessor":          &lease.NotFoundError{ID: 7},
+	} {
+		tx := &recordingTx{err: svcErr}
+		_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), put)
+		if !errors.Is(err, rpctypes.ErrGRPCLeaseNotFound) {
+			t.Errorf("%s: err = %v, want %v", name, err, rpctypes.ErrGRPCLeaseNotFound)
 		}
 	}
 }
 
-func TestTxn_WatchSeesMultiOpTxnAtOneRevision(t *testing.T) {
-	s := newTxnStack(t)
-	s.put(t, "w/gone", "old")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	w, err := s.watchSvc.WatchPrefix(ctx, "w/")
+// TestTxn_SingleKeyDeleteIsCounted: a single-key delete is proposed as the
+// one-key range, in the format that answers the keys removed, and a cluster
+// that has not activated that format refuses it Unavailable.
+func TestTxn_SingleKeyDeleteIsCounted(t *testing.T) {
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Responses: []service.OpResponse{{Deleted: 1}}}}
+	req := &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("k")}}}}}
+	resp, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), req)
 	if err != nil {
-		t.Fatalf("WatchPrefix: %v", err)
+		t.Fatalf("Txn: %v", err)
 	}
-	defer func() { _ = w.Close() }()
-
-	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
-		putOp("w/a", "1"),
-		putOp("w/b", "2"),
-		deleteOp(&pb.DeleteRangeRequest{Key: []byte("w/gone")}),
-	}})
-	rev := resp.Header.Revision
-
-	var events []*watch.Event
-	deadline := time.After(10 * time.Second)
-	for len(events) < 3 {
-		select {
-		case wr, ok := <-w.Events():
-			if !ok {
-				t.Fatalf("watch closed after %d events: %v", len(events), w.Err())
-			}
-			events = append(events, wr.Events...)
-		case <-deadline:
-			t.Fatalf("watch saw %d events, want 3", len(events))
-		}
+	if want := []service.Op{{Type: service.OpDelete, Key: []byte("k"), RangeEnd: []byte("k\x00")}}; !reflect.DeepEqual(tx.success, want) {
+		t.Fatalf("success = %+v, want %+v", tx.success, want)
 	}
-	for _, ev := range events {
-		if ev.Kv.ModRevision != rev {
-			t.Fatalf("event %q at revision %d, want the txn revision %d", ev.Kv.Key, ev.Kv.ModRevision, rev)
-		}
+	if d := resp.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 1 {
+		t.Fatalf("delete response = %+v, want 1 deleted", d)
 	}
-	if events[2].Type != watch.EventDelete || string(events[2].Kv.Key) != "w/gone" {
-		t.Fatalf("third event = %v %q, want the delete of w/gone", events[2].Type, events[2].Kv.Key)
+	tx = &recordingTx{err: &feature.NotActiveError{}}
+	if _, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), req); status.Code(err) != codes.Unavailable {
+		t.Fatalf("inactive extended format: err = %v, want Unavailable", err)
 	}
 }
 
-func TestTxn_LeasePutKeepsLease(t *testing.T) {
-	s := newTxnStack(t)
-	l, err := s.leaseSvc.Grant(context.Background(), 60)
+// TestTxn_DuplicateKeys: etcd's duplicate-key rule holds on every execution
+// path before anything is proposed, and mutually exclusive branches may
+// write the same key.
+func TestTxn_DuplicateKeys(t *testing.T) {
+	put := func(k string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte(k)}}}
+	}
+	del := func(k, end string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte(k), RangeEnd: []byte(end)}}}
+	}
+	nested := func(then []*pb.RequestOp, els ...*pb.RequestOp) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Success: then, Failure: els}}}
+	}
+	refused := map[string][]*pb.RequestOp{
+		"two puts":                   {put("k"), put("k")},
+		"put then its delete":        {put("k"), del("k", "")},
+		"put inside a deleted range": {del("a", "c"), put("b")},
+		"put past an open delete":    {del("a", "\x00"), put("\xff\xff\xff\xff\xff\xff\xff\xffz")},
+		"nested put of a put key":    {put("k"), nested([]*pb.RequestOp{put("k")})},
+		"nested delete of a put":     {put("b"), nested([]*pb.RequestOp{del("a", "c")})},
+		"else put of an outer put":   {put("k"), nested(nil, put("k"))},
+	}
+	for name, ops := range refused {
+		tx := &recordingTx{}
+		_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: ops})
+		if !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) || tx.calls != 0 {
+			t.Errorf("%s: err = %v, %d Execute calls; want %v and none", name, err, tx.calls, rpctypes.ErrGRPCDuplicateKey)
+		}
+	}
+	allowed := map[string][]*pb.RequestOp{
+		"exclusive branches":       {nested([]*pb.RequestOp{put("k")}, put("k"))},
+		"deletes overlap":          {del("a", "c"), del("b", "d"), put("d")},
+		"success and failure path": {put("k")},
+		"put past a closed delete": {del("a", "c"), put("c")},
+	}
+	for name, ops := range allowed {
+		tx := &recordingTx{err: errors.New("stop")}
+		_, _ = newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: ops, Failure: []*pb.RequestOp{put("k")}})
+		if tx.calls != 1 {
+			t.Errorf("%s: refused before Execute", name)
+		}
+	}
+}
+
+// TestTxn_RangeOptions: a range in a transaction answers its limit, sort,
+// filters, keys_only and count_only as etcd's Range does, from every key the
+// entry read; count stays the range's.
+func TestTxn_RangeOptions(t *testing.T) {
+	kvs := []*kv.KeyValue{
+		{Key: []byte("a"), Value: []byte("3"), CreateRevision: 2, ModRevision: 5},
+		{Key: []byte("b"), Value: []byte("1"), CreateRevision: 3, ModRevision: 3},
+		{Key: []byte("c"), Value: []byte("2"), CreateRevision: 4, ModRevision: 4},
+	}
+	get := func(g *pb.RangeRequest) *pb.RequestOp {
+		g.Key, g.RangeEnd = []byte("a"), []byte("d")
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: g}}
+	}
+	reqs := []*pb.RequestOp{
+		get(&pb.RangeRequest{Limit: 2}),
+		get(&pb.RangeRequest{CountOnly: true}),
+		get(&pb.RangeRequest{KeysOnly: true, SortOrder: pb.RangeRequest_DESCEND}),
+		get(&pb.RangeRequest{SortTarget: pb.RangeRequest_VALUE, Limit: 1}),
+		get(&pb.RangeRequest{MinModRevision: 4}),
+	}
+	answers := make([]service.OpResponse, len(reqs))
+	for i := range answers {
+		answers[i] = service.OpResponse{Kvs: kvs, Count: 3}
+	}
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 9, Responses: answers}}
+	resp, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: reqs})
 	if err != nil {
-		t.Fatalf("Grant: %v", err)
+		t.Fatalf("Txn: %v", err)
 	}
-	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
-		RequestPut: &pb.PutRequest{Key: []byte("leased"), Value: []byte("v"), Lease: l.ID}}}}})
-	if !resp.Succeeded || resp.Responses[0].GetResponsePut() == nil {
-		t.Fatalf("lease put txn = %+v", resp)
-	}
-	kvs := s.get(t, "leased").Kvs
-	if len(kvs) != 1 || kvs[0].Lease != l.ID {
-		t.Fatalf("leased = %+v, want lease %d", kvs, l.ID)
-	}
-}
-
-func TestTxn_PutPrevKv(t *testing.T) {
-	s := newTxnStack(t)
-	s.put(t, "p", "before")
-	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
-		RequestPut: &pb.PutRequest{Key: []byte("p"), Value: []byte("after"), PrevKv: true}}}}})
-	put := resp.Responses[0].GetResponsePut()
-	if put == nil || put.PrevKv == nil || string(put.PrevKv.Value) != "before" {
-		t.Fatalf("put prev_kv = %+v, want value %q", put, "before")
-	}
-	if put.Header.Revision != resp.Header.Revision {
-		t.Fatalf("put header revision %d, txn revision %d", put.Header.Revision, resp.Header.Revision)
-	}
-}
-
-func TestTxn_DeleteRangeCountsAndPrevKvs(t *testing.T) {
-	s := newTxnStack(t)
-	s.put(t, "d/1", "a")
-	s.put(t, "d/2", "b")
-	s.put(t, "e", "keep")
-	before := s.get(t, "e").Header.Revision
-
-	absent := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
-		deleteOp(&pb.DeleteRangeRequest{Key: []byte("nope")})}})
-	if d := absent.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 0 {
-		t.Fatalf("delete of an absent key = %+v, want Deleted 0", d)
-	}
-	if absent.Header.Revision != before {
-		t.Fatalf("delete of an absent key moved the revision %d -> %d", before, absent.Header.Revision)
-	}
-
-	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
-		deleteOp(&pb.DeleteRangeRequest{Key: []byte("d/"), RangeEnd: []byte("d0"), PrevKv: true})}})
-	d := resp.Responses[0].GetResponseDeleteRange()
-	if d == nil || d.Deleted != 2 || len(d.PrevKvs) != 2 {
-		t.Fatalf("ranged delete = %+v, want Deleted 2 with 2 prev_kvs", d)
-	}
-	if string(d.PrevKvs[0].Value) != "a" || string(d.PrevKvs[1].Value) != "b" {
-		t.Fatalf("prev_kvs = %+v", d.PrevKvs)
-	}
-	if n := len(s.get(t, "d/1").Kvs) + len(s.get(t, "d/2").Kvs); n != 0 {
-		t.Fatalf("%d deleted keys still live", n)
-	}
-	if len(s.get(t, "e").Kvs) != 1 {
-		t.Fatal("key outside the range was deleted")
-	}
-}
-
-func TestTxn_RangeLimitCountOnlyKeysOnly(t *testing.T) {
-	s := newTxnStack(t)
-	for _, k := range []string{"r/1", "r/2", "r/3"} {
-		s.put(t, k, "v"+k)
-	}
-	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
-		rangeOp(&pb.RangeRequest{Key: []byte("r/"), RangeEnd: []byte("r0"), Limit: 2}),
-		rangeOp(&pb.RangeRequest{Key: []byte("r/"), RangeEnd: []byte("r0"), CountOnly: true}),
-		rangeOp(&pb.RangeRequest{Key: []byte("r/"), RangeEnd: []byte("r0"), KeysOnly: true}),
-	}})
-	limited := resp.Responses[0].GetResponseRange()
-	if len(limited.Kvs) != 2 || !limited.More || limited.Count != 3 {
-		t.Fatalf("limit 2 = %d kvs more=%v count=%d, want 2 true 3", len(limited.Kvs), limited.More, limited.Count)
-	}
-	counted := resp.Responses[1].GetResponseRange()
-	if len(counted.Kvs) != 0 || counted.Count != 3 {
-		t.Fatalf("count_only = %d kvs count=%d, want 0 and 3", len(counted.Kvs), counted.Count)
-	}
-	keysOnly := resp.Responses[2].GetResponseRange()
-	if len(keysOnly.Kvs) != 3 || len(keysOnly.Kvs[0].Value) != 0 {
-		t.Fatalf("keys_only = %+v, want 3 keys without values", keysOnly.Kvs)
-	}
-}
-
-func TestTxn_FailureBranchRuns(t *testing.T) {
-	s := newTxnStack(t)
-	s.put(t, "f", "1")
-	resp := s.txn(t, &pb.TxnRequest{
-		Compare: []*pb.Compare{valueCmp("f", pb.Compare_EQUAL, "2")},
-		Success: []*pb.RequestOp{putOp("ok", "x")},
-		Failure: []*pb.RequestOp{putOp("fallback", "y")},
-	})
-	if resp.Succeeded {
-		t.Fatal("Succeeded = true, want false")
-	}
-	if len(s.get(t, "ok").Kvs) != 0 {
-		t.Fatal("success op ran on a failed compare")
-	}
-	kvs := s.get(t, "fallback").Kvs
-	if len(kvs) != 1 || kvs[0].ModRevision != resp.Header.Revision {
-		t.Fatalf("fallback = %+v, want written at %d", kvs, resp.Header.Revision)
-	}
-}
-
-func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
-	s := newTxnStack(t)
-	reqs := map[string]*pb.TxnRequest{
-		"nested txn": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{
-			RequestTxn: &pb.TxnRequest{}}}}},
-		"range_end compare": {Compare: []*pb.Compare{{Key: []byte("a"), RangeEnd: []byte("b"),
-			Result: pb.Compare_EQUAL, Target: pb.Compare_VERSION,
-			TargetUnion: &pb.Compare_Version{Version: 0}}}},
-	}
-	for name, req := range reqs {
-		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {
-			t.Errorf("%s: err = %v, want Unimplemented", name, err)
+	keys := func(i int) string {
+		var out []byte
+		for _, k := range resp.Responses[i].GetResponseRange().Kvs {
+			out = append(out, k.Key...)
+			out = append(out, k.Value...)
 		}
+		return string(out)
+	}
+	rng := func(i int) *pb.RangeResponse { return resp.Responses[i].GetResponseRange() }
+	if keys(0) != "a3b1" || !rng(0).More || rng(0).Count != 3 {
+		t.Errorf("limit 2 = %q more %v count %d, want a3b1, more, 3", keys(0), rng(0).More, rng(0).Count)
+	}
+	if keys(1) != "" || rng(1).Count != 3 {
+		t.Errorf("count_only = %q count %d, want no keys and 3", keys(1), rng(1).Count)
+	}
+	if keys(2) != "cba" {
+		t.Errorf("keys_only descending = %q, want cba", keys(2))
+	}
+	if keys(3) != "b1" {
+		t.Errorf("by value, limit 1 = %q, want b1", keys(3))
+	}
+	if keys(4) != "a3c2" || rng(4).Count != 3 {
+		t.Errorf("min mod revision 4 = %q count %d, want a3c2 and 3", keys(4), rng(4).Count)
+	}
+	if tx.success[0].RangeEnd == nil || len(tx.success) != len(reqs) {
+		t.Errorf("the entry did not read each range: %+v", tx.success)
 	}
 }
 
-func TestTxn_NoTransactionServiceIsUnimplemented(t *testing.T) {
-	srv := &kvServer{}
-	if _, err := srv.Txn(context.Background(), &pb.TxnRequest{}); status.Code(err) != codes.Unimplemented {
+// TestTxn_FutureRevisionRead: a range at a revision past the store's is
+// refused before anything is proposed.
+func TestTxn_FutureRevisionRead(t *testing.T) {
+	m := noReadsMVCC(t)
+	m.currentRevisionFn = func(context.Context) (int64, error) { return 5, nil }
+	tx := &recordingTx{}
+	_, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), Revision: 6}}},
+	}})
+	if !errors.Is(err, rpctypes.ErrGRPCFutureRev) || tx.calls != 0 {
+		t.Fatalf("err = %v, %d Execute calls; want %v and none", err, tx.calls, rpctypes.ErrGRPCFutureRev)
+	}
+}
+
+// TestTxn_ResponseCountMismatchIsInternal: a service answer that does not
+// match the chosen branch op for op is an internal error, not a short reply.
+func TestTxn_ResponseCountMismatchIsInternal(t *testing.T) {
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true}}
+	_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{
+		Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a")}}}},
+	})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("err = %v, want Internal", err)
+	}
+	tx.resp = &service.TransactionResponse{Succeeded: true, Responses: []service.OpResponse{{}}}
+	_, err = newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{
+		Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{}}}},
+	})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("nested without its response: err = %v, want Internal", err)
+	}
+}
+
+// TestTxn_NilTxSvcReturnsUnimplemented: without a transaction service a Txn
+// is Unimplemented.
+func TestTxn_NilTxSvcReturnsUnimplemented(t *testing.T) {
+	_, err := newTestKVServer(noReadsMVCC(t), nil).Txn(context.Background(), &pb.TxnRequest{})
+	if status.Code(err) != codes.Unimplemented {
 		t.Fatalf("err = %v, want Unimplemented", err)
 	}
 }
 
-// TestTxn_MalformedRequestsAreRefusedBeforeExecuting: a compare or op the
-// etcd API cannot translate is refused with etcd's code, in either branch,
-// and nothing is written.
-func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
-	s := newTxnStack(t)
-	written := putOp("written", "v")
-	cases := []struct {
-		name string
-		req  *pb.TxnRequest
-		want codes.Code
-	}{
-		{"compare without key", &pb.TxnRequest{
-			Compare: []*pb.Compare{versionCmp("", pb.Compare_EQUAL, 0)},
-			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
-		{"compare on lease target", &pb.TxnRequest{
-			Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_EQUAL, Target: pb.Compare_LEASE,
-				TargetUnion: &pb.Compare_Lease{Lease: 1}}},
-			Success: []*pb.RequestOp{written}}, codes.Unimplemented},
-		{"compare with unknown result", &pb.TxnRequest{
-			Compare: []*pb.Compare{versionCmp("k", pb.Compare_CompareResult(99), 0)},
-			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
-		{"range without key", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{})}}, codes.InvalidArgument},
-		{"range at a past revision", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("k"), Revision: 1})}}, codes.Unimplemented},
-		{"put without key", &pb.TxnRequest{
-			Success: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
-		{"delete without key", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written, deleteOp(&pb.DeleteRangeRequest{})}}, codes.InvalidArgument},
-		{"op without a request", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written, {}}}, codes.Unimplemented},
-		{"malformed failure branch", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written},
-			Failure: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
+// TestTxn_DuplicateKeysInNestedBranches: the duplicate-key rule reaches
+// into a nested transaction's own branches, holds between two nested
+// transactions on one path and between a nested failure branch and an outer
+// delete.
+func TestTxn_DuplicateKeysInNestedBranches(t *testing.T) {
+	put := func(k string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte(k)}}}
 	}
-	for _, tc := range cases {
-		if _, err := s.kv.Txn(context.Background(), tc.req); status.Code(err) != tc.want {
-			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+	nested := func(then []*pb.RequestOp, els ...*pb.RequestOp) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Success: then, Failure: els}}}
+	}
+	delAC := &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("a"), RangeEnd: []byte("c")}}}
+	refused := map[string][]*pb.RequestOp{
+		"duplicate inside a nested success":  {nested([]*pb.RequestOp{put("k"), put("k")})},
+		"duplicate inside a nested failure":  {nested(nil, put("k"), put("k"))},
+		"two nested puts of one key":         {nested([]*pb.RequestOp{put("k")}), nested([]*pb.RequestOp{put("k")})},
+		"nested else put in a deleted range": {delAC, nested(nil, put("b"))},
+	}
+	for name, ops := range refused {
+		tx := &recordingTx{}
+		_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: ops})
+		if !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) || tx.calls != 0 {
+			t.Errorf("%s: err = %v, %d Execute calls; want %v and none", name, err, tx.calls, rpctypes.ErrGRPCDuplicateKey)
 		}
 	}
-	if got := s.get(t, "written"); len(got.Kvs) != 0 {
-		t.Fatalf("a refused txn wrote %q", got.Kvs[0].Value)
+}
+
+// TestTxn_RangeSortTargets: a range in a transaction sorts by version,
+// create and mod revision as etcd's Range does, and a get answered without
+// a count counts the keys it returned.
+func TestTxn_RangeSortTargets(t *testing.T) {
+	kvs := []*kv.KeyValue{
+		{Key: []byte("a"), CreateRevision: 3, ModRevision: 2, Version: 1},
+		{Key: []byte("b"), CreateRevision: 1, ModRevision: 3, Version: 2},
+		{Key: []byte("c"), CreateRevision: 2, ModRevision: 1, Version: 3},
+	}
+	get := func(target pb.RangeRequest_SortTarget) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("d"), SortTarget: target, SortOrder: pb.RangeRequest_DESCEND}}}
+	}
+	reqs := []*pb.RequestOp{get(pb.RangeRequest_VERSION), get(pb.RangeRequest_CREATE), get(pb.RangeRequest_MOD)}
+	answers := make([]service.OpResponse, len(reqs))
+	for i := range answers {
+		answers[i] = service.OpResponse{Kvs: kvs}
+	}
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 9, Responses: answers}}
+	resp, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: reqs})
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	for i, want := range []string{"cba", "acb", "bac"} {
+		r := resp.Responses[i].GetResponseRange()
+		var got []byte
+		for _, k := range r.Kvs {
+			got = append(got, k.Key...)
+		}
+		if string(got) != want || r.Count != 3 || r.More {
+			t.Errorf("sort %d = %q count %d more %v, want %q, 3, no more", i, got, r.Count, r.More, want)
+		}
 	}
 }
 
-// TestTxn_WriteRefusesAStoreWithoutRevisionHistory: a txn that writes needs
-// a revision to answer with, as Put does, so a history-less store refuses it.
-func TestTxn_WriteRefusesAStoreWithoutRevisionHistory(t *testing.T) {
-	s := newTxnStack(t)
-	s.kv.mvccSvc = newHistorylessMVCC()
-	_, err := s.kv.Txn(context.Background(), &pb.TxnRequest{
-		Failure: []*pb.RequestOp{putOp("k", "v")},
-	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("Txn = %v, want FailedPrecondition", err)
+// TestTxn_RangeAtRevisionReadsHistory: a range at a past revision answers
+// from the store's history at that revision, a single key as the one-key
+// range; a history read that fails fails the Txn.
+func TestTxn_RangeAtRevisionReadsHistory(t *testing.T) {
+	m := noReadsMVCC(t)
+	m.currentRevisionFn = func(context.Context) (int64, error) { return 10, nil }
+	var ends []string
+	m.rangeFn = func(_ context.Context, start, end []byte, _ ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+		ends = append(ends, string(end))
+		return []*kv.KeyValue{{Key: start, Value: []byte("old"), ModRevision: 4}}, 1, 10, nil
+	}
+	reqs := []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("k"), Revision: 4}}},
+		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("b"), Revision: 4}}},
+	}
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 10, Responses: []service.OpResponse{
+		{Kvs: []*kv.KeyValue{{Key: []byte("k"), Value: []byte("new")}}, Count: 1}, {},
+	}}}
+	resp, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: reqs})
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	if want := []string{"k\x00", "b"}; !reflect.DeepEqual(ends, want) {
+		t.Errorf("history range ends = %q, want %q", ends, want)
+	}
+	for i, k := range []string{"k", "a"} {
+		r := resp.Responses[i].GetResponseRange()
+		if len(r.Kvs) != 1 || string(r.Kvs[0].Key) != k || string(r.Kvs[0].Value) != "old" || r.Count != 1 {
+			t.Errorf("range %d = %+v, want %s=old at revision 4", i, r, k)
+		}
+	}
+
+	m.rangeFn = func(context.Context, []byte, []byte, ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+		return nil, 0, 0, errors.New("history read failed")
+	}
+	if _, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: reqs}); err == nil {
+		t.Fatal("a failed history read answered the Txn")
 	}
 }
 
-// TestTxn_ExecuteErrorIsReturned: a txn the transaction service refuses
-// (a put under a lease that was never granted) answers an error and writes
-// nothing.
-func TestTxn_ExecuteErrorIsReturned(t *testing.T) {
-	s := newTxnStack(t)
-	op := putOp("leased", "v")
-	op.GetRequestPut().Lease = 0x7777
-	if _, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{op}}); err == nil {
-		t.Fatal("Txn under an ungranted lease succeeded")
-	}
-	if got := s.get(t, "leased"); len(got.Kvs) != 0 {
-		t.Fatalf("the refused txn wrote %q", got.Kvs[0].Value)
-	}
-}
-
-// TestTxn_RangesToTheEndOfTheKeyspace: etcd's range_end "\x00" means every
-// key from key on, and key "\x00" with range_end "\x00" means all keys.
-func TestTxn_RangesToTheEndOfTheKeyspace(t *testing.T) {
-	s := newTxnStack(t)
-	for _, k := range []string{"a", "m/1", "m/2", "z"} {
-		s.put(t, k, "v")
-	}
-	all := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
-		rangeOp(&pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}, CountOnly: true}),
+// TestTxn_CurrentRevisionErrorFailsHistoricRead: a range at a revision
+// needs the store's current revision; when that read fails nothing is
+// proposed.
+func TestTxn_CurrentRevisionErrorFailsHistoricRead(t *testing.T) {
+	m := noReadsMVCC(t)
+	m.currentRevisionFn = func(context.Context) (int64, error) { return 0, errors.New("no revision") }
+	tx := &recordingTx{}
+	_, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), Revision: 2}}},
 	}})
-	if got := all.Responses[0].GetResponseRange().Count; got != 4 {
-		t.Fatalf("range over all keys counted %d, want 4", got)
+	if err == nil || tx.calls != 0 {
+		t.Fatalf("err = %v, %d Execute calls; want an error and none", err, tx.calls)
 	}
-	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
-		deleteOp(&pb.DeleteRangeRequest{Key: []byte("m/"), RangeEnd: []byte{0}}),
+}
+
+// TestTxn_NestedResponseCountMismatchIsInternal: a nested transaction whose
+// answer does not match its chosen branch fails the whole Txn as internal.
+func TestTxn_NestedResponseCountMismatchIsInternal(t *testing.T) {
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Responses: []service.OpResponse{
+		{Txn: &service.TransactionResponse{Succeeded: true}},
+	}}}
+	_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{
+			Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a")}}}},
+		}}},
 	}})
-	if got := resp.Responses[0].GetResponseDeleteRange().Deleted; got != 3 {
-		t.Fatalf("delete from m/ to the end = %d, want 3", got)
-	}
-	if got := s.get(t, "a"); len(got.Kvs) != 1 {
-		t.Fatal("delete from m/ to the end removed a key before m/")
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("err = %v, want Internal", err)
 	}
 }

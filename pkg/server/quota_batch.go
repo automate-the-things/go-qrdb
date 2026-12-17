@@ -75,12 +75,17 @@ func (s *quotaBatchService) reserve(ctx context.Context, n int) error {
 	return s.acct.Reserve(ctx, s.tenantID, s.limit, int64(n))
 }
 
-// opPutBytes sums the value lengths of the put operations in ops.
+// opPutBytes sums the value lengths of the put operations in ops. A nested
+// transaction counts its larger branch, the most it can store, so a put is
+// charged however deep it nests.
 func opPutBytes(ops []service.Op) int {
 	var n int
 	for _, op := range ops {
-		if op.Type == service.OpPut {
+		switch {
+		case op.Type == service.OpPut:
 			n += len(op.Value)
+		case op.Type == service.OpTxn && op.Txn != nil:
+			n += branchPutBytes(op.Txn.Success, op.Txn.Failure)
 		}
 	}
 	return n

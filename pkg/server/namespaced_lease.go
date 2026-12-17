@@ -136,10 +136,32 @@ func (s *namespacedLeaseService) owned(ctx context.Context, id int64) (*lease.Le
 	return l, stale, nil
 }
 
-// requireOwned implements leaseOwnership.
+// requireOwned implements leaseOwnership. A lease the lessor no longer has --
+// revoked or expired -- is answered as *service.LeaseNotFoundError, as the
+// apply answers a put naming it, not as the lessor's read failure.
 func (s *namespacedLeaseService) requireOwned(ctx context.Context, leaseID int64) error {
 	_, _, err := s.owned(ctx, leaseID)
+	var gone *lease.NotFoundError
+	if errors.As(err, &gone) {
+		return &service.LeaseNotFoundError{LeaseID: leaseID}
+	}
 	return err
+}
+
+// ownershipCompare implements leaseOwnership: the compare holds while lease
+// id carries this namespace's ownership record, which the record's binding
+// to the lease ends with the lease.
+func (s *namespacedLeaseService) ownershipCompare(id int64) (service.Compare, bool) {
+	return service.Compare{Key: s.ownerKey(id), Target: service.CompareLease, Result: service.CompareEqual, Lease: id}, true
+}
+
+// guardsInEntry implements leaseOwnership. Only the MVCC engine applies a
+// nested transaction (the extended transaction format), and it is the state
+// machine that keeps revision history; the KV state machines without it
+// refuse the guard's nesting.
+func (s *namespacedLeaseService) guardsInEntry() bool {
+	r, ok := s.mvcc.(service.RevisionHistoryReporter)
+	return !ok || r.KeepsRevisionHistory()
 }
 
 // Grant creates a new lease with the specified TTL and records this namespace

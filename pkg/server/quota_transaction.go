@@ -50,54 +50,92 @@ type quotaTransactionService struct {
 	credit bool
 }
 
-// withDeleteReads returns ops with a get of each key ahead of its first
-// single-key delete, and the positions of those gets in the returned ops.
-// A key the branch also puts is not read: creditDeletes keeps its put
-// bytes charged for the value it leaves. With no delete to read, ops is
+// deleteReads is where withDeleteReads placed its credit gets in the ops it
+// returned: gets are the positions of this branch's gets, and nested the
+// reads of each nested transaction, by that op's position.
+type deleteReads struct {
+	gets   []int
+	nested map[int]*nestedDeleteReads
+}
+
+// nestedDeleteReads is the credit reads of a nested transaction's branches.
+type nestedDeleteReads struct {
+	success, failure deleteReads
+}
+
+// empty reports whether no credit get was placed.
+func (r deleteReads) empty() bool {
+	return len(r.gets) == 0 && len(r.nested) == 0
+}
+
+// withDeleteReads returns ops with a get ahead of each delete -- of its key,
+// or of its whole range for a ranged delete -- and where those gets are.
+// Nested transactions get theirs in their own branches. A get reads the
+// branch's state at its position, earlier puts and deletes included, so it
+// answers exactly the values its delete removes: a value an earlier put
+// wrote is credited back with the delete, and a later put of the same key
+// stays charged for the value it leaves. With no delete to read, ops is
 // returned as is.
-func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
-	put := make(map[string]bool)
-	for _, op := range ops {
-		if op.Type == service.OpPut {
-			put[string(op.Key)] = true
-		}
-	}
+func withDeleteReads(ops []service.Op) ([]service.Op, deleteReads) {
 	var out []service.Op
-	var reads []int
-	read := make(map[string]bool)
+	var reads deleteReads
 	for i, op := range ops {
-		key := string(op.Key)
-		if op.Type == service.OpDelete && len(op.RangeEnd) == 0 && !put[key] && !read[key] {
-			if out == nil {
-				out = append(make([]service.Op, 0, len(ops)+1), ops[:i]...)
+		var get *service.Op
+		var nested *nestedDeleteReads
+		switch {
+		case op.Type == service.OpDelete:
+			get = &service.Op{Type: service.OpGet, Key: op.Key}
+			if len(op.RangeEnd) > 0 {
+				get.RangeEnd = op.RangeEnd
 			}
-			read[key] = true
-			reads = append(reads, len(out))
-			out = append(out, service.Op{Type: service.OpGet, Key: op.Key})
+		case op.Type == service.OpTxn && op.Txn != nil:
+			success, successReads := withDeleteReads(op.Txn.Success)
+			failure, failureReads := withDeleteReads(op.Txn.Failure)
+			if !successReads.empty() || !failureReads.empty() {
+				nested = &nestedDeleteReads{success: successReads, failure: failureReads}
+				op.Txn = &service.TxnOp{Compares: op.Txn.Compares, Success: success, Failure: failure}
+			}
+		}
+		if out == nil && (get != nil || nested != nil) {
+			out = append(make([]service.Op, 0, len(ops)+1), ops[:i]...)
+		}
+		if get != nil {
+			reads.gets = append(reads.gets, len(out))
+			out = append(out, *get)
+		}
+		if nested != nil {
+			if reads.nested == nil {
+				reads.nested = make(map[int]*nestedDeleteReads)
+			}
+			reads.nested[len(out)] = nested
 		}
 		if out != nil {
 			out = append(out, op)
 		}
 	}
 	if out == nil {
-		return ops, nil
+		return ops, deleteReads{}
 	}
 	return out, reads
 }
 
 // takeDeleteReads removes the answers to the gets withDeleteReads placed
-// from resp, so the caller sees one answer per op it sent, and returns the
-// bytes those gets found: the values the branch's deletes removed. A
-// response without those answers credits nothing.
-func takeDeleteReads(resp *service.TransactionResponse, reads []int) int64 {
-	if resp == nil || len(reads) == 0 || reads[len(reads)-1] >= len(resp.Responses) {
+// from resp, nested responses included, so the caller sees one answer per op
+// it sent, and returns the bytes those gets found in the branches that ran:
+// the values their deletes removed. A response without those answers
+// credits nothing.
+func takeDeleteReads(resp *service.TransactionResponse, reads deleteReads) int64 {
+	if resp == nil || reads.empty() {
+		return 0
+	}
+	if len(reads.gets) > 0 && reads.gets[len(reads.gets)-1] >= len(resp.Responses) {
 		return 0
 	}
 	var n int64
-	out := make([]service.OpResponse, 0, len(resp.Responses)-len(reads))
+	out := make([]service.OpResponse, 0, len(resp.Responses))
 	next := 0
 	for i, r := range resp.Responses {
-		if next < len(reads) && reads[next] == i {
+		if next < len(reads.gets) && reads.gets[next] == i {
 			next++
 			for _, kv := range r.Kvs {
 				if kv != nil {
@@ -105,6 +143,13 @@ func takeDeleteReads(resp *service.TransactionResponse, reads []int) int64 {
 				}
 			}
 			continue
+		}
+		if nested, ok := reads.nested[i]; ok && r.Txn != nil {
+			branch := nested.failure
+			if r.Txn.Succeeded {
+				branch = nested.success
+			}
+			n += takeDeleteReads(r.Txn, branch)
 		}
 		out = append(out, r)
 	}
@@ -136,13 +181,13 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		return nil, err
 	}
 	success, failure := successOps, failureOps
-	var successReads, failureReads []int
+	var successReads, failureReads deleteReads
 	if s.credit {
 		success, successReads = withDeleteReads(successOps)
 		failure, failureReads = withDeleteReads(failureOps)
 	}
 	resp, err := run(success, failure)
-	if err != nil && (successReads != nil || failureReads != nil) && (readsInactive(err) || readsTooLarge(err)) {
+	if err != nil && (!successReads.empty() || !failureReads.empty()) && (readsInactive(err) || readsTooLarge(err)) {
 		// The shard cannot answer a transaction read yet, or the values
 		// the credit reads would take the reply past its limit (a
 		// refused transaction applied nothing): send the transaction as
@@ -150,7 +195,7 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		// than a credit for bytes another transaction may have removed.
 		// The caller never asked for those values, so they must not fail
 		// its transaction.
-		successReads, failureReads = nil, nil
+		successReads, failureReads = deleteReads{}, deleteReads{}
 		resp, err = run(successOps, failureOps)
 	}
 	reads := failureReads
@@ -166,7 +211,7 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		return nil, err
 	}
 	if resp != nil {
-		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps))
+		s.settle(n, appliedPutBytes(resp, successOps, failureOps))
 		s.acct.Sub(s.tenantID, credited)
 	}
 	return resp, nil
@@ -243,13 +288,30 @@ func entityOpPutBytes(ops []service.TransactionEntityOp) int {
 	return n
 }
 
-// appliedPutBytes returns the put bytes of the branch the transaction ran:
-// the success branch when its compares held, the failure branch otherwise.
-func appliedPutBytes(succeeded bool, successOps, failureOps []service.Op) int {
-	if succeeded {
-		return opPutBytes(successOps)
+// appliedPutBytes returns the put bytes of the branches the transaction ran:
+// the success branch when its compares held, the failure branch otherwise,
+// and within it each nested transaction's branch as its response names it.
+// A nested transaction answered without its response keeps its larger
+// branch charged.
+func appliedPutBytes(resp *service.TransactionResponse, successOps, failureOps []service.Op) int {
+	ops := failureOps
+	if resp.Succeeded {
+		ops = successOps
 	}
-	return opPutBytes(failureOps)
+	var n int
+	for i, op := range ops {
+		switch {
+		case op.Type == service.OpPut:
+			n += len(op.Value)
+		case op.Type == service.OpTxn && op.Txn != nil:
+			if i < len(resp.Responses) && resp.Responses[i].Txn != nil {
+				n += appliedPutBytes(resp.Responses[i].Txn, op.Txn.Success, op.Txn.Failure)
+			} else {
+				n += branchPutBytes(op.Txn.Success, op.Txn.Failure)
+			}
+		}
+	}
+	return n
 }
 
 // settle gives back the part of a reservation that the applied branch did

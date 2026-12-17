@@ -119,6 +119,37 @@ func TestMVCC_TxnExtendedRefusals(t *testing.T) {
 	}
 }
 
+// TestMVCC_TxnExtendedZeroRangeEndIsLiteral: a range end of one 0x00 byte
+// in an extended entry is applied as the literal bound it is, never widened
+// to every key from the op's key on. Entries already in the log apply
+// exactly as an older replica applies them; the etcd adapter, not the
+// engine, turns etcd's open range end into an explicit bound before the
+// entry is proposed.
+func TestMVCC_TxnExtendedZeroRangeEndIsLiteral(t *testing.T) {
+	eng, stg := newMVCCEngine(t)
+	defer func() { _ = stg.Close() }()
+	defer func() { _ = eng.Close(context.Background()) }()
+
+	applyMVCCEntries(t, eng, []sm.Entry{
+		mvccPutEntry(1, []byte("b"), []byte("vb"), 0),
+		mvccPutEntry(2, []byte("c"), []byte("vc"), 0),
+	})
+
+	// A version compare over [b, "\x00") matches no key, so its version is 0.
+	_, r := applyExtTxn(t, eng, 3,
+		[][]byte{extCompare(t, "b", "\x00", extTargetVersion, extResultEqual, "", 0, 0)},
+		[][]byte{extOp(t, protocol.OpMVCCDelete, "b", "", "\x00", protocol.OpFlagPrevKV)},
+		nil)
+	if !r.Succeeded {
+		t.Fatalf("compare over the literal range [b, 0x00) failed: %+v", r)
+	}
+	for _, k := range []string{"b", "c"} {
+		if _, err := eng.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte(k)}); err != nil {
+			t.Fatalf("key %q gone after a delete over the literal range [b, 0x00): %v", k, err)
+		}
+	}
+}
+
 // TestMVCC_TxnExtendedOverlay deletes keys an earlier op in the same
 // transaction put or deleted: the plan sees the transaction's own writes.
 func TestMVCC_TxnExtendedOverlay(t *testing.T) {

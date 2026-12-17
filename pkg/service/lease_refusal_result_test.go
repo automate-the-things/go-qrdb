@@ -32,6 +32,9 @@ func TestCheckResultError_LeaseNotFoundRefusalIsTyped(t *testing.T) {
 	if !errors.As(err, &nf) || nf.LeaseID != 9 {
 		t.Fatalf("checkResultError = %v, want *LeaseNotFoundError{LeaseID: 9}", err)
 	}
+	if !errors.Is(err, ErrNotStored) {
+		t.Fatalf("checkResultError = %v, want it marked ErrNotStored: the apply refused before staging", err)
+	}
 }
 
 // An ordinary invalid-kind refusal whose message happens to name a lease is

@@ -17,6 +17,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"fmt"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
@@ -72,6 +73,9 @@ func NewTransactionService(host Host, shardID uint64) TransactionServicer {
 // operation set through Raft consensus. When all compares succeed, successOps
 // are applied; otherwise failureOps are applied.
 func (s *TransactionService) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
+	if depth := txnDepth(successOps, failureOps); depth > protocol.MaxTxnDepth {
+		return nil, &EncodeRequestError{Err: &transactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
+	}
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
@@ -104,6 +108,9 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 // Raft consensus. When all compares succeed, successOps are applied;
 // otherwise failureOps are applied.
 func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
+	if depth := txnDepth(successOps, failureOps); depth > protocol.MaxTxnDepth {
+		return nil, &EncodeRequestError{Err: &transactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
+	}
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
@@ -143,6 +150,42 @@ func (s *TransactionService) encodeTransactionCommand(compares []Compare, succes
 		flags |= protocol.CmdFlagTxnExtended
 	}
 	return protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, flags)
+}
+
+// transactionDepthError reports a transaction that nests deeper than one
+// entry may carry (protocol.MaxTxnDepth). It is refused before proposal: the
+// decoder refuses such an entry at apply time, which would stop the group.
+type transactionDepthError struct {
+	// Depth is how deep the request nests; Max is the bound.
+	Depth, Max int
+}
+
+func (e *transactionDepthError) Error() string {
+	return fmt.Sprintf("transaction nests %d levels deep, at most %d", e.Depth, e.Max)
+}
+
+// txnDepth is how many levels of nested transactions the branches hold: 0
+// for none. It looks no deeper than protocol.MaxTxnDepth+1 levels, so a
+// hostile request costs a bounded stack.
+func txnDepth(opSets ...[]Op) int {
+	return txnDepthUpTo(protocol.MaxTxnDepth+1, opSets...)
+}
+
+func txnDepthUpTo(limit int, opSets ...[]Op) int {
+	deepest := 0
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type != OpTxn || op.Txn == nil {
+				continue
+			}
+			d := 1
+			if limit > 1 {
+				d += txnDepthUpTo(limit-1, op.Txn.Success, op.Txn.Failure)
+			}
+			deepest = max(deepest, d)
+		}
+	}
+	return deepest
 }
 
 // uniqueCheckFlags returns the flag trailer an OpTransaction or OpBatch
@@ -386,10 +429,12 @@ var opTypeMap = map[OpType]byte{
 
 // refuseInvertedRanges refuses, before anything is proposed, a transaction
 // read or compare whose range end does not sort after its key: such a get or
-// compare names no key range. Nested transactions are checked too.
+// compare names no key range. A range end of one 0x00 byte is etcd's "every
+// key from Key on" and is never inverted. Nested transactions are checked
+// too.
 func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error {
 	for _, c := range compares {
-		if len(c.RangeEnd) > 0 && bytes.Compare(c.RangeEnd, c.Key) <= 0 {
+		if inverted(c.Key, c.RangeEnd) {
 			return &EncodeRequestError{Err: &TransactionCompareRangeEndError{Key: c.Key}}
 		}
 	}
@@ -400,12 +445,18 @@ func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error
 				if err := refuseInvertedRanges(op.Txn.Compares, op.Txn.Success, op.Txn.Failure); err != nil {
 					return err
 				}
-			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && bytes.Compare(op.RangeEnd, op.Key) <= 0:
+			case (op.Type == OpGet || op.Type == OpRange) && inverted(op.Key, op.RangeEnd):
 				return &EncodeRequestError{Err: &TransactionGetRangeEndError{Key: op.Key}}
 			}
 		}
 	}
 	return nil
+}
+
+// inverted reports whether a range end names no key range from key: it is
+// set, is not etcd's open end of one 0x00 byte, and does not sort after key.
+func inverted(key, end []byte) bool {
+	return len(end) > 0 && !bytes.Equal(end, []byte{0}) && bytes.Compare(end, key) <= 0
 }
 
 // encodeServiceOp encodes one op outside a transaction branch (batch and
