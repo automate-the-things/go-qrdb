@@ -273,6 +273,7 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 //   - *statemachine.PrefixQuery: scans keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
+//   - index.IndexPageRequest: one bounded page of an index (*index.Page)
 //   - index.IndexListRequest: list all index names
 //
 // All other types return InvalidQueryError.
@@ -298,6 +299,9 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 
 	case index.IndexScanRequest:
 		return e.lookupIndexScan(q)
+
+	case index.IndexPageRequest:
+		return e.lookupIndexPage(q)
 
 	case index.IndexListRequest:
 		return e.lookupIndexList()
@@ -1746,6 +1750,30 @@ func (e *KVEngine) lookupIndexScan(q index.IndexScanRequest) (interface{}, error
 		return nil, err
 	}
 	return dropSystemEntries(entries), nil
+}
+
+// pagingIndex is an index that reads one bounded page (SPEC row
+// index-paging). An index without it is refused, never scanned whole.
+type pagingIndex interface {
+	Page(start, end, after []byte, limit int, skip func(key []byte) bool) (*index.Page, error)
+}
+
+var _ pagingIndex = (*index.StoragePebbleIndex)(nil)
+
+// lookupIndexPage reads one page of an index: at most q.Limit+1 entries.
+func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error) {
+	if err := index.ValidatePageLimit(q.Limit); err != nil {
+		return nil, err
+	}
+	idx, exists := e.indexes[q.IndexName]
+	if !exists {
+		return nil, &index.NotFoundError{Name: q.IndexName}
+	}
+	pager, ok := idx.(pagingIndex)
+	if !ok {
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName}
+	}
+	return pager.Page(q.Start, q.End, q.After, q.Limit, IsSystemKey)
 }
 
 // lookupIndexList returns the names of all registered indexes.

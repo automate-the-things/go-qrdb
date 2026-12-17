@@ -1,0 +1,194 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package index
+
+import (
+	"bytes"
+	"fmt"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/errors"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+)
+
+// MaxPageLimit is the largest limit one index page accepts (SPEC row
+// index-paging). A larger limit, or a limit of zero or less, is refused with
+// *PageLimitError before anything is read.
+const MaxPageLimit = 1000
+
+// IndexPageRequest reads one page of an index (SPEC row index-paging).
+//
+// Start and End bound the indexed values to the half-open interval
+// [Start, End); nil leaves a side open, as for IndexScanRequest. After is the
+// Position a previous page returned, or nil for the first page. Limit is the
+// most entries the page returns; the page reads at most Limit+1 index
+// entries, however many match.
+type IndexPageRequest struct {
+	IndexName string
+	Start     []byte
+	End       []byte
+	After     []byte
+	Limit     int
+}
+
+// PageEntry is one index entry of a page: the indexed value, in the form
+// Scan reports it, and the key of the record that holds it.
+type PageEntry struct {
+	Value string
+	Key   []byte
+}
+
+// Page is one page of an index. Entries are in value order, then key order.
+// Position is the position of the last entry the page read, to pass as After
+// for the next page; it is nil only when the page read nothing. More reports
+// whether at least one further entry follows in the requested range.
+type Page struct {
+	Entries  []PageEntry
+	Position []byte
+	More     bool
+}
+
+// PageLimitError refuses a page whose limit is zero or less, or above the
+// server's maximum.
+type PageLimitError struct {
+	Limit int
+	Max   int
+}
+
+// Error implements error.
+func (e *PageLimitError) Error() string {
+	return fmt.Sprintf("index page limit %d is outside 1..%d", e.Limit, e.Max)
+}
+
+// InvalidPagePositionError refuses a page whose After position is not a
+// position of the named index.
+type InvalidPagePositionError struct {
+	IndexName string
+}
+
+// Error implements error.
+func (e *InvalidPagePositionError) Error() string {
+	return fmt.Sprintf("index %q: page position is not a position of this index", e.IndexName)
+}
+
+// PageUnsupportedError refuses a page on an index that cannot read a bounded
+// page. It is a refusal, never a fallback to a full scan.
+type PageUnsupportedError struct {
+	IndexName string
+}
+
+// Error implements error.
+func (e *PageUnsupportedError) Error() string {
+	return fmt.Sprintf("index %q cannot be read one page at a time", e.IndexName)
+}
+
+// ValidatePageLimit returns *PageLimitError unless 1 <= limit <= MaxPageLimit.
+func ValidatePageLimit(limit int) error {
+	if limit < 1 || limit > MaxPageLimit {
+		return &PageLimitError{Limit: limit, Max: MaxPageLimit}
+	}
+	return nil
+}
+
+// Page reads one page of the index from its own storage. See PageFrom.
+func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip func(key []byte) bool) (*Page, error) {
+	return idx.PageFrom(idx.storage, start, end, after, limit, skip)
+}
+
+// PageFrom reads one page of the index from reader: the entries with values
+// in [start, end) that sort after the position after, in value order and then
+// key order, at most limit of them. It reads at most limit+1 index entries.
+//
+// skip, when not nil, names record keys the caller never shows (system keys);
+// such an entry is read and counted, and the position still moves past it, so
+// a page may hold fewer than limit entries while More is true.
+//
+// The position is the index entry's storage key without the index prefix, so
+// it can only ever name a place inside this index; an after that does not
+// parse as an entry of this index is refused with *InvalidPagePositionError.
+func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after []byte, limit int, skip func(key []byte) bool) (*Page, error) {
+	if err := ValidatePageLimit(limit); err != nil {
+		return nil, err
+	}
+	prefix := idx.buildIndexPrefix()
+
+	lowerBound := prefix
+	if start != nil {
+		ns, err := idx.resolveScanBound(start, "page start")
+		if err != nil {
+			idx.metrics.errors.Inc()
+			return nil, err
+		}
+		lowerBound = idx.buildScanBound(ns)
+	}
+	upperBound := storageIncrementBytes(prefix)
+	if end != nil {
+		ne, err := idx.resolveScanBound(end, "page end")
+		if err != nil {
+			idx.metrics.errors.Inc()
+			return nil, err
+		}
+		upperBound = idx.buildScanBound(ne)
+	}
+	if after != nil {
+		afterKey := make([]byte, 0, len(prefix)+len(after)+1)
+		afterKey = append(afterKey, prefix...)
+		afterKey = append(afterKey, after...)
+		if _, _, err := idx.parseKey(afterKey); err != nil {
+			return nil, &InvalidPagePositionError{IndexName: idx.config.Name}
+		}
+		// The smallest key strictly greater than the position.
+		afterKey = append(afterKey, 0x00)
+		if bytes.Compare(afterKey, lowerBound) > 0 {
+			lowerBound = afterKey
+		}
+	}
+
+	page := &Page{}
+	if bytes.Compare(lowerBound, upperBound) >= 0 {
+		return page, nil
+	}
+
+	iter := reader.NewIterator(&storage.IteratorOptions{
+		LowerBound: lowerBound,
+		UpperBound: upperBound,
+		OnlyKeys:   true,
+	})
+	defer func() { _ = iter.Close() }()
+
+	read := 0
+	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if read == limit {
+			page.More = true
+			break
+		}
+		read++
+		key := iter.Key()
+		fieldValue, entityKey, err := idx.parseKey(key)
+		if err != nil {
+			idx.metrics.errors.Inc()
+			return nil, errors.Wrapf(err, errors.ErrStorage, "index.StoragePebbleIndex.PageFrom", "index %q holds an unreadable entry", idx.config.Name)
+		}
+		page.Position = append([]byte(nil), key[len(prefix):]...)
+		if skip != nil && skip(entityKey) {
+			continue
+		}
+		page.Entries = append(page.Entries, PageEntry{Value: idx.entryValue(fieldValue), Key: entityKey})
+	}
+	if err := iter.Error(); err != nil {
+		idx.metrics.errors.Inc()
+		return nil, errors.Wrapf(err, errors.ErrStorage, "index.StoragePebbleIndex.PageFrom", "iterator error on index %q", idx.config.Name)
+	}
+	return page, nil
+}

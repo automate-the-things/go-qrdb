@@ -702,6 +702,7 @@ func (e *MVCCEngine) DeliverNotifications(rev int64, notifications []Notificatio
 //   - audit.VerifyRequest: returns *audit.ChainContinuityReport for the confined tenant
 //   - service.IndexQueryRequest: returns []uint64 matching entity IDs
 //   - service.IndexScanRequest: returns map[string][]uint64
+//   - index.IndexPageRequest: returns *index.Page, reading at most Limit+1 entries
 //   - service.IndexListRequest: returns []string of index names
 //   - service.TSQueryRequest: returns time-series data points
 //   - service.TSAggregateRequest: returns aggregated results
@@ -886,6 +887,16 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		}
 		return idx.ScanFrom(r, q.Start, q.End)
 
+	case index.IndexPageRequest:
+		if err := index.ValidatePageLimit(q.Limit); err != nil {
+			return nil, err
+		}
+		idx, err := e.readerIndex(q.IndexName)
+		if err != nil {
+			return nil, err
+		}
+		return idx.PageFrom(r, q.Start, q.End, q.After, q.Limit, IsSystemKey)
+
 	case service.IndexListRequest:
 		e.indexMu.RLock()
 		names := make([]string, 0, len(e.readerIndexSet()))
@@ -991,6 +1002,7 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 type readerBoundIndex interface {
 	GetFrom(r storage.Reader, fieldValue []byte) ([][]byte, error)
 	ScanFrom(r storage.Reader, start, end []byte) (map[string][][]byte, error)
+	PageFrom(r storage.Reader, start, end, after []byte, limit int, skip func(key []byte) bool) (*index.Page, error)
 }
 
 var _ readerBoundIndex = (*index.StoragePebbleIndex)(nil)
