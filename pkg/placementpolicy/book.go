@@ -60,7 +60,6 @@ func (b *Book) checkActive() error {
 
 func recordKey(tenant string) string { return Prefix + tenant }
 
-
 // encodeError is the refusal of a policy Marshal could not encode: its
 // *PolicyError -- an encoding Parse would refuse -- as is, else a StoreError.
 func encodeError(err error) error {

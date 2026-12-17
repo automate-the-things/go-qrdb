@@ -234,7 +234,6 @@ func TestVerify_AlgorithmChangedAfterSigningRefused(t *testing.T) {
 	}
 }
 
-
 // TestPolicy_SignedRecordRoundTrips pins that the record the Book stores is
 // exactly what was signed: Parse of a signed policy's Marshal gives the same
 // signed message, verifies, and re-encodes to the same bytes, for a named set

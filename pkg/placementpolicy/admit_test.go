@@ -108,7 +108,6 @@ func TestAdmit_NamedSet(t *testing.T) {
 	}
 }
 
-
 // TestAdmit_NoIdentityNeededWithoutPolicyOrAdmission pins that a member with
 // no committed identity -- a transport-less host -- keeps today's placement
 // for a tenant with no policy when no NodeAdmission is set, and is refused
@@ -132,7 +131,6 @@ func TestAdmit_NoIdentityNeededWithoutPolicyOrAdmission(t *testing.T) {
 		t.Fatalf("NodeAdmission asked %d times for a member with no identity", admission.asked)
 	}
 }
-
 
 // TestAdmit_NoPolicySourceRefuses pins that an Evaluator with no PolicySource
 // refuses every node rather than treating every tenant as having no policy,
