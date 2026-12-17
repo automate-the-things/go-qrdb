@@ -260,6 +260,26 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   current version and calls `Index.Clear` before its backfill, so a create is
   also a rebuild. A persisted catalog must store the version per definition
   and rebuild stale ones; it must never open them.
+- **Text entries are in value order at `index.TextEncodingVersion`.** A
+  single-field text entry stores its value as `index.EncodeTextValue` — the
+  string encoding of `index.EncodeCompoundValue` — so `a` and `a:b` are two
+  values, an exact lookup returns only the records holding the value, a unique
+  index refuses only an equal value, and a range honours an exclusive start and
+  an inclusive end. Numeric entries are unchanged. Text encoding 0, the raw
+  value followed by `:`, is what every index recorded before the version holds.
+  `index.IndexConfig.TextEncoding` records the version and
+  `index.TextEncodingOf` reports it; a create whose text encoding differs from
+  the existing index's (`engine.IndexTextEncodingChanged`) clears and rebuilds
+  it from its records in `KVEngine`, `MVCCEngine` and the Pebble state
+  machine, and a repeated create at the same encoding stays a no-op. The MVCC
+  catalog record is the create command, so a restored index keeps the
+  encoding it was written at and is never read in the new one before a create
+  rebuilds it. A create asks for the new encoding only with the
+  `protocol.IndexCreateOptions.KeyOrder` flag, which the index service sets once
+  the cluster feature `index-key-order` (`featuregate.IndexKeyOrder`) is
+  enabled for the group, and at once on a standalone or embedded store. Indexes
+  built outside the replicated create — the `KVEngine` entity-registration path
+  and `index.IndexManager.RegisterIndexes` — stay at text encoding 0.
 - **A numeric definition reaches the engine from every entry point.**
   `kvstore.EntityIndex.Numeric` is the DAO's request; the system-tenant
   adapter (`lifecycle.kvStoreAdapter`) turns it into
