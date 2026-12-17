@@ -42,6 +42,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -2208,8 +2209,9 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
-			// ONE user id generator for the process: BuildServices' user
-			// stores and the bootstrap stores below both draw from it. Two
+			// ONE user id generator for the process (useridgen.For): BuildServices'
+			// user stores take the same one for this replica id, and the
+			// bootstrap stores below draw from it too. Two
 			// generators seeded with the same replica id gave two users one id
 			// when both created in the same millisecond (go-qrdb#2608).
 			userIDGen, err := newNodeUserIDGenerator(f.replicaID)
@@ -2219,7 +2221,6 @@ func runStart(f *startFlags) (err error) {
 
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
-				UserIDGenerator:      userIDGen,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
@@ -4616,16 +4617,13 @@ const (
 // generator: the stores it builds cannot create a user without one.
 var errNoUserIDGenerator = errors.New("no user id generator")
 
-// newNodeUserIDGenerator builds the process's one user id generator. User IDs
-// are Snowflake-assigned; the Raft ReplicaID maps onto the Snowflake node
-// field (zero maps to node 1 per the standalone convention). Every user store
-// in the process takes this generator (go-qrdb#2608).
+// newNodeUserIDGenerator returns the process's one user id generator for
+// replicaID (useridgen.For), the one lifecycle.BuildServices' user stores take
+// too. User IDs are Snowflake-assigned; the Raft ReplicaID maps onto the
+// Snowflake node field (zero maps to node 1 per the standalone convention).
+// Every user store in the process draws from this generator (go-qrdb#2608).
 func newNodeUserIDGenerator(replicaID uint64) (dao.IDGenerator, error) {
-	idNode := replicaID
-	if idNode == 0 {
-		idNode = 1
-	}
-	gen, err := dao.NewSnowflakeGenerator(idNode)
+	gen, err := useridgen.For(replicaID)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user id generator", Err: err}
 	}
