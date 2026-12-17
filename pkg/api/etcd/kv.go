@@ -20,7 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"slices"
+	"sort"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
@@ -850,19 +850,19 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 }
 
 // txnRangeResponse answers an etcd range op from the read the transaction
-// answered: the request's limit, count_only and keys_only are applied to the
-// keys the read returned, in key order.
+// answered as the standalone Range answers it: the keys are sorted by the
+// request's order and target, then the revision bounds drop the keys outside
+// them, then the limit is applied, so a descending or bounded request gets
+// the same first keys either way. count is every key the read found, as
+// etcd's is.
 func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
 	resp := &pb.RangeResponse{Header: header, Count: read.Count}
 	if req.CountOnly {
 		return resp
 	}
-	// The read answers its keys in key order; the sort and the revision
-	// bounds are applied before the limit, as Range applies them. The
-	// sort is stable, as the store's is, so keys equal on the target keep
-	// their key order.
 	kvs := append([]*service.KeyValue(nil), read.Kvs...)
-	sortKeyValues(kvs, req.SortOrder, req.SortTarget)
+	order, target := rangeSort(req.SortOrder, req.SortTarget)
+	sortKVs(kvs, order, target)
 	kvs = pruneByRevisionBounds(kvs, req)
 	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
 		kvs = kvs[:req.Limit]
@@ -877,16 +877,11 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 	return resp
 }
 
-// sortKeyValues sorts kvs, in key order, by etcd's sort order and target as
-// the store sorts a Range (see rangeSort): stably, ascending unless the order
-// is descending.
-func sortKeyValues(kvs []*service.KeyValue, order pb.RangeRequest_SortOrder, target pb.RangeRequest_SortTarget) {
-	o, t := rangeSort(order, target)
-	if o == service.SortAscend && t == service.SortByKey {
-		return
-	}
+// sortKVs sorts kvs in place by target in order, ties kept in key order, as
+// the store sorts a standalone Range.
+func sortKVs(kvs []*service.KeyValue, order service.SortOrder, target service.SortTarget) {
 	cmp := func(a, b *service.KeyValue) int {
-		switch t {
+		switch target {
 		case service.SortByVersion:
 			return cmpInt64(a.Version, b.Version)
 		case service.SortByCreateRevision:
@@ -899,13 +894,15 @@ func sortKeyValues(kvs []*service.KeyValue, order pb.RangeRequest_SortOrder, tar
 			return bytes.Compare(a.Key, b.Key)
 		}
 	}
-	if o == service.SortDescend {
-		asc := cmp
-		cmp = func(a, b *service.KeyValue) int { return asc(b, a) }
-	}
-	slices.SortStableFunc(kvs, cmp)
+	sort.SliceStable(kvs, func(i, j int) bool {
+		if order == service.SortDescend {
+			return cmp(kvs[j], kvs[i]) < 0
+		}
+		return cmp(kvs[i], kvs[j]) < 0
+	})
 }
 
+// cmpInt64 compares a and b as bytes.Compare does.
 func cmpInt64(a, b int64) int {
 	switch {
 	case a < b:
