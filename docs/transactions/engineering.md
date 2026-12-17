@@ -371,15 +371,22 @@ the writes:
   (`sdk.ErrKVNotApplied`). After the refusal `Commit` reads the guarded keys:
   when a read shows which condition failed, the error's `EntityType`, `ID`
   and `Condition` (`"absent"` or `"matches"`) name it; otherwise they are
-  empty.
+  empty. When the same commit also met a confirmed hash-derived ID collision
+  (`*dao.IDCollisionError`) and a read names the failed condition, the error
+  joins the two, so `errors.As` finds either and `errors.Is` still matches
+  `kvstore.ErrNotApplied`.
 - **A key carries at most one operation once it carries a condition.** Any
   second registration on that key is refused when it is registered
   (`dao.InvalidConditionError`) and is not queued.
 - **A store without an atomic multi-key write is refused**, with
   `*dao.AtomicBatchUnsupportedError` (`*sdk.DAOAtomicBatchUnsupportedError`),
-  before anything is written.
+  before anything is written. Over `sdk/go` that includes an embedded
+  transport built without `WithTransactionService`: the KV adapter checks
+  `HasGuardedBatch` before it sends the batch.
 - **No new wire call.** The conditions travel as the batch's compares on the
-  existing transaction service.
+  existing transaction service. Over REST `/tx` a compare or write value that
+  is not valid UTF-8 (a MessagePack record, say) travels in `value_base64`,
+  so it is compared and stored byte for byte (see [api.md](api.md)).
 
 ## Configuration
 
