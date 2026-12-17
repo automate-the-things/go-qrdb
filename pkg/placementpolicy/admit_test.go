@@ -108,6 +108,31 @@ func TestAdmit_NamedSet(t *testing.T) {
 	}
 }
 
+
+// TestAdmit_NoIdentityNeededWithoutPolicyOrAdmission pins that a member with
+// no committed identity -- a transport-less host -- keeps today's placement
+// for a tenant with no policy when no NodeAdmission is set, and is refused
+// only where a policy or the seam needs its identity (#2622).
+func TestAdmit_NoIdentityNeededWithoutPolicyOrAdmission(t *testing.T) {
+	ctx := context.Background()
+	anonymous := Member{Address: "10.0.0.1:7000"}
+
+	e := NewEvaluator(policyMap{}, nil, nil)
+	if err := e.Admit(ctx, "acme", anonymous); err != nil {
+		t.Fatalf("Admit(no policy, no admission, no identity) = %v", err)
+	}
+
+	withPolicy := NewEvaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}}), nil, nil)
+	wantRefused(t, withPolicy.Admit(ctx, "acme", anonymous), "10.0.0.1:7000", ReasonNoIdentity)
+
+	admission := &admitSet{admitted: map[string]bool{"spki:a": true}}
+	withAdmission := NewEvaluator(policyMap{}, nil, admission)
+	wantRefused(t, withAdmission.Admit(ctx, "acme", anonymous), "10.0.0.1:7000", ReasonNoIdentity)
+	if admission.asked != 0 {
+		t.Fatalf("NodeAdmission asked %d times for a member with no identity", admission.asked)
+	}
+}
+
 func TestAdmit_Selector(t *testing.T) {
 	ctx := context.Background()
 	attrs := &attributeMap{attrs: map[string]map[string]string{
