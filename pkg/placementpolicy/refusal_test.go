@@ -22,7 +22,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -68,25 +67,25 @@ func (failingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) 
 	return nil, errors.New("device gone")
 }
 
-// x25519Key returns a key that encodes as a SubjectPublicKeyInfo but signs with
-// no algorithm the signer chain verifies.
-func x25519Key(t testing.TB) *ecdh.PublicKey {
+// ecdhKey returns a key that encodes as a SubjectPublicKeyInfo but signs with
+// no algorithm the signer chain verifies. It is a P-256 key-agreement key, not
+// X25519: FIPS 140-only mode refuses every X25519 key, and the FIPS legs run
+// this package under it.
+func ecdhKey(t testing.TB) *ecdh.PublicKey {
 	t.Helper()
-	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	k, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("X25519 GenerateKey: %v", err)
+		t.Fatalf("ECDH P-256 GenerateKey: %v", err)
 	}
 	return k.PublicKey()
 }
 
-func spkiOf(t testing.TB, pub crypto.PublicKey) []byte {
-	t.Helper()
-	der, err := x509.MarshalPKIXPublicKey(pub)
-	if err != nil {
-		t.Fatalf("MarshalPKIXPublicKey: %v", err)
-	}
-	return der
-}
+// x25519SPKI is the DER SubjectPublicKeyInfo of an X25519 key (RFC 8410:
+// id-X25519 1.3.101.110, 32 key bytes), written out because FIPS 140-only
+// mode refuses to generate one.
+var x25519SPKI = append([]byte{
+	0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00,
+}, bytes.Repeat([]byte{0x09}, 32)...)
 
 // Each key type the signer chain verifies maps to its algorithm, a policy it
 // signs verifies, and any other key type has no algorithm.
@@ -119,8 +118,8 @@ func TestAlgorithmFor_EveryVerifiedKeyType(t *testing.T) {
 			t.Fatalf("Verify(%s): %v", tc.want, err)
 		}
 	}
-	if alg, ok := AlgorithmFor(x25519Key(t)); ok {
-		t.Fatalf("AlgorithmFor(X25519) = %q, true; want none", alg)
+	if alg, ok := AlgorithmFor(ecdhKey(t)); ok {
+		t.Fatalf("AlgorithmFor(*ecdh.PublicKey) = %q, true; want none", alg)
 	}
 }
 
@@ -224,8 +223,10 @@ func TestVerify_MalformedSignerKeyRefused(t *testing.T) {
 	garbled.SignerSPKI = []byte("not a key")
 	requireReason(t, Verify(garbled, tr), barrierinit.ReasonMalformedKey)
 
+	// An X25519 SubjectPublicKeyInfo: it parses to a key no algorithm covers,
+	// and FIPS 140-only mode refuses to parse it at all; both are malformed.
 	x := p
-	x.SignerSPKI = spkiOf(t, x25519Key(t))
+	x.SignerSPKI = x25519SPKI
 	requireReason(t, Verify(x, tr), barrierinit.ReasonMalformedKey)
 }
 
@@ -247,7 +248,7 @@ func TestSign_Refusals(t *testing.T) {
 		t.Fatalf("ForSigner(unencodable key) = %v, want the encode failure wrapped", err)
 	}
 
-	_, err = ForSigner(unsigned(1), x25519Key(t))
+	_, err = ForSigner(unsigned(1), ecdhKey(t))
 	requireReason(t, err, barrierinit.ReasonMalformedKey)
 
 	wrongAlg := unsigned(1)
