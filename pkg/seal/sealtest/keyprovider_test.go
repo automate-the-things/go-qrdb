@@ -152,3 +152,53 @@ func TestDeviceStrategy_ProtectedRoundTrip(t *testing.T) {
 		t.Fatal("a faulted device unsealed")
 	}
 }
+
+// TestDeviceStrategy_ProtectedUnsealOpensInTheEnclave decrypts into an
+// enclave the allocator reserved at the root key's length, so the key is
+// never on the heap, and releases that reservation when the open fails to
+// authenticate or the wrap is too short to hold a key.
+func TestDeviceStrategy_ProtectedUnsealOpensInTheEnclave(t *testing.T) {
+	ctx := context.Background()
+	d, err := NewDeviceStrategy("test-kms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte{9}, 32)
+	sealed, err := d.SealRootKey(ctx, append([]byte(nil), want...), seal.Credentials{})
+	if err != nil {
+		t.Fatalf("SealRootKey: %v", err)
+	}
+	alloc, err := enclave.ProcessAllocator()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := alloc.InUse()
+	out, err := d.UnsealRootKeyProtected(ctx, sealed, seal.Credentials{})
+	if err != nil {
+		t.Fatalf("UnsealRootKeyProtected: %v", err)
+	}
+	if got := alloc.InUse() - before; got != enclave.LockedSize(len(want)) || out.Size() != len(want) {
+		t.Fatalf("reserved %d bytes for a %d-byte enclave, want %d for %d", got, out.Size(), enclave.LockedSize(len(want)), len(want))
+	}
+	if same, err := out.EqualTo(want); err != nil || !same {
+		t.Fatalf("unsealed key differs: %v", err)
+	}
+	if err := out.Destroy(); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+
+	tampered := *sealed
+	tampered.Ciphertext = append([]byte(nil), sealed.Ciphertext...)
+	tampered.Ciphertext[len(tampered.Ciphertext)-1] ^= 1
+	short := seal.SealedRootKey{Strategy: sealed.Strategy, Version: sealed.Version, Ciphertext: sealed.Ciphertext[:4]}
+	for name, bad := range map[string]*seal.SealedRootKey{"tampered": &tampered, "short": &short} {
+		before := alloc.InUse()
+		if got, err := d.UnsealRootKeyProtected(ctx, bad, seal.Credentials{}); !errors.Is(err, seal.ErrDecryptionFailed) || got != nil {
+			t.Fatalf("%s: UnsealRootKeyProtected = %v, %v; want ErrDecryptionFailed and no enclave", name, got, err)
+		}
+		if after := alloc.InUse(); after != before {
+			t.Fatalf("%s: a failed open left %d bytes reserved", name, after-before)
+		}
+	}
+}
