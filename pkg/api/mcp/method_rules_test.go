@@ -64,3 +64,25 @@ func TestStart_RefusesMethodRuleOnItsMiddleware(t *testing.T) {
 	}()
 	policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 }
+
+// TestCheckMethodRules_ReadsTheMiddlewareTheOptionsInstall: CheckMethodRules
+// checks the middleware the last WithAuthMiddleware among the options
+// supplies, as NewServer installs it, and passes with none (#2632).
+func TestCheckMethodRules_ReadsTheMiddlewareTheOptionsInstall(t *testing.T) {
+	if err := CheckMethodRules(); err != nil {
+		t.Fatalf("no options: %v", err)
+	}
+	plain := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	ruled := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+
+	if err := CheckMethodRules(WithAuthMiddleware(ruled), WithAuthMiddleware(plain)); err != nil {
+		t.Fatalf("a later option replaced the ruled middleware, yet: %v", err)
+	}
+	err := CheckMethodRules(WithAuthMiddleware(plain), WithAuthMiddleware(ruled))
+	var e *ratelimit.UnenforcedMethodRuleError
+	if !errors.As(err, &e) || e.Method != "/acme.v1.Widgets/Get" || e.Transport != string(authmw.TransportMCP) {
+		t.Fatalf("CheckMethodRules = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming /acme.v1.Widgets/Get on mcp", err, err)
+	}
+}

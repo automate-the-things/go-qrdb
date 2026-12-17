@@ -2206,13 +2206,15 @@ func (s *Server) start() error {
 // a listener that does not yet admit through AuthMiddleware.Admit is refused
 // with *ratelimit.UnenforcedMethodRuleError. The rules are frozen as they are
 // checked (ratelimit.Registry.FreezeMethods). With authentication disabled
-// there are no rules to check.
+// there are no rules to check. With the MCP listener enabled, a method rule
+// on the middleware it will admit through is refused here too
+// (checkMCPMethodRules), before any listener opens.
 func (s *Server) checkMethodRateLimitRules() error {
 	// The rules are frozen as they are read: admission reads the registry
 	// itself, so a rule added after this check would never be validated.
 	rules := s.opts.authMW.RateLimitPolicies().FreezeMethods()
 	if len(rules) == 0 {
-		return nil
+		return s.checkMCPMethodRules()
 	}
 	capture := &moduleMethodCapture{methods: make(map[string]struct{})}
 	for _, m := range s.opts.modules {
@@ -2239,7 +2241,28 @@ func (s *Server) checkMethodRateLimitRules() error {
 	if transport, ok := s.methodRuleUnenforcedTransport(); ok {
 		return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(transport)}
 	}
-	return nil
+	return s.checkMCPMethodRules()
+}
+
+// checkMCPMethodRules refuses, before any listener opens, a method rule on
+// the middleware the MCP listener will admit through: the node's, or the one
+// a WithMCPServerOptions WithAuthMiddleware option supplies in its place. MCP
+// never charges a method rule, so without this check a rule on an
+// option-supplied middleware would stop the node only in startMCP, after
+// REST, gRPC, QUIC and Unix had begun serving (#2632). mcp.Server.Start keeps
+// its own check for an embedder that starts the MCP server on its own.
+func (s *Server) checkMCPMethodRules() error {
+	if !s.config.Protocols.MCP {
+		return nil
+	}
+	var opts []mcpapi.ServerOption
+	if s.opts.authMW != nil {
+		// startMCP installs the node's middleware before the embedder's
+		// options, which may replace it.
+		opts = append(opts, mcpapi.WithAuthMiddleware(s.opts.authMW))
+	}
+	opts = append(opts, s.opts.mcpServerOpts...)
+	return mcpapi.CheckMethodRules(opts...)
 }
 
 // methodRuleTransports are the transports whose adapter admits every call
