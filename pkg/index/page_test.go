@@ -169,3 +169,72 @@ func TestPage_PositionNeverNamesHiddenEntry(t *testing.T) {
 		t.Fatalf("page = %+v, want t1", page.Entries)
 	}
 }
+
+// walkKeys walks idx with pages of limit and returns the record keys in the
+// order the pages return them, or the first error.
+func walkKeys(t *testing.T, idx *StoragePebbleIndex, limit int) ([]string, error) {
+	t.Helper()
+	var keys []string
+	var after []byte
+	for pages := 0; pages < 100; pages++ {
+		page, err := idx.Page(nil, nil, after, limit, nil)
+		if err != nil {
+			return keys, err
+		}
+		for _, e := range page.Entries {
+			keys = append(keys, string(e.Key))
+		}
+		if !page.More {
+			return keys, nil
+		}
+		after = page.Position
+	}
+	t.Fatal("walk did not end")
+	return nil, nil
+}
+
+// TestPage_NeverOutOfKeyOrder: entries with one value are stored by record
+// key and its length, which puts "a\x00" before "a". Pages of one never
+// return them in that order: the page refuses, before returning either. Keys
+// that are stored in key order walk in key order (#2629).
+func TestPage_NeverOutOfKeyOrder(t *testing.T) {
+	for _, limit := range []int{1, 2, 10} {
+		idx := newTestStoragePebbleIndex(t, pagedTextConfig("order"))
+		putAll(t, idx, "a", "v", "a\x00", "v")
+		keys, err := walkKeys(t, idx, limit)
+		if !errors.As(err, new(*PageUnsupportedError)) {
+			t.Fatalf("limit %d: keys %q err = %v, want *PageUnsupportedError", limit, keys, err)
+		}
+		if len(keys) != 0 {
+			t.Fatalf("limit %d: returned %q before refusing", limit, keys)
+		}
+
+		ok := newTestStoragePebbleIndex(t, pagedTextConfig("ok"))
+		putAll(t, ok, "b", "v", "a\x01", "v", "a", "v", "\x00\x02", "v", "\x00\x01", "v")
+		keys, err = walkKeys(t, ok, limit)
+		if err != nil {
+			t.Fatalf("limit %d: %v", limit, err)
+		}
+		want := []string{"\x00\x01", "\x00\x02", "a", "a\x01", "b"}
+		if len(keys) != len(want) {
+			t.Fatalf("limit %d: keys %q, want %q", limit, keys, want)
+		}
+		for i := range want {
+			if keys[i] != want[i] {
+				t.Fatalf("limit %d: keys %q, want %q", limit, keys, want)
+			}
+		}
+	}
+
+	// A position whose successor sorts before it in key order: refused.
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("resume"))
+	putAll(t, idx, "a\x00", "v")
+	page, err := idx.Page(nil, nil, nil, 1, nil)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	putAll(t, idx, "a", "v")
+	if _, err := idx.Page(nil, nil, page.Position, 1, nil); !errors.As(err, new(*PageUnsupportedError)) {
+		t.Fatalf("resume: err = %v, want *PageUnsupportedError", err)
+	}
+}
