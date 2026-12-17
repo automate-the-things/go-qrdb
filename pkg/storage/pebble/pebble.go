@@ -784,6 +784,11 @@ func (s *PebbleStorage) NewIterator(opts *storage.IteratorOptions) storage.Itera
 	return newIterator(s.db, opts, s)
 }
 
+
+// IteratesBounded implements storage.BoundedReader: its iterators step
+// through the key space lazily.
+func (s *PebbleStorage) IteratesBounded() bool { return true }
+
 // Snapshot creates a point-in-time snapshot for consistent reads.
 func (s *PebbleStorage) Snapshot() (storage.Snapshot, error) {
 	s.gate.RLock()

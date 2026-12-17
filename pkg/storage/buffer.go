@@ -190,6 +190,11 @@ func (b *BufferedBatch) Len() int {
 	return len(b.ops)
 }
 
+// IteratesBounded implements BoundedReader: the batch merges its own pending
+// writes with a lazy iterator of its base, so it reads lazily when the base
+// does.
+func (b *BufferedBatch) IteratesBounded() bool { return IteratesBounded(b.base) }
+
 // NewIterator returns an iterator over the batch's pending writes layered on
 // the base reader's committed contents. A pending delete hides the committed
 // value; a pending write shadows it; a pending range delete hides every
