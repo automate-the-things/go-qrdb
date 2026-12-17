@@ -60,7 +60,7 @@ func TestIndexPage_RefusesUnboundedStorage(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{})
+			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{KeyOrder: true})
 			if err := c.eng.Update(context.Background(), []sm.Entry{c.put(2, "doc-1", `{"n":"a"}`)}, make([]sm.Result, 1)); err != nil {
 				t.Fatalf("put: %v", err)
 			}
@@ -96,5 +96,39 @@ func TestIteratesBounded_Backends(t *testing.T) {
 	}
 	if storage.IteratesBounded(struct{ storage.Reader }{mem}) {
 		t.Error("a reader without the capability reports bounded")
+	}
+}
+
+
+// TestIndexPage_LegacyTextEncodingRefusedUntilRebuilt: a text index created
+// without the key-order flag stores the raw value, which does not sort by
+// value, so it is refused; re-created with the flag it is rebuilt and paged
+// in value order, "a" before "a0" (#2629).
+func TestIndexPage_LegacyTextEncodingRefusedUntilRebuilt(t *testing.T) {
+	for name, c := range valueTypeEngines(t) {
+		t.Run(name, func(t *testing.T) {
+			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{})
+			if err := c.eng.Update(context.Background(), []sm.Entry{
+				c.put(2, "doc-1", `{"n":"a0"}`),
+				c.put(3, "doc-2", `{"n":"a"}`),
+			}, make([]sm.Result, 2)); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			_, err := c.eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", Limit: 10})
+			var ue *index.PageUnsupportedError
+			if !errors.As(err, &ue) {
+				t.Fatalf("legacy index: err = %v, want *index.PageUnsupportedError", err)
+			}
+
+			applyIndexCreate(t, c.eng, 4, protocol.IndexCreateOptions{KeyOrder: true})
+			got, err := c.eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", End: []byte("a0"), Limit: 10})
+			if err != nil {
+				t.Fatalf("rebuilt index: %v", err)
+			}
+			page := got.(*index.Page)
+			if len(page.Entries) != 1 || page.Entries[0].Value != "a" {
+				t.Fatalf("page below a0 = %+v, want the one entry a", page.Entries)
+			}
+		})
 	}
 }
