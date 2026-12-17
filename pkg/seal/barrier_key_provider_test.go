@@ -113,7 +113,6 @@ func TestBarrierKeyProvider_FactoryError(t *testing.T) {
 	require.Nil(t, got.Strategy)
 }
 
-
 // unprotectedStrategy hides every method but SealingStrategy's, so the key it
 // unseals passes through ordinary memory.
 type unprotectedStrategy struct{ SealingStrategy }
