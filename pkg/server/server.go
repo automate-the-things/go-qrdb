@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
@@ -275,6 +276,7 @@ type serverOptions struct {
 	invitations        service.InvitationServicer
 	registration       service.RegistrationServicer
 	onboarding         service.TenantOnboardingServicer
+	placementPolicies  placementpolicy.Servicer
 	authMW             *authmw.AuthMiddleware
 	caBootstrapCert    []byte
 	caBootstrapBundle  func(context.Context) ([]byte, error)
@@ -751,6 +753,13 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // protocol server (lifecycle.Node.TenantOnboarding).
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(o *serverOptions) { o.onboarding = svc }
+}
+
+// WithPlacementPolicies attaches the tenants' placement policy service
+// (lifecycle.Node.PlacementPolicy) every protocol server serves
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy from.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(o *serverOptions) { o.placementPolicies = svc }
 }
 
 // WithAuthMiddleware configures authentication and authorization middleware
@@ -2418,6 +2427,9 @@ func (s *Server) startREST() error {
 	if s.opts.onboarding != nil {
 		restOpts = append(restOpts, rest.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		restOpts = append(restOpts, rest.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		restOpts = append(restOpts, rest.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -2752,6 +2764,9 @@ func (s *Server) startGRPC() error {
 	if s.opts.onboarding != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -2933,6 +2948,9 @@ func (s *Server) startQUIC() error {
 	if s.opts.onboarding != nil {
 		quicOpts = append(quicOpts, quicapi.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		quicOpts = append(quicOpts, quicapi.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		quicOpts = append(quicOpts, quicapi.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -3105,6 +3123,9 @@ func (s *Server) startUnix() error {
 	}
 	if s.opts.onboarding != nil {
 		unixOpts = append(unixOpts, unixapi.WithTenantOnboarding(s.opts.onboarding))
+	}
+	if s.opts.placementPolicies != nil {
+		unixOpts = append(unixOpts, unixapi.WithPlacementPolicies(s.opts.placementPolicies))
 	}
 	if s.opts.authMW != nil {
 		unixOpts = append(unixOpts, unixapi.WithAuthMiddleware(s.opts.authMW))
@@ -3305,6 +3326,9 @@ func (s *Server) startMCP() error {
 	}
 	if s.opts.onboarding != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithTenantOnboarding(s.opts.onboarding))
+	}
+	if s.opts.placementPolicies != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithPlacementPolicies(s.opts.placementPolicies))
 	}
 	if s.opts.sealedWindowProbe != nil && !s.opts.sealedWindowListener {
 		// The boot-time listener's gate is installed by
