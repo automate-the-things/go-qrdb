@@ -287,118 +287,13 @@ database: <n> database record(s) predate the catalog and are not read by this ve
 where `<n>` is how many `meta.json` files were found and `<path>` is the first
 of them, in sorted order. The error value (`Records`) lists every path.
 
-No data is migrated before v1: the catalog adopts nothing from an old data
-directory, and no release converts a `meta.json` into a catalog entry. The
-refusal stays until no `meta.json` is left where the node looks for one. Do
-not delete anything until the new release serves your data again: the old
-directories are your way back. To upgrade such a node:
-
-1. **List what the old release holds.** With the old release still running,
-   run `qrdb database list` and `qrdb database info <name>` and keep the
-   output: each database's name, backend and settings (barrier, raft
-   replicas, data directory). Nothing else records them once the node is on
-   the new release.
-2. **Stop every writer.** Stop the applications and jobs that write to the
-   node before you export, so the export and the backup hold the last write.
-3. **Export each database's key-value data with the old release.** `qrdb kv
-   list` prints key names only, so read each value with `qrdb kv get` and
-   write one JSON object per line, `{"key": ..., "value": ...}`. Run it on
-   the node itself, over the default `unix` transport (the old client keeps
-   each QUIC connection open after it exits, so a loop over `--transport
-   quic` runs out of connections):
-
-   ```bash
-   qrdb --database <name> --output json kv list > <name>.keys.json
-   jq -r '.[]' <name>.keys.json | while IFS= read -r key; do
-     qrdb --database <name> --output json kv get "$key" |
-       jq -c --arg key "$key" '{key: $key, value: .}'
-   done > <name>.ndjson
-   ```
-
-   The export carries values as text: a value that is not valid UTF-8, or a
-   key that holds a newline, does not come back as it was. Such a database
-   keeps its data in the old directory (step 7) and the backup (step 5).
-4. **Check that the export restores**, still on the old release: the line
-   count of `<name>.ndjson` equals `jq length <name>.keys.json`, and the
-   file loads into a scratch database (`qrdb database create <name>-check`,
-   then the `batch import` of step 10 with `--database <name>-check`) whose
-   `kv list` matches `<name>.keys.json`. Drop the scratch database
-   afterwards (`qrdb database drop <name>-check`).
-
-   This export restores **raw key-value data only**: `batch import` writes
-   to the raw KV keyspace and nothing else. The other data models need
-   their own copy:
-
-   - **Collections**: list them with `qrdb collection list`, read each one
-     out with `qrdb --output json collection doc list <collection>`, and
-     after step 9 recreate it with `qrdb collection create` and insert its
-     documents with `qrdb collection doc insert <collection>`.
-   - **SQL**: read each table's schema and rows out with `qrdb sql query`,
-     and after step 9 recreate the tables and insert the rows on the new
-     release.
-   - **Anything else** (indexes, time series, vector and other stores):
-     there is no export command. Note what each holds, keep the backup
-     (step 5) and the old directory (step 7), and rebuild it from its source
-     on the new release.
-5. **On a raft cluster, take a durable backup and verify it.** In v0.58.1 a
-   backup is kept on disk only when `qrdbd` runs with `--backup-dir <dir>`;
-   without it the backup is held in memory and is gone when the node stops
-   in step 6. `--destination` is a label recorded with the backup, not where
-   it is written. If the node runs without `--backup-dir`, restart it with
-   one first. Then:
-
-   ```bash
-   qrdb backup create --destination <label> --encryption-key-file <key-file-name>
-   qrdb backup verify <id>
-   ```
-
-   where `<key-file-name>` is a bare file name inside the server's key
-   directory and `<id>` is the `ID` that `backup create` prints. Go on only
-   when `backup verify` passes. The backup holds shard snapshots alone, not
-   the databases' records: keep the step 1 output and the `meta.json` files
-   (step 7 keeps them). It restores shards by shard ID, and a recreated
-   database is given a new one, so it is the copy to return to the old
-   release with, not the way to load the new databases.
-6. **Stop the node** (`qrdbd`).
-7. **Find every blocking directory and move it aside.** The error names only
-   the first `meta.json`; list them all. Startup looks at two depths under
-   `<data-dir>/databases/`: `<name>/meta.json` for a system-tenant database
-   and `tenants.d/<tenant>/<name>/meta.json` for any other tenant's, where
-   `<tenant>` is the hex SHA-256 digest of the tenant ID
-   (`printf '%s' '<tenant-id>' | sha256sum`):
-
-   ```bash
-   find <data-dir>/databases -mindepth 2 -maxdepth 2 -name meta.json ! -path '*/tenants.d/meta.json'
-   find <data-dir>/databases/tenants.d -mindepth 3 -maxdepth 3 -name meta.json
-   ```
-
-   For each path, move the directory that holds it out of
-   `<data-dir>/databases/` (to a directory outside the data directory, for
-   example `<data-dir>.pre-catalog/`, keeping the relative path so you can
-   put it back). Do not delete it. Move only those directories: the node's
-   own store and the rest of the data directory stay. Run both commands
-   again: they print nothing when the node can start.
-8. **Start the node on the new release** (`qrdbd start`, with the same
-   `--backup-dir`).
-9. **Recreate the databases** with `qrdb database create <name>` and the
-   settings you kept in step 1 (`--backend`, `--data-dir`, `--replicas`,
-   `--barrier-enabled`, ...). A tenant's database is created by a user of that
-   tenant.
-10. **Load the data** you exported in step 3 into each recreated database:
-
-    ```bash
-    qrdb --database <name> batch import --file <name>.ndjson --format ndjson \
-      --key-field key --value-mode field --value-field value
-    ```
-
-    (`--transactional` for an all-or-nothing load; one import takes at most
-    1,000,000 lines, so split a larger export with `split -l 1000000`). Then
-    load the collections and SQL tables you exported in step 4.
-11. **Confirm the recovery, then clean up.** Check each database against the
-    export (`qrdb --database <name> --output json kv list` against
-    `<name>.keys.json`) and against your applications. Keep the moved
-    directories, the exports and the backup until you are satisfied; only
-    then delete them.
+No data is migrated before v1, and there is no migration between alpha
+builds: the catalog adopts nothing from an old data directory. A node given a
+data directory written before the catalog refuses to start, and the refusal
+names the directory by each `meta.json` path it found. The data stays
+untouched: the node changes nothing in that directory. To go on, export the
+data with the build that wrote it, or start the new build on an empty data
+directory.
 
 ## Upgrading a standalone node: `storage.backend` picks its store
 
