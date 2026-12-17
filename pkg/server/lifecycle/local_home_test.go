@@ -69,11 +69,11 @@ func newHomeFixture(t *testing.T, sysStrat seal.SealingStrategy) *homeFixture {
 // encryptedHomeFixture is newHomeFixture with a passphrase system barrier.
 func encryptedHomeFixture(t *testing.T) *homeFixture {
 	t.Helper()
-	strat, err := seal.NewSoftwareStrategy(context.Background(), []byte("local-home-test"))
+	strategy, err := seal.NewSoftwareStrategy(context.Background(), []byte("local-home-test"))
 	if err != nil {
 		t.Fatalf("NewSoftwareStrategy: %v", err)
 	}
-	return newHomeFixture(t, strat)
+	return newHomeFixture(t, strategy)
 }
 
 // newHomes returns a LocalTenantHomes over the fixture's registry, as a
