@@ -4408,10 +4408,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PermissionWildcardGrantError.Permission	fie
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionWildcardGrantError.Role	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionsByResource	var func(resource string) []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionsForRole	var func(role string) []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
-github.com/jeremyhahn/go-qrdb/sdk/go.PlacementMember	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Member
-github.com/jeremyhahn/go-qrdb/sdk/go.PlacementMember.Address	field string
-github.com/jeremyhahn/go-qrdb/sdk/go.PlacementMember.Identity	field string
-github.com/jeremyhahn/go-qrdb/sdk/go.PlacementMember.Reported	field map[string]string
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Algorithm	field github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm `json:"algorithm"`
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Epoch	field uint64 `json:"epoch"`

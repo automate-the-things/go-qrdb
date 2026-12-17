@@ -38,8 +38,6 @@ type (
 	// NodeAdmission appraises whether a node may serve a tenant now. go-xkms
 	// implements it.
 	NodeAdmission = placementpolicy.NodeAdmission
-	// PlacementMember is the node a placement step would serve a tenant from.
-	PlacementMember = placementpolicy.Member
 	// NodeRefusalReason says why a node may not serve a tenant.
 	NodeRefusalReason = placementpolicy.RefusalReason
 	// NodeRefusedError is the refusal of a node for a tenant: the tenant, the
