@@ -94,6 +94,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **desktop-gui** — the Wails desktop application — [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **protected-memory** — `RetrieveCredential` and secret DTOs; key material across the `EncryptionBarrier`; unseal shares; zeroizable entity field — [#22](../../issues/22), [#145](../../issues/145), [#79](../../issues/79), [#633](../../issues/633), PR [#681](../../pulls/681), [docs/barrier-seal/](docs/barrier-seal/), [docs/credentials/](docs/credentials/) — done
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — done
+- **credential-store-seam** — the credential store's data key kept wrapped by a pluggable key-wrap strategy; soft delete, version destroy keeping the tombstone, per-secret metadata — [#2238](../../issues/2238), [docs/credentials/](docs/credentials/) — done
 - **tenant-undo-id-reuse** — an undone tenant create leaves an undone tombstone; the ID is reusable once every serving node has acknowledged its cleanup — [#774](../../issues/774), [docs/multi-tenancy/](docs/multi-tenancy/) — done
 - **tenant-first-admin** — a tenant exists only with its first Admin bound: every path that creates a tenant binds its first Admin in the same atomic step or creates nothing, so no tenant is left with nobody who can grant a role in it (go-quicbaas #2963) — [#1876](../../issues/1876), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **identity-tenant-owner** — a typed TenantOwner on transport.Identity, set by the identity hydrator from the role store; the field consumers authorize on — [docs/identity-rbac/](docs/identity-rbac/) — done
@@ -188,6 +189,12 @@ The cluster engine and database system for every project in the stack: embedded,
 - **ephemeral-replica-join** — a replica joins a Raft group only with fresh attestation and takes its state from the group, never its own disk — [#2235](../../issues/2235) — open
 - **tenant-export-import** — export a tenant's databases to a signed, encrypted bundle and import it elsewhere on a chosen isolation rung — [#2236](../../issues/2236) — open
 - **idp-role-mapping** — tenant identity provider claim mappings set a federated user's roles through one bind call; groups and per-user role bindings are removed — [#2404](../../issues/2404), [docs/identity-rbac/](docs/identity-rbac/) — open
+- **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — open
+- **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452) — open
+- **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — open
+- **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
+- **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559) — open
+- **dek-named-lifecycle** — a tenant keeps named data-encryption keys beside its default keyring, on every transport, with a guarded rewrap; consumer go-xkms — [#2560](../../issues/2560) — open
 
 ## Future
 
