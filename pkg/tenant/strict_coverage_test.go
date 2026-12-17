@@ -99,7 +99,7 @@ func TestIsolationEpochs_ReadErrors(t *testing.T) {
 	boom := errors.New("read boom")
 
 	store := newFaultyStore()
-	store.getErr[isolationEpochPrefix+"acme"] = boom
+	store.getErr[tenantEpochKey("acme")] = boom
 	_, err := isolationEpochs(ctx, store, "acme")
 	storeErrorOp(t, err, "isolation-epoch-read")
 	if !errors.Is(err, boom) {
@@ -107,10 +107,10 @@ func TestIsolationEpochs_ReadErrors(t *testing.T) {
 	}
 
 	store = newFaultyStore()
-	_ = store.Put(ctx, isolationEpochPrefix+"acme", []byte("tenant"))
+	_ = store.Put(ctx, tenantEpochKey("acme"), []byte("tenant"))
 	store.getErr[clusterEpochKey] = seal.ErrSecretNotFound
 	got, err := isolationEpochs(ctx, store, "acme")
-	if err != nil || len(got) != 1 || string(got[isolationEpochPrefix+"acme"]) != "tenant" {
+	if err != nil || len(got) != 1 || string(got[tenantEpochKey("acme")]) != "tenant" {
 		t.Fatalf("isolationEpochs = (%v, %v), want only the tenant epoch", got, err)
 	}
 }
@@ -119,7 +119,7 @@ func TestIsolationTightening_StoreErrors(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("boom")
 	live := markerValue(time.Now().Add(time.Hour))
-	marker := tighteningPrefix + "acme/deadbeef"
+	marker := tenantTighteningPrefix("acme") + "deadbeef"
 
 	cases := []struct {
 		name   string
@@ -193,7 +193,7 @@ func TestMarkerLive(t *testing.T) {
 func TestFencedSwap_Outcomes(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("get boom")
-	markerKey := tighteningPrefix + "acme/cafe"
+	markerKey := tenantTighteningPrefix("acme") + "cafe"
 	guard := kvstore.Guard{Key: markerKey, Value: markerValue(time.Now().Add(time.Hour))}
 	fenced := withTighteningFence(ctx, guard)
 
