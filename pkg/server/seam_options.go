@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -54,6 +55,8 @@ type seamOptions struct {
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	nodeAttributeSource     placementpolicy.NodeAttributeSource
+	nodeAdmission           placementpolicy.NodeAdmission
 	webTransportPath        string
 	webTransportHandler     rest.WebTransportHandler
 	// webTransportSet records that WithWebTransportHandler was supplied, so
@@ -144,4 +147,28 @@ func WithWebTransportHandler(path string, h rest.WebTransportHandler) ServerOpti
 // bucket. The limiter's owner closes it.
 func WithHolderActLimiter(l ratelimit.Limiter) ServerOption {
 	return func(o *serverOptions) { o.holderActLimiter = l }
+}
+
+// WithNodeAttributeSource installs the composer's source of attested node
+// attributes (go-xkms), which a tenant's selector placement policy matches
+// and its spread keys name (row serving-set-placement). Nil -- the default --
+// is no source: every node is refused for a tenant whose policy has a
+// selector.
+func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) ServerOption {
+	return func(o *serverOptions) { o.nodeAttributeSource = src }
+}
+
+// WithNodeAdmission installs the composer's per-tenant node appraisal
+// (go-xkms). When set it answers for every tenant group; a tenant whose
+// policy requires attestation is served by no node without it. Nil -- the
+// default -- appraises nothing.
+func WithNodeAdmission(a placementpolicy.NodeAdmission) ServerOption {
+	return func(o *serverOptions) { o.nodeAdmission = a }
+}
+
+// PlacementEvaluator returns the evaluator every placement path asks whether
+// a node may serve a tenant, over policies and the WithNodeAttributeSource and
+// WithNodeAdmission seams these options carry.
+func (c CryptoOptions) PlacementEvaluator(policies placementpolicy.PolicySource) *placementpolicy.Evaluator {
+	return placementpolicy.NewEvaluator(policies, c.NodeAttributeSource, c.NodeAdmission)
 }
