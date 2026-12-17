@@ -1847,6 +1847,10 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 		return err
 	}
 
+	// The tombstone the fence writes; an undone create's decides the
+	// bottom-up refusal below too.
+	tomb := mint(info, time.Now().UTC())
+
 	// 1. Bottom-up refusal. An undone create of a barrier tenant whose
 	//    barrier is still sealed is not refused on the sealed catalog: a
 	//    database's catalog lives in the tenant's barrier store, so no
@@ -1855,9 +1859,11 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 	//    admin, after the create -- and the teardown reclaims that store
 	//    with the rest of the tenant. Nothing is read from inside it. A
 	//    DeleteTenant of a sealed tenant is still refused: there, "could not
-	//    find out" is not "none".
+	//    find out" is not "none". An undone create whose home store never
+	//    came up is passed over too (undoWithoutHome).
 	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil &&
-		(!undoingCreate || !errors.Is(err, ErrTenantSealed)) {
+		(!undoingCreate || !errors.Is(err, ErrTenantSealed)) &&
+		!undoWithoutHome(s.logger, info, tomb, err) {
 		return err
 	}
 	// A tenant whose volume move is running is refused (decision Q10),
@@ -1877,7 +1883,7 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 	//          leaves the tenant intact and the error says only that.
 	//          The tombstone carries the deletion record, counted while the
 	//          tenant's own store still exists.
-	ts, err := s.stampDeletion(ctx, tenantID, mint(info, time.Now().UTC()))
+	ts, err := s.stampDeletion(ctx, tenantID, tomb)
 	if err != nil {
 		return err
 	}
