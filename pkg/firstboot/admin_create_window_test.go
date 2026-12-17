@@ -40,8 +40,8 @@ const (
 // its primary record, the window a user store without one guarded create
 // batch exposes to every concurrent reader.
 //
-// The first primary-record Put blocks, after closing held, until release is
-// closed. Every refused claim of the admin username is counted, and reclaimed
+// The first primary-record write blocks, after closing held, until release is
+// closed, whether it comes through Put or through PutIfAbsent. Every refused claim of the admin username is counted, and reclaimed
 // closes on the second: a refused create that is attempted AGAIN is a loser
 // waiting out the window rather than failing on it.
 type adminCreateWindowStore struct {
@@ -65,22 +65,30 @@ func newAdminCreateWindowStore() *adminCreateWindowStore {
 	}
 }
 
+// holdFirstPrimary holds the first primary-record write, through either
+// path, until release is closed.
+func (s *adminCreateWindowStore) holdFirstPrimary(key string) {
+	if !strings.HasPrefix(key, userPrimaryKeyPrefix) {
+		return
+	}
+	first := false
+	s.holdOnce.Do(func() { first = true })
+	if first {
+		close(s.held)
+		<-s.release
+	}
+}
+
 // Put holds the first primary-record write until release is closed.
 func (s *adminCreateWindowStore) Put(ctx context.Context, key string, value []byte) error {
-	if strings.HasPrefix(key, userPrimaryKeyPrefix) {
-		first := false
-		s.holdOnce.Do(func() { first = true })
-		if first {
-			close(s.held)
-			<-s.release
-		}
-	}
+	s.holdFirstPrimary(key)
 	return s.guardedMemoryKVStore.Put(ctx, key, value)
 }
 
-// PutIfAbsent counts refused admin-username claims and closes reclaimed on
-// the second.
+// PutIfAbsent holds the first primary-record write until release is closed,
+// counts refused admin-username claims and closes reclaimed on the second.
 func (s *adminCreateWindowStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	s.holdFirstPrimary(key)
 	stored, err := s.guardedMemoryKVStore.PutIfAbsent(ctx, key, value)
 	if err == nil && !stored && key == adminUsernameIndexKey && s.refused.Add(1) == adminClaimRefusalsSeen {
 		s.reclaimOnce.Do(func() { close(s.reclaimed) })

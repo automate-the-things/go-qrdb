@@ -251,6 +251,10 @@ fixture() {
 	cp "${SCRIPT_DIR}/check-tag-lockstep.sh" "${DIR}/scripts/"
 	cp "${SCRIPT_DIR}/check-version-reconciled.sh" "${DIR}/scripts/"
 	cp "${SCRIPT_DIR}/lockstep-modules.sh" "${DIR}/scripts/"
+	# release-alpha refuses a nested module whose root require is not the
+	# release; the fixture's sdk/go requires no root, so it has nothing to fix.
+	cp "${SCRIPT_DIR}/check-root-require-version.sh" "${DIR}/scripts/"
+	printf 'module github.com/jeremyhahn/go-qrdb\n\ngo 1.26\n' > "${DIR}/go.mod"
 	# release-alpha depends on check-public-releasable, and the scanner refuses
 	# unless it is itself a tracked file; the git add -A below tracks it.
 	cp "${SCRIPT_DIR}/check-public-releasable.sh" "${DIR}/scripts/"
