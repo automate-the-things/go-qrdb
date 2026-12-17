@@ -540,3 +540,33 @@ func TestTenantBarrierSignedInitCompleteToPB_NoPassphrase(t *testing.T) {
 		t.Fatalf("TenantBarrierSignedInitCompleteToPB = %+v", got)
 	}
 }
+
+// TestTenantBarrierKeyProviderFromPB pins the conversion of the key
+// provider's last attempt: absent stays absent, an RFC 3339 time reads back
+// in UTC, and a time that does not parse reads as the zero time.
+func TestTenantBarrierKeyProviderFromPB(t *testing.T) {
+	if got := TenantBarrierKeyProviderFromPB(nil); got != nil {
+		t.Fatalf("nil key provider = %+v, want nil", got)
+	}
+
+	got := TenantBarrierKeyProviderFromPB(&pb.TenantBarrierKeyProvider{
+		Outcome:     "refused",
+		Custody:     "provider",
+		AttemptedAt: "2026-12-17T10:04:05+02:00",
+	})
+	want := time.Date(2026, 12, 17, 8, 4, 5, 0, time.UTC)
+	if got == nil {
+		t.Fatal("key provider = nil, want a value")
+	}
+	if got.Outcome != "refused" || got.Custody != "provider" {
+		t.Fatalf("outcome, custody = %q, %q, want refused, provider", got.Outcome, got.Custody)
+	}
+	if !got.AttemptedAt.Equal(want) || got.AttemptedAt.Location() != time.UTC {
+		t.Fatalf("attempted at = %v, want %v in UTC", got.AttemptedAt, want)
+	}
+
+	bad := TenantBarrierKeyProviderFromPB(&pb.TenantBarrierKeyProvider{Outcome: "unavailable", AttemptedAt: "yesterday"})
+	if bad == nil || bad.Outcome != "unavailable" || !bad.AttemptedAt.IsZero() {
+		t.Fatalf("unparseable time = %+v, want outcome unavailable and the zero time", bad)
+	}
+}

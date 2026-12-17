@@ -320,11 +320,14 @@ func WithPendingAdminCompleter(c PendingAdminCompleter) Option {
 	return func(m *AuthMiddleware) { m.pendingCompleter = c }
 }
 
-// completePendingAdmin reports whether it ran the completion of tenantID's
-// pending first admin, so the caller reads the account once more, because the certificate on this request is the one that admin was
-// onboarded with, and the lookup that preceded it (u, err) found no account
-// for it or one without a certificate binding. Any other request, and every
-// system tenant one, leaves the record to onboarding's own completion.
+// completePendingAdmin reports whether the caller reads the account once
+// more after the lookup that preceded it (u, err) found no account for this
+// request's certificate, or one without a certificate binding. It does when
+// the certificate is the one tenantID's pending first admin was onboarded
+// with -- having run that admin's completion first -- and when the pending
+// record is already gone, since a completion may have consumed it after the
+// lookup read (go-qrdb#2425). Any other request, and every system tenant one,
+// leaves the record to onboarding's own completion.
 func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID string, u *user.User, err error) bool {
 	if m.pendingCompleter == nil || m.pendingAdmins == nil || tenantid.IsSystem(tenantID) {
 		return false
@@ -341,7 +344,20 @@ func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID stri
 		return false
 	}
 	pending, perr := m.pendingAdmins.Get(ctx, tenantID)
-	if perr != nil || pending == nil || pending.Thumbprint != presented {
+	if perr != nil {
+		return false
+	}
+	if pending == nil {
+		// No record now does not mean there was none when the lookup read
+		// the account: a completion that ran in between wrote the account
+		// and its binding before it deleted the record, so the record's
+		// absence, read after the lookup, orders that write before a second
+		// read (go-qrdb#2425). Read once more where the lookup's answer
+		// refuses the certificate -- no account, or an unbound one under
+		// the "required" posture; an unbound account is admitted otherwise.
+		return unf != nil || m.bindingPolicy == auth.MTLSBindingRequired
+	}
+	if pending.Thumbprint != presented {
 		return false
 	}
 	if cerr := m.pendingCompleter.CompletePendingTenantAdminOnce(ctx, tenantID); cerr != nil {

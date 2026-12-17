@@ -372,12 +372,11 @@ const CredentialSealedValues feature.Feature = "credential-sealed-values"
 // neither reads the policy nor refuses a node outside it, so it would place a
 // replica the policy forbids. Like PerNodeBarrierKeys it is enforced per node,
 // so a policy is accepted only once every member supports it
-// (docs/plans/2210.md).
-//
-// It is not in supported yet: this binary still places replicas and delivers
-// keys without asking a tenant's policy, so advertising it would let the gate
-// commit the feature -- and forbid a rollback -- before any enforcement path
-// is wired. The slice that wires the last of them adds it to supported.
+// (docs/plans/2210.md). It is not in supported yet: a binary advertises it
+// only once it enforces the policy on every placement path and delivery
+// (docs/SPEC.md row serving-set-placement), since a node that advertised it
+// without enforcing would let the gate activate it, and commit it to a
+// standalone ledger, while still placing replicas outside the signed set.
 const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is

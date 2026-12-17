@@ -269,10 +269,10 @@ func TestPolicy_SignedRecordRoundTrips(t *testing.T) {
 	}
 }
 
-// TestPolicy_InvalidUTF8Refused pins that a string field holding invalid UTF-8
+// TestPolicy_InvalidUTF8RefusedBeforeStore pins that a string field holding invalid UTF-8
 // -- which the JSON record would replace with U+FFFD, changing the signed
 // message on disk -- is refused before signing and before verifying (#2622).
-func TestPolicy_InvalidUTF8Refused(t *testing.T) {
+func TestPolicy_InvalidUTF8RefusedBeforeStore(t *testing.T) {
 	admin := newKey(t)
 	tr := trust(thumbprint(t, admin.Public()), nil, nil)
 	bad := "node-\xff"
