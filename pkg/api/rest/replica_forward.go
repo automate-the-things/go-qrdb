@@ -364,13 +364,14 @@ func (c *refusalCatcher) Flush() {
 // Unwrap returns the caller's ResponseWriter, for http.ResponseController.
 func (c *refusalCatcher) Unwrap() http.ResponseWriter { return c.w }
 
-// refusal returns the NotAReplica refusal a held answer carries.
+// refusal returns the NotAReplica refusal a held answer carries. An answer
+// naming another ErrorInfo domain (a module's) is not qrdb's refusal.
 func (c *refusalCatcher) refusal() (*placement.NotAReplicaError, bool) {
 	if !c.held {
 		return nil, false
 	}
 	var body errorResponse
-	if json.Unmarshal(c.buf.Bytes(), &body) != nil || body.Code != replicaforward.ReasonNotAReplica {
+	if json.Unmarshal(c.buf.Bytes(), &body) != nil || body.Domain != "" || body.Code != replicaforward.ReasonNotAReplica {
 		return nil, false
 	}
 	refusal, err := replicaforward.ParseNotAReplica(body.Metadata)
