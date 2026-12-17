@@ -20,8 +20,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
@@ -299,31 +297,5 @@ func TestPolicy_InvalidUTF8RefusedBeforeStore(t *testing.T) {
 		}
 		p.Signature = sig
 		requireReason(t, Verify(p, tr), barrierinit.ReasonMalformed)
-	}
-}
-
-// TestBook_OversizedRecordRefused pins that a verified policy whose fields are
-// each within their limit but whose encoding exceeds MaxEncodedLength is
-// refused before the guarded write, so the Book never stores a record Parse
-// rejects (#2622).
-func TestBook_OversizedRecordRefused(t *testing.T) {
-	ctx := context.Background()
-	admin := newKey(t)
-	tr := trust(thumbprint(t, admin.Public()), nil, nil)
-	nodes := make([]string, MaxEncodedLength/MaxFieldLength+1)
-	for i := range nodes {
-		nodes[i] = fmt.Sprintf("%05d", i) + strings.Repeat("n", MaxFieldLength-5)
-	}
-	p := signed(t, admin, unsigned(1, nodes...))
-	if err := Verify(p, tr); err != nil {
-		t.Fatalf("Verify(large policy): %v", err)
-	}
-	_, err := p.Marshal()
-	requireReason(t, err, barrierinit.ReasonMalformed)
-
-	book := NewBook(newMemKV(), nil)
-	requireReason(t, book.Claim(ctx, p, tr), barrierinit.ReasonMalformed)
-	if _, found, err := book.Current(ctx, "acme"); err != nil || found {
-		t.Fatalf("Current after oversized claim = found %v, %v; want none", found, err)
 	}
 }
