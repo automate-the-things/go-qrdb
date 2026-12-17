@@ -17,11 +17,13 @@ package middleware
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 const otherTestMethod = "/acme.widgets.v1.WidgetService/ListWidgets"
@@ -80,6 +82,29 @@ func TestMethodRule_OwnBucketPerMethod(t *testing.T) {
 	}
 	public.Source = "192.0.2.7:1001"
 	requireMethodRateLimited(t, m.Admit(context.Background(), public), admitTestMethod)
+}
+
+// TestMethodRule_PublicRefusalNamesSystemTenant: a public call refused by a
+// method rule names the system tenant its bucket is keyed by, as its audit
+// record does, not an empty tenant (#2632).
+func TestMethodRule_PublicRefusalNamesSystemTenant(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(admitTestMethod, oneCall)
+	m := methodLimited(t, policies)
+	public := Call{Method: admitTestMethod, Transport: TransportQUIC, Public: true, Source: "192.0.2.9:1000"}
+	if err := m.Admit(context.Background(), public); err != nil {
+		t.Fatalf("first public call refused: %v", err)
+	}
+	err := m.Admit(context.Background(), public)
+	requireMethodRateLimited(t, err, admitTestMethod)
+	var rl *RateLimitedError
+	_ = errors.As(err, &rl)
+	if rl.TenantID != tenantid.System {
+		t.Fatalf("RateLimitedError.TenantID = %q, want %q", rl.TenantID, tenantid.System)
+	}
+	if !strings.Contains(rl.Error(), tenantid.System) {
+		t.Fatalf("refusal %q does not name the %s tenant", rl.Error(), tenantid.System)
+	}
 }
 
 // TestMethodRule_AndPermissionRuleBothApply: with a rule on the method and a
