@@ -134,7 +134,7 @@ func TestMoveReplicaNodeSource_LostReplyEndsTheCall(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "acme", Database: "a", ShardID: 100, RF: 1, LeaderReplicaID: 1,
+		TenantID: "acme", DatabaseID: "a", Database: "a", ShardID: 100, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "127.0.0.1:7001", RaftAddr: "127.0.0.1:7001"}},
 	}); err != nil {
 		t.Fatalf("Put: %v", err)
