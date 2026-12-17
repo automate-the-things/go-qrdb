@@ -7,7 +7,11 @@ Changed:
   `(qrdb.v1.permission)` option. A call decodes its arguments into the request
   message with protojson, and a bad argument is answered as invalid_argument. A
   unary method with no option that is not declared public fails MCP server
-  construction, and so does a derived name another tool already holds.
+  construction, and so does a derived name another tool already holds. A
+  method declared public is derived under `identity:public` and is anonymous
+  only when `PublicMCPTools()` lists it. A 64-bit integer argument is a
+  decimal string, and a request with no object form is sent as
+  `{"value": <request>}`.
 
 Removed:
 
@@ -15,4 +19,6 @@ Removed:
   (#2356).** The second permission table is gone. A tool registered by hand
   through `RegisterMCP` declares no permission and is default-denied on an
   authenticated server unless `PublicMCPTools()` lists it. Move such a tool to
-  a proto method that carries the option.
+  a proto method that carries the option. A module that still implements
+  `MCPToolPermissions()` has it ignored, but a tool it maps to a data
+  permission is still refused as public.
