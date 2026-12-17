@@ -389,7 +389,60 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 		}
 	}()
 
-	// CLAIM both handles atomically, before any record exists. Claiming is what
+	now := time.Now().UTC()
+	user := &User{
+		ID:       userID,
+		Username: req.Username,
+		Email:    email,
+		Name:     req.Name,
+		TenantID: tenantID,
+		RoleIDs:  req.RoleIDs,
+		// Lifecycle is the canonical and only account-state field, so this
+		// is the one place in this function that decides whether the account
+		// can authenticate.
+		//
+		// Pending arrived on main in the deferred tenant-admin enrollment seam
+		// (#193) while this branch was rewriting the surrounding create path to
+		// atomic claims. The conflict presented as "old Get-then-Put vs new
+		// claims", and resolving it by structure alone would have dropped this
+		// field silently — an invited-but-not-yet-enrolled account would come
+		// back ENABLED. It now folds into Lifecycle via initialLifecycle.
+		Lifecycle:        initial,
+		PendingExpiresAt: pendingExpiry(req, initial, now),
+		System:           req.System,
+		AuthMethods:      authMethods,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if user.RoleIDs == nil {
+		user.RoleIDs = []string{}
+	}
+
+	data, err := json.Marshal(user)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "marshal", Err: err}
+	}
+
+	// Write the primary record FIRST, before any handle is claimed: it FENCES
+	// the id (go-qrdb#2628). putPrimaryIfAbsent stores it only where no record
+	// holds the id, so a create handed an id already in use is refused here
+	// with nothing claimed. Claiming handles ahead of it let an existing user
+	// sharing the id adopt a handle this create had claimed under that same id
+	// (an update sees its own id in the index), which the refused create's
+	// rollback then deleted. The record is recorded LAST in `written` so the
+	// rollback removes it last, after the handle claims and the tenant index,
+	// keeping it findable while its indexes are cleaned up.
+	pk := primaryKey(user.ID)
+	stored, err := s.putPrimaryIfAbsent(ctx, pk, data)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "put primary", Err: err}
+	}
+	if !stored {
+		return nil, &UserIDExistsError{ID: user.ID, TenantID: tenantID}
+	}
+	written = append([]string{pk}, written...)
+
+	// CLAIM both handles atomically, before the record is indexed. Claiming is what
 	// makes uniqueness real under concurrency; the previous Get-then-Put let two
 	// concurrent creates both observe the key absent and both proceed.
 	//
@@ -431,60 +484,6 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 		}
 	}
 
-	now := time.Now().UTC()
-	user := &User{
-		ID:       userID,
-		Username: req.Username,
-		Email:    email,
-		Name:     req.Name,
-		TenantID: tenantID,
-		RoleIDs:  req.RoleIDs,
-		// Lifecycle is the canonical and only account-state field, so this
-		// is the one place in this function that decides whether the account
-		// can authenticate.
-		//
-		// Pending arrived on main in the deferred tenant-admin enrollment seam
-		// (#193) while this branch was rewriting the surrounding create path to
-		// atomic claims. The conflict presented as "old Get-then-Put vs new
-		// claims", and resolving it by structure alone would have dropped this
-		// field silently — an invited-but-not-yet-enrolled account would come
-		// back ENABLED. It now folds into Lifecycle via initialLifecycle.
-		Lifecycle:        initial,
-		PendingExpiresAt: pendingExpiry(req, initial, now),
-		System:           req.System,
-		AuthMethods:      authMethods,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-	if user.RoleIDs == nil {
-		user.RoleIDs = []string{}
-	}
-
-	data, err := json.Marshal(user)
-	if err != nil {
-		return nil, &StoreError{Op: "create", Detail: "marshal", Err: err}
-	}
-
-	// Write primary record. Recorded LAST in `written` so the rollback removes
-	// it last, keeping the record findable while its indexes are cleaned up.
-	//
-	// The primary key is CLAIMED, not overwritten (go-qrdb#2608). A tenant
-	// whose records live in its home store takes no identity claim (see
-	// tenant.IdentityIndex.Record), so for it this is the only place an id
-	// already in use can be caught: two generators sharing a node seed, or
-	// any other repeat, would otherwise let the second create replace the
-	// first user's record while both creates report success. The handle
-	// claims above (claimHandle) already require an atomic store.
-	pk := primaryKey(user.ID)
-	stored, err := s.putPrimaryIfAbsent(ctx, pk, data)
-	if err != nil {
-		return nil, &StoreError{Op: "create", Detail: "put primary", Err: err}
-	}
-	if !stored {
-		return nil, &UserIDExistsError{ID: user.ID, TenantID: tenantID}
-	}
-	written = append([]string{pk}, written...)
-
 	// Write tenant index.
 	tenantKey := tenantIndexKey(tenantID, user.ID)
 	if err := s.store.Put(ctx, tenantKey, idBytes); err != nil {
@@ -508,7 +507,6 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 
 	return user, nil
 }
-
 
 // putPrimaryIfAbsent CLAIMS a new user's primary key with its record: it is
 // stored only where no record holds the id (go-qrdb#2608). A tenant whose
