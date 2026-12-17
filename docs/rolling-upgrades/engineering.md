@@ -73,7 +73,7 @@ release "0.60.0-alpha"`. The error class table maps it to
 | Key delivery | TLS ALPN (RFC 7301) from `keydelivery.Protocols` (today `qrdb-keydelivery/1` only), offered by the sender and by the REST listener of a key-receiving node after its own entries, on the Key B `GetConfigForClient` path too; the request header `X-Qrdb-Keydelivery-Wire` (`keydelivery.HeaderWireVersions`), the sender's `keydelivery.Protocols` comma-separated (ruling 1888); then `Envelope.ReleaseVersion` (the sender's release), bound into the HPKE info string (`sealInfo`), so it cannot be altered without failing `Open` | the TLS 1.3 handshake; then the receiver, which refuses a connection that negotiated no key-delivery protocol (h2, http/1.1 or none), then a request whose header names none of `keydelivery.Protocols`, both before the body is read, and checks the envelope release before the placement gate and before `Open` | alert 120 `no_application_protocol` from the handshake; REST 426 for a connection that negotiated none or a header that names none; REST 409 with the receiver's release for a release gap. No common wire version (the alert or the 426) is not a release gap: the sender returns `ErrDelivery` joined with a `*clusterkeys.WireVersionError`, channel `key-delivery`, naming the wire versions it offered and, after a 426, the recipient's wire versions and release (both unknown after the alert). A 409 is `ErrDelivery` joined with a `*release.GapError`, channel `key-delivery`. Neither is retried | `pkg/keydelivery` (`protocol.go`, `hpke.go`, `keydelivery.go`), `pkg/clusterkeys` (`receiver.go`, `sender.go`), `pkg/api/rest` (`server.go`) |
 | Replica forwarding (REST, gRPC, QUIC, MCP) | `CallerAssertion.WireVersion` (JSON `wire_version`), the forwarding node's forwarding wire version (`forward.WireVersion`, today `qrdb-forward/1`; the receiver accepts `forward.WireVersions`, the current one first and at most one previous), and `CallerAssertion.ReleaseVersion` (JSON `release_version`), its release, both inside the signed on-behalf assertion. REST, gRPC and MCP listeners negotiate `h2` / `http/1.1` by ALPN, so the wire version cannot travel in the handshake | the receiving node, after the assertion's signature verifies: the wire version first, then the release, both before any handler. On REST and MCP the signature-verified wire version (`forward.SignedVersions`) is checked before the body is read; the gRPC interceptor receives a decoded message, so there the check follows the decode | a wire version it does not speak, or none (no compatibility path, ruling 1354): `*clusterkeys.WireVersionError`, channel `replica-forwarding`, naming both sides' wire versions and both releases, never admitted; a release that is not adjacent: `*release.GapError`, channel `replica-forwarding`; the release gap answers REST and MCP 409 (never the opaque 401, never admitted anonymously), gRPC and QUIC `FAILED_PRECONDITION`. The wire-version refusal answers REST 426 Upgrade Required, MCP 426 (no bearer challenge, never admitted anonymously), gRPC `FAILED_PRECONDITION` and QUIC `FAILED_PRECONDITION` (`statusWireVersion`; the QUIC wire has no Upgrade Required code), each carrying the `WireVersionError` text; never the authentication fallback | `pkg/auth/forward` (`assertion.go`, `signed_versions.go`), `pkg/auth/middleware` (`onbehalf.go`, `rest.go`, `grpc.go`), `pkg/api/mcp` (`auth.go`), `pkg/api/quic` (`auth.go`) |
 | QUIC frame protocol (clients and replica forwarding) | TLS ALPN (RFC 7301) from `wire.Protocols()`: the current identifier first and at most one previous; today `qrdb-quic/3` only (`protocols_release.go`; the test-only `qrdb_upgrade_probe` and `qrdb_upgrade_gap` builds swap the list) | the TLS 1.3 handshake | alert 120 `no_application_protocol` (QUIC error `0x178`), never a decode failure; the Go SDK reports it as a typed, non-retryable refusal; the replica `FrameForwarder` returns `*clusterkeys.WireVersionError`, channel `quic`, at once without retrying | `pkg/api/quic/wire`, `pkg/api/quic` (`replica_forward.go`), `sdk/go/transport/quic` |
-| Raft transport | unchanged: ALPN `quicraft`, go-quicraft `WireVersion` / `WireWindow`, internal to go-quicraft | go-quicraft | go-quicraft `ErrUnsupportedVersion` | go-quicraft (seam Q3, clause (7), open) |
+| Raft transport | unchanged in go-qrdb: ALPN `quicraft`; go-quicraft stamps `proto.WireVersion` on every message batch and snapshot chunk, and a host accepts its window (`Host.WireWindow`, `proto.DefaultWireWindow`: the current version and at most one previous). go-quicraft ended the transport pin at v1.0.0-rc.1; go-qrdb requires v1.0.0-rc.2, where the version is still 1 (#2565) | go-quicraft, at the Raft layer, before the batch is decoded | `*quicraft.WireVersionMismatchError` naming the peer's and the local versions; a committed switch to a version the build cannot read is `proto.ErrUnsupportedVersion` and stops the shard | go-quicraft (seam Q3, clause (7): the go-quicraft side is released; the owner's answer to Q3 is open) |
 | Raft command encoding | `[op:1][payload]`, no version; a new command is used only after its feature activates (clause (4)) | the feature gate, before proposing | `UnsupportedFeatureError` / the documented pre-activation fallback | `pkg/protocol`, `pkg/cluster/featuregate` |
 | SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` is listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included (review finding #2465), and `users:create` also grants the capability report (`role.ImpliedGrants`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). After the create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
 
@@ -270,11 +270,21 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    `TestFeatureWithdraw_Activated_CLI` (an activated feature is refused), in
    `test/integration/feature_withdraw_cli_test.go`.
 3. **The go-quicraft seam.** Open; go-quicraft decides, with the owner. The
-   Raft wire version is pinned at 1 for pre-release. Recommendation: a seam
+   Raft wire version was pinned at 1 for pre-release. Recommendation: a seam
    issue in go-quicraft lifts the pin and bumps `WireVersion` per release that
    changes the Raft wire. The go-qrdb side consumes `WireWindow` and adds no
-   Raft-level negotiation of its own. Until then the Raft transport is
-   unchanged (clause (7)), and the Raft leg of T5 waits on it.
+   Raft-level negotiation of its own. go-quicraft has built its side of the
+   recommendation: the transport pin ends at v1.0.0-rc.1, and from that
+   release every release that changes the layout of a type reachable from a
+   message batch or snapshot chunk bumps `WireVersion` and keeps the value it
+   replaced as `PreviousWireVersion`; its release gate
+   (`TestWireLayoutGolden`, `scripts/check-wire-version.sh`) fails a release
+   whose layout moved while the version did not. A peer outside the window
+   is refused at the Raft layer with `*quicraft.WireVersionMismatchError`.
+   go-qrdb requires v1.0.0-rc.2 (#2565), whose wire version is still 1, so
+   v0.24.3-alpha and v1.0.0-rc.2 nodes interoperate. The question stays open
+   for the owner's answer; until it is answered go-qrdb adds nothing on the
+   Raft transport (clause (7)), and the Raft leg of T5 waits on it.
 4. **SPEC Boundaries ban on compatibility shims** ([SPEC.md](../SPEC.md)
    Boundaries; [multi-tenancy/architecture.md](../multi-tenancy/architecture.md)
    "No backward-compatibility code"). Speaking release N's wire from N+1 is
@@ -415,8 +425,14 @@ PR #2076 delivers, on the row branch:
 
 What remains open:
 
-- **Clause (7), Q3 and the Raft leg of T5**: the Raft transport's version
-  window waits on the go-quicraft seam.
+- **Clause (7), Q3 and the Raft leg of T5**: the go-quicraft side of the
+  seam is released (the transport pin ends at go-quicraft v1.0.0-rc.1;
+  go-qrdb requires v1.0.0-rc.2, #2565). The Raft leg of T5 and the Raft
+  part of T2 (`TestUpgrade_RaftWireGapRefused_CLI`,
+  `TestUpgrade_MixedClusterNegotiatesRaftWire_CLI`, reserved in
+  [plans/1628.md](../plans/1628.md) B1) wait on the owner's answer to Q3.
+  A gap test also needs two go-quicraft builds whose wire versions differ:
+  every release so far stamps 1.
 - **Released-pair runs**: they start once a release carrying this row is
   tagged.
 - **The Q7 backstop**: ruling 1888 decided Q7 (b), and that recommendation
