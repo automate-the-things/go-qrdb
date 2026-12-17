@@ -136,6 +136,31 @@ func TestProcess_UnreadableResolvedStringFailsClosed(t *testing.T) {
 		t.Errorf("recorded %d *ResolvedReadError, want 2", readErrs)
 	}
 
+	// Each unreadable field has exactly one failed outcome, carrying the
+	// *ResolvedReadError for its own path.
+	if len(result.Outcomes) != 2 {
+		t.Fatalf("Outcomes = %+v, want one per unreadable field", result.Outcomes)
+	}
+	for _, path := range []string{"Password", "Extra[token]"} {
+		matches := 0
+		for _, o := range result.Outcomes {
+			if o.Path != path {
+				continue
+			}
+			matches++
+			if o.State != ReferenceFailed {
+				t.Errorf("outcome %q state = %v, want ReferenceFailed", path, o.State)
+			}
+			var re *ResolvedReadError
+			if !errors.As(o.Err, &re) || re.Path != path {
+				t.Errorf("outcome %q Err = %v (%T), want *ResolvedReadError for that path", path, o.Err, o.Err)
+			}
+		}
+		if matches != 1 {
+			t.Errorf("outcomes for %q = %d, want 1", path, matches)
+		}
+	}
+
 	// Fail-closed mode turns the recorded failure into Process's own error.
 	cfg2 := &config{Password: ref}
 	if _, err := NewConfigProcessor(reg, WithFailClosed()).Process(context.Background(), cfg2); !errors.Is(err, ErrUnresolvedSecretURI) {
