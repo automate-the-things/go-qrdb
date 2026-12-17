@@ -127,8 +127,8 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 
 	// Generate SPIFFE-SAN node certificates — one per node, reused across
 	// restarts. The SPIFFE URI SAN (spiffe://<trustDomain>/node/<raftAddr>)
-	// is mandatory for Phase 4c-1c key delivery: the sender's fetchNodeKey
-	// verifies it and rejects the transfer if absent (ErrRecipientUntrusted).
+	// is how the nodes authenticate each other's mTLS peers. No barrier key
+	// travels between nodes: each replica keys itself.
 	c.nodeCertPaths = make([]string, 3)
 	c.nodeKeyPaths = make([]string, 3)
 	for i := range 3 {
