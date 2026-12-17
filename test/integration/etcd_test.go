@@ -25,6 +25,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -115,7 +118,18 @@ func createDatabaseWithEtcd(t *testing.T, ca *testCA, adminPort int, dbName stri
 	t.Helper()
 
 	client := mtlsHTTPClient(t, ca, 10*time.Second)
+	baseURL := fmt.Sprintf("https://127.0.0.1:%d", adminPort)
+	if err := createDatabaseWithEtcdVia(client, baseURL, dbName, etcdPort, 90*time.Second, 250*time.Millisecond); err != nil {
+		t.Fatalf("createDatabaseWithEtcd: %v", err)
+	}
+}
 
+// createDatabaseWithEtcdVia is createDatabaseWithEtcd against any admin
+// endpoint at baseURL: it creates a raft-backend database and enables the
+// etcd protocol on it, retrying the create every interval for up to wait
+// while it is refused as not active yet. It returns the first error rather
+// than failing a test, so a test can drive it against a scripted server.
+func createDatabaseWithEtcdVia(client *http.Client, baseURL, dbName string, etcdPort int, wait, interval time.Duration) error {
 	// Step 1: Create the database.
 	createBody := map[string]interface{}{
 		"name":    dbName,
@@ -123,18 +137,38 @@ func createDatabaseWithEtcd(t *testing.T, ca *testCA, adminPort int, dbName stri
 	}
 	createJSON, err := json.Marshal(createBody)
 	if err != nil {
-		t.Fatalf("createDatabaseWithEtcd: marshal create: %v", err)
+		return fmt.Errorf("marshal create: %w", err)
 	}
 
-	createURL := fmt.Sprintf("https://127.0.0.1:%d/v1/databases", adminPort)
-	resp, err := client.Post(createURL, "application/json", bytes.NewReader(createJSON))
-	if err != nil {
-		t.Fatalf("createDatabaseWithEtcd: POST: %v", err)
+	createURL := baseURL + "/v1/databases"
+	// A raft database claims a cluster-wide shard ID, which needs the cluster
+	// feature cluster-shard-ids. It activates only once every member has
+	// acknowledged it, learned on the next refresh: right after the cluster
+	// turns healthy the create can be refused as not active yet (503),
+	// before any side effect. Only that refusal is retried, as
+	// cluster_enable_encryption_test.go does; any other answer is the
+	// test's verdict.
+	var (
+		body    []byte
+		status  int
+		postErr error
+	)
+	pollUntil(wait, interval, func() bool {
+		resp, err := client.Post(createURL, "application/json", bytes.NewReader(createJSON))
+		if err != nil {
+			postErr = err
+			return true
+		}
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		status = resp.StatusCode
+		return status != http.StatusServiceUnavailable || !strings.Contains(string(body), "is not active yet")
+	})
+	if postErr != nil {
+		return fmt.Errorf("POST: %w", postErr)
 	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("createDatabaseWithEtcd: POST status %d, body: %s", resp.StatusCode, body)
+	if status != http.StatusCreated {
+		return fmt.Errorf("POST status %d, body: %s", status, body)
 	}
 
 	// Step 2: Enable etcd protocol via PATCH.
@@ -144,24 +178,120 @@ func createDatabaseWithEtcd(t *testing.T, ca *testCA, adminPort int, dbName stri
 	}
 	etcdJSON, err := json.Marshal(etcdBody)
 	if err != nil {
-		t.Fatalf("createDatabaseWithEtcd: marshal etcd: %v", err)
+		return fmt.Errorf("marshal etcd: %w", err)
 	}
 
-	etcdURL := fmt.Sprintf("https://127.0.0.1:%d/v1/databases/%s/etcd", adminPort, dbName)
+	etcdURL := fmt.Sprintf("%s/v1/databases/%s/etcd", baseURL, dbName)
 	req, err := http.NewRequest(http.MethodPatch, etcdURL, bytes.NewReader(etcdJSON))
 	if err != nil {
-		t.Fatalf("createDatabaseWithEtcd: new PATCH request: %v", err)
+		return fmt.Errorf("new PATCH request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("createDatabaseWithEtcd: PATCH: %v", err)
+		return fmt.Errorf("PATCH: %w", err)
 	}
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("createDatabaseWithEtcd: PATCH status %d, body: %s", resp.StatusCode, body)
+		return fmt.Errorf("PATCH status %d, body: %s", resp.StatusCode, body)
+	}
+	return nil
+}
+
+// scriptedAdmin is an admin endpoint that answers each POST /v1/databases
+// with the next of its scripted replies and every PATCH with 200, and
+// records the method and path of every request in order.
+type scriptedAdmin struct {
+	mu    sync.Mutex
+	posts []scriptedReply
+	calls []string
+}
+
+type scriptedReply struct {
+	status int
+	body   string
+}
+
+func (a *scriptedAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, r.Method+" "+r.URL.Path)
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/databases" {
+		reply := scriptedReply{status: http.StatusInternalServerError, body: "unscripted POST"}
+		if len(a.posts) > 0 {
+			reply, a.posts = a.posts[0], a.posts[1:]
+		}
+		w.WriteHeader(reply.status)
+		_, _ = io.WriteString(w, reply.body)
+		return
+	}
+	if r.Method == http.MethodPatch {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "{}")
+		return
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
+func (a *scriptedAdmin) recorded() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.calls...)
+}
+
+// TestEtcd_CreateDatabaseRetriesNotActiveYet proves the create retry without
+// a cluster: the activation refusal (503 "is not active yet") is retried, so
+// a 503 then a 201 is exactly two POSTs and then the PATCH; any other 503
+// ends the attempt after one POST, with no PATCH.
+func TestEtcd_CreateDatabaseRetriesNotActiveYet(t *testing.T) {
+	const notActive = `{"error":"cluster feature cluster-shard-ids is not active yet"}`
+	cases := []struct {
+		name    string
+		posts   []scriptedReply
+		wantErr bool
+		want    []string
+	}{
+		{
+			name: "activation 503 then 201",
+			posts: []scriptedReply{
+				{status: http.StatusServiceUnavailable, body: notActive},
+				{status: http.StatusCreated, body: `{"name":"etcd-test"}`},
+			},
+			want: []string{
+				"POST /v1/databases",
+				"POST /v1/databases",
+				"PATCH /v1/databases/etcd-test/etcd",
+			},
+		},
+		{
+			name: "unrelated 503",
+			posts: []scriptedReply{
+				{status: http.StatusServiceUnavailable, body: `{"error":"no leader"}`},
+				{status: http.StatusCreated, body: `{"name":"etcd-test"}`},
+			},
+			wantErr: true,
+			want:    []string{"POST /v1/databases"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			admin := &scriptedAdmin{posts: tc.posts}
+			srv := httptest.NewServer(admin)
+			defer srv.Close()
+
+			err := createDatabaseWithEtcdVia(srv.Client(), srv.URL, "etcd-test", 2379, 5*time.Second, 10*time.Millisecond)
+			if tc.wantErr && err == nil {
+				t.Fatal("createDatabaseWithEtcdVia: got nil error, want the unrelated 503 reported")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("createDatabaseWithEtcdVia: %v", err)
+			}
+			if got := admin.recorded(); !slices.Equal(got, tc.want) {
+				t.Fatalf("requests = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1245,28 +1375,31 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal transfer request: %v", err)
 	}
-	transferred := false
-	var lastBody string
-	for _, port := range adminPorts {
-		resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
-		if err != nil {
-			lastBody = err.Error()
-			continue
+	// One transfer request is not enough: the group can change leaders on its
+	// own around the request (an election just after start, a transfer that
+	// times out), so the request is repeated until Status names the target
+	// (#2434).
+	transfer := func() string {
+		var lastBody string
+		for _, port := range adminPorts {
+			resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
+			if err != nil {
+				lastBody = err.Error()
+				continue
+			}
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return ""
+			}
+			lastBody = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
 		}
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			transferred = true
-			break
-		}
-		lastBody = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
-	}
-	if !transferred {
-		t.Fatalf("transfer group %d to replica %d: %s", group, target, lastBody)
+		return lastBody
 	}
 
 	var after *clientv3.StatusResponse
-	deadline = time.Now().Add(60 * time.Second)
+	var lastTransfer string
+	deadline = time.Now().Add(90 * time.Second)
 	for {
 		st, err := cli.Status(ctx, endpoint)
 		if err == nil && st.Leader == target {
@@ -1274,7 +1407,10 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("Status never named replica %d leader after the transfer: %v, %v", target, st, err)
+			t.Fatalf("Status never named replica %d leader of group %d after the transfer: %v, %v; last transfer: %q", target, group, st, err, lastTransfer)
+		}
+		if err == nil && st.Leader != 0 {
+			lastTransfer = transfer()
 		}
 		time.Sleep(500 * time.Millisecond)
 	}

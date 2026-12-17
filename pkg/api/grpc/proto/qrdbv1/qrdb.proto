@@ -611,6 +611,17 @@ service QRDBService {
         option (qrdb.v1.permission) = "admin:state_hash";
     }
 
+    // WithdrawFeature withdraws a cluster feature's activation that has not
+    // committed, on behalf of the answering node's system-shard replica, so
+    // the cluster can roll back to a release without it. A committed
+    // activation is refused with FAILED_PRECONDITION, a feature the node's
+    // binary does not gate with INVALID_ARGUMENT, each carrying its
+    // structured-refusal reason. admin:feature_withdraw is ScopeCross:
+    // system tenant only.
+    rpc WithdrawFeature(WithdrawFeatureRequest) returns (WithdrawFeatureResponse) {
+        option (qrdb.v1.permission) = "admin:feature_withdraw";
+    }
+
     // MintJoinToken mints a single-use, identity-bound member-side CSR join
     // token (see pkg/clusterenroll.MintJoinToken). ScopeCross, platform-only:
     // no built-in role carries cluster:join_token by default.
@@ -2803,10 +2814,14 @@ message CapabilitiesResponse {
     // rag reports the RAG pipeline (docs/rag/api.md): a build with vector
     // support whose configuration names at least one embedding provider.
     bool rag = 22;
+    // active_features lists the gated cluster features activated on every
+    // member (docs/rolling-upgrades/engineering.md, Q5): an SDK sends a
+    // request field that needs a gated feature only when it is listed here.
+    repeated string active_features = 23;
     // backup_scope reports that a backup create or restore honours its
     // tenants and databases selection. A server without it drops the
     // selection and works on the whole node.
-    bool backup_scope = 23;
+    bool backup_scope = 24;
 }
 
 // StartShardRequest is the request payload for StartShard.
@@ -4471,6 +4486,24 @@ message ReplicaStateHash {
 message GetStateHashesResponse {
     string node_id = 1;
     repeated ReplicaStateHash replicas = 2;
+}
+
+// WithdrawFeatureRequest names the cluster feature to withdraw.
+message WithdrawFeatureRequest {
+    string feature = 1;
+}
+
+// WithdrawFeatureResponse is the feature's decision record after the
+// withdrawal.
+message WithdrawFeatureResponse {
+    // node_id is the answering node's host ID.
+    string node_id = 1;
+    string feature = 2;
+    // decision is the record's state: "withdrawn".
+    string decision = 3;
+    // withdrawn_by lists the system-shard replicas that withdrew the
+    // feature, in the order they did; it names the answering node's replica.
+    repeated uint64 withdrawn_by = 4;
 }
 
 // DatabaseSQLConfig holds a database's SQL settings.
@@ -6784,6 +6817,22 @@ message TenantBarrierStatusResponse {
     // nodes are the nodes serving the barrier, each with its own key, for a
     // client fanning a barrier init out to every one.
     repeated TenantBarrierNode nodes = 10;
+    // key_provider is the outcome of the answering node's last request to the
+    // barrier key provider, for a barrier whose owner named a key reference.
+    // Absent for any other barrier, and until the node has asked.
+    TenantBarrierKeyProvider key_provider = 11;
+}
+
+// TenantBarrierKeyProvider is how a node's last request to the barrier key
+// provider ended. It never carries the reason a provider gives for a refusal.
+message TenantBarrierKeyProvider {
+    // outcome is "released", "refused" or "unavailable".
+    string outcome      = 1;
+    // custody is who can release the key ("owner", "platform") as the
+    // provider declared at its last release; empty until a release.
+    string custody      = 2;
+    // attempted_at is when the request was made, RFC3339 in UTC.
+    string attempted_at = 3;
 }
 
 // TenantBarrierNode is one node serving a tenant barrier: its Raft address

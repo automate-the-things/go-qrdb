@@ -238,10 +238,11 @@ func (m *sessionManager) AddSession(id sessionID, s *Session) {
 		for _, uniStr := range entry.Unestablished.UniStreams {
 			s.addIncomingUniStream(uniStr.Stream, uniStr.HeaderLen)
 		}
-		// The 200 is sent before AddSession runs, so a peer that opens
-		// streams as soon as it reads it can hit a buffering cap: those
-		// streams still count, or a peer past the stream limit would never
-		// close the session.
+		// A peer that opens streams before it reads the 200 can hit a
+		// buffering cap: those streams still count, or a peer past the
+		// stream limit would never close the session. The server adds the
+		// session before it sends the 200, so streams opened after it are
+		// never buffered.
 		s.addRejectedStreams(entry.Unestablished.RejectedStreams, entry.Unestablished.RejectedUniStreams)
 		m.releaseBuffered(entry.Unestablished)
 		entry.Unestablished = nil

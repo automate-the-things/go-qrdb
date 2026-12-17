@@ -150,7 +150,7 @@ func NewTokenBucketLimiter(opts ...TokenBucketOption) *TokenBucketLimiter {
 // different keys never contend, and concurrent callers for the SAME key
 // retry their own compare-and-swap rather than blocking on one another.
 func (l *TokenBucketLimiter) Allow(key string, policy Policy) (allowed bool, retryAfter time.Duration) {
-	if policy.RatePerSecond <= 0 || policy.Burst <= 0 {
+	if !policy.valid() {
 		return false, 0
 	}
 

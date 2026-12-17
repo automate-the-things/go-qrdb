@@ -121,6 +121,7 @@ type capabilitiesResponse struct {
 	RAG         bool   `json:"rag"`
 
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`
+	ActiveFeatures    []string `json:"activeFeatures"`
 }
 
 // drainResponse is the JSON payload returned by POST /drain.
@@ -156,6 +157,12 @@ type errorResponse struct {
 	// error, without parsing Error.
 	Code     string            `json:"code,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Domain is the ErrorInfo domain of a module method's refusal from
+	// outside qrdb's own (replicaforward.ErrorDomain), which is left out:
+	// a Code with a Domain is that domain's reason, never qrdb's, so the
+	// replica forwarder does not act on it.
+	Domain string `json:"domain,omitempty"`
 }
 
 // membershipAddRequest is the JSON payload for POST /membership/add.
@@ -342,6 +349,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	})
 }
 

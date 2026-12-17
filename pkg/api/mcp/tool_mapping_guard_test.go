@@ -151,6 +151,7 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_node_compaction":                    permission.AdminNodeCompaction,
 	"qrdb_update_node_compaction":             permission.AdminNodeCompaction,
 	"qrdb_state_hashes":                       permission.AdminStateHash,
+	"qrdb_feature_withdraw":                   permission.AdminFeatureWithdraw,
 	"qrdb_mint_join_token":                    permission.ClusterJoinToken,
 	"qrdb_add_observer_member":                permission.AdminAddMember,
 	"qrdb_list_pending_join_requests":         permission.ClusterJoinToken,

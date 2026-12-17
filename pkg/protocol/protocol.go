@@ -830,11 +830,30 @@ type IndexCreateOptions struct {
 	// opened over storage that outlived it restores no such index until it
 	// is created again under the feature.
 	Catalog bool
+
+	// KeyOrder builds a text index at index.TextEncodingVersion, its entries
+	// in value order (index.EncodeTextValue). Without it a text index is
+	// built at encoding 0, the raw value, as every command written before the
+	// flag meant. A flagged re-create of an index stored at an older text
+	// encoding rebuilds the index from its records, keeping the existing
+	// definition. The comparison is one-way: a create without the flag
+	// never moves an existing index off the encoding it records, since a
+	// command proposed before activation can commit after a flagged one.
+	// The proposer sets it only once featuregate.IndexKeyOrder is enabled
+	// for the group, so no replica writes the new encoding before every
+	// replica can, and only together with Catalog, so the definition that
+	// says how to read the entries commits with them. The catalog record is
+	// the create payload, so it records the encoding too.
+	KeyOrder bool
 }
 
 // IndexCreateFlagRescope is the bit of the OpIndexCreate flags trailer that
 // carries IndexCreateOptions.Rescope.
 const IndexCreateFlagRescope byte = 0x01
+
+// IndexCreateFlagKeyOrder is the bit of the OpIndexCreate flags trailer that
+// carries IndexCreateOptions.KeyOrder.
+const IndexCreateFlagKeyOrder byte = 0x02
 
 // IndexDropOptions carries the properties an OpIndexDrop command encodes.
 // The zero value is an UNCONDITIONAL drop, which is what every drop command
@@ -963,11 +982,20 @@ func EncodeIndexCreateOpts(name, fieldName string, opts IndexCreateOptions) ([]b
 	// ends at the owner, as it did before the cap existed. A rescope create
 	// always carries the cap (zero when uncapped) followed by one flags
 	// byte; without Rescope the payload is the one written before the flag.
-	if opts.MaxIndexes > 0 || opts.Rescope {
+	// A KeyOrder create carries the same flags byte, so a create with neither
+	// flag is byte for byte the payload written before either existed.
+	if opts.MaxIndexes > 0 || opts.Rescope || opts.KeyOrder {
 		buf = binary.LittleEndian.AppendUint32(buf, opts.MaxIndexes)
 	}
-	if opts.Rescope {
-		buf = append(buf, IndexCreateFlagRescope)
+	if opts.Rescope || opts.KeyOrder {
+		var trailer byte
+		if opts.Rescope {
+			trailer |= IndexCreateFlagRescope
+		}
+		if opts.KeyOrder {
+			trailer |= IndexCreateFlagKeyOrder
+		}
+		buf = append(buf, trailer)
 	}
 
 	return buf, nil
@@ -1886,10 +1914,11 @@ func DecodeIndexCreateOpts(payload []byte) (name, fieldName string, opts IndexCr
 	opts.MaxIndexes = binary.LittleEndian.Uint32(payload[off:])
 	if rest == 5 {
 		flags := payload[off+4]
-		if flags&^IndexCreateFlagRescope != 0 {
+		if flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder) != 0 {
 			return "", "", IndexCreateOptions{}, &InvalidCommandError{Reason: "index create: unknown flags"}
 		}
 		opts.Rescope = flags&IndexCreateFlagRescope != 0
+		opts.KeyOrder = flags&IndexCreateFlagKeyOrder != 0
 	}
 	return name, fieldName, opts, nil
 }
