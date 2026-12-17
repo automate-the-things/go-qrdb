@@ -2700,7 +2700,12 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		if !revised && sameDefinition && !engine.IndexTextEncodingChanged(existing, opts) {
 			return sm.Result{Value: 1}, nil, nil
 		}
-		if revised && sameDefinition && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
+		// The first revised create over an index an earlier-form create
+		// built rebuilds it as an upgrade does, so the index is recorded and
+		// marked; a revised create over a marked index of its definition and
+		// encoding changes nothing.
+		adopt := defined && opts.KeyOrder && !opts.Numeric && !s.indexKeyOrderRecord[name]
+		if revised && sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
 			return sm.Result{Value: 1}, nil, nil
 		}
 		if revised && sameDefinition {
