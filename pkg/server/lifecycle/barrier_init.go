@@ -213,14 +213,17 @@ func (t tenantInitBook) TenantInit(ctx context.Context, tenantID string) (tenant
 // system store and anchors as their barrier init statements: a policy
 // verifies against the tenant barrier's signers, at this node's time, with
 // the cluster's allowed algorithms. Nothing is recorded until required
-// returns nil (featuregate.ServingSetPlacement). members is nil: a named set
-// is not yet counted against the cluster's member identities.
-func (b *BarrierInit) placementPolicies(required func() error) *placementpolicy.Service {
+// returns nil (featuregate.ServingSetPlacement). A named set is counted
+// against the committed member identities of host's cluster
+// (service.ClusterMemberIdentities), never its Raft addresses.
+func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, required func() error) *placementpolicy.Service {
 	anchors := func(ctx context.Context, tenantID string) (barrierinit.Anchors, error) {
 		return b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
 	}
 	return placementpolicy.NewService(placementpolicy.NewBook(b.KV, required), anchors,
-		placementpolicy.DefaultAlgorithms(), nil, b.now)
+		placementpolicy.DefaultAlgorithms(), func(ctx context.Context) ([]string, error) {
+			return service.ClusterMemberIdentities(ctx, host)
+		}, b.now)
 }
 
 // featureRequired is the activation check of f for host: nil on a host that
