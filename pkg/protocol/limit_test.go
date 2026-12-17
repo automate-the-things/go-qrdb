@@ -115,6 +115,28 @@ func TestIndexCreateOpts_NoRescopeIsByteIdentical(t *testing.T) {
 	}
 }
 
+// The key-order flag round-trips alone and beside the rescope flag, with and
+// without a cap, in the one flags byte the rescope flag uses.
+func TestIndexCreateOpts_KeyOrderRoundTrip(t *testing.T) {
+	for _, maxIndexes := range []uint32{0, 7} {
+		for _, rescope := range []bool{false, true} {
+			in := IndexCreateOptions{Owner: "o", KeyPrefix: "member/", MaxIndexes: maxIndexes, Rescope: rescope, KeyOrder: true}
+			cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			_, _, opts, err := DecodeIndexCreateOpts(cmd[1:])
+			if err != nil || !opts.KeyOrder || opts.Rescope != rescope || opts.MaxIndexes != maxIndexes {
+				t.Fatalf("decode = (%+v, %v), want KeyOrder, Rescope %v, MaxIndexes %d", opts, err, rescope, maxIndexes)
+			}
+			plain, _ := EncodeIndexCreateOpts("idx", "f", IndexCreateOptions{Owner: "o", KeyPrefix: "member/"})
+			if want := len(plain) + 5; len(cmd) != want {
+				t.Fatalf("encoded length = %d, want %d", len(cmd), want)
+			}
+		}
+	}
+}
+
 // A flags byte with a bit this binary does not know is refused rather than
 // applied with a meaning the proposer did not intend.
 func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
@@ -122,7 +144,7 @@ func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, flags := range []byte{0x02, 0x80, 0x03} {
+	for _, flags := range []byte{0x04, 0x80, 0x07} {
 		bad := append([]byte(nil), cmd...)
 		bad[len(bad)-1] = flags
 		_, _, _, err := DecodeIndexCreateOpts(bad[1:])
