@@ -33,7 +33,7 @@ or needs raw key bytes.
 | `lifecycle.Infra` | The dependency bag consumed by `BuildServices` and `BuildSealServicesOnly`. | `qrdbd` builds it directly; `sdk/go/node` builds it from its options. |
 | `sdk/go/node` `NodeOption`s | The embedder entry point. | Options the caller passes as server options come last and win over the node's own. |
 | Embedded transport | In-process calls with a caller identity. | The node-sanctioned service principal acts in the system tenant only (see the scope note). |
-| `sdk/go` re-exports | The seam types an embedder implements (`sdk.CAKeyProvider`, `sdk.CAKeyProviderFactory`, `sdk.ClientCertProvider`, `sdk.VolumeKeyProvider`, ...) and the SDK constructors over them. | An embedder imports only `sdk/go/...`; every row below marked `Y` is reachable that way, and `test/buildgates/sdk_external_composer_test.go` builds an embedder in a module of its own to prove it. |
+| `sdk/go` re-exports | The seam types an embedder implements (`sdk.CAKeyProvider`, `sdk.CAKeyProviderFactory`, `sdk.ClientCertProvider`, `sdk.VolumeKeyProvider`, `sdk.BarrierKeyProvider`, ...), the SDK constructors over them, and the typed failures a seam returns (`sdk.BarrierKeyRefusedError`, `sdk.BarrierKeyUnavailableError`, matched by `sdk.ErrBarrierKeyRefused` and `sdk.ErrBarrierKeyUnavailable`). | An embedder imports only `sdk/go/...`; every row below marked `Y` is reachable that way, and `test/buildgates/sdk_external_composer_test.go` builds an embedder in a module of its own to prove it. |
 
 ## Capability inventory
 
