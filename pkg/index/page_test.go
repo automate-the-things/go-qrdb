@@ -17,6 +17,8 @@ package index
 import (
 	"errors"
 	"testing"
+
+	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
 // pagedTextConfig is a text index in the order-preserving encoding.
@@ -59,5 +61,66 @@ func TestPage_RefusesLegacyTextEncoding(t *testing.T) {
 	}
 	if len(page.Entries) != 1 || page.Entries[0].Value != "a" {
 		t.Fatalf("page below a0 = %+v, want the one entry a", page.Entries)
+	}
+}
+
+// putAll puts every (key, value) pair into idx.
+func putAll(t *testing.T, idx *StoragePebbleIndex, pairs ...string) {
+	t.Helper()
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if err := idx.Put([]byte(pairs[i]), []byte(pairs[i+1])); err != nil {
+			t.Fatalf("put %s: %v", pairs[i], err)
+		}
+	}
+}
+
+// TestPage_PositionBoundToIndex: a position names its index and encoding,
+// so one taken from another index with the same encoding, in the same
+// storage, is refused with *InvalidPagePositionError; a position still
+// continues after its own entry is deleted (#2629).
+func TestPage_PositionBoundToIndex(t *testing.T) {
+	stg, err := pebbleStorage.New(pebbleStorage.TestConfig(t.TempDir()))
+	if err != nil {
+		t.Fatalf("pebbleStorage.New: %v", err)
+	}
+	t.Cleanup(func() { _ = stg.Close() })
+	a, err := NewStoragePebbleIndex(stg, pagedTextConfig("a"), testLogger(t))
+	if err != nil {
+		t.Fatalf("index a: %v", err)
+	}
+	b, err := NewStoragePebbleIndex(stg, pagedTextConfig("b"), testLogger(t))
+	if err != nil {
+		t.Fatalf("index b: %v", err)
+	}
+	putAll(t, a, "k1", "v", "k2", "v", "k3", "v")
+	putAll(t, b, "k1", "v", "k2", "v", "k3", "v")
+
+	first, err := a.Page(nil, nil, nil, 1, nil)
+	if err != nil {
+		t.Fatalf("page a: %v", err)
+	}
+	if _, err := b.Page(nil, nil, first.Position, 1, nil); !errors.As(err, new(*InvalidPagePositionError)) {
+		t.Fatalf("a's position on b: err = %v, want *InvalidPagePositionError", err)
+	}
+	numeric := normalConfig("a")
+	numeric.ValueType = IndexValueTypeNumeric
+	numeric.EncodingVersion = NumericEncodingVersion
+	n, err := NewStoragePebbleIndex(stg, numeric, testLogger(t))
+	if err != nil {
+		t.Fatalf("numeric index: %v", err)
+	}
+	if _, err := n.Page(nil, nil, first.Position, 1, nil); !errors.As(err, new(*InvalidPagePositionError)) {
+		t.Fatalf("a text position on a numeric index of the same name: err = %v, want *InvalidPagePositionError", err)
+	}
+
+	if err := a.Delete([]byte("k1"), []byte("v")); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	next, err := a.Page(nil, nil, first.Position, 1, nil)
+	if err != nil {
+		t.Fatalf("continue after a deleted entry: %v", err)
+	}
+	if len(next.Entries) != 1 || string(next.Entries[0].Key) != "k2" {
+		t.Fatalf("continue after a deleted entry = %+v, want k2", next.Entries)
 	}
 }
