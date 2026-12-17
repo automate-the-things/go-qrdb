@@ -298,7 +298,7 @@ func TestProcess_Outcomes_InterfaceHeldReferenceIsSkipped(t *testing.T) {
 // skipped, failed or carries a walker error naming its path, and however the
 // outcomes are rendered or serialized. The aggregates keep their key paths.
 func TestProcess_Outcomes_MapKeysNeverSerialized(t *testing.T) {
-	const token = "tok-7c1e0a9b2d4f"
+	const marker = "outcome-map-key-marker"
 	type config struct {
 		Any    map[string]any
 		Plain  map[string]string
@@ -306,10 +306,10 @@ func TestProcess_Outcomes_MapKeysNeverSerialized(t *testing.T) {
 		Nested map[string]map[string]string
 	}
 	cfg := &config{
-		Any:    map[string]any{token: vaultScheme + "any"},
-		Plain:  map[string]string{token: brokenScheme + "plain"},
-		Boxed:  map[string]any{token: boxedTarget{S: secret.SecretValue{Raw: vaultScheme + "boxed"}}},
-		Nested: map[string]map[string]string{token: {"inner": vaultScheme + "nested"}},
+		Any:    map[string]any{marker: vaultScheme + "any"},
+		Plain:  map[string]string{marker: brokenScheme + "plain"},
+		Boxed:  map[string]any{marker: boxedTarget{S: secret.SecretValue{Raw: vaultScheme + "boxed"}}},
+		Nested: map[string]map[string]string{marker: {"inner": vaultScheme + "nested"}},
 	}
 	reg := newVaultRegistry()
 	reg.Register(brokenResolver{})
@@ -344,12 +344,12 @@ func TestProcess_Outcomes_MapKeysNeverSerialized(t *testing.T) {
 			rendered += " " + o.Err.Error()
 		}
 	}
-	if strings.Contains(rendered, token) {
+	if strings.Contains(rendered, marker) {
 		t.Errorf("Outcomes disclose the map key: %s", rendered)
 	}
 
 	// The aggregates still name the entry by its key, as before.
-	for _, path := range []string{"Plain[" + token + "]", "Boxed[" + token + "].S"} {
+	for _, path := range []string{"Plain[" + marker + "]", "Boxed[" + marker + "].S"} {
 		found := false
 		for _, p := range result.Unresolved {
 			found = found || p == path
