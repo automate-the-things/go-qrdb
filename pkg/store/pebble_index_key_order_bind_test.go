@@ -30,18 +30,17 @@ import (
 
 // TestPebbleStateMachine_SnapshotWithdrawsDroppedEarlierFormIndex
 // (go-qrdb#2633): a store holding by_n from a create without
-// KeyOrderRecord that recorded its definition -- an ordered text index, or a
-// numeric one -- restored from that record, recovers from a snapshot taken
-// after by_n was dropped. The
-// index is withdrawn: it answers no query, is not listed, and a later write
-// adds no entry under its name.
+// KeyOrderRecord that recorded its definition -- an ordered text index --
+// restored from that record, recovers from a snapshot taken after by_n was
+// dropped. The index is withdrawn: it answers no query, is not listed, and a
+// later write adds no entry under its name. A numeric index recovers as on
+// the merge base (TestIndexCreateReplay_MergeBaseNumeric).
 func TestPebbleStateMachine_SnapshotWithdrawsDroppedEarlierFormIndex(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		opts protocol.IndexCreateOptions
 	}{
 		{"ordered text", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}},
-		{"numeric", protocol.IndexCreateOptions{Numeric: true, KeyOrder: true, Catalog: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := openExtendedStore(t)
