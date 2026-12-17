@@ -61,7 +61,7 @@ var soPINCarriers = map[string]protoreflect.MessageDescriptor{
 // passphrases, and proto.Unmarshal would copy them into slices this gate
 // never wipes. Only so_pin's bytes are copied; every other field is stepped
 // over in place. The scan reads the payload as proto.Unmarshal does: the
-// last so_pin occurrence wins, and a malformed field anywhere or a PIN that
+// last so_pin occurrence wins, a later member of so_pin's oneof clears it, and a malformed field anywhere or a PIN that
 // is not UTF-8 yields nil, so the gate fails closed.
 func soPINFromPayload(method string, payload []byte) []byte {
 	desc, ok := soPINCarriers[method]
@@ -88,6 +88,7 @@ func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byt
 	if fd == nil || fd.Kind() != protoreflect.StringKind {
 		return nil
 	}
+	siblings := oneofSiblings(fd)
 	var pin []byte
 	for b := payload; len(b) > 0; {
 		num, typ, n := protowire.ConsumeTag(b)
@@ -102,6 +103,11 @@ func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byt
 				return nil
 			}
 			b = b[n:]
+			// A later member of so_pin's oneof clears so_pin in the
+			// decoded request, so the PIN is gone here too (#2528).
+			if _, ok := siblings[num]; ok {
+				pin = nil
+			}
 			continue
 		}
 		v, m := protowire.ConsumeBytes(b)
@@ -117,6 +123,27 @@ func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byt
 	// A copy, not a subslice: the SO factor wipes what it is given, and the
 	// handler decodes this payload after the gate.
 	return append([]byte(nil), pin...)
+}
+
+// oneofSiblings returns the field numbers of the other members of the oneof
+// so_pin belongs to, or nil when it belongs to none. A proto3 optional
+// so_pin sits alone in a synthetic oneof, so it has no siblings.
+func oneofSiblings(fd protoreflect.FieldDescriptor) map[protowire.Number]struct{} {
+	od := fd.ContainingOneof()
+	if od == nil {
+		return nil
+	}
+	var siblings map[protowire.Number]struct{}
+	fields := od.Fields()
+	for i := range fields.Len() {
+		if f := fields.Get(i); f.Number() != fd.Number() {
+			if siblings == nil {
+				siblings = make(map[protowire.Number]struct{})
+			}
+			siblings[f.Number()] = struct{}{}
+		}
+	}
+	return siblings
 }
 
 // enforceSOGate applies the SO dual-factor gate to one request, after
