@@ -186,9 +186,11 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 	admission := &countingAdmission{}
 	f, store := admittedHomeFixture(t, admission)
 
-	// The index the index operations name, registered under one admission.
-	if err := store.RegisterEntityIndexes("users", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
-		t.Fatalf("RegisterEntityIndexes admitted: %v", err)
+	// The index the index operations name, declared on an entity type the
+	// operations never write: the declaration takes no admission and reaches
+	// the home inside the first admitted operation.
+	if err := store.RegisterEntityIndexes("groups", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes: %v", err)
 	}
 	ops := homeStoreOps(t, store)
 	for _, name := range []string{"Put", "Get", "Exists", "List", "Scan", "PutIfAbsent", "CompareAndSwap",
@@ -206,8 +208,8 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 		}
 	}
 	admitted, released, inflight := admission.counts()
-	if want := len(ops) + 1; admitted != want || released != admitted || inflight != 0 {
-		t.Fatalf("admitted %d, released %d, in flight %d; want %d, %d, 0 (one per operation and the registration)", admitted, released, inflight, want, want)
+	if admitted != len(ops) || released != admitted || inflight != 0 {
+		t.Fatalf("admitted %d, released %d, in flight %d; want %d, %d, 0", admitted, released, inflight, len(ops), len(ops))
 	}
 	home := tenantHome(t, f, "vault")
 	ctx := context.Background()
@@ -245,7 +247,8 @@ func TestLocalHomes_WithHomeAdmission_ScanHoldsAdmissionThroughCallbacks(t *test
 }
 
 // RegisterEntityIndexes reads and writes no record and so asks no
-// admission; the home indexes, so the registration succeeds.
+// admission; it answers with the home's own capability: the home indexes,
+// so the registration succeeds.
 func TestLocalHomes_WithHomeAdmission_RegisterEntityIndexesNeedsNoAdmission(t *testing.T) {
 	admission := &countingAdmission{err: errors.New("fenced")}
 	_, store := admittedHomeFixture(t, admission)
@@ -255,6 +258,34 @@ func TestLocalHomes_WithHomeAdmission_RegisterEntityIndexesNeedsNoAdmission(t *t
 	}
 	if n := len(admission.tenants); n != 0 {
 		t.Fatalf("RegisterEntityIndexes asked admission %d times, want 0", n)
+	}
+}
+
+// An index declared while the home is fenced reaches the home inside the
+// first operation admitted after the fence, before that operation runs: the
+// records it writes are indexed.
+func TestLocalHomes_WithHomeAdmission_DeclaredIndexReachesTheHomeWhenAdmitted(t *testing.T) {
+	ctx := context.Background()
+	admission := &switchAdmission{}
+	admission.refuse.Store(true)
+	_, store := admittedHomeFixture(t, admission)
+	if err := store.RegisterEntityIndexes("groups", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes while fenced: %v", err)
+	}
+	if err := store.Put(ctx, "groups/1", []byte(`{"name":"ops"}`)); err == nil {
+		t.Fatal("Put while fenced = nil, want the refusal")
+	}
+
+	admission.refuse.Store(false)
+	if err := store.Put(ctx, "groups/1", []byte(`{"name":"ops"}`)); err != nil {
+		t.Fatalf("Put admitted: %v", err)
+	}
+	got, err := store.QueryIndex(ctx, "by-name", []byte("ops"))
+	if err != nil {
+		t.Fatalf("QueryIndex(by-name): %v", err)
+	}
+	if len(got) != 1 || string(got[0]) != "groups/1" {
+		t.Fatalf("QueryIndex(by-name, ops) = %q, want the record written after the fence", got)
 	}
 }
 
