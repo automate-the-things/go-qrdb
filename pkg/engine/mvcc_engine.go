@@ -3362,6 +3362,22 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		return sm.Result{}, nil, err
 	}
 
+	// A value-ordered create writes entries a fresh engine can read only
+	// through the definition the index catalog records, so the key-order flag
+	// takes effect only on a create that also records it (opts.Catalog): the
+	// definition and the rebuilt entries then commit together, in the apply
+	// batch. Without the catalog flag the create builds at the raw encoding,
+	// as one before the key-order flag did (go-qrdb#2601).
+	if opts.KeyOrder && !opts.Catalog {
+		opts.KeyOrder = false
+	}
+	// record is the catalog record of the definition this create applies:
+	// the payload itself, unless the definition applied differs from the
+	// command (an encoding-only rebuild keeps the existing definition, a
+	// rebuild never moves an index off the ordered encoding).
+	record := payload
+	redefined := false
+
 	valueType := IndexCreateValueType(opts)
 	// The key prefix every key this index may hold must carry: the namespace
 	// read back off the name plus the prefix the creator declared. It bounds
@@ -3398,11 +3414,21 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		// A command asking for another text encoding (IndexTextEncodingChanged)
-		// rebuilds the index from its records, as a value-type change does.
-		if e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope)) && !IndexTextEncodingChanged(existing, opts) {
+		// A command asking for the ordered text encoding over an index stored
+		// at an older one (IndexTextEncodingUpgrade) rebuilds the index from
+		// its records, keeping its definition (IndexEncodingRebuildOptions).
+		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
+		if sameDefinition && !IndexTextEncodingUpgrade(existing, opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
+		}
+		if sameDefinition {
+			fieldName = e.indexFields[name]
+			opts = IndexEncodingRebuildOptions(existing, opts)
+			redefined = true
+		} else if kept := IndexKeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+			opts = kept
+			redefined = true
 		}
 		// A different value type (see IndexCreateValueType) or key scope
 		// rebuilds the index at the requested one: the old terms are cleared
@@ -3426,6 +3452,14 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			}
 		}
 		e.unpublishIndex(name, existing)
+	}
+	if redefined {
+		rebuilt, err := IndexCreateRecord(name, fieldName, opts)
+		if err != nil {
+			e.indexMu.Unlock()
+			return sm.Result{}, nil, err
+		}
+		record = rebuilt
 	}
 
 	idx, scope, idxErr := e.openIndex(name, opts)
@@ -3500,7 +3534,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// still clears a record an earlier create under the name left, so a
 	// fresh engine never restores a definition the log has since replaced.
 	if opts.Catalog {
-		if err := batch.Set(index.CatalogKey(name), payload); err != nil {
+		if err := batch.Set(index.CatalogKey(name), record); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}

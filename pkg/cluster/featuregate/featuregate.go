@@ -406,6 +406,20 @@ const IndexKeyOrder feature.Feature = "index-key-order"
 // plaintext format; it reads both formats at all times.
 const CredentialSealedValues feature.Feature = "credential-sealed-values"
 
+// ServingSetPlacement is a tenant's signed placement policy: the record under
+// "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
+// the nodes that may hold the tenant's Raft groups. It adds no Raft command --
+// the record rides the existing guarded write -- but a node that predates it
+// neither reads the policy nor refuses a node outside it, so it would place a
+// replica the policy forbids. Like PerNodeBarrierKeys it is enforced per node,
+// so a policy is accepted only once every member supports it
+// (docs/plans/2210.md). It is not in supported yet: a binary advertises it
+// only once it enforces the policy on every placement path and delivery
+// (docs/SPEC.md row serving-set-placement), since a node that advertised it
+// without enforcing would let the gate activate it, and commit it to a
+// standalone ledger, while still placing replicas outside the signed set.
+const ServingSetPlacement feature.Feature = "serving-set-placement"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
 var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, StrictIsolation, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, VectorStoredCount, AuditAppendOnce, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder}

@@ -812,6 +812,15 @@ func TestSupported(t *testing.T) {
 	assert.Equal(t, wantNames, SupportedNames())
 }
 
+// TestSupported_ServingSetPlacementNotAdvertised pins that the record slice
+// of serving-set-placement does not advertise the feature: this build does not
+// enforce the policy, so the gate must never activate it on its account
+// (review findings #2603).
+func TestSupported_ServingSetPlacementNotAdvertised(t *testing.T) {
+	assert.NotContains(t, Supported(), ServingSetPlacement)
+	assert.NotContains(t, SupportedNames(), string(ServingSetPlacement))
+}
+
 // TestCheckActivated_AdoptsTenantUndoActivation pins that this binary
 // implements tenant-undo: its activation record is adopted, not refused as
 // unsupported, and the gate reports the feature active.

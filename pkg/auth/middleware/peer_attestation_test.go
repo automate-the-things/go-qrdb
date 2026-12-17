@@ -379,6 +379,34 @@ func TestPeerAttestationGate_RefusalIsAuditedAsItsOwnEvent(t *testing.T) {
 		t.Fatalf("attestation record = %+v", attest)
 	}
 
+	// A refusal Admit is deciding names the method and transport in BOTH
+	// records, so an auditor can tell which operation triggered it when
+	// several methods share one permission (#2612).
+	fa := newGateFixture(t)
+	fa.verifier.evidence[identityKey("acme", fa.subject)] = cachedEvidence{
+		peerThumbprint: user.ComputeSPKIThumbprint(fa.cert.cert), collectedAt: fa.now.Add(-time.Minute),
+		failure: auth.PeerAttestationFailureCryptographic, reason: "PCR 10 mismatch",
+	}
+	call := Call{Method: "/acme.widgets.v1.WidgetService/GetWidget", Transport: TransportQUIC, Permission: gatedPerm}
+	_ = fa.m.authorize(context.WithValue(fa.ctx, admitCallKey{}, call), fa.identity, gatedPerm)
+	var sawAttest, sawDecision bool
+	for _, e := range fa.audit.entries {
+		if e.Action != peerAttestationAuditAction && e.Action != "auth.authorize" {
+			continue
+		}
+		if e.Metadata[admitMethodAuditKey] != call.Method || e.Metadata[admitTransportAuditKey] != string(call.Transport) {
+			t.Fatalf("%s record metadata = %v, want method %q transport %q", e.Action, e.Metadata, call.Method, call.Transport)
+		}
+		sawAttest = sawAttest || e.Action == peerAttestationAuditAction
+		sawDecision = sawDecision || e.Action == "auth.authorize"
+	}
+	if !sawAttest || !sawDecision {
+		t.Fatalf("audit entries = %+v, want both records under Admit", fa.audit.entries)
+	}
+	if attest.Metadata[admitMethodAuditKey] != "" {
+		t.Fatal("a refusal outside Admit names a method")
+	}
+
 	// An admitted request writes no attestation record, only the decision.
 	f2 := newGateFixture(t)
 	f2.attest()
