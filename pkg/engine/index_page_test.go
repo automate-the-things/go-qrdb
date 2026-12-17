@@ -70,7 +70,7 @@ func TestIndexPage_ReadsAtMostLimitPlusOne(t *testing.T) {
 	base := memory.NewStorage()
 	t.Cleanup(func() { _ = base.Close() })
 	eng := NewKVEngine(countingStorage{Storage: base, reads: &reads})
-	applyIndexCreate(t, eng, 1, protocol.IndexCreateOptions{KeyOrder: true})
+	applyIndexCreate(t, eng, 1, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
 
 	const n = 100000
 	entries := make([]sm.Entry, n)
@@ -109,7 +109,7 @@ func TestIndexPage_ReadsAtMostLimitPlusOne(t *testing.T) {
 func TestIndexPage_WalkEachEntryOnce(t *testing.T) {
 	for name, c := range valueTypeEngines(t) {
 		t.Run(name, func(t *testing.T) {
-			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{KeyOrder: true})
+			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
 			var entries []sm.Entry
 			for i := 0; i < 25; i++ {
 				entries = append(entries, c.put(uint64(i+2), fmt.Sprintf("doc-%02d", i), fmt.Sprintf(`{"n":"v%d"}`, i%5)))
@@ -174,7 +174,7 @@ func TestIndexPage_WalkEachEntryOnce(t *testing.T) {
 func TestIndexPage_Refusals(t *testing.T) {
 	for name, c := range valueTypeEngines(t) {
 		t.Run(name, func(t *testing.T) {
-			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{KeyOrder: true})
+			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
 			for _, limit := range []int{0, -1, index.MaxPageLimit + 1} {
 				_, err := c.eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", Limit: limit})
 				var le *index.PageLimitError
