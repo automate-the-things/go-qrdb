@@ -133,6 +133,22 @@ func (e *UnknownOpTypeError) Error() string {
 	return "rest: unknown op type " + strconv.Quote(e.Type) + "; want put, get, delete or range"
 }
 
+// ConflictingValueEncodingError is returned when a transaction or batch
+// compare or op carries both "value" (a JSON string, sent as its bytes) and
+// "value_base64" (any bytes, base64). One of the two would be dropped, so
+// the request is refused rather than one of them guessed at.
+type ConflictingValueEncodingError struct {
+	// Field names the part of the request: "compare" or "op".
+	Field string
+	// Index is the position of the compare or op in its list.
+	Index int
+}
+
+// Error returns a human-readable description.
+func (e *ConflictingValueEncodingError) Error() string {
+	return "rest: " + e.Field + " " + strconv.Itoa(e.Index) + " carries both value and value_base64; send one"
+}
+
 // UnknownCompareTargetError is returned when a transaction or move-prefix
 // guard names a compare target that is not version, create_revision,
 // mod_revision or value. It is refused rather than read as a version

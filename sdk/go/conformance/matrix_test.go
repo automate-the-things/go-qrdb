@@ -15,6 +15,7 @@
 package conformance
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sync"
@@ -88,6 +89,7 @@ func assertGuardedPlaneWorks(t *testing.T, c cell, cl clients) {
 	assertGuardedBatchMoveIsAtomic(t, cl)
 	assertUnitOfWorkCollisionRefusedAtomically(t, cl)
 	assertUnitOfWorkGuardsClaimUniqueName(t, cl)
+	assertGuardedBatchCarriesBinaryValues(t, cl)
 	if c.mode == raft && c.smType != "" {
 		assertLeasedWriteBindsAndRefusesUnknownLease(t, c, cl)
 	}
@@ -430,6 +432,66 @@ func assertUnitOfWorkGuardsClaimUniqueName(t *testing.T, cl clients) {
 	}
 	if got, err := names.Get(ctx, aliciaName); err != nil || got.Email != owner.Email {
 		t.Fatalf("Get(new name) after a refused rename = (%+v, %v), want it unchanged", got, err)
+	}
+}
+
+// assertGuardedBatchCarriesBinaryValues proves a guarded batch's values are
+// written and compared byte for byte on every cell, a value that is not
+// valid UTF-8 included (go-qrdb#2568): a DAO with a binary codec (MessagePack,
+// protobuf) commits its records through this batch. Over REST /tx such a
+// value travels in value_base64; sent as a JSON string, its invalid bytes
+// would arrive replaced, so the write would store other bytes and a guard on
+// a record's real bytes would never hold.
+func assertGuardedBatchCarriesBinaryValues(t *testing.T, cl clients) {
+	t.Helper()
+	ctx := boundedCtx(t)
+
+	idx, ok := cl.kv.(transport.IndexClient)
+	if !ok {
+		t.Fatalf("the matrix's KV client does not implement transport.IndexClient")
+	}
+	store, err := sdk.NewKVStoreAdapter(cl.kv, idx)
+	if err != nil {
+		t.Fatalf("NewKVStoreAdapter: %v", err)
+	}
+	guarded, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok {
+		t.Fatalf("the SDK KV adapter does not implement kvstore.MultiGuardedBatchKVStore")
+	}
+	const key = "binary-guarded/record"
+	first := []byte{0x00, 0xff, 0xfe, 0x80, 'a', 0xc3}
+	next := []byte{0x81, 0xa4, 'n', 'a', 'm', 'e', 0xa5, 0xff, 0x00}
+
+	applied, err := guarded.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: nil}},
+		[]kvstore.KV{{Key: key, Value: first}})
+	if err != nil || !applied {
+		t.Fatalf("create guarded on absence = (%v, %v), want (true, nil)", applied, err)
+	}
+	if got, err := store.Get(ctx, key); err != nil || !bytes.Equal(got, first) {
+		t.Fatalf("Get after the create = (%x, %v), want %x", got, err, first)
+	}
+
+	// A guard on the stored bytes holds, and the swap stores next exactly.
+	applied, err = guarded.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: first}},
+		[]kvstore.KV{{Key: key, Value: next}})
+	if err != nil || !applied {
+		t.Fatalf("swap guarded on the stored binary value = (%v, %v), want (true, nil)", applied, err)
+	}
+	if got, err := store.Get(ctx, key); err != nil || !bytes.Equal(got, next) {
+		t.Fatalf("Get after the swap = (%x, %v), want %x", got, err, next)
+	}
+
+	// A guard on other binary bytes is refused and writes nothing.
+	applied, err = guarded.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: first}},
+		[]kvstore.KV{{Key: key, Value: []byte("overwritten")}})
+	if err != nil || applied {
+		t.Fatalf("swap guarded on stale binary bytes = (%v, %v), want (false, nil)", applied, err)
+	}
+	if got, err := store.Get(ctx, key); err != nil || !bytes.Equal(got, next) {
+		t.Fatalf("Get after the refused swap = (%x, %v), want %x unchanged", got, err, next)
 	}
 }
 

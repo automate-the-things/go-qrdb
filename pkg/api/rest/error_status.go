@@ -87,6 +87,10 @@ func (e *InvalidParameterError) ErrorClass() errclass.Class { return errclass.In
 // wrong, so it is a 400.
 func (e *UnknownOpTypeError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
 
+// ErrorClass reports a compare or op that carries its value twice: the
+// caller's input is wrong, so it is a 400.
+func (e *ConflictingValueEncodingError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
+
 // ErrorClass reports a compare target no guard is named by: the caller's
 // input is wrong, so it is a 400.
 func (e *UnknownCompareTargetError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
