@@ -92,6 +92,60 @@ func (m *AuthMiddleware) checkRateLimit(identity *auth.Identity, perm permission
 	return nil
 }
 
+// RateLimitPolicies returns the rules WithRateLimitPolicies installed, or nil.
+// The server reads them at start to check every method rule against the
+// methods its modules serve.
+func (m *AuthMiddleware) RateLimitPolicies() *ratelimit.Registry {
+	if m == nil {
+		return nil
+	}
+	return m.limits
+}
+
+// methodRateLimitKey scopes one token bucket to one caller's use of one
+// method, with the tenant normalized as in rateLimitKey. A full method name
+// starts with "/", which no permission does, so a method bucket never shares
+// a key with a permission bucket.
+func methodRateLimitKey(tenantID, subject, fullMethod string) string {
+	return tenantid.Normalize(tenantID) + "\x00" + subject + "\x00" + fullMethod
+}
+
+// checkMethodRateLimit enforces the rule declared for fullMethod, if any,
+// against the bucket of (tenantID, subject). It is a no-op whenever rate
+// limiting is not wired, fullMethod is empty or no rule names it.
+func (m *AuthMiddleware) checkMethodRateLimit(tenantID, subject, fullMethod string, perm permission.Permission) error {
+	if m.limiter == nil || m.limits == nil || fullMethod == "" {
+		return nil
+	}
+	policy, ok := m.limits.LookupMethod(fullMethod)
+	if !ok {
+		return nil
+	}
+	if allowed, retryAfter := m.limiter.Allow(methodRateLimitKey(tenantID, subject, fullMethod), policy); !allowed {
+		return &RateLimitedError{
+			Permission: perm,
+			Method:     fullMethod,
+			Subject:    subject,
+			TenantID:   tenantID,
+			RetryAfter: retryAfter,
+		}
+	}
+	return nil
+}
+
+// checkRateLimits charges the call's method bucket first, when Admit is
+// deciding a call whose method a rule names, and then perm's bucket: a
+// method rule and a permission rule both apply, and both must pass
+// (plan 2357).
+func (m *AuthMiddleware) checkRateLimits(ctx context.Context, identity *auth.Identity, perm permission.Permission) error {
+	if call, ok := admittedCall(ctx); ok {
+		if err := m.checkMethodRateLimit(identity.TenantID, identity.Subject, call.Method, perm); err != nil {
+			return err
+		}
+	}
+	return m.checkRateLimit(identity, perm)
+}
+
 // CheckLoginRateLimit enforces perm's declared Policy against a login
 // attempt's CLAIMED principal, before any authenticator chain has run and so
 // before there is a real auth.Identity to key checkRateLimit against. It is
