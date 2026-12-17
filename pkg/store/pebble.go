@@ -2656,7 +2656,10 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		if s.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(s.indexScopes[name], scope)) {
+		// A command asking for another text encoding
+		// (engine.IndexTextEncodingChanged) rebuilds the index from its
+		// records, as a value-type change does.
+		if s.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(s.indexScopes[name], scope)) && !engine.IndexTextEncodingChanged(existing, opts) {
 			return sm.Result{Value: 1}, nil, nil
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
@@ -2688,8 +2691,11 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 		ValueType: valueType,
 		// A create builds the index now, at the current term encoding.
 		EncodingVersion: index.NumericEncodingVersion,
-		CaseSensitive:   !opts.CaseInsensitive,
-		Owner:           opts.Owner,
+		// Text entries in the encoding the command asks for, which it asks
+		// for only once every replica can (featuregate.IndexKeyOrder).
+		TextEncoding:  engine.IndexCreateTextEncoding(opts),
+		CaseSensitive: !opts.CaseInsensitive,
+		Owner:         opts.Owner,
 	})
 	if idxErr != nil {
 		return sm.Result{}, nil, idxErr
