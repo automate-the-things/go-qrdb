@@ -334,7 +334,8 @@ func (f *faultKV) CompareAndSwap(ctx context.Context, key string, expected, next
 // PutIfAbsent honours failPutPrefix too: CreateUser writes the primary
 // record with PutIfAbsent now, so a taken id is refused instead of
 // overwritten (go-qrdb#2608). Every failPutPrefix in this package is
-// keyPrefixPrimary, which no handle claim shares, so the claims still pass.
+// keyPrefixPrimary or keyPrefixTenant, which no handle claim shares, so the
+// claims still pass.
 func (f *faultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if f.failClaimKey != "" && key == f.failClaimKey {
 		return false, f.err
@@ -2336,8 +2337,11 @@ var errUnreleasableClaim = errors.New("release fault")
 func TestCreateUser_AClaimThatCouldNotBeReleasedIsReported(t *testing.T) {
 	ctx := context.Background()
 	kv := &faultKV{
-		memKVStore:    newMemKVStore(),
-		failPutPrefix: keyPrefixPrimary,
+		memKVStore: newMemKVStore(),
+		// The tenant index is written after every handle claim (the primary
+		// record fences the id before them, go-qrdb#2628), so faulting it
+		// fails the create with its claims made.
+		failPutPrefix: keyPrefixTenant,
 		err:           errPrimaryWriteFault,
 	}
 	svc, sErr := NewStore(kv, newTestIDGen(t))
@@ -2352,7 +2356,7 @@ func TestCreateUser_AClaimThatCouldNotBeReleasedIsReported(t *testing.T) {
 
 	_, err := svc.CreateUser(ctx, &CreateUserRequest{Username: "stranded", Email: addr})
 	if err == nil {
-		t.Fatal("create succeeded although the primary write was faulted")
+		t.Fatal("create succeeded although the tenant index write was faulted")
 	}
 
 	var comp *IndexCompensationError
