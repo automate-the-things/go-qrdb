@@ -2737,7 +2737,12 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// without the flag reads committed storage and writes no record, as a
 	// member that predates the flag does; it removes a record an earlier
 	// create under the name left, so no stale definition is restored.
-	if opts.KeyOrder && batch != nil {
+	// Numeric entries have no text encoding, so a numeric definition takes
+	// the path written before the flag whatever the command carries: the
+	// flag, or a rebuild that keeps an ordered index ordered
+	// (engine.IndexKeepTextEncoding), changes nothing about how a numeric
+	// index is backfilled or restored.
+	if opts.KeyOrder && engine.IndexCreateValueType(opts) != index.IndexValueTypeNumeric && batch != nil {
 		if redefined {
 			rebuilt, err := engine.IndexCreateRecord(name, fieldName, opts)
 			if err != nil {
