@@ -29,15 +29,22 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
 	quicapi "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
@@ -2050,6 +2057,12 @@ func (s *Server) start() error {
 	// moment it is reachable.
 	s.wireModuleTenantTargetAuthorizers()
 
+	// Every method rate-limit rule must name a method a module serves,
+	// checked before any listener opens (plan 2357).
+	if err := s.checkMethodRateLimitRules(); err != nil {
+		return err
+	}
+
 	// The RAG pipeline resolves every record through the same
 	// per-(tenant, database) registry the transports use. A node with no
 	// database registry leaves it unbound, and RAG then refuses rather than
@@ -2182,6 +2195,135 @@ func (s *Server) start() error {
 	s.startPendingUserReaper()
 
 	return nil
+}
+
+// checkMethodRateLimitRules refuses a method rate-limit rule that does not
+// name a method one of the node's modules serves. The module methods are the
+// ones each module registers through RegisterGRPC and RegisterQUIC that some
+// transport serves. A rule naming a method of a built-in service descriptor
+// is refused with *ratelimit.BuiltinMethodRuleError, naming the permission a
+// rule for it takes, whether or not a module registers the same name; any
+// other name with *ratelimit.UnknownMethodError. A valid rule on a node with
+// a listener that does not yet admit through AuthMiddleware.Admit is refused
+// with *ratelimit.UnenforcedMethodRuleError. The rules are frozen as they are
+// checked (ratelimit.Registry.FreezeMethods). With authentication disabled
+// there are no rules to check.
+func (s *Server) checkMethodRateLimitRules() error {
+	// The rules are frozen as they are read: admission reads the registry
+	// itself, so a rule added after this check would never be validated.
+	rules := s.opts.authMW.RateLimitPolicies().FreezeMethods()
+	if len(rules) == 0 {
+		return nil
+	}
+	capture := &moduleMethodCapture{methods: make(map[string]struct{})}
+	for _, m := range s.opts.modules {
+		capture.fromQUICHook = false
+		m.RegisterGRPC(capture)
+		capture.fromQUICHook = true
+		m.RegisterQUIC(capture)
+	}
+	methods := make([]string, 0, len(rules))
+	for method := range rules {
+		methods = append(methods, method)
+	}
+	slices.Sort(methods)
+	for _, method := range methods {
+		// A built-in is refused first: a module that registers a built-in's
+		// name does not make a rule on it a module rule.
+		if err := builtinMethodRuleError(method); err != nil {
+			return err
+		}
+		if _, ok := capture.methods[method]; !ok {
+			return &ratelimit.UnknownMethodError{Method: method}
+		}
+	}
+	if transport, ok := s.methodRuleUnenforcedTransport(); ok {
+		return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(transport)}
+	}
+	return nil
+}
+
+// methodRuleTransports are the transports whose adapter admits every call
+// through AuthMiddleware.Admit, and so charges a method rule's bucket. Each
+// adapter joins this set in the slice that wires it (plan 2357, slices 3 to
+// 6); until then a method rule on a node with that listener enabled is
+// refused at start rather than accepted and ignored (#2612).
+var methodRuleTransports = map[authmw.Transport]bool{}
+
+// methodRuleUnenforcedTransport names the first enabled listener, in start
+// order, that does not enforce method rules.
+func (s *Server) methodRuleUnenforcedTransport() (authmw.Transport, bool) {
+	enabled := []struct {
+		on        bool
+		transport authmw.Transport
+	}{
+		{s.config.Protocols.REST, authmw.TransportREST},
+		{s.config.Protocols.GRPC, authmw.TransportGRPC},
+		{s.config.Protocols.QUIC, authmw.TransportQUIC},
+		{s.config.Protocols.Unix, authmw.TransportUnix},
+		{s.config.Protocols.MCP, authmw.TransportMCP},
+	}
+	for _, l := range enabled {
+		if l.on && !methodRuleTransports[l.transport] {
+			return l.transport, true
+		}
+	}
+	return "", false
+}
+
+// builtinProtoPackage is the protobuf package of the node's built-in
+// services; a method of a service in it is a built-in operation.
+var builtinProtoPackage = protoreflect.FullName(pb.QRDBService_ServiceDesc.ServiceName).Parent()
+
+// builtinMethodRuleError returns the refusal of a method rule on method when
+// method is a method of a built-in service descriptor, and nil otherwise. A
+// public built-in names the permission its transports charge by source
+// address (publicverbs.Table), not its identity:public option, or says its
+// own service throttles it when the table names no permission.
+func builtinMethodRuleError(method string) error {
+	name := protoreflect.FullName(strings.ReplaceAll(strings.TrimPrefix(method, "/"), "/", "."))
+	desc, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
+	if err != nil {
+		return nil
+	}
+	md, ok := desc.(protoreflect.MethodDescriptor)
+	if !ok || md.Parent().FullName().Parent() != builtinProtoPackage {
+		return nil
+	}
+	for _, v := range publicverbs.Verbs {
+		names := publicverbs.Table[v]
+		if method == "/"+pb.QRDBService_ServiceDesc.ServiceName+"/"+names.GRPC {
+			return &ratelimit.BuiltinMethodRuleError{Method: method, Permission: names.RateLimit, ServiceThrottled: names.RateLimit == ""}
+		}
+	}
+	perm, _ := authmw.LookupGRPCFromDescriptor(method)
+	return &ratelimit.BuiltinMethodRuleError{Method: method, Permission: perm}
+}
+
+// moduleMethodCapture is the grpc.ServiceRegistrar checkMethodRateLimitRules
+// hands each module's RegisterGRPC and RegisterQUIC: it records the full
+// name of every method and stream some transport serves, and serves nothing.
+// A stream registered through RegisterQUIC alone is recorded only when QUIC
+// projects it (quicapi.ProjectsStream): QUIC serves no client-streaming or
+// bidirectional method, so a rule on one would name a method no transport
+// serves (#2612).
+type moduleMethodCapture struct {
+	methods map[string]struct{}
+	// fromQUICHook is set while the capture is handed to RegisterQUIC.
+	fromQUICHook bool
+}
+
+// RegisterService implements grpc.ServiceRegistrar.
+func (c *moduleMethodCapture) RegisterService(desc *grpc.ServiceDesc, _ any) {
+	for _, m := range desc.Methods {
+		c.methods["/"+desc.ServiceName+"/"+m.MethodName] = struct{}{}
+	}
+	for _, st := range desc.Streams {
+		if c.fromQUICHook && !quicapi.ProjectsStream(st) {
+			continue
+		}
+		c.methods["/"+desc.ServiceName+"/"+st.StreamName] = struct{}{}
+	}
 }
 
 // startModules runs each registered module's Start hook in registration order.
