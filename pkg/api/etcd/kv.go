@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
@@ -394,6 +395,14 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if err != nil {
 		return nil, err
 	}
+	// A branch, its nested transactions included, that puts one key twice
+	// or puts a key one of its deletes covers is refused before anything
+	// is proposed, as etcd refuses it.
+	for _, branch := range [][]*pb.RequestOp{req.Success, req.Failure} {
+		if _, _, err := txnWriteSets(branch); err != nil {
+			return nil, err
+		}
+	}
 	success, err := txnBranch(req.Success)
 	if err != nil {
 		return nil, err
@@ -406,6 +415,9 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	// revision history has none (see Put).
 	if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
 		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
+	}
+	if txnKeepsCurrent(req.Success) || txnKeepsCurrent(req.Failure) {
+		return s.txnKeepingCurrent(ctx, req, compares)
 	}
 
 	resp, err := s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
@@ -422,6 +434,219 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		Succeeded: resp.Succeeded,
 		Responses: executed.responses(resp, header),
 	}, nil
+}
+
+// keptKey is a key a put with ignore_value or ignore_lease keeps the value or
+// lease of, as read before the entry; absent when the key has none.
+type keptKey struct {
+	value  []byte
+	lease  int64
+	mod    int64
+	absent bool
+}
+
+// txnKeepsCurrent reports whether a branch holds a put with ignore_value or
+// ignore_lease.
+func txnKeepsCurrent(ops []*pb.RequestOp) bool {
+	for _, op := range ops {
+		if put := op.GetRequestPut(); put != nil && (put.IgnoreValue || put.IgnoreLease) {
+			return true
+		}
+	}
+	return false
+}
+
+// txnKeepingCurrent runs a Txn whose puts keep a key's current value or lease
+// (ignore_value, ignore_lease). Each kept key is read, and the Txn runs as the
+// nested transaction of an entry whose compares are that every kept key's
+// mod revision is still the one read, so the value or lease a put keeps is
+// the one the entry sees; a write in between fails those compares, the entry
+// writes nothing, and the Txn is tried again. A branch that keeps the value
+// or lease of an absent key runs as no operation at all, and when it is the
+// branch the entry chose the Txn answers etcd's key-not-found error, having
+// written nothing.
+func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, compares []service.Compare) (*pb.TxnResponse, error) {
+	for attempt := 0; attempt < putKeepRetries; attempt++ {
+		kept := make(map[string]keptKey)
+		var guards []service.Compare
+		for _, branch := range [][]*pb.RequestOp{req.Success, req.Failure} {
+			for _, op := range branch {
+				put := op.GetRequestPut()
+				if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
+					continue
+				}
+				if _, seen := kept[string(put.Key)]; seen {
+					continue
+				}
+				k := keptKey{absent: true}
+				cur, err := s.mvccSvc.GetRevision(ctx, string(put.Key))
+				if err != nil {
+					var notFound interface{ KeyNotFound() string }
+					if !errors.As(err, &notFound) {
+						return nil, revisionStatus("txn put", err)
+					}
+				} else {
+					k = keptKey{value: cur.Value, lease: cur.LeaseID, mod: cur.ModRevision}
+				}
+				kept[string(put.Key)] = k
+				guards = append(guards, service.Compare{
+					Key: put.Key, Target: service.CompareModRevision,
+					Result: service.CompareEqual, ModRevision: k.mod,
+				})
+			}
+		}
+		success, successAbsent, err := keptBranch(req.Success, kept)
+		if err != nil {
+			return nil, err
+		}
+		failure, failureAbsent, err := keptBranch(req.Failure, kept)
+		if err != nil {
+			return nil, err
+		}
+		nested := service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
+			Compares: compares, Success: success.ops, Failure: failure.ops,
+		}}
+		resp, err := s.txSvc.Execute(ctx, guards, []service.Op{nested}, nil)
+		if err != nil {
+			return nil, revisionStatus("txn", err)
+		}
+		if !resp.Succeeded {
+			continue
+		}
+		if len(resp.Responses) != 1 || resp.Responses[0].Txn == nil {
+			return nil, status.Error(codes.Internal, "txn: the entry did not answer its nested transaction")
+		}
+		inner := resp.Responses[0].Txn
+		executed, absent := failure, failureAbsent
+		if inner.Succeeded {
+			executed, absent = success, successAbsent
+		}
+		if absent {
+			return nil, rpctypes.ErrGRPCKeyNotFound
+		}
+		header := responseHeader(s.clusterID, s.memberID, resp.Revision, 0)
+		return &pb.TxnResponse{
+			Header:    header,
+			Succeeded: inner.Succeeded,
+			Responses: executed.responses(inner, header),
+		}, nil
+	}
+	return nil, status.Errorf(codes.Aborted, "txn: a kept key changed on each of %d attempts", putKeepRetries)
+}
+
+// keptBranch plans a branch with each ignore_value or ignore_lease put given
+// the value or lease kept, and reports a branch that keeps those of an absent
+// key, which is planned as no operation.
+func keptBranch(in []*pb.RequestOp, kept map[string]keptKey) (*txnPlan, bool, error) {
+	out := make([]*pb.RequestOp, len(in))
+	for i, op := range in {
+		put := op.GetRequestPut()
+		if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
+			out[i] = op
+			continue
+		}
+		k := kept[string(put.Key)]
+		if k.absent {
+			return &txnPlan{}, true, nil
+		}
+		p := &pb.PutRequest{Key: put.Key, Value: put.Value, Lease: put.Lease, PrevKv: put.PrevKv}
+		if put.IgnoreValue {
+			p.Value = k.value
+		}
+		if put.IgnoreLease {
+			p.Lease = k.lease
+		}
+		out[i] = &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: p}}
+	}
+	plan, err := txnBranch(out)
+	return plan, false, err
+}
+
+// txnInterval is the keys a delete of a Txn branch covers: one key when end
+// is nil, else [start, end).
+type txnInterval struct {
+	start, end []byte
+}
+
+func (iv txnInterval) covers(key []byte) bool {
+	if iv.end == nil {
+		return bytes.Equal(key, iv.start)
+	}
+	return bytes.Compare(key, iv.start) >= 0 && bytes.Compare(key, iv.end) < 0
+}
+
+func txnCovered(dels []txnInterval, key []byte) bool {
+	for _, iv := range dels {
+		if iv.covers(key) {
+			return true
+		}
+	}
+	return false
+}
+
+// txnWriteSets answers the keys a branch puts and the ranges it deletes, its
+// nested transactions included, and etcd's duplicate-key error when the
+// branch puts one key twice or puts a key one of its deletes covers. It is
+// etcd's check (checkIntervals): the deletes of a level are collected first;
+// a nested transaction's puts may not repeat a put or meet a delete collected
+// so far, though its two branches may put the same key, as only one runs;
+// the level's own puts are checked last, against every put and delete of the
+// level and of its nested transactions.
+func txnWriteSets(reqs []*pb.RequestOp) (map[string]struct{}, []txnInterval, error) {
+	var dels []txnInterval
+	for _, op := range reqs {
+		d := op.GetRequestDeleteRange()
+		if d == nil {
+			continue
+		}
+		start, end := etcdRangeBounds(d.Key, d.RangeEnd)
+		dels = append(dels, txnInterval{start: start, end: end})
+	}
+	puts := make(map[string]struct{})
+	for _, op := range reqs {
+		nested := op.GetRequestTxn()
+		if nested == nil {
+			continue
+		}
+		putsThen, delsThen, err := txnWriteSets(nested.Success)
+		if err != nil {
+			return nil, nil, err
+		}
+		putsElse, delsElse, err := txnWriteSets(nested.Failure)
+		if err != nil {
+			return nil, nil, err
+		}
+		for k := range putsThen {
+			if _, dup := puts[k]; dup || txnCovered(dels, []byte(k)) {
+				return nil, nil, rpctypes.ErrGRPCDuplicateKey
+			}
+			puts[k] = struct{}{}
+		}
+		for k := range putsElse {
+			if _, dup := puts[k]; dup {
+				if _, sameTxn := putsThen[k]; !sameTxn {
+					return nil, nil, rpctypes.ErrGRPCDuplicateKey
+				}
+			}
+			if txnCovered(dels, []byte(k)) {
+				return nil, nil, rpctypes.ErrGRPCDuplicateKey
+			}
+			puts[k] = struct{}{}
+		}
+		dels = append(append(dels, delsThen...), delsElse...)
+	}
+	for _, op := range reqs {
+		put := op.GetRequestPut()
+		if put == nil {
+			continue
+		}
+		k := string(put.Key)
+		if _, dup := puts[k]; dup || txnCovered(dels, put.Key) {
+			return nil, nil, rpctypes.ErrGRPCDuplicateKey
+		}
+		puts[k] = struct{}{}
+	}
+	return puts, dels, nil
 }
 
 // txnCompares translates etcd compares to the transaction service's.
@@ -514,6 +739,12 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			r := o.RequestPut
 			if len(r.Key) == 0 {
 				return nil, status.Error(codes.InvalidArgument, "txn put: key is required")
+			}
+			if r.IgnoreValue && len(r.Value) != 0 {
+				return nil, rpctypes.ErrGRPCValueProvided
+			}
+			if r.IgnoreLease && r.Lease != 0 {
+				return nil, rpctypes.ErrGRPCLeaseProvided
 			}
 			// A put of a SQLite key is refused as sqlitevfs.GuardedMVCC
 			// refuses it: only the SQLite VFS writes a database's pages.
@@ -622,14 +853,20 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 // answered: the request's limit, count_only and keys_only are applied to the
 // keys the read returned, in key order.
 func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
-	kvs := read.Kvs
 	resp := &pb.RangeResponse{Header: header, Count: read.Count}
+	if req.CountOnly {
+		return resp
+	}
+	// The read answers its keys in key order; the sort and the revision
+	// bounds are applied before the limit, as Range applies them. The
+	// sort is stable, as the store's is, so keys equal on the target keep
+	// their key order.
+	kvs := append([]*service.KeyValue(nil), read.Kvs...)
+	sortKeyValues(kvs, req.SortOrder, req.SortTarget)
+	kvs = pruneByRevisionBounds(kvs, req)
 	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
 		kvs = kvs[:req.Limit]
 		resp.More = true
-	}
-	if req.CountOnly {
-		return resp
 	}
 	resp.Kvs = kvsToEtcd(kvs)
 	if req.KeysOnly {
@@ -638,6 +875,45 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 		}
 	}
 	return resp
+}
+
+// sortKeyValues sorts kvs, in key order, by etcd's sort order and target as
+// the store sorts a Range (see rangeSort): stably, ascending unless the order
+// is descending.
+func sortKeyValues(kvs []*service.KeyValue, order pb.RangeRequest_SortOrder, target pb.RangeRequest_SortTarget) {
+	o, t := rangeSort(order, target)
+	if o == service.SortAscend && t == service.SortByKey {
+		return
+	}
+	cmp := func(a, b *service.KeyValue) int {
+		switch t {
+		case service.SortByVersion:
+			return cmpInt64(a.Version, b.Version)
+		case service.SortByCreateRevision:
+			return cmpInt64(a.CreateRevision, b.CreateRevision)
+		case service.SortByModRevision:
+			return cmpInt64(a.ModRevision, b.ModRevision)
+		case service.SortByValue:
+			return bytes.Compare(a.Value, b.Value)
+		default:
+			return bytes.Compare(a.Key, b.Key)
+		}
+	}
+	if o == service.SortDescend {
+		asc := cmp
+		cmp = func(a, b *service.KeyValue) int { return asc(b, a) }
+	}
+	slices.SortStableFunc(kvs, cmp)
+}
+
+func cmpInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }
 
 // txnReadOp is the service read of an etcd key and range end: a get of one
