@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexbatch"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	qrdbkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -129,6 +130,11 @@ type PebbleStateMachine struct {
 	// indexConfigs holds the definition each index was built from, by index
 	// name, so an encoding-only rebuild keeps it (indexdef.RebuildOptions).
 	indexConfigs map[string]index.IndexConfig
+
+	// batchBound holds, by index name, the indexes a value-ordered create
+	// bound to the running Update's apply batch (indexbatch.Bind), with the
+	// store-bound instance each is returned to when the Update ends.
+	batchBound map[string]boundIndex
 
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
@@ -693,6 +699,7 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	}()
 	s.applying = s.reader.Admitted(adm)
 	defer func() { s.applying = nil }()
+	defer s.unbindIndexes()
 	if updateAdmittedHook != nil {
 		updateAdmittedHook()
 	}
@@ -2716,13 +2723,27 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// Entries already stored under the name -- left by a create applied
 	// again over storage that outlived the in-memory index, possibly in an
 	// older term encoding -- are cleared before the backfill rebuilds them.
-	if err := idx.Clear(); err != nil {
+	// A value-ordered create binds the index to the apply batch first, so
+	// the clear and the backfill are staged with the catalog record and a
+	// failed commit leaves none of them (go-qrdb#2633).
+	var stored index.Index = idx
+	var live index.Index = idx
+	ordered := pebbleOrderedCreate(batch, opts)
+	if ordered {
+		bound, ok := indexbatch.Bind(idx, batch)
+		if !ok {
+			return sm.Result{}, nil, &IndexBindError{Name: name}
+		}
+		live = bound
+		s.bindIndex(name, bound, idx)
+	}
+	if err := live.Clear(); err != nil {
 		return sm.Result{}, nil, err
 	}
 
 	// The composed scope bounds maintenance on every subsequent write and
 	// this create's own backfill below.
-	s.indexes[name] = idx
+	s.indexes[name] = live
 	s.indexOwners[name] = opts.Owner
 	s.indexFields[name] = fieldName
 	s.indexScopes[name] = scope
@@ -2745,7 +2766,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// flag, or a rebuild that keeps an ordered index ordered
 	// (indexdef.KeepTextEncoding), changes nothing about how a numeric
 	// index is backfilled or restored.
-	if pebbleOrderedCreate(batch, opts) {
+	if ordered {
 		if redefined {
 			rebuilt, err := indexdef.Record(name, fieldName, opts)
 			if err != nil {
@@ -2753,13 +2774,13 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			}
 			record = rebuilt
 		}
-		s.backfillIndex(batch, idx, fieldName, scope)
+		s.backfillIndex(batch, live, fieldName, scope)
 		if err := batch.Set(index.CatalogKey(name), record, nil); err != nil {
 			return sm.Result{}, nil, err
 		}
 		return sm.Result{Value: 1}, nil, nil
 	}
-	s.backfillIndex(s.db, idx, fieldName, scope)
+	s.backfillIndex(s.db, stored, fieldName, scope)
 	if exists {
 		if err := deleteCatalogRecord(batch, name); err != nil {
 			return sm.Result{}, nil, err
@@ -2811,14 +2832,6 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 	return sm.Result{Value: 1}, nil, nil
 }
 
-// deleteCatalogRecord removes the index-catalog record of the index named
-// name in batch, if the batch's view holds one. Only a value-ordered create
-// writes a record (pebbleHandleIndexCreate), so a store where none was ever
-// written stages nothing here, as a member that predates the record does.
-// pebbleOrderedCreate reports whether a create applying opts takes the
-// value-ordered path of pebbleHandleIndexCreate: a text definition carrying
-// the key-order flag, applied with an apply batch. Its uniqueness check and
-// backfill read the batch and its definition is recorded in it.
 // pebbleIndexConfig is the definition an index create applying opts builds
 // over the store, the same for the apply path and the restore path
 // (restoreIndexes).
@@ -2844,8 +2857,49 @@ func pebbleIndexConfig(name string, opts protocol.IndexCreateOptions) index.Inde
 	}
 }
 
+// pebbleOrderedCreate reports whether a create applying opts takes the
+// value-ordered path of pebbleHandleIndexCreate: a text definition carrying
+// the key-order flag, applied with an apply batch. Its uniqueness check,
+// clear and backfill read and write the batch and its definition is
+// recorded in it.
 func pebbleOrderedCreate(batch *pebble.Batch, opts protocol.IndexCreateOptions) bool {
 	return batch != nil && opts.KeyOrder && engine.IndexCreateValueType(opts) != index.IndexValueTypeNumeric
+}
+
+// deleteCatalogRecord removes the index-catalog record of the index named
+// name in batch, if the batch's view holds one. Only a value-ordered create
+// writes a record (pebbleHandleIndexCreate), so a store where none was ever
+// written stages nothing here, as a member that predates the record does.
+// boundIndex is an index a value-ordered create bound to the apply batch
+// and the store-bound instance with the same definition it replaces once
+// the Update ends.
+type boundIndex struct {
+	bound  index.Index
+	stored index.Index
+}
+
+// bindIndex records that the index named name is served, for the rest of
+// the running Update, by bound: its writes, and those of every later entry
+// of the Update, are staged in the apply batch, and its reads -- a later
+// put's uniqueness check among them -- see the entries staged there.
+func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index) {
+	if s.batchBound == nil {
+		s.batchBound = make(map[string]boundIndex)
+	}
+	s.batchBound[name] = boundIndex{bound: bound, stored: stored}
+}
+
+// unbindIndexes returns every index bound to the apply batch of the Update
+// that is ending to its store-bound instance, so no index writes to a
+// batch that has been committed or abandoned. An index dropped or created
+// again after it was bound is left as the later command left it.
+func (s *PebbleStateMachine) unbindIndexes() {
+	for name, b := range s.batchBound {
+		if cur, ok := s.indexes[name]; ok && cur == b.bound {
+			s.indexes[name] = b.stored
+		}
+		delete(s.batchBound, name)
+	}
 }
 
 func deleteCatalogRecord(batch *pebble.Batch, name string) error {

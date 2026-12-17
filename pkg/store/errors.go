@@ -48,6 +48,18 @@ func (e *WriteError) Unwrap() error {
 	return e.Err
 }
 
+// IndexBindError is returned when a value-ordered index create cannot bind
+// the index it builds to the apply batch (indexbatch.Bind), so nothing of
+// the create is staged.
+type IndexBindError struct {
+	Name string
+}
+
+// Error returns a human-readable description of the bind failure.
+func (e *IndexBindError) Error() string {
+	return "pebbledb: index " + e.Name + ": cannot bind to the apply batch"
+}
+
 // LogsResyncError is returned by a state machine's Update when an apply failed
 // and its log registry could not then be rebuilt from committed storage: the
 // registry may no longer match the store, mirroring
