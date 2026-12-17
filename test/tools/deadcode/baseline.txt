@@ -1902,7 +1902,6 @@
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/service.WithEnrollmentClock
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/service.WithHNSWIndexFactory
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/service.WithIDGenerator
-.	exported	func	github.com/jeremyhahn/go-qrdb/pkg/service.WithKeyDistributor
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/service.WithLeaseServicer
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/service.WithLocalNodeID
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/service.WithNodeID
