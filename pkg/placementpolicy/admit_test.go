@@ -133,6 +133,24 @@ func TestAdmit_NoIdentityNeededWithoutPolicyOrAdmission(t *testing.T) {
 	}
 }
 
+
+// TestAdmit_NoPolicySourceRefuses pins that an Evaluator with no PolicySource
+// refuses every node rather than treating every tenant as having no policy,
+// which would bypass a stored policy that excludes the node (#2622).
+func TestAdmit_NoPolicySourceRefuses(t *testing.T) {
+	ctx := context.Background()
+	for _, e := range []*Evaluator{
+		NewEvaluator(nil, nil, nil),
+		NewEvaluator(nil, &attributeMap{}, &admitSet{admitted: map[string]bool{"spki:a": true}}),
+	} {
+		r := wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnreadable)
+		if !errors.Is(r, ErrNoPolicySource) {
+			t.Fatalf("refusal %v does not carry ErrNoPolicySource", r)
+		}
+		wantRefused(t, e.Admit(ctx, "acme", Member{Address: "10.0.0.1:7000"}), "10.0.0.1:7000", ReasonPolicyUnreadable)
+	}
+}
+
 func TestAdmit_Selector(t *testing.T) {
 	ctx := context.Background()
 	attrs := &attributeMap{attrs: map[string]map[string]string{
