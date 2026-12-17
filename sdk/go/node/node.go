@@ -243,7 +243,10 @@ func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
 // bucket of its own; a call must then pass both the method's rule and its
 // permission's. The node refuses to start on a method rule that names a
 // method no module serves (*UnknownMethodError) or a built-in operation
-// (*BuiltinMethodRuleError, which names the permission to rule on instead).
+// (*BuiltinMethodRuleError, which names the permission to rule on instead),
+// and on a method rule while an enabled listener does not yet enforce method
+// rules (*UnenforcedMethodRuleError). The method rules are fixed when the
+// node starts: a RegisterMethod on policies after Start panics.
 func WithRateLimitPolicies(policies *ratelimit.Registry) NodeOption {
 	return func(o *nodeOptions) { o.rateLimitPolicies = policies }
 }
@@ -256,6 +259,11 @@ type UnknownMethodError = ratelimit.UnknownMethodError
 // that names a built-in operation's method; it names the permission a rule
 // for that operation takes (WithRateLimitPolicies).
 type BuiltinMethodRuleError = ratelimit.BuiltinMethodRuleError
+
+// UnenforcedMethodRuleError is the node's refusal to start on a rate-limit
+// rule naming a method while an enabled listener does not enforce method
+// rules; it names the listener (WithRateLimitPolicies).
+type UnenforcedMethodRuleError = ratelimit.UnenforcedMethodRuleError
 
 // WithRateLimiter overrides the enforcement engine WithRateLimitPolicies
 // runs against. Nil, with WithRateLimitPolicies set, constructs the built-in

@@ -4559,6 +4559,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitPolicy.Burst	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitPolicy.RatePerSecond	field float64
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Entries	method (*T)() map[github.com/jeremyhahn/go-qrdb/pkg/permission.Permission]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.FreezeMethods	method (*T)() map[string]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Lookup	method (*T)(perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) (policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy, ok bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.LookupMethod	method (*T)(fullMethod string) (policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy, ok bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.MethodEntries	method (*T)() map[string]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
@@ -6433,6 +6434,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError	type = github.c
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Permission	field github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.ServiceThrottled	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.CeremonyOperationRefusedError
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Method	field string
@@ -6565,6 +6567,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Error	method
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnenforcedMethodRuleError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Transport	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnknownMethodError
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError.Method	field string
