@@ -110,6 +110,7 @@ type LocalTenantHomes struct {
 
 	mu     sync.Mutex
 	homes  map[string]*LocalTenantHome
+	held   map[string]int
 	hooked map[*seal.StorageBarrier]struct{}
 	closed bool
 	opens  sync.WaitGroup
@@ -174,6 +175,7 @@ func NewLocalTenantHomes(cfg LocalTenantHomesConfig) (*LocalTenantHomes, error) 
 		registry: cfg.Registry,
 		logger:   logger,
 		homes:    map[string]*LocalTenantHome{},
+		held:     map[string]int{},
 		hooked:   map[*seal.StorageBarrier]struct{}{},
 	}, nil
 }
@@ -209,6 +211,9 @@ func (l *LocalTenantHomes) Open(_ context.Context, tb *seal.TenantBarrier) (*Loc
 		return nil, ErrLocalHomesClosed
 	}
 	id := tb.TenantID()
+	if l.held[id] > 0 {
+		return nil, &LocalTenantHomeError{TenantID: id, Err: ErrLocalHomeHeld}
+	}
 	if h, ok := l.homes[id]; ok {
 		if h.barrier == tb {
 			return h, nil
@@ -254,19 +259,35 @@ func (l *LocalTenantHomes) closeOver(tenantID string, b *seal.StorageBarrier) er
 	return h.close()
 }
 
-// CloseHome closes tenantID's home when it is open. The next operation
-// opens it again. An encryption migration closes it before re-encrypting
-// its files.
-func (l *LocalTenantHomes) CloseHome(tenantID string) error {
+// HoldHome implements server.LocalHomeHolder: it closes tenantID's home
+// when it is open and refuses to open it, with ErrLocalHomeHeld, until the
+// returned release runs. An encryption migration holds the home while it
+// re-encrypts the home's files.
+func (l *LocalTenantHomes) HoldHome(tenantID string) (func(), error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	h, ok := l.homes[tenantID]
-	if !ok {
-		return nil
+	if h, ok := l.homes[tenantID]; ok {
+		delete(l.homes, tenantID)
+		if err := h.close(); err != nil {
+			return nil, &LocalTenantHomeError{TenantID: tenantID, Err: err}
+		}
 	}
-	delete(l.homes, tenantID)
-	return h.close()
+	l.held[tenantID]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if l.held[tenantID]--; l.held[tenantID] <= 0 {
+				delete(l.held, tenantID)
+			}
+		})
+	}, nil
 }
+
+// ErrLocalHomeHeld is returned by OpenHome while the tenant's home is held
+// closed (HoldHome).
+var ErrLocalHomeHeld = errors.New("lifecycle: tenant home is held closed")
 
 // openOnUnseal opens tenantID's home in the background when its barrier
 // unseals, so its lease sweeper runs without waiting for a request. A

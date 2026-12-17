@@ -70,10 +70,7 @@ func admittedHomeFixture(t *testing.T, admission HomeAdmission) (*homeFixture, k
 	t.Helper()
 	f := newHomeFixture(t)
 	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
-	homes, err := NewLocalHomes(f.reg, WithHomeAdmission(admission))
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
-	}
+	homes := newTestLocalHomes(t, f.reg, WithHomeAdmission(admission))
 	store, err := homes.HomeStore(context.Background(), "vault")
 	if err != nil {
 		t.Fatalf("HomeStore: %v", err)
@@ -175,6 +172,12 @@ func TestLocalHomes_WithHomeAdmission_RefusesEveryOperation(t *testing.T) {
 	if err != nil || len(keys) != 0 {
 		t.Fatalf("barrier holds %v (%v) under a refused admission; want nothing", keys, err)
 	}
+	if home := homeOpenerOf(f.reg).home(tb); home != nil {
+		keys, err := home.List(context.Background(), "")
+		if err != nil || len(keys) != 0 {
+			t.Fatalf("home holds %v (%v) under a refused admission; want nothing", keys, err)
+		}
+	}
 }
 
 // An admitted operation runs against the barrier and releases its admission
@@ -187,14 +190,7 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 	for _, name := range []string{"Put", "Get", "Exists", "List", "Scan", "PutIfAbsent", "CompareAndSwap",
 		"CompareAndDelete", "Delete", "PutAllIfUnchanged", "PutAllIfAllUnchanged",
 		"QueryIndex", "ScanIndex", "QueryCompoundIndex", "ScanCompoundIndex"} {
-		err := ops[name]()
-		if indexOps[name] {
-			if !errors.Is(err, kvstore.ErrIndexUnsupported) {
-				t.Errorf("%s = %v, want the barrier store's kvstore.ErrIndexUnsupported", name, err)
-			}
-			continue
-		}
-		if err != nil {
+		if err := ops[name](); err != nil {
 			t.Errorf("%s admitted = %v, want success", name, err)
 		}
 	}
@@ -202,15 +198,12 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 	if admitted != len(ops) || released != admitted || inflight != 0 {
 		t.Fatalf("admitted %d, released %d, in flight %d; want %d, %d, 0", admitted, released, inflight, len(ops), len(ops))
 	}
-	tb, err := f.reg.GetTenant("vault")
-	if err != nil {
-		t.Fatalf("GetTenant: %v", err)
-	}
+	home := tenantHome(t, f, "vault")
 	ctx := context.Background()
 	for key, want := range map[string]string{"users/alice": "w", "users/bob": "b", "users/dave": "d", "users/erin": "e"} {
-		got, err := tb.Get(ctx, HomeName+"/"+key)
+		got, err := home.Get(ctx, key)
 		if err != nil || string(got) != want {
-			t.Errorf("barrier Get(%s/%s) = (%q, %v), want %q", HomeName, key, got, err, want)
+			t.Errorf("home Get(%s) = (%q, %v), want %q", key, got, err, want)
 		}
 	}
 }
@@ -241,13 +234,13 @@ func TestLocalHomes_WithHomeAdmission_ScanHoldsAdmissionThroughCallbacks(t *test
 }
 
 // RegisterEntityIndexes reads and writes no record and so asks no
-// admission; it still answers with the barrier store's own capability.
+// admission; the home indexes, so the registration succeeds.
 func TestLocalHomes_WithHomeAdmission_RegisterEntityIndexesNeedsNoAdmission(t *testing.T) {
 	admission := &countingAdmission{err: errors.New("fenced")}
 	_, store := admittedHomeFixture(t, admission)
 	err := store.RegisterEntityIndexes("user", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name"}})
-	if !errors.Is(err, kvstore.ErrIndexUnsupported) {
-		t.Fatalf("RegisterEntityIndexes = %v, want the barrier store's kvstore.ErrIndexUnsupported", err)
+	if err != nil {
+		t.Fatalf("RegisterEntityIndexes = %v, want success on an indexing home", err)
 	}
 	if n := len(admission.tenants); n != 0 {
 		t.Fatalf("RegisterEntityIndexes asked admission %d times, want 0", n)
@@ -278,24 +271,25 @@ func TestLocalHomes_WithHomeAdmission_ResolvesTheCurrentBarrier(t *testing.T) {
 	}
 }
 
-// Without WithHomeAdmission the home store is the namespaced barrier store
-// itself, with no admitted layer between them.
+// Without WithHomeAdmission no admission is asked: the home store runs each
+// operation on the tenant's home directly.
 func TestLocalHomes_WithoutAdmission_StoreIsUnadmitted(t *testing.T) {
 	f := newHomeFixture(t)
 	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
-	homes, err := NewLocalHomes(f.reg)
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
+	homes := newTestLocalHomes(t, f.reg)
+	if homes.admission != nil {
+		t.Fatal("LocalHomes without WithHomeAdmission holds an admission")
 	}
-	if _, err := homes.HomeStore(context.Background(), "vault"); err != nil {
+	ctx := context.Background()
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
 		t.Fatalf("HomeStore: %v", err)
 	}
-	cached, ok := homes.stores.Load("vault")
-	if !ok {
-		t.Fatal("HomeStore cached no entry")
+	if err := store.Put(ctx, "users/alice", []byte("v")); err != nil {
+		t.Fatalf("Put without admission: %v", err)
 	}
-	if entry := cached.(*localHomeEntry); entry.guarded != nil {
-		t.Fatal("an unadmitted LocalHomes must not build the admitted layer")
+	if got, err := tenantHome(t, f, "vault").Get(ctx, "users/alice"); err != nil || string(got) != "v" {
+		t.Fatalf("home Get(users/alice) = (%q, %v), want the record written without admission", got, err)
 	}
 }
 

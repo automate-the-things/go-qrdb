@@ -214,10 +214,10 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	}
 	n.addCloser(opener.Close)
 	registry.OnTenantUnsealed(opener.openOnUnseal)
-	// An encryption migration closes a tenant's home before it
+	// An encryption migration holds a tenant's home closed while it
 	// re-encrypts the home's files.
-	if c, ok := gate.(localHomeCloserSetter); ok {
-		c.SetLocalHomeCloser(opener)
+	if c, ok := gate.(localHomeHolderSetter); ok {
+		c.SetLocalHomeHolder(opener)
 	}
 	// The same barriers serve each isolated tenant's verifiable logs, in
 	// their own keyspace (service.BarrierLogKeyspace).
@@ -225,11 +225,18 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	return true
 }
 
-// localHomeCloserSetter is the gate of AttachLocalTenantHomes that also
-// runs an encryption migration: it is told how to close a tenant's home.
-type localHomeCloserSetter interface {
-	SetLocalHomeCloser(c interface{ CloseHome(tenantID string) error })
+// localHomeHolderSetter is the gate of AttachLocalTenantHomes that also
+// runs an encryption migration (server.TenantHostRegistry): it is told how
+// to hold a tenant's home closed.
+type localHomeHolderSetter interface {
+	SetLocalHomeHolder(h server.LocalHomeHolder)
 }
+
+// Compile-time interface checks.
+var (
+	_ localHomeHolderSetter  = (*server.TenantHostRegistry)(nil)
+	_ server.LocalHomeHolder = (*LocalTenantHomes)(nil)
+)
 
 // attachHomeSource attaches source to n's store resolver and to every served
 // resolver -- one a composer built beside n's to back the services it serves

@@ -29,9 +29,8 @@ func (a *switchAdmission) AdmitHome(tenantID string) (func(), error) {
 	return func() {}, nil
 }
 
-// tenantBarrierSnapshot reads every record of the home keyspace in the
-// tenant's own barrier (the home store's underlying store), under the
-// tenant's key.
+// tenantBarrierSnapshot reads every record of the tenant's home (the home
+// store's underlying store, opened over the tenant's barrier).
 func tenantBarrierSnapshot(t *testing.T, f *homeFixture, tenantID string) map[string][]byte {
 	t.Helper()
 	ctx := context.Background()
@@ -39,15 +38,22 @@ func tenantBarrierSnapshot(t *testing.T, f *homeFixture, tenantID string) map[st
 	if err != nil {
 		t.Fatalf("GetTenant(%s): %v", tenantID, err)
 	}
-	keys, err := tb.List(ctx, HomeName+"/")
+	if barrierKeys, err := tb.List(ctx, HomeName+"/"); err != nil || len(barrierKeys) != 0 {
+		t.Fatalf("tenant barrier holds home records %v (%v); want none", barrierKeys, err)
+	}
+	home := homeOpenerOf(f.reg).home(tb)
+	if home == nil {
+		return map[string][]byte{}
+	}
+	keys, err := home.List(ctx, "")
 	if err != nil {
-		t.Fatalf("List tenant barrier: %v", err)
+		t.Fatalf("List tenant home: %v", err)
 	}
 	snap := make(map[string][]byte, len(keys))
 	for _, k := range keys {
-		v, err := tb.Get(ctx, k)
+		v, err := home.Get(ctx, k)
 		if err != nil {
-			t.Fatalf("Get tenant barrier %q: %v", k, err)
+			t.Fatalf("Get tenant home %q: %v", k, err)
 		}
 		snap[k] = bytes.Clone(v)
 	}

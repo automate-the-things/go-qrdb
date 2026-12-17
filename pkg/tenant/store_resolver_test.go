@@ -47,11 +47,7 @@ func newLocalHomedResolver(t *testing.T, shared kvstore.KVStore, reg *seal.Barri
 	if err != nil {
 		t.Fatalf("NewStoreResolver: %v", err)
 	}
-	homes, err := NewLocalHomes(reg)
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
-	}
-	resolver.(HomeRouter).SetHomeStoreSource(homes)
+	resolver.(HomeRouter).SetHomeStoreSource(newTestLocalHomes(t, reg))
 	return resolver
 }
 
@@ -242,13 +238,17 @@ func TestStoreResolver_ReusedIDResolvesItsNewBarrier(t *testing.T) {
 
 	const key = "__sys:users/id/reused"
 	require.NoError(t, second.Put(ctx, key, []byte("next tenant")))
-	inner, err := seal.NewTenantBarrierKVStore(reused)
+	opener := homeOpenerOf(reg)
+	home := opener.home(reused)
+	require.NotNil(t, home, "no home was opened over the new barrier")
+	got, err := home.Get(ctx, key)
 	require.NoError(t, err)
-	direct, err := kvstore.NewNamespacedKVStore(inner, HomeName+"/")
-	require.NoError(t, err)
-	got, err := direct.Get(ctx, key)
-	require.NoError(t, err)
-	assert.Equal(t, "next tenant", string(got), "the resolved store does not encrypt under the new barrier")
+	assert.Equal(t, "next tenant", string(got), "the resolved store does not write to the new barrier's home")
+	if old := opener.home(closed); old != nil {
+		stale, err := old.Get(ctx, key)
+		require.NoError(t, err)
+		assert.Nil(t, stale, "the closed barrier's home holds the new tenant's record")
+	}
 	again, err := resolver.Resolve(ctx, "secure")
 	require.NoError(t, err)
 	assert.Same(t, second, again, "the new barrier's home store is not cached")
