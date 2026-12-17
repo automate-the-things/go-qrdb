@@ -170,10 +170,12 @@ func (b *bookDouble) claimed() []initClaim {
 var _ BarrierInitBook = (*bookDouble)(nil)
 
 // newClaimService is a service whose barrier inits claim through book, with
-// tenantID created and its pre-registered shell removed.
+// tenantID created and its pre-registered shell removed. Its key provider
+// resolves the requested strategy by name whatever key reference an init
+// names (recordingKeyProvider).
 func newClaimService(t *testing.T, book *bookDouble, tenantID string) (*TenantService, *hookCapture) {
 	t.Helper()
-	svc, reg, hook := newHookService(t, WithBarrierInitBook(book))
+	svc, reg, hook := newHookService(t, WithBarrierInitBook(book), WithBarrierKeyProvider(&recordingKeyProvider{}))
 	if _, err := svc.CreateTenant(context.Background(), tenantID, tenantID, "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
