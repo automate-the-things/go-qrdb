@@ -201,7 +201,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	if err != nil {
 		return false
 	}
-	var opts []tenant.LocalHomesOption
+	opts := []tenant.LocalHomesOption{tenant.WithHomeIndexCheck(opener.checkHomeIndexes)}
 	if gate != nil {
 		opts = append(opts, tenant.WithHomeAdmission(gate))
 	}

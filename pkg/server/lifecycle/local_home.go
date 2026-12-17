@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -202,6 +203,15 @@ func (l *LocalTenantHomes) OpenHome(ctx context.Context, tb *seal.TenantBarrier)
 		return nil, err
 	}
 	return h.store, nil
+}
+
+// checkHomeIndexes is the tenant.HomeIndexCheck of the homes l opens: the
+// capability answer of their adapter's RegisterEntityIndexes
+// (kvStoreAdapter.checkEntityIndexes), given without opening a home. Every
+// home l opens is a guarded adapter over the home engine's index service,
+// so only the definitions themselves can be refused.
+func (l *LocalTenantHomes) checkHomeIndexes(entityType string, indexes []kvstore.EntityIndex) error {
+	return checkEntityIndexDefs(entityType, indexes)
 }
 
 // Open returns the home of tb's tenant open over tb, opening it when it is

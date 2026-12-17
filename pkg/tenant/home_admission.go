@@ -66,6 +66,25 @@ func WithHomeAdmission(admission HomeAdmission) LocalHomesOption {
 	return func(h *LocalHomes) { h.admission = admission }
 }
 
+// HomeIndexCheck reports, without creating or writing anything, whether a
+// home the HomeOpener opens can serve every index definition of
+// entityType. It answers with the typed error the home's own
+// RegisterEntityIndexes gives an unsupported definition
+// (kvstore.ErrIndexUnsupported), and nil when the home would take them.
+type HomeIndexCheck func(entityType string, indexes []kvstore.EntityIndex) error
+
+// WithHomeIndexCheck gives LocalHomes the capability check of the homes its
+// opener opens. Under an admission, RegisterEntityIndexes defers the
+// home's write of a declaration to the next admitted operation, so it
+// answers the capability at the call through check: a caller learns that
+// an index is unsupported where kvstore.KVStore says it does, at
+// registration, and an unsupported declaration is never recorded. Without
+// it, an unsupported declaration is reported by the admitted operation that
+// applies it.
+func WithHomeIndexCheck(check HomeIndexCheck) LocalHomesOption {
+	return func(h *LocalHomes) { h.indexCheck = check }
+}
+
 // admittedHomeStore is the home store LocalHomes returns. Each data
 // operation holds admission, when LocalHomes has one, for its whole duration,
 // a Scan's callbacks included, and runs against the home opened over the
@@ -200,8 +219,11 @@ func (s *admittedHomeStore) Exists(ctx context.Context, key string) (bool, error
 // record, so it needs no admission. Under an admission it declares the
 // indexes in memory only (homeIndexDecls): the home keeps its index list in
 // its own store, so the declaration reaches the home inside the next
-// admitted operation, and a fenced home is left unchanged; it fails only
-// when the tenant's barrier is no longer registered. Without an
+// admitted operation, and a fenced home is left unchanged. It still answers
+// the capability at the call (WithHomeIndexCheck): an unsupported
+// definition is refused with the home's own typed error and is not
+// recorded. It also fails when the tenant's barrier is no longer
+// registered. Without an
 // admission there is no fence, and the home takes the declaration at once.
 func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
 	if s.homes.admission != nil {
@@ -210,6 +232,13 @@ func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []k
 		// declare indexes on.
 		if _, err := s.homes.registry.GetTenant(s.tenantID); err != nil {
 			return err
+		}
+		// The capability is answered here, at the call, as the home's own
+		// registration answers it; only the write is deferred.
+		if check := s.homes.indexCheck; check != nil {
+			if err := check(entityType, indexes); err != nil {
+				return err
+			}
 		}
 		s.indexes.declare(entityType, indexes)
 		return nil
