@@ -2184,7 +2184,9 @@ func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.Decode
 
 // evaluateTxnCompare decides one compare at revision cur. A range compare
 // holds when every visible key in [key, range_end) satisfies it; an empty
-// range compares as one absent key (every field 0).
+// range compares as one absent key (every field 0). A range compare is
+// decided key by key: a key's value is read only for a value compare, the
+// first key that fails decides it, and no list of the range's keys is held.
 func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protocol.DecodedCompare) (bool, error) {
 	cmp := decodedCompareToService(dc)
 	if len(dc.RangeEnd) == 0 {
@@ -2194,19 +2196,30 @@ func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protoc
 		}
 		return mvcc.Evaluate(&cmp, kvResult), nil
 	}
-	kvs, err := visibleRange(s, batch, cur, dc.Key, dc.RangeEnd)
+	holds, seen := true, false
+	err := eachVisibleKey(s, batch, cur, dc.Key, dc.RangeEnd, cmp.Target == service.CompareValue, func(kvResult *service.KeyValue) bool {
+		seen = true
+		holds = mvcc.Evaluate(&cmp, kvResult)
+		return holds
+	})
 	if err != nil {
 		return false, err
 	}
-	if len(kvs) == 0 {
+	if !seen {
 		return mvcc.Evaluate(&cmp, nil), nil
 	}
-	for _, kvResult := range kvs {
-		if !mvcc.Evaluate(&cmp, kvResult) {
-			return false, nil
+	return holds, nil
+}
+
+// eachVisibleKey visits the keys of [key, end) at rev, as visibleRange reads
+// them, one at a time until visit returns false (mvcc.Store.EachInBatchAt).
+func eachVisibleKey(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
+	return s.EachInBatchAt(batch, rev, key, end, withValue, func(kv *service.KeyValue) bool {
+		if statemachine.IsReservedKey(kv.Key) || vector.IsForgedKey(kv.Key) {
+			return true
 		}
-	}
-	return true, nil
+		return visit(kv)
+	})
 }
 
 // visibleRange reads [key, end) at rev without the reserved and forged keys
