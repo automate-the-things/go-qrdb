@@ -1051,10 +1051,22 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		// A command asking for another text encoding (IndexTextEncodingChanged)
-		// rebuilds the index from its records, as a value-type change does.
-		if e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope)) && !IndexTextEncodingChanged(existing, opts) {
+		// A command asking for the ordered text encoding over an index stored
+		// at an older one (IndexTextEncodingUpgrade) rebuilds the index from
+		// its records, keeping its definition (IndexEncodingRebuildOptions):
+		// the field, uniqueness and case folding the original create chose.
+		// Any other rebuild keeps an ordered index ordered
+		// (IndexKeepTextEncoding).
+		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
+		if sameDefinition && !IndexTextEncodingUpgrade(existing, opts) {
 			return sm.Result{}, nil
+		}
+		if sameDefinition {
+			fieldName = e.indexFields[name]
+			opts = IndexEncodingRebuildOptions(existing, opts)
+			scope = e.indexScopes[name]
+		} else {
+			opts = IndexKeepTextEncoding(existing, true, opts)
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
 			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
@@ -1099,7 +1111,8 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// encoding; the clear below removes any written earlier.
 	cfg.EncodingVersion = index.NumericEncodingVersion
 	// Text entries are written in the encoding the command asks for, which
-	// it asks for only once every replica can (featuregate.IndexKeyOrder).
+	// it asks for only once every replica can (featuregate.IndexKeyOrder),
+	// or that the index it rebuilds already records.
 	cfg.TextEncoding = IndexCreateTextEncoding(opts)
 
 	log := e.logger
@@ -1396,6 +1409,13 @@ func (e *KVEngine) RegisterEntityType(entityType string, indexes []EntityIndex) 
 			Sparse:        def.Sparse,
 			CaseSensitive: def.CaseSensitive,
 			KeyPrefix:     entityScope,
+			// The registration clears and backfills the index from the
+			// stored records below, so its text entries are written in value
+			// order like every index built now: a lookup of "a" never
+			// matches "a:b" and range bounds fall in value order
+			// (go-qrdb#2601). The index is local to this engine, built and
+			// read here only, so no other member has to read the encoding.
+			TextEncoding: index.TextEncodingVersion,
 		}
 
 		idx, err := index.NewStoragePebbleIndex(e.stg, cfg, log)

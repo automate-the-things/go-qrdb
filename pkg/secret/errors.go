@@ -46,6 +46,12 @@ var errNullReference = errors.New("null is not a secret reference")
 // success but returns no SecretValue, which the SecretResolver contract forbids.
 var errNilResolvedValue = errors.New("resolver reported success with no value")
 
+// unexported sentinel that stands in for a resolver's own error in a
+// ReferenceOutcome. A resolver may put anything in its error, credential
+// material included, so ConfigProcessor keeps the original only in
+// ProcessResult.Errors.
+var errResolverDetailWithheld = errors.New("resolver error withheld from the outcome; ProcessResult.Errors holds it")
+
 // ErrNilSystemCredentialService is returned by a tenant-scoped
 // CredentialRetrieveFunc when no system credential service was supplied to
 // NewTenantScopedCredentialRetrieve: a system-scope request has no store to
@@ -111,6 +117,9 @@ type ResolutionFailedError struct {
 
 // Error implements the error interface.
 func (e *ResolutionFailedError) Error() string {
+	if e.Raw == "" {
+		return "secret: " + e.Scheme + ": resolution failed: " + e.Err.Error()
+	}
 	return "secret: " + e.Scheme + ": resolution failed for " + e.Raw + ": " + e.Err.Error()
 }
 
