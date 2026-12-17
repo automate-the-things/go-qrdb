@@ -16,6 +16,7 @@ package secret_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -148,8 +149,8 @@ func TestProcess_Outcomes_PlainStringsAndMaps(t *testing.T) {
 	if o := result.Outcomes[0]; o.Path != "Legacy" || o.State != secret.ReferenceResolved || o.Err != nil {
 		t.Errorf("Outcomes[0] = %+v, want Legacy resolved", o)
 	}
-	if o := result.Outcomes[1]; o.Path != "Extra[api]" || o.State != secret.ReferenceFailed || !isWithheldResolverFailure(o.Err, "broken") {
-		t.Errorf("Outcomes[1] = %+v, want Extra[api] failed by the broken resolver", o)
+	if o := result.Outcomes[1]; o.Path != "Extra[#0]" || o.State != secret.ReferenceFailed || !isWithheldResolverFailure(o.Err, "broken") {
+		t.Errorf("Outcomes[1] = %+v, want Extra[#0] failed by the broken resolver", o)
 	}
 	for i, o := range result.Outcomes {
 		if strings.Contains(fmt.Sprintf("%+v", o), vaultPlaintext) {
@@ -210,11 +211,11 @@ func TestProcess_Outcomes_EmptyProtectedTargetHasNone(t *testing.T) {
 	}
 	o := result.Outcomes[0]
 	var unwritable *secret.UnwritableTargetError
-	if o.Path != "Boxed[ref].S" || o.State != secret.ReferenceFailed || !errors.As(o.Err, &unwritable) {
-		t.Errorf("Outcomes[0] = %+v, want Boxed[ref].S failed with *UnwritableTargetError", o)
+	// "ref" is the second key in sorted order, so its entry is Boxed[#1].
+	if o.Path != "Boxed[#1].S" || o.State != secret.ReferenceFailed || !errors.As(o.Err, &unwritable) || unwritable.Path != "Boxed[#1].S" {
+		t.Errorf("Outcomes[0] = %+v, want Boxed[#1].S failed with *UnwritableTargetError", o)
 	}
 }
-
 
 // TestProcess_Outcomes_InlineProtectedTargetHasNone pins #2621: a protected
 // target holding an inline value — a bare password, a "literal://" secret or a
@@ -280,7 +281,7 @@ func TestProcess_Outcomes_InterfaceHeldReferenceIsSkipped(t *testing.T) {
 	}
 
 	// Each reference is reported as skipped; the non-reference is not.
-	want := []string{"Any", "Extra[api]"}
+	want := []string{"Any", "Extra[#0]"}
 	if len(result.Outcomes) != len(want) {
 		t.Fatalf("Outcomes = %+v, want %v skipped", result.Outcomes, want)
 	}
@@ -288,6 +289,95 @@ func TestProcess_Outcomes_InterfaceHeldReferenceIsSkipped(t *testing.T) {
 		o := result.Outcomes[i]
 		if o.Path != path || o.State != secret.ReferenceSkipped || o.Err != nil {
 			t.Errorf("Outcomes[%d] = %+v, want %q skipped with no Err", i, o, path)
+		}
+	}
+}
+
+// TestProcess_Outcomes_MapKeysNeverSerialized pins #2621: a map keyed by a
+// token must not disclose the token through Outcomes, whether the outcome is
+// skipped, failed or carries a walker error naming its path, and however the
+// outcomes are rendered or serialized. The aggregates keep their key paths.
+func TestProcess_Outcomes_MapKeysNeverSerialized(t *testing.T) {
+	const token = "tok-7c1e0a9b2d4f"
+	type config struct {
+		Any    map[string]any
+		Plain  map[string]string
+		Boxed  map[string]any
+		Nested map[string]map[string]string
+	}
+	cfg := &config{
+		Any:    map[string]any{token: vaultScheme + "any"},
+		Plain:  map[string]string{token: brokenScheme + "plain"},
+		Boxed:  map[string]any{token: boxedTarget{S: secret.SecretValue{Raw: vaultScheme + "boxed"}}},
+		Nested: map[string]map[string]string{token: {"inner": vaultScheme + "nested"}},
+	}
+	reg := newVaultRegistry()
+	reg.Register(brokenResolver{})
+
+	result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("err = %v, want ErrUnresolvedSecretURI (the boxed target is unwritable)", err)
+	}
+
+	want := map[string]secret.ReferenceState{
+		"Any[#0]":        secret.ReferenceSkipped,
+		"Plain[#0]":      secret.ReferenceFailed,
+		"Boxed[#0].S":    secret.ReferenceFailed,
+		"Nested[#0][#0]": secret.ReferenceResolved,
+	}
+	if len(result.Outcomes) != len(want) {
+		t.Fatalf("Outcomes = %+v, want %d", result.Outcomes, len(want))
+	}
+	for _, o := range result.Outcomes {
+		if st, ok := want[o.Path]; !ok || st != o.State {
+			t.Errorf("outcome %+v, want one of %v", o, want)
+		}
+	}
+
+	encoded, err := json.Marshal(result.Outcomes)
+	if err != nil {
+		t.Fatalf("json.Marshal(Outcomes): %v", err)
+	}
+	rendered := fmt.Sprintf("%s %+v %#v", encoded, result.Outcomes, result.Outcomes)
+	for _, o := range result.Outcomes {
+		if o.Err != nil {
+			rendered += " " + o.Err.Error()
+		}
+	}
+	if strings.Contains(rendered, token) {
+		t.Errorf("Outcomes disclose the map key: %s", rendered)
+	}
+
+	// The aggregates still name the entry by its key, as before.
+	for _, path := range []string{"Plain[" + token + "]", "Boxed[" + token + "].S"} {
+		found := false
+		for _, p := range result.Unresolved {
+			found = found || p == path
+		}
+		if !found {
+			t.Errorf("Unresolved = %v, want it to contain %q", result.Unresolved, path)
+		}
+	}
+}
+
+// TestProcess_Outcomes_MapEntryPathsFollowKeyOrder pins that a map entry's
+// outcome position is its key's place in sorted order, the same on every walk.
+func TestProcess_Outcomes_MapEntryPathsFollowKeyOrder(t *testing.T) {
+	type config struct{ Extra map[string]string }
+	for run := 0; run < 5; run++ {
+		cfg := &config{Extra: map[string]string{
+			"c": brokenScheme + "c", "a": vaultScheme + "a", "b": "plain",
+		}}
+		reg := newVaultRegistry()
+		reg.Register(brokenResolver{})
+		result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		got := fmt.Sprint(result.Outcomes[0].Path, result.Outcomes[0].State, " ", result.Outcomes[1].Path, result.Outcomes[1].State)
+		want := fmt.Sprint("Extra[#0]", secret.ReferenceResolved, " ", "Extra[#2]", secret.ReferenceFailed)
+		if len(result.Outcomes) != 2 || got != want {
+			t.Fatalf("run %d: Outcomes = %+v, want %s", run, result.Outcomes, want)
 		}
 	}
 }
@@ -369,7 +459,6 @@ func TestProcess_Outcomes_WithholdResolverErrors(t *testing.T) {
 		}
 	}
 }
-
 
 // categoryScheme is claimed by categoryResolver, which fails each reference
 // with the kind of error its name asks for, quoting categoryDetail every time.

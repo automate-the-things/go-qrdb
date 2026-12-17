@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 )
 
@@ -90,7 +91,11 @@ const (
 // carries the reference's resolved value.
 type ReferenceOutcome struct {
 	// Path is the dot-notation path of the field (e.g. "Database.Password",
-	// "Extra[api]"), as used in ProcessResult.Unresolved.
+	// "Extra[#0]"), as used in ProcessResult.Unresolved except that a map
+	// entry is named by its position, "[#n]", and never by its key: a
+	// configuration may key a map by a token, and an outcome is safe to log or
+	// serialize. n counts from 0 over the map's keys sorted by their printed
+	// form ("%v"), so the same map yields the same path on every walk.
 	Path string
 
 	// State is what became of the reference.
@@ -99,7 +104,8 @@ type ReferenceOutcome struct {
 	// Err is the error for this field when State is ReferenceFailed, and nil
 	// otherwise. It is safe to log or serialize: an error the walker raises
 	// itself (an *UnresolvableTargetError, *UnwritableTargetError or
-	// *ResolvedReadError) appears as recorded, while a resolver's failure
+	// *ResolvedReadError) appears as recorded with its path spelled as Path
+	// is, while a resolver's failure
 	// appears as a *ResolutionFailedError naming the resolver's scheme and
 	// wrapping only the category of the failure — an *InvalidSecretURIError
 	// for a malformed reference, a *SecretNotFoundError for a missing secret,
@@ -110,8 +116,59 @@ type ReferenceOutcome struct {
 }
 
 // addOutcome appends one field's outcome to the result.
-func (r *ProcessResult) addOutcome(path string, state ReferenceState, err error) {
-	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path, State: state, Err: outcomeError(err)})
+func (r *ProcessResult) addOutcome(path walkPath, state ReferenceState, err error) {
+	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path.outcome, State: state, Err: outcomeError(err, path.outcome)})
+}
+
+// walkPath is the path of the value the walk is at, in two spellings. full
+// names a map entry by its key and is what Unresolved, ProtectedUnresolved,
+// PlaintextSkipped and Errors record, as they always have. outcome names a map
+// entry by its position instead, "[#n]", and is what a ReferenceOutcome
+// carries: a configuration may key a map by a token, and an outcome is a
+// report a caller logs or serializes, so a key never appears in it.
+type walkPath struct {
+	full    string
+	outcome string
+}
+
+// field returns the path of the struct field name below w.
+func (w walkPath) field(name string) walkPath {
+	if w.full == "" {
+		return walkPath{full: name, outcome: name}
+	}
+	return walkPath{full: w.full + "." + name, outcome: w.outcome + "." + name}
+}
+
+// index returns the path of slice element i below w.
+func (w walkPath) index(i int) walkPath {
+	return walkPath{full: fmt.Sprintf("%s[%d]", w.full, i), outcome: fmt.Sprintf("%s[%d]", w.outcome, i)}
+}
+
+// entry returns the path of the map entry under key below w: the key itself
+// in full, and in outcome only ord, the key's position in sortedMapKeys.
+func (w walkPath) entry(key reflect.Value, ord int) walkPath {
+	return walkPath{full: fmt.Sprintf("%s[%v]", w.full, key.Interface()), outcome: fmt.Sprintf("%s[#%d]", w.outcome, ord)}
+}
+
+// sortedMapKeys returns the keys of map v ordered by their printed form, so a
+// map entry's position, and with it its outcome path, is the same on every
+// walk of the same map.
+func sortedMapKeys(v reflect.Value) []reflect.Value {
+	keys := v.MapKeys()
+	printed := make([]string, len(keys))
+	for i, k := range keys {
+		printed[i] = fmt.Sprintf("%v", k.Interface())
+	}
+	idx := make([]int, len(keys))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return printed[idx[a]] < printed[idx[b]] })
+	out := make([]reflect.Value, len(keys))
+	for i, j := range idx {
+		out[i] = keys[j]
+	}
+	return out
 }
 
 // outcomeError returns the per-field diagnostic an outcome carries for err. A
@@ -135,10 +192,21 @@ func (r *ProcessResult) addOutcome(path string, state ReferenceState, err error)
 //     a retry may succeed.
 //
 // Errors the walker raises itself carry only a path and the walker's own
-// causes, and pass through unchanged.
-func outcomeError(err error) error {
+// causes; they are carried with the path rewritten to outcomePath, the
+// field's outcome path, so a map key never reaches an outcome through them.
+func outcomeError(err error, outcomePath string) error {
+	var unresolvable *UnresolvableTargetError
+	var unwritable *UnwritableTargetError
+	var readErr *ResolvedReadError
 	var rfe *ResolutionFailedError
-	if !errors.As(err, &rfe) {
+	switch {
+	case errors.As(err, &unresolvable):
+		return &UnresolvableTargetError{Path: outcomePath}
+	case errors.As(err, &unwritable):
+		return &UnwritableTargetError{Path: outcomePath}
+	case errors.As(err, &readErr):
+		return &ResolvedReadError{Path: outcomePath, Err: readErr.Err}
+	case !errors.As(err, &rfe):
 		return err
 	}
 	return &ResolutionFailedError{Scheme: rfe.Scheme, Err: resolverFailureCategory(rfe.Err)}
@@ -263,7 +331,7 @@ func (p *ConfigProcessor) Process(ctx context.Context, cfgPtr any) (*ProcessResu
 		Errors:              make([]error, 0),
 		Outcomes:            make([]ReferenceOutcome, 0),
 	}
-	p.processValue(ctx, elem, "", result, 0)
+	p.processValue(ctx, elem, walkPath{}, result, 0)
 
 	// A protected target that did not resolve fails the call whatever the
 	// options say. Choosing the type IS the request to fail closed on it, and a
@@ -288,9 +356,9 @@ const maxWalkDepth = 64
 // processValue dispatches to the type-appropriate handler. depth is the current
 // recursion depth; when it exceeds maxWalkDepth the walk records an error and
 // stops descending, guarding against cyclic config graphs.
-func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
+func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
 	if depth > maxWalkDepth {
-		result.Errors = append(result.Errors, &MaxDepthExceededError{Path: path})
+		result.Errors = append(result.Errors, &MaxDepthExceededError{Path: path.full})
 		return
 	}
 	// A SecretValue is a protected leaf, resolved into its own enclave and
@@ -339,7 +407,7 @@ func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, pat
 // where it sits: it is resolved through an addressable copy that is assigned
 // back when the interface itself is settable, and recorded as unresolved when
 // it is not. Every other dynamic type is walked exactly as before.
-func (p *ConfigProcessor) processInterface(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
+func (p *ConfigProcessor) processInterface(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
 	elem := v.Elem()
 	if elem.Type() != secretValueType {
 		p.processValue(ctx, elem, path, result, depth+1)
@@ -364,7 +432,7 @@ func (p *ConfigProcessor) processInterface(ctx context.Context, v reflect.Value,
 // is precisely what the target exists to prevent — and an empty value or an
 // unclaimed scheme means no secret arrives at all. None of those can be
 // honoured, so none of them is passed over in silence.
-func (p *ConfigProcessor) resolvableTarget(raw, path string, result *ProcessResult) bool {
+func (p *ConfigProcessor) resolvableTarget(raw string, path walkPath, result *ProcessResult) bool {
 	if p.holdsReference(raw) {
 		return true
 	}
@@ -373,7 +441,7 @@ func (p *ConfigProcessor) resolvableTarget(raw, path string, result *ProcessResu
 	// no resolver claims — so the per-reference outcome report has nothing to
 	// list. An outcome for it would add a field that held only an inline value
 	// to the reference inventory.
-	recordProtectedAggregates(path, &UnresolvableTargetError{Path: path}, result)
+	recordProtectedAggregates(path, &UnresolvableTargetError{Path: path.full}, result)
 	return false
 }
 
@@ -387,7 +455,7 @@ func (p *ConfigProcessor) holdsReference(raw string) bool {
 // recordUnwritableTarget reports a protected target the walk can reach but
 // cannot write to, so a fail-closed boot sees it instead of silently accepting
 // a config whose secret was never resolved.
-func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, result *ProcessResult) {
+func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path walkPath, result *ProcessResult) {
 	if !v.CanInterface() {
 		return
 	}
@@ -395,7 +463,7 @@ func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, r
 	if !ok {
 		return
 	}
-	err := &UnwritableTargetError{Path: path}
+	err := &UnwritableTargetError{Path: path.full}
 	if !p.holdsReference(sv.Raw) {
 		recordProtectedAggregates(path, err, result)
 		return
@@ -404,7 +472,7 @@ func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, r
 }
 
 // processStruct iterates over exported struct fields and recurses into each.
-func (p *ConfigProcessor) processStruct(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
+func (p *ConfigProcessor) processStruct(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
 	t := v.Type()
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Field(i)
@@ -412,32 +480,26 @@ func (p *ConfigProcessor) processStruct(ctx context.Context, v reflect.Value, pa
 		if !ft.IsExported() {
 			continue
 		}
-		fieldPath := ft.Name
-		if path != "" {
-			fieldPath = path + "." + ft.Name
-		}
-		p.processValue(ctx, field, fieldPath, result, depth+1)
+		p.processValue(ctx, field, path.field(ft.Name), result, depth+1)
 	}
 }
 
 // processSlice iterates over slice elements.
-func (p *ConfigProcessor) processSlice(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
+func (p *ConfigProcessor) processSlice(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
 	for i := 0; i < v.Len(); i++ {
-		p.processValue(ctx, v.Index(i), fmt.Sprintf("%s[%d]", path, i), result, depth+1)
+		p.processValue(ctx, v.Index(i), path.index(i), result, depth+1)
 	}
 }
 
-// processMap iterates map key-value pairs. String map values are resolved and
+// processMap iterates map key-value pairs in sortedMapKeys order. String map values are resolved and
 // written back via SetMapIndex because map values are not addressable. Struct
 // map values — including a SecretValue target — are processed via an
 // addressable copy that is then stored back. Other value kinds are recursed
 // into directly.
-func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
-	iter := v.MapRange()
-	for iter.Next() {
-		key := iter.Key()
-		val := iter.Value()
-		keyPath := fmt.Sprintf("%s[%v]", path, key.Interface())
+func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
+	for ord, key := range sortedMapKeys(v) {
+		val := v.MapIndex(key)
+		keyPath := path.entry(key, ord)
 
 		switch val.Kind() {
 		case reflect.String:
@@ -446,15 +508,15 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 				continue
 			}
 			if p.noPlaintextStrings {
-				result.PlaintextSkipped = append(result.PlaintextSkipped, keyPath)
-				result.Unresolved = append(result.Unresolved, keyPath)
+				result.PlaintextSkipped = append(result.PlaintextSkipped, keyPath.full)
+				result.Unresolved = append(result.Unresolved, keyPath.full)
 				result.addOutcome(keyPath, ReferenceSkipped, nil)
 				continue
 			}
 			sv, err := p.registry.Resolve(ctx, raw)
 			if err != nil {
 				result.Errors = append(result.Errors, err)
-				result.Unresolved = append(result.Unresolved, keyPath)
+				result.Unresolved = append(result.Unresolved, keyPath.full)
 				result.addOutcome(keyPath, ReferenceFailed, err)
 				continue
 			}
@@ -515,7 +577,7 @@ var secretValueType = reflect.TypeOf(SecretValue{})
 // enclave into — is recorded rather than skipped, and so is one that holds
 // nothing resolvable. Silence is reserved for the nil pointer, which is how an
 // optional secret is spelled.
-func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Value, path string, result *ProcessResult) {
+func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult) {
 	if !v.CanAddr() || !v.CanInterface() {
 		p.recordUnwritableTarget(v, path, result)
 		return
@@ -547,7 +609,7 @@ func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Valu
 // resolved. Every such target lands in Unresolved and in ProtectedUnresolved,
 // which is what makes Process return an error whether or not the caller asked
 // for WithFailClosed.
-func (p *ConfigProcessor) recordProtectedFailure(path string, err error, result *ProcessResult) {
+func (p *ConfigProcessor) recordProtectedFailure(path walkPath, err error, result *ProcessResult) {
 	recordProtectedAggregates(path, err, result)
 	result.addOutcome(path, ReferenceFailed, err)
 }
@@ -556,17 +618,17 @@ func (p *ConfigProcessor) recordProtectedFailure(path string, err error, result 
 // in Errors, Unresolved and ProtectedUnresolved without adding an outcome. It
 // is used on its own for a target that held no reference at all: the target
 // still fails closed, but an outcome reports a reference and there is none.
-func recordProtectedAggregates(path string, err error, result *ProcessResult) {
+func recordProtectedAggregates(path walkPath, err error, result *ProcessResult) {
 	result.Errors = append(result.Errors, err)
-	result.Unresolved = append(result.Unresolved, path)
-	result.ProtectedUnresolved = append(result.ProtectedUnresolved, path)
+	result.Unresolved = append(result.Unresolved, path.full)
+	result.ProtectedUnresolved = append(result.ProtectedUnresolved, path.full)
 }
 
 // processString resolves a settable string field in place when it contains a
 // known-scheme secret URI. A non-settable string holding one is left alone and
 // reported as a ReferenceSkipped outcome only. Under
 // WithNoPlaintextStrings the field is recorded and left untouched instead.
-func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, path string, result *ProcessResult) {
+func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult) {
 	raw := v.String()
 	if raw == "" || !p.registry.IsSecretURI(raw) {
 		return
@@ -581,15 +643,15 @@ func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, pa
 		return
 	}
 	if p.noPlaintextStrings {
-		result.PlaintextSkipped = append(result.PlaintextSkipped, path)
-		result.Unresolved = append(result.Unresolved, path)
+		result.PlaintextSkipped = append(result.PlaintextSkipped, path.full)
+		result.Unresolved = append(result.Unresolved, path.full)
 		result.addOutcome(path, ReferenceSkipped, nil)
 		return
 	}
 	sv, err := p.registry.Resolve(ctx, raw)
 	if err != nil {
 		result.Errors = append(result.Errors, err)
-		result.Unresolved = append(result.Unresolved, path)
+		result.Unresolved = append(result.Unresolved, path.full)
 		result.addOutcome(path, ReferenceFailed, err)
 		return
 	}
@@ -609,13 +671,13 @@ func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, pa
 // reference. Writing "" there instead would erase the reference and count an
 // empty credential as resolved, indistinguishable from a secret that is
 // legitimately empty.
-func (p *ConfigProcessor) readResolved(ctx context.Context, sv *SecretValue, path string, result *ProcessResult) (string, bool) {
+func (p *ConfigProcessor) readResolved(ctx context.Context, sv *SecretValue, path walkPath, result *ProcessResult) (string, bool) {
 	defer sv.Clear()
 	plain, err := sv.readString(ctx)
 	if err != nil {
-		readErr := &ResolvedReadError{Path: path, Err: err}
+		readErr := &ResolvedReadError{Path: path.full, Err: err}
 		result.Errors = append(result.Errors, readErr)
-		result.Unresolved = append(result.Unresolved, path)
+		result.Unresolved = append(result.Unresolved, path.full)
 		result.addOutcome(path, ReferenceFailed, readErr)
 		return "", false
 	}
