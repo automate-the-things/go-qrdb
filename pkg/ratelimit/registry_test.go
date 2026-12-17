@@ -222,3 +222,20 @@ func TestMethodRuleErrors_NameTheMethodAndPermission(t *testing.T) {
 		t.Fatalf("BuiltinMethodRuleError = %q, want the method and permission named", builtin)
 	}
 }
+
+func TestUnauthenticatedMethodRuleError_NamesTheMethodAndDisabledAuth(t *testing.T) {
+	msg := (&UnauthenticatedMethodRuleError{Method: "/acme.v1.S/M"}).Error()
+	if !strings.Contains(msg, "/acme.v1.S/M") {
+		t.Fatalf("UnauthenticatedMethodRuleError = %q, want the method named", msg)
+	}
+	if !strings.Contains(msg, "authentication is disabled") {
+		t.Fatalf("UnauthenticatedMethodRuleError = %q, want it to say authentication is disabled", msg)
+	}
+}
+
+func TestBuiltinMethodRuleError_ServiceThrottledSaysNoRuleApplies(t *testing.T) {
+	msg := (&BuiltinMethodRuleError{Method: "/qrdb.v1.QRDBService/RedeemInvitation", ServiceThrottled: true}).Error()
+	if !strings.Contains(msg, "/qrdb.v1.QRDBService/RedeemInvitation") || !strings.Contains(msg, "its own service throttles") {
+		t.Fatalf("BuiltinMethodRuleError = %q, want the method named and the service throttle said", msg)
+	}
+}
