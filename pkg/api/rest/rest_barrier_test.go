@@ -719,6 +719,41 @@ func TestBarrierHandlers_ShamirInitialize_ServiceError(t *testing.T) {
 	}
 }
 
+
+// TestBarrierHandlers_SystemInitRefused_IsConflict pins what qrdbd answers
+// a client that brings the system barrier up through POST
+// /v1/barrier/initialize or /v1/barrier/shamir/initialize (go-qrdb#2109):
+// the ceremony-built service refuses with *SystemBarrierInitRefusedError,
+// which REST answers 409 with a message naming "qrdb init", the only
+// system bootstrap (docs/barrier-seal/api.md).
+func TestBarrierHandlers_SystemInitRefused_IsConflict(t *testing.T) {
+	svc := &mockBarrierService{
+		initializeFn: func(_ context.Context, _ []byte) error {
+			return &service.SystemBarrierInitRefusedError{}
+		},
+		initializeShamirFn: func(_ context.Context, _, _ int, _ seal.FactorPolicy) (*service.ShamirInitInfo, error) {
+			return nil, &service.SystemBarrierInitRefusedError{}
+		},
+	}
+	srv := newBarrierTestServer(t, svc)
+	cases := []struct{ path, body string }{
+		{"/v1/barrier/initialize", `{"secret":"cw=="}`},
+		{"/v1/barrier/shamir/initialize", `{"threshold":2,"total_shares":3}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
+			assertStatus(t, rec, http.StatusConflict)
+			if !strings.Contains(rec.Body.String(), "qrdb init") {
+				t.Fatalf("body %q does not name the ceremony bootstrap \"qrdb init\"", rec.Body.String())
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Shamir: ListShares (via dispatch path fallback)
 // ---------------------------------------------------------------------------
