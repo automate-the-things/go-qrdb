@@ -3110,7 +3110,7 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 		// encoding, which only a recorded create builds, is withdrawn when
 		// the recovered catalog no longer records it, whatever form of
 		// create built it: the snapshot was taken after a drop of it.
-		if recorded[name] || !(s.indexCatalogued[name] || index.TextEncodingOf(idx) == index.TextEncodingVersion) {
+		if recorded[name] || (!s.indexCatalogued[name] && index.TextEncodingOf(idx) != index.TextEncodingVersion) {
 			continue
 		}
 		_ = idx.Close()
