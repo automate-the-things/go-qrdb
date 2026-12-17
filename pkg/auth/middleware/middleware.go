@@ -1352,13 +1352,7 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	// A decision Admit is making names the method and the transport it was
 	// called on, so the trail says which operation was refused, not only
 	// which permission it is served under.
-	if call, ok := admittedCall(ctx); ok {
-		if delegationMeta == nil {
-			delegationMeta = make(map[string]string, 2)
-		}
-		delegationMeta[admitMethodAuditKey] = call.Method
-		delegationMeta[admitTransportAuditKey] = string(call.Transport)
-	}
+	delegationMeta = withAdmittedCallMetadata(ctx, delegationMeta)
 
 	entry := &audit.Entry{
 		Timestamp: time.Now().UTC(),
@@ -1393,6 +1387,24 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 		return nil
 	}
 	return &audit.GateError{Component: authorizeComponent, Err: auditErr}
+}
+
+// withAdmittedCallMetadata adds, to meta, the method and transport of the call
+// Admit is deciding, when ctx carries one, so every record a decision writes
+// (auth.authorize and auth.peer_attestation alike) names the operation and
+// not only its permission (#2612). meta may be nil; the result is nil only
+// when meta was nil and ctx carries no admitted call.
+func withAdmittedCallMetadata(ctx context.Context, meta map[string]string) map[string]string {
+	call, ok := admittedCall(ctx)
+	if !ok {
+		return meta
+	}
+	if meta == nil {
+		meta = make(map[string]string, 2)
+	}
+	meta[admitMethodAuditKey] = call.Method
+	meta[admitTransportAuditKey] = string(call.Transport)
+	return meta
 }
 
 // AuditCeremonyRefusal records the refusal of method to a tenant service
