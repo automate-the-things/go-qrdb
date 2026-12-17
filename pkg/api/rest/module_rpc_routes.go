@@ -1,28 +1,26 @@
-// Copyright 2026 Jeremy Hahn
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-// http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 package rest
 
+// REST routes derived from a module's gRPC registration (SPEC row
+// module-rest-derivation, #2355). A module that registers no REST route of
+// its own through RegisterHTTP is reached over REST through its
+// RegisterGRPC registration: every unary method gets the routes
+// deriveModuleRESTBindings derives from its google.api.http annotation, or
+// its default route, registered through the same permission-recording
+// helpers the module's own routes would use, under the method's
+// (qrdb.v1.permission) proto option.
+
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 
-	"github.com/go-chi/chi/v5"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -30,98 +28,346 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
+	"github.com/jeremyhahn/go-qrdb/internal/publicpath"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
-// ModuleMethodDescriptorError is the construction-time refusal of a module
-// unary method the REST server cannot derive a route for: its method
-// descriptor is not in the protobuf registry (so there is no request message
-// to transcode into and no permission option to read), or it carries no
-// (qrdb.v1.permission) option and the module does not declare it public.
-// NewServer panics with it, as the QUIC and MCP transports refuse the same
-// method: no derived route is ever served without a permission.
-type ModuleMethodDescriptorError struct {
-	Module     string
-	FullMethod string
-	Reason     string
+// moduleServiceCapture is the grpc.ServiceRegistrar the REST server hands a
+// module's RegisterGRPC: it records each service and its implementation.
+type moduleServiceCapture struct {
+	services []moduleCapturedService
 }
 
-func (e *ModuleMethodDescriptorError) Error() string {
-	return fmt.Sprintf("rest: module %q method %s: %s", e.Module, e.FullMethod, e.Reason)
+type moduleCapturedService struct {
+	desc *grpc.ServiceDesc
+	impl any
 }
 
-// ModuleMethodResponseTypeError reports a module method handler that
-// returned a value that is not a protobuf message: the module's
-// grpc.ServiceDesc does not match its generated code.
-type ModuleMethodResponseTypeError struct {
-	FullMethod string
+// RegisterService implements grpc.ServiceRegistrar.
+func (c *moduleServiceCapture) RegisterService(desc *grpc.ServiceDesc, impl any) {
+	c.services = append(c.services, moduleCapturedService{desc: desc, impl: impl})
 }
 
-func (e *ModuleMethodResponseTypeError) Error() string {
-	return "rest: module method " + e.FullMethod + ": response is not a protobuf message"
-}
-
-// ModuleMethodRequestTypeError reports a module method handler that asked
-// the derived route to decode its request into a value that is not a
-// protobuf message.
-type ModuleMethodRequestTypeError struct {
-	FullMethod string
-}
-
-func (e *ModuleMethodRequestTypeError) Error() string {
-	return "rest: module method " + e.FullMethod + ": request is not a protobuf message"
-}
-
-// ModuleMethodCallError is a module method's own refusal, answered on its
-// derived route. A gRPC status the handler returned decides the HTTP status
-// through the status's class (moduleGRPCCodeClass), as the other transports
-// render the same refusal; any other error is classified as every REST
-// handler's is.
-type ModuleMethodCallError struct {
-	FullMethod string
-	Err        error
-}
-
-func (e *ModuleMethodCallError) Error() string {
-	if st, ok := status.FromError(e.Err); ok && st.Code() != codes.Unknown {
-		return "module method " + e.FullMethod + ": " + st.Message()
+// registerModuleRPCRoutes registers the derived REST routes of every unary
+// method m registers through RegisterGRPC. routeFn is the permission-
+// recording helper the module's own Handle routes go through (with the
+// module's auth fallback attached). A method the module declares public
+// (apimodule.GRPCPublicMethodLister) is registered public, as on gRPC and
+// QUIC. A method with neither a (qrdb.v1.permission) option nor a public
+// declaration gets no route: REST cannot authorize it, and gRPC denies it.
+// A service whose descriptor is not in the protobuf registry, or a rule
+// that cannot be served, fails construction with *ModuleHTTPRuleError, and
+// so, once the built-ins have registered, does a route that overlaps a
+// built-in or exempt path (assertNoDerivedRouteOverlaps).
+func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func(method, pattern string, perm permission.Permission, h http.HandlerFunc)) {
+	capture := &moduleServiceCapture{}
+	m.RegisterGRPC(capture)
+	var public []string
+	if lister, ok := m.(apimodule.GRPCPublicMethodLister); ok {
+		public = lister.PublicGRPCMethods()
 	}
-	return "module method " + e.FullMethod + ": " + e.Err.Error()
-}
-
-func (e *ModuleMethodCallError) Unwrap() error { return e.Err }
-
-// ErrorClass classes the refusal by its gRPC status code, or by the class
-// of the cause when it carries no status.
-func (e *ModuleMethodCallError) ErrorClass() errclass.Class {
-	if st, ok := status.FromError(e.Err); ok && st.Code() != codes.Unknown {
-		if c, known := moduleGRPCCodeClass[st.Code()]; known {
-			return c
+	for _, svc := range capture.services {
+		desc, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(svc.desc.ServiceName))
+		sd, ok := desc.(protoreflect.ServiceDescriptor)
+		if err != nil || !ok {
+			panic(&ModuleHTTPRuleError{FullMethod: "/" + svc.desc.ServiceName,
+				Reason: "the service's descriptor is not in the protobuf registry, so no REST route can be derived"})
 		}
-		return errclass.Unclassified
+		for _, gm := range svc.desc.Methods {
+			fullMethod := "/" + svc.desc.ServiceName + "/" + gm.MethodName
+			md := sd.Methods().ByName(protoreflect.Name(gm.MethodName))
+			if md == nil {
+				panic(&ModuleHTTPRuleError{FullMethod: fullMethod, Reason: "the method is not in its service's descriptor"})
+			}
+			bindings, err := deriveModuleRESTBindings(md)
+			if err != nil {
+				panic(err)
+			}
+			isPublic := slices.Contains(public, fullMethod)
+			perm, found := authmw.LookupGRPCFromDescriptor(fullMethod)
+			if !isPublic && !found {
+				slog.Warn("rest: module method has no (qrdb.v1.permission) option and is not public; no REST route derived",
+					"module", m.Name(), "method", fullMethod)
+				continue
+			}
+			for _, b := range bindings {
+				s.derivedRoutes = append(s.derivedRoutes, derivedModuleRoute{module: m.Name(), binding: b})
+				h := moduleRPCHandler(b, svc.impl, gm)
+				if isPublic {
+					s.public(b.HTTPMethod, b.Pattern, h)
+					continue
+				}
+				routeFn(b.HTTPMethod, b.Pattern, perm, h)
+			}
+		}
 	}
-	return errclass.Classify(e.Err)
 }
 
-// ErrorClass reports a request that does not fit its route's rule: the
-// caller's input is wrong, so it is a 400.
-func (e *ModuleRESTRequestError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
+// derivedModuleRoute is one REST route registerModuleRPCRoutes derived, and
+// the module it was derived for.
+type derivedModuleRoute struct {
+	module  string
+	binding moduleRESTBinding
+}
 
-var (
-	_ errclass.Classed = (*ModuleMethodCallError)(nil)
-	_ errclass.Classed = (*ModuleRESTRequestError)(nil)
+// reservedRoutePath is a path pattern no derived module route may overlap,
+// and what it is, for the construction error.
+type reservedRoutePath struct {
+	pattern string
+	what    string
+}
+
+// assertNoDerivedRouteOverlaps refuses, with *ModuleHTTPRuleError, a derived
+// module route whose pattern can match a request path that something other
+// than the route's own registration authenticates or authorizes
+// (go-qrdb#2477):
+//
+//   - a pre-authentication path (publicpath): RESTMiddleware exempts it from
+//     authentication on every method before it looks the route up, so a
+//     module method on another verb of it would run anonymously;
+//   - a sealed-window or awaiting-admin-credential allowlist entry: those
+//     gates dispatch an allowlisted request straight to the router;
+//   - the path of any built-in route, enabled or not: routeIf and publicIf
+//     record a disabled built-in in the permission matcher but not in the
+//     router, so where a derived template overlaps it the matcher would
+//     authorize a request by the built-in's declaration (public, for a
+//     disabled invitation redemption) while the router serves the module.
+//
+// Every list is checked on every method, and the overlap is decided by
+// routePatternsOverlap. The built-ins register after the modules, so this
+// runs once construction has registered them all.
+func (s *Server) assertNoDerivedRouteOverlaps() {
+	if len(s.derivedRoutes) == 0 {
+		return
+	}
+	var reserved []reservedRoutePath
+	for _, p := range publicpath.Paths() {
+		reserved = append(reserved, reservedRoutePath{pattern: p, what: "the pre-authentication path " + p})
+	}
+	for _, e := range SealedWindowAllowlist {
+		reserved = append(reserved, reservedRoutePath{pattern: allowlistEntryPattern(e), what: fmt.Sprintf("the sealed-window allowlist entry %q", e)})
+	}
+	for _, e := range AwaitingAdminCredentialAllowlist {
+		reserved = append(reserved, reservedRoutePath{pattern: allowlistEntryPattern(e), what: fmt.Sprintf("the awaiting-admin-credential allowlist entry %q", e)})
+	}
+	builtins := make([]string, 0, len(s.routeOwners))
+	for key, owner := range s.routeOwners {
+		if owner == builtinRouteOwner {
+			builtins = append(builtins, key)
+		}
+	}
+	sort.Strings(builtins)
+	for _, key := range builtins {
+		_, pattern, _ := strings.Cut(key, " ")
+		reserved = append(reserved, reservedRoutePath{pattern: pattern, what: "the built-in route " + key})
+	}
+	for _, d := range s.derivedRoutes {
+		var overlaps []string
+		for _, r := range reserved {
+			if routePatternsOverlap(d.binding.Pattern, r.pattern) {
+				overlaps = append(overlaps, r.what)
+			}
+		}
+		if len(overlaps) > 0 {
+			panic(&ModuleHTTPRuleError{
+				FullMethod: d.binding.FullMethod,
+				Template:   d.binding.Template,
+				Reason: fmt.Sprintf("module %s's route %s %s overlaps %s; a path that matches both could take its authentication exemption or authorization",
+					d.module, d.binding.HTTPMethod, d.binding.Pattern, strings.Join(overlaps, ", ")),
+			})
+		}
+	}
+}
+
+// allowlistEntryPattern is the path pattern of a sealedwindow REST allowlist
+// entry: its method qualifier, if any, is dropped (the overlap check covers
+// every method), and a prefix entry ("/a/") becomes a catch-all ("/a/*").
+func allowlistEntryPattern(entry string) string {
+	if _, path, qualified := strings.Cut(entry, " "); qualified {
+		entry = path
+	}
+	if strings.HasSuffix(entry, "/") {
+		return entry + "*"
+	}
+	return entry
+}
+
+// routeSegmentKind classifies one segment of a route pattern.
+type routeSegmentKind int
+
+const (
+	// routeSegmentLiteral matches exactly its text.
+	routeSegmentLiteral routeSegmentKind = iota
+	// routeSegmentVariable ({name}, {name:regexp}, {p0}:verb) matches any
+	// single segment.
+	routeSegmentVariable
+	// routeSegmentRest (*, **, or a segment with a trailing *) matches the
+	// remainder of the path, any number of segments.
+	routeSegmentRest
 )
 
-// moduleGRPCCodeClass is the class of each gRPC status code a module
-// handler may return: the inverse of the gRPC transport's class-to-code
-// table, so a module refusal answers REST with the status a built-in
-// refusal of the same class answers.
-var moduleGRPCCodeClass = map[codes.Code]errclass.Class{
+type routeSegment struct {
+	kind    routeSegmentKind
+	literal string
+	// prefix and suffix are the literal text a variable segment requires
+	// before its first and after its last variable, as in "{id}:cancel".
+	prefix, suffix string
+}
+
+// routePatternsOverlap reports whether a single concrete request path can
+// match both route patterns a and b. The patterns are compared segment by
+// segment: a variable segment matches any single segment and a rest segment
+// matches the remainder, so "/v1/{a}/x" overlaps "/v1/invitations/x" and
+// "/v1/{a}/x" overlaps "/v1/b/{c}". The answer errs towards overlap: a
+// segment that mixes text and a variable counts as a variable.
+func routePatternsOverlap(a, b string) bool {
+	as, bs := routePatternSegments(a), routePatternSegments(b)
+	for len(as) > 0 && len(bs) > 0 {
+		if as[0].kind == routeSegmentRest || bs[0].kind == routeSegmentRest {
+			return true
+		}
+		if !routeSegmentsOverlap(as[0], bs[0]) {
+			return false
+		}
+		as, bs = as[1:], bs[1:]
+	}
+	if len(as) == len(bs) {
+		return true
+	}
+	left := as
+	if len(left) == 0 {
+		left = bs
+	}
+	return left[0].kind == routeSegmentRest
+}
+
+// routeSegmentsOverlap reports whether one concrete path segment can match
+// both segments a and b. A variable segment matches only a segment carrying
+// its literal prefix and suffix, so "{id}:cancel" never matches "health".
+func routeSegmentsOverlap(a, b routeSegment) bool {
+	switch {
+	case a.kind == routeSegmentLiteral && b.kind == routeSegmentLiteral:
+		return a.literal == b.literal
+	case a.kind == routeSegmentLiteral:
+		a, b = b, a
+		fallthrough
+	case b.kind == routeSegmentLiteral:
+		return len(b.literal) >= len(a.prefix)+len(a.suffix) &&
+			strings.HasPrefix(b.literal, a.prefix) && strings.HasSuffix(b.literal, a.suffix)
+	}
+	return (strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix)) &&
+		(strings.HasSuffix(a.suffix, b.suffix) || strings.HasSuffix(b.suffix, a.suffix))
+}
+
+// routePatternSegments splits a route pattern into its segments, without
+// splitting inside a {variable} (whose regexp may contain a slash).
+func routePatternSegments(pattern string) []routeSegment {
+	pattern = strings.TrimPrefix(pattern, "/")
+	var parts []string
+	depth, start := 0, 0
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+			}
+		case '/':
+			if depth == 0 {
+				parts = append(parts, pattern[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, pattern[start:])
+	segs := make([]routeSegment, 0, len(parts))
+	for _, p := range parts {
+		i, j := strings.IndexByte(p, '{'), strings.LastIndexByte(p, '}')
+		switch {
+		case strings.HasSuffix(p, "*"):
+			segs = append(segs, routeSegment{kind: routeSegmentRest})
+		case i >= 0 && j > i:
+			segs = append(segs, routeSegment{kind: routeSegmentVariable,
+				prefix: p[:i], suffix: p[j+1:]})
+		default:
+			segs = append(segs, routeSegment{kind: routeSegmentLiteral, literal: p})
+		}
+	}
+	return segs
+}
+
+// moduleRPCHandler serves one derived route: it transcodes the request into
+// the method's request message, calls the module's implementation (the
+// REST middleware has already authenticated and authorized the request, so
+// no interceptor runs) and writes the response, or its response_body field,
+// as JSON. A request that does not fit the rule never reaches the
+// implementation; it, and an error the implementation returns, are answered
+// with the status mapHTTPError gives the error's class.
+func moduleRPCHandler(b moduleRESTBinding, impl any, gm grpc.MethodDesc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var reqErr error
+		dec := func(v any) error {
+			msg, ok := v.(proto.Message)
+			if !ok {
+				reqErr = &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "message",
+					Err: fmt.Errorf("request type %T is not a protobuf message", v)}
+				return reqErr
+			}
+			reqErr = b.readRequest(r, msg)
+			return reqErr
+		}
+		out, err := gm.Handler(impl, r.Context(), dec, nil)
+		if reqErr != nil {
+			// The request error declares its class (TooLarge for a body over
+			// the bound, InvalidArgument otherwise), so the mapper answers
+			// 413 or 400.
+			writeErrorJSON(w, mapHTTPError(reqErr), reqErr)
+			return
+		}
+		if err != nil {
+			writeModuleRPCError(w, err)
+			return
+		}
+		msg, ok := out.(proto.Message)
+		if !ok {
+			writeErrorJSON(w, http.StatusInternalServerError, fmt.Errorf("module method %s: response type %T is not a protobuf message", b.FullMethod, out))
+			return
+		}
+		body, err := b.encodeResponse(msg)
+		if err != nil {
+			writeErrorJSON(w, mapHTTPError(err), err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write(body); err != nil {
+			slog.Debug("rest: write module response", "method", b.FullMethod, "error", err)
+		}
+	}
+}
+
+// ErrorClass reports a request that does not fit the method's rule: a body
+// over the server's byte bound is TooLarge (the caller can send less), any
+// other part that cannot be read or decoded is InvalidArgument.
+func (e *ModuleRESTRequestError) ErrorClass() errclass.Class {
+	var tooLarge *http.MaxBytesError
+	if errors.As(e.Err, &tooLarge) {
+		return errclass.TooLarge
+	}
+	return errclass.InvalidArgument
+}
+
+// moduleClassByGRPCCode reads a module's gRPC status code as the class of
+// failure it names, so a status-only error renders through the same
+// class-to-status table as every other REST answer (OutOfRange is 416,
+// FailedPrecondition 409). Unknown, and any code not listed, is
+// Unclassified.
+var moduleClassByGRPCCode = map[codes.Code]errclass.Class{
 	codes.Canceled:           errclass.Canceled,
-	codes.Unknown:            errclass.Unclassified,
 	codes.InvalidArgument:    errclass.InvalidArgument,
 	codes.DeadlineExceeded:   errclass.DeadlineExceeded,
 	codes.NotFound:           errclass.NotFound,
@@ -138,169 +384,43 @@ var moduleGRPCCodeClass = map[codes.Code]errclass.Class{
 	codes.Unauthenticated:    errclass.Unauthenticated,
 }
 
-// registerModuleRPCRoutes derives the REST routes of every unary method of
-// every gRPC service m registers through RegisterGRPC: the routes its
-// google.api.http rule names, or POST /<package.Service>/<Method> without
-// one (deriveModuleRESTBindings). Each route is registered through route
-// (the server's permission-recording helper, with the module's auth
-// fallback when it has one) under the method's (qrdb.v1.permission)
-// option, the one declaration the gRPC, unix, QUIC and MCP transports
-// authorize the method against, or through s.public for a method the
-// module declares public. NewServer calls it after m.RegisterHTTP: a route
-// the module registered by hand on the same method and pattern is the
-// module's REST code for that method and stays; a derived route that any
-// other registration holds fails construction with *RouteCollisionError.
-func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, route func(method, pattern string, perm permission.Permission, h http.HandlerFunc)) {
-	m.RegisterGRPC(&moduleRouteRegistrar{s: s, module: m, route: route})
-}
-
-// moduleRouteRegistrar is the grpc.ServiceRegistrar the REST server hands
-// to a module's RegisterGRPC to read its service descriptors. It serves
-// nothing itself: every unary method becomes REST routes on the server.
-type moduleRouteRegistrar struct {
-	s      *Server
-	module apimodule.ServiceModule
-	route  func(method, pattern string, perm permission.Permission, h http.HandlerFunc)
-}
-
-// RegisterService implements grpc.ServiceRegistrar. Streaming methods get
-// no route (module-quic-streaming, #2359, owns streams).
-func (r *moduleRouteRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
-	if len(desc.Streams) > 0 {
-		skipped := make([]string, len(desc.Streams))
-		for i, sd := range desc.Streams {
-			skipped[i] = "/" + desc.ServiceName + "/" + sd.StreamName
-		}
-		slog.Warn("rest: module streaming methods get no REST route",
-			"module", r.module.Name(), "service", desc.ServiceName, "methods", skipped)
+// writeModuleRPCError answers a module method's error. A recognised qrdb
+// class takes precedence, as on MCP and QUIC, so a wrapped error carrying
+// both a class and a gRPC status keeps its class, refusal and retry delay.
+// Only an otherwise unclassified error falls back to its gRPC status: its
+// code picks the class, its message is the error text, a
+// google.rpc.ErrorInfo detail is the refusal's code and metadata, and a
+// google.rpc.RetryInfo detail is the Retry-After header.
+func writeModuleRPCError(w http.ResponseWriter, err error) {
+	if errclass.Classify(err) != errclass.Unclassified {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
 	}
-	for _, md := range desc.Methods {
-		r.registerMethod("/"+desc.ServiceName+"/"+md.MethodName, impl, md)
-	}
-}
-
-// registerMethod registers the routes of one unary method, panicking with a
-// typed error when the method cannot be derived.
-func (r *moduleRouteRegistrar) registerMethod(fullMethod string, impl any, md grpc.MethodDesc) {
-	public := r.declaredPublic(fullMethod)
-	method, err := lookupModuleMethodDescriptor(fullMethod)
-	if err != nil {
-		if public {
-			// A public method whose descriptor is not registered has no
-			// request message to transcode into: it gets no REST route, so
-			// it stays unreachable on REST rather than served half-decoded.
-			slog.Warn("rest: public module method has no registered descriptor; no REST route derived",
-				"module", r.module.Name(), "method", fullMethod, "error", err)
-			return
-		}
-		panic(&ModuleMethodDescriptorError{Module: r.module.Name(), FullMethod: fullMethod, Reason: err.Error()})
-	}
-	var perm permission.Permission
-	if !public {
-		p, ok := authmw.LookupGRPCFromDescriptor(fullMethod)
-		if !ok || p == "" {
-			panic(&ModuleMethodDescriptorError{
-				Module: r.module.Name(), FullMethod: fullMethod,
-				Reason: "no (qrdb.v1.permission) option and not declared public",
-			})
-		}
-		perm = p
-	}
-	bindings, err := deriveModuleRESTBindings(method)
-	if err != nil {
-		panic(err)
-	}
-	for _, b := range bindings {
-		if r.ownHandRoute(b.HTTPMethod, b.Pattern) {
-			continue
-		}
-		h := r.s.moduleRPCRouteHandler(b, impl, md)
-		if public {
-			r.s.public(b.HTTPMethod, b.Pattern, h)
-			continue
-		}
-		r.route(b.HTTPMethod, b.Pattern, perm, h)
-	}
-}
-
-// ownHandRoute reports whether the module itself already registered method
-// and pattern through RegisterHTTP: its own REST code for the method.
-func (r *moduleRouteRegistrar) ownHandRoute(method, pattern string) bool {
-	holder, taken := r.s.routeOwners[authmw.RESTRouteKey(method, pattern)]
-	return taken && holder == "module "+r.module.Name()
-}
-
-// declaredPublic reports whether the module declares fullMethod public
-// through apimodule.GRPCPublicMethodLister.
-func (r *moduleRouteRegistrar) declaredPublic(fullMethod string) bool {
-	lister, ok := r.module.(apimodule.GRPCPublicMethodLister)
-	return ok && slices.Contains(lister.PublicGRPCMethods(), fullMethod)
-}
-
-// lookupModuleMethodDescriptor finds the method descriptor of a full gRPC
-// method name ("/package.Service/Method") in the global protobuf registry,
-// where every generated file registers itself at init.
-func lookupModuleMethodDescriptor(fullMethod string) (protoreflect.MethodDescriptor, error) {
-	name := protoreflect.FullName(strings.ReplaceAll(strings.TrimPrefix(fullMethod, "/"), "/", "."))
-	desc, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
-	if err != nil {
-		return nil, fmt.Errorf("method descriptor %s: %w", name, err)
-	}
-	method, ok := desc.(protoreflect.MethodDescriptor)
+	st, ok := status.FromError(err)
 	if !ok {
-		return nil, fmt.Errorf("descriptor %s is not a method", name)
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
 	}
-	return method, nil
-}
-
-// moduleRPCRouteHandler serves one derived route: the request message the
-// generated handler allocates is transcoded from the path variables, query
-// parameters and body as the binding says, the handler runs with no
-// interceptor (the REST middleware already authorized the call against the
-// method's permission, with the caller's identity on the request context),
-// and the response message is answered as protojson. A request that does
-// not fit the rule is a 400 and never reaches the method's logic; a handler
-// error answers the status of its class.
-func (s *Server) moduleRPCRouteHandler(b moduleRESTBinding, impl any, md grpc.MethodDesc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		body, ok := readBoundedBody(w, r, resolveMaxBodyBytes(s.maxBodyBytes))
-		if !ok {
-			return
-		}
-		query := r.URL.Query()
-		dec := func(v any) error {
-			msg, ok := v.(proto.Message)
-			if !ok {
-				return &ModuleMethodRequestTypeError{FullMethod: b.FullMethod}
+	class, known := moduleClassByGRPCCode[st.Code()]
+	if !known {
+		class = errclass.Unclassified
+	}
+	body := errorResponse{Error: st.Message()}
+	for _, d := range st.Details() {
+		switch d := d.(type) {
+		case *errdetails.ErrorInfo:
+			if body.Code == "" {
+				body.Code, body.Metadata = d.GetReason(), d.GetMetadata()
 			}
-			return b.decodeRequest(msg, func(name string) string { return chi.URLParam(r, name) }, query, body)
-		}
-		out, err := md.Handler(impl, r.Context(), dec, nil)
-		if err != nil {
-			// A request that does not fit its rule is classed InvalidArgument
-			// (400); anything else is the method's own refusal, classed by
-			// its gRPC status or its cause.
-			var reqErr *ModuleRESTRequestError
-			if !errors.As(err, &reqErr) {
-				err = &ModuleMethodCallError{FullMethod: b.FullMethod, Err: err}
+		case *errdetails.RetryInfo:
+			if delay := d.GetRetryDelay(); delay != nil && delay.IsValid() {
+				w.Header().Set("Retry-After", strconv.FormatInt(authmw.RetryAfterSeconds(delay.AsDuration()), 10))
 			}
-			writeErrorJSON(w, mapHTTPError(err), err)
-			return
 		}
-		msg, ok := out.(proto.Message)
-		if !ok {
-			writeErrorJSON(w, http.StatusInternalServerError, &ModuleMethodResponseTypeError{FullMethod: b.FullMethod})
-			return
-		}
-		payload, err := b.encodeResponse(msg)
-		if err != nil {
-			writeErrorJSON(w, mapHTTPError(err), err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write(payload); err != nil {
-			slog.Debug("rest: write module method response", "method", b.FullMethod, "error", err)
-		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(httpStatusByClass[class])
+	if encErr := json.NewEncoder(w).Encode(body); encErr != nil {
+		slog.Error("rest: JSON encode error", "error", encErr)
 	}
 }

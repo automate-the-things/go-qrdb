@@ -1147,6 +1147,12 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	defer s.streamWG.Done()
 	defer func() { _ = stream.Close() }()
 
+	// requestID is declared before the recovery below so a handler that
+	// panics after the request frame was decoded -- a projected streaming
+	// method may already have sent OK frames tagged with it -- ends the call
+	// with an error frame under the same ID, not under zero.
+	var requestID uint64
+
 	// Recover from panics in handlers.
 	defer func() {
 		if r := recover(); r != nil {
@@ -1155,15 +1161,23 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 				"stack", string(debug.Stack()),
 			)
 			st, body := errorFrameBody(wire.StatusError, wire.ErrorPayload{Message: internalErrorMessage})
-			_ = s.writeResponse(stream, 0, st, body)
+			if err := s.writeResponse(stream, requestID, st, body); err != nil {
+				// The deferred Close would otherwise end the stream with a
+				// clean FIN, which reads as a complete reply. Reset both
+				// halves instead.
+				slog.Debug("quic: panic response not delivered", "error", err)
+				stream.CancelWrite(0)
+				stream.CancelRead(0)
+			}
 		}
 	}()
 
-	method, database, requestID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
+	method, database, reqID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
 	if err != nil {
 		slog.Debug("quic: failed to read request", "error", err)
 		return
 	}
+	requestID = reqID
 
 	start := time.Now()
 

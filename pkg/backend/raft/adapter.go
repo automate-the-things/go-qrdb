@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -95,16 +96,20 @@ func WithFeatureGate(gate *featuregate.Gate) Option {
 // system-shard replica is replicaID on systemShardID -- or nil when host has
 // no transport: its groups hold only this process, so every replica runs
 // this binary and needs no gate. dataDir is the node's data directory, where
-// the gate keeps its activation ledger (featuregate.LedgerFile).
-func NewFeatureGate(host *quicraft.Host, replicaID, systemShardID uint64, dataDir string) (*featuregate.Gate, error) {
+// the gate keeps its activation ledger (featuregate.LedgerFile). attest, when
+// non-nil, makes the gate admit a replica only on a node with fresh, passing
+// attestation (featuregate.Config.JoinAttestation, SPEC row
+// ephemeral-replica-join).
+func NewFeatureGate(host *quicraft.Host, replicaID, systemShardID uint64, dataDir string, attest *joinattest.Gate) (*featuregate.Gate, error) {
 	if host.NodeIdentity() == "" {
 		return nil, nil
 	}
 	return featuregate.New(featuregate.Config{
-		Self:          featuregate.Self{ReplicaID: replicaID},
-		SystemShardID: systemShardID,
-		Members:       featuregate.HostMembership(host),
-		LedgerDir:     dataDir,
+		Self:            featuregate.Self{ReplicaID: replicaID},
+		SystemShardID:   systemShardID,
+		Members:         featuregate.HostMembership(host),
+		LedgerDir:       dataDir,
+		JoinAttestation: attest,
 	})
 }
 

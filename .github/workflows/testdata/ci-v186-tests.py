@@ -14,8 +14,10 @@ toolchain image; the stub answers per tag set from a fixture):
   A7  an embedded file selects the embedding package and its importers
   A8  a package whose external test imports the closure is selected
   A9  build-tag scope: a PR builds with CI_CORE_TAGS plus each tag a
-      //go:build line of a selected package names; the tag set reaches a
-      fixpoint, and the listing under it adds its edges
+      //go:build line names in a selected package or in a package of the
+      module it imports, transitively, test imports included (ci-affected.py
+      v1.1); the tag set reaches a fixpoint, and the listing under it adds
+      its edges
   A10 docs are ignored; a declared non-Go component's files leave the Go
       selection, unless the component is a local `replace` target
   A11 CI_AFFECTED_SELECTION=off, a Makefile without the package variable, an
@@ -273,10 +275,29 @@ env = {"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": ""}
 env["CI_CORE_TAGS"] = " "
 r = run_select(["api/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "nonetag"}, listings=L)
 check(r["scope"] == "full", f"A9 a core tag outside GO_BUILD_TAGS runs everything: {r.get('reason')}")
-# core = sql; api changed: api's files name no scoped tag -> tags stay core.
+# core = sql; ui changed: no file of ui, uiuser or what they import names a
+# scoped tag (util/extra.go and sqlx are outside) -> tags stay core.
 L2 = {"default": BASE, "sql": SQL, "extra,sql": EXTRA}
+r = run_select(["ui/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "sql"}, listings=L2)
+check(r["tags"] == "sql" and pk(r) == {"./ui", "./uiuser"}, f"A9 a selection whose build names no scoped tag keeps the core tags: {r.get('tags')} {r.get('pkgs')}")
+# api changed: api's files name no scoped tag, but api imports store, whose
+# sqlhook.go names extra -> extra joins (v1.1: an import's tags count).
 r = run_select(["api/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "sql"}, listings=L2)
-check(r["tags"] == "sql" and pk(r) == {"./api", "./cmd/server"}, f"A9 api's change keeps the core tags: {r.get('tags')} {r.get('pkgs')}")
+check(r["tags"] == "extra sql" and pk(r) == {"./api", "./cmd/server"}, f"A9 an imported package's //go:build line adds its tag: {r.get('tags')} {r.get('pkgs')}")
+# audit changed: audit's external test imports store -> extra joins.
+r = run_select(["audit/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "sql"}, listings=L2)
+check(r["tags"] == "extra sql" and pk(r) == {"./audit"}, f"A9 a test import's //go:build line adds its tag: {r.get('tags')} {r.get('pkgs')}")
+# A package that names tag my and imports a package constrained to tag db
+# builds with both (go-qrdb #2551: pkg/sql/mysql names qrdb_mysql, its
+# imports qrdb_sql); a tag no file of the build names stays out.
+LM = {"default": BASE + [pkg("db/engine", gofiles=("engine.go",)),
+                         pkg("db/mysql", imports=["db/engine"], gofiles=("mysql.go",))]}
+fm = {"db/engine/engine.go": "//go:build db\n\npackage engine\n",
+      "db/mysql/mysql.go": "//go:build my\n\npackage mysql\n"}
+r = run_select(["db/mysql/mysql.go"], env={"GO_BUILD_TAGS": "db my extra other", "CI_CORE_TAGS": "extra"},
+               listings=LM, extra_files=fm)
+check(r.get("scope") == "scoped" and r["tags"] == "db extra my" and pk(r) == {"./db/mysql"},
+      f"A9 an import's own tag joins the selection's tags: {r.get('scope')} {r.get('tags')} {r.get('pkgs')} {r.get('reason')}")
 # store changed: store/sqlhook.go names extra -> extra joins; the extra listing adds util -> core? no: util imports core,
 # not store, so util stays out; the set settles at sql,extra.
 r = run_select(["store/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "sql"}, listings=L2)

@@ -347,7 +347,8 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 		AuthMethods:          req.AuthMethods,
 		Lifecycle:            req.Lifecycle,
 		Pending:              req.Pending,
-		PendingTTL:           req.PendingTTL,
+		// A zero TTL ("0s") is no expiry: omitted, never sent as a string.
+		PendingTTL: pendingttl.Wire(req),
 	})
 	if err != nil {
 		return nil, &transport.RequestError{Method: "CreateUser", Err: &MarshalError{Err: err}}
