@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -604,4 +605,49 @@ func TestTenantBarrierStatus_Closed(t *testing.T) {
 
 func (m *mockTenantSvc) CheckBarrierMode(_ context.Context, _ string, _ seal.StrategyID) error {
 	return nil
+}
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, as the service reports each and as the transport must return it.
+var keyProviderOutcomes = []struct {
+	status tenant.BarrierKeyProviderStatus
+	want   transport.TenantBarrierKeyProvider
+}{
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		want:   transport.TenantBarrierKeyProvider{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+	},
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		want:   transport.TenantBarrierKeyProvider{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+	},
+}
+
+// checkKeyProvider fails unless got reads as want.
+func checkKeyProvider(t *testing.T, got *transport.TenantBarrierKeyProvider, want transport.TenantBarrierKeyProvider) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("KeyProvider = nil, want %+v", want)
+	}
+	if got.Outcome != want.Outcome || got.Custody != want.Custody || !got.AttemptedAt.Equal(want.AttemptedAt) {
+		t.Fatalf("KeyProvider = %+v, want %+v", *got, want)
+	}
+}
+
+// TestTenantBarrierStatus_KeyProvider pins that both outcomes of the key
+// provider's last attempt come through the MCP server and client as they do
+// on every other transport.
+func TestTenantBarrierStatus_KeyProvider(t *testing.T) {
+	for _, tc := range keyProviderOutcomes {
+		status := tc.status
+		svc := newMockTenantSvc()
+		svc.statusResp = &tenant.TenantBarrierStatus{TenantID: "acme", Sealed: true, Initialized: true, KeyProvider: &status}
+		tr, cleanup := connectTenantInProcess(t, svc)
+		resp, err := tr.TenantBarrierStatus(context.Background(), &transport.TenantBarrierStatusRequest{TenantID: "acme"})
+		cleanup()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.want.Outcome, err)
+		}
+		checkKeyProvider(t, resp.KeyProvider, tc.want)
+	}
 }

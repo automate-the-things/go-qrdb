@@ -715,6 +715,26 @@ type TenantBarrierStatusResponse struct {
 	// serving the barrier: an empty Nodes then means the serving set is
 	// unknown, not a standalone barrier.
 	NodesUnreadable bool `json:"nodes_unreadable,omitempty"`
+
+	// KeyProvider is the last attempt to have the barrier's key provider
+	// release its key on the answering node. Nil when the barrier has no key
+	// provider or none was asked since the node started.
+	KeyProvider *TenantBarrierKeyProvider `json:"key_provider,omitempty"`
+}
+
+// TenantBarrierKeyProvider is the outcome of the last attempt to have a
+// tenant barrier's key provider release its key. It never carries the reason
+// a provider gives.
+type TenantBarrierKeyProvider struct {
+	// Outcome is "released", "refused" or "unavailable".
+	Outcome string `json:"outcome"`
+
+	// Custody is who holds the released key: "owner" or "platform". It is
+	// the custody of the last release, kept across a later refusal.
+	Custody string `json:"custody,omitempty"`
+
+	// AttemptedAt is when the provider was last asked, in UTC to the second.
+	AttemptedAt time.Time `json:"attempted_at"`
 }
 
 // TenantBarrierNode is one node serving a tenant barrier. Endpoints maps a

@@ -331,8 +331,15 @@ func (f *faultKV) CompareAndSwap(ctx context.Context, key string, expected, next
 	return f.memKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
+// PutIfAbsent honours failPutPrefix too: CreateUser writes the primary
+// record with PutIfAbsent now, so a taken id is refused instead of
+// overwritten (go-qrdb#2608). Every failPutPrefix in this package is
+// keyPrefixPrimary, which no handle claim shares, so the claims still pass.
 func (f *faultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if f.failClaimKey != "" && key == f.failClaimKey {
+		return false, f.err
+	}
+	if f.failPutPrefix != "" && strings.HasPrefix(key, f.failPutPrefix) {
 		return false, f.err
 	}
 	return f.memKVStore.PutIfAbsent(ctx, key, value)

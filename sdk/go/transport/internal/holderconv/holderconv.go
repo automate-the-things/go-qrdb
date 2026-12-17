@@ -448,3 +448,21 @@ func TenantBarrierNodesFromPB(nodes []*pb.TenantBarrierNode) []transport.TenantB
 	}
 	return out
 }
+
+// TenantBarrierKeyProviderFromPB converts the last key provider attempt of
+// a gRPC, Unix or QUIC status response. The time is RFC 3339; one that does
+// not parse reads as the zero time.
+func TenantBarrierKeyProviderFromPB(kp *pb.TenantBarrierKeyProvider) *transport.TenantBarrierKeyProvider {
+	if kp == nil {
+		return nil
+	}
+	at, err := time.Parse(time.RFC3339, kp.GetAttemptedAt())
+	if err != nil {
+		at = time.Time{}
+	}
+	return &transport.TenantBarrierKeyProvider{
+		Outcome:     kp.GetOutcome(),
+		Custody:     kp.GetCustody(),
+		AttemptedAt: at.UTC(),
+	}
+}

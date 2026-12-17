@@ -57,7 +57,7 @@ func TestBootstrapUserRoleStores_SealDisabled_StillRoutesByTenant(t *testing.T) 
 
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, tx, &mockRaftNode{}, testLeaderWait,
-		1, 1,
+		1, testUserIDGen(t),
 		&prefixTenantServicer{}, false,
 		nil, // NO barrier registry: sealing is disabled
 		"", nil,

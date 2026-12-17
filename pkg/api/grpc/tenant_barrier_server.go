@@ -17,6 +17,7 @@ package grpc
 import (
 	"context"
 	"encoding/hex"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -383,7 +384,21 @@ func (s *tenantBarrierServer) Status(ctx context.Context, req *pb.TenantBarrierS
 		KeyFingerprint:  st.KeyFingerprint,
 		Nodes:           tenantBarrierNodesToProto(st.Nodes),
 		NodesUnreadable: st.NodesUnreadable,
+		KeyProvider:     tenantBarrierKeyProviderToProto(st.KeyProvider),
 	}, nil
+}
+
+// tenantBarrierKeyProviderToProto encodes a barrier's last key provider
+// outcome, or nil when there is none.
+func tenantBarrierKeyProviderToProto(kp *tenantpkg.BarrierKeyProviderStatus) *pb.TenantBarrierKeyProvider {
+	if kp == nil {
+		return nil
+	}
+	return &pb.TenantBarrierKeyProvider{
+		Outcome:     kp.Outcome,
+		Custody:     kp.Custody,
+		AttemptedAt: kp.AttemptedAt.UTC().Format(time.RFC3339),
+	}
 }
 
 // tenantBarrierNodesToProto encodes the nodes serving a tenant barrier, each

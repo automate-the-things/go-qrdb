@@ -569,3 +569,65 @@ func TestTransport_TenantBarrier_DeadlineRespected(t *testing.T) {
 func (m *fakeTenantServicer) CheckBarrierMode(_ context.Context, _ string, _ seal.StrategyID) error {
 	return nil
 }
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, as the service reports each and as the transport must return it.
+var keyProviderOutcomes = []struct {
+	status tenantpkg.BarrierKeyProviderStatus
+	want   transport.TenantBarrierKeyProvider
+}{
+	{
+		status: tenantpkg.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		want:   transport.TenantBarrierKeyProvider{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+	},
+	{
+		status: tenantpkg.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		want:   transport.TenantBarrierKeyProvider{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+	},
+}
+
+// checkKeyProvider fails unless got reads as want.
+func checkKeyProvider(t *testing.T, got *transport.TenantBarrierKeyProvider, want transport.TenantBarrierKeyProvider) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("KeyProvider = nil, want %+v", want)
+	}
+	if got.Outcome != want.Outcome || got.Custody != want.Custody || !got.AttemptedAt.Equal(want.AttemptedAt) {
+		t.Fatalf("KeyProvider = %+v, want %+v", *got, want)
+	}
+}
+
+// TestTransport_TenantBarrierStatus_KeyProvider pins that both outcomes of
+// the key provider's last attempt come through the gRPC server and client as
+// they do on every other transport, and that a status without one has none.
+func TestTransport_TenantBarrierStatus_KeyProvider(t *testing.T) {
+	var kp *tenantpkg.BarrierKeyProviderStatus
+	svc := &fakeTenantServicer{
+		statusFn: func(_ context.Context, id string) (*tenantpkg.TenantBarrierStatus, error) {
+			return &tenantpkg.TenantBarrierStatus{TenantID: id, Sealed: true, Initialized: true, KeyProvider: kp}, nil
+		},
+	}
+	addr, stop := startTenantBarrierServer(t, svc)
+	defer stop()
+	tr, cleanup := connectBareTransport(t, addr)
+	defer cleanup()
+
+	for _, tc := range keyProviderOutcomes {
+		status := tc.status
+		kp = &status
+		resp, err := tr.TenantBarrierStatus(context.Background(), &transport.TenantBarrierStatusRequest{TenantID: "acme"})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.want.Outcome, err)
+		}
+		checkKeyProvider(t, resp.KeyProvider, tc.want)
+	}
+
+	kp = nil
+	resp, err := tr.TenantBarrierStatus(context.Background(), &transport.TenantBarrierStatusRequest{TenantID: "acme"})
+	if err != nil {
+		t.Fatalf("no provider: %v", err)
+	}
+	if resp.KeyProvider != nil {
+		t.Fatalf("KeyProvider = %+v, want nil", *resp.KeyProvider)
+	}
+}

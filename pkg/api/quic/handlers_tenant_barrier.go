@@ -205,7 +205,8 @@ type quicTenantBarrierStatusResponse struct {
 
 	Nodes []tenant.BarrierNode `json:"nodes,omitempty"`
 
-	NodesUnreadable bool `json:"nodes_unreadable,omitempty"`
+	NodesUnreadable bool                             `json:"nodes_unreadable,omitempty"`
+	KeyProvider     *tenant.BarrierKeyProviderStatus `json:"key_provider,omitempty"`
 }
 
 // missingTenantIDError is returned when a tenant-barrier frame omits the
@@ -394,6 +395,7 @@ func (s *Server) handleTenantBarrierStatus(ctx context.Context, payload []byte) 
 		KeyFingerprint:  st.KeyFingerprint,
 		Nodes:           st.Nodes,
 		NodesUnreadable: st.NodesUnreadable,
+		KeyProvider:     st.KeyProvider,
 	}
 	if resp.ClusterSeal == nil {
 		resp.ClusterSeal = &clusterseal.Report{}
