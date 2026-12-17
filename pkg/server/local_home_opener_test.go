@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -109,4 +110,43 @@ func (o *testLocalHomes) holdCount() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.holds
+}
+
+// TestTenantHostRegistryHolder_SetLocalHomeHolder proves that a home holder
+// set on the late-bound registry holder reaches the registry whichever is
+// first, so a migration on a node that attaches its homes before the
+// registry is built (the SDK's standalone boot) closes the tenant's home.
+func TestTenantHostRegistryHolder_SetLocalHomeHolder(t *testing.T) {
+	for _, homesFirst := range []bool{true, false} {
+		name := "registry first"
+		if homesFirst {
+			name = "homes first"
+		}
+		t.Run(name, func(t *testing.T) {
+			homes := newTestLocalHomes()
+			reg := &TenantHostRegistry{}
+			var holder TenantHostRegistryHolder
+			if homesFirst {
+				holder.SetLocalHomeHolder(homes)
+				holder.Store(reg)
+			} else {
+				holder.Store(reg)
+				holder.SetLocalHomeHolder(homes)
+			}
+			release, err := reg.holdLocalHome("acme")
+			if err != nil {
+				t.Fatalf("holdLocalHome: %v", err)
+			}
+			if !homes.isHeld("acme") {
+				t.Fatal("the registry did not hold the home through the holder's LocalHomeHolder")
+			}
+			release()
+			if homes.isHeld("acme") {
+				t.Fatal("release did not let the home go")
+			}
+			if got := homes.holdCount(); got != 1 {
+				t.Fatalf("holds = %d, want 1", got)
+			}
+		})
+	}
 }

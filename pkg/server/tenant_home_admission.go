@@ -162,3 +162,20 @@ func (r *TenantHostRegistry) drainHomeOps(ctx context.Context, tenantID string) 
 func (h *TenantHostRegistryHolder) AdmitHome(tenantID string) (func(), error) {
 	return h.Load().AdmitHome(tenantID)
 }
+
+// SetLocalHomeHolder sets the holder of the node's standalone homes on the
+// registry h holds, and on every registry Store publishes later: a composer
+// attaches the homes before BuildTenantInfra builds the registry, and an
+// encryption migration must still close a tenant's home before it recodes
+// the home's files.
+func (h *TenantHostRegistryHolder) SetLocalHomeHolder(homes LocalHomeHolder) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.localHomes = homes
+	if r := h.p.Load(); r != nil {
+		r.SetLocalHomeHolder(homes)
+	}
+}
