@@ -289,6 +289,67 @@ func TestLocalHomes_WithHomeAdmission_DeclaredIndexReachesTheHomeWhenAdmitted(t 
 	}
 }
 
+// TestLocalHomes_WithHomeIndexCheck_RefusesUnsupportedIndexAtTheCall pins
+// the kvstore.KVStore contract under an admission: registration is where a
+// caller learns the capability, so an unsupported definition is refused at
+// the call, with the home's typed error and no admission, and is never
+// recorded; a supported one passes the same check and is recorded.
+func TestLocalHomes_WithHomeIndexCheck_RefusesUnsupportedIndexAtTheCall(t *testing.T) {
+	ctx := context.Background()
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	admission := &countingAdmission{}
+	var checked int
+	check := func(_ string, indexes []kvstore.EntityIndex) error {
+		checked++
+		for _, ei := range indexes {
+			if ei.IsCompound() {
+				return kvstore.ErrIndexUnsupported
+			}
+		}
+		return nil
+	}
+	homes := newTestLocalHomes(t, f.reg, WithHomeAdmission(admission), WithHomeIndexCheck(check))
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore: %v", err)
+	}
+	admitted, ok := store.(*admittedHomeStore)
+	if !ok {
+		t.Fatalf("HomeStore = %T, want *admittedHomeStore", store)
+	}
+
+	compound := []kvstore.EntityIndex{{FieldNames: []string{"Team", "Name"}, JSONFieldNames: []string{"team", "name"}}}
+	if err := store.RegisterEntityIndexes("groups", compound); !errors.Is(err, kvstore.ErrIndexUnsupported) {
+		t.Fatalf("RegisterEntityIndexes(compound) = %v, want kvstore.ErrIndexUnsupported at the call", err)
+	}
+	if checked != 1 {
+		t.Fatalf("capability checked %d times, want 1", checked)
+	}
+	if n := len(admission.tenants); n != 0 {
+		t.Fatalf("RegisterEntityIndexes asked admission %d times, want 0", n)
+	}
+	admitted.indexes.mu.Lock()
+	recorded := len(admitted.indexes.decls)
+	admitted.indexes.mu.Unlock()
+	if recorded != 0 {
+		t.Fatalf("refused declaration recorded: %d declarations, want 0", recorded)
+	}
+	if err := store.Put(ctx, "groups/1", []byte(`{"name":"ops"}`)); err != nil {
+		t.Fatalf("Put after the refused registration: %v", err)
+	}
+
+	if err := store.RegisterEntityIndexes("groups", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes(supported) = %v, want nil", err)
+	}
+	admitted.indexes.mu.Lock()
+	recorded = len(admitted.indexes.decls)
+	admitted.indexes.mu.Unlock()
+	if recorded != 1 {
+		t.Fatalf("supported declaration: %d declarations recorded, want 1", recorded)
+	}
+}
+
 // An admitted store re-resolves the tenant's barrier for each operation: one
 // the registry no longer holds fails the operation instead of serving a
 // barrier that was replaced.

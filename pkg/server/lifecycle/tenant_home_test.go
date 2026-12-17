@@ -434,6 +434,46 @@ func TestAttachLocalTenantHomes_CredentialStoreServesConditionalWrites(t *testin
 	}
 }
 
+// TestAttachLocalTenantHomes_AdmittedHomeRefusesUnsupportedIndexAtTheCall
+// pins that a standalone home store behind a home gate keeps the
+// kvstore.KVStore contract: an index definition the home's adapter cannot
+// serve is refused at RegisterEntityIndexes, with
+// kvstore.ErrIndexUnsupported, while the gate is fenced and without asking
+// it, and a definition it can serve is accepted.
+func TestAttachLocalTenantHomes_AdmittedHomeRefusesUnsupportedIndexAtTheCall(t *testing.T) {
+	ctx := context.Background()
+	reg := newHomeRegistry(t)
+	registerHomeTenant(t, reg, "vault")
+	router := &homeRouterResolver{}
+	gate := &refusingHomeGate{}
+	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, gate) {
+		t.Fatal("AttachLocalTenantHomes = false, want true")
+	}
+	homes, ok := router.src.(*tenant.LocalHomes)
+	if !ok {
+		t.Fatalf("attached source = %T, want *tenant.LocalHomes", router.src)
+	}
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore: %v", err)
+	}
+
+	for name, defs := range map[string][]kvstore.EntityIndex{
+		"compound":          {{FieldNames: []string{"Team", "Name"}, JSONFieldNames: []string{"team", "name"}}},
+		"foreign namespace": {{FieldName: "Team", JSONFieldName: "team", IndexName: "other/db/member.Team", KeyPrefix: "vault/db/member/"}},
+	} {
+		if err := store.RegisterEntityIndexes("member", defs); !errors.Is(err, kvstore.ErrIndexUnsupported) {
+			t.Errorf("RegisterEntityIndexes(%s) = %v, want kvstore.ErrIndexUnsupported at the call", name, err)
+		}
+	}
+	if err := store.RegisterEntityIndexes("member", []kvstore.EntityIndex{{FieldName: "Team", JSONFieldName: "team"}}); err != nil {
+		t.Errorf("RegisterEntityIndexes(single field) = %v, want nil", err)
+	}
+	if len(gate.asked) != 0 {
+		t.Fatalf("registration asked the gate for %v, want no admission", gate.asked)
+	}
+}
+
 func TestAttachLocalTenantHomes_Refuses(t *testing.T) {
 	reg := newHomeRegistry(t)
 	tests := []struct {

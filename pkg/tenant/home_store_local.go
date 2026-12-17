@@ -72,6 +72,10 @@ type LocalHomes struct {
 	// returns; see WithHomeAdmission.
 	admission HomeAdmission
 
+	// indexCheck, when set, answers whether the opener's homes can serve
+	// an index definition; see WithHomeIndexCheck.
+	indexCheck HomeIndexCheck
+
 	// handles caches the store HomeStore returns for each tenant, keyed by
 	// tenant ID. The handle resolves the tenant's current barrier and open
 	// home at each operation, so it survives a seal, an unseal and a
