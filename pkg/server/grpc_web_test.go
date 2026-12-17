@@ -36,6 +36,13 @@ func (healthModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	healthpb.RegisterHealthServer(reg, health.NewServer())
 }
 
+// PublicGRPCMethods declares the health service's unary methods public: they
+// carry no (qrdb.v1.permission) option, and a module method with neither
+// fails construction of every transport that derives it (REST among them).
+func (healthModule) PublicGRPCMethods() []string {
+	return []string{healthpb.Health_Check_FullMethodName, healthpb.Health_List_FullMethodName}
+}
+
 func grpcWebClient(t *testing.T, srv *Server) *connectrpc.Client {
 	t.Helper()
 	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{

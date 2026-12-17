@@ -1301,6 +1301,10 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
+		// Every unary method of the module's gRPC services answers on REST
+		// too, on the routes its google.api.http rule names or its default
+		// route, under its (qrdb.v1.permission) option (module-rest-derivation).
+		s.registerModuleRPCRoutes(m, routeFn)
 		directRoutes[m.Name()] = reg.DirectRoutes()
 	}
 	s.registeringModule = ""
