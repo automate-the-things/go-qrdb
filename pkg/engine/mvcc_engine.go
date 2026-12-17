@@ -764,6 +764,9 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if q.SortOrder != service.SortNone || q.SortTarget != service.SortByKey {
 			opts = append(opts, service.WithSort(q.SortOrder, q.SortTarget))
 		}
+		if q.Page != nil {
+			opts = append(opts, service.WithPage(*q.Page))
+		}
 		kvs, count, readRev, err := e.store.RangeFrom(r, rev, q.Start, q.End, opts...)
 		if err != nil {
 			return nil, err

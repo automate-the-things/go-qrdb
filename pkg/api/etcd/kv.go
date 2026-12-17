@@ -51,9 +51,13 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 	}
 
 	// One read answers keys, count and the header revision together, as
-	// etcd's does. It is unlimited: count is every key in the range at the
-	// read's revision, and more needs to know whether a key lies past the
-	// limit after the revision bounds are applied.
+	// etcd's does. Count is every key in the range at the read's revision,
+	// and more needs to know whether a key lies past the limit after the
+	// revision bounds are applied. A limited range reads its page
+	// (service.WithPage): the store answers the count, the page and the key
+	// past it from the keys' metadata and loads the page's values alone. A
+	// store that does not page answers the whole range, and the bounds and
+	// limit below cut the same page from it.
 	start, end := rangeBounds(req.Key, req.RangeEnd)
 	opts := rangeOptions(req)
 
@@ -149,6 +153,18 @@ func rangeOptions(req *pb.RangeRequest) []service.RangeOption {
 		o.SortOrder = order
 		o.SortTarget = target
 	})
+	// A limited range asks the store for its page alone: count, more, the
+	// revision bounds and the sort come from the keys' metadata, and only
+	// the page's values are loaded (etcd-range-page-memory).
+	if req.Limit > 0 && !req.CountOnly {
+		opts = append(opts, service.WithPage(service.RangePage{
+			Limit:             req.Limit,
+			MinModRevision:    req.MinModRevision,
+			MaxModRevision:    req.MaxModRevision,
+			MinCreateRevision: req.MinCreateRevision,
+			MaxCreateRevision: req.MaxCreateRevision,
+		}))
+	}
 	return opts
 }
 
