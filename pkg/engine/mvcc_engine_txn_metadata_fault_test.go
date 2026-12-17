@@ -37,6 +37,12 @@ func TestMVCCEngine_TransactionRead_CorruptMetadataFailsTheTransaction(t *testin
 	if err := corrupt.Set(mvcc.EncodeMetaKey([]byte("k")), []byte{0xff}); err != nil {
 		t.Fatalf("corrupt the metadata entry: %v", err)
 	}
+	// A range reads an entry's metadata from its revision-index record.
+	for rev := int64(1); rev <= before; rev++ {
+		if err := corrupt.Set(mvcc.EncodeRevIndexKey(rev, []byte("k")), []byte{0xff}); err != nil {
+			t.Fatalf("corrupt the change record: %v", err)
+		}
+	}
 	if err := corrupt.Commit(); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
