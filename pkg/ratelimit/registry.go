@@ -53,6 +53,9 @@ type Registry struct {
 	mu       sync.RWMutex
 	policies map[permission.Permission]Policy
 	methods  map[string]Policy
+	// methodsFrozen is set by FreezeMethods: the method rules the node
+	// validated at start are the only ones admission ever reads.
+	methodsFrozen bool
 }
 
 // valid reports whether p can be enforced: a finite positive refill rate and
@@ -122,8 +125,9 @@ func (r *Registry) Entries() map[permission.Permission]Policy {
 // RegisterMethod declares that the method named fullMethod, in the form
 // "/package.Service/Method", is throttled under policy, in a bucket of its
 // own per caller. It panics, as Register does, on a malformed method name, an
-// invalid policy or a duplicate registration for the same method. Whether a
-// module serves the method is checked when the node starts.
+// invalid policy, a duplicate registration for the same method, or a
+// registration after FreezeMethods. Whether a module serves the method is
+// checked when the node starts.
 func (r *Registry) RegisterMethod(fullMethod string, policy Policy) {
 	if !validFullMethod(fullMethod) {
 		panic("ratelimit: method rule " + fullMethod + " is not a full method name \"/package.Service/Method\"")
@@ -133,6 +137,9 @@ func (r *Registry) RegisterMethod(fullMethod string, policy Policy) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.methodsFrozen {
+		panic("ratelimit: method rule " + fullMethod + " registered after the node validated its method rules at start")
+	}
 	if _, dup := r.methods[fullMethod]; dup {
 		panic("ratelimit: duplicate policy registration for " + fullMethod)
 	}
@@ -162,6 +169,25 @@ func (r *Registry) MethodEntries() map[string]Policy {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	out := make(map[string]Policy, len(r.methods))
+	for m, policy := range r.methods {
+		out[m] = policy
+	}
+	return out
+}
+
+// FreezeMethods fixes the method rules and returns a copy of them, in one
+// step: the node validates exactly the rules admission will read, and a
+// RegisterMethod after it panics, so no method rule can join the registry
+// unvalidated once the node starts (#2612). It may be called more than
+// once; each call returns the same rules. A nil Registry returns nil.
+func (r *Registry) FreezeMethods() map[string]Policy {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.methodsFrozen = true
 	out := make(map[string]Policy, len(r.methods))
 	for m, policy := range r.methods {
 		out[m] = policy
@@ -202,12 +228,42 @@ func (e *UnknownMethodError) Error() string {
 type BuiltinMethodRuleError struct {
 	// Method is the full method name the rule names.
 	Method string
-	// Permission is the built-in's permission, the name a rule for it takes.
+	// Permission is the permission whose rule throttles the built-in on
+	// every transport, the name a rule for it takes. For a public built-in
+	// it is the permission whose bucket the transports charge by source
+	// address, not the method's identity:public option. It is empty when
+	// ServiceThrottled is set.
 	Permission permission.Permission
+	// ServiceThrottled reports a public built-in that throttles itself
+	// inside its service (invitation redemption): no rate-limit rule
+	// applies to it.
+	ServiceThrottled bool
 }
 
-// Error names the method and the permission to rule on instead.
+// Error names the method and the permission to rule on instead, or says the
+// operation's service throttles it.
 func (e *BuiltinMethodRuleError) Error() string {
-	return "ratelimit: method rule names the built-in operation " + e.Method +
-		"; declare the rule on its permission " + e.Permission.String() + " instead"
+	msg := "ratelimit: method rule names the built-in operation " + e.Method
+	if e.ServiceThrottled || e.Permission == "" {
+		return msg + ", which its own service throttles; no rate-limit rule applies to it"
+	}
+	return msg + "; declare the rule on its permission " + e.Permission.String() + " instead"
+}
+
+// UnenforcedMethodRuleError is the node's refusal to start on a method rule
+// while one of its enabled listeners does not admit calls through the
+// method-keyed pipeline: the rule would be accepted and then ignored by every
+// call on that listener (#2612). A listener enforces method rules once its
+// adapter admits through AuthMiddleware.Admit (plan 2357, slices 3 to 6).
+type UnenforcedMethodRuleError struct {
+	// Method is the full method name the rule names.
+	Method string
+	// Transport names the enabled listener that would not enforce it.
+	Transport string
+}
+
+// Error names the method and the listener.
+func (e *UnenforcedMethodRuleError) Error() string {
+	return "ratelimit: method rule names " + e.Method + ", but the enabled " + e.Transport +
+		" listener does not enforce method rules yet; declare the rule on the method's permission or disable the listener"
 }
