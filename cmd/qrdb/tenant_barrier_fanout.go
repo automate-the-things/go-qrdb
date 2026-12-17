@@ -27,7 +27,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -197,7 +196,7 @@ func verifyNodeIdentity(node string) func(tls.ConnectionState) error {
 		if len(cs.PeerCertificates) > 0 {
 			leaf = cs.PeerCertificates[0]
 		}
-		id, err := spiffe.NodeFromCert(leaf, "")
+		id, err := sdk.NodeFromCert(leaf, "")
 		if err != nil {
 			return &NodeIdentityMismatchError{Node: node, Err: err}
 		}

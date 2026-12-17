@@ -89,3 +89,14 @@ var (
 // the first Subject OU to name the same tenant as the trust domain.
 // (Aliases pkg/auth/spiffe.WorkloadFromCert.)
 var WorkloadFromCert = spiffe.WorkloadFromCert
+
+// SpiffeNodeIdentity is a cluster node's SPIFFE identity,
+// spiffe://<trust-domain>/node/<node-id>. (Aliases
+// pkg/auth/spiffe.NodeIdentity.)
+type SpiffeNodeIdentity = spiffe.NodeIdentity
+
+// NodeFromCert scans a certificate's URI SANs for its node SPIFFE identity.
+// A non-empty pinnedTrustDomain refuses a node SAN under any other trust
+// domain; a certificate with no node SAN is refused. (Aliases
+// pkg/auth/spiffe.NodeFromCert.)
+var NodeFromCert = spiffe.NodeFromCert

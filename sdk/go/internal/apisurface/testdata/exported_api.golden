@@ -3958,6 +3958,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditWriteError.Backend	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditWriteError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditWriteError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditWriteError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeFromCert	var func(cert *crypto/x509.Certificate, pinnedTrustDomain string) (github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe.NodeIdentity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NonceTrackerProvider	type = github.com/jeremyhahn/go-quicraft/pkg/seal.NonceTrackerProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.NonceTrackerProvider.CheckAndRecordNonce	method(nonce []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.NonceTrackerProvider.Clear	method() error
@@ -5185,6 +5186,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeIDError.ID	field github.com/jeremyhah
 github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeIDError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeKindService	const untyped string = "svc"
 github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeKindUser	const untyped string = "user"
+github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeNodeIdentity	type = github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe.NodeIdentity
+github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeNodeIdentity.NodeID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeNodeIdentity.String	method (T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeNodeIdentity.TrustDomain	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.SpiffeNodeIdentity.Validate	method (T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend	type = github.com/jeremyhahn/go-qrdb/pkg/database.StandaloneBackend
 github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.Batch	method (*T)(_ context.Context, ops []github.com/jeremyhahn/go-qrdb/pkg/database.BatchOp) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.Close	method (*T)() error
