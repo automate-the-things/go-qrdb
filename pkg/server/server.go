@@ -40,6 +40,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
@@ -2081,14 +2082,24 @@ func (s *Server) start() error {
 	if err := s.checkGRPCWeb(); err != nil {
 		return err
 	}
+	// The MCP server is built, and its method rules checked, before any
+	// listener opens; startMCP below starts this same server (#2632). A
+	// failure before then stops it, releasing the listener it was handed.
+	if s.config.Protocols.MCP {
+		if err := s.buildMCP(); err != nil {
+			return err
+		}
+	}
 	if s.config.Protocols.REST {
 		if err := s.startREST(); err != nil {
+			s.stopMCP()
 			return err
 		}
 	}
 
 	if s.config.Protocols.GRPC {
 		if err := s.startGRPC(); err != nil {
+			s.stopMCP()
 			s.stopREST()
 			return err
 		}
@@ -2096,6 +2107,7 @@ func (s *Server) start() error {
 
 	if s.config.Protocols.QUIC {
 		if err := s.startQUIC(); err != nil {
+			s.stopMCP()
 			s.stopGRPC()
 			s.stopREST()
 			return err
@@ -2104,6 +2116,7 @@ func (s *Server) start() error {
 
 	if s.config.Protocols.Unix {
 		if err := s.startUnix(); err != nil {
+			s.stopMCP()
 			s.stopQUIC()
 			s.stopGRPC()
 			s.stopREST()
@@ -2206,15 +2219,15 @@ func (s *Server) start() error {
 // a listener that does not yet admit through AuthMiddleware.Admit is refused
 // with *ratelimit.UnenforcedMethodRuleError. The rules are frozen as they are
 // checked (ratelimit.Registry.FreezeMethods). With authentication disabled
-// there are no rules to check. With the MCP listener enabled, a method rule
-// on the middleware it will admit through is refused here too
-// (checkMCPMethodRules), before any listener opens.
+// there are no rules to check. A method rule on the middleware the MCP
+// listener admits through is refused when the MCP server is built
+// (buildMCP), also before any listener opens.
 func (s *Server) checkMethodRateLimitRules() error {
 	// The rules are frozen as they are read: admission reads the registry
 	// itself, so a rule added after this check would never be validated.
 	rules := s.opts.authMW.RateLimitPolicies().FreezeMethods()
 	if len(rules) == 0 {
-		return s.checkMCPMethodRules()
+		return nil
 	}
 	capture := &moduleMethodCapture{methods: make(map[string]struct{})}
 	for _, m := range s.opts.modules {
@@ -2241,28 +2254,7 @@ func (s *Server) checkMethodRateLimitRules() error {
 	if transport, ok := s.methodRuleUnenforcedTransport(); ok {
 		return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(transport)}
 	}
-	return s.checkMCPMethodRules()
-}
-
-// checkMCPMethodRules refuses, before any listener opens, a method rule on
-// the middleware the MCP listener will admit through: the node's, or the one
-// a WithMCPServerOptions WithAuthMiddleware option supplies in its place. MCP
-// never charges a method rule, so without this check a rule on an
-// option-supplied middleware would stop the node only in startMCP, after
-// REST, gRPC, QUIC and Unix had begun serving (#2632). mcp.Server.Start keeps
-// its own check for an embedder that starts the MCP server on its own.
-func (s *Server) checkMCPMethodRules() error {
-	if !s.config.Protocols.MCP {
-		return nil
-	}
-	var opts []mcpapi.ServerOption
-	if s.opts.authMW != nil {
-		// startMCP installs the node's middleware before the embedder's
-		// options, which may replace it.
-		opts = append(opts, mcpapi.WithAuthMiddleware(s.opts.authMW))
-	}
-	opts = append(opts, s.opts.mcpServerOpts...)
-	return mcpapi.CheckMethodRules(opts...)
+	return nil
 }
 
 // methodRuleTransports are the transports whose adapter admits every call
@@ -3417,8 +3409,14 @@ func (s *Server) startUnix() error {
 	return nil
 }
 
-// startMCP creates and starts the MCP server with configured options.
-func (s *Server) startMCP() error {
+// buildMCP builds the MCP server with its configured options, the embedder's
+// (WithMCPServerOptions) last, once per Start and before any listener opens,
+// and refuses a method rate-limit rule on the middleware it will admit
+// through: MCP never charges one. On that refusal the server releases the
+// listener it was handed and the node starts nothing (#2632). startMCP
+// starts this same server.
+func (s *Server) buildMCP() error {
+	s.mcpSrv = nil
 	addr := net.JoinHostPort(s.config.Server.Host, strconv.Itoa(s.config.MCP.Port))
 
 	var mcpOpts []mcpapi.ServerOption
@@ -3601,7 +3599,15 @@ func (s *Server) startMCP() error {
 	} else {
 		s.mcpSrv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
 	}
+	if err := mcpstart.MethodRuleRefusal(s.mcpSrv); err != nil {
+		s.mcpSrv = nil
+		return err
+	}
+	return nil
+}
 
+// startMCP starts the MCP server buildMCP built.
+func (s *Server) startMCP() error {
 	if err := s.mcpSrv.Start(); err != nil {
 		return err
 	}
