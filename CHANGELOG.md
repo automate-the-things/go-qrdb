@@ -698,6 +698,12 @@ Changed:
   database directories, start the new release, recreate the databases and
   load the data. See
   [docs/databases/user.md](docs/databases/user.md#upgrading-a-node-whose-databases-predate-the-catalog).
+- **A limited etcd `Range` loads the values of its page alone (#2452).** The
+  count, `more`, the mod- and create-revision bounds and a sort by key,
+  version, create revision or mod revision are answered from key metadata,
+  so paging a range of N keys in pages of L holds the values of L keys per
+  page, not of N. A sort by value still reads the range's values. The answer
+  is unchanged: one read at one revision.
 
 ### Removed
 
@@ -1259,6 +1265,7 @@ Changed:
 
   Operator note: each text index is rebuilt from its records when it is next created, keeping its definition (field, uniqueness, case folding); no record changes. Until then it keeps serving in its old encoding, and a create sent before the feature was active never moves an index back. Embedded entity indexes are built in value order at once.
 - fix(user): qrdbd builds one user id generator per process and gives it to every user store; two generators with one node seed gave two users created in the same millisecond one id. A user create now refuses an id that already holds a record instead of overwriting it.
+- **A tenant create refused because a cluster feature is not active yet leaves nothing behind (#2624).** On a cluster that has not yet activated `cluster-shard-ids`, an isolated tenant's create is now refused before its record is written, with the same retryable unavailable answer (503) and typed feature error. Previously the record was written and the create was then refused at its home store's shard-ID claim. The undo of that create also needed the tenant's database catalog, which lives in the home store that never came up, so it left the record behind and a retry answered 409. Undoing a create that never activated now goes ahead when the home store is what is missing. A deletion, or an undo that fails to list the databases for any other reason, still refuses.
 
 ### Security
 
