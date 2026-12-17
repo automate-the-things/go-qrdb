@@ -37,6 +37,17 @@ type AnchorSource func(ctx context.Context, tenant string) (barrierinit.Anchors,
 // MemberSource returns the member identities of the cluster's nodes.
 type MemberSource func(ctx context.Context) ([]string, error)
 
+
+// Servicer is the placement policy service every transport serves
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy from. *Service
+// satisfies it.
+type Servicer interface {
+	Set(ctx context.Context, p Policy) error
+	Get(ctx context.Context, tenant string) (Policy, bool, error)
+}
+
+var _ Servicer = (*Service)(nil)
+
 // TooFewNodesError is returned when a policy admits fewer of the cluster's
 // nodes than one group needs.
 type TooFewNodesError struct {

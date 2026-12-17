@@ -3226,6 +3226,9 @@ func runStart(f *startFlags) (err error) {
 			if svcNode.TenantOnboarding != nil {
 				serverOpts = append(serverOpts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
 			}
+			if svcNode.PlacementPolicy != nil {
+				serverOpts = append(serverOpts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
+			}
 			if svcNode.Invitations != nil {
 				serverOpts = append(serverOpts, server.WithInvitations(svcNode.Invitations))
 			}

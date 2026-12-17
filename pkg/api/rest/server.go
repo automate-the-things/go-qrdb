@@ -64,6 +64,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -161,6 +162,7 @@ type Server struct {
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
 	tenantOnboarding  service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	authMW            *authmw.AuthMiddleware
 	corsConfig        *CORSConfig
 	grpcWebConfig     grpcweb.Config
@@ -897,6 +899,12 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // is created with its first admin's login credential, or not at all.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.tenantOnboarding = svc }
+}
+
+// WithPlacementPolicies attaches the service behind
+// PUT and GET /v1/tenants/{id}/placement-policy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithAuthMiddleware attaches authentication and authorization middleware
