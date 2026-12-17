@@ -463,7 +463,7 @@ func TestTxn_NoTransactionServiceIsUnimplemented(t *testing.T) {
 }
 
 // TestTxn_MalformedRequestsAreRefusedBeforeExecuting: a compare or op the
-// etcd API cannot translate, or a range at a future revision, is refused with
+// etcd API cannot translate, or a range at any revision but the entry's, is refused with
 // etcd's code, in either branch, and nothing is written.
 func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
 	s := newTxnStack(t)
@@ -482,7 +482,9 @@ func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
 		{"range without key", &pb.TxnRequest{
 			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{})}}, codes.InvalidArgument},
 		{"range at a future revision", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("k"), Revision: 1 << 40})}}, codes.OutOfRange},
+			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("k"), Revision: 1 << 40})}}, codes.Unimplemented},
+		{"range at a past revision", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("k"), Revision: 1})}}, codes.Unimplemented},
 		{"put without key", &pb.TxnRequest{
 			Success: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
 		{"delete without key", &pb.TxnRequest{

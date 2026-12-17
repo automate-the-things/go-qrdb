@@ -433,19 +433,60 @@ func TestTxn_RangeOptions(t *testing.T) {
 	}
 }
 
-// TestTxn_FutureRevisionRead: a range at a revision past the store's is
-// refused before anything is proposed.
-func TestTxn_FutureRevisionRead(t *testing.T) {
-	m := noReadsMVCC(t)
-	m.currentRevisionFn = func(context.Context) (int64, error) { return 5, nil }
-	tx := &recordingTx{}
-	_, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
-		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), Revision: 6}}},
-	}})
-	if !errors.Is(err, rpctypes.ErrGRPCFutureRev) || tx.calls != 0 {
-		t.Fatalf("err = %v, %d Execute calls; want %v and none", err, tx.calls, rpctypes.ErrGRPCFutureRev)
+// TestTxn_RangeDefaultOrderPagesInKeyOrder: the entry's scan visits keys by
+// length first; a limited range with no sort asked for still answers the
+// first keys in ascending key order, so a client resuming after the last key
+// of a page skips none.
+func TestTxn_RangeDefaultOrderPagesInKeyOrder(t *testing.T) {
+	scanned := []*kv.KeyValue{{Key: []byte("b"), ModRevision: 3}, {Key: []byte("aa"), ModRevision: 4}}
+	get := &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("c"), Limit: 1}}}
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 9, Responses: []service.OpResponse{{Kvs: scanned, Count: 2}}}}
+	resp, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{get}})
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	r := resp.Responses[0].GetResponseRange()
+	if len(r.Kvs) != 1 || string(r.Kvs[0].Key) != "aa" || !r.More {
+		t.Errorf("limit 1 = %+v, want aa with more", r)
 	}
 }
+
+// TestTxn_RevisionFiltersDoNotSetMore: More says the limit cut filtered keys;
+// keys the revision filters dropped are not more.
+func TestTxn_RevisionFiltersDoNotSetMore(t *testing.T) {
+	scanned := []*kv.KeyValue{{Key: []byte("a"), ModRevision: 3}, {Key: []byte("b"), ModRevision: 5}}
+	get := func(g *pb.RangeRequest) *pb.RequestOp {
+		g.Key, g.RangeEnd = []byte("a"), []byte("c")
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: g}}
+	}
+	reqs := []*pb.RequestOp{
+		get(&pb.RangeRequest{MinModRevision: 4}),
+		get(&pb.RangeRequest{MinModRevision: 9}),
+		get(&pb.RangeRequest{MinModRevision: 4, Limit: 1}),
+		get(&pb.RangeRequest{MaxModRevision: 9, Limit: 1}),
+	}
+	answers := make([]service.OpResponse, len(reqs))
+	for i := range answers {
+		answers[i] = service.OpResponse{Kvs: scanned, Count: 2}
+	}
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 9, Responses: answers}}
+	resp, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: reqs})
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	for i, want := range []struct {
+		keys int
+		more bool
+	}{{1, false}, {0, false}, {1, false}, {1, true}} {
+		r := resp.Responses[i].GetResponseRange()
+		if len(r.Kvs) != want.keys || r.More != want.more {
+			t.Errorf("range %d = %d keys more %v, want %d keys more %v", i, len(r.Kvs), r.More, want.keys, want.more)
+		}
+	}
+}
+
+// TestTxn_FutureRevisionRead: a range at a revision past the store's is
+// refused before anything is proposed.
 
 // TestTxn_ResponseCountMismatchIsInternal: a service answer that does not
 // match the chosen branch op for op is an internal error, not a short reply.
@@ -488,10 +529,13 @@ func TestTxn_DuplicateKeysInNestedBranches(t *testing.T) {
 	}
 	delAC := &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("a"), RangeEnd: []byte("c")}}}
 	refused := map[string][]*pb.RequestOp{
-		"duplicate inside a nested success":  {nested([]*pb.RequestOp{put("k"), put("k")})},
-		"duplicate inside a nested failure":  {nested(nil, put("k"), put("k"))},
-		"two nested puts of one key":         {nested([]*pb.RequestOp{put("k")}), nested([]*pb.RequestOp{put("k")})},
-		"nested else put in a deleted range": {delAC, nested(nil, put("b"))},
+		"duplicate inside a nested success":              {nested([]*pb.RequestOp{put("k"), put("k")})},
+		"duplicate inside a nested failure":              {nested(nil, put("k"), put("k"))},
+		"two nested puts of one key":                     {nested([]*pb.RequestOp{put("k")}), nested([]*pb.RequestOp{put("k")})},
+		"nested else put in a deleted range":             {delAC, nested(nil, put("b"))},
+		"later sibling deletes an earlier sibling's put": {nested([]*pb.RequestOp{put("b")}), nested([]*pb.RequestOp{delAC})},
+		"later sibling's else deletes an earlier put":    {nested([]*pb.RequestOp{put("b")}), nested(nil, delAC)},
+		"earlier sibling deletes a later sibling's put":  {nested([]*pb.RequestOp{delAC}), nested([]*pb.RequestOp{put("b")})},
 	}
 	for name, ops := range refused {
 		tx := &recordingTx{}
@@ -499,6 +543,12 @@ func TestTxn_DuplicateKeysInNestedBranches(t *testing.T) {
 		if !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) || tx.calls != 0 {
 			t.Errorf("%s: err = %v, %d Execute calls; want %v and none", name, err, tx.calls, rpctypes.ErrGRPCDuplicateKey)
 		}
+	}
+	// A nested transaction's branches never both run: one may put a key the
+	// other deletes.
+	exclusive := []*pb.RequestOp{nested([]*pb.RequestOp{put("b")}, delAC)}
+	if _, _, err := writtenKeys(exclusive); err != nil {
+		t.Errorf("put and delete on exclusive branches: %v, want accepted", err)
 	}
 }
 
@@ -539,57 +589,32 @@ func TestTxn_RangeSortTargets(t *testing.T) {
 // TestTxn_RangeAtRevisionReadsHistory: a range at a past revision answers
 // from the store's history at that revision, a single key as the one-key
 // range; a history read that fails fails the Txn.
-func TestTxn_RangeAtRevisionReadsHistory(t *testing.T) {
-	m := noReadsMVCC(t)
-	m.currentRevisionFn = func(context.Context) (int64, error) { return 10, nil }
-	var ends []string
-	m.rangeFn = func(_ context.Context, start, end []byte, _ ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
-		ends = append(ends, string(end))
-		return []*kv.KeyValue{{Key: start, Value: []byte("old"), ModRevision: 4}}, 1, 10, nil
-	}
-	reqs := []*pb.RequestOp{
-		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("k"), Revision: 4}}},
-		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("b"), Revision: 4}}},
-	}
-	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 10, Responses: []service.OpResponse{
-		{Kvs: []*kv.KeyValue{{Key: []byte("k"), Value: []byte("new")}}, Count: 1}, {},
-	}}}
-	resp, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: reqs})
-	if err != nil {
-		t.Fatalf("Txn: %v", err)
-	}
-	if want := []string{"k\x00", "b"}; !reflect.DeepEqual(ends, want) {
-		t.Errorf("history range ends = %q, want %q", ends, want)
-	}
-	for i, k := range []string{"k", "a"} {
-		r := resp.Responses[i].GetResponseRange()
-		if len(r.Kvs) != 1 || string(r.Kvs[0].Key) != k || string(r.Kvs[0].Value) != "old" || r.Count != 1 {
-			t.Errorf("range %d = %+v, want %s=old at revision 4", i, r, k)
+func TestTxn_RangeAtRevisionIsUnimplementedBeforeProposal(t *testing.T) {
+	put := &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("w"), Value: []byte("v")}}}
+	past := &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("k"), Revision: 4}}}
+	nestedPast := &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Failure: []*pb.RequestOp{past}}}}
+	for name, req := range map[string]*pb.TxnRequest{
+		"put beside a past read":           {Success: []*pb.RequestOp{put, past}},
+		"put beside a nested past read":    {Success: []*pb.RequestOp{put, nestedPast}},
+		"past read in the failure branch":  {Success: []*pb.RequestOp{put}, Failure: []*pb.RequestOp{past}},
+		"past read past the head revision": {Success: []*pb.RequestOp{put, {Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("k"), Revision: 1 << 40}}}}},
+	} {
+		m := noReadsMVCC(t)
+		m.rangeFn = func(context.Context, []byte, []byte, ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			return nil, 0, 0, errors.New("compacted")
 		}
-	}
-
-	m.rangeFn = func(context.Context, []byte, []byte, ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
-		return nil, 0, 0, errors.New("history read failed")
-	}
-	if _, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: reqs}); err == nil {
-		t.Fatal("a failed history read answered the Txn")
+		tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 10, Responses: []service.OpResponse{{}, {}}}}
+		_, err := newTestKVServer(m, tx).Txn(context.Background(), req)
+		// Nothing is proposed, so the sibling put is never stored.
+		if status.Code(err) != codes.Unimplemented || tx.calls != 0 {
+			t.Errorf("%s: err = %v, %d Execute calls; want Unimplemented and none", name, err, tx.calls)
+		}
 	}
 }
 
 // TestTxn_CurrentRevisionErrorFailsHistoricRead: a range at a revision
 // needs the store's current revision; when that read fails nothing is
 // proposed.
-func TestTxn_CurrentRevisionErrorFailsHistoricRead(t *testing.T) {
-	m := noReadsMVCC(t)
-	m.currentRevisionFn = func(context.Context) (int64, error) { return 0, errors.New("no revision") }
-	tx := &recordingTx{}
-	_, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
-		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), Revision: 2}}},
-	}})
-	if err == nil || tx.calls != 0 {
-		t.Fatalf("err = %v, %d Execute calls; want an error and none", err, tx.calls)
-	}
-}
 
 // TestTxn_NestedResponseCountMismatchIsInternal: a nested transaction whose
 // answer does not match its chosen branch fails the whole Txn as internal.

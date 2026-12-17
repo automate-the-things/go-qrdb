@@ -62,14 +62,12 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 			return nil, err
 		}
 	}
-	if rev := maxReadRevision(req.Success, req.Failure); rev > 0 {
-		cur, err := s.mvccSvc.CurrentRevision(ctx)
-		if err != nil {
-			return nil, revisionStatus("txn", err)
-		}
-		if rev > cur {
-			return nil, rpctypes.ErrGRPCFutureRev
-		}
+	// A range at a past revision is not read inside the entry: the engine
+	// evaluates a transaction at its own log position only. Reading it after
+	// the branch commits could fail (a compacted revision) once the branch's
+	// writes are stored, so it is refused before anything is proposed.
+	if maxReadRevision(req.Success, req.Failure) > 0 {
+		return nil, status.Error(codes.Unimplemented, "txn: a range at a past revision is not supported in a transaction")
 	}
 	resp, err := s.txSvc.Execute(ctx, txn.Compares, txn.Success, txn.Failure)
 	if err != nil {
@@ -167,12 +165,6 @@ func opFromEtcd(r *pb.RequestOp, depth int) (service.Op, error) {
 		g := o.RequestRange
 		if len(g.Key) == 0 {
 			return service.Op{}, &InvalidRequestError{Detail: "range key is required"}
-		}
-		if g.Revision > 0 {
-			// A past revision's keys no write in the entry changes; the
-			// branch holds the read's place and txnToEtcd reads at the
-			// revision, which Txn has checked is not a future one.
-			return service.Op{Type: service.OpGet, Key: g.Key}, nil
 		}
 		if len(g.RangeEnd) == 0 {
 			return service.Op{Type: service.OpGet, Key: g.Key}, nil
@@ -276,6 +268,15 @@ func writtenKeys(reqs []*pb.RequestOp) (map[string]bool, *deletedRanges, error) 
 		if err != nil {
 			return nil, nil, err
 		}
+		// A key an earlier sibling puts may not fall in a range this one
+		// deletes, on either of its branches: both would run at the entry's
+		// one revision. The check runs before this sibling's own puts are
+		// claimed, so its branches stay exempt from each other.
+		for k := range puts {
+			if thenDels.covers([]byte(k)) || elseDels.covers([]byte(k)) {
+				return nil, nil, rpctypes.ErrGRPCDuplicateKey
+			}
+		}
 		for k := range thenPuts {
 			if err := claim(k, false); err != nil {
 				return nil, nil, err
@@ -377,20 +378,6 @@ func (s *kvServer) txnToEtcd(ctx context.Context, success, failure []*pb.Request
 		case *pb.RequestOp_RequestRange:
 			g := o.RequestRange
 			kvs, count := kvsToEtcd(got.Kvs), rangeCount(got)
-			if g.Revision > 0 {
-				end := g.RangeEnd
-				if len(end) == 0 {
-					// Range answers a single key at the current revision
-					// only; the one-key range [Key, Key+0x00) is read at
-					// the revision.
-					end = append(append([]byte{}, g.Key...), 0)
-				}
-				past, err := s.Range(ctx, &pb.RangeRequest{Key: g.Key, RangeEnd: end, Revision: g.Revision})
-				if err != nil {
-					return nil, err
-				}
-				kvs, count = past.Kvs, past.Count
-			}
 			out.Responses = append(out.Responses, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{ResponseRange: shapeRange(g, header, kvs, count)}})
 		case *pb.RequestOp_RequestPut:
 			put := &pb.PutResponse{Header: header}
@@ -430,7 +417,8 @@ func (s *kvServer) txnToEtcd(ctx context.Context, success, failure []*pb.Request
 }
 
 // maxReadRevision is the highest revision a range in either branch, nested
-// ones included, reads at; 0 when every range reads the entry's state.
+// ones included, reads at; 0 when every range reads the entry's state. Txn
+// refuses any above 0 before proposal.
 func maxReadRevision(branches ...[]*pb.RequestOp) int64 {
 	var rev int64
 	for _, reqs := range branches {
@@ -448,7 +436,7 @@ func maxReadRevision(branches ...[]*pb.RequestOp) int64 {
 
 // shapeRange answers a range of a transaction from every key it read, as
 // etcd's Range does: the revision filters prune the keys, the sort orders
-// them, the limit cuts them and sets more, keys_only drops the values and
+// them, the limit cuts them and sets more when it cut any, keys_only drops the values and
 // count_only the keys. count stays every key in the range.
 func shapeRange(g *pb.RangeRequest, header *pb.ResponseHeader, kvs []*mvccpb.KeyValue, count int64) *pb.RangeResponse {
 	kept := kvs[:0:0]
@@ -459,8 +447,12 @@ func shapeRange(g *pb.RangeRequest, header *pb.ResponseHeader, kvs []*mvccpb.Key
 		}
 		kept = append(kept, kv)
 	}
+	// etcd answers in ascending key order when no order is asked for, and a
+	// sort target other than the key with no order sorts ascending, as the
+	// standalone Range does (rangeOptions): the entry's scan order is not
+	// the key order, so a limited page would otherwise skip keys.
 	order := g.SortOrder
-	if order == pb.RangeRequest_NONE && g.SortTarget != pb.RangeRequest_KEY {
+	if order == pb.RangeRequest_NONE {
 		order = pb.RangeRequest_ASCEND
 	}
 	if order != pb.RangeRequest_NONE {
@@ -489,10 +481,12 @@ func shapeRange(g *pb.RangeRequest, header *pb.ResponseHeader, kvs []*mvccpb.Key
 	if g.CountOnly {
 		return resp
 	}
+	// More says the limit cut keys that passed the revision filters, as the
+	// standalone Range does; keys the filters dropped are not more to read.
 	if g.Limit > 0 && int64(len(kept)) > g.Limit {
 		kept = kept[:g.Limit]
+		resp.More = true
 	}
-	resp.More = count > int64(len(kept))
 	if g.KeysOnly {
 		for i, kv := range kept {
 			kept[i] = &mvccpb.KeyValue{Key: kv.Key, CreateRevision: kv.CreateRevision, ModRevision: kv.ModRevision, Version: kv.Version, Lease: kv.Lease}
