@@ -85,7 +85,8 @@ func noReadsMVCC(t *testing.T) *mockMVCCKVServicer {
 }
 
 // TestTxn_IsOneTransactionServiceEntry: an etcd Txn is translated whole,
-// compares (range_end and lease included), every op kind and a nested
+// compares (range_end and lease included, a range end of one 0x00 byte as
+// the explicit bound rangeUpperBound), every op kind and a nested
 // transaction, into one TransactionService.Execute call; the MVCC service is
 // not read or written, and the answer carries the entry's revision and each
 // op's own response.
@@ -96,7 +97,10 @@ func TestTxn_IsOneTransactionServiceEntry(t *testing.T) {
 		Responses: []service.OpResponse{
 			{Kvs: []*kv.KeyValue{{Key: []byte("a"), Value: []byte("1"), ModRevision: 40}, {Key: []byte("b"), Value: []byte("2"), ModRevision: 41}}, Count: 2},
 			{PrevKvs: []*kv.KeyValue{{Key: []byte("k"), Value: []byte("old"), ModRevision: 39}}},
-			{Deleted: 3, PrevKvs: []*kv.KeyValue{{Key: []byte("d1")}, {Key: []byte("d2")}, {Key: []byte("d3")}}},
+			{Txn: &service.TransactionResponse{Succeeded: true, Revision: 42, Responses: []service.OpResponse{
+				{Deleted: 2, PrevKvs: []*kv.KeyValue{{Key: []byte("d1")}, {Key: []byte("d2")}}},
+				{Deleted: 1, PrevKvs: []*kv.KeyValue{{Key: []byte("d3")}}},
+			}}},
 			{Txn: &service.TransactionResponse{Succeeded: false, Revision: 42, Responses: []service.OpResponse{{Kvs: []*kv.KeyValue{{Key: []byte("n")}}, Count: 1}}}},
 		},
 	}}
@@ -133,7 +137,7 @@ func TestTxn_IsOneTransactionServiceEntry(t *testing.T) {
 		{Key: []byte("p/"), RangeEnd: []byte("p0"), Target: service.CompareValue, Result: service.CompareNotEqual, Value: []byte("x")},
 		{Key: []byte("p/"), RangeEnd: []byte("p0"), Target: service.CompareVersion, Result: service.CompareGreater},
 		{Key: []byte("l"), Target: service.CompareLease, Result: service.CompareGreater, Lease: 7},
-		{Key: []byte("v"), RangeEnd: []byte{0}, Target: service.CompareVersion, Result: service.CompareLess, Version: 3},
+		{Key: []byte("v"), RangeEnd: rangeUpperBound(), Target: service.CompareVersion, Result: service.CompareLess, Version: 3},
 	}
 	if !reflect.DeepEqual(tx.compares, wantCompares) {
 		t.Fatalf("compares = %+v\nwant %+v", tx.compares, wantCompares)
@@ -141,7 +145,12 @@ func TestTxn_IsOneTransactionServiceEntry(t *testing.T) {
 	wantSuccess := []service.Op{
 		{Type: service.OpGet, Key: []byte("a"), RangeEnd: []byte("c")},
 		{Type: service.OpPut, Key: []byte("b"), Value: []byte("new"), LeaseID: 9, PrevKV: true},
-		{Type: service.OpDelete, Key: []byte("d"), RangeEnd: []byte{0}, PrevKV: true},
+		// The open range from "d" spans the SQLite key space, so it deletes
+		// the parts on either side of it, as one nested transaction.
+		{Type: service.OpTxn, Txn: &service.TxnOp{Success: []service.Op{
+			{Type: service.OpDelete, Key: []byte("d"), RangeEnd: []byte("sqlite/"), PrevKV: true},
+			{Type: service.OpDelete, Key: []byte("sqlite0"), RangeEnd: rangeUpperBound(), PrevKV: true},
+		}}},
 		{Type: service.OpTxn, Txn: &service.TxnOp{
 			Compares: []service.Compare{{Key: []byte("n"), Target: service.CompareCreateRevision, Result: service.CompareEqual, CreateRevision: 5}},
 			Success:  []service.Op{{Type: service.OpPut, Key: []byte("c0"), Value: []byte("x")}},
@@ -174,6 +183,35 @@ func TestTxn_IsOneTransactionServiceEntry(t *testing.T) {
 	if nested == nil || nested.Succeeded || nested.Header.Revision != 42 || len(nested.Responses) != 1 ||
 		!bytes.Equal(nested.Responses[0].GetResponseRange().Kvs[0].Key, []byte("n")) {
 		t.Fatalf("nested response = %+v, want its failure branch's read of n", nested)
+	}
+}
+
+// TestTxn_OpenRangeReachesTheHardConfinedCheckBounded: an etcd range end of
+// one 0x00 byte ("every key from key on") reaches the embedded store's
+// hard-confined check as the explicit bound the store applies, so an open
+// range from below a confined prefix is refused before the transaction
+// service sees it, as a compare and as a range read.
+func TestTxn_OpenRangeReachesTheHardConfinedCheckBounded(t *testing.T) {
+	cases := map[string]*pb.TxnRequest{
+		"compare": {Compare: []*pb.Compare{{
+			Key: []byte("_"), RangeEnd: []byte{0}, Target: pb.Compare_VERSION, Result: pb.Compare_GREATER,
+			TargetUnion: &pb.Compare_Version{Version: 0},
+		}}},
+		"range read": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestRange{
+			RequestRange: &pb.RangeRequest{Key: []byte("_"), RangeEnd: []byte{0}},
+		}}}},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			inner := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 1}}
+			srv := newTestKVServer(noReadsMVCC(t), service.NewHardConfinedTransaction(inner))
+			if _, err := srv.Txn(context.Background(), req); err == nil {
+				t.Fatal("an open range over the confined keys was answered, want a refusal")
+			}
+			if inner.calls != 0 {
+				t.Fatalf("the transaction service ran %d times, want the refusal before it", inner.calls)
+			}
+		})
 	}
 }
 

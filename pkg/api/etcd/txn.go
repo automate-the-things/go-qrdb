@@ -538,6 +538,9 @@ func txnRangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
 	if isAllKeys(key, rangeEnd) {
 		return []byte{1}, rangeUpperBound()
 	}
+	if bytes.Equal(rangeEnd, []byte{0}) {
+		return key, rangeUpperBound()
+	}
 	return key, rangeEnd
 }
 
