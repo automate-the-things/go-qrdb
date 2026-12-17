@@ -2363,7 +2363,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit := newBarrierInit(n.KV, infraClock(infra))
 		perNodeKeys := perNodeBarrierKeysRequired(infra.Host)
 		tenantOpts = append(tenantOpts,
-			tenant.WithPerNodeBarrierKeysGate(perNodeKeys),
+			tenant.WithPerNodeBarrierKeysGate(isolatedTenantRequired(infra.Host, perNodeKeys)),
 			tenant.WithBarrierInitBook(barrierInit.book(perNodeKeys)))
 		// Tenant metadata (TenantInfo) is replicated cluster state: back it with
 		// the REPLICATED system shard via the KV service — exactly like the
