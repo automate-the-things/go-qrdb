@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
@@ -3550,12 +3551,26 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// clears the committed entries and writes the backfill outside it, and a
 	// put earlier in the same batch would leave the two with different
 	// entries. Without either flag, every member does what the old one does.
+	//
+	// A value-ordered text create of the revised form -- a first create, the
+	// rebuild that adopts an index built without the flag, or a rebuild that
+	// keeps the revised form -- backfills through backfillIndexInBatchStrict:
+	// a scan or insert failure is returned, so the batch does not commit and
+	// the Update fails rather than committing an incomplete index with its
+	// catalog record. Every other create backfills as before the flag.
 	if opts.Rescope || opts.Catalog {
 		if err := idx.ClearBatch(batch); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
-		BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+		if opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope); err != nil {
+				_ = idx.Close()
+				return sm.Result{}, nil, err
+			}
+		} else {
+			BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+		}
 	} else {
 		if exists {
 			e.indexMu.Lock()
@@ -3656,6 +3671,52 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
 }
 
+// backfillStrictPutHook, when set, runs before each insert of
+// backfillIndexInBatchStrict and fails it with the error it returns. It is
+// nil outside tests, which use it to inject a storage failure.
+var backfillStrictPutHook func(key []byte) error
+
+// backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
+// create of the revised form: a scan failure and an insert failure are
+// returned rather than logged, so the create fails and its batch does not
+// commit. A unique violation between existing records is not a storage
+// failure; it is logged and the entry skipped, as BackfillIndexInBatch does.
+func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
+	PutBatch(storage.Batch, []byte, []byte) error
+}, fieldName string, scope []byte) error {
+	kvs, err := scanner()
+	if err != nil {
+		return fmt.Errorf("engine: index backfill scan of field %q: %w", fieldName, err)
+	}
+	for _, kv := range kvs {
+		if len(kv.Value) == 0 || !KeyInScope(scope, kv.Key) {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(kv.Value, &fields) != nil {
+			continue
+		}
+		raw, exists := fields[fieldName]
+		if !exists {
+			continue
+		}
+		if backfillStrictPutHook != nil {
+			if err := backfillStrictPutHook(kv.Key); err != nil {
+				return err
+			}
+		}
+		if err := idx.PutBatch(batch, kv.Key, UnquoteJSON(raw)); err != nil {
+			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
+				slog.Warn("engine: index backfill entry failed; index built without this entry",
+					"field", fieldName, "key", string(kv.Key), "error", err)
+				continue
+			}
+			return fmt.Errorf("engine: index backfill of key %q: %w", kv.Key, err)
+		}
+	}
+	return nil
+}
+
 // publishIndex records idx and its definition in the engine's five index
 // maps. The caller holds e.indexMu.
 func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope []byte, opts protocol.IndexCreateOptions) {
@@ -3665,7 +3726,9 @@ func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope
 	e.indexScopes[name] = scope
 	e.indexOwners[name] = opts.Owner
 	e.indexValueTypes[name] = IndexCreateValueType(opts)
-	if opts.KeyOrderRecord {
+	// The flag covers text indexes only (handleIndexCreate): a numeric index
+	// is never marked, whether a create or a restore publishes it.
+	if opts.KeyOrderRecord && IndexCreateValueType(opts) != index.IndexValueTypeNumeric {
 		e.indexKeyOrderRecord[name] = true
 	} else {
 		delete(e.indexKeyOrderRecord, name)
