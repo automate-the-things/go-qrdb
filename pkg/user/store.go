@@ -476,11 +476,7 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 	// first user's record while both creates report success. The handle
 	// claims above (claimHandle) already require an atomic store.
 	pk := primaryKey(user.ID)
-	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
-	if !ok {
-		return nil, &StoreError{Op: "create", Detail: "put primary", Err: ErrStoreNotAtomic}
-	}
-	stored, err := atomicStore.PutIfAbsent(ctx, pk, data)
+	stored, err := s.putPrimaryIfAbsent(ctx, pk, data)
 	if err != nil {
 		return nil, &StoreError{Op: "create", Detail: "put primary", Err: err}
 	}
@@ -511,6 +507,53 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 	})
 
 	return user, nil
+}
+
+
+// putPrimaryIfAbsent CLAIMS a new user's primary key with its record: it is
+// stored only where no record holds the id (go-qrdb#2608). A tenant whose
+// records live in its home store takes no identity claim (see
+// tenant.IdentityIndex.Record), so for it this is the only place an id already
+// in use can be caught: two generators sharing a node seed, or any other
+// repeat, would otherwise let the second create replace the first user's
+// record while both creates report success.
+//
+// A PutIfAbsent error is an UNKNOWN outcome (kvstore.AtomicKVStore): the write
+// may have committed with only its response lost. Compensating on the error
+// alone would release the handles and the identity claim while the record
+// survives, unindexed (go-qrdb#2628). So the key is read back, polled within
+// s.reconcileWindow on a context detached from the caller's: this record's
+// bytes there mean the write landed (stored, no error); another record there
+// means the id was taken (not stored, no error). Nothing visible within the
+// window returns the error, after a compare-and-delete of this record's bytes
+// so a write that lands late does not outlive the compensation. A definite
+// refusal (kvstore.ErrNotApplied) wrote nothing and is returned as is.
+func (s *kvUserStore) putPrimaryIfAbsent(ctx context.Context, pk string, data []byte) (bool, error) {
+	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+	if !ok {
+		return false, ErrStoreNotAtomic
+	}
+	stored, err := atomicStore.PutIfAbsent(ctx, pk, data)
+	if err == nil || errors.Is(err, kvstore.ErrNotApplied) {
+		return stored, err
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.reconcileWindow)
+	defer cancel()
+	var landed bool
+	if s.pollVisible(rctx, func() bool {
+		v, gerr := s.store.Get(rctx, pk)
+		if gerr != nil || v == nil {
+			return false
+		}
+		landed = bytes.Equal(v, data)
+		return true
+	}) {
+		return landed, nil
+	}
+	cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
+	defer ccancel()
+	_, _ = atomicStore.CompareAndDelete(cctx, pk, data)
+	return false, err
 }
 
 // createUserAtomic commits the identity claim, the primary record, the
