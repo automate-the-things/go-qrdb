@@ -114,7 +114,6 @@ func newFullyWiredGuardServer(t *testing.T) *Server {
 		WithCertProvider(&mockCertProvider{}),             // gates /certs/*
 		WithCertEnrollment(&fakeCertEnroll{}),             // gates /certs/issue, /certs/enroll, trust-anchors
 		WithCABootstrap([]byte(guardCACertPEM)),           // gates /v1/ca/bootstrap
-		WithClusterKeyReceiver(&fakeClusterKeyReceiver{}), // gates /v1/cluster/*
 		WithBarrierService(&mockBarrierService{}),         // gates /v1/barrier/*
 		WithEncryptionMigrator(guardEncMigrator{}),        // gates /v1/barrier/enable-encryption
 		WithCeremonyService(newCoverageCeremonyService()), // gates /v1/ceremony/*
@@ -572,10 +571,8 @@ func TestRouteMappingGuard_ExemptRoutesAreExactlyDeclared(t *testing.T) {
 	// The no-login client verbs come from publicverbs.Table, never from a
 	// list here; the rest are node-plane and first-boot exemptions.
 	public := map[string]struct{}{
-		"GET /v1/ca/bootstrap":         {}, // joining nodes fetch the trust anchor before they hold credentials.
-		"GET /v1/config/initialized":   {}, // first-boot setup wizard checks provisioning state pre-credential.
-		"POST /v1/cluster/keydelivery": {}, // cluster peer plane: self-authorized by node cert + placement table.
-		"GET /v1/cluster/nodekey":      {}, // cluster peer plane: self-authorized by node cert + placement table.
+		"GET /v1/ca/bootstrap":       {}, // joining nodes fetch the trust anchor before they hold credentials.
+		"GET /v1/config/initialized": {}, // first-boot setup wizard checks provisioning state pre-credential.
 	}
 	for _, route := range publicverbs.RESTRoutes() {
 		public[route] = struct{}{}

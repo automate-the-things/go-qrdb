@@ -23,10 +23,8 @@ package integration_test
 //     IsolationRaft creates a Placement record in the replicated system KV
 //     listing 3 replicas on 3 distinct nodes.
 //
-//   - Phase 4c-1c: secure cluster key delivery — the leader sends the
-//     tenant barrier's root key to each follower node via HPKE-sealed HTTP
-//     POST /v1/cluster/keydelivery, verifying the recipient certificate's
-//     SPIFFE URI SAN (spiffe://<trustDomain>/node/<raftAddr>).
+//   - Per-node keys: no barrier key travels between nodes (SPEC row
+//     barrier-key-provider); every replica node makes its own tenant key.
 //
 //   - Phase 4c-1d: reconciler-driven follower start — on each node the
 //     TenantShardReconciler watches the placement table and calls
@@ -39,7 +37,7 @@ package integration_test
 //
 // The test uses real qrdbd daemon processes started with SPIFFE-SAN node
 // certificates, per-node volume pools for barrier storage, and entitlement
-// config that permits IsolationRaft tenant databases. No Raft or key delivery
+// config that permits IsolationRaft tenant databases. No Raft or barrier key
 // is faked.
 
 import (

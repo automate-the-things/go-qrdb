@@ -281,8 +281,8 @@ var Table = map[Verb]Names{
 }
 
 // RESTExtra lists REST-only allowlist entries that have no
-// transport-neutral verb: the cluster peer key-transport receiver, which
-// must operate in every daemon state. Entries ending in "/" are prefix
+// transport-neutral verb: the cluster membership paths, which must operate
+// in every daemon state. Entries ending in "/" are prefix
 // matches.
 //
 // There is deliberately no /v1/bootstrap/ entry, because no route lives
@@ -292,11 +292,10 @@ var Table = map[Verb]Names{
 // enrollment that records caller-supplied trust material. On the
 // sealed-window listener it would have been anonymous.
 var RESTExtra = []string{
-	// Cluster peer key-transport paths must work regardless of sealed
-	// state so follower replicas can receive their tenant barrier key
-	// before unsealing. The receiver self-authorises via node-cert +
-	// placement check; the auth middleware also pre-exempts /v1/cluster/
-	// unconditionally.
+	// Cluster membership paths (join tokens, join requests, join
+	// identities) stay reachable in every daemon state. No barrier key
+	// travels between nodes (SPEC row barrier-key-provider), so nothing
+	// under this prefix carries key material.
 	"/v1/cluster/",
 }
 

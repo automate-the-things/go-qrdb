@@ -33,16 +33,36 @@ import (
 //
 // The removed names are the leader's sender of a tenant key, the sealed blob
 // export and import that wrapped it for the wire, the database service's key
-// distributor and its option, the rebalance key deliverer, and the strategy
-// check that decided which barriers shipped a key.
+// distributor and its option, the rebalance key deliverer, the strategy
+// check that decided which barriers shipped a key, and the key delivery
+// route's plumbing: the REST receiver interface and its options, the node
+// key fetch, and the raft-tenant composition of the receiver and its
+// decrypter.
 var removedKeyShippingNames = map[string]bool{
-	"DistributeTenantKey":   true,
-	"ExportSealedBlob":      true,
-	"ImportSealedBlob":      true,
-	"KeyDistributor":        true,
-	"WithKeyDistributor":    true,
-	"RebalanceKeyDeliverer": true,
-	"ownKeyOnEveryNode":     true,
+	"DistributeTenantKey":      true,
+	"ExportSealedBlob":         true,
+	"ImportSealedBlob":         true,
+	"KeyDistributor":           true,
+	"WithKeyDistributor":       true,
+	"RebalanceKeyDeliverer":    true,
+	"ownKeyOnEveryNode":        true,
+	"ClusterKeyReceiver":       true,
+	"WithClusterKeyReceiver":   true,
+	"NodeKeyHandler":           true,
+	"fetchNodeKey":             true,
+	"sealFor":                  true,
+	"WithKeyDeliveryDecrypter": true,
+	"RaftTenantCluster":        true,
+	"composeKeyReceiver":       true,
+}
+
+// removedKeyRoutes are the removed node-to-node key routes: the delivery of
+// a sealed key and the fetch of the recipient's node key. No production Go
+// file may name them; the tests that prove they are gone (publicpath,
+// middleware) name them on purpose.
+var removedKeyRoutes = []string{
+	"/v1/cluster/keydelivery",
+	"/v1/cluster/nodekey",
 }
 
 // keyShippingFloorName is a name the tree still declares and uses. Seeing it
@@ -78,9 +98,28 @@ func removedKeyShippingIdents(fset *token.FileSet, file *ast.File) (found []stri
 	return found, floor
 }
 
+// removedKeyRouteLiterals returns "file:line route" for every string
+// literal in file that names a removed key route.
+func removedKeyRouteLiterals(fset *token.FileSet, file *ast.File) []string {
+	var found []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return true
+		}
+		for _, route := range removedKeyRoutes {
+			if strings.Contains(lit.Value, route) {
+				found = append(found, fset.Position(lit.Pos()).String()+" "+route)
+			}
+		}
+		return true
+	})
+	return found
+}
+
 // TestNoKeyLeavesANode_RemovedNamesAreGone fails when any Go file in the
 // tree, tests and the sdk/go module included, declares or uses a removed key
-// shipping name.
+// shipping name, or when a production Go file names a removed key route.
 func TestNoKeyLeavesANode_RemovedNamesAreGone(t *testing.T) {
 	root := repoRoot(t)
 	fset := token.NewFileSet()
@@ -107,6 +146,9 @@ func TestNoKeyLeavesANode_RemovedNamesAreGone(t *testing.T) {
 		files++
 		hits, sawFloor := removedKeyShippingIdents(fset, file)
 		found = append(found, hits...)
+		if !strings.HasSuffix(path, "_test.go") {
+			found = append(found, removedKeyRouteLiterals(fset, file)...)
+		}
 		floor = floor || sawFloor
 		return nil
 	})
@@ -118,7 +160,7 @@ func TestNoKeyLeavesANode_RemovedNamesAreGone(t *testing.T) {
 	}
 	if len(found) > 0 {
 		sort.Strings(found)
-		t.Fatalf("a removed barrier key shipping name is back; no message between nodes may carry a barrier key:\n%s", strings.Join(found, "\n"))
+		t.Fatalf("a removed barrier key shipping name or route is back; no message between nodes may carry a barrier key:\n%s", strings.Join(found, "\n"))
 	}
 }
 
@@ -143,5 +185,25 @@ func f(s sender, p BarrierKeyProvider) {
 	}
 	if len(found) != 1 || !strings.HasSuffix(found[0], " DistributeTenantKey") {
 		t.Errorf("found = %v, want one DistributeTenantKey use", found)
+	}
+}
+
+// TestRemovedKeyRouteLiterals_FindsARoute pins the route detector: a
+// literal naming a removed route is found, and other cluster routes are not.
+func TestRemovedKeyRouteLiterals_FindsARoute(t *testing.T) {
+	const src = `package p
+
+const kept = "/v1/cluster/join-tokens"
+
+func f() string { return "POST /v1/cluster/keydelivery" }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	found := removedKeyRouteLiterals(fset, file)
+	if len(found) != 1 || !strings.HasSuffix(found[0], " /v1/cluster/keydelivery") {
+		t.Errorf("found = %v, want one /v1/cluster/keydelivery literal", found)
 	}
 }

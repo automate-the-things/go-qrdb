@@ -1558,9 +1558,8 @@ type AuthConfig struct {
 	// ClusterTrustDomain is the operator-pinned trust domain used for
 	// cluster-peer node identities. It is encoded into every auto-generated
 	// node certificate as a SPIFFE URI SAN
-	// (spiffe://<trust-domain>/node/<raftAddress>) and is pinned by the
-	// clusterkeys.Receiver (checking incoming peer certs). A single value
-	// must be consistent across all nodes in the cluster.
+	// (spiffe://<trust-domain>/node/<raftAddress>). A single value must be
+	// consistent across all nodes in the cluster.
 	//
 	// It is also the cluster's own trust domain, the one a certificate
 	// naming no tenant is under. A tenant is its own trust domain: a client
@@ -1575,10 +1574,10 @@ type AuthConfig struct {
 
 	// PeerAdminURLs is an optional list of peer Raft address → admin HTTPS
 	// base URL mappings (e.g. raft_addr "127.0.0.1:7946", admin_url
-	// "https://127.0.0.1:8443"). The cluster key sender (Phase 4c-1c) uses
-	// this list to locate each follower node's /v1/cluster/nodekey and
-	// /v1/cluster/keydelivery endpoints. When a Raft address is absent from
-	// this list, the sender falls back to replacing the Raft port with the
+	// "https://127.0.0.1:8443"). The peer admin registry uses this list to
+	// locate each peer node's admin API (leader forwarding, rebalance). When
+	// a Raft address is absent from this list, the registry falls back to
+	// replacing the Raft port with the
 	// local admin port — which is correct for production clusters where every
 	// node runs the same admin port on a distinct host, but incorrect for
 	// single-host deployments (e.g. integration tests) where each node uses a
