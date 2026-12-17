@@ -54,22 +54,8 @@ type preBootOrder struct {
 	fips bool
 	// configuredFloor is tenant.isolation_policy ("" for none).
 	configuredFloor string
-	// wait bounds the activation wait and the floor write together outside
-	// FIPS mode. Under FIPS it bounds the floor write, and the activation
-	// wait ends after wait without progress (see
-	// lifecycle.WaitIsolationFloorActivation).
+	// wait bounds the activation wait and the floor write together.
 	wait time.Duration
-	// limit bounds the whole activation wait under FIPS; zero is
-	// lifecycle.IsolationFloorStartLimit.
-	limit time.Duration
-}
-
-// startLimit is o.limit, or lifecycle.IsolationFloorStartLimit when unset.
-func (o preBootOrder) startLimit() time.Duration {
-	if o.limit > 0 {
-		return o.limit
-	}
-	return lifecycle.IsolationFloorStartLimit
 }
 
 // run settles the cluster isolation floor:
@@ -80,15 +66,11 @@ func (o preBootOrder) startLimit() time.Duration {
 //  2. A stored floor already at the wanted value is done, without waiting.
 //  3. On a node that advertises, wait for lifecycle.IsolationFloorFeatures to
 //     activate. A refusal from the gate (a feature this binary lacks) ends
-//     the start. Under FIPS the wait lasts while the cluster progresses
-//     towards the activation (lifecycle.WaitIsolationFloorActivation: the
-//     wait without progress, the start limit in total), and an activation
-//     not seen is *lifecycle.IsolationFloorUnconfirmedError; otherwise the
-//     wait is bounded by the wait, and an activation not seen within it is
-//     logged and the floor write goes on in the background.
+//     the start. Under FIPS an activation not seen within the wait is
+//     *lifecycle.IsolationFloorUnconfirmedError; otherwise it is logged and
+//     the floor write goes on in the background.
 //  4. Write the floor through lifecycle.EnsureIsolationFloor within what is
-//     left of the wait (under FIPS, the wait from the activation), required
-//     under FIPS.
+//     left of the wait, required under FIPS.
 func (o preBootOrder) run(ctx context.Context) error {
 	want, forced := lifecycle.ResolveIsolationFloor(o.configuredFloor, o.fips)
 	if want == "" || o.tenant == nil {
@@ -114,18 +96,7 @@ func (o preBootOrder) run(ctx context.Context) error {
 	}
 
 	if o.gate != nil && o.advertising {
-		var err error
-		if o.fips {
-			// The node serves nothing until the floor is confirmed, so it
-			// waits for the activation as long as the cluster progresses
-			// towards it -- members still joining, a slow runner -- and
-			// gives up only after o.wait without progress, or the limit.
-			// The floor write then has o.wait of its own.
-			err = lifecycle.WaitIsolationFloorActivation(ctx, o.gate, o.wait, o.startLimit())
-			deadline = time.Now().Add(o.wait)
-		} else {
-			err = o.gate.WaitActivated(waitCtx, lifecycle.IsolationFloorFeatures()...)
-		}
+		err := o.gate.WaitActivated(waitCtx, lifecycle.IsolationFloorFeatures()...)
 		if err != nil {
 			var notActivated *featuregate.NotActivatedError
 			if !errors.As(err, &notActivated) {

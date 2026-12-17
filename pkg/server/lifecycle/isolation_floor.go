@@ -33,13 +33,6 @@ import (
 // advertisement, at once.
 const IsolationFloorWait = 30 * time.Second
 
-// IsolationFloorStartLimit bounds the whole wait of a node whose start needs
-// the floor (FIPS 140-3 mode) for IsolationFloorFeatures to activate, however
-// long the cluster keeps progressing towards the activation. Within it the
-// wait ends sooner, after IsolationFloorWait without progress (see
-// WaitIsolationFloorActivation).
-const IsolationFloorStartLimit = 10 * time.Minute
-
 // isolationFloorRetry spaces the floor write attempts. A variable so the
 // package's tests can shorten it.
 var isolationFloorRetry = 250 * time.Millisecond
@@ -80,81 +73,6 @@ func (e *IsolationFloorUnconfirmedError) Unwrap() error { return e.Cause }
 // reads.
 func IsolationFloorFeatures() []feature.Feature {
 	return []feature.Feature{featuregate.GuardedWrites}
-}
-
-// ActivationProgressGate is the part of a feature gate the floor's
-// activation wait reads; *featuregate.Gate satisfies it.
-type ActivationProgressGate interface {
-	// WaitActivated returns nil once every feature is activated, the
-	// gate's refusal, or a *featuregate.NotActivatedError when ctx ends.
-	WaitActivated(ctx context.Context, features ...feature.Feature) error
-	// Progress returns a channel closed at the gate's next change: an
-	// activation, a refusal, a member advertising or withdrawing, or a
-	// member acknowledging an activation round.
-	Progress() <-chan struct{}
-}
-
-// IsolationFloorStalledError is the cause a *featuregate.NotActivatedError
-// carries when WaitIsolationFloorActivation gave up because the cluster
-// made no progress towards the activation for Idle.
-type IsolationFloorStalledError struct {
-	Idle time.Duration
-}
-
-func (e *IsolationFloorStalledError) Error() string {
-	return fmt.Sprintf("no activation progress for %v", e.Idle)
-}
-
-// WaitIsolationFloorActivation waits for IsolationFloorFeatures to activate
-// on gate, for as long as the cluster progresses towards the activation: it
-// gives up once idle passes without progress (no member advertising,
-// withdrawing or acknowledging, nothing activated), or limit passes in
-// total, or ctx ends. A node still joining, or a slow runner, keeps the wait
-// going; a member that never comes ends it after idle.
-//
-// It returns nil once the features are active, the gate's refusal (a
-// *featuregate.UnsupportedFeatureError) as is, and otherwise the gate's
-// *featuregate.NotActivatedError, whose Cause is an
-// *IsolationFloorStalledError when the wait stalled.
-func WaitIsolationFloorActivation(ctx context.Context, gate ActivationProgressGate, idle, limit time.Duration) error {
-	limitCtx, cancelLimit := context.WithTimeout(ctx, limit)
-	defer cancelLimit()
-	waitCtx, stop := context.WithCancelCause(limitCtx)
-	defer stop(nil)
-
-	// Take the progress signal before the wait starts, so a change between
-	// the two is not missed.
-	progress := gate.Progress()
-	done := make(chan error, 1)
-	go func() { done <- gate.WaitActivated(waitCtx, IsolationFloorFeatures()...) }()
-
-	timer := time.NewTimer(idle)
-	defer timer.Stop()
-	for {
-		select {
-		case err := <-done:
-			return stalledCause(err, waitCtx)
-		case <-progress:
-			progress = gate.Progress()
-			// Reset discards an expiry not yet received (Go 1.23 timers).
-			timer.Reset(idle)
-		case <-timer.C:
-			stop(&IsolationFloorStalledError{Idle: idle})
-			return stalledCause(<-done, waitCtx)
-		}
-	}
-}
-
-// stalledCause puts the reason waitCtx ended -- a stall, the limit, or the
-// caller's context -- in a *featuregate.NotActivatedError's Cause.
-func stalledCause(err error, waitCtx context.Context) error {
-	var notActivated *featuregate.NotActivatedError
-	if errors.As(err, &notActivated) {
-		if cause := context.Cause(waitCtx); cause != nil {
-			notActivated.Cause = cause
-		}
-	}
-	return err
 }
 
 // isolationFloorRequired returns the activation check

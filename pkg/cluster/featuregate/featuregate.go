@@ -2032,17 +2032,7 @@ func (g *Gate) WaitActivated(ctx context.Context, features ...feature.Feature) e
 	}
 }
 
-// Progress returns a channel closed at the gate's next change: a feature
-// activated, the refusal stored, or a member's advertisement added, changed
-// or withdrawn. A caller that waits for activation reads it to tell a
-// cluster still assembling from one that has stopped moving; take it again
-// after each close.
-func (g *Gate) Progress() <-chan struct{} {
-	return g.changeSignal()
-}
-
-// changeSignal returns the channel the next activation change, or the next
-// change of the advertisement view, closes.
+// changeSignal returns the channel the next activation change closes.
 func (g *Gate) changeSignal() <-chan struct{} {
 	g.changeMu.Lock()
 	defer g.changeMu.Unlock()
@@ -3144,9 +3134,6 @@ func (g *Gate) replaceLocked(next map[viewKey]cluster.Member) {
 		return
 	}
 	g.view.Store(&next)
-	// A member advertising or withdrawing is progress towards (or away
-	// from) an activation: Progress waiters see it.
-	g.signalChange()
 }
 
 // sameView reports whether two views advertise the same thing.
@@ -3334,11 +3321,6 @@ func (g *Gate) noteWaiting(f feature.Feature, missing []uint64) {
 		g.waitingOn[f] = now
 	}
 	g.waitMu.Unlock()
-	if now != before {
-		// A member acknowledged (or the round began): progress for
-		// Progress waiters, though no flag flipped.
-		g.signalChange()
-	}
 	switch {
 	case now != "" && now != before:
 		g.logger.Info("feature gate: activated feature stays off until these system-shard members commit it; "+
