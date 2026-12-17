@@ -61,8 +61,9 @@ type ProcessResult struct {
 	// and, when it failed, that field's own error. Every path counted in
 	// Resolved has a ReferenceResolved outcome and every path in Unresolved
 	// that held a reference has a ReferenceFailed or ReferenceSkipped one. A
-	// protected target that held nothing fails closed in Unresolved,
-	// ProtectedUnresolved and Errors but has no outcome: it held no reference.
+	// protected target that held no reference — nothing, an inline
+	// "literal://" secret, or a bare or unclaimed value — fails closed in
+	// Unresolved, ProtectedUnresolved and Errors but has no outcome.
 	// No outcome carries a value or a resolved secret.
 	Outcomes []ReferenceOutcome
 }
@@ -324,18 +325,23 @@ func (p *ConfigProcessor) processInterface(ctx context.Context, v reflect.Value,
 // unclaimed scheme means no secret arrives at all. None of those can be
 // honoured, so none of them is passed over in silence.
 func (p *ConfigProcessor) resolvableTarget(raw, path string, result *ProcessResult) bool {
-	if raw != "" && !strings.HasPrefix(raw, literalPrefix) && p.registry.IsSecretURI(raw) {
+	if p.holdsReference(raw) {
 		return true
 	}
-	err := &UnresolvableTargetError{Path: path}
-	if raw == "" {
-		// An empty target fails closed like any other, but it holds no
-		// reference, so the per-reference outcome report has nothing to list.
-		recordProtectedAggregates(path, err, result)
-		return false
-	}
-	p.recordProtectedFailure(path, err, result)
+	// What the target holds instead fails closed like any other unresolved
+	// target, but it is not a reference — nothing, an inline value or a word
+	// no resolver claims — so the per-reference outcome report has nothing to
+	// list. An outcome for it would add a field that held only an inline value
+	// to the reference inventory.
+	recordProtectedAggregates(path, &UnresolvableTargetError{Path: path}, result)
 	return false
+}
+
+// holdsReference reports whether raw, the Raw of a protected target, is a
+// secret reference: a scheme a registered resolver claims. An empty value, an
+// inline "literal://" secret and a bare or unclaimed value are not.
+func (p *ConfigProcessor) holdsReference(raw string) bool {
+	return raw != "" && !strings.HasPrefix(raw, literalPrefix) && p.registry.IsSecretURI(raw)
 }
 
 // recordUnwritableTarget reports a protected target the walk can reach but
@@ -350,7 +356,7 @@ func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, r
 		return
 	}
 	err := &UnwritableTargetError{Path: path}
-	if sv.Raw == "" {
+	if !p.holdsReference(sv.Raw) {
 		recordProtectedAggregates(path, err, result)
 		return
 	}

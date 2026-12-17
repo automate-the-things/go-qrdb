@@ -215,6 +215,47 @@ func TestProcess_Outcomes_EmptyProtectedTargetHasNone(t *testing.T) {
 	}
 }
 
+
+// TestProcess_Outcomes_InlineProtectedTargetHasNone pins #2621: a protected
+// target holding an inline value — a bare password, a "literal://" secret or a
+// scheme no resolver claims — still fails closed, but it held no reference, so
+// it adds nothing to the outcome report, on the addressable path and on the
+// unwritable one alike.
+func TestProcess_Outcomes_InlineProtectedTargetHasNone(t *testing.T) {
+	const bare = "hunter2-bare-password"
+	type config struct {
+		Bare      secret.SecretValue
+		Literal   secret.SecretValue
+		Unclaimed secret.SecretValue
+		Boxed     map[string]any
+	}
+	cfg := &config{
+		Bare:      secret.SecretValue{Raw: bare},
+		Literal:   secret.SecretValue{Raw: "literal://" + bare},
+		Unclaimed: secret.SecretValue{Raw: "nobody://" + bare},
+		Boxed: map[string]any{
+			"bare": boxedTarget{S: secret.SecretValue{Raw: bare}},
+			"ref":  boxedTarget{S: secret.SecretValue{Raw: vaultScheme + "boxed"}},
+		},
+	}
+
+	result, err := secret.NewConfigProcessor(newVaultRegistry()).Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("err = %v, want ErrUnresolvedSecretURI: inline protected targets still fail closed", err)
+	}
+	if len(result.ProtectedUnresolved) != 5 || len(result.Errors) != 5 {
+		t.Errorf("ProtectedUnresolved = %v, Errors = %v, want all five targets failed closed",
+			result.ProtectedUnresolved, result.Errors)
+	}
+	if len(result.Outcomes) != 1 {
+		t.Fatalf("Outcomes = %+v, want only the boxed reference", result.Outcomes)
+	}
+	var unwritable *secret.UnwritableTargetError
+	if o := result.Outcomes[0]; o.State != secret.ReferenceFailed || !errors.As(o.Err, &unwritable) {
+		t.Errorf("Outcomes[0] = %+v, want the boxed reference failed with *UnwritableTargetError", o)
+	}
+}
+
 func TestProcess_Outcomes_InterfaceHeldReferenceIsSkipped(t *testing.T) {
 	type config struct {
 		Any   any
