@@ -85,9 +85,6 @@ func TestProcess_Outcomes_ResolvedFailedSkipped(t *testing.T) {
 		if got.Path != w.path || got.State != w.state {
 			t.Errorf("Outcomes[%d] = {%q %v}, want {%q %v}", i, got.Path, got.State, w.path, w.state)
 		}
-		if got.Resolved() != (w.state == secret.ReferenceResolved) {
-			t.Errorf("Outcomes[%d].Resolved() = %v for state %v", i, got.Resolved(), got.State)
-		}
 		if w.state != secret.ReferenceFailed && got.Err != nil {
 			t.Errorf("Outcomes[%d].Err = %v, want nil for state %v", i, got.Err, got.State)
 		}
@@ -168,19 +165,5 @@ func TestProcess_Outcomes_EmptyWhenNoReferences(t *testing.T) {
 	}
 	if result.Outcomes == nil || len(result.Outcomes) != 0 {
 		t.Errorf("Outcomes = %#v, want an empty non-nil slice", result.Outcomes)
-	}
-}
-
-func TestReferenceState_String(t *testing.T) {
-	cases := map[secret.ReferenceState]string{
-		secret.ReferenceResolved: "resolved",
-		secret.ReferenceFailed:   "failed",
-		secret.ReferenceSkipped:  "skipped",
-		secret.ReferenceState(0): "ReferenceState(0)",
-	}
-	for state, want := range cases {
-		if got := state.String(); got != want {
-			t.Errorf("ReferenceState(%d).String() = %q, want %q", int(state), got, want)
-		}
 	}
 }

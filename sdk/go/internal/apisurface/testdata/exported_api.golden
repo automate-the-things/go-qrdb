@@ -6646,12 +6646,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceFailed	const github.com/jer
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceOutcome
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Path	field string
-github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Resolved	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.State	field github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceResolved	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 1
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceSkipped	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 3
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
-github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ResolutionFailedError
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Error	method (*T)() string
