@@ -166,7 +166,7 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		return nil, err
 	}
 	if resp != nil {
-		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps))
+		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps, resp.Responses))
 		s.acct.Sub(s.tenantID, credited)
 	}
 	return resp, nil
@@ -245,11 +245,41 @@ func entityOpPutBytes(ops []service.TransactionEntityOp) int {
 
 // appliedPutBytes returns the put bytes of the branch the transaction ran:
 // the success branch when its compares held, the failure branch otherwise.
-func appliedPutBytes(succeeded bool, successOps, failureOps []service.Op) int {
+func appliedPutBytes(succeeded bool, successOps, failureOps []service.Op, responses []service.OpResponse) int {
 	if succeeded {
-		return opPutBytes(successOps)
+		return opsAppliedPutBytes(successOps, responses)
 	}
-	return opPutBytes(failureOps)
+	return opsAppliedPutBytes(failureOps, responses)
+}
+
+// opsAppliedPutBytes returns the put bytes ops stored, given the responses
+// that answer them one for one: a nested transaction's are those of the
+// branch its response names. A nested transaction without its response is
+// counted at its larger branch, an over-count rather than bytes stored past
+// the quota uncharged.
+func opsAppliedPutBytes(ops []service.Op, responses []service.OpResponse) int {
+	var n int
+	for i, op := range ops {
+		switch op.Type {
+		case service.OpPut:
+			n += len(op.Value)
+		case service.OpTxn:
+			if op.Txn == nil {
+				continue
+			}
+			if i >= len(responses) || responses[i].Txn == nil {
+				n += opPutBytes([]service.Op{op})
+				continue
+			}
+			inner := responses[i].Txn
+			if inner.Succeeded {
+				n += opsAppliedPutBytes(op.Txn.Success, inner.Responses)
+			} else {
+				n += opsAppliedPutBytes(op.Txn.Failure, inner.Responses)
+			}
+		}
+	}
+	return n
 }
 
 // settle gives back the part of a reservation that the applied branch did
