@@ -20,9 +20,12 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 	"io"
@@ -79,6 +82,83 @@ func x25519Key(t testing.TB) *ecdh.PublicKey {
 	return k.PublicKey()
 }
 
+// p256ECDHKey returns a P-256 key-agreement key: FIPS 140-only mode generates
+// it, and it encodes as a SubjectPublicKeyInfo, but it is no signing key.
+func p256ECDHKey(t testing.TB) *ecdh.PublicKey {
+	t.Helper()
+	k, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ECDH P-256 GenerateKey: %v", err)
+	}
+	return k.PublicKey()
+}
+
+// namedKey is a public key a test case names.
+type namedKey struct {
+	name string
+	pub  crypto.PublicKey
+}
+
+// noAlgorithmKeys returns the public keys of the mode the test runs in that
+// encode as a SubjectPublicKeyInfo but sign with no algorithm the signer
+// chain verifies: an ECDH P-256 key always, and an X25519 key when FIPS 140
+// mode, which refuses X25519, is off.
+func noAlgorithmKeys(t testing.TB) []namedKey {
+	t.Helper()
+	keys := []namedKey{{"ECDH P-256", p256ECDHKey(t)}}
+	if !fips140.Enabled() {
+		keys = append(keys, namedKey{"X25519", x25519Key(t)})
+	}
+	return keys
+}
+
+// oidSecp256k1 names a curve crypto/x509 does not parse.
+var oidSecp256k1 = asn1.ObjectIdentifier{1, 3, 132, 0, 10}
+
+// secp256k1SPKI returns an EC SubjectPublicKeyInfo on secp256k1, a curve no
+// algorithm covers and crypto/x509 refuses to parse, in any FIPS 140 mode.
+func secp256k1SPKI(t testing.TB) []byte {
+	t.Helper()
+	curve, err := asn1.Marshal(oidSecp256k1)
+	if err != nil {
+		t.Fatalf("asn1.Marshal(curve): %v", err)
+	}
+	point := p256ECDHKey(t).Bytes()
+	der, err := asn1.Marshal(struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}{
+		Algorithm: pkix.AlgorithmIdentifier{
+			Algorithm:  asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1},
+			Parameters: asn1.RawValue{FullBytes: curve},
+		},
+		PublicKey: asn1.BitString{Bytes: point, BitLength: 8 * len(point)},
+	})
+	if err != nil {
+		t.Fatalf("asn1.Marshal(SubjectPublicKeyInfo): %v", err)
+	}
+	return der
+}
+
+// namedSPKI is an encoded signer key a test case names.
+type namedSPKI struct {
+	name string
+	der  []byte
+}
+
+// noAlgorithmSPKIs returns the encoded signer keys of the mode the test runs
+// in that do not parse, or parse to a key no algorithm covers: a secp256k1
+// key always, and an X25519 key when FIPS 140 mode is off. (An ECDH P-256
+// key encodes exactly as an ECDSA P-256 key does, so it is no such key.)
+func noAlgorithmSPKIs(t testing.TB) []namedSPKI {
+	t.Helper()
+	spkis := []namedSPKI{{"secp256k1", secp256k1SPKI(t)}}
+	if !fips140.Enabled() {
+		spkis = append(spkis, namedSPKI{"X25519", spkiOf(t, x25519Key(t))})
+	}
+	return spkis
+}
+
 func spkiOf(t testing.TB, pub crypto.PublicKey) []byte {
 	t.Helper()
 	der, err := x509.MarshalPKIXPublicKey(pub)
@@ -119,8 +199,10 @@ func TestAlgorithmFor_EveryVerifiedKeyType(t *testing.T) {
 			t.Fatalf("Verify(%s): %v", tc.want, err)
 		}
 	}
-	if alg, ok := AlgorithmFor(x25519Key(t)); ok {
-		t.Fatalf("AlgorithmFor(X25519) = %q, true; want none", alg)
+	for _, k := range noAlgorithmKeys(t) {
+		if alg, ok := AlgorithmFor(k.pub); ok {
+			t.Fatalf("AlgorithmFor(%s) = %q, true; want none", k.name, alg)
+		}
 	}
 }
 
@@ -224,9 +306,13 @@ func TestVerify_MalformedSignerKeyRefused(t *testing.T) {
 	garbled.SignerSPKI = []byte("not a key")
 	requireReason(t, Verify(garbled, tr), barrierinit.ReasonMalformedKey)
 
-	x := p
-	x.SignerSPKI = spkiOf(t, x25519Key(t))
-	requireReason(t, Verify(x, tr), barrierinit.ReasonMalformedKey)
+	for _, k := range noAlgorithmSPKIs(t) {
+		t.Run(k.name, func(t *testing.T) {
+			x := p
+			x.SignerSPKI = k.der
+			requireReason(t, Verify(x, tr), barrierinit.ReasonMalformedKey)
+		})
+	}
 }
 
 // Sign refuses a missing signer, a key it cannot encode or has no algorithm
@@ -247,8 +333,10 @@ func TestSign_Refusals(t *testing.T) {
 		t.Fatalf("ForSigner(unencodable key) = %v, want the encode failure wrapped", err)
 	}
 
-	_, err = ForSigner(unsigned(1), x25519Key(t))
-	requireReason(t, err, barrierinit.ReasonMalformedKey)
+	for _, k := range noAlgorithmKeys(t) {
+		_, err = ForSigner(unsigned(1), k.pub)
+		requireReason(t, err, barrierinit.ReasonMalformedKey)
+	}
 
 	wrongAlg := unsigned(1)
 	wrongAlg.Algorithm = AlgorithmEd25519

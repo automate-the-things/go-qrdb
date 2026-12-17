@@ -56,6 +56,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -722,7 +723,7 @@ func (a *RBACAuthorizer) Authorize(ctx context.Context, identity *auth.Identity,
 		}
 	}
 
-	// The grants the identity's ROLE permissions imply (role.ImpliedGrants:
+	// The grants the identity's ROLE permissions imply (internal/impliedgrant:
 	// admin:capabilities to a holder of users:create). Applied here, to the
 	// role-resolved set only and before the token scope below is unioned in,
 	// so a delegation or platform token, which carries scope and no roles,
@@ -730,7 +731,7 @@ func (a *RBACAuthorizer) Authorize(ctx context.Context, identity *auth.Identity,
 	// requested, which the ABAC layer in front of this authorizer has already
 	// evaluated, so an explicit policy denial of it stays final. permSet may
 	// be the cache's map: it is copied, never written.
-	if implied := role.ImpliedGrants(func(p permission.Permission) bool {
+	if implied := impliedgrant.Implied(func(p permission.Permission) bool {
 		return permission.Granted(permSet, p)
 	}); slices.Contains(implied, permission.Permission(resource+":"+action)) {
 		merged := make(map[permission.Permission]struct{}, len(permSet)+1)

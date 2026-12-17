@@ -102,8 +102,12 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		Catalog: s.catalogEnabled(),
 		// A text index is built with its entries in value order only once
 		// every member of the group writes and reads that encoding
-		// (featuregate.IndexKeyOrder).
-		KeyOrder: s.featureEnabled(featuregate.IndexKeyOrder),
+		// (featuregate.IndexKeyOrder), and only by a create that records
+		// its definition in the catalog too: a fresh engine reads the
+		// ordered entries only through the recorded definition, so the
+		// engines build at the raw encoding a key-order create without it
+		// (go-qrdb#2601).
+		KeyOrder: s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}

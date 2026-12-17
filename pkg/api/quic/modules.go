@@ -122,7 +122,7 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 	var skipped []string
 	for _, sd := range desc.Streams {
 		fullMethod := "/" + desc.ServiceName + "/" + sd.StreamName
-		if sd.ClientStreams || !sd.ServerStreams {
+		if !ProjectsStream(sd) {
 			skipped = append(skipped, fullMethod)
 			continue
 		}
@@ -196,6 +196,15 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 		}
 		r.s.handle(fullMethod, perm, h)
 	}
+}
+
+// ProjectsStream reports whether QUIC serves the module stream sd: a
+// server-streaming method (ServerStreams and not ClientStreams) is projected
+// onto the request's stream; a client-streaming or bidirectional one is not,
+// and stays unreachable over QUIC. The node's start-time check of method
+// rate-limit rules reads the same answer (#2612).
+func ProjectsStream(sd grpc.StreamDesc) bool {
+	return sd.ServerStreams && !sd.ClientStreams
 }
 
 // checkFrameKey fails construction when a derived method's frame key, its

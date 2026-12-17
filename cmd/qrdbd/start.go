@@ -42,6 +42,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -2208,6 +2209,16 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			// ONE user id generator for the process (useridgen.For): BuildServices'
+			// user stores take the same one for this replica id, and the
+			// bootstrap stores below draw from it too. Two
+			// generators seeded with the same replica id gave two users one id
+			// when both created in the same millisecond (go-qrdb#2608).
+			userIDGen, err := newNodeUserIDGenerator(f.replicaID)
+			if err != nil {
+				return err
+			}
+
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
 				ClusterSealer:        clusterSeal,
@@ -2585,7 +2596,7 @@ func runStart(f *startFlags) (err error) {
 			// node path; the reaper below waits on the same check.
 			pendingTTLGate, pendingTTLOpt := daemonPendingTTLGate(svcHost)
 			userOpts = append(userOpts, pendingTTLOpt)
-			mgmtResult, err := bootstrapUserRoleStores(sigCtx, bootKVSvc, authKVSvc, txSvc, rnode, leaderWaitBudget(f), shard.ShardKV, f.replicaID, tenantSvcInst, strictSoD, bootBarriers, bootStrategy, complianceAudit, mtlsBindingPolicy, ceremonyCoreSvc, ceremonyCA, bundle.CACertPEM, soTrustSeamsOf(svcNode), userOpts...)
+			mgmtResult, err := bootstrapUserRoleStores(sigCtx, bootKVSvc, authKVSvc, txSvc, rnode, leaderWaitBudget(f), shard.ShardKV, userIDGen, tenantSvcInst, strictSoD, bootBarriers, bootStrategy, complianceAudit, mtlsBindingPolicy, ceremonyCoreSvc, ceremonyCA, bundle.CACertPEM, soTrustSeamsOf(svcNode), userOpts...)
 			if err != nil {
 				_ = shutdownNode(nodeCloser)
 				if sigCtx.Err() != nil {
@@ -4605,17 +4616,29 @@ const (
 	pendingSystemSOClearAttempts = 60
 )
 
-func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc service.KVServicer, txSvc service.TransactionServicer, node raftNode, leaderWait time.Duration, shardID, replicaID uint64, tenantSvc tenant.TenantServicer, strictSoD bool, barriers *seal.BarrierRegistry, sealStrategy seal.StrategyID, auditLogger audit.AuditLogger, mtlsBindingPolicy auth.MTLSBindingPolicy, ceremonyCoreSvc *ceremony.CeremonyService, ceremonyCA ceremony.CeremonyCA, clientCACertPEM []byte, soTrust soTrustSeams, userOpts ...user.Option) (*mgmtBootstrapResult, error) {
-	// User IDs are Snowflake-assigned by the user store; map the Raft
-	// ReplicaID onto the Snowflake node field (zero maps to node 1 per the
-	// standalone convention).
-	idNode := replicaID
-	if idNode == 0 {
-		idNode = 1
-	}
-	userIDGen, err := dao.NewSnowflakeGenerator(idNode)
+// errNoUserIDGenerator is bootstrapUserRoleStores' refusal of a nil
+// generator: the stores it builds cannot create a user without one.
+var errNoUserIDGenerator = errors.New("no user id generator")
+
+// newNodeUserIDGenerator returns the process's one user id generator for
+// replicaID (useridgen.For), the one lifecycle.BuildServices' user stores take
+// too. User IDs are Snowflake-assigned; the Raft ReplicaID maps onto the
+// Snowflake node field (zero maps to node 1 per the standalone convention).
+// Every user store in the process draws from this generator (go-qrdb#2608).
+func newNodeUserIDGenerator(replicaID uint64) (dao.IDGenerator, error) {
+	gen, err := useridgen.For(replicaID)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user id generator", Err: err}
+	}
+	return gen, nil
+}
+
+func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc service.KVServicer, txSvc service.TransactionServicer, node raftNode, leaderWait time.Duration, shardID uint64, userIDGen dao.IDGenerator, tenantSvc tenant.TenantServicer, strictSoD bool, barriers *seal.BarrierRegistry, sealStrategy seal.StrategyID, auditLogger audit.AuditLogger, mtlsBindingPolicy auth.MTLSBindingPolicy, ceremonyCoreSvc *ceremony.CeremonyService, ceremonyCA ceremony.CeremonyCA, clientCACertPEM []byte, soTrust soTrustSeams, userOpts ...user.Option) (*mgmtBootstrapResult, error) {
+	// User IDs are Snowflake-assigned by the user store from the process's
+	// ONE generator (newNodeUserIDGenerator), the one lifecycle.BuildServices'
+	// stores use too: a second generator with the same node seed repeats ids.
+	if userIDGen == nil {
+		return nil, &AuthBootstrapError{Step: "user id generator", Err: errNoUserIDGenerator}
 	}
 
 	// A leader must be known before the capability probe below can mean
