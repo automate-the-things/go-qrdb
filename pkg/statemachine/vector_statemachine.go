@@ -1194,7 +1194,10 @@ func (vsm *VectorStateMachine) handleBatchUpsert(ctx context.Context, cmd *Vecto
 
 	// Update namespace stats and storage bytes
 	ns.mu.Lock()
-	applied := uint64(added) //nolint:gosec // G115: added is non-negative
+	applied := uint64(0)
+	if added > 0 {
+		applied = uint64(added)
+	}
 	ns.VectorCount += applied
 	ns.StorageBytes += totalEstimatedBytes
 	ns.UpdatedAt = time.Now().UnixNano()

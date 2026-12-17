@@ -1056,8 +1056,9 @@ func (r *TenantShardReconciler) rememberName(tenantID, databaseID, name string, 
 		// An entry seen before its name resolves keeps the name it was
 		// last seen under; the shard id is recorded either way.
 		if v, ok := r.placedNames.Load(key); ok {
-			prev, _ := v.(placedShard) //nolint:errcheck // the map only ever holds placedShard
-			name = prev.name
+			if prev, isShard := v.(placedShard); isShard {
+				name = prev.name
+			}
 		}
 	}
 	r.placedNames.Store(key, placedShard{name: name, shardID: shardID})
@@ -1083,7 +1084,10 @@ func (r *TenantShardReconciler) forgetName(tenantID, databaseID string) (string,
 	if !ok {
 		return "", 0
 	}
-	ps, _ := v.(placedShard) //nolint:errcheck // the map only ever holds placedShard
+	ps, isShard := v.(placedShard)
+	if !isShard {
+		return "", 0
+	}
 	return ps.name, ps.shardID
 }
 
