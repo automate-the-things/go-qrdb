@@ -102,6 +102,13 @@ type MVCCEngine struct {
 	// IndexCreateValueType). Guarded by indexMu with the maps above.
 	indexValueTypes map[string]index.IndexValueType
 
+	// indexKeyOrderRecord marks, by name, each index a create carrying
+	// protocol.IndexCreateOptions.KeyOrderRecord built, or rebuilt over such
+	// an index: a later create of the name applies the revised rebuild rules
+	// whether or not it carries the flag. A restored index takes the mark
+	// from its catalog record. Guarded by indexMu with the maps above.
+	indexKeyOrderRecord map[string]bool
+
 	// readerIndexes is the index set readers (Lookup) see. The maps above
 	// are the apply view: a create or drop changes them as it is applied,
 	// so later entries of the same batch maintain the new set, but the
@@ -237,7 +244,8 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 		indexScopes: make(map[string][]byte),
 		indexOwners: make(map[string]string),
 
-		indexValueTypes: make(map[string]index.IndexValueType),
+		indexValueTypes:     make(map[string]index.IndexValueType),
+		indexKeyOrderRecord: make(map[string]bool),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -455,6 +463,7 @@ func (e *MVCCEngine) restoreIndexes() error {
 	e.indexScopes = make(map[string][]byte, len(defs))
 	e.indexOwners = make(map[string]string, len(defs))
 	e.indexValueTypes = make(map[string]index.IndexValueType, len(defs))
+	e.indexKeyOrderRecord = make(map[string]bool)
 	for _, d := range defs {
 		idx, scope, err := e.openIndex(d.name, d.opts)
 		if err != nil {
@@ -3361,15 +3370,6 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		return sm.Result{}, nil, err
 	}
 
-	// A value-ordered create writes entries a fresh engine can read only
-	// through the definition the index catalog records, so the key-order flag
-	// takes effect only on a create that also records it (opts.Catalog): the
-	// definition and the rebuilt entries then commit together, in the apply
-	// batch. Without the catalog flag the create builds at the raw encoding,
-	// as one before the key-order flag did (go-qrdb#2601).
-	if opts.KeyOrder && !opts.Catalog {
-		opts.KeyOrder = false
-	}
 	// record is the catalog record of the definition this create applies:
 	// the payload itself, unless the definition applied differs from the
 	// command (an encoding-only rebuild keeps the existing definition, a
@@ -3386,6 +3386,28 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 
 	e.indexMu.Lock()
 	existing, exists := e.indexes[name]
+	// A create carrying KeyOrderRecord, or one over an index such a create
+	// built, applies the revised rules below; any other create applies the
+	// rules every member applied before the flag, so a member that predates
+	// it reaches the same state.
+	revised := opts.KeyOrderRecord || (exists && e.indexKeyOrderRecord[name])
+	if revised {
+		// A value-ordered create writes entries a fresh engine can read only
+		// through the definition the index catalog records, so the key-order
+		// flag takes effect only on a create that also records it
+		// (opts.Catalog): the definition and the rebuilt entries then commit
+		// together, in the apply batch. Without the catalog flag the create
+		// builds at the raw encoding (go-qrdb#2601).
+		if opts.KeyOrder && !opts.Catalog {
+			opts.KeyOrder = false
+		}
+		// The catalog record carries the flag, so an engine that restores
+		// the index knows the revised form built it.
+		if !opts.KeyOrderRecord {
+			opts.KeyOrderRecord = true
+			redefined = true
+		}
+	}
 	// The shard's index cap is checked here, against the index set the create
 	// applies over, so it holds across replicas: a check in the service ahead
 	// of the proposal let two nodes each admit the last slot.
@@ -3413,19 +3435,29 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		// A command asking for the ordered text encoding over an index stored
-		// at an older one (IndexTextEncodingUpgrade) rebuilds the index from
-		// its records, keeping its definition (IndexEncodingRebuildOptions).
+		// Under the rules from before KeyOrderRecord, a command asking for
+		// another text encoding (IndexTextEncodingChanged, either way)
+		// rebuilds the index from its records at the command's definition,
+		// as a value-type change does. Under the revised rules, a command
+		// asking for the ordered text encoding over an index stored at an
+		// older one (indexdef.TextEncodingUpgrade) rebuilds the index from
+		// its records, keeping its definition (indexdef.RebuildOptions), and
+		// any other rebuild keeps an ordered index ordered
+		// (indexdef.KeepTextEncoding).
 		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
-		if sameDefinition && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
+		if !revised && sameDefinition && !IndexTextEncodingChanged(existing, opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
 		}
-		if sameDefinition {
+		if revised && sameDefinition && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
+			e.indexMu.Unlock()
+			return sm.Result{Value: 1}, nil, nil
+		}
+		if revised && sameDefinition {
 			fieldName = e.indexFields[name]
 			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
 			redefined = true
-		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); revised && kept.KeyOrder != opts.KeyOrder {
 			// The rebuild keeps the ordered encoding, and ordered entries
 			// are read back only through the definition the catalog
 			// records, so the rebuilt definition is recorded with them in
@@ -3625,6 +3657,11 @@ func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope
 	e.indexScopes[name] = scope
 	e.indexOwners[name] = opts.Owner
 	e.indexValueTypes[name] = IndexCreateValueType(opts)
+	if opts.KeyOrderRecord {
+		e.indexKeyOrderRecord[name] = true
+	} else {
+		delete(e.indexKeyOrderRecord, name)
+	}
 	e.indexPublishPending = true
 }
 
@@ -3645,6 +3682,7 @@ func (e *MVCCEngine) unpublishIndex(name string, idx index.Index) {
 	delete(e.indexScopes, name)
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
+	delete(e.indexKeyOrderRecord, name)
 	e.indexRetired = append(e.indexRetired, idx)
 	e.indexPublishPending = true
 }

@@ -38,7 +38,7 @@ func catalogRecorded(t *testing.T, s *PebbleStateMachine) bool {
 // value-type change from an ordered text index to numeric, which keeps the
 // flag (engine.IndexKeepTextEncoding), removes the text definition's record.
 func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
-	numeric := protocol.IndexCreateOptions{Numeric: true, KeyOrder: true}
+	numeric := protocol.IndexCreateOptions{Numeric: true, KeyOrder: true, KeyOrderRecord: true}
 
 	t.Run("create", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "db")
@@ -72,7 +72,7 @@ func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 
 	t.Run("text to numeric", func(t *testing.T) {
 		s := openExtendedStore(t)
-		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{KeyOrder: true})})
+		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})})
 		if !catalogRecorded(t, s) {
 			t.Fatal("ordered text create recorded no catalog definition")
 		}
@@ -89,8 +89,8 @@ func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 // refuses the rescope, as it does on a member that applied the puts in
 // their own Updates.
 func TestPebbleStateMachine_KeyOrderRescopeChecksApplyBatch(t *testing.T) {
-	narrow := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyPrefix: "doc/0"}
-	wide := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, Rescope: true, KeyPrefix: "doc/"}
+	narrow := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true, KeyPrefix: "doc/0"}
+	wide := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true, Rescope: true, KeyPrefix: "doc/"}
 	entries := func(t *testing.T) []sm.Entry {
 		return []sm.Entry{keyOrderPut(t, 2, 0, "x"), keyOrderPut(t, 3, 1, "x"), keyOrderCreate(4, "n", wide)}
 	}

@@ -62,7 +62,7 @@ func TestPebbleStateMachine_KeyOrderRebuildFailedCommitChangesNothing(t *testing
 	}
 
 	s := open()
-	applyExtEntries(t, s, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true})))
+	applyExtEntries(t, s, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})))
 	wantAnswers := storeAnswers(t, s)
 	wantRecord := catalogRecord(t, s)
 	if wantRecord == nil {
@@ -74,7 +74,7 @@ func TestPebbleStateMachine_KeyOrderRebuildFailedCommitChangesNothing(t *testing
 	commitFailed := errors.New("commit failed")
 	orig := commitPebbleBatch
 	commitPebbleBatch = func(*pebble.Batch) error { return commitFailed }
-	rescope := keyOrderCreate(11, "n", protocol.IndexCreateOptions{KeyOrder: true, Rescope: true, KeyPrefix: "doc/0"})
+	rescope := keyOrderCreate(11, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Rescope: true, KeyPrefix: "doc/0"})
 	err := s.Update(context.Background(), []sm.Entry{rescope}, make([]sm.Result, 1))
 	commitPebbleBatch = orig
 	if !errors.Is(err, commitFailed) {

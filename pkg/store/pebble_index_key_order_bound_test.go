@@ -48,7 +48,7 @@ func TestPebbleStateMachine_KeyOrderCreateLaterPutSeesStagedEntries(t *testing.T
 		applyExtEntries(t, s, []sm.Entry{keyOrderPut(t, 30, 7, "zz")})
 		return storeAnswers(t, s)
 	}
-	create := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, Unique: true})
+	create := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
 	dup := keyOrderPut(t, 11, 9, "a")
 	puts := keyOrderPuts(t, 1)
 

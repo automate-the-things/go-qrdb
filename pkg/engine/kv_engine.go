@@ -74,7 +74,13 @@ type KVEngine struct {
 	// OpIndexCreate was built with (see IndexCreateValueType). An absent entry
 	// is a string index.
 	indexValueTypes map[string]index.IndexValueType
-	entityIndexes   map[string][]EntityIndex
+	// indexKeyOrderRecord marks, by name, each index a create carrying
+	// protocol.IndexCreateOptions.KeyOrderRecord built, or rebuilt over such
+	// an index: a later create of the name applies the revised rebuild rules
+	// whether or not it carries the flag. An absent entry is an index built
+	// by the rules every create applied before the flag.
+	indexKeyOrderRecord map[string]bool
+	entityIndexes       map[string][]EntityIndex
 	// compoundIndexes stores compound (multi-field) indexes keyed by
 	// their fully-qualified name (e.g., "mydb.messages.ConversationID_Timestamp").
 	compoundIndexes map[string]*index.CompoundIndex
@@ -143,6 +149,7 @@ func NewKVEngine(stg storage.Storage, opts ...KVOption) *KVEngine {
 		indexScopes:         make(map[string][]byte),
 		indexOwners:         make(map[string]string),
 		indexValueTypes:     make(map[string]index.IndexValueType),
+		indexKeyOrderRecord: make(map[string]bool),
 		entityIndexes:       make(map[string][]EntityIndex),
 		compoundIndexes:     make(map[string]*index.CompoundIndex),
 		compoundIndexFields: make(map[string][]string),
@@ -1048,22 +1055,36 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		// A command asking for the ordered text encoding over an index stored
-		// at an older one (IndexTextEncodingUpgrade) rebuilds the index from
-		// its records, keeping its definition (IndexEncodingRebuildOptions):
-		// the field, uniqueness and case folding the original create chose.
-		// Any other rebuild keeps an ordered index ordered
-		// (IndexKeepTextEncoding).
 		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
-		if sameDefinition && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
-			return sm.Result{}, nil
-		}
-		if sameDefinition {
-			fieldName = e.indexFields[name]
-			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
-			scope = e.indexScopes[name]
+		if revised := opts.KeyOrderRecord || e.indexKeyOrderRecord[name]; !revised {
+			// A create in the form written before KeyOrderRecord, over an
+			// index such a create built, applies the rules every member
+			// applied before the flag: a command asking for another text
+			// encoding (IndexTextEncodingChanged, either way) rebuilds the
+			// index from its records at the command's definition, as a
+			// value-type change does.
+			if sameDefinition && !IndexTextEncodingChanged(existing, opts) {
+				return sm.Result{}, nil
+			}
 		} else {
-			opts = indexdef.KeepTextEncoding(existing, true, opts)
+			// The revised form: a command asking for the ordered text
+			// encoding over an index stored at an older one
+			// (indexdef.TextEncodingUpgrade) rebuilds the index from its
+			// records, keeping its definition (indexdef.RebuildOptions): the
+			// field, uniqueness and case folding the original create chose.
+			// Any other rebuild keeps an ordered index ordered
+			// (indexdef.KeepTextEncoding).
+			if sameDefinition && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
+				return sm.Result{}, nil
+			}
+			if sameDefinition {
+				fieldName = e.indexFields[name]
+				opts = indexdef.RebuildOptions(definitionOf(existing), opts)
+				scope = e.indexScopes[name]
+			} else {
+				opts = indexdef.KeepTextEncoding(existing, true, opts)
+			}
+			opts.KeyOrderRecord = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
 			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
@@ -1134,6 +1155,11 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	e.indexScopes[name] = scope
 	e.indexOwners[name] = opts.Owner
 	e.indexValueTypes[name] = valueType
+	if opts.KeyOrderRecord {
+		e.indexKeyOrderRecord[name] = true
+	} else {
+		delete(e.indexKeyOrderRecord, name)
+	}
 
 	// Backfill the index with the existing data INSIDE its scope. An unscoped
 	// backfill would seed the new index with every matching key in the state
@@ -1165,6 +1191,7 @@ func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
 	delete(e.indexScopes, name)
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
+	delete(e.indexKeyOrderRecord, name)
 
 	return sm.Result{}, nil
 }
