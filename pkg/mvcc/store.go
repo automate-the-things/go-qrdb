@@ -506,10 +506,12 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 			return true
 		}
 
-		// A count-only or keys-only read answers no value, so it reads
-		// none: a key's liveness and metadata at the revision come from
-		// the revision index (findEntryAtRevisionFrom).
-		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, !ro.CountOnly && !ro.KeysOnly)
+		// A keys-only read answers no value, so it reads none: a key's
+		// liveness and metadata at the revision come from the revision
+		// index (findEntryAtRevisionFrom). A count-only read still fetches
+		// each counted entry's value once, so a value fetch fault fails
+		// the count rather than answering a count that omits the key.
+		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, !ro.KeysOnly)
 		if err != nil {
 			if absentAtRevision(err) {
 				return true // The key does not exist at this revision.
