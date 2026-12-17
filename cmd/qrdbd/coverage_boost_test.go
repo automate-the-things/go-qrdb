@@ -726,7 +726,7 @@ func TestBootstrapAuth_UserStoreCreationError(t *testing.T) {
 	// A throwaway map backs the guarded-batch mock: this test targets the
 	// List/Scan failure path, not the atomic-identity plane.
 	tx := newMockTransactionServicer(make(map[string][]byte))
-	mgmt, err := bootstrapUserRoleStores(context.Background(), mock, mock, tx, node, testLeaderWait, 1, 1, &mockTenantServicer{}, false, nil, "", nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
+	mgmt, err := bootstrapUserRoleStores(context.Background(), mock, mock, tx, node, testLeaderWait, 1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
 	// The error should be from bootstrap, though user/role stores may
 	// succeed if they don't require initial List; just verify it completes.
 	// If no error, also try auth enforcement (audit logger won't fail on valid dir).
@@ -752,7 +752,7 @@ func TestBootstrapAuth_ContextCanceledSkipsBootstrap(t *testing.T) {
 
 	dir := t.TempDir()
 	tx := newMockTransactionServicer(make(map[string][]byte))
-	_, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, 1, &mockTenantServicer{}, false, nil, "", nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
+	_, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
 	require.Error(t, err)
 	var abe *AuthBootstrapError
 	require.True(t, errors.As(err, &abe))

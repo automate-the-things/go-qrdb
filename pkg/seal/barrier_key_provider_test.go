@@ -17,6 +17,7 @@ package seal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -110,4 +111,72 @@ func TestBarrierKeyProvider_FactoryError(t *testing.T) {
 	got, err := NewBarrierKeyProvider(reg).BarrierStrategy(context.Background(), BarrierKeyRequest{StrategyID: failing})
 	require.ErrorIs(t, err, errFactory)
 	require.Nil(t, got.Strategy)
+}
+
+// unprotectedStrategy hides every method but SealingStrategy's, so the key it
+// unseals passes through ordinary memory.
+type unprotectedStrategy struct{ SealingStrategy }
+
+// TestBarrierKeyStrategy_UnprotectedRefused refuses a provider's strategy for
+// a barrier with a key reference unless it keeps the key in protected memory;
+// a strategy chosen by name, with no key reference, is not checked.
+func TestBarrierKeyStrategy_UnprotectedRefused(t *testing.T) {
+	req := BarrierKeyRequest{Barrier: "tenant/acme", NodeID: "n1", StrategyID: "kms", KeyRef: "key/acme"}
+
+	unprotected := BarrierKeyStrategy{Strategy: unprotectedStrategy{NewNoneStrategy()}, Custody: CustodyOwner}
+	err := unprotected.CheckProtected(req)
+	var refused *UnprotectedStrategyError
+	require.ErrorAs(t, err, &refused)
+	require.ErrorIs(t, err, ErrUnprotectedStrategy)
+	require.Equal(t, "tenant/acme", refused.Barrier)
+	require.Equal(t, StrategyID("kms"), refused.Strategy)
+	require.Contains(t, err.Error(), "tenant/acme")
+
+	protected := BarrierKeyStrategy{Strategy: NewNoneStrategy(), Custody: CustodyOwner}
+	require.NoError(t, protected.CheckProtected(req))
+
+	byName := req
+	byName.KeyRef = ""
+	require.NoError(t, unprotected.CheckProtected(byName))
+}
+
+// TestBarrierKeyOutcomeOf classifies a provider's answer into the two typed
+// failures, a release, or neither.
+func TestBarrierKeyOutcomeOf(t *testing.T) {
+	errDial := errors.New("dial tcp: connection refused")
+	tests := []struct {
+		name string
+		err  error
+		want BarrierKeyOutcome
+		ok   bool
+	}{
+		{"released", nil, BarrierKeyReleased, true},
+		{"refused", &BarrierKeyRefusedError{Barrier: "tenant/a", Reason: "pcr 7 changed"}, BarrierKeyRefused, true},
+		{"wrapped refused", fmt.Errorf("strategy: %w", &BarrierKeyRefusedError{Barrier: "tenant/a"}), BarrierKeyRefused, true},
+		{"unavailable", &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: errDial}, BarrierKeyUnavailable, true},
+		{"other", errDial, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := BarrierKeyOutcomeOf(tt.err)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.ok, ok)
+		})
+	}
+}
+
+// TestBarrierKeyErrors_Text keeps a provider's refusal reason out of the
+// error text and names the failure of an unavailable provider.
+func TestBarrierKeyErrors_Text(t *testing.T) {
+	refused := &BarrierKeyRefusedError{Barrier: "tenant/a", Reason: "pcr 7 changed"}
+	require.Contains(t, refused.Error(), "tenant/a")
+	require.NotContains(t, refused.Error(), "pcr 7")
+	require.NotErrorIs(t, refused, ErrBarrierKeyUnavailable)
+
+	errDial := errors.New("dial tcp: connection refused")
+	down := &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: errDial}
+	require.ErrorIs(t, down, errDial)
+	require.Contains(t, down.Error(), "connection refused")
+	require.NotErrorIs(t, down, ErrBarrierKeyRefused)
+	require.Equal(t, "seal: the key provider for barrier tenant/a is unavailable", (&BarrierKeyUnavailableError{Barrier: "tenant/a"}).Error())
 }
