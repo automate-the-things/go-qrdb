@@ -99,7 +99,7 @@ func TestFollowCatalog_EachTenantOnItsOwnTimeout(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, tenantID := range []string{"stalled", "acme", "vault", "zeta"} {
-		if err := cat.Create(ctx, DatabaseMeta{TenantID: tenantID, Name: "db"}); err != nil {
+		if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: tenantID, Name: "db"}); err != nil {
 			t.Fatalf("Create %s: %v", tenantID, err)
 		}
 	}
