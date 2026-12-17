@@ -62,7 +62,8 @@ func recordKey(tenant string) string { return Prefix + tenant }
 // Claim records p as its tenant's first policy, with a guarded
 // create-if-absent: of two concurrent claims exactly one is stored, and the
 // other gets *PolicyExistsError. A retry of the stored policy succeeds,
-// however it was signed again. p must verify against t.
+// however it was signed again. p must verify against t, its signer
+// certificate valid at t's acceptance time (verifyNew).
 func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 	if err := b.checkActive(); err != nil {
 		return err
@@ -70,7 +71,7 @@ func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 	if p.Epoch != 1 {
 		return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
 	}
-	if err := Verify(p, t); err != nil {
+	if err := verifyNew(p, t); err != nil {
 		return err
 	}
 	// Verify has bounded the encoding; Marshal refuses it again, as
@@ -102,7 +103,8 @@ func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 // guarded compare-and-set over the record read: a policy for any other epoch
 // -- an older one among them -- or one that lost a race to a rival for the
 // same epoch gets *EpochConflictError. A retry of the stored policy succeeds,
-// however it was signed again. p must verify against t.
+// however it was signed again. p must verify against t, its signer
+// certificate valid at t's acceptance time (verifyNew).
 func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 	if err := b.checkActive(); err != nil {
 		return err
@@ -110,7 +112,7 @@ func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 	if p.Epoch < 2 {
 		return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
 	}
-	if err := Verify(p, t); err != nil {
+	if err := verifyNew(p, t); err != nil {
 		return err
 	}
 	current, raw, found, err := b.load(ctx, p.Tenant)
