@@ -126,6 +126,23 @@ func TestAdmit_PublicThrottledBySource(t *testing.T) {
 	}
 	// A bare host is the same bucket as host:port.
 	requireRateLimited(t, m.Admit(context.Background(), call("192.0.2.2")))
+	// An IPv4-mapped IPv6 spelling is the same host as the IPv4 address.
+	requireRateLimited(t, m.Admit(context.Background(), call("[::ffff:192.0.2.2]:6000")))
+	requireRateLimited(t, m.Admit(context.Background(), call("::ffff:192.0.2.1")))
+
+	// Every spelling of one IPv6 address is one bucket: compressed, expanded,
+	// upper case, bracketed, with and without a port.
+	if err := m.Admit(context.Background(), call("[2001:db8::1]:5000")); err != nil {
+		t.Fatalf("first IPv6 public call refused: %v", err)
+	}
+	for _, spelling := range []string{
+		"[2001:0db8:0000:0000:0000:0000:0000:0001]:5001",
+		"2001:DB8:0:0:0:0:0:1",
+		"[2001:db8:0::1]",
+		"2001:db8::0001",
+	} {
+		requireRateLimited(t, m.Admit(context.Background(), call(spelling)))
+	}
 
 	// A public method with no policy throttles itself and is admitted.
 	free := Call{Method: admitTestMethod, Transport: TransportQUIC, Public: true, Source: "192.0.2.1:1"}
