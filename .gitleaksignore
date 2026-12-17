@@ -1,0 +1,6 @@
+# Each line is the fingerprint of one reviewed gitleaks finding that is not a
+# secret: commit:file:rule:line. Only that finding in that commit is ignored.
+
+# #2621: TestProcess_Outcomes_MapKeysNeverSerialized keys a map by the fixed
+# test value "tok-7c1e0a9b2d4f" to prove Outcomes never disclose a map key.
+c6965e9124268f4d870eb4181fafedcb9456b7ae:pkg/secret/outcome_test.go:generic-api-key:301
