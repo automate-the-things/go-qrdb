@@ -163,12 +163,16 @@ func NewLocalTenantHomes(cfg LocalTenantHomesConfig) (*LocalTenantHomes, error) 
 	}
 	stg := cfg.Storage
 	stg.WALDir = ""
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &LocalTenantHomes{
 		backend:  cfg.Backend,
 		dataDir:  cfg.DataDir,
 		storage:  stg,
 		registry: cfg.Registry,
-		logger:   cfg.Logger,
+		logger:   logger,
 		homes:    map[string]*LocalTenantHome{},
 		hooked:   map[*seal.StorageBarrier]struct{}{},
 	}, nil
