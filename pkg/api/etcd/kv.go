@@ -457,14 +457,16 @@ func txnKeepsCurrent(ops []*pb.RequestOp) bool {
 }
 
 // txnKeepingCurrent runs a Txn whose puts keep a key's current value or lease
-// (ignore_value, ignore_lease). Each kept key is read, and the Txn runs as the
-// nested transaction of an entry whose compares are that every kept key's
-// mod revision is still the one read, so the value or lease a put keeps is
-// the one the entry sees; a write in between fails those compares, the entry
-// writes nothing, and the Txn is tried again. A branch that keeps the value
-// or lease of an absent key runs as no operation at all, and when it is the
-// branch the entry chose the Txn answers etcd's key-not-found error, having
-// written nothing.
+// (ignore_value, ignore_lease). Each kept key is read, and the Txn runs as
+// the nested transaction of an entry; each of its branches runs as a further
+// nested transaction whose compares are that every key that branch keeps
+// still has the mod revision read, so the value or lease a put keeps is the
+// one the entry sees. A write in between to a key the chosen branch keeps
+// fails its guard, the branch writes nothing, and the Txn is tried again; a
+// write to a key only the other branch keeps does not. A branch that keeps
+// the value or lease of an absent key runs as no operation at all, and when
+// it is the branch the entry chose the Txn answers etcd's key-not-found
+// error, having written nothing.
 func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, compares []service.Compare) (*pb.TxnResponse, error) {
 	for attempt := 0; attempt < putKeepRetries; attempt++ {
 		kept := make(map[string]keptKey)
