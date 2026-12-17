@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
@@ -59,7 +60,12 @@ func TestKVStoreAdapter_HasGuardedBatch_OverAnEmbeddedTransportWithoutTransactio
 // *sdk.DAOAtomicBatchUnsupportedError and writes nothing (#2568).
 func TestKVStoreAdapter_GuardedBatch_OverAnEmbeddedTransportWithoutTransactionService(t *testing.T) {
 	ctx := context.Background()
-	tr, err := embedded.New(newMockKVService(), &mockAdminService{})
+	host := mvcchost.New(t)
+	tr, err := embedded.New(
+		sdk.NewKVService(host, mvcchost.ShardID),
+		sdk.NewAdminService(host),
+		embedded.WithIndexService(sdk.NewServiceIndexService(host, mvcchost.ShardID)),
+	)
 	if err != nil {
 		t.Fatalf("embedded.New: %v", err)
 	}
