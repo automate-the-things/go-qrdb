@@ -87,3 +87,72 @@ func TestCreateUser_Sequential_TakenIDRefused(t *testing.T) {
 		t.Errorf("ListUsers = %d users, want 1", len(list.Users))
 	}
 }
+
+
+// TestCreateUser_Sequential_TakenIDKeepsAdoptedEmail covers the interleaving
+// go-qrdb#2628 names: a create handed an id already in use, and an update of
+// the existing user to the email the create asks for. When the create claimed
+// its handles before writing its primary record, the update (run here at the
+// instant the create's email claim landed) found its own id in the email index
+// and committed; the refused create's rollback then compare-and-deleted that
+// index entry, which named the same id, and the updated user lost its email
+// login. The create now fences the id with its primary record before claiming
+// anything, so it is refused with nothing claimed and the update's email index
+// entry survives.
+func TestCreateUser_Sequential_TakenIDKeepsAdoptedEmail(t *testing.T) {
+	kv := newMemKVStore()
+	svc, err := NewStore(kv, &fixedIDGen{id: 42})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ctx := context.Background()
+	const tenantID = "acme"
+	const email = "shared@example.com"
+
+	if _, err := svc.CreateUser(ctx, &CreateUserRequest{
+		Username:             "tenant-so",
+		TenantID:             tenantID,
+		WithoutEmailLoginKey: true,
+	}); err != nil {
+		t.Fatalf("CreateUser(first): %v", err)
+	}
+
+	emailKey := emailIndexKey(tenantID, email)
+	updated := false
+	update := func() {
+		updated = true
+		if _, err := svc.UpdateUser(ctx, &UpdateUserRequest{ID: 42, Email: email}); err != nil {
+			t.Errorf("UpdateUser(42, email): %v", err)
+		}
+	}
+	kv.afterPutIfAbsent = func(key string, stored bool) {
+		if key == emailKey && stored && !updated {
+			update()
+		}
+	}
+
+	_, err = svc.CreateUser(ctx, &CreateUserRequest{
+		Username: "provisioner",
+		Email:    email,
+		TenantID: tenantID,
+	})
+	var target *UserIDExistsError
+	if !errors.As(err, &target) {
+		t.Fatalf("CreateUser(taken id): got %T, want *UserIDExistsError: %v", err, err)
+	}
+	kv.afterPutIfAbsent = nil
+	if !updated {
+		update()
+	}
+
+	if v, _ := kv.Get(ctx, emailKey); v == nil {
+		t.Fatal("email index key deleted: the updated user lost its email login")
+	}
+	got, err := svc.GetUserByEmail(ctx, tenantID, email)
+	if err != nil {
+		t.Fatalf("GetUserByEmail(%q): %v", email, err)
+	}
+	if got.ID != 42 || got.Username != "tenant-so" {
+		t.Errorf("GetUserByEmail = id %d %q, want id 42 tenant-so", got.ID, got.Username)
+	}
+}
