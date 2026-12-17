@@ -268,19 +268,34 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   an inclusive end. Numeric entries are unchanged. Text encoding 0, the raw
   value followed by `:`, is what every index recorded before the version holds.
   `index.IndexConfig.TextEncoding` records the version and
-  `index.TextEncodingOf` reports it. A create carrying the
-  `protocol.IndexCreateOptions.KeyOrder` flag over a text index stored at an
-  older encoding (`engine.IndexTextEncodingUpgrade`) clears and rebuilds it from
-  its records in `KVEngine`, `MVCCEngine` and the Pebble state machine, and a
-  repeated create at the same encoding stays a no-op. That rebuild keeps the
+  `index.TextEncodingOf` reports it. Two command forms
+  carry the key order. A create of the earlier form carries only the
+  `protocol.IndexCreateOptions.KeyOrder` flag; `KVEngine`, `MVCCEngine` and the
+  Pebble state machine apply it by the rules of the release before
+  `index-key-order-record`: a command asking for another text encoding, either
+  way (`engine.IndexTextEncodingChanged`), rebuilds the index from its records
+  at the command's definition, and the Pebble state machine backfills it from
+  committed storage and records no catalog definition. A create of the revised
+  form also carries `protocol.IndexCreateOptions.KeyOrderRecord`, the flag
+  `protocol.IndexCreateFlagKeyOrderRecord` (0x04), which a decoder that does
+  not know it refuses; the index service sets it only once the cluster feature
+  `index-key-order-record` (`featuregate.IndexKeyOrderRecord`) is enabled for
+  the group, so a group with a member of the release before proposes only the
+  earlier form and every member reaches the same state. A revised create, or
+  any create over an index a revised create built, applies the rules below,
+  and the first revised create over an ordered index the earlier form built
+  rebuilds it so its definition is recorded. A revised create over a text
+  index stored at an older encoding (`indexdef.TextEncodingUpgrade`) clears and
+  rebuilds it from its records, and a repeated create at the same encoding
+  stays a no-op. That rebuild keeps the
   existing definition — field, uniqueness, case folding and key prefix
-  (`engine.IndexEncodingRebuildOptions`) — as the same-owner contract below
+  (`indexdef.RebuildOptions`) — as the same-owner contract below
   keeps it for every other re-create, so a re-create with the API default
   `Unique=false` never drops a unique constraint. The comparison is one-way: a
   create without the flag never moves an index off the encoding it records,
   since a command proposed before activation, or on a member yet to observe
   it, can commit after a flagged re-create; a value-type or rescope rebuild
-  keeps an ordered index ordered (`engine.IndexKeepTextEncoding`). The index
+  keeps an ordered index ordered (`indexdef.KeepTextEncoding`). The index
   service sets the flag once the cluster feature `index-key-order`
   (`featuregate.IndexKeyOrder`) is enabled for the group and the create also
   records its definition in the index catalog (`Catalog`), and at once on a
@@ -292,7 +307,8 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   machine records a key-order create's definition in the same catalog keys,
   in the apply batch, removes it on drop, and restores the recorded indexes on
   `Open` and `RecoverFromSnapshot`, replacing an instance built at another
-  encoding; its key-order backfill reads through the indexed apply batch, so a
+  encoding and withdrawing an ordered instance a revised create built that
+  has no record (one the earlier form built is kept, as before the flag); its key-order backfill reads through the indexed apply batch, so a
   put earlier in the same `Update` is indexed as it is in a separate one. The
   `KVEngine` entity-registration path (`RegisterEntityType`, which
   `sdk.NewEmbeddedKVStore` uses) builds its local indexes at
