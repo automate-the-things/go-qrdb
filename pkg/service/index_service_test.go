@@ -91,6 +91,45 @@ func TestIndexService_CreateIndex_CatalogFollowsTheGate(t *testing.T) {
 	}
 }
 
+// keyOrderGatedHost is a FeatureGatedHost that answers index-key-order as
+// active or not, and every other feature as active.
+type keyOrderGatedHost struct {
+	*catalogGatedHost
+}
+
+func (h keyOrderGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	h.asked = append(h.asked, f)
+	return f != featuregate.IndexKeyOrder || h.active
+}
+
+// A create builds a text index in value order only once every member of the
+// group does: on a gated host the create is proposed with KeyOrder set
+// exactly when index-key-order is active, and on a host that gates nothing
+// (a standalone node, the only replica) always.
+func TestIndexService_CreateIndex_KeyOrderFollowsTheGate(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		host := keyOrderGatedHost{newCatalogGatedHost(t, active)}
+		if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{}); err != nil {
+			t.Fatalf("CreateIndex (gate %v): %v", active, err)
+		}
+		if len(host.creates) != 1 || host.creates[0].KeyOrder != active {
+			t.Fatalf("gate %v: proposed creates %+v, want one with KeyOrder=%v", active, host.creates, active)
+		}
+	}
+
+	var proposed []byte
+	host := &mockHost{syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		proposed = cmd
+		return sm.Result{Value: 1}, nil
+	}}
+	if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex on an ungated host: %v", err)
+	}
+	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.KeyOrder {
+		t.Fatalf("ungated create = %+v (%v), want KeyOrder set", opts, err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // NewIndexService
 // ---------------------------------------------------------------------------
