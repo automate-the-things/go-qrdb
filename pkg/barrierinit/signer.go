@@ -44,6 +44,12 @@ type Signed struct {
 	Message []byte
 	// Signature is SPKI's signature over Message.
 	Signature []byte
+	// AcceptedAt, when set, is the trusted time a new record is accepted for
+	// writing at: the certificate and its chain must then be valid at it as
+	// well as at IssuedAt, which the signer supplies. Zero verifies a record
+	// already accepted, at its issue time only, so it stays verifiable after
+	// its certificate expires.
+	AcceptedAt time.Time
 }
 
 // SignerError is CheckSigner's refusal: the Reason the owner's chain does not
@@ -155,8 +161,38 @@ func certifiedSigned(sg Signed, a Anchors, _ crypto.PublicKey) *SignerError {
 	if chainErr != nil {
 		return &SignerError{Reason: ReasonUntrustedCertificate, Err: chainErr}
 	}
+	if err := validAtAcceptance(sg.AcceptedAt, cert, a); err != nil {
+		return err
+	}
 	if !bytes.Equal(cert.RawSubjectPublicKeyInfo, sg.SPKI) {
 		return &SignerError{Reason: ReasonWrongSigner}
 	}
 	return nil
+}
+
+// validAtAcceptance refuses, with ReasonNotValidAtAcceptance, a certificate
+// that is outside its validity window at accepted, or whose chain to the
+// anchors does not hold at accepted. A zero accepted checks nothing: the
+// record was accepted before and verifies at its issue time.
+func validAtAcceptance(accepted time.Time, cert *x509.Certificate, a Anchors) *SignerError {
+	if accepted.IsZero() {
+		return nil
+	}
+	if accepted.Before(cert.NotBefore) || accepted.After(cert.NotAfter) {
+		return &SignerError{Reason: ReasonNotValidAtAcceptance}
+	}
+	var chainErr error
+	for _, roots := range []*x509.CertPool{a.CA, a.Platform} {
+		if roots == nil {
+			continue
+		}
+		if _, chainErr = cert.Verify(x509.VerifyOptions{
+			Roots:       roots,
+			CurrentTime: accepted,
+			KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		}); chainErr == nil {
+			return nil
+		}
+	}
+	return &SignerError{Reason: ReasonNotValidAtAcceptance, Err: chainErr}
 }

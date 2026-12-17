@@ -42,6 +42,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
@@ -262,9 +263,27 @@ func Attach(p Policy, signature []byte) (Policy, error) {
 // its barrier's signer chain (barrierinit.CheckSigner): at epoch 1 the
 // pending first admin, later a key certified by the tenant's CA, and the
 // platform only when t.Platform is set because the tenant chose platform
-// custody. The algorithm is checked before the signature. Every refusal is a
-// *PolicyError.
+// custody. The algorithm is checked before the signature. The signer
+// certificate is validated at the policy's issue time, so a recorded policy
+// stays verifiable after it expires. Every refusal is a *PolicyError.
 func Verify(p Policy, t Trust) error {
+	return verify(p, t, time.Time{})
+}
+
+// verifyNew is Verify for a policy being written: its signer certificate and
+// chain must also be valid at the trusted acceptance time, t.At or now when
+// zero, and not only at the issue time the signer supplies, so an expired
+// credential authorizes no new policy. A policy already recorded verifies
+// with Verify, at its issue time.
+func verifyNew(p Policy, t Trust) error {
+	accepted := t.At
+	if accepted.IsZero() {
+		accepted = time.Now()
+	}
+	return verify(p, t, accepted)
+}
+
+func verify(p Policy, t Trust, accepted time.Time) error {
 	if err := p.wellFormed(true); err != nil {
 		return err
 	}
@@ -281,6 +300,7 @@ func Verify(p Policy, t Trust) error {
 		Certificate: p.SignerCertificate,
 		Message:     p.Message(),
 		Signature:   p.Signature,
+		AcceptedAt:  accepted,
 	}, t.Anchors)
 	var refused *barrierinit.SignerError
 	if errors.As(err, &refused) {

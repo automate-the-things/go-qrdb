@@ -107,7 +107,7 @@ func TestPolicy_EncodedLengthBound(t *testing.T) {
 				t.Fatalf("Claim: %v", err)
 			}
 			requireReason(t, book.Advance(ctx, p, tr), barrierinit.ReasonMalformed)
-			if cur, _, _ := book.Current(ctx, "acme"); cur.Epoch != 1 {
+			if cur, _, _ := book.Current(ctx, "acme", tr); cur.Epoch != 1 {
 				t.Fatalf("refused Advance moved the record to epoch %d", cur.Epoch)
 			}
 		}
