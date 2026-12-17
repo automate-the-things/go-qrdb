@@ -2720,6 +2720,18 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			opts = kept
 			redefined = true
 		}
+		// A rebuild of an ordered text index the revised form built keeps
+		// that form whatever the command carries: a create without the flag
+		// proposed before featuregate.IndexKeyOrderRecord, or on a member yet
+		// to observe it, can commit after the revised create, and must not
+		// drop the mark or record the index without the flag (go-qrdb#2633).
+		// The marker is read from the existing index, as the engine does
+		// (MVCCEngine.handleIndexCreate).
+		if !revised && s.indexKeyOrderRecord[name] && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.KeyOrderRecord = true
+			revised = true
+			redefined = true
+		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
 			// The check reads the view the backfill below reads: the apply
 			// batch for a key-order create of the revised form, or for a
