@@ -21,6 +21,7 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -102,6 +103,14 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// The definition goes into the replicated index catalog only once
 		// every member of the group writes it (featuregate.IndexCatalog).
 		Catalog: s.catalogEnabled(),
+		// A text index is built with its entries in value order only once
+		// every member of the group writes and reads that encoding
+		// (featuregate.IndexKeyOrder), and only by a create that records
+		// its definition in the catalog too: a fresh engine reads the
+		// ordered entries only through the recorded definition, so the
+		// engines build at the raw encoding a key-order create without it
+		// (go-qrdb#2601).
+		KeyOrder: s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}
@@ -127,6 +136,16 @@ func indexRescope(host Host, shardID uint64) bool {
 // host gets it at once.
 func indexBatchBackfill(host Host, shardID uint64) bool {
 	if gated, ok := host.(FeatureGatedHost); ok && !gated.FeatureEnabled(shardID, featuregate.IndexBatchBackfill) {
+		return false
+	}
+	return true
+}
+
+// featureEnabled reports whether a command proposed now may rely on f: on a
+// host that gates no features (a standalone node, the only replica) always,
+// on a gated group only once f is active on the shard.
+func (s *IndexService) featureEnabled(f feature.Feature) bool {
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, f) {
 		return false
 	}
 	return true

@@ -1742,16 +1742,32 @@ func (s *AdminService) Drain(_ context.Context) error {
 // the process-global view from the capabilities package (the sealed
 // profile after a composition root seals, or the compile-time fallback).
 func (s *AdminService) Capabilities(_ context.Context) (*capabilities.Capabilities, error) {
+	var caps capabilities.Capabilities
 	if s.profile != nil {
-		caps := *s.profile
+		caps = *s.profile
 		// A per-node profile reports the build's wire version, as Seal
 		// stamps it on the process-wide one: no composition root can
 		// report another value.
 		caps.WireVersion = capabilities.WireVersion
-		return &caps, nil
+	} else {
+		caps = capabilities.Get()
 	}
-	caps := capabilities.Get()
+	caps.ActiveFeatures = s.activeFeatures()
 	return &caps, nil
+}
+
+// activeFeatures lists the gated features this service's host uses, as
+// every gated write checks them: a FeatureGatedHost answers per feature
+// (activation is cluster-wide, so the data shard stands for every shard); a host
+// that gates nothing uses every feature of its build.
+func (s *AdminService) activeFeatures() []string {
+	gated, ok := s.host.(FeatureGatedHost)
+	if !ok {
+		return featuregate.ActiveNames(nil)
+	}
+	return featuregate.ActiveNames(func(f feature.Feature) bool {
+		return gated.FeatureEnabled(shard.ShardKV, f)
+	})
 }
 
 // StartShard initializes and starts a Raft group for the given shard.
