@@ -281,7 +281,7 @@ start with `database.UnmigratedDatabasesError` rather than start with those
 databases missing from every listing. The error reads:
 
 ```text
-database: <n> database record(s) predate the catalog and are not read by this version (first: "<path>"); recreate those databases and remove their directories
+database: <n> database record(s) predate the catalog and are not read by this version (first: "<path>"); no data is migrated before v1 and this node changed nothing in the data directory: export the data with the build that wrote it, or start this build on an empty data directory
 ```
 
 where `<n>` is how many `meta.json` files were found and `<path>` is the first

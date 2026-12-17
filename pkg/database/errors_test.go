@@ -17,6 +17,7 @@ package database
 import (
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -834,5 +835,31 @@ func TestSingleWriterBackendError_Message(t *testing.T) {
 	want := `database: "blobs": backend "objstore" is single-writer and needs an owning node in a cluster`
 	if got := err.Error(); got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+
+// TestUnmigratedDatabasesError_Message pins the refusal to what the upgrade
+// page says: nothing is migrated, nothing was changed, and the way on is an
+// export with the old build or an empty data directory.
+func TestUnmigratedDatabasesError_Message(t *testing.T) {
+	e := &UnmigratedDatabasesError{Records: []string{"/data/databases/a/meta.json", "/data/databases/b/meta.json"}}
+	got := e.Error()
+	for _, want := range []string{
+		"2 database record(s)",
+		`"/data/databases/a/meta.json"`,
+		"no data is migrated before v1",
+		"changed nothing in the data directory",
+		"export the data with the build that wrote it",
+		"empty data directory",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Error() = %q, want it to contain %q", got, want)
+		}
+	}
+	for _, unwanted := range []string{"remove their directories", "recreate"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("Error() = %q, must not contain %q", got, unwanted)
+		}
 	}
 }
