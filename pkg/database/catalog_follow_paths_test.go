@@ -17,6 +17,7 @@ package database
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +62,73 @@ func newFollowFaultManager(t *testing.T) (*Manager, *followFaultCatalog) {
 	m.SetCatalog(cat)
 	t.Cleanup(func() { _ = m.Close() })
 	return m, cat
+}
+
+// stallTenantCatalog is a Catalog whose ListTenant for stall waits until its
+// context ends, and which records, for every other tenant, whether the
+// context ListTenant got was still live.
+type stallTenantCatalog struct {
+	Catalog
+	stall string
+	mu    sync.Mutex
+	live  map[string]bool
+}
+
+func (c *stallTenantCatalog) ListTenant(ctx context.Context, tenantID string) ([]DatabaseMeta, error) {
+	if tenantID == c.stall {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	c.mu.Lock()
+	c.live[tenantID] = ctx.Err() == nil
+	c.mu.Unlock()
+	return c.Catalog.ListTenant(ctx, tenantID)
+}
+
+// TestFollowCatalog_EachTenantOnItsOwnTimeout checks that a tenant whose
+// follow runs out its time does not use up the time of the others: every
+// other tenant of the pass is followed on a live context, and the stalled
+// tenant's timeout is returned for the watch to retry.
+func TestFollowCatalog_EachTenantOnItsOwnTimeout(t *testing.T) {
+	m, inner := newFollowFaultManager(t)
+	cat := &stallTenantCatalog{Catalog: inner.Catalog, stall: "stalled", live: map[string]bool{}}
+	m.SetCatalog(cat)
+	m.followTimeout = 100 * time.Millisecond
+	if got := (&Manager{}).followTimeoutOrDefault(); got != catalogTimeout {
+		t.Errorf("unset follow timeout = %v, want catalogTimeout", got)
+	}
+	ctx := context.Background()
+	for _, tenantID := range []string{"stalled", "acme", "vault", "zeta"} {
+		if err := cat.Create(ctx, DatabaseMeta{TenantID: tenantID, Name: "db"}); err != nil {
+			t.Fatalf("Create %s: %v", tenantID, err)
+		}
+	}
+	// Every other tenant's follow takes 60ms of its 100ms: three of them, or
+	// any one after the stalled tenant, would run out a pass-wide clock.
+	cat.Catalog = &delayTenantCatalog{Catalog: inner.Catalog, delay: 60 * time.Millisecond}
+
+	err := m.FollowCatalog(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("FollowCatalog = %v, want the stalled tenant's deadline joined", err)
+	}
+	cat.mu.Lock()
+	defer cat.mu.Unlock()
+	for _, tenantID := range []string{"acme", "vault", "zeta"} {
+		if live, ok := cat.live[tenantID]; !ok || !live {
+			t.Errorf("tenant %s followed = %v on a live context = %v, want both", tenantID, ok, live)
+		}
+	}
+}
+
+// delayTenantCatalog is a Catalog whose ListTenant waits delay first.
+type delayTenantCatalog struct {
+	Catalog
+	delay time.Duration
+}
+
+func (c *delayTenantCatalog) ListTenant(ctx context.Context, tenantID string) ([]DatabaseMeta, error) {
+	time.Sleep(c.delay)
+	return c.Catalog.ListTenant(ctx, tenantID)
 }
 
 // hookJoiningManager is newJoiningManager with its catalog wrapped in a

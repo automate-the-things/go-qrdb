@@ -2503,6 +2503,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrInviteSuperseded	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInviteUserActive	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInviteUserNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvocationLimitExceeded	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrJoinAttestationRefused	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVAtomicWriteUnsupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVIndexUnsupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVNotApplied	var error
@@ -3194,6 +3195,26 @@ github.com/jeremyhahn/go-qrdb/sdk/go.IssuerVerifier	type = github.com/jeremyhahn
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuerVerifier.IsClusterCA	method(ctx context.Context, issuer *crypto/x509.Certificate) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuerVerifier.VerifyIssuer	method(ctx context.Context, tenantID string, chain []*crypto/x509.Certificate) error
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuerVerifier.VerifyPeerChain	method(ctx context.Context, leaf *crypto/x509.Certificate, intermediates []*crypto/x509.Certificate) ([]*crypto/x509.Certificate, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Evidence
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation.CollectedAt	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation.Passed	field bool
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation.RaftAddr	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationGate	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Gate
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationGate.Admit	method (*T)(ctx context.Context, c github.com/jeremyhahn/go-qrdb/pkg/joinattest.Candidate) error
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationOption	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Option
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.RefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Candidate	field github.com/jeremyhahn/go-qrdb/pkg/joinattest.Candidate
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationVerifier	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Verifier
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationVerifier.VerifyJoin	method(ctx context.Context, c github.com/jeremyhahn/go-qrdb/pkg/joinattest.Candidate) (*github.com/jeremyhahn/go-qrdb/pkg/joinattest.Evidence, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinCandidate	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Candidate
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinCandidate.RaftAddr	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinCandidate.ShardID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFArgon2id	const github.com/jeremyhahn/go-quicraft/pkg/seal.KDFVersion = 1
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFDescriber	type = github.com/jeremyhahn/go-qrdb/pkg/seal.KDFDescriber
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFDescriber.KDFParams	method() github.com/jeremyhahn/go-qrdb/pkg/seal.KDFParams
@@ -3803,6 +3824,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewHealthChecker	var func() *github.com/jer
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInitChallengeBook	var func(clk github.com/jeremyhahn/go-qrdb/pkg/clock.Clock, limit int) *github.com/jeremyhahn/go-qrdb/pkg/initproof.Book
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInviteStore	func(store github.com/jeremyhahn/go-qrdb/pkg/kvstore.KVStore) (*github.com/jeremyhahn/go-qrdb/sdk/go.InviteDAOStore, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInvocationCounter	var func(enabled bool, limit int64, rotationThreshold float64) *github.com/jeremyhahn/go-quicraft/pkg/seal.InMemoryInvocationCounter
+github.com/jeremyhahn/go-qrdb/sdk/go.NewJoinAttestationGate	var func(v github.com/jeremyhahn/go-qrdb/pkg/joinattest.Verifier, maxAge time.Duration, opts ...github.com/jeremyhahn/go-qrdb/pkg/joinattest.Option) (*github.com/jeremyhahn/go-qrdb/pkg/joinattest.Gate, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewKVService	var func(host github.com/jeremyhahn/go-qrdb/pkg/service.Host, shardID uint64, opts ...github.com/jeremyhahn/go-qrdb/pkg/service.KVServiceOption) github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer
 github.com/jeremyhahn/go-qrdb/sdk/go.NewKVStoreAdapter	func(kv github.com/jeremyhahn/go-qrdb/sdk/go/transport.KVClient, index github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexClient) (github.com/jeremyhahn/go-qrdb/sdk/go.KVStore, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewLMStudioEmbeddingProvider	var func(config github.com/jeremyhahn/go-qrdb/pkg/embedding.LMStudioConfig) (*github.com/jeremyhahn/go-qrdb/pkg/embedding.LMStudioProvider, error)
@@ -5797,6 +5819,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.WithDAOUnitOfWorkTimeout	func(d time.Durati
 github.com/jeremyhahn/go-qrdb/sdk/go.WithFirstAdmin	func(b github.com/jeremyhahn/go-qrdb/sdk/go.FirstAdminBinder) github.com/jeremyhahn/go-qrdb/sdk/go.CreateTenantOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithIDGenerator	var func(gen github.com/jeremyhahn/go-qrdb/pkg/dao.IDGenerator) github.com/jeremyhahn/go-qrdb/pkg/dao.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithIdentity	var func(ctx context.Context, id *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go.WithJoinAttestationTimeout	var func(d time.Duration) github.com/jeremyhahn/go-qrdb/pkg/joinattest.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithKeyWrapper	var func(w github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper) github.com/jeremyhahn/go-qrdb/pkg/credentials.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithPeerCredential	var func(ctx context.Context, cred github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredential) context.Context
 github.com/jeremyhahn/go-qrdb/sdk/go.WithPerTenantRegistry	var func(reg github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.PerTenantRegistry) github.com/jeremyhahn/go-qrdb/pkg/seal.Option
@@ -6561,6 +6584,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHeadSignerProvider	func(p github.c
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHolderActLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithIdentityHydrator	func(h github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.IdentityHydrator) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithInvitationRedeemLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithJoinAttestation	func(gate *github.com/jeremyhahn/go-qrdb/pkg/joinattest.Gate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithKeyDeliveryDecrypter	func(dec github.com/jeremyhahn/go-qrdb/pkg/keydelivery.Decrypter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithLogger	func(log *log/slog.Logger) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithLoginFactorVerifier	func(v github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -7085,8 +7109,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleHTTPRegistrar.Use	method (T)(m
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleHTTPRegistrar.With	method (T)(middlewares ...func(net/http.Handler) net/http.Handler) github.com/go-chi/chi/v5.Router
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleMCPPublicToolLister	type = github.com/jeremyhahn/go-qrdb/pkg/apimodule.MCPPublicToolLister
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleMCPPublicToolLister.PublicMCPTools	method() []string
-github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleMCPToolPermissioner	type = github.com/jeremyhahn/go-qrdb/pkg/apimodule.MCPToolPermissioner
-github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleMCPToolPermissioner.MCPToolPermissions	method() map[string]github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleRegistrationClosedError	type = github.com/jeremyhahn/go-qrdb/pkg/apimodule.RegistrationClosedError
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleRegistrationClosedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleRegistrationClosedError.Method	field string
