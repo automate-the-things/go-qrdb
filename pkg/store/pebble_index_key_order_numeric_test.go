@@ -83,7 +83,6 @@ func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 	})
 }
 
-
 // TestPebbleStateMachine_KeyOrderRescopeChecksApplyBatch proves a
 // value-ordered unique rescope checks the view its backfill reads
 // (go-qrdb#2633): a duplicate staged by an earlier put of the same Update

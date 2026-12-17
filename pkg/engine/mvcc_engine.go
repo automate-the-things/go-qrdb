@@ -3425,7 +3425,16 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			opts = IndexEncodingRebuildOptions(existing, opts)
 			redefined = true
 		} else if kept := IndexKeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+			// The rebuild keeps the ordered encoding, and ordered entries
+			// are read back only through the definition the catalog
+			// records, so the rebuilt definition is recorded with them in
+			// the batch even when the command (a create delayed past a
+			// flagged one) does not carry the catalog flag. Otherwise the
+			// branch below would delete the old record and store none, and
+			// a reopened engine or a snapshot recovery would lose the index
+			// and any unique constraint it enforces.
 			opts = kept
+			opts.Catalog = true
 			redefined = true
 		}
 		// A different value type (see IndexCreateValueType) or key scope
