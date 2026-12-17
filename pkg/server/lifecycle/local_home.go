@@ -192,10 +192,6 @@ func (l *LocalTenantHomes) HomeDir(tenantID string) string {
 	return filepath.Join(l.dataDir, localHomesDir, tenantID)
 }
 
-// LocalTenantHomes returns the opener of the node's standalone tenant homes,
-// nil until AttachLocalTenantHomes has run.
-func (n *Node) LocalTenantHomes() *LocalTenantHomes { return n.localHomes }
-
 // OpenHome implements tenant.HomeOpener.
 func (l *LocalTenantHomes) OpenHome(ctx context.Context, tb *seal.TenantBarrier) (tenant.HomeKVStore, error) {
 	h, err := l.Open(ctx, tb)
