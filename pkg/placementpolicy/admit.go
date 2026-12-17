@@ -19,6 +19,8 @@ import (
 	"errors"
 	"maps"
 	"slices"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 )
 
 // NodeAttributeSource returns a node's attested attributes: the values a
@@ -40,10 +42,21 @@ type NodeAdmission interface {
 	AdmitNode(ctx context.Context, tenantID, identity string) error
 }
 
-// PolicySource returns a tenant's current policy; *Book is one.
+// PolicySource returns a tenant's current policy; *Book is one. What it
+// returns is a stored record, not yet trusted: the Evaluator verifies it
+// against the tenant's TrustSource before using it.
 type PolicySource interface {
 	// Current returns tenant's policy and true, or false when it has none.
 	Current(ctx context.Context, tenant string) (Policy, bool, error)
+}
+
+// TrustSource returns what a tenant's stored policy is verified against: the
+// tenant's barrier signer anchors and the cluster's allowed algorithms, the
+// same Trust the Book's Claim and Advance verify a new policy with.
+type TrustSource interface {
+	// PolicyTrust returns tenant's Trust. An error refuses every node for the
+	// tenant while it has a stored policy.
+	PolicyTrust(ctx context.Context, tenant string) (Trust, error)
 }
 
 // Member is the node a placement step would give a tenant's replica, a key
@@ -80,6 +93,10 @@ const (
 	ReasonNoIdentity RefusalReason = "node has no member identity"
 	// ReasonPolicyUnreadable: the tenant's policy record could not be read.
 	ReasonPolicyUnreadable RefusalReason = "placement policy could not be read"
+	// ReasonPolicyUnverified: the tenant's stored policy is not its own or
+	// does not verify against its trust anchors and the cluster's allowed
+	// algorithms, or that trust could not be resolved.
+	ReasonPolicyUnverified RefusalReason = "stored placement policy does not verify"
 	// ReasonNotInSet: the node is not in the policy's named set.
 	ReasonNotInSet RefusalReason = "node is not in the tenant's serving set"
 	// ReasonNoAttributeSource: the policy has a selector and the node has no
@@ -107,6 +124,11 @@ var ErrNodeRefused = errors.New("placementpolicy: node refused")
 // Evaluator built with no PolicySource: it cannot tell a tenant with no policy
 // from one whose policy excludes the node, so it admits no node.
 var ErrNoPolicySource = errors.New("placementpolicy: no policy source is set")
+
+// ErrNoTrustSource is the error of the ReasonPolicyUnverified refusal of an
+// Evaluator built with no TrustSource, for a tenant with a stored policy: an
+// unverified record is never used.
+var ErrNoTrustSource = errors.New("placementpolicy: no trust source is set")
 
 // NodeRefusedError is Admit's refusal: the tenant, the node and why.
 type NodeRefusedError struct {
@@ -140,17 +162,21 @@ func (e *NodeRefusedError) Is(target error) bool { return target == ErrNodeRefus
 // path that gives a node a replica, a key or an init statement asks.
 type Evaluator struct {
 	policies   PolicySource
+	trust      TrustSource
 	attributes NodeAttributeSource
 	admission  NodeAdmission
 }
 
-// NewEvaluator returns an Evaluator over the tenants' policies. attributes
+// NewEvaluator returns an Evaluator over the tenants' policies, each verified
+// against trust before it is used: a stored record that is not the tenant's
+// own signed policy -- corrupted or overwritten -- refuses every node with
+// ReasonPolicyUnverified, as does a nil trust (ErrNoTrustSource). attributes
 // and admission are the composer's seams; nil is a seam not set, which
 // refuses every node a policy needs it for. policies is required: an
 // Evaluator with a nil one refuses every node with ReasonPolicyUnreadable
 // (ErrNoPolicySource), never treating the tenant as having no policy.
-func NewEvaluator(policies PolicySource, attributes NodeAttributeSource, admission NodeAdmission) *Evaluator {
-	return &Evaluator{policies: policies, attributes: attributes, admission: admission}
+func NewEvaluator(policies PolicySource, trust TrustSource, attributes NodeAttributeSource, admission NodeAdmission) *Evaluator {
+	return &Evaluator{policies: policies, trust: trust, attributes: attributes, admission: admission}
 }
 
 // AttributeSource returns the NodeAttributeSource the evaluator asks, nil when
@@ -181,6 +207,11 @@ func (e *Evaluator) Admit(ctx context.Context, tenantID string, member Member) e
 	if err != nil {
 		return refuse(ReasonPolicyUnreadable, "", err)
 	}
+	if found {
+		if err := e.verify(ctx, tenantID, p); err != nil {
+			return refuse(ReasonPolicyUnverified, "", err)
+		}
+	}
 	// A policy names member identities and the NodeAdmission answers by one,
 	// so a member with no identity is refused only where one of them asks: a
 	// transport-less host with no policy and no admission seam keeps today's
@@ -203,6 +234,25 @@ func (e *Evaluator) Admit(ctx context.Context, tenantID string, member Member) e
 		return refuse(ReasonAdmissionRefused, "", err)
 	}
 	return nil
+}
+
+// verify checks that p, the stored record for tenantID, is the tenant's own
+// policy signed through its barrier's signer chain with an allowed algorithm
+// -- what the Book checked when it was written -- so a corrupted or
+// overwritten record cannot widen the serving set or drop the attestation
+// requirement.
+func (e *Evaluator) verify(ctx context.Context, tenantID string, p Policy) error {
+	if e.trust == nil {
+		return ErrNoTrustSource
+	}
+	if p.Tenant != tenantID {
+		return p.refuse(barrierinit.ReasonMalformed, nil)
+	}
+	t, err := e.trust.PolicyTrust(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	return Verify(p, t)
 }
 
 // admitByPolicy checks the named set or, a verified policy having exactly one
