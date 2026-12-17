@@ -34,6 +34,9 @@ type countingStorage struct {
 	reads *int
 }
 
+// IteratesBounded forwards the wrapped storage's capability.
+func (c countingStorage) IteratesBounded() bool { return storage.IteratesBounded(c.Storage) }
+
 func (c countingStorage) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
 	return &countingIterator{Iterator: c.Storage.NewIterator(opts), reads: c.reads}
 }

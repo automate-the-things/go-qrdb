@@ -150,6 +150,24 @@ type Batch interface {
 }
 
 // Iterator scans key-value pairs within a range.
+// BoundedReader is implemented by a Reader whose iterators read lazily:
+// opening an iterator and stepping it n times reads O(n) entries of the
+// range, never the whole range up front. A reader that loads or enumerates
+// its range before the first step does not implement it, or reports false.
+// Callers that promise a bounded read (SPEC row index-paging) refuse a reader
+// without it rather than iterate it.
+type BoundedReader interface {
+	// IteratesBounded reports whether this reader's iterators read lazily.
+	IteratesBounded() bool
+}
+
+// IteratesBounded reports whether r's iterators read lazily (see
+// BoundedReader). A reader that does not implement BoundedReader does not.
+func IteratesBounded(r Reader) bool {
+	b, ok := r.(BoundedReader)
+	return ok && b.IteratesBounded()
+}
+
 type Iterator interface {
 	// SeekToFirst positions the iterator at the first key.
 	SeekToFirst() bool
