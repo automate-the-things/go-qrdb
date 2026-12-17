@@ -213,3 +213,39 @@ func TestProcess_Outcomes_EmptyProtectedTargetHasNone(t *testing.T) {
 		t.Errorf("Outcomes[0] = %+v, want Boxed[ref].S failed with *UnwritableTargetError", o)
 	}
 }
+
+func TestProcess_Outcomes_InterfaceHeldReferenceIsSkipped(t *testing.T) {
+	type config struct {
+		Any   any
+		Extra map[string]any
+		Host  any
+	}
+	ref := vaultScheme + "boxed"
+	cfg := &config{Any: ref, Extra: map[string]any{"api": ref}, Host: "db.example.com"}
+
+	result, err := secret.NewConfigProcessor(newVaultRegistry()).Process(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	// Resolution behaviour and the aggregates are unchanged: the references
+	// stay in place and nothing is counted.
+	if cfg.Any != ref || cfg.Extra["api"] != ref {
+		t.Errorf("config = %+v, want both references left in place", cfg)
+	}
+	if result.Resolved != 0 || len(result.Unresolved) != 0 || len(result.Errors) != 0 {
+		t.Errorf("Resolved = %d, Unresolved = %v, Errors = %v, want none", result.Resolved, result.Unresolved, result.Errors)
+	}
+
+	// Each reference is reported as skipped; the non-reference is not.
+	want := []string{"Any", "Extra[api]"}
+	if len(result.Outcomes) != len(want) {
+		t.Fatalf("Outcomes = %+v, want %v skipped", result.Outcomes, want)
+	}
+	for i, path := range want {
+		o := result.Outcomes[i]
+		if o.Path != path || o.State != secret.ReferenceSkipped || o.Err != nil {
+			t.Errorf("Outcomes[%d] = %+v, want %q skipped with no Err", i, o, path)
+		}
+	}
+}
