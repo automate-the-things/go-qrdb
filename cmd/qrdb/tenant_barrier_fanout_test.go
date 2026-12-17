@@ -294,7 +294,7 @@ func TestTenantBarrierInit_FansOutToServingNodes(t *testing.T) {
 		{Node: "n1:7000", Endpoints: map[string]string{"grpc": "n1:9443"}},
 		{Node: "n2:7000", Endpoints: map[string]string{"rest": "127.0.0.1:1"}},
 	}, nil)
-	out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", "rest", "--timeout", "2s",
+	out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", "rest", "--timeout", "2s", "--ca-file", fanOutCAFile(t),
 		"tenant", "barrier-init", "--id", "acme", "--passphrase", "pass")
 	var fanOut *BarrierFanOutError
 	if !errors.As(err, &fanOut) || fanOut.Op != "the barrier init" || strings.Join(fanOut.Failed, ",") != "n1:7000,n2:7000" {
@@ -375,7 +375,7 @@ func TestTenantBarrierUnseal_SeveralNodesFanOut(t *testing.T) {
 	for _, transportType := range []string{transportREST, transportGRPC, transportQUIC, transportMCP} {
 		t.Run(transportType, func(t *testing.T) {
 			r := newUnsealRecorder([]tenant.BarrierNode{unreachableOnEvery("n1:7000"), unreachableOnEvery("n2:7000"), unreachableOnEvery("n3:7000")}, nil)
-			out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportType, "--timeout", "2s",
+			out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportType, "--timeout", "2s", "--ca-file", fanOutCAFile(t),
 				"tenant", "barrier-unseal", "--id", "acme", "--key", key)
 			var fanOut *BarrierFanOutError
 			if !errors.As(err, &fanOut) || fanOut.Op != "the barrier unseal" || strings.Join(fanOut.Failed, ",") != "n1:7000,n2:7000,n3:7000" {
@@ -497,7 +497,7 @@ func TestTenantBarrierInit_SeveralNodesStillFanOut(t *testing.T) {
 	for _, transportType := range []string{transportREST, transportGRPC, transportQUIC, transportMCP} {
 		t.Run(transportType, func(t *testing.T) {
 			r := newInitRecorder([]tenant.BarrierNode{unreachableOnEvery("n1:7000"), unreachableOnEvery("n2:7000")}, nil)
-			out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportType, "--timeout", "2s",
+			out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportType, "--timeout", "2s", "--ca-file", fanOutCAFile(t),
 				"tenant", "barrier-init", "--id", "acme", "--passphrase", "pass")
 			var fanOut *BarrierFanOutError
 			if !errors.As(err, &fanOut) || strings.Join(fanOut.Failed, ",") != "n1:7000,n2:7000" {
