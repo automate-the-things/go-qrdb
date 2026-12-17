@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -61,5 +62,40 @@ func TestModuleRPCHandler_NotAReplicaStatusReachesTheForwarder(t *testing.T) {
 	}
 	if got.ShardID != want.ShardID || got.NodeID != want.NodeID || len(got.Replicas) != 1 || got.Replicas[0].NodeID != "node-2" {
 		t.Fatalf("refusal = %+v, want %+v", got, want)
+	}
+}
+
+// The same refusal from another ErrorInfo domain, or from none, is not
+// qrdb's: the catcher holds no refusal to forward, and the module's 503
+// reaches the caller as it was written, its domain with it.
+func TestModuleRPCHandler_NotAReplicaFromAnotherDomainPassesThrough(t *testing.T) {
+	md := replicaforward.NotAReplicaMetadata(&placement.NotAReplicaError{
+		TenantID: "acme", Database: "orders", ShardID: 42, NodeID: "node-3", LeaderReplicaID: 2,
+		Replicas: []placement.Replica{{ReplicaID: 2, NodeID: "node-2", RaftAddr: "192.0.2.2:7000"}},
+	})
+	for _, domain := range []string{"example.com", ""} {
+		st, err := status.New(codes.Unavailable, "not a replica").WithDetails(&errdetails.ErrorInfo{
+			Domain: domain, Reason: replicaforward.ReasonNotAReplica, Metadata: md,
+		})
+		if err != nil {
+			t.Fatalf("status details: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		c := newRefusalCatcher(rec)
+		answerModuleRPC(c, st.Err())
+		if got, ok := c.refusal(); ok {
+			t.Fatalf("domain %q: catcher holds refusal %+v, want none", domain, got)
+		}
+		c.release()
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("domain %q: status = %d %s, want the original 503", domain, rec.Code, rec.Body.String())
+		}
+		var body errorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("domain %q: body %q: %v", domain, rec.Body.String(), err)
+		}
+		if body.Error != "not a replica" || body.Domain != domain {
+			t.Fatalf("domain %q: body = %+v, want the module's message and domain", domain, body)
+		}
 	}
 }
