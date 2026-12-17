@@ -102,8 +102,13 @@ type UserAuthFactorServicer interface {
 	// AddConditional, Remove and Rotate.
 	FactorSetVersion(ctx context.Context, userID uint64) (uint64, error)
 
-	// List returns every factor (active AND revoked) belonging to the user
-	// in registration order.
+	// List is the display read of the user's factors, active AND revoked,
+	// reached through the user's index. It skips what it cannot read: a
+	// factor the index does not name, a record that cannot be read or
+	// decoded, and an index entry whose record is gone are left out rather
+	// than failing the call, and the order is not guaranteed. A caller that
+	// must see every factor or an error asserts the servicer to
+	// StrictUserAuthFactorLister and calls ListStrict.
 	List(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error)
 
 	// Get returns the factor identified by factorID or an
@@ -161,6 +166,48 @@ type ActiveFactorChecker interface {
 	// (non-revoked) auth factor.
 	HasActiveFactor(ctx context.Context, userID uint64) (bool, error)
 }
+
+
+// StrictUserAuthFactorLister is the strict per-user factor enumeration the
+// production user auth-factor service and its tenant router implement
+// alongside UserAuthFactorServicer. It has no wire call; an in-process caller
+// reaches it by asserting the servicer to this interface.
+type StrictUserAuthFactorLister interface {
+	// ListStrict returns every factor of the user, active and revoked, in
+	// registration order, or an error. It reads the primary records, so a
+	// factor the user's index does not name is included. A record that
+	// cannot be read or decoded fails the call (a *FactorSetDecodeError for
+	// one that cannot be decoded), the tenant router fails it for a sealed
+	// tenant (tenant.ErrTenantSealed), and a factor set that keeps changing
+	// during the read fails it with *FactorListChangingError.
+	ListStrict(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error)
+}
+
+// listStrictAttempts bounds how many times ListStrict reads a factor set that
+// changes between its two reads before it gives up.
+const listStrictAttempts = 3
+
+// ErrFactorListChanging is the sentinel *FactorListChangingError unwraps to.
+var ErrFactorListChanging = errors.New("service: factor set kept changing during a strict list")
+
+// FactorListChangingError is returned by ListStrict when the user's factor
+// set changed between the read of its records and the re-read of its ids
+// Attempts times in a row. Nothing was returned; the call may be retried.
+type FactorListChangingError struct {
+	// UserID is the user whose factor set kept changing.
+	UserID uint64
+	// Attempts is how many reads saw the set change.
+	Attempts int
+}
+
+// Error implements error.
+func (e *FactorListChangingError) Error() string {
+	return "service: factor set of user " + strconv.FormatUint(e.UserID, 10) +
+		" changed during each of " + strconv.Itoa(e.Attempts) + " strict list reads"
+}
+
+// Unwrap returns the sentinel error so errors.Is succeeds.
+func (e *FactorListChangingError) Unwrap() error { return ErrFactorListChanging }
 
 // AttestationRecorder is the trusted-server path for recording what an
 // enrollment ceremony PROVED about a factor. It is the ONE way a value inside
@@ -548,6 +595,67 @@ func (s *userAuthFactorService) List(ctx context.Context, userID uint64) ([]*aut
 	return out, nil
 }
 
+// ListStrict returns every factor of userID, active and revoked, in
+// registration order (ties broken by factor id), or an error; see
+// StrictUserAuthFactorLister. It reads the primary records rather than the
+// user's index, then re-reads the set of the user's factor ids: a set that
+// differs from the records read is read again, up to listStrictAttempts
+// times, and then fails with *FactorListChangingError.
+//
+// Like HasActiveFactor it holds the service mutation lock, so this process's
+// own mutations cannot interleave with the read; the re-read catches the
+// writers it does not order (another node over the same replicated store).
+func (s *userAuthFactorService) ListStrict(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
+	if userID == 0 {
+		return nil, &auth.InvalidFactorError{Reason: "userID must be non-zero"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for range listStrictAttempts {
+		owned, err := s.primaryFactorsOf(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		again, err := s.primaryFactorIDsOf(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if !sameOwnedIDs(owned, again) {
+			continue
+		}
+		slices.SortStableFunc(owned, func(a, b ownedPrimary) int {
+			if c := a.factor.RegisteredAt.Compare(b.factor.RegisteredAt); c != 0 {
+				return c
+			}
+			return strings.Compare(a.id, b.id)
+		})
+		out := make([]*auth.AuthFactor, 0, len(owned))
+		for _, o := range owned {
+			out = append(out, o.factor)
+		}
+		return out, nil
+	}
+	return nil, &FactorListChangingError{UserID: userID, Attempts: listStrictAttempts}
+}
+
+// sameOwnedIDs reports whether owned names exactly the factor ids in ids.
+func sameOwnedIDs(owned []ownedPrimary, ids []string) bool {
+	if len(owned) != len(ids) {
+		return false
+	}
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	for _, o := range owned {
+		if _, ok := set[o.id]; !ok {
+			return false
+		}
+		delete(set, o.id)
+	}
+	return len(set) == 0
+}
+
 // HasActiveFactor implements ActiveFactorChecker with strict reads over the
 // canonical PRIMARY factor records, not the per-user secondary index: Add
 // writes the primary before the index, so a partially indexed enrollment
@@ -822,11 +930,34 @@ func (s *userAuthFactorService) Purge(ctx context.Context, userID uint64) (int, 
 // decoded fails the call rather than being skipped, since a skipped one would
 // survive the purge. A record deleted since the listing is not an error.
 func (s *userAuthFactorService) primaryFactorIDsOf(ctx context.Context, userID uint64) ([]string, error) {
-	keys, err := s.kv.List(ctx, userFactorPrimaryPrefix)
+	owned, err := s.primaryFactorsOf(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 	var ids []string
+	for _, o := range owned {
+		ids = append(ids, o.id)
+	}
+	return ids, nil
+}
+
+// ownedPrimary is one primary factor record of a user: the factor id its key
+// names and the decoded record.
+type ownedPrimary struct {
+	id     string
+	factor *auth.AuthFactor
+}
+
+// primaryFactorsOf reads every primary factor record and returns those that
+// belong to userID, in key order. Every read is strict: a record that cannot
+// be read fails the call, and one that cannot be decoded fails it with
+// *FactorSetDecodeError; only an absent record is skipped.
+func (s *userAuthFactorService) primaryFactorsOf(ctx context.Context, userID uint64) ([]ownedPrimary, error) {
+	keys, err := s.kv.List(ctx, userFactorPrimaryPrefix)
+	if err != nil {
+		return nil, err
+	}
+	var owned []ownedPrimary
 	for _, k := range keys {
 		raw, err := s.getRecord(ctx, k)
 		if err != nil {
@@ -835,15 +966,15 @@ func (s *userAuthFactorService) primaryFactorIDsOf(ctx context.Context, userID u
 		if len(raw) == 0 {
 			continue
 		}
-		var f auth.AuthFactor
-		if err := json.Unmarshal(raw, &f); err != nil {
+		f := &auth.AuthFactor{}
+		if err := json.Unmarshal(raw, f); err != nil {
 			return nil, &FactorSetDecodeError{Key: k, Err: err}
 		}
 		if f.UserID == userID {
-			ids = append(ids, strings.TrimPrefix(k, userFactorPrimaryPrefix))
+			owned = append(owned, ownedPrimary{id: strings.TrimPrefix(k, userFactorPrimaryPrefix), factor: f})
 		}
 	}
-	return ids, nil
+	return owned, nil
 }
 
 // dropUserIndexEntry deletes userID's index entry for factorID while it still
