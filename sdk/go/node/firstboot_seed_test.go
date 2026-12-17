@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -99,7 +100,13 @@ func seedTestNodes() []struct {
 		boot func(ctx context.Context, t *testing.T) *Node
 	}{
 		{"standalone", func(ctx context.Context, t *testing.T) *Node {
-			n, err := NewStandaloneNode(ctx, newTenantIsolationConfig(t), nil,
+			// Auth stays on, as on the raft node: a FIPS-140 build sets the
+			// strict isolation floor at boot, and an auth-disabled node then
+			// serves no tenant but the system tenant
+			// (tenant.StrictIsolationAuthDisabledError).
+			cfg := newTenantIsolationConfig(t)
+			cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
+			n, err := NewStandaloneNode(ctx, cfg, nil,
 				WithTenantIsolation(),
 				WithDefaultTenantEntitlements(volumeEntitlements()),
 			)
