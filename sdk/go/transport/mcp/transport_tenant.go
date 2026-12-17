@@ -129,6 +129,7 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		"so_cert_pem":       req.SOCertPEM,
 		"so_chain_pem":      req.SOChainPEM,
 		"so_pin":            string(req.SOPin),
+		"placement_policy":  string(req.PlacementPolicy),
 	} {
 		if value != "" {
 			args[name] = value
