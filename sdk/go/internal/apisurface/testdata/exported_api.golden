@@ -4584,8 +4584,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitPolicy.Burst	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitPolicy.RatePerSecond	field float64
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Entries	method (*T)() map[github.com/jeremyhahn/go-qrdb/pkg/permission.Permission]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.FreezeMethods	method (*T)() map[string]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Lookup	method (*T)(perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) (policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy, ok bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.LookupMethod	method (*T)(fullMethod string) (policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy, ok bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.MethodEntries	method (*T)() map[string]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Register	method (*T)(perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.RegisterMethod	method (*T)(fullMethod string, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy)
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter.Allow	method(key string, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy) (allowed bool, retryAfter time.Duration)
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter.Close	method() error
@@ -6454,6 +6458,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.BackupDestinationConflictError	type st
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BackupDestinationConflictError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder.ReconcileBuiltInRoles	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/role.ReconcileReport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.BuiltinMethodRuleError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Permission	field github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.ServiceThrottled	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.CeremonyOperationRefusedError
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Method	field string
@@ -6586,6 +6595,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Error	method
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnenforcedMethodRuleError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Transport	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnknownMethodError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError.Error	method (*T)() string
@@ -6918,6 +6934,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.LimitPublicHTTP	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MCPToolVisible	method (*T)(ctx context.Context, tools *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.MCPToolRegistry, toolName string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MTLSBindingPolicy	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.MTLSBindingPolicy
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RESTMiddleware	method (*T)(routes *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.RESTRouteRegistry, next net/http.Handler) net/http.Handler
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RateLimitPolicies	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RegisterPublicGRPCMethods	method (*T)(methods []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RevocationChecker	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.RevocationChecker
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.SORoleGuard	method (*T)(ctx context.Context) github.com/jeremyhahn/go-qrdb/pkg/user.UpdateGuard
