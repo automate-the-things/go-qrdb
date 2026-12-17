@@ -14,6 +14,7 @@
 package credtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -369,15 +370,19 @@ func expectRead(t *testing.T, svc *credentials.CredentialService, name string, v
 		t.Fatalf("read %q version %d: %v", name, version, err)
 	}
 	defer read.Value.Destroy()
-	var got string
+	// The read value is compared inside WithBytes and never copied into a
+	// string: a string of protected bytes can never be wiped.
+	var match bool
+	var gotLen int
 	if err := read.Value.WithBytes(func(b []byte) error {
-		got = string(b)
+		match = bytes.Equal(b, []byte(value))
+		gotLen = len(b)
 		return nil
 	}); err != nil {
 		t.Fatalf("open read %q version %d: %v", name, version, err)
 	}
-	if got != value {
-		t.Errorf("read %q version %d = %q, want %q", name, version, got, value)
+	if !match {
+		t.Errorf("read %q version %d returned a %d-byte value that differs from the %d-byte value written", name, version, gotLen, len(value))
 	}
 	if read.Version != wantVersion {
 		t.Errorf("read %q version %d reports version %d, want %d", name, version, read.Version, wantVersion)
