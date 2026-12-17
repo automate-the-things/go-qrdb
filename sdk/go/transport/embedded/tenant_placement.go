@@ -41,7 +41,7 @@ func (t *Transport) SetTenantPlacementPolicy(ctx context.Context, req *transport
 	if err != nil {
 		return nil, placementPolicyError(err)
 	}
-	if err := t.authorizeTenantTarget(ctx, req.TenantID, permission.TenantsUpdate); err != nil {
+	if err := t.authorizeTenantRecord(ctx, req.TenantID, permission.TenantsUpdate); err != nil {
 		return nil, err
 	}
 	if err := t.placement.Set(ctx, p); err != nil {
@@ -60,7 +60,7 @@ func (t *Transport) GetTenantPlacementPolicy(ctx context.Context, tenantID strin
 	if t.placement == nil {
 		return nil, &NilServiceError{Service: "PlacementPolicyServicer"}
 	}
-	if err := t.authorizeTenantTarget(ctx, tenantID, permission.TenantsRead); err != nil {
+	if err := t.authorizeTenantRecord(ctx, tenantID, permission.TenantsRead); err != nil {
 		return nil, err
 	}
 	p, found, err := t.placement.Get(ctx, tenantID)
