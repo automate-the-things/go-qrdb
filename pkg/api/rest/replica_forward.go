@@ -255,6 +255,12 @@ func classifyRESTAnswer(resp *http.Response) (replicaforward.Result, bool) {
 	if json.Unmarshal(raw, &body) != nil {
 		return replicaforward.Result{}, false
 	}
+	// A Code with a Domain is that domain's reason (a module method's
+	// refusal from outside qrdb), never qrdb's: the target's answer is
+	// relayed, not retried, as refusalCatcher and the gRPC forwarder do.
+	if body.Domain != "" {
+		return replicaforward.Result{}, false
+	}
 	switch body.Code {
 	case replicaforward.ReasonNotAReplica:
 		return replicaforward.Result{Outcome: replicaforward.NotAReplica}, true

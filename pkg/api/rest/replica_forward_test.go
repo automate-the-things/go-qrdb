@@ -29,6 +29,10 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
@@ -382,6 +386,45 @@ func TestReplicaForwardREST_TheTargetsErrorIsTheAnswer(t *testing.T) {
 	c := newRESTFwdCluster(t, ca, 5*time.Second, b)
 	if resp := c.put(t, "v"); resp.status != http.StatusNotFound {
 		t.Fatalf("answer %d; want the replica's 404", resp.status)
+	}
+}
+
+// TestReplicaForwardREST_AForeignDomainRefusalIsTheAnswer: a module method on
+// the target refusing with another domain's NOT_A_REPLICA or NOT_LEADER
+// answers 503 with that domain, and the reason is that domain's, not
+// qrdb's: the forwarder relays it rather than trying another replica or the
+// leader it names (go-qrdb#2597 finding 3).
+func TestReplicaForwardREST_AForeignDomainRefusalIsTheAnswer(t *testing.T) {
+	for _, reason := range []string{replicaforward.ReasonNotAReplica, replicaforward.ReasonNotLeader} {
+		t.Run(reason, func(t *testing.T) {
+			ca := replicaforwardtest.NewCA(t)
+			b := startRESTTarget(t, ca, "node-1", "raft-b")
+			cc := startRESTTarget(t, ca, "node-2", "raft-c")
+			b.setAnswer(func(w http.ResponseWriter, _ *http.Request) bool {
+				st, err := status.New(codes.Unavailable, "module refused").WithDetails(&errdetails.ErrorInfo{
+					Reason: reason, Domain: "example.com",
+					Metadata: map[string]string{"leader_raft_addr": "raft-c"},
+				})
+				if err != nil {
+					t.Error(err)
+				}
+				writeModuleRPCError(w, st.Err())
+				return true
+			})
+			c := newRESTFwdCluster(t, ca, 5*time.Second, b, cc)
+
+			resp := c.put(t, "v")
+			var body errorResponse
+			if err := json.Unmarshal([]byte(resp.body), &body); err != nil {
+				t.Fatalf("answer %d %q: %v", resp.status, resp.body, err)
+			}
+			if resp.status != http.StatusServiceUnavailable || body.Code != reason || body.Domain != "example.com" {
+				t.Fatalf("answer %d %+v; want the target's 503 %s in domain example.com", resp.status, body, reason)
+			}
+			if b.calls.Load() != 1 || cc.calls.Load() != 0 {
+				t.Fatalf("calls b=%d c=%d; want the refusal relayed from b alone", b.calls.Load(), cc.calls.Load())
+			}
+		})
 	}
 }
 
