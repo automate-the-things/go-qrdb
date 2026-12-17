@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
@@ -79,4 +81,36 @@ func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 			t.Error("numeric rebuild kept the text definition's catalog record")
 		}
 	})
+}
+
+
+// TestPebbleStateMachine_KeyOrderRescopeChecksApplyBatch proves a
+// value-ordered unique rescope checks the view its backfill reads
+// (go-qrdb#2633): a duplicate staged by an earlier put of the same Update
+// refuses the rescope, as it does on a member that applied the puts in
+// their own Updates.
+func TestPebbleStateMachine_KeyOrderRescopeChecksApplyBatch(t *testing.T) {
+	narrow := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyPrefix: "doc/0"}
+	wide := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, Rescope: true, KeyPrefix: "doc/"}
+	entries := func(t *testing.T) []sm.Entry {
+		return []sm.Entry{keyOrderPut(t, 2, 0, "x"), keyOrderPut(t, 3, 1, "x"), keyOrderCreate(4, "n", wide)}
+	}
+	want := engine.RescopeConflictResult("by_n").Data
+
+	together := openExtendedStore(t)
+	applyExtEntries(t, together, []sm.Entry{keyOrderCreate(1, "n", narrow)})
+	results := applyExtEntries(t, together, entries(t))
+	if got := results[len(results)-1].Data; !bytes.Equal(got, want) {
+		t.Errorf("puts and rescope in one Update: result %q, want the rescope conflict", got)
+	}
+
+	apart := openExtendedStore(t)
+	applyExtEntries(t, apart, []sm.Entry{keyOrderCreate(1, "n", narrow)})
+	var last []sm.Result
+	for _, e := range entries(t) {
+		last = applyExtEntries(t, apart, []sm.Entry{e})
+	}
+	if got := last[0].Data; !bytes.Equal(got, want) {
+		t.Errorf("puts and rescope in separate Updates: result %q, want the rescope conflict", got)
+	}
 }
