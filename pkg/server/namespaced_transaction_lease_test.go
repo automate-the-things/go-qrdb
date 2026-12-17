@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -186,6 +187,73 @@ func TestNamespacedTransaction_HistorylessStateMachineDecidesLeasesFirst(t *test
 	}
 	if inner.calls != 1 {
 		t.Fatalf("forwarded %d transactions, want only the owned one", inner.calls)
+	}
+}
+
+// TestNamespacedTransaction_LegacyAndBoundaryLeasedPutsAreNotGuarded proves
+// that a guard is added only where it cannot make a valid request refusable:
+// on a shard that has not activated the extended format, a leased put in a
+// request of the legacy shape is decided before proposal
+// and forwarded without a nested guard (the shard may not have activated
+// the extended format), and so is one at protocol.MaxTxnDepth, which a guard
+// one level below would push past the bound. A lease of another namespace is
+// refused in both before anything is forwarded.
+// extInactiveTxn is a transaction service whose shard has not activated the
+// extended transaction format.
+type extInactiveTxn struct{ *leaseRecordingTxn }
+
+func (extInactiveTxn) ExtendedFormatActive() bool { return false }
+
+func TestNamespacedTransaction_LegacyAndBoundaryLeasedPutsAreNotGuarded(t *testing.T) {
+	ctx := context.Background()
+	shared := newSharedLessor()
+	acme := newNamespacedLeaseService(shared, shared, "acme/app/")
+	globex := newNamespacedLeaseService(shared, shared, "globex/app/")
+	if !acme.guardsInEntry() {
+		t.Fatal("guardsInEntry = false, want a state machine that applies guards")
+	}
+	own, err := acme.Grant(ctx, 30)
+	if err != nil {
+		t.Fatalf("Grant(acme): %v", err)
+	}
+	foreign, err := globex.Grant(ctx, 30)
+	if err != nil {
+		t.Fatalf("Grant(globex): %v", err)
+	}
+	put := func(id int64) []service.Op {
+		return []service.Op{{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: id}}
+	}
+	nest := func(ops []service.Op, levels int) []service.Op {
+		for range levels {
+			ops = []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{Success: ops}}}
+		}
+		return ops
+	}
+	for name, levels := range map[string]int{"legacy put": 0, "put at the depth bound": protocol.MaxTxnDepth} {
+		inner := &leaseRecordingTxn{}
+		txn := newNamespacedTransactionService(extInactiveTxn{inner}, "acme/app/")
+		txn.leases = acme
+		if _, err := txn.Execute(ctx, nil, nest(put(own.ID), levels), nil); err != nil {
+			t.Fatalf("%s: Execute = %v, want forwarded", name, err)
+		}
+		if got := opsDepth(protocol.MaxTxnDepth+1, inner.success); got != levels {
+			t.Errorf("%s: forwarded %d levels deep, want %d (no guard)", name, got, levels)
+		}
+		var notFound *service.LeaseNotFoundError
+		calls := inner.calls
+		if _, err := txn.Execute(ctx, nil, nest(put(foreign.ID), levels), nil); !errors.As(err, &notFound) || !errors.Is(err, service.ErrNotStored) || inner.calls != calls {
+			t.Errorf("%s: foreign lease: Execute = %v, %d forwards; want *service.LeaseNotFoundError not stored, none", name, err, inner.calls-calls)
+		}
+	}
+	// A request that needs the extended format anyway still has its guard.
+	inner := &leaseRecordingTxn{}
+	txn := newNamespacedTransactionService(inner, "acme/app/")
+	txn.leases = acme
+	if _, err := txn.Execute(ctx, nil, nest(put(own.ID), 1), nil); err != nil {
+		t.Fatalf("nested put: Execute = %v", err)
+	}
+	if got := opsDepth(protocol.MaxTxnDepth+1, inner.success); got != 2 {
+		t.Errorf("nested put forwarded %d levels deep, want 2 (guarded)", got)
 	}
 }
 

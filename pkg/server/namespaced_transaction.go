@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -214,7 +215,7 @@ func (g leaseGuards) empty() bool {
 // negated lease ID, which no lease has, and the apply refuses the whole
 // transaction. The ownership is so decided in the entry that applies the
 // put, and only on the branch that runs.
-func (s *namespacedTransactionService) guardLeases(ops []service.Op) ([]service.Op, leaseGuards) {
+func (s *namespacedTransactionService) guardLeases(ops []service.Op, inEntry bool) ([]service.Op, leaseGuards) {
 	var g leaseGuards
 	var guards []service.Op
 	seen := make(map[int64]bool)
@@ -222,8 +223,8 @@ func (s *namespacedTransactionService) guardLeases(ops []service.Op) ([]service.
 	for i, op := range ops {
 		switch {
 		case op.Type == service.OpTxn && op.Txn != nil:
-			success, successGuards := s.guardLeases(op.Txn.Success)
-			failure, failureGuards := s.guardLeases(op.Txn.Failure)
+			success, successGuards := s.guardLeases(op.Txn.Success, inEntry)
+			failure, failureGuards := s.guardLeases(op.Txn.Failure, inEntry)
 			if !successGuards.empty() || !failureGuards.empty() {
 				if g.nested == nil {
 					g.nested = make(map[int]*nestedLeaseGuards)
@@ -231,7 +232,7 @@ func (s *namespacedTransactionService) guardLeases(ops []service.Op) ([]service.
 				g.nested[i] = &nestedLeaseGuards{success: successGuards, failure: failureGuards}
 				op.Txn = &service.TxnOp{Compares: op.Txn.Compares, Success: success, Failure: failure}
 			}
-		case op.Type == service.OpPut && op.LeaseID > 0 && !seen[op.LeaseID] && s.leases != nil && s.leases.guardsInEntry():
+		case op.Type == service.OpPut && op.LeaseID > 0 && !seen[op.LeaseID] && inEntry:
 			if c, ok := s.leases.ownershipCompare(op.LeaseID); ok {
 				seen[op.LeaseID] = true
 				guards = append(guards, service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
@@ -281,6 +282,42 @@ func guardRefusal(err error) error {
 	return err
 }
 
+// opsDepth is how many levels of nested transactions the branches hold, 0
+// for none, counted no further than limit.
+func opsDepth(limit int, opSets ...[]service.Op) int {
+	deepest := 0
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type != service.OpTxn || op.Txn == nil {
+				continue
+			}
+			d := 1
+			if limit > 1 {
+				d += opsDepth(limit-1, op.Txn.Success, op.Txn.Failure)
+			}
+			deepest = max(deepest, d)
+		}
+	}
+	return deepest
+}
+
+// extendedFormatActive reports whether the transaction service under the
+// wrappers has activated the extended transaction format; a service that
+// does not say gates nothing.
+func extendedFormatActive(svc service.TransactionServicer) bool {
+	for svc != nil {
+		if a, ok := svc.(interface{ ExtendedFormatActive() bool }); ok {
+			return a.ExtendedFormatActive()
+		}
+		u, ok := svc.(service.TransactionUnwrapper)
+		if !ok {
+			return true
+		}
+		svc = u.Unwrap()
+	}
+	return true
+}
+
 // execute prefixes and guards a transaction, runs it, and answers it as the
 // caller wrote it.
 func (s *namespacedTransactionService) execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, run func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
@@ -295,13 +332,22 @@ func (s *namespacedTransactionService) execute(ctx context.Context, compares []s
 	if err := s.refuseUnguardedLeases(successOps, failureOps); err != nil {
 		return nil, err
 	}
-	if s.leases != nil && !s.leases.guardsInEntry() {
+	// The guards are a nested transaction, which only the extended format
+	// carries, one level below the put they guard. A request that does not
+	// already need that format, on a shard that has not activated it (a
+	// rolling upgrade), or whose nesting already reaches protocol.MaxTxnDepth,
+	// has its leases decided before proposal instead, so a guard never makes
+	// a request the caller could send unguarded refusable.
+	inEntry := s.leases != nil && s.leases.guardsInEntry() &&
+		(extendedFormatActive(s.inner) || service.NeedsExtendedFormat(compares, successOps, failureOps)) &&
+		opsDepth(protocol.MaxTxnDepth, successOps, failureOps) < protocol.MaxTxnDepth
+	if s.leases != nil && !inEntry {
 		if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
 			return nil, err
 		}
 	}
-	success, successGuards := s.guardLeases(s.prefixOps(successOps))
-	failure, failureGuards := s.guardLeases(s.prefixOps(failureOps))
+	success, successGuards := s.guardLeases(s.prefixOps(successOps), inEntry)
+	failure, failureGuards := s.guardLeases(s.prefixOps(failureOps), inEntry)
 	resp, err := run(ctx, prefixedCompares, success, failure)
 	if err != nil {
 		return nil, guardRefusal(err)
