@@ -1352,13 +1352,7 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	// A decision Admit is making names the method and the transport it was
 	// called on, so the trail says which operation was refused, not only
 	// which permission it is served under.
-	if call, ok := admittedCall(ctx); ok {
-		if delegationMeta == nil {
-			delegationMeta = make(map[string]string, 2)
-		}
-		delegationMeta[admitMethodAuditKey] = call.Method
-		delegationMeta[admitTransportAuditKey] = string(call.Transport)
-	}
+	delegationMeta = withAdmittedCall(ctx, delegationMeta)
 
 	entry := &audit.Entry{
 		Timestamp: time.Now().UTC(),

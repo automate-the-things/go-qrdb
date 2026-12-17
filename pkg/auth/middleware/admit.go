@@ -92,6 +92,23 @@ func admittedCall(ctx context.Context) (Call, bool) {
 	return call, ok
 }
 
+// withAdmittedCall adds the method and transport of the Call Admit is
+// deciding to meta, allocating it when nil, and returns it. Outside Admit it
+// returns meta unchanged. Every record an admission decision writes goes
+// through it, so each one names the operation it concerns.
+func withAdmittedCall(ctx context.Context, meta map[string]string) map[string]string {
+	call, ok := admittedCall(ctx)
+	if !ok {
+		return meta
+	}
+	if meta == nil {
+		meta = make(map[string]string, 2)
+	}
+	meta[admitMethodAuditKey] = call.Method
+	meta[admitTransportAuditKey] = string(call.Transport)
+	return meta
+}
+
 // Admit is the one admission decision for a request on any transport. The
 // identity is the one the transport's authentication put in ctx. The order
 // of refusals is held here, and only here:
