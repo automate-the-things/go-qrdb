@@ -42,6 +42,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
@@ -320,8 +321,11 @@ func (p Policy) wellFormed(signed bool) error {
 		!distinctNames(p.Nodes), !distinctNames(p.Spread):
 		return p.refuse(barrierinit.ReasonMalformed, nil)
 	}
+	if !utf8.ValidString(string(p.Algorithm)) {
+		return p.refuse(barrierinit.ReasonMalformed, nil)
+	}
 	for k, v := range p.Selector {
-		if !validName(k) || len(v) > MaxFieldLength {
+		if !validName(k) || len(v) > MaxFieldLength || !utf8.ValidString(v) {
 			return p.refuse(barrierinit.ReasonMalformed, nil)
 		}
 	}
@@ -333,8 +337,10 @@ func (p Policy) wellFormed(signed bool) error {
 	return nil
 }
 
-// validName reports whether s is a non-empty name within MaxFieldLength.
-func validName(s string) bool { return s != "" && len(s) <= MaxFieldLength }
+// validName reports whether s is a non-empty, valid UTF-8 name within
+// MaxFieldLength. Invalid UTF-8 is refused because the JSON record replaces it
+// with U+FFFD: what is stored would no longer be what was signed.
+func validName(s string) bool { return s != "" && len(s) <= MaxFieldLength && utf8.ValidString(s) }
 
 // distinctNames reports whether every name is valid and none repeats.
 func distinctNames(names []string) bool {
@@ -351,9 +357,19 @@ func distinctNames(names []string) bool {
 	return true
 }
 
-// Marshal encodes p as a client sends it and the Book stores it.
+// Marshal encodes p as a client sends it and the Book stores it. An encoding
+// longer than MaxEncodedLength is refused with barrierinit.ReasonMalformed as
+// *PolicyError, since Parse would refuse it: every field within its own limit
+// does not bound the whole.
 func (p Policy) Marshal() ([]byte, error) {
-	return json.Marshal(p)
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxEncodedLength {
+		return nil, p.refuse(barrierinit.ReasonMalformed, nil)
+	}
+	return raw, nil
 }
 
 // Parse decodes a policy a client sent. An oversized or undecodable one is
