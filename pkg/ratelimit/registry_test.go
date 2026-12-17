@@ -180,10 +180,42 @@ func TestRegistry_RegisterMethodPanics(t *testing.T) {
 	}
 }
 
+func TestRegistry_FreezeMethodsRefusesLaterRules(t *testing.T) {
+	r := NewRegistry()
+	policy := Policy{RatePerSecond: 1, Burst: 1}
+	r.RegisterMethod("/acme.v1.S/M", policy)
+	frozen := r.FreezeMethods()
+	if len(frozen) != 1 || frozen["/acme.v1.S/M"] != policy {
+		t.Fatalf("FreezeMethods = %v, want only /acme.v1.S/M", frozen)
+	}
+	if again := r.FreezeMethods(); len(again) != 1 {
+		t.Fatalf("second FreezeMethods = %v, want the same rules", again)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("RegisterMethod after FreezeMethods did not panic")
+			}
+		}()
+		r.RegisterMethod("/acme.v1.S/N", policy)
+	}()
+	if _, ok := r.LookupMethod("/acme.v1.S/N"); ok {
+		t.Fatal("a rule registered after FreezeMethods is visible to admission")
+	}
+	var nilRegistry *Registry
+	if nilRegistry.FreezeMethods() != nil {
+		t.Fatal("a nil registry froze method rules")
+	}
+}
+
 func TestMethodRuleErrors_NameTheMethodAndPermission(t *testing.T) {
 	unknown := (&UnknownMethodError{Method: "/acme.v1.S/M"}).Error()
 	if !strings.Contains(unknown, "/acme.v1.S/M") {
 		t.Fatalf("UnknownMethodError = %q, want the method named", unknown)
+	}
+	unenforced := (&UnenforcedMethodRuleError{Method: "/acme.v1.S/M", Transport: "quic"}).Error()
+	if !strings.Contains(unenforced, "/acme.v1.S/M") || !strings.Contains(unenforced, "quic") {
+		t.Fatalf("UnenforcedMethodRuleError = %q, want the method and listener named", unenforced)
 	}
 	builtin := (&BuiltinMethodRuleError{Method: "/qrdb.v1.QRDBService/Put", Permission: "kv:put"}).Error()
 	if !strings.Contains(builtin, "/qrdb.v1.QRDBService/Put") || !strings.Contains(builtin, "kv:put") {
