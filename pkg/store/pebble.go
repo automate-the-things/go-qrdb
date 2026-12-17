@@ -2802,7 +2802,6 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 	return sm.Result{Value: 1}, nil, nil
 }
 
-
 // deleteCatalogRecord removes the index-catalog record of the index named
 // name in batch, if the batch's view holds one. Only a value-ordered create
 // writes a record (pebbleHandleIndexCreate), so a store where none was ever
