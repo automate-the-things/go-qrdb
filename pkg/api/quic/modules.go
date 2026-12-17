@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,10 +30,13 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
 // registerModules projects each registered capability module's gRPC
@@ -118,7 +122,7 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 	var skipped []string
 	for _, sd := range desc.Streams {
 		fullMethod := "/" + desc.ServiceName + "/" + sd.StreamName
-		if sd.ClientStreams || !sd.ServerStreams {
+		if !ProjectsStream(sd) {
 			skipped = append(skipped, fullMethod)
 			continue
 		}
@@ -131,11 +135,22 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 		} else {
 			r.derived[fullMethod] = struct{}{}
 		}
+		r.checkFrameKey(fullMethod)
 		h := r.s.projectGRPCServerStream(fullMethod, impl, sd)
+		perm, _ := authmw.LookupGRPCFromDescriptor(fullMethod)
+		_, soGated := authmw.SOPermissions[perm]
+		// The same public carve-out, SO exception and SO PIN carrier as a
+		// unary method below: the stream path runs the same SO gate.
 		if r.declaredPublic(fullMethod) {
+			if soGated {
+				panic(fmt.Sprintf("quic: module %s declares %s public, but its (qrdb.v1.permission) option %s requires Security Officer authorization",
+					r.module.Name(), fullMethod, perm))
+			}
 			r.s.methodPerms.RegisterPublic(fullMethod)
 		} else {
-			perm, _ := authmw.LookupGRPCFromDescriptor(fullMethod)
+			if soGated {
+				r.registerSOPINCarrier(fullMethod, perm)
+			}
 			r.s.handleStreamOnly(fullMethod, perm)
 		}
 		r.s.streamHandlers[fullMethod] = h
@@ -156,20 +171,91 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 		} else {
 			r.derived[fullMethod] = struct{}{}
 		}
+		r.checkFrameKey(fullMethod)
 		h := projectGRPCMethod(fullMethod, impl, md)
+		perm, _ := authmw.LookupGRPCFromDescriptor(fullMethod)
+		_, soGated := authmw.SOPermissions[perm]
 		// A method the module declares public is served without
 		// authentication, read from the same GRPCPublicMethodLister the gRPC
 		// and unix transports feed into RegisterPublicGRPCMethods: one
 		// declaration, one public set on every transport. As on gRPC, the
 		// declaration wins over any (qrdb.v1.permission) option the method
-		// also carries.
+		// also carries -- except a Security Officer permission, which the
+		// public path would skip and the gRPC SO interceptor still enforces
+		// from the descriptor: that conflict fails construction.
 		if r.declaredPublic(fullMethod) {
+			if soGated {
+				panic(fmt.Sprintf("quic: module %s declares %s public, but its (qrdb.v1.permission) option %s requires Security Officer authorization",
+					r.module.Name(), fullMethod, perm))
+			}
 			r.s.handlePublicIf(true, fullMethod, h)
 			continue
 		}
-		perm, _ := authmw.LookupGRPCFromDescriptor(fullMethod)
+		if soGated {
+			r.registerSOPINCarrier(fullMethod, perm)
+		}
 		r.s.handle(fullMethod, perm, h)
 	}
+}
+
+// ProjectsStream reports whether QUIC serves the module stream sd: a
+// server-streaming method (ServerStreams and not ClientStreams) is projected
+// onto the request's stream; a client-streaming or bidirectional one is not,
+// and stays unreachable over QUIC. The node's start-time check of method
+// rate-limit rules reads the same answer (#2612).
+func ProjectsStream(sd grpc.StreamDesc) bool {
+	return sd.ServerStreams && !sd.ClientStreams
+}
+
+// checkFrameKey fails construction when a derived method's frame key, its
+// full gRPC method name, is longer than a QUIC frame can carry
+// (wire.MaxMethodLen): request encoding and decoding would both refuse it,
+// so the method would be registered but unreachable.
+func (r *moduleGRPCRegistrar) checkFrameKey(fullMethod string) {
+	if len(fullMethod) > wire.MaxMethodLen {
+		panic(fmt.Sprintf("quic: module %s method %s is %d bytes, over the QUIC frame method limit of %d bytes",
+			r.module.Name(), fullMethod, len(fullMethod), wire.MaxMethodLen))
+	}
+}
+
+// registerSOPINCarrier records the request message of a derived method whose
+// permission the SO dual-factor gate covers, so enforceSOGate reads the SO
+// PIN from its so_pin field as it does for a built-in gated method
+// (soPINCarriers). A QUIC frame has no header section, so a gated method
+// whose request has no string so_pin field could never present a PIN and
+// would be refused on every call: that fails construction instead.
+func (r *moduleGRPCRegistrar) registerSOPINCarrier(fullMethod string, perm permission.Permission) {
+	input := requestDescriptor(fullMethod)
+	if input == nil {
+		panic(fmt.Sprintf("quic: module %s method %s requires Security Officer permission %s, but its request descriptor is not in the proto registry",
+			r.module.Name(), fullMethod, perm))
+	}
+	fd := input.Fields().ByName(soPINField)
+	if fd == nil || fd.Kind() != protoreflect.StringKind || fd.Cardinality() == protoreflect.Repeated {
+		panic(fmt.Sprintf("quic: module %s method %s requires Security Officer permission %s, but its request %s has no string %s field to carry the SO PIN on QUIC",
+			r.module.Name(), fullMethod, perm, input.FullName(), soPINField))
+	}
+	if r.s.moduleSOPINCarriers == nil {
+		r.s.moduleSOPINCarriers = make(map[string]protoreflect.MessageDescriptor)
+	}
+	r.s.moduleSOPINCarriers[fullMethod] = input
+}
+
+// requestDescriptor resolves the request message descriptor of a full gRPC
+// method name ("/package.Service/Method") through the global proto registry,
+// the same registry the (qrdb.v1.permission) option is read from. Nil means
+// the method is not registered there.
+func requestDescriptor(fullMethod string) protoreflect.MessageDescriptor {
+	name := strings.ReplaceAll(strings.TrimPrefix(fullMethod, "/"), "/", ".")
+	desc, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(name))
+	if err != nil {
+		return nil
+	}
+	md, ok := desc.(protoreflect.MethodDescriptor)
+	if !ok {
+		return nil
+	}
+	return md.Input()
 }
 
 // declaredPublic reports whether the registering module declares fullMethod

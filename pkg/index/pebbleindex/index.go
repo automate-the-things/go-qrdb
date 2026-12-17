@@ -59,7 +59,13 @@ type Index struct {
 	// than not folding at all: a lookup would answer empty with a nil error
 	// over an index holding the match.
 	caseInsensitive bool
-	closed          atomic.Bool
+	// orderText stores text entries at index.TextEncodingVersion
+	// (index.EncodeTextValue), in value order; without it a text entry is the
+	// raw value, as an index recorded at text encoding 0 was written.
+	orderText bool
+	// config is the definition the index was built from (Config).
+	config index.IndexConfig
+	closed atomic.Bool
 }
 
 // New creates a new PebbleDB-backed index with the given name. The caller
@@ -105,7 +111,15 @@ func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig) (*Index
 		unique:          config.Unique,
 		valueType:       config.ValueType,
 		caseInsensitive: !config.CaseSensitive && config.ValueType != index.IndexValueTypeNumeric,
+		orderText:       config.OrdersText(),
+		config:          config,
 	}, nil
+}
+
+// Config returns the definition the index was built from, so a re-create
+// that rebuilds it can keep that definition.
+func (idx *Index) Config() index.IndexConfig {
+	return idx.config
 }
 
 // encodeValue encodes a raw field value according to the index value type.
@@ -114,16 +128,31 @@ func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig) (*Index
 // callers must skip the index entry in that case.
 func (p *Index) encodeValue(raw []byte) ([]byte, bool) {
 	if p.valueType != index.IndexValueTypeNumeric {
-		if p.caseInsensitive {
-			return []byte(strings.ToLower(string(raw))), true
-		}
-		return raw, true
+		return p.textTerm(raw), true
 	}
 	encoded, err := index.EncodeNumericValue(string(raw))
 	if err != nil {
 		return nil, false
 	}
 	return encoded, true
+}
+
+// textTerm is the stored form of a text value: folded for a case-insensitive
+// index, then, at index.TextEncodingVersion, encoded as the string member of
+// a compound key. That encoding is prefix-free and order-preserving, so a
+// value's entries share a prefix no other value's entries carry, and a scan
+// bound encoded the same way is compared by value: a bound of "a" sits
+// below every entry of "a" and above every entry of a smaller value. The
+// exclusivity marker (a trailing 0x00, see resolveScanBound) needs no
+// special case there, since "a\x00" is the least value above "a".
+func (p *Index) textTerm(raw []byte) []byte {
+	if p.caseInsensitive {
+		raw = []byte(strings.ToLower(string(raw)))
+	}
+	if p.orderText {
+		return index.EncodeTextValue(raw)
+	}
+	return raw
 }
 
 // resolveScanBound encodes a Scan boundary value produced by the query
@@ -145,10 +174,7 @@ func (p *Index) encodeValue(raw []byte) ([]byte, bool) {
 // to an empty result: a malformed bound is a caller error, not "no matches".
 func (p *Index) resolveScanBound(raw []byte, op string) ([]byte, error) {
 	if p.valueType != index.IndexValueTypeNumeric {
-		if p.caseInsensitive {
-			return []byte(strings.ToLower(string(raw))), nil
-		}
-		return raw, nil
+		return p.textTerm(raw), nil
 	}
 	return index.ResolveNumericScanBound(raw, p.name, op)
 }
@@ -157,6 +183,9 @@ func (p *Index) resolveScanBound(raw []byte, op string) ([]byte, error) {
 // indexes it converts the term back to its canonical decimal text.
 func (p *Index) decodeValue(encoded []byte) string {
 	if p.valueType != index.IndexValueTypeNumeric {
+		if p.orderText {
+			return string(index.DecodeTextValue(encoded))
+		}
 		return string(encoded)
 	}
 	s, err := index.DecodeNumericValue(encoded)
@@ -164,6 +193,15 @@ func (p *Index) decodeValue(encoded []byte) string {
 		return string(encoded)
 	}
 	return s
+}
+
+// TextEncoding returns the text entry encoding the index stores its entries
+// at; see index.TextEncodingOf.
+func (p *Index) TextEncoding() int {
+	if p.orderText {
+		return index.TextEncodingVersion
+	}
+	return 0
 }
 
 // Name returns the index name.
