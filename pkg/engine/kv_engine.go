@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	qkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
@@ -1054,15 +1055,15 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// Any other rebuild keeps an ordered index ordered
 		// (IndexKeepTextEncoding).
 		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
-		if sameDefinition && !IndexTextEncodingUpgrade(existing, opts) {
+		if sameDefinition && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			return sm.Result{}, nil
 		}
 		if sameDefinition {
 			fieldName = e.indexFields[name]
-			opts = IndexEncodingRebuildOptions(existing, opts)
+			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
 			scope = e.indexScopes[name]
 		} else {
-			opts = IndexKeepTextEncoding(existing, true, opts)
+			opts = indexdef.KeepTextEncoding(existing, true, opts)
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
 			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})

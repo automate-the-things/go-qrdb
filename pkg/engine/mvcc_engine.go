@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
@@ -3416,15 +3417,15 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// at an older one (IndexTextEncodingUpgrade) rebuilds the index from
 		// its records, keeping its definition (IndexEncodingRebuildOptions).
 		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
-		if sameDefinition && !IndexTextEncodingUpgrade(existing, opts) {
+		if sameDefinition && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
 		}
 		if sameDefinition {
 			fieldName = e.indexFields[name]
-			opts = IndexEncodingRebuildOptions(existing, opts)
+			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
 			redefined = true
-		} else if kept := IndexKeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
 			// The rebuild keeps the ordered encoding, and ordered entries
 			// are read back only through the definition the catalog
 			// records, so the rebuilt definition is recorded with them in
@@ -3461,7 +3462,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		e.unpublishIndex(name, existing)
 	}
 	if redefined {
-		rebuilt, err := IndexCreateRecord(name, fieldName, opts)
+		rebuilt, err := indexdef.Record(name, fieldName, opts)
 		if err != nil {
 			e.indexMu.Unlock()
 			return sm.Result{}, nil, err

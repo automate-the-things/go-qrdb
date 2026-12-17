@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	qrdbkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -125,6 +126,10 @@ type PebbleStateMachine struct {
 	// index name (engine.IndexCreateValueType).
 	indexValueTypes map[string]index.IndexValueType
 
+	// indexConfigs holds the definition each index was built from, by index
+	// name, so an encoding-only rebuild keeps it (indexdef.RebuildOptions).
+	indexConfigs map[string]index.IndexConfig
+
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
 	// reader is the database's storage view, built once by Open and
@@ -159,6 +164,7 @@ func NewPebbleStateMachine(opts *pebble.Options) *PebbleStateMachine {
 		indexScopes: make(map[string][]byte),
 
 		indexValueTypes: make(map[string]index.IndexValueType),
+		indexConfigs:    make(map[string]index.IndexConfig),
 	}
 	s.updateHandlers = s.buildUpdateHandlers()
 	return s
@@ -2652,20 +2658,21 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
 		// A command asking for the ordered text encoding over an index stored
-		// at an older one (engine.IndexTextEncodingUpgrade) rebuilds the
+		// at an older one (indexdef.TextEncodingUpgrade) rebuilds the
 		// index from its records, keeping its definition
-		// (engine.IndexEncodingRebuildOptions). Any other rebuild keeps an
-		// ordered index ordered (engine.IndexKeepTextEncoding).
+		// (indexdef.RebuildOptions). Any other rebuild keeps an
+		// ordered index ordered (indexdef.KeepTextEncoding).
+		definition, defined := s.indexConfigs[name]
 		sameDefinition := s.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(s.indexScopes[name], scope))
-		if sameDefinition && !engine.IndexTextEncodingUpgrade(existing, opts) {
+		if sameDefinition && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
 			return sm.Result{Value: 1}, nil, nil
 		}
 		if sameDefinition {
 			fieldName = s.indexFields[name]
-			opts = engine.IndexEncodingRebuildOptions(existing, opts)
+			opts = indexdef.RebuildOptions(definition, opts)
 			scope = s.indexScopes[name]
 			redefined = true
-		} else if kept := engine.IndexKeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
 			opts = kept
 			redefined = true
 		}
@@ -2700,22 +2707,8 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// index:"case_insensitive" definition became a case-SENSITIVE index and a
 	// lookup for "Alpha" over a stored "alpha" answered empty with a nil error
 	// (go-qrdb#34).
-	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, index.IndexConfig{
-		Name:      name,
-		Unique:    opts.Unique,
-		Sparse:    opts.Sparse,
-		ValueType: engine.IndexCreateValueType(opts),
-		// The key scope the creator declared, so the definition an
-		// encoding-only rebuild keeps is complete.
-		KeyPrefix: opts.KeyPrefix,
-		// A create builds the index now, at the current term encoding.
-		EncodingVersion: index.NumericEncodingVersion,
-		// Text entries in the encoding the command asks for, which it asks
-		// for only once every replica can (featuregate.IndexKeyOrder).
-		TextEncoding:  engine.IndexCreateTextEncoding(opts),
-		CaseSensitive: !opts.CaseInsensitive,
-		Owner:         opts.Owner,
-	})
+	cfg := pebbleIndexConfig(name, opts)
+	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, cfg)
 	if idxErr != nil {
 		return sm.Result{}, nil, idxErr
 	}
@@ -2734,6 +2727,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	s.indexFields[name] = fieldName
 	s.indexScopes[name] = scope
 	s.indexValueTypes[name] = valueType
+	s.indexConfigs[name] = cfg
 
 	// A value-ordered create (opts.KeyOrder, proposed only once every member
 	// applies it, featuregate.IndexKeyOrder) backfills from the indexed
@@ -2749,11 +2743,11 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// Numeric entries have no text encoding, so a numeric definition takes
 	// the path written before the flag whatever the command carries: the
 	// flag, or a rebuild that keeps an ordered index ordered
-	// (engine.IndexKeepTextEncoding), changes nothing about how a numeric
+	// (indexdef.KeepTextEncoding), changes nothing about how a numeric
 	// index is backfilled or restored.
 	if pebbleOrderedCreate(batch, opts) {
 		if redefined {
-			rebuilt, err := engine.IndexCreateRecord(name, fieldName, opts)
+			rebuilt, err := indexdef.Record(name, fieldName, opts)
 			if err != nil {
 				return sm.Result{}, nil, err
 			}
@@ -2812,6 +2806,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 	delete(s.indexFields, name)
 	delete(s.indexScopes, name)
 	delete(s.indexValueTypes, name)
+	delete(s.indexConfigs, name)
 
 	return sm.Result{Value: 1}, nil, nil
 }
@@ -2824,6 +2819,31 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 // value-ordered path of pebbleHandleIndexCreate: a text definition carrying
 // the key-order flag, applied with an apply batch. Its uniqueness check and
 // backfill read the batch and its definition is recorded in it.
+// pebbleIndexConfig is the definition an index create applying opts builds
+// over the store, the same for the apply path and the restore path
+// (restoreIndexes).
+//
+// Sparse is carried on the config for fidelity with the command; no Index
+// implementation reads it. CaseSensitive is derived from the command instead
+// of left at its zero value: the handler used to discard the flag, so an
+// index:"case_insensitive" definition became a case-SENSITIVE index
+// (go-qrdb#34). A create builds the index at the current term encoding, and
+// its text entries at the encoding the command asks for, which it asks for
+// only once every replica can (featuregate.IndexKeyOrder).
+func pebbleIndexConfig(name string, opts protocol.IndexCreateOptions) index.IndexConfig {
+	return index.IndexConfig{
+		Name:            name,
+		Unique:          opts.Unique,
+		Sparse:          opts.Sparse,
+		ValueType:       engine.IndexCreateValueType(opts),
+		KeyPrefix:       opts.KeyPrefix,
+		EncodingVersion: index.NumericEncodingVersion,
+		TextEncoding:    engine.IndexCreateTextEncoding(opts),
+		CaseSensitive:   !opts.CaseInsensitive,
+		Owner:           opts.Owner,
+	}
+}
+
 func pebbleOrderedCreate(batch *pebble.Batch, opts protocol.IndexCreateOptions) bool {
 	return batch != nil && opts.KeyOrder && engine.IndexCreateValueType(opts) != index.IndexValueTypeNumeric
 }
@@ -2896,20 +2916,12 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 		delete(s.indexFields, name)
 		delete(s.indexScopes, name)
 		delete(s.indexValueTypes, name)
+		delete(s.indexConfigs, name)
 	}
 	for _, d := range defs {
 		valueType := engine.IndexCreateValueType(d.opts)
-		idx, err := pebbleindex.NewWithConfig(s.db, d.name, index.IndexConfig{
-			Name:            d.name,
-			Unique:          d.opts.Unique,
-			Sparse:          d.opts.Sparse,
-			ValueType:       valueType,
-			KeyPrefix:       d.opts.KeyPrefix,
-			EncodingVersion: index.NumericEncodingVersion,
-			TextEncoding:    engine.IndexCreateTextEncoding(d.opts),
-			CaseSensitive:   !d.opts.CaseInsensitive,
-			Owner:           d.opts.Owner,
-		})
+		cfg := pebbleIndexConfig(d.name, d.opts)
+		idx, err := pebbleindex.NewWithConfig(s.db, d.name, cfg)
 		if err != nil {
 			return err
 		}
@@ -2921,6 +2933,7 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 		s.indexFields[d.name] = d.fieldName
 		s.indexScopes[d.name] = engine.ComposeIndexScope(d.name, d.opts.KeyPrefix)
 		s.indexValueTypes[d.name] = valueType
+		s.indexConfigs[d.name] = cfg
 	}
 	return nil
 }

@@ -235,7 +235,7 @@ func TestPebbleStateMachine_KeyOrderRebuildKeepsDefinition(t *testing.T) {
 	if enc := servedTextEncoding(t, s); enc != index.TextEncodingVersion {
 		t.Fatalf("text encoding = %d, want %d", enc, index.TextEncodingVersion)
 	}
-	cfg := s.indexes["by_n"].(interface{ Config() index.IndexConfig }).Config()
+	cfg := s.indexConfigs["by_n"]
 	if !cfg.Unique {
 		t.Error("the rebuild dropped the unique constraint")
 	}
