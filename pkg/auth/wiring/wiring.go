@@ -470,9 +470,13 @@ func (d tenantDirectory) TenantExists(ctx context.Context, tenantID string) (boo
 }
 
 // unauthenticatedMethodRuleError returns the refusal of the first method rule,
-// in name order, in policies, and nil when it declares none.
+// in name order, in policies, and nil when it declares none. The rules are
+// read through ratelimit.Registry.FreezeMethods, as the node's own check reads
+// them with authentication on, so a RegisterMethod after start panics whether
+// authentication is on or off: no rule joins unchecked. A nil policies
+// declares none.
 func unauthenticatedMethodRuleError(policies *ratelimit.Registry) error {
-	rules := policies.MethodEntries()
+	rules := policies.FreezeMethods()
 	if len(rules) == 0 {
 		return nil
 	}
