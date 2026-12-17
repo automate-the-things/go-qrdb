@@ -135,18 +135,23 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// ride the smDir swap; the shards' are staged in the shared host tree and
 	// recorded as the copy stages them.
 	j.StoreDirs = append([]string{smDir, walDir}, shards.StoreDirs()...)
-	// A standalone tenant's home store (tenant.LocalHomes) keeps its IAM
-	// records, CA material and DEK keyring in the barrier's own backend, under
-	// the HomeName keyspace, beside the root key and this journal: no store
-	// directory to swap. They are re-encrypted record by record into a staging
-	// keyspace the commit copies over them (a raft tenant's home group is one
-	// of its shards, and this keyspace is then empty). The tenant's verifiable
-	// logs -- entries, tree state and signing keys -- sit beside it in their
-	// own keyspace (service.BarrierLogKeyspace) and are carried the same way.
+	// A standalone tenant's home (lifecycle.LocalTenantHomes) is a Pebble
+	// store of its own under the data root, every file encrypted under the
+	// tenant's barrier: it is re-encrypted and swapped with the Host's stores
+	// (a raft tenant's home group is one of its shards, and has no such
+	// directory).
+	homeDir := filepath.Join(tenant.LocalHomeDir(dataRoot), "pebble")
+	hasHome := false
+	if fi, serr := os.Stat(homeDir); serr == nil && fi.IsDir() {
+		hasHome = true
+		j.StoreDirs = append(j.StoreDirs, homeDir)
+	}
+	// The tenant's verifiable logs -- entries, tree state and signing keys --
+	// sit in the barrier's own backend, in their own keyspace
+	// (service.BarrierLogKeyspace) beside the root key and this journal: they
+	// are re-encrypted record by record into a staging keyspace the commit
+	// copies over them.
 	j.StagedRecords = []seal.StagedRecords{{
-		Prefix:        tenant.HomeName + "/",
-		StagingPrefix: target.RootKeyPath() + "/records/",
-	}, {
 		Prefix:        service.BarrierLogKeyspace + "/",
 		StagingPrefix: target.RootKeyPath() + "/vlog-records/",
 	}}
@@ -181,6 +186,15 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = derr
 		return err
 	}
+	// Close the standalone home, flushing it under the tenant's key, and keep
+	// it closed -- an unseal of the source below would otherwise reopen it --
+	// until the keyed barrier is installed.
+	releaseHome, herr := r.holdLocalHome(tenantID)
+	if herr != nil {
+		err = &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce-home", Err: herr}
+		return err
+	}
+	defer releaseHome()
 	if qerr := shards.Quiesce(); qerr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce-shards", Err: qerr}
 		return err
@@ -225,6 +239,14 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-sm", Err: cerr}
 		return err
 	}
+	if hasHome {
+		homeKeyed := homeDir + database.KeyedDirSuffix
+		_ = os.RemoveAll(homeKeyed)
+		if _, cerr := recode(ctx, homeDir, srcEnc, homeKeyed, dstEnc); cerr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-home", Err: cerr}
+			return err
+		}
+	}
 	walKeyed := walDir + database.KeyedDirSuffix
 	_ = os.RemoveAll(walKeyed)
 	// The volume tenant's snapshot directories sit UNDER smDir (the host's
@@ -265,6 +287,12 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	if verr := database.VerifyReencryptedStore(ctx, smDir, srcEnc, smKeyed, dstEnc); verr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-sm", Err: verr}
 		return err
+	}
+	if hasHome {
+		if verr := database.VerifyReencryptedStore(ctx, homeDir, srcEnc, homeDir+database.KeyedDirSuffix, dstEnc); verr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-home", Err: verr}
+			return err
+		}
 	}
 	if verr := shards.Verify(ctx, source, target); verr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-shards", Err: verr}

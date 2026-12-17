@@ -47,6 +47,12 @@ type TenantHostRegistry struct {
 	tenants    tenantInfoSource
 	logger     *slog.Logger
 
+	// localHomes holds a standalone tenant's home closed while its
+	// encryption migration re-encrypts the home's files
+	// (SetLocalHomeHolder); nil on a node without standalone homes.
+	localHomesMu sync.Mutex
+	localHomes   LocalHomeHolder
+
 	// importSessionCfg bounds a chunked import session on every tenant Host
 	// this registry builds (config.ImportSession, "import_session:" in
 	// YAML). The zero value resolves to the package defaults
