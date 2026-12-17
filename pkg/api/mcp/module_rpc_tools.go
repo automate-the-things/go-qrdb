@@ -15,11 +15,13 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -410,18 +412,7 @@ func wellKnownSchema(name protoreflect.FullName) (map[string]any, bool) {
 // status the way it classifies every tool's.
 func moduleRPCToolHandler(fullMethod string, input protoreflect.MessageDescriptor, impl any, md grpc.MethodDesc) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		obj, err := toolArguments(req)
-		if err != nil {
-			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
-		}
-		request, err := unwrapRoot(input, obj)
-		if err != nil {
-			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
-		}
-		if err := check64BitStrings(input, request, ""); err != nil {
-			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
-		}
-		args, err := json.Marshal(request)
+		args, err := toolArguments(input, req)
 		if err != nil {
 			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
 		}
@@ -451,20 +442,63 @@ func moduleRPCToolHandler(fullMethod string, input protoreflect.MessageDescripto
 	}
 }
 
-// toolArguments is the call's arguments object. The arguments member is
-// optional in tools/call, and a client calling a tool with no arguments
-// omits it, so an absent member is the empty object: it decodes as the
-// empty request, where null would be refused. Arguments that are present
-// and not an object are refused.
-func toolArguments(req mcp.CallToolRequest) (map[string]any, error) {
-	if req.Params.Arguments == nil {
-		return map[string]any{}, nil
+// toolArguments is the protojson form of the request in a call's
+// arguments, checked by checkArguments. It reads the arguments member as
+// the caller sent it (RawArguments), with every JSON number kept as its
+// literal, so no number is rounded on the way to protojson. The arguments
+// member is optional in tools/call, and a client calling a tool with no
+// arguments omits it, so an absent member is the empty object: it decodes
+// as the empty request. An explicit null, or arguments that are not an
+// object, are refused: the method never runs with inputs the caller did
+// not send.
+func toolArguments(input protoreflect.MessageDescriptor, req mcp.CallToolRequest) ([]byte, error) {
+	raw := []byte(req.Params.RawArguments)
+	if raw == nil && req.Params.Arguments != nil {
+		// An in-process caller built the request without its wire form.
+		var err error
+		if raw, err = json.Marshal(req.Params.Arguments); err != nil {
+			return nil, err
+		}
 	}
-	args, ok := req.Params.Arguments.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("arguments are a %T, not an object", req.Params.Arguments)
+	args := map[string]any{}
+	if raw != nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		obj, ok := v.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("arguments are %s, not an object; omit the member to send the empty request", jsonKind(v))
+		}
+		args = obj
 	}
-	return args, nil
+	request, err := unwrapRoot(input, args)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkArguments(input, request); err != nil {
+		return nil, err
+	}
+	return json.Marshal(request)
+}
+
+// jsonKind names the kind of a decoded JSON value for a refusal.
+func jsonKind(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case []any:
+		return "an array"
+	case string:
+		return "a string"
+	case json.Number:
+		return "a number"
+	case bool:
+		return "a boolean"
+	}
+	return fmt.Sprintf("a %T", v)
 }
 
 // unwrapRoot is the protojson value of the request in a call's arguments:
@@ -481,27 +515,113 @@ func unwrapRoot(input protoreflect.MessageDescriptor, args map[string]any) (any,
 	return v, nil
 }
 
-// check64BitStrings refuses a JSON number anywhere the request message has
-// a 64-bit integer, at any depth: in a field, a list element, a map value
-// or an Int64Value/UInt64Value. The decoded arguments hold a number as a
-// float64, which rounds an integer above 2^53 (9007199254740993 arrives as
-// 9007199254740992), and re-encoding it would hand protojson a different
-// value than the caller sent. The schema advertises such a field as a
-// decimal string, the one form that keeps every 64-bit value exact.
-func check64BitStrings(msg protoreflect.MessageDescriptor, v any, path string) error {
+// maxArgumentDepth bounds how deep checkArguments walks nested messages. A
+// request nested deeper is refused before protojson decodes it.
+const maxArgumentDepth = 100
+
+// argumentPath is the location of a value in a call's arguments, one step
+// per frame: a field name, a list index or a map key. A step costs one
+// frame however deep it is, and the path is formatted only for a refusal.
+type argumentPath struct {
+	parent *argumentPath
+	name   string // a field name, or a map key when key is set
+	index  int
+	step   argumentStep
+}
+
+type argumentStep uint8
+
+const (
+	stepField argumentStep = iota
+	stepIndex
+	stepKey
+)
+
+func (p *argumentPath) field(name string) *argumentPath {
+	return &argumentPath{parent: p, name: name, step: stepField}
+}
+
+func (p *argumentPath) elem(i int) *argumentPath {
+	return &argumentPath{parent: p, index: i, step: stepIndex}
+}
+
+func (p *argumentPath) key(k string) *argumentPath {
+	return &argumentPath{parent: p, name: k, step: stepKey}
+}
+
+// String formats the path as field.child[2][key]; the arguments object
+// itself is "arguments".
+func (p *argumentPath) String() string {
+	if p == nil {
+		return "arguments"
+	}
+	var steps []*argumentPath
+	for q := p; q != nil; q = q.parent {
+		steps = append(steps, q)
+	}
+	var b strings.Builder
+	for i := len(steps) - 1; i >= 0; i-- {
+		switch q := steps[i]; q.step {
+		case stepIndex:
+			fmt.Fprintf(&b, "[%d]", q.index)
+		case stepKey:
+			b.WriteString("[" + q.name + "]")
+		default:
+			if b.Len() > 0 {
+				b.WriteByte('.')
+			}
+			b.WriteString(q.name)
+		}
+	}
+	return b.String()
+}
+
+// checkArguments checks the request value of a call before protojson
+// decodes it: every 64-bit integer, at any depth, is the base-10 string the
+// schema advertises (check64BitScalar), the arguments name no protobuf
+// extension, and messages nest no deeper than maxArgumentDepth. It looks
+// inside a google.protobuf.Any at the message its @type names, as protojson
+// does. A value of the wrong JSON shape is left to protojson, which refuses
+// it.
+func checkArguments(msg protoreflect.MessageDescriptor, v any) error {
+	var root *argumentPath
+	if rootWrapped(msg) {
+		root = root.field(wrappedRootArgument)
+	}
+	return checkMessageArgument(msg, v, root, 0)
+}
+
+func checkMessageArgument(msg protoreflect.MessageDescriptor, v any, path *argumentPath, depth int) error {
+	if depth > maxArgumentDepth {
+		return fmt.Errorf("%s: messages nest deeper than %d", path, maxArgumentDepth)
+	}
 	switch msg.FullName() {
 	case "google.protobuf.Int64Value", "google.protobuf.UInt64Value":
-		return check64BitScalar(v, path)
+		return check64BitScalar(msg.Fields().ByName("value").Kind(), v, path)
+	case "google.protobuf.Any":
+		return checkAnyArgument(v, path, depth)
 	}
 	if _, wkt := wellKnownSchema(msg.FullName()); wkt {
-		return nil
+		return nil // no 64-bit integer in its JSON form
 	}
 	obj, ok := v.(map[string]any)
 	if !ok {
 		return nil // not an object: protojson refuses it
 	}
+	return checkFieldArguments(msg, obj, path, depth, false)
+}
+
+// checkFieldArguments checks each member of a message's JSON object. In an
+// Any's object (inAny), the @type member names the message and is skipped.
+func checkFieldArguments(msg protoreflect.MessageDescriptor, obj map[string]any, path *argumentPath, depth int, inAny bool) error {
 	fields := msg.Fields()
 	for name, fv := range obj {
+		if inAny && name == "@type" {
+			continue
+		}
+		if strings.HasPrefix(name, "[") {
+			return fmt.Errorf("%s: a protobuf extension is not accepted in tool arguments", path.field(name))
+		}
 		fd := fields.ByJSONName(name)
 		if fd == nil {
 			fd = fields.ByName(protoreflect.Name(name))
@@ -509,56 +629,117 @@ func check64BitStrings(msg protoreflect.MessageDescriptor, v any, path string) e
 		if fd == nil {
 			continue // unknown field: protojson refuses it
 		}
-		if err := check64BitField(fd, fv, strings.TrimPrefix(path+"."+name, ".")); err != nil {
+		if err := checkFieldArgument(fd, fv, path.field(name), depth); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// check64BitField checks one field's value: each value of a map, each
-// element of a list, or the single value.
-func check64BitField(fd protoreflect.FieldDescriptor, v any, path string) error {
+// checkAnyArgument checks the payload of a google.protobuf.Any against the
+// message its @type names, resolved in the registry protojson resolves it
+// in. A message with a JSON form of its own (a well-known type) is the
+// Any's value member; any other message's fields are the Any's members.
+func checkAnyArgument(v any, path *argumentPath, depth int) error {
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil // not an object: protojson refuses it
+	}
+	url, ok := obj["@type"].(string)
+	if !ok {
+		return nil // protojson refuses an Any with a payload and no @type
+	}
+	mt, err := protoregistry.GlobalTypes.FindMessageByURL(url)
+	if err != nil {
+		return nil // protojson cannot resolve it either, and refuses it
+	}
+	md := mt.Descriptor()
+	if _, wkt := wellKnownSchema(md.FullName()); wkt {
+		return checkMessageArgument(md, obj["value"], path.field("value"), depth+1)
+	}
+	if depth+1 > maxArgumentDepth {
+		return fmt.Errorf("%s: messages nest deeper than %d", path, maxArgumentDepth)
+	}
+	return checkFieldArguments(md, obj, path, depth+1, true)
+}
+
+// checkFieldArgument checks one field's value: each element of a list,
+// each value of a map, or the single value.
+func checkFieldArgument(fd protoreflect.FieldDescriptor, v any, path *argumentPath, depth int) error {
 	switch {
 	case fd.IsMap():
 		entries, _ := v.(map[string]any)
 		for key, ev := range entries {
-			if err := check64BitValue(fd.MapValue(), ev, path+"["+key+"]"); err != nil {
+			if err := checkValueArgument(fd.MapValue(), ev, path.key(key), depth); err != nil {
 				return err
 			}
 		}
 	case fd.IsList():
 		elems, _ := v.([]any)
 		for i, ev := range elems {
-			if err := check64BitValue(fd, ev, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+			if err := checkValueArgument(fd, ev, path.elem(i), depth); err != nil {
 				return err
 			}
 		}
 	default:
-		return check64BitValue(fd, v, path)
+		return checkValueArgument(fd, v, path, depth)
 	}
 	return nil
 }
 
-// check64BitValue checks one value of a field.
-func check64BitValue(fd protoreflect.FieldDescriptor, v any, path string) error {
+// checkValueArgument checks one value of field fd's type.
+func checkValueArgument(fd protoreflect.FieldDescriptor, v any, path *argumentPath, depth int) error {
 	switch fd.Kind() {
 	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind,
 		protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
-		return check64BitScalar(v, path)
+		return check64BitScalar(fd.Kind(), v, path)
 	case protoreflect.MessageKind, protoreflect.GroupKind:
-		return check64BitStrings(fd.Message(), v, path)
+		return checkMessageArgument(fd.Message(), v, path, depth+1)
 	}
 	return nil
 }
 
-// check64BitScalar refuses a 64-bit integer sent as a JSON number.
-func check64BitScalar(v any, path string) error {
-	if _, number := v.(float64); number {
-		if path == "" {
-			path = wrappedRootArgument
+// check64BitScalar requires a 64-bit integer of the given kind to be the
+// form the schema advertises: a base-10 integer string, with a leading "-"
+// only for a signed kind, in the kind's range. A JSON number is refused,
+// since a client's JSON encoder may already have rounded an integer above
+// 2^53, as is null, which protojson would read as zero, and every other
+// string protojson would read as an integer (exponent notation, a "+"
+// sign). A field the caller omits is never checked.
+func check64BitScalar(kind protoreflect.Kind, v any, path *argumentPath) error {
+	signed := kind == protoreflect.Int64Kind || kind == protoreflect.Sint64Kind || kind == protoreflect.Sfixed64Kind
+	s, ok := v.(string)
+	if ok && decimalInteger(s, signed) {
+		var err error
+		if signed {
+			_, err = strconv.ParseInt(s, 10, 64)
+		} else {
+			_, err = strconv.ParseUint(s, 10, 64)
 		}
-		return fmt.Errorf("%s: a 64-bit integer is sent as a decimal string; a JSON number cannot hold every 64-bit value exactly", path)
+		if err == nil {
+			return nil
+		}
 	}
-	return nil
+	form := "an unsigned"
+	if signed {
+		form = "a signed"
+	}
+	return fmt.Errorf("%s: a 64-bit integer is sent as %s 64-bit base-10 integer string, not %s", path, form, jsonKind(v))
+}
+
+// decimalInteger reports whether s is a run of ASCII digits, after one
+// leading "-" when signed.
+func decimalInteger(s string, signed bool) bool {
+	if signed && strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
