@@ -68,6 +68,22 @@ func soPINFromPayload(method string, payload []byte) []byte {
 	if !ok {
 		return nil
 	}
+	return soPINFromMessage(desc, payload)
+}
+
+// soPINCarrier returns the PIN-carrying request descriptor of a gated
+// method: a built-in's from soPINCarriers, a derived module method's from the
+// table moduleGRPCRegistrar filled at construction.
+func (s *Server) soPINCarrier(method string) (protoreflect.MessageDescriptor, bool) {
+	if desc, ok := soPINCarriers[method]; ok {
+		return desc, true
+	}
+	desc, ok := s.moduleSOPINCarriers[method]
+	return desc, ok
+}
+
+// soPINFromMessage is soPINFromPayload for a known carrier descriptor.
+func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byte {
 	fd := desc.Fields().ByName(soPINField)
 	if fd == nil || fd.Kind() != protoreflect.StringKind {
 		return nil
@@ -113,7 +129,11 @@ func (s *Server) enforceSOGate(ctx context.Context, conn *quicgo.Conn, method st
 	if _, gated := authmw.SOPermissions[perm]; !gated {
 		return nil
 	}
-	factor := authmw.NewSOFactor(ctx, soPINFromPayload(method, payload), true, conn.RemoteAddr().String())
+	var pin []byte
+	if desc, carried := s.soPINCarrier(method); carried {
+		pin = soPINFromMessage(desc, payload)
+	}
+	factor := authmw.NewSOFactor(ctx, pin, true, conn.RemoteAddr().String())
 	defer factor.Destroy()
 	return s.soGate.Enforce(authmw.WithSOFactor(ctx, factor), perm, method, "call")
 }

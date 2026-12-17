@@ -33,6 +33,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
 // grpcOnlyModule implements only Name and RegisterGRPC: RegisterQUIC is
@@ -93,8 +94,11 @@ func TestModuleWithOnlyRegisterGRPCReachesQUIC(t *testing.T) {
 		WithServiceModules([]apimodule.ServiceModule{module}),
 	)
 	const method = "/qrdb.v1.QRDBService/Put"
-	if perm, ok := env.srv.methodPerms.Lookup(method); !ok || perm == "" {
-		t.Fatalf("derived method permission = %q (registered %v), want the descriptor's option", perm, ok)
+	// The proto declares kv:put; a read permission here would expose a
+	// write under a read grant (TestDerivedQUICPutRequiresExactlyKVPut
+	// drives that refusal end to end).
+	if perm, ok := env.srv.methodPerms.Lookup(method); !ok || perm != permission.KVPut {
+		t.Fatalf("derived method permission = %q (registered %v), want the descriptor's %q", perm, ok, permission.KVPut)
 	}
 	conn := env.dialServer(t)
 
