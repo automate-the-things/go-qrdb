@@ -183,21 +183,52 @@ func AttachTenantHomes(n *Node, services TenantHomeServices, served ...tenant.St
 // drains the home store it re-encrypts. A nil gate admits every operation,
 // for a node that runs no migration.
 func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant.HomeAdmission, served ...tenant.StoreResolver) bool {
+	if n == nil || registry == nil {
+		return false
+	}
+	backendType := n.homeBackend
+	if backendType == "" {
+		backendType = database.BackendPebble
+	}
+	if n.homeDataDir == "" && backendType != database.BackendMemory {
+		return false
+	}
+	opener, err := NewLocalTenantHomes(LocalTenantHomesConfig{
+		Backend:  backendType,
+		DataDir:  n.homeDataDir,
+		Registry: registry,
+	})
+	if err != nil {
+		return false
+	}
 	var opts []tenant.LocalHomesOption
 	if gate != nil {
 		opts = append(opts, tenant.WithHomeAdmission(gate))
 	}
-	homes, err := tenant.NewLocalHomes(registry, opts...)
+	homes, err := tenant.NewLocalHomes(registry, opener, opts...)
 	if err != nil {
 		return false
 	}
 	if !attachHomeSource(n, homes, served) {
 		return false
 	}
+	n.addCloser(opener.Close)
+	registry.OnTenantUnsealed(opener.openOnUnseal)
+	// An encryption migration closes a tenant's home before it
+	// re-encrypts the home's files.
+	if c, ok := gate.(localHomeCloserSetter); ok {
+		c.SetLocalHomeCloser(opener)
+	}
 	// The same barriers serve each isolated tenant's verifiable logs, in
 	// their own keyspace (service.BarrierLogKeyspace).
 	n.logGroups.attachLocal(registry, gate)
 	return true
+}
+
+// localHomeCloserSetter is the gate of AttachLocalTenantHomes that also
+// runs an encryption migration: it is told how to close a tenant's home.
+type localHomeCloserSetter interface {
+	SetLocalHomeCloser(c interface{ CloseHome(tenantID string) error })
 }
 
 // attachHomeSource attaches source to n's store resolver and to every served
