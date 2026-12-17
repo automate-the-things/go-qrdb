@@ -429,9 +429,10 @@ var opTypeMap = map[OpType]byte{
 
 // refuseInvertedRanges refuses, before anything is proposed, a transaction
 // read or compare whose range end does not sort after its key: such a get or
-// compare names no key range. A range end of one 0x00 byte is etcd's "every
-// key from Key on" and is never inverted. Nested transactions are checked
-// too.
+// compare names no key range. A range end of one 0x00 byte is inverted too:
+// the engine applies it literally, as the empty range [Key, 0x00), so a
+// caller meaning etcd's "every key from Key on" translates it to an explicit
+// bound first (the etcd adapter does). Nested transactions are checked too.
 func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error {
 	for _, c := range compares {
 		if inverted(c.Key, c.RangeEnd) {
@@ -454,9 +455,9 @@ func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error
 }
 
 // inverted reports whether a range end names no key range from key: it is
-// set, is not etcd's open end of one 0x00 byte, and does not sort after key.
+// set and does not sort after key.
 func inverted(key, end []byte) bool {
-	return len(end) > 0 && !bytes.Equal(end, []byte{0}) && bytes.Compare(end, key) <= 0
+	return len(end) > 0 && bytes.Compare(end, key) <= 0
 }
 
 // encodeServiceOp encodes one op outside a transaction branch (batch and
@@ -568,6 +569,11 @@ func (s *TransactionService) refuseInactiveExt(compares []Compare, successOps, f
 	return nil
 }
 
+// ExtendedFormatActive reports whether the shard activated the extended
+// transaction format (featuregate.EtcdTxn), for a wrapper deciding whether
+// it may add what only that format carries to a request.
+func (s *TransactionService) ExtendedFormatActive() bool { return s.etcdTxnActive() }
+
 // etcdTxnActive reports whether the cluster activated the extended
 // transaction format. A host that does not gate features runs one binary.
 func (s *TransactionService) etcdTxnActive() bool {
@@ -584,6 +590,15 @@ func (s *TransactionService) etcdTxnActive() bool {
 func (s *TransactionService) extended(compares []Compare, successOps, failureOps []Op) bool {
 	shape := shapeOf(compares, successOps, failureOps)
 	return shape.ext || (shape.del && s.etcdTxnActive())
+}
+
+// NeedsExtendedFormat reports whether a transaction uses what only the
+// extended format carries (a range or lease compare, a prev_kv, a ranged
+// delete or a nested transaction), which a shard refuses until it activates
+// featuregate.EtcdTxn. A wrapper adding such an op to a request that does
+// not need the format would make a legacy-shaped request refusable.
+func NeedsExtendedFormat(compares []Compare, successOps, failureOps []Op) bool {
+	return shapeOf(compares, successOps, failureOps).ext
 }
 
 // txnShape is what a transaction's compares and ops, nested ones included,

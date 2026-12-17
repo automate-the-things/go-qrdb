@@ -56,6 +56,30 @@ func TestTransactionService_RefusesOverDepthBeforeProposal(t *testing.T) {
 	}
 }
 
+// TestTransactionService_RefusesZeroByteRangeEnd: a range end of one 0x00
+// byte is applied literally by the engine, as the empty range [Key, 0x00),
+// so the service refuses it as inverted before proposal, in a compare, a get
+// and a nested transaction alike, rather than let a version-equals-zero
+// compare hold over a key that exists. Callers translate etcd's open end
+// first.
+func TestTransactionService_RefusesZeroByteRangeEnd(t *testing.T) {
+	svc := NewTransactionService(noProposeHost{}, 1)
+	zero := []byte{0}
+	cmp := []Compare{{Key: []byte("k"), RangeEnd: zero, Target: CompareVersion, Result: CompareEqual}}
+	get := []Op{{Type: OpGet, Key: []byte("k"), RangeEnd: zero}}
+	nested := []Op{{Type: OpTxn, Txn: &TxnOp{Compares: cmp}}}
+	for name, tc := range map[string]struct {
+		compares []Compare
+		ops      []Op
+	}{"compare": {cmp, nil}, "get": {nil, get}, "nested compare": {nil, nested}} {
+		_, err := svc.Execute(context.Background(), tc.compares, tc.ops, nil)
+		var encode *EncodeRequestError
+		if !errors.As(err, &encode) {
+			t.Errorf("%s: Execute = %v, want *EncodeRequestError", name, err)
+		}
+	}
+}
+
 // TestTxnDepth pins the count: the boundary is accepted, a far deeper request
 // is counted only to one past the bound.
 func TestTxnDepth(t *testing.T) {
