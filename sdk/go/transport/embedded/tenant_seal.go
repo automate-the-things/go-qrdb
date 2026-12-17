@@ -74,7 +74,21 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		KeyFingerprint:  status.KeyFingerprint,
 		Nodes:           barrierNodesFromTenant(status.Nodes),
 		NodesUnreadable: status.NodesUnreadable,
+		KeyProvider:     barrierKeyProviderFromTenant(status.KeyProvider),
 	}, nil
+}
+
+// barrierKeyProviderFromTenant converts the last key provider attempt of a
+// tenant barrier.
+func barrierKeyProviderFromTenant(kp *tenant.BarrierKeyProviderStatus) *transport.TenantBarrierKeyProvider {
+	if kp == nil {
+		return nil
+	}
+	return &transport.TenantBarrierKeyProvider{
+		Outcome:     kp.Outcome,
+		Custody:     kp.Custody,
+		AttemptedAt: kp.AttemptedAt.UTC(),
+	}
 }
 
 // barrierNodesFromTenant converts the nodes serving a tenant barrier.

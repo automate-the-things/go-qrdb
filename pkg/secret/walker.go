@@ -16,6 +16,7 @@ package secret
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -59,8 +60,10 @@ type ProcessResult struct {
 	// secret reference, in walk order: the field's path, whether it resolved
 	// and, when it failed, that field's own error. Every path counted in
 	// Resolved has a ReferenceResolved outcome and every path in Unresolved
-	// has a ReferenceFailed or ReferenceSkipped one. No outcome carries a
-	// value or a resolved secret.
+	// that held a reference has a ReferenceFailed or ReferenceSkipped one. A
+	// protected target that held nothing fails closed in Unresolved,
+	// ProtectedUnresolved and Errors but has no outcome: it held no reference.
+	// No outcome carries a value or a resolved secret.
 	Outcomes []ReferenceOutcome
 }
 
@@ -74,24 +77,12 @@ const (
 	// and did not succeed; the outcome's Err says why.
 	ReferenceFailed
 	// ReferenceSkipped means the processor deliberately left the reference in
-	// place without fetching it (a plain string field under
-	// WithNoPlaintextStrings). Nothing failed, so the outcome has no Err.
+	// place without fetching it: a plain string field under
+	// WithNoPlaintextStrings, or a string the walk cannot write to, such as
+	// the dynamic value of an `any` field or a map[string]any value. Nothing
+	// failed, so the outcome has no Err.
 	ReferenceSkipped
 )
-
-// String returns the state's lower-case name.
-func (s ReferenceState) String() string {
-	switch s {
-	case ReferenceResolved:
-		return "resolved"
-	case ReferenceFailed:
-		return "failed"
-	case ReferenceSkipped:
-		return "skipped"
-	default:
-		return fmt.Sprintf("ReferenceState(%d)", int(s))
-	}
-}
 
 // ReferenceOutcome reports what ConfigProcessor.Process did with the secret
 // reference held by one field. It names the field and its state only: it never
@@ -104,17 +95,33 @@ type ReferenceOutcome struct {
 	// State is what became of the reference.
 	State ReferenceState
 
-	// Err is the error recorded for this field when State is ReferenceFailed,
-	// the same error that appears in ProcessResult.Errors. It is nil otherwise.
+	// Err is the error for this field when State is ReferenceFailed, and nil
+	// otherwise. It is safe to log or serialize: an error the walker raises
+	// itself (an *UnresolvableTargetError, *UnwritableTargetError or
+	// *ResolvedReadError) appears as recorded, while a resolver's failure
+	// appears as a *ResolutionFailedError naming only the resolver's scheme,
+	// with neither the reference nor the resolver's own error, which may hold
+	// credential material. The original error stays in ProcessResult.Errors.
 	Err error
 }
 
-// Resolved reports whether the field's reference was resolved.
-func (o ReferenceOutcome) Resolved() bool { return o.State == ReferenceResolved }
-
 // addOutcome appends one field's outcome to the result.
 func (r *ProcessResult) addOutcome(path string, state ReferenceState, err error) {
-	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path, State: state, Err: err})
+	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path, State: state, Err: outcomeError(err)})
+}
+
+// outcomeError returns the per-field diagnostic an outcome carries for err. A
+// resolver failure is reduced to its scheme: the resolver interface places no
+// limit on what its error says, so neither that error nor the reference
+// travels into an outcome a caller may log or serialize. Errors the walker
+// raises itself carry only a path and the walker's own causes, and pass
+// through unchanged.
+func outcomeError(err error) error {
+	var rfe *ResolutionFailedError
+	if errors.As(err, &rfe) {
+		return &ResolutionFailedError{Scheme: rfe.Scheme, Err: errResolverDetailWithheld}
+	}
+	return err
 }
 
 // ProcessorOption is a functional option for ConfigProcessor.
@@ -320,7 +327,14 @@ func (p *ConfigProcessor) resolvableTarget(raw, path string, result *ProcessResu
 	if raw != "" && !strings.HasPrefix(raw, literalPrefix) && p.registry.IsSecretURI(raw) {
 		return true
 	}
-	p.recordProtectedFailure(path, &UnresolvableTargetError{Path: path}, result)
+	err := &UnresolvableTargetError{Path: path}
+	if raw == "" {
+		// An empty target fails closed like any other, but it holds no
+		// reference, so the per-reference outcome report has nothing to list.
+		recordProtectedAggregates(path, err, result)
+		return false
+	}
+	p.recordProtectedFailure(path, err, result)
 	return false
 }
 
@@ -331,10 +345,16 @@ func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, r
 	if !v.CanInterface() {
 		return
 	}
-	if _, ok := v.Interface().(SecretValue); !ok {
+	sv, ok := v.Interface().(SecretValue)
+	if !ok {
 		return
 	}
-	p.recordProtectedFailure(path, &UnwritableTargetError{Path: path}, result)
+	err := &UnwritableTargetError{Path: path}
+	if sv.Raw == "" {
+		recordProtectedAggregates(path, err, result)
+		return
+	}
+	p.recordProtectedFailure(path, err, result)
 }
 
 // processStruct iterates over exported struct fields and recurses into each.
@@ -482,21 +502,36 @@ func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Valu
 // which is what makes Process return an error whether or not the caller asked
 // for WithFailClosed.
 func (p *ConfigProcessor) recordProtectedFailure(path string, err error, result *ProcessResult) {
-	result.Errors = append(result.Errors, err)
-	result.Unresolved = append(result.Unresolved, path)
-	result.ProtectedUnresolved = append(result.ProtectedUnresolved, path)
+	recordProtectedAggregates(path, err, result)
 	result.addOutcome(path, ReferenceFailed, err)
 }
 
+// recordProtectedAggregates records a protected target that was not resolved
+// in Errors, Unresolved and ProtectedUnresolved without adding an outcome. It
+// is used on its own for a target that held no reference at all: the target
+// still fails closed, but an outcome reports a reference and there is none.
+func recordProtectedAggregates(path string, err error, result *ProcessResult) {
+	result.Errors = append(result.Errors, err)
+	result.Unresolved = append(result.Unresolved, path)
+	result.ProtectedUnresolved = append(result.ProtectedUnresolved, path)
+}
+
 // processString resolves a settable string field in place when it contains a
-// known-scheme secret URI. Non-settable fields are silently skipped. Under
+// known-scheme secret URI. A non-settable string holding one is left alone and
+// reported as a ReferenceSkipped outcome only. Under
 // WithNoPlaintextStrings the field is recorded and left untouched instead.
 func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, path string, result *ProcessResult) {
-	if !v.CanSet() {
-		return
-	}
 	raw := v.String()
 	if raw == "" || !p.registry.IsSecretURI(raw) {
+		return
+	}
+	if !v.CanSet() {
+		// A reference in a string the walk cannot write — the dynamic value
+		// of an interface, such as an `any` field or a map[string]any value —
+		// stays where it is and is not fetched, as before, but it is reported
+		// as skipped rather than passed over in silence. The aggregates keep
+		// their meaning and do not change.
+		result.addOutcome(path, ReferenceSkipped, nil)
 		return
 	}
 	if p.noPlaintextStrings {

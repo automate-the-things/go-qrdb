@@ -17,7 +17,9 @@ package role
 import (
 	"context"
 	"errors"
+	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -99,7 +101,9 @@ func (g *grantGuard) UpdateRole(ctx context.Context, req *UpdateRoleRequest) (*R
 // permission perms grant in tenantID, as authz evaluates it. A wildcard is a
 // name-matcher over the registry (permission.Expand), so it is grantable when
 // every registered permission it covers is held; a caller holding a wildcard
-// holds whatever it covers. The first permission refused is reported as
+// holds whatever it covers. The grants perms imply (internal/impliedgrant:
+// admin:capabilities with users:create) are checked too, since the role's
+// holder receives them (docs/SPEC.md role-grant-rule). The first permission refused is reported as
 // *GrantExceedsHolderError; an authorizer failure that is not a refusal
 // (auth.ErrUnauthorized) is returned as it is, so a transient fault is not
 // reported as a denial and nothing is granted either way.
@@ -114,7 +118,19 @@ func ValidateGrantable(ctx context.Context, authz auth.Authorizer, tenantID stri
 	// An operator admitted to write tenantID's identity records is judged by
 	// what it holds in its own tenant (auth.GrantAuthorityTenant).
 	targetCtx := tenant.WithTenantID(ctx, auth.GrantAuthorityTenant(ctx, tenantID))
-	for _, p := range permission.ExpandAll(perms) {
+	// The grants the role's permissions imply (admin:capabilities with
+	// users:create, internal/impliedgrant) reach its holder as surely as
+	// the permissions themselves, so the grantor must be authorized for them
+	// too: a grantor explicitly denied one cannot hand it on through the
+	// permission that implies it. They are checked after the role's own permissions, so
+	// a refusal names a permission the role carries when there is one.
+	checked := permission.ExpandAll(perms)
+	for _, p := range permission.ExpandAll(impliedgrant.With(perms)) {
+		if !slices.Contains(checked, p) {
+			checked = append(checked, p)
+		}
+	}
+	for _, p := range checked {
 		err := authz.Authorize(targetCtx, identity, permission.Resource(p), permission.Action(p))
 		if err == nil {
 			continue

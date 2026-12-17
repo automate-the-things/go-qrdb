@@ -14,7 +14,12 @@
 
 package seal
 
-import "context"
+import (
+	"context"
+	"errors"
+
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
+)
 
 // BarrierKeyProvider is the seam through which one node obtains the
 // SealingStrategy that seals its own key for one barrier: the node barrier, a
@@ -173,4 +178,129 @@ func (p *registryBarrierKeyProvider) BarrierStrategy(_ context.Context, req Barr
 		terms = registryTerms
 	}
 	return BarrierKeyStrategy{Strategy: strategy, Credential: terms.credential, Custody: terms.custody}, nil
+}
+
+// ProtectedSealingStrategy is a SealingStrategy whose root-key operations keep
+// the key in protected memory in both directions. It aliases go-quicraft's
+// ProtectedSealingStrategy.
+type ProtectedSealingStrategy = quicraftseal.ProtectedSealingStrategy
+
+// ErrBarrierKeyRefused is what errors.Is finds in a *BarrierKeyRefusedError.
+var ErrBarrierKeyRefused = errors.New("seal: the key provider refused to release the barrier key")
+
+// ErrBarrierKeyUnavailable is what errors.Is finds in a
+// *BarrierKeyUnavailableError.
+var ErrBarrierKeyUnavailable = errors.New("seal: the barrier key provider is unavailable")
+
+// BarrierKeyRefusedError is a provider's answer that it will not release the
+// key req.KeyRef names to this node: the provider was reached and decided, for
+// example because the evidence the node presented was not accepted. The
+// barrier stays sealed. A provider returns it from BarrierStrategy.
+type BarrierKeyRefusedError struct {
+	// Barrier is the barrier whose key was refused (BarrierKeyRequest.Barrier).
+	Barrier string
+	// Reason is the provider's own detail. It is for the node's log only:
+	// Error leaves it out, and no status or client answer carries it.
+	Reason string
+}
+
+// Error names the barrier and the refusal, never the provider's reason.
+func (e *BarrierKeyRefusedError) Error() string {
+	return "seal: the key provider refused to release the key of barrier " + e.Barrier
+}
+
+// Is reports ErrBarrierKeyRefused.
+func (e *BarrierKeyRefusedError) Is(target error) bool { return target == ErrBarrierKeyRefused }
+
+// BarrierKeyUnavailableError is a provider that could not be reached or could
+// not answer, so nothing was decided about the key: the barrier stays sealed
+// and a later request may succeed. A provider returns it from
+// BarrierStrategy.
+type BarrierKeyUnavailableError struct {
+	// Barrier is the barrier whose key was asked for.
+	Barrier string
+	// Err is the failure that kept the provider from answering. May be nil.
+	Err error
+}
+
+// Error names the barrier and the failure.
+func (e *BarrierKeyUnavailableError) Error() string {
+	msg := "seal: the key provider for barrier " + e.Barrier + " is unavailable"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the failure that kept the provider from answering.
+func (e *BarrierKeyUnavailableError) Unwrap() error { return e.Err }
+
+// Is reports ErrBarrierKeyUnavailable.
+func (e *BarrierKeyUnavailableError) Is(target error) bool { return target == ErrBarrierKeyUnavailable }
+
+// BarrierKeyOutcome is how one request to a BarrierKeyProvider ended, as a
+// barrier's status reports it.
+type BarrierKeyOutcome string
+
+const (
+	// BarrierKeyReleased means the provider returned the strategy.
+	BarrierKeyReleased BarrierKeyOutcome = "released"
+	// BarrierKeyRefused means the provider refused (*BarrierKeyRefusedError).
+	BarrierKeyRefused BarrierKeyOutcome = "refused"
+	// BarrierKeyUnavailable means the provider could not answer
+	// (*BarrierKeyUnavailableError).
+	BarrierKeyUnavailable BarrierKeyOutcome = "unavailable"
+)
+
+// BarrierKeyOutcomeOf classifies what BarrierStrategy returned: nil is
+// BarrierKeyReleased, an error that is ErrBarrierKeyRefused or
+// ErrBarrierKeyUnavailable is that outcome, and any other error is none of
+// them (ok false).
+func BarrierKeyOutcomeOf(err error) (outcome BarrierKeyOutcome, ok bool) {
+	switch {
+	case err == nil:
+		return BarrierKeyReleased, true
+	case errors.Is(err, ErrBarrierKeyRefused):
+		return BarrierKeyRefused, true
+	case errors.Is(err, ErrBarrierKeyUnavailable):
+		return BarrierKeyUnavailable, true
+	}
+	return "", false
+}
+
+// ErrUnprotectedStrategy is what errors.Is finds in an
+// *UnprotectedStrategyError.
+var ErrUnprotectedStrategy = errors.New("seal: a key provider's strategy must keep the key in protected memory")
+
+// UnprotectedStrategyError refuses a strategy a provider returned for a
+// barrier with a key reference that does not implement
+// ProtectedSealingStrategy: the key it releases would pass through ordinary
+// memory.
+type UnprotectedStrategyError struct {
+	Barrier  string
+	Strategy StrategyID
+}
+
+// Error names the barrier and the strategy.
+func (e *UnprotectedStrategyError) Error() string {
+	return "seal: strategy " + string(e.Strategy) + " for barrier " + e.Barrier +
+		" does not keep the key in protected memory (ProtectedSealingStrategy)"
+}
+
+// Is reports ErrUnprotectedStrategy.
+func (e *UnprotectedStrategyError) Is(target error) bool { return target == ErrUnprotectedStrategy }
+
+// CheckProtected refuses s for req when req names a key reference and
+// s.Strategy does not implement ProtectedSealingStrategy, with
+// *UnprotectedStrategyError: the key a provider releases stays in protected
+// memory. A request without a key reference is a strategy chosen by name
+// (the software strategies) and is not checked.
+func (s BarrierKeyStrategy) CheckProtected(req BarrierKeyRequest) error {
+	if req.KeyRef == "" {
+		return nil
+	}
+	if _, ok := s.Strategy.(ProtectedSealingStrategy); ok {
+		return nil
+	}
+	return &UnprotectedStrategyError{Barrier: req.Barrier, Strategy: req.StrategyID}
 }
