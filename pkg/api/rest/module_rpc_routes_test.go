@@ -218,6 +218,59 @@ func TestModuleRPCRoutes_OwnRouteOverridesOnlyItsBinding(t *testing.T) {
 	}
 }
 
+// constrainedEchoModule is grpcOnlyModule with an own route that is a
+// different route to chi from Get's derived GET /v1/echo/{id}: its parameter
+// carries a regexp constraint.
+type constrainedEchoModule struct{ grpcOnlyModule }
+
+func (m constrainedEchoModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
+	r.Handle(http.MethodGet, "/v1/echo/{id:[0-9]+}", permission.KVGet, func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write([]byte("own " + chi.URLParam(req, "id")))
+	})
+}
+
+// An own route whose parameter is constrained does not displace the
+// unconstrained derived route: chi routes by the constraint, so the derived
+// route still serves the IDs the own route does not match.
+func TestModuleRPCRoutes_ConstrainedOwnRouteKeepsTheDerivedRoute(t *testing.T) {
+	hits := &atomic.Int32{}
+	srv := optionalModuleServer(t, constrainedEchoModule{grpcOnlyModule{svc: rpcRouteTestService(t), hits: hits}})
+	if rec := serveAuthorized(srv, "/v1/echo/42", "Bearer good"); rec.Code != http.StatusOK || rec.Body.String() != "own 42" || hits.Load() != 0 {
+		t.Fatalf("GET /v1/echo/42 = %d %q (calls %d), want the module's own 200 \"own 42\"", rec.Code, rec.Body.String(), hits.Load())
+	}
+	rec := serveAuthorized(srv, "/v1/echo/abc", "Bearer good")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"id":"abc"}` || hits.Load() != 1 {
+		t.Fatalf("GET /v1/echo/abc = %d %q (calls %d), want the derived 200 {\"id\":\"abc\"}", rec.Code, rec.Body.String(), hits.Load())
+	}
+}
+
+// verbSuffixOwnModule serves restoverlap.v1.VerbSuffix (GET /{id}:cancel)
+// with an own route on the same route under its own parameter name.
+type verbSuffixOwnModule struct{ grpcOnlyModule }
+
+func (m verbSuffixOwnModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
+	r.Handle(http.MethodGet, "/{id}:cancel", permission.KVGet, func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write([]byte("own " + chi.URLParam(req, "id")))
+	})
+}
+
+// An own route with a parameter before a verb suffix is the derived
+// /{p0}:cancel route: it overrides that binding rather than colliding with it.
+func TestModuleRPCRoutes_OwnVerbSuffixRouteOverridesItsBinding(t *testing.T) {
+	hits := &atomic.Int32{}
+	mod := verbSuffixOwnModule{grpcOnlyModule{svc: overlapService(t, "VerbSuffix"), hits: hits}}
+	if got := constructPanic(t, mod); got != nil {
+		t.Fatalf("construction panicked with %v, want the own route to override the derived binding", got)
+	}
+	srv := optionalModuleServer(t, mod)
+	if rec := serveAuthorized(srv, "/x:cancel", "Bearer good"); rec.Code != http.StatusOK || rec.Body.String() != "own x" || hits.Load() != 0 {
+		t.Fatalf("GET /x:cancel = %d %q (calls %d), want the module's own 200 \"own x\"", rec.Code, rec.Body.String(), hits.Load())
+	}
+	if len(srv.derivedRoutes) != 0 {
+		t.Fatalf("derived routes = %+v, want none beside the module's own route", srv.derivedRoutes)
+	}
+}
+
 // publicEchoModule is grpcOnlyModule declaring Bare, which has no permission
 // option, public.
 type publicEchoModule struct{ grpcOnlyModule }

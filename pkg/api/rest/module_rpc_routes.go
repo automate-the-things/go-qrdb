@@ -115,9 +115,12 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 
 // moduleOwnRoutes is the set of routes a module registered itself through
 // RegisterHTTP (Handle, HandlePublic, HandleOptional and its direct
-// routes), keyed by HTTP method and pattern with path-variable names
-// dropped. A derived binding on a route in the set is not registered: the
+// routes), keyed by authmw.RESTRouteKey: HTTP method and pattern with
+// path-variable names dropped and regexp constraints kept, the identity chi
+// routes by. A derived binding on a route in the set is not registered: the
 // module's own route takes precedence over that binding, and over no other.
+// An own /v1/x/{id:[0-9]+} is not /v1/x/{id}, so it leaves the derived
+// unconstrained route in place; an own /v1/x/{id}:cancel is /v1/x/{p0}:cancel.
 type moduleOwnRoutes struct {
 	keys map[string]struct{}
 }
@@ -126,7 +129,7 @@ func (o *moduleOwnRoutes) add(method, pattern string) {
 	if o.keys == nil {
 		o.keys = make(map[string]struct{})
 	}
-	o.keys[method+" "+routeShape(pattern)] = struct{}{}
+	o.keys[authmw.RESTRouteKey(method, pattern)] = struct{}{}
 }
 
 // holds reports whether the module registered method and pattern itself,
@@ -135,22 +138,9 @@ func (o *moduleOwnRoutes) holds(method, pattern string) bool {
 	if o == nil {
 		return false
 	}
-	shape := routeShape(pattern)
-	_, onMethod := o.keys[method+" "+shape]
-	_, onAny := o.keys[apimodule.AnyMethod+" "+shape]
+	_, onMethod := o.keys[authmw.RESTRouteKey(method, pattern)]
+	_, onAny := o.keys[authmw.RESTRouteKey(apimodule.AnyMethod, pattern)]
 	return onMethod || onAny
-}
-
-// routeShape is a chi pattern with each path variable's name (and regexp)
-// dropped, so /v1/x/{id} and /v1/x/{key} are the same route.
-func routeShape(pattern string) string {
-	segs := strings.Split(pattern, "/")
-	for i, seg := range segs {
-		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			segs[i] = "{}"
-		}
-	}
-	return strings.Join(segs, "/")
 }
 
 // ModuleMethodDescriptorError is the construction-time refusal of a module
