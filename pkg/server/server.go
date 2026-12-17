@@ -39,7 +39,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
 
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
@@ -2200,8 +2199,8 @@ func (s *Server) start() error {
 // checkMethodRateLimitRules refuses a method rate-limit rule that does not
 // name a method one of the node's modules serves. The module methods are the
 // ones each module registers through RegisterGRPC and RegisterQUIC that some
-// transport serves. A rule naming a method of a built-in service descriptor
-// is refused with *ratelimit.BuiltinMethodRuleError, naming the permission a
+// transport serves. A rule naming a method of a service the built-in
+// protobuf file declares is refused with *ratelimit.BuiltinMethodRuleError, naming the permission a
 // rule for it takes, whether or not a module registers the same name; any
 // other name with *ratelimit.UnknownMethodError. A valid rule on a node with
 // a listener that does not yet admit through AuthMiddleware.Admit is refused
@@ -2271,9 +2270,26 @@ func (s *Server) methodRuleUnenforcedTransport() (authmw.Transport, bool) {
 	return "", false
 }
 
-// builtinProtoPackage is the protobuf package of the node's built-in
-// services; a method of a service in it is a built-in operation.
-var builtinProtoPackage = protoreflect.FullName(pb.QRDBService_ServiceDesc.ServiceName).Parent()
+// builtinProtoFile declares the node's built-in services; a method of a
+// service it declares is a built-in operation. A module may declare its own
+// service in the same protobuf package in a file of its own: that service is
+// not a built-in (#2632).
+var builtinProtoFile = pb.File_pkg_api_grpc_proto_qrdbv1_qrdb_proto
+
+// isBuiltinMethod reports whether method ("/package.Service/Method") names a
+// method of a service the built-in protobuf file declares.
+func isBuiltinMethod(method string) bool {
+	service, name, ok := strings.Cut(strings.TrimPrefix(method, "/"), "/")
+	if !ok {
+		return false
+	}
+	svcName := protoreflect.FullName(service)
+	if svcName.Parent() != builtinProtoFile.Package() {
+		return false
+	}
+	sd := builtinProtoFile.Services().ByName(svcName.Name())
+	return sd != nil && sd.Methods().ByName(protoreflect.Name(name)) != nil
+}
 
 // builtinMethodRuleError returns the refusal of a method rule on method when
 // method is a method of a built-in service descriptor, and nil otherwise. A
@@ -2281,13 +2297,7 @@ var builtinProtoPackage = protoreflect.FullName(pb.QRDBService_ServiceDesc.Servi
 // address (publicverbs.Table), not its identity:public option, or says its
 // own service throttles it when the table names no permission.
 func builtinMethodRuleError(method string) error {
-	name := protoreflect.FullName(strings.ReplaceAll(strings.TrimPrefix(method, "/"), "/", "."))
-	desc, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
-	if err != nil {
-		return nil
-	}
-	md, ok := desc.(protoreflect.MethodDescriptor)
-	if !ok || md.Parent().FullName().Parent() != builtinProtoPackage {
+	if !isBuiltinMethod(method) {
 		return nil
 	}
 	for _, v := range publicverbs.Verbs {
