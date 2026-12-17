@@ -37,7 +37,6 @@ type AnchorSource func(ctx context.Context, tenant string) (barrierinit.Anchors,
 // MemberSource returns the member identities of the cluster's nodes.
 type MemberSource func(ctx context.Context) ([]string, error)
 
-
 // Servicer is the placement policy service every transport serves
 // SetTenantPlacementPolicy and GetTenantPlacementPolicy from. *Service
 // satisfies it.
