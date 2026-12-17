@@ -3399,7 +3399,9 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		if e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope)) {
+		// A command asking for another text encoding (IndexTextEncodingChanged)
+		// rebuilds the index from its records, as a value-type change does.
+		if e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope)) && !IndexTextEncodingChanged(existing, opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
 		}
@@ -3536,6 +3538,12 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 		// current encoding; the create path's clear removes any written
 		// earlier, and a restored index was built by such a create.
 		EncodingVersion: index.NumericEncodingVersion,
+		// Text entries are written and read in the encoding the command asks
+		// for, which it asks for only once every replica can
+		// (featuregate.IndexKeyOrder). A restored index takes it from its
+		// catalog record, the create payload, so it is read in the encoding
+		// its entries were written in.
+		TextEncoding: IndexCreateTextEncoding(opts),
 		// The key scope the creator declared, relative to the namespace the
 		// name carries. Recorded on the config so the index's definition is
 		// complete; the apply path reads the composed scope out of
