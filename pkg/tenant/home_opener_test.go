@@ -25,9 +25,9 @@ func newMemHomeOpener() *memHomeOpener {
 }
 
 // OpenHome implements HomeOpener. A sealed barrier opens nothing.
-func (o *memHomeOpener) OpenHome(_ context.Context, tb *seal.TenantBarrier) (HomeKVStore, error) {
+func (o *memHomeOpener) OpenHome(_ context.Context, tb *seal.TenantBarrier) (HomeKVStore, func(), error) {
 	if tb.IsSealed() {
-		return nil, seal.ErrSealed
+		return nil, nil, seal.ErrSealed
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -37,7 +37,7 @@ func (o *memHomeOpener) OpenHome(_ context.Context, tb *seal.TenantBarrier) (Hom
 		h = kvstoretest.NewGuardedMemoryStore()
 		o.homes[tb] = h
 	}
-	return h, nil
+	return h, func() {}, nil
 }
 
 // home returns the home opened over tb, or nil when none was.

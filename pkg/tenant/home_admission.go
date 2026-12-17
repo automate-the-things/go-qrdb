@@ -114,10 +114,11 @@ func admitted[T any](ctx context.Context, s *admittedHomeStore, op func(HomeKVSt
 		}
 		defer release()
 	}
-	home, err := s.homes.home(ctx, s.tenantID)
+	home, release, err := s.homes.home(ctx, s.tenantID)
 	if err != nil {
 		return zero, err
 	}
+	defer release()
 	if s.homes.admission != nil {
 		if err := s.indexes.apply(home); err != nil {
 			return zero, err
@@ -243,10 +244,11 @@ func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []k
 		s.indexes.declare(entityType, indexes)
 		return nil
 	}
-	home, err := s.homes.home(context.Background(), s.tenantID)
+	home, release, err := s.homes.home(context.Background(), s.tenantID)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return home.RegisterEntityIndexes(entityType, indexes)
 }
 
@@ -310,9 +312,10 @@ func (s *admittedHomeStore) PutAllIfAllUnchanged(ctx context.Context, guards []k
 // HasGuardedBatch reports what the tenant's open home store reports (kvstore.GuardedBatchReporter); false when the tenant's
 // entry cannot be resolved.
 func (s *admittedHomeStore) HasGuardedBatch() bool {
-	home, err := s.homes.home(context.Background(), s.tenantID)
+	home, release, err := s.homes.home(context.Background(), s.tenantID)
 	if err != nil {
 		return false
 	}
+	defer release()
 	return kvstore.HasGuardedBatch(home)
 }

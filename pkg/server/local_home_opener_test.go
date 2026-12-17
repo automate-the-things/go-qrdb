@@ -25,6 +25,10 @@ type testLocalHomes struct {
 	homes map[string]*kvstoretest.GuardedMemoryStore
 	held  map[string]int
 	holds int
+	// storeDir is the store directory HoldHome reports for every tenant
+	// ("" for none); holdErr, when set, is HoldHome's refusal.
+	storeDir string
+	holdErr  error
 }
 
 func newTestLocalHomes() *testLocalHomes {
@@ -32,32 +36,35 @@ func newTestLocalHomes() *testLocalHomes {
 }
 
 // OpenHome implements tenant.HomeOpener.
-func (o *testLocalHomes) OpenHome(_ context.Context, tb *seal.TenantBarrier) (tenant.HomeKVStore, error) {
+func (o *testLocalHomes) OpenHome(_ context.Context, tb *seal.TenantBarrier) (tenant.HomeKVStore, func(), error) {
 	if tb.IsSealed() {
-		return nil, seal.ErrSealed
+		return nil, nil, seal.ErrSealed
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	id := tb.TenantID()
 	if o.held[id] > 0 {
-		return nil, errTestHomeHeld
+		return nil, nil, errTestHomeHeld
 	}
 	h, ok := o.homes[id]
 	if !ok {
 		h = kvstoretest.NewGuardedMemoryStore()
 		o.homes[id] = h
 	}
-	return h, nil
+	return h, func() {}, nil
 }
 
 // HoldHome implements LocalHomeHolder.
-func (o *testLocalHomes) HoldHome(tenantID string) (func(), error) {
+func (o *testLocalHomes) HoldHome(tenantID string) (string, func(), error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.holdErr != nil {
+		return "", nil, o.holdErr
+	}
 	o.held[tenantID]++
 	o.holds++
 	var once sync.Once
-	return func() {
+	return o.storeDir, func() {
 		once.Do(func() {
 			o.mu.Lock()
 			defer o.mu.Unlock()
@@ -133,7 +140,7 @@ func TestTenantHostRegistryHolder_SetLocalHomeHolder(t *testing.T) {
 				holder.Store(reg)
 				holder.SetLocalHomeHolder(homes)
 			}
-			release, err := reg.holdLocalHome("acme")
+			_, release, err := reg.holdLocalHome("acme")
 			if err != nil {
 				t.Fatalf("holdLocalHome: %v", err)
 			}

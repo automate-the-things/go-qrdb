@@ -196,6 +196,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	opener, err := NewLocalTenantHomes(LocalTenantHomesConfig{
 		Backend:  backendType,
 		DataDir:  n.homeDataDir,
+		Storage:  n.homeStorage,
 		Registry: registry,
 	})
 	if err != nil {

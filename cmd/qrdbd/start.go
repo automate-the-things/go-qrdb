@@ -2245,6 +2245,7 @@ func runStart(f *startFlags) (err error) {
 				BackupSink:                backupSink,
 				DataDir:                   f.dataDir,
 				Backend:                   localBackend,
+				Storage:                   f.storageConfig,
 				DatabaseManager:           dbManager,
 				KVOptions:                 nil,
 				SealBarrier:               sealBarrier,
