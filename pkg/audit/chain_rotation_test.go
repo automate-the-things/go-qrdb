@@ -928,7 +928,7 @@ func TestRotationSetFiles_SkipsDirectoriesAndReportsAnUnreadableParent(t *testin
 		t.Fatalf("rotationSetFiles: %v", err)
 	}
 	for _, f := range files {
-		if strings.Contains(f, "2099") {
+		if strings.Contains(filepath.Base(f), "2099") {
 			t.Errorf("%s is a directory, not an archive", f)
 		}
 	}

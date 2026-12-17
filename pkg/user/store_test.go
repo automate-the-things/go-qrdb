@@ -1601,10 +1601,10 @@ func (s *lateCommitKVStore) PutIfAbsent(ctx context.Context, key string, value [
 func TestCreateUser_ClaimThatCommitsLateIsReleased(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		lateAt int // the username is claimed first, the email second
+		lateAt int // the primary record fences the id first; then the username, then the email
 	}{
-		{name: "username", lateAt: 1},
-		{name: "email", lateAt: 2},
+		{name: "username", lateAt: 2},
+		{name: "email", lateAt: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kv := &lateCommitKVStore{memKVStore: newMemKVStore(), lateAt: tc.lateAt}

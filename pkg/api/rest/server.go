@@ -225,6 +225,11 @@ type Server struct {
 	routeOwners       map[string]string
 	registeringModule string
 
+	// derivedRoutes are the REST routes derived from modules' gRPC
+	// registrations (registerModuleRPCRoutes), checked once every built-in
+	// has registered by assertNoDerivedRouteOverlaps. Construction-time only.
+	derivedRoutes []derivedModuleRoute
+
 	// router is the top-level chi router carrying every route natively:
 	// capability-module routes (ServiceModule.RegisterHTTP) are registered
 	// first, then qrdb's own built-in routes. NotFound falls through to the
@@ -1296,18 +1301,40 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 			}
 		}
 		s.registeringModule = m.Name()
-		reg := apimodule.NewHTTPRegistrar(r, routeFn, s.public, optionalFn)
+		// A module's unary RegisterGRPC methods are served over REST from that
+		// registration (module-rest-derivation, #2355), each binding on its
+		// own: a route the module registers itself on the same HTTP method
+		// and pattern takes precedence over that binding alone.
+		own := &moduleOwnRoutes{}
+		countedRoute := func(method, pattern string, perm permission.Permission, h http.HandlerFunc) {
+			own.add(method, pattern)
+			routeFn(method, pattern, perm, h)
+		}
+		countedPublic := func(method, pattern string, h http.HandlerFunc) {
+			own.add(method, pattern)
+			s.public(method, pattern, h)
+		}
+		countedOptional := func(method, pattern string, h http.HandlerFunc) {
+			own.add(method, pattern)
+			optionalFn(method, pattern, h)
+		}
+		reg := apimodule.NewHTTPRegistrar(r, countedRoute, countedPublic, countedOptional)
 		m.RegisterHTTP(reg)
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
 		directRoutes[m.Name()] = reg.DirectRoutes()
+		for _, claim := range directRoutes[m.Name()] {
+			own.add(claim.Method, claim.Pattern)
+		}
+		s.registerModuleRPCRoutes(m, routeFn, own)
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
 	s.registerWebUIBootstrap()
 	s.registerWebTransport()
 	s.assertNoDirectRouteCollisions(directRoutes)
+	s.assertNoDerivedRouteOverlaps()
 
 	// Requests matching no route fall through to the embedded web UI when
 	// configured (SPA fallback), otherwise 404.
@@ -2048,12 +2075,42 @@ func (s *Server) claimRoute(method, pattern string) {
 	key := authmw.RESTRouteKey(method, pattern)
 	claimant := s.routeClaimant()
 	if holder, taken := s.routeOwners[key]; taken {
-		panic(&RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder})
+		collision := &RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder}
+		if d, derived := s.derivedRouteAt(key); derived {
+			// A derived route answers for its method and template, as the
+			// overlap check does: the construction error names both.
+			panic(&ModuleHTTPRuleError{FullMethod: d.binding.FullMethod, Template: d.binding.Template,
+				Reason: fmt.Sprintf("module %s's route %s %s is exactly a route of %s: %v",
+					d.module, d.binding.HTTPMethod, d.binding.Pattern, otherRouteParty(d.module, claimant, holder), collision)})
+		}
+		panic(collision)
 	}
 	s.routeOwners[key] = claimant
 	if s.registeringModule != "" {
 		s.routePerms.RegisterModulePrefix(moduleRoutePrefix(pattern))
 	}
+}
+
+// derivedRouteAt reports the most recently derived module route whose route
+// key is key: the claimant, when a derived route is being claimed, else the
+// derived route that holds it.
+func (s *Server) derivedRouteAt(key string) (derivedModuleRoute, bool) {
+	for i := len(s.derivedRoutes) - 1; i >= 0; i-- {
+		d := s.derivedRoutes[i]
+		if authmw.RESTRouteKey(d.binding.HTTPMethod, d.binding.Pattern) == key {
+			return d, true
+		}
+	}
+	return derivedModuleRoute{}, false
+}
+
+// otherRouteParty names the side of a route collision that is not the
+// derived route's module: the built-in surface or another module.
+func otherRouteParty(module, claimant, holder string) string {
+	if claimant == "module "+module {
+		return holder
+	}
+	return claimant
 }
 
 // moduleRoutePrefix is the subtree a module route claims: the static segments
@@ -2228,6 +2285,7 @@ func (s *Server) registerRoutes() {
 	s.routeIf(adminOn, http.MethodGet, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleGetNodeCompaction)
 	s.routeIf(adminOn, http.MethodPut, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleSetNodeCompaction)
 	s.routeIf(adminOn, http.MethodGet, "/admin/state-hashes", permission.AdminStateHash, s.handleGetStateHashes)
+	s.routeIf(adminOn, http.MethodPost, "/admin/features/withdraw", permission.AdminFeatureWithdraw, s.handleWithdrawFeature)
 
 	// Admin per-shard path-param routes (always attached; the handler
 	// nil-checks the admin service).
@@ -2841,6 +2899,11 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions", permission.CredentialsListVersions, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions/{version}", permission.CredentialsRetrieveVersion, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/value", permission.CredentialsRetrieve, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/soft-delete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/undelete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/destroy", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPut, "/v1/credentials/{name}/metadata", permission.CredentialsStore, s.handleCredentialByPath)
+	s.route(http.MethodGet, "/v1/credentials/{name}/describe", permission.CredentialsListVersions, s.handleCredentialByPath)
 
 	// Tenant DEK keyring routes. Every route acts on the caller's own tenant.
 	dekOn := s.dekSvc != nil

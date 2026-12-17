@@ -320,10 +320,10 @@ func (w *admittedWatcher) RequestProgress() { watch.RequestProgress(w.inner) }
 // request.
 func (w *admittedWatcher) AnswersProgress() bool { return watch.AnswersProgress(w.inner) }
 
-// CreatedRevision forwards to the watcher it wraps; 0 when that one cannot say.
-func (w *admittedWatcher) CreatedRevision() int64 {
-	rev, _ := watch.CreatedRevision(w.inner)
-	return rev
+// CreatedRevision forwards to the watcher it wraps, availability included:
+// when that one cannot say, neither can this, and the caller falls back.
+func (w *admittedWatcher) CreatedRevision() (int64, bool) {
+	return watch.CreatedRevision(w.inner)
 }
 
 // Err returns the admission refusal when one ended the watch, and the

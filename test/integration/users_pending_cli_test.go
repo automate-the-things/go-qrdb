@@ -173,20 +173,26 @@ func testUsersPendingTTLOverProtocol(t *testing.T, node *multiProtoNode, proto m
 // usersCreateOnlyPermissions is the whole permission set of the restricted
 // provisioner role: users:create, plus admin:health, which every gRPC, QUIC
 // and Unix connection needs to open at all (see iamPermissions). It holds no
-// admin:capabilities, so a TTL create that still depended on a capability
-// read would be refused for it.
+// admin:capabilities: the capability report the SDK reads before it sends a
+// TTL is granted to it through users:create (internal/impliedgrant).
 var usersCreateOnlyPermissions = []string{"users:create", "admin:health"}
+
+// pendingTTLActivation bounds the wait for a fresh Raft cluster to activate
+// the pending-user-ttl feature before a TTL create is accepted.
+const pendingTTLActivation = 90 * time.Second
 
 // TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol is the regression test
 // for the Codex P1 on #1638 (sdk/go/transport/auth_types.go:312): a TTL
 // pending-user create must need only the permission the operation itself
 // needs. A provisioner whose role grants users:create and no
 // admin:capabilities runs `qrdb users create --pending --pending-ttl` on
-// every transport and gets a pending account with an expiry; the same
-// identity's `qrdb admin capabilities` is refused, which proves the role
-// lacks the capability read. On 2d391c5c9e every SDK transport read
+// every transport and gets a pending account with an expiry. On 2d391c5c9e every SDK transport read
 // Capabilities before sending a positive TTL, so the create failed there;
-// ruling 1354 removed that pre-flight (f54b1b1f3).
+// ruling 1354 removed that pre-flight (f54b1b1f3). The clause (5) pre-send
+// check of ruling 1888 (pendingttl.Require) reads the report again and
+// refuses the TTL when that read is denied (review finding #2465), so
+// users:create also grants the report (internal/impliedgrant); this test
+// proves the identity reads it and its TTL create still succeeds.
 //
 // It runs on a single-node node and on a three-node Raft cluster (ruling
 // 1350), where each transport's requests go to a different member so a
@@ -263,44 +269,57 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	bindUserCert(t, adminHTTP, admin.restPort, provisioner.ID, kp.CertPath)
 	conn := tenantCLIArgsForProto(target, proto, kp.CertPath, kp.KeyPath)
 
-	// --- control: the identity cannot read capabilities ----------------------
-	// Polled, because on the Raft leg target may be a follower that has not
-	// yet applied the identity's user and binding; until it has, the request
-	// fails authentication, not authorization.
+	// --- the identity reads capabilities through users:create ---------------
+	// The SDK sends a TTL only once the capability report confirms
+	// pending-user-ttl, and refuses it when the read is denied (review finding
+	// #2465), so the report must be readable with users:create alone
+	// (internal/impliedgrant). Polled, because on the Raft leg target may
+	// be a follower that has not yet applied the identity's user, role and
+	// binding; until it has, a certificate no user is bound to authenticates
+	// as a role-less base identity, which is refused.
 	var capOut string
 	var capErr error
 	if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
 		capOut, capErr = runQRDB(t, target.cli, conn, "--output", "json", "admin", "capabilities")
-		return capErr != nil && isPermissionRefusal(capOut)
+		return capErr == nil
 	}) {
-		t.Fatalf("[%s] admin capabilities as the users:create-only identity: want a permission refusal, got err=%v\noutput: %s",
+		t.Fatalf("[%s] admin capabilities as the users:create-only identity: want the report, got err=%v\noutput: %s",
 			proto.name, capErr, capOut)
 	}
 
 	// --- the regression: a TTL create under users:create alone --------------
-	// The refusal above does not prove target has applied the identity's
+	// The read above does not prove target has applied all of the identity's
 	// user, role and binding: a certificate no user is bound to yet passes
 	// authentication on a follower as a role-less base identity (see
 	// AuthMiddleware.authenticate), which is refused admin:capabilities just
 	// the same. So the create waits until target has applied every system-shard
-	// entry the provisioning wrote, and then runs exactly once.
+	// entry the provisioning wrote, and then runs exactly once. A pending TTL
+	// is gated on the cluster feature pending-user-ttl, which activates only
+	// once every member has acknowledged it, learned on the next refresh: on
+	// a fresh cluster the create can be refused as not active yet, before
+	// any side effect. Only that refusal is retried; it creates nothing, so
+	// the create that succeeds still runs exactly once, and any other answer
+	// is the test's verdict.
 	awaitSystemShardApplied(t, members, target, proto)
 	// On a cluster a TTL create is refused (503, "cluster feature
 	// pending-user-ttl is not active yet") until the feature gate has
 	// activated featuregate.PendingUserTTL, which it does only once every
-	// member advertises it; on a fresh cluster that can come after the
+	// member has committed it; on a fresh cluster that can come after the
 	// fixture is up and the provisioning above has landed. An operator meets
 	// the 503 and waits for the activation, so the create waits for each
 	// member to log it. A single node is its own whole cluster: the TTL is
 	// active from its first start.
 	awaitPendingUserTTLActive(t, members)
 	pendingName := base + "-pending"
-	out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
-		"--username", pendingName,
-		"--email", pendingName+"@example.com",
-		"--pending",
-		"--pending-ttl", "1h",
-	)
+	pollUntil(pendingTTLActivation, 250*time.Millisecond, func() bool {
+		out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
+			"--username", pendingName,
+			"--email", pendingName+"@example.com",
+			"--pending",
+			"--pending-ttl", "1h",
+		)
+		return err == nil || !strings.Contains(out, "is not active yet")
+	})
 	if err != nil {
 		t.Fatalf("[%s] users create --pending --pending-ttl 1h as the users:create-only identity: %v\noutput: %s",
 			proto.name, err, out)

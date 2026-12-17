@@ -79,9 +79,9 @@ with `make format-fixtures`; an existing fixture is never edited.
 | `sdk/go` exported API | the module's semantic version | `TestExportedAPI_MatchesGolden` (`sdk/go/internal/apisurface`, golden `exported_api.golden`) |
 | Protobuf services | the package version, `qrdb.v1` | `scripts/check-proto-breaking.sh` |
 | REST routes | the release's semantic version (paths carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
-| Node-to-node wire protocol | `capabilities.WireVersion` | `capabilities.v1.json` |
-| etcd-compatible surface | the etcd v3 API it serves | the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
-| Seed document | none yet: the seed document arrives with the firstboot-seed row | none yet |
+| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`) and `keydelivery.ProtocolV1` (`qrdb-keydelivery/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json` |
+| etcd-compatible surface | the etcd v3 API it serves, reported by `Maintenance.Status` as `etcd.ServerVersion` (`3.5.13`) | `TestMaintenanceServer_Status_ServingGroupFields` (`pkg/api/etcd`) pins the reported version; the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
+| Seed document | `seed.DocumentVersion` (1) | `TestSeedDocument_Current` and `TestSeedDocument_Fixtures` (`pkg/firstboot/seed`, fixture `seed-document.v1.json`) |
 
 On-disk and replicated record formats, each with its version constant and
 its fixtures:
@@ -90,11 +90,13 @@ its fixtures:
 |---|---|---|
 | Backup envelope, manifest and shard | `service.envelopeFormatVersion` | `backup-envelope.v1.json`, `backup-manifest.v1.json`, `backup-shard.v1.bin` |
 | Ceremony share envelope | `ceremony.shareEnvelopeVersion` | `share-envelope.v1.json` |
+| Credential sealed value | `credentials.sealedMagic` (`QCK1`: the version is the magic's digit) | `credential-sealed-value.v1.bin` |
 | DEK keyring and ciphertext | `dek.recordFormat` | `dek-keyring.v2.json`, `dek-ciphertext.v1.bin`, `dek-ciphertext-header.v1.bin` |
 | Delegation grant certificate extension | `delegation.Version` | `delegation-grant.v1.der` |
 | Encrypted filesystem header | `encfs.headerVersion` | `encfs-header.v1.bin` |
 | File store layout and journal | `file.formatVersion` | `file-store.v4.tar`, `file-journal.v1.bin` |
 | Numeric index term | `index.NumericEncodingVersion` | `numeric-index-term.v1.bin` |
+| Text index term | `index.TextEncodingVersion` | `text-index-term.v1.bin` |
 | Object store layout, LSM and journal | `objstore.formatVersion`, `objstore.lsmFormatVersion` | `objstore-layout.v2.tar`, `objstore-lsm.v3.tar`, `objstore-journal.v1.bin` |
 | Row-lock record | `rowlock.recordVersion` | `rowlock-record.v1.bin` |
 | Seal format sentinel | `seal.CurrentFormatVersion` | `format-sentinel.v1.bin` |
@@ -143,6 +145,5 @@ Each adopted the recommendation.
   must not import need moving under `internal/`; no audit of them is recorded.
 - The guards listed under [Versioned surfaces](#versioned-surfaces) run in
   every build. Still missing: the upstream etcd client suites (row
-  etcd-kubernetes-conformance), a guard for the seed document (row
-  firstboot-seed), and the mixed-version cluster test of choice D
-  (rolling-upgrades).
+  etcd-kubernetes-conformance) and the mixed-version cluster test of
+  choice D (rolling-upgrades).
