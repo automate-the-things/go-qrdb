@@ -2679,7 +2679,6 @@ func resolveReplicaID(id uint64) uint64 {
 	return id
 }
 
-
 // nodeUserIDGenerator is the generator BuildServices' user stores share:
 // infra.UserIDGenerator when the composer passed one, so every user store in
 // the process draws from one sequence, else a Snowflake generator seeded
