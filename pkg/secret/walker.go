@@ -59,8 +59,10 @@ type ProcessResult struct {
 	// secret reference, in walk order: the field's path, whether it resolved
 	// and, when it failed, that field's own error. Every path counted in
 	// Resolved has a ReferenceResolved outcome and every path in Unresolved
-	// has a ReferenceFailed or ReferenceSkipped one. No outcome carries a
-	// value or a resolved secret.
+	// that held a reference has a ReferenceFailed or ReferenceSkipped one. A
+	// protected target that held nothing fails closed in Unresolved,
+	// ProtectedUnresolved and Errors but has no outcome: it held no reference.
+	// No outcome carries a value or a resolved secret.
 	Outcomes []ReferenceOutcome
 }
 
@@ -303,7 +305,14 @@ func (p *ConfigProcessor) resolvableTarget(raw, path string, result *ProcessResu
 	if raw != "" && !strings.HasPrefix(raw, literalPrefix) && p.registry.IsSecretURI(raw) {
 		return true
 	}
-	p.recordProtectedFailure(path, &UnresolvableTargetError{Path: path}, result)
+	err := &UnresolvableTargetError{Path: path}
+	if raw == "" {
+		// An empty target fails closed like any other, but it holds no
+		// reference, so the per-reference outcome report has nothing to list.
+		recordProtectedAggregates(path, err, result)
+		return false
+	}
+	p.recordProtectedFailure(path, err, result)
 	return false
 }
 
@@ -314,10 +323,16 @@ func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, r
 	if !v.CanInterface() {
 		return
 	}
-	if _, ok := v.Interface().(SecretValue); !ok {
+	sv, ok := v.Interface().(SecretValue)
+	if !ok {
 		return
 	}
-	p.recordProtectedFailure(path, &UnwritableTargetError{Path: path}, result)
+	err := &UnwritableTargetError{Path: path}
+	if sv.Raw == "" {
+		recordProtectedAggregates(path, err, result)
+		return
+	}
+	p.recordProtectedFailure(path, err, result)
 }
 
 // processStruct iterates over exported struct fields and recurses into each.
@@ -465,10 +480,18 @@ func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Valu
 // which is what makes Process return an error whether or not the caller asked
 // for WithFailClosed.
 func (p *ConfigProcessor) recordProtectedFailure(path string, err error, result *ProcessResult) {
+	recordProtectedAggregates(path, err, result)
+	result.addOutcome(path, ReferenceFailed, err)
+}
+
+// recordProtectedAggregates records a protected target that was not resolved
+// in Errors, Unresolved and ProtectedUnresolved without adding an outcome. It
+// is used on its own for a target that held no reference at all: the target
+// still fails closed, but an outcome reports a reference and there is none.
+func recordProtectedAggregates(path string, err error, result *ProcessResult) {
 	result.Errors = append(result.Errors, err)
 	result.Unresolved = append(result.Unresolved, path)
 	result.ProtectedUnresolved = append(result.ProtectedUnresolved, path)
-	result.addOutcome(path, ReferenceFailed, err)
 }
 
 // processString resolves a settable string field in place when it contains a
