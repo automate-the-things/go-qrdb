@@ -281,3 +281,82 @@ func TestResolveStrategy_UnprotectedProviderStrategyRefused(t *testing.T) {
 		t.Fatalf("an unprotected strategy recorded outcome %+v", st)
 	}
 }
+
+// TestTenantBarrierStatus_RejectedInitKeepsActiveStatus leaves the status of
+// the barrier that is active as it was when another init is rejected: one the
+// provider refuses or cannot answer, and one it releases a key for but that
+// cannot configure an already initialized barrier.
+func TestTenantBarrierStatus_RejectedInitKeepsActiveStatus(t *testing.T) {
+	f := newKeyStatusFixture(t)
+	before := f.status(t).KeyProvider
+	if before == nil {
+		t.Fatal("an initialized barrier with a key reference reports no provider outcome")
+	}
+	want := *before
+	reinit := func() error {
+		_, err := f.svc.TenantBarrierInitWithStrategy(f.ctx, "acme", nil, 0, 0, keyStatusStrategy, nil,
+			WithInitStatement([]byte("signed")), WithBarrierKeyRef("kms://other-key"))
+		return err
+	}
+
+	f.provider.Refuse("not this key")
+	if err := reinit(); !errors.Is(err, seal.ErrBarrierKeyRefused) {
+		t.Fatalf("refused init = %v, want ErrBarrierKeyRefused", err)
+	}
+	f.provider.TakeDown()
+	if err := reinit(); !errors.Is(err, seal.ErrBarrierKeyUnavailable) {
+		t.Fatalf("init while down = %v, want ErrBarrierKeyUnavailable", err)
+	}
+	f.provider.Allow()
+	f.provider.SetCustody(seal.CustodyNone)
+	if err := reinit(); err == nil {
+		t.Fatal("a second init of an initialized barrier succeeded")
+	}
+
+	got := f.status(t).KeyProvider
+	if got == nil || *got != want {
+		t.Fatalf("key provider after rejected inits = %+v, want %+v", got, want)
+	}
+}
+
+// TestTenantBarrierStatus_InitWithoutKeyRefClears drops what was recorded for
+// an earlier configuration once the barrier is initialized without a key
+// reference: no provider outcome describes it.
+func TestTenantBarrierStatus_InitWithoutKeyRefClears(t *testing.T) {
+	const tenantID = "key-ref-cleared"
+	svc := newKeyProviderService(t, tenantID, sealtest.NewKeyProvider())
+	ctx := WithTenantID(context.Background(), tenantID)
+	svc.keyAttempts.commit(&keyAttempt{
+		tenantID: tenantID,
+		config:   barrierKeyConfig{strategy: keyStatusStrategy, keyRef: "kms://old-key", epoch: 1},
+		outcome:  seal.BarrierKeyReleased,
+		custody:  seal.CustodyOwner,
+		at:       time.Now().UTC().Truncate(time.Second),
+	})
+
+	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, seal.StrategyNone, nil); err != nil {
+		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
+	}
+	st, err := svc.TenantBarrierStatus(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("TenantBarrierStatus: %v", err)
+	}
+	if st.KeyProvider != nil {
+		t.Fatalf("key provider after an init without a key reference = %+v, want none", *st.KeyProvider)
+	}
+}
+
+// TestTenantBarrierStatus_TeardownForgets drops a deleted tenant's provider
+// outcome with its barrier.
+func TestTenantBarrierStatus_TeardownForgets(t *testing.T) {
+	f := newKeyStatusFixture(t)
+	if f.svc.keyAttempts.status("acme") == nil {
+		t.Fatal("an initialized barrier with a key reference has no provider outcome")
+	}
+	if err := f.svc.DeleteTenant(context.Background(), "acme"); err != nil {
+		t.Fatalf("DeleteTenant: %v", err)
+	}
+	if st := f.svc.keyAttempts.status("acme"); st != nil {
+		t.Fatalf("key provider after teardown = %+v, want none", *st)
+	}
+}

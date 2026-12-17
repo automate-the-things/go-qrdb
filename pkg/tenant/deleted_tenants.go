@@ -456,6 +456,7 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 	if err := s.registry.ReleaseTenant(ctx, id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		return fail("release-barrier", "", err), nil
 	}
+	s.keyAttempts.forget(id)
 
 	var failed []*ResidueReconcileError
 	skipped := false
