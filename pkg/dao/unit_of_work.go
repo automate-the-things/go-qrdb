@@ -14,6 +14,7 @@
 package dao
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -40,6 +41,30 @@ type unitOp struct {
 	// matches), or a genuine collision with a DIFFERENT one. See
 	// deterministicSaveInfo.
 	deterministic *deterministicSaveInfo
+	// guard is non-nil for an operation queued by RegisterSaveIfAbsent,
+	// RegisterCompareAndSwap or RegisterDeleteIfMatch: the condition the
+	// store evaluates in the same proposal as the batch's writes.
+	guard *unitGuard
+}
+
+// Conditions a guarded UnitOfWork operation can carry, as named in
+// GuardRefusedError.Condition.
+const (
+	guardConditionAbsent  = "absent"
+	guardConditionMatches = "matches"
+)
+
+// unitGuard is the condition one guarded UnitOfWork operation carries, and
+// what GuardRefusedError needs to name the operation when it is refused.
+type unitGuard struct {
+	entityType string
+	id         uint64
+	// condition is guardConditionAbsent (the key must hold no record) or
+	// guardConditionMatches (the key must hold exactly expected).
+	condition string
+	// expected is nil for guardConditionAbsent, else the marshaled record
+	// the key must still hold.
+	expected []byte
 }
 
 // deterministicSaveInfo captures what Commit needs to resolve one
@@ -89,6 +114,10 @@ type deterministicSaveInfo struct {
 type UnitOfWork struct {
 	store   kvstore.KVStore
 	ops     []unitOp
+	// guarded holds the key of every queued operation that carries a
+	// condition; a second operation on such a key is refused when it is
+	// registered.
+	guarded map[string]struct{}
 	closed  atomic.Bool
 	timeout time.Duration
 }
@@ -151,6 +180,9 @@ func RegisterSave[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error 
 	}
 
 	key := gDAO.makeKey(entity.EntityID())
+	if err := uow.refuseGuardedKey("RegisterSave", gDAO.entityType, entity.EntityID(), key); err != nil {
+		return err
+	}
 	uow.ops = append(uow.ops, unitOp{
 		key:           key,
 		value:         data,
@@ -215,12 +247,155 @@ func RegisterDelete[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) erro
 	}
 
 	key := gDAO.makeKey(entity.EntityID())
+	if err := uow.refuseGuardedKey("RegisterDelete", gDAO.entityType, entity.EntityID(), key); err != nil {
+		return err
+	}
 	uow.ops = append(uow.ops, unitOp{
 		key:      key,
 		isDelete: true,
 	})
 
 	return nil
+}
+
+
+// RegisterSaveIfAbsent queues a save of entity that applies only while its
+// key holds no record. If the entity has no ID, one is generated exactly as
+// RegisterSave does; unlike RegisterSave, a record already at that key is
+// refused even when it carries the same natural-key value, which
+// RegisterSave treats as an update. The condition is evaluated by the store
+// in the same proposal as every write of the batch: when it fails, Commit
+// writes nothing and returns *GuardRefusedError.
+func RegisterSaveIfAbsent[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error {
+	if uow.closed.Load() {
+		return UnitOfWorkClosedError{Op: "RegisterSaveIfAbsent"}
+	}
+
+	gDAO, err := extractGenericDAO(dao)
+	if err != nil {
+		return err
+	}
+
+	if entity.EntityID() == 0 {
+		entity.SetEntityID(gDAO.idGen.NextID(entity))
+	}
+
+	data, marshalErr := gDAO.codec.Marshal(entity)
+	if marshalErr != nil {
+		return SerializationFailedError{EntityType: gDAO.entityType, Cause: marshalErr}
+	}
+
+	return uow.queueGuarded("RegisterSaveIfAbsent", unitOp{
+		key:   gDAO.makeKey(entity.EntityID()),
+		value: data,
+		guard: &unitGuard{entityType: gDAO.entityType, id: entity.EntityID(), condition: guardConditionAbsent},
+	})
+}
+
+// RegisterCompareAndSwap queues a save of next that applies only while the
+// record stored under its ID still equals expected (their marshaled bytes,
+// as GenericDAO.CompareAndSwap compares them). expected and next must share
+// a non-zero EntityID. When the condition fails, Commit writes nothing and
+// returns *GuardRefusedError.
+func RegisterCompareAndSwap[E Entity](uow *UnitOfWork, dao GenericDAO[E], expected, next E) error {
+	if uow.closed.Load() {
+		return UnitOfWorkClosedError{Op: "RegisterCompareAndSwap"}
+	}
+	if expected.EntityID() != next.EntityID() {
+		return InvalidEntityIDError{
+			EntityType: dao.EntityType(),
+			Reason:     "RegisterCompareAndSwap requires expected and next to share an EntityID",
+		}
+	}
+	if next.EntityID() == 0 {
+		return InvalidEntityIDError{EntityType: dao.EntityType(), Reason: "cannot RegisterCompareAndSwap entity with ID 0"}
+	}
+
+	gDAO, err := extractGenericDAO(dao)
+	if err != nil {
+		return err
+	}
+
+	expectedData, marshalErr := gDAO.codec.Marshal(expected)
+	if marshalErr != nil {
+		return SerializationFailedError{EntityType: gDAO.entityType, Cause: marshalErr}
+	}
+	nextData, marshalErr := gDAO.codec.Marshal(next)
+	if marshalErr != nil {
+		return SerializationFailedError{EntityType: gDAO.entityType, Cause: marshalErr}
+	}
+
+	return uow.queueGuarded("RegisterCompareAndSwap", unitOp{
+		key:   gDAO.makeKey(next.EntityID()),
+		value: nextData,
+		guard: &unitGuard{
+			entityType: gDAO.entityType,
+			id:         next.EntityID(),
+			condition:  guardConditionMatches,
+			expected:   expectedData,
+		},
+	})
+}
+
+// RegisterDeleteIfMatch queues a delete of entity that applies only while
+// the record stored under its ID still equals entity (their marshaled
+// bytes, as GenericDAO.DeleteIfMatch compares them). When the condition
+// fails, Commit writes nothing and returns *GuardRefusedError.
+func RegisterDeleteIfMatch[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error {
+	if uow.closed.Load() {
+		return UnitOfWorkClosedError{Op: "RegisterDeleteIfMatch"}
+	}
+	if entity.EntityID() == 0 {
+		return InvalidEntityIDError{EntityType: dao.EntityType(), Reason: "cannot RegisterDeleteIfMatch entity with ID 0"}
+	}
+
+	gDAO, err := extractGenericDAO(dao)
+	if err != nil {
+		return err
+	}
+
+	expectedData, marshalErr := gDAO.codec.Marshal(entity)
+	if marshalErr != nil {
+		return SerializationFailedError{EntityType: gDAO.entityType, Cause: marshalErr}
+	}
+
+	return uow.queueGuarded("RegisterDeleteIfMatch", unitOp{
+		key:      gDAO.makeKey(entity.EntityID()),
+		isDelete: true,
+		guard: &unitGuard{
+			entityType: gDAO.entityType,
+			id:         entity.EntityID(),
+			condition:  guardConditionMatches,
+			expected:   expectedData,
+		},
+	})
+}
+
+// queueGuarded queues op, which carries a condition, and records its key so
+// that any later operation on the same key is refused at registration.
+func (uow *UnitOfWork) queueGuarded(op string, uop unitOp) error {
+	if err := uow.refuseGuardedKey(op, uop.guard.entityType, uop.guard.id, uop.key); err != nil {
+		return err
+	}
+	if uow.guarded == nil {
+		uow.guarded = make(map[string]struct{})
+	}
+	uow.guarded[uop.key] = struct{}{}
+	uow.ops = append(uow.ops, uop)
+	return nil
+}
+
+// refuseGuardedKey refuses a second operation on a key that already carries
+// a condition: the condition is evaluated against the record stored before
+// the batch, so a later write to the same key in the same batch would make
+// it say something other than what the caller registered.
+func (uow *UnitOfWork) refuseGuardedKey(op, entityType string, id uint64, key string) error {
+	if _, guarded := uow.guarded[key]; !guarded {
+		return nil
+	}
+	return InvalidConditionError{
+		Reason: fmt.Sprintf("%s: %s %d already carries a condition in this unit of work", op, entityType, id),
+	}
 }
 
 // Commit applies all queued operations to the underlying KVStore as ONE
@@ -244,7 +419,11 @@ func RegisterDelete[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) erro
 // DIFFERENT one (guarded on absence too, so the server's own evaluation --
 // not this read -- is what refuses it). Every OTHER queued operation
 // (a non-deterministic save, a delete) carries no guard and is applied
-// unconditionally within the same atomic proposal. If the batch is refused
+// unconditionally within the same atomic proposal -- except one queued by
+// RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch,
+// whose own condition the store evaluates in that same proposal. If any
+// such condition fails, Commit returns *GuardRefusedError and NOTHING in
+// the batch applies. If the batch is refused
 // because of a confirmed collision, Commit returns *IDCollisionError and
 // NOTHING in the batch applies -- not even the operations that carried no
 // guard of their own.
@@ -302,6 +481,10 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 
 	for i, op := range ops {
 		writes[i] = kvstore.KV{Key: op.key, Value: op.value, Delete: op.isDelete}
+		if op.guard != nil {
+			guards = append(guards, kvstore.Guard{Key: op.key, Value: op.guard.expected})
+			continue
+		}
 		if op.deterministic == nil {
 			continue
 		}
@@ -350,6 +533,9 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 		if collisionErr := detectDeterministicCollision(ctx, store, ops); collisionErr != nil {
 			return collisionErr
 		}
+		if refusal := detectGuardRefusal(ctx, store, ops); refusal != nil {
+			return refusal
+		}
 		// Refused by contention alone (a concurrent writer winning the race
 		// on what would otherwise have been a same-key update, or a create
 		// whose absence guard lost to a concurrent create) -- not a
@@ -383,6 +569,43 @@ func detectDeterministicCollision(ctx context.Context, store kvstore.KVStore, op
 		}
 	}
 	return nil
+}
+
+
+// detectGuardRefusal runs after a refused batch that carried at least one
+// RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch
+// condition, and returns the *GuardRefusedError Commit reports for it, or
+// nil when the batch carried no such condition. Like
+// detectDeterministicCollision it is best-effort: the refusal is already
+// final, and the read only decides which condition to name. When no read
+// shows a condition failing (a concurrent writer has since restored the
+// record, or a read failed), the error names none.
+func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp) error {
+	carried := false
+	for _, op := range ops {
+		if op.guard == nil {
+			continue
+		}
+		carried = true
+		data, err := store.Get(ctx, op.key)
+		if err != nil && !isNotFoundError(err) {
+			continue
+		}
+		if err != nil {
+			data = nil
+		}
+		held := data == nil
+		if op.guard.expected != nil {
+			held = data != nil && bytes.Equal(data, op.guard.expected)
+		}
+		if !held {
+			return &GuardRefusedError{EntityType: op.guard.entityType, ID: op.guard.id, Condition: op.guard.condition}
+		}
+	}
+	if !carried {
+		return nil
+	}
+	return &GuardRefusedError{}
 }
 
 // Rollback discards all queued operations without applying them.
