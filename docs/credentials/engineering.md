@@ -72,9 +72,14 @@ after activation. A service `ForTenant` derives shares its parent's gate.
 
 The same gate activates the credential lifecycle (`pkg/credentials/softdelete.go`):
 until it reports true, `SoftDeleteCredential`, `UndeleteCredential`,
-`DestroyCredentialVersions` and `SetCredentialMetadata` write nothing and return
-`*LifecycleInactiveError` (matched by `ErrLifecycleInactive`), because a member
-that does not read the sealed format does not read lifecycle metadata either.
+`DestroyCredentialVersions` and `SetCredentialMetadata` return
+`*LifecycleInactiveError` (matched by `ErrLifecycleInactive`) and write no
+lifecycle metadata of their own, because a member that does not read the sealed
+format does not read lifecycle metadata either. The refusal is not free of
+writes: each operation first runs the store's one-time migration
+(`ensureMigrated`, `pkg/credentials/migrate.go`: the layout move, then under the
+`barrier` strategy the move of legacy entries), so a refused call may follow the
+writes of a migration that was still pending.
 These operations, and `DescribeCredential`, also require the `barrier` strategy;
 under `manual` they return `ErrStrategyNotSupported`.
 
