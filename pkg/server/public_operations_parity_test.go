@@ -26,6 +26,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,9 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	qrdbpb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
@@ -84,10 +88,42 @@ func (m publicOpsModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
 	})
 }
 
+var publicOpsDescriptorOnce sync.Once
+
+// registerPublicOpsDescriptor registers, once per process, the service's
+// descriptor in the global protobuf registry, where every transport that
+// derives a module's surface (REST routes, MCP tools) reads it.
+func registerPublicOpsDescriptor() {
+	publicOpsDescriptorOnce.Do(func() {
+		svc := &descriptorpb.ServiceDescriptorProto{Name: proto.String("PublicOpsService")}
+		for _, verb := range publicOpsVerbs {
+			svc.Method = append(svc.Method, &descriptorpb.MethodDescriptorProto{
+				Name:       proto.String(verb),
+				InputType:  proto.String(".google.protobuf.Empty"),
+				OutputType: proto.String(".google.protobuf.Empty"),
+			})
+		}
+		fd, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
+			Name:       proto.String("testmodule/v1/public_ops_test.proto"),
+			Package:    proto.String("testmodule.v1"),
+			Syntax:     proto.String("proto3"),
+			Dependency: []string{"google/protobuf/empty.proto"},
+			Service:    []*descriptorpb.ServiceDescriptorProto{svc},
+		}, protoregistry.GlobalFiles)
+		if err != nil {
+			panic(err)
+		}
+		if err := protoregistry.GlobalFiles.RegisterFile(fd); err != nil {
+			panic(err)
+		}
+	})
+}
+
 // desc builds the service with one unary Empty -> Empty method per verb. Its
 // handlers run the server's interceptor chain the way generated code does,
 // so the gRPC auth interceptor sees every call.
 func (m publicOpsModule) desc() *grpc.ServiceDesc {
+	registerPublicOpsDescriptor()
 	methods := make([]grpc.MethodDesc, 0, len(publicOpsVerbs))
 	for _, verb := range publicOpsVerbs {
 		fullMethod := "/" + publicOpsService + "/" + verb

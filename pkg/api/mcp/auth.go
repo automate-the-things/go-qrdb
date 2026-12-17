@@ -607,10 +607,44 @@ func (s *Server) registerPublicTools() error {
 			if s.mcpSrv.GetTool(name) == nil {
 				return &UnknownPublicToolError{Tool: name}
 			}
+			if err := refuseLegacyPublicConflict(m, name); err != nil {
+				return err
+			}
 			if err := s.toolPerms.RegisterPublic(name); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// legacyMCPToolPermissioner is the method set of the removed
+// apimodule.MCPToolPermissioner. A module written against it still
+// compiles, and its table is no longer a source of grants: a tool's
+// permission comes only from the descriptor of the method it is derived
+// from. The table is still read for one thing during the migration: a tool
+// it maps to a permission that reaches data was refused as public before
+// the table was removed, and it stays refused, so dropping the table never
+// opens a protected tool to anonymous calls.
+type legacyMCPToolPermissioner interface {
+	MCPToolPermissions() map[string]permission.Permission
+}
+
+// refuseLegacyPublicConflict refuses a tool module m declares public that
+// its legacy MCPToolPermissions table maps to a permission no public tool
+// may carry, with the *middleware.PublicMCPToolRefusedError the table's
+// grant would have drawn. The check runs on a scratch registry, so the
+// legacy permission is never granted on the server.
+func refuseLegacyPublicConflict(m apimodule.ServiceModule, tool string) error {
+	legacy, ok := m.(legacyMCPToolPermissioner)
+	if !ok {
+		return nil
+	}
+	perm, mapped := legacy.MCPToolPermissions()[tool]
+	if !mapped {
+		return nil
+	}
+	scratch := authmw.NewMCPToolRegistry()
+	scratch.Register(tool, perm)
+	return scratch.RegisterPublic(tool)
 }
