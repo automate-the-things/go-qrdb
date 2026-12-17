@@ -155,7 +155,8 @@ func (e *Evaluator) Admission() NodeAdmission { return e.admission }
 
 // Admit returns nil when member may serve tenantID, and a *NodeRefusedError
 // when it may not. A tenant with no policy keeps today's placement, on nodes
-// the NodeAdmission admits when that seam is set. A tenant with a policy is
+// the NodeAdmission admits when that seam is set, and needs no member
+// identity when that seam is not set. A tenant with a policy is
 // served by a node in its named set, or whose attested attributes match its
 // selector and hold every spread key; with RequireAttestation, only while the
 // NodeAdmission admits it. A seam that is missing where the policy needs it,
@@ -163,9 +164,6 @@ func (e *Evaluator) Admission() NodeAdmission { return e.admission }
 func (e *Evaluator) Admit(ctx context.Context, tenantID string, member Member) error {
 	refuse := func(reason RefusalReason, detail string, err error) error {
 		return &NodeRefusedError{Tenant: tenantID, Node: member.name(), Reason: reason, Detail: detail, Err: err}
-	}
-	if member.Identity == "" {
-		return refuse(ReasonNoIdentity, "", nil)
 	}
 	var (
 		p     Policy
@@ -176,6 +174,13 @@ func (e *Evaluator) Admit(ctx context.Context, tenantID string, member Member) e
 		if p, found, err = e.policies.Current(ctx, tenantID); err != nil {
 			return refuse(ReasonPolicyUnreadable, "", err)
 		}
+	}
+	// A policy names member identities and the NodeAdmission answers by one,
+	// so a member with no identity is refused only where one of them asks: a
+	// transport-less host with no policy and no admission seam keeps today's
+	// placement.
+	if member.Identity == "" && (found || e.admission != nil) {
+		return refuse(ReasonNoIdentity, "", nil)
 	}
 	if found {
 		if err := e.admitByPolicy(ctx, p, member.Identity, refuse); err != nil {
