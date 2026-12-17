@@ -103,6 +103,11 @@ const (
 // ErrNodeRefused is matched (errors.Is) by every *NodeRefusedError.
 var ErrNodeRefused = errors.New("placementpolicy: node refused")
 
+// ErrNoPolicySource is the error of the ReasonPolicyUnreadable refusal of an
+// Evaluator built with no PolicySource: it cannot tell a tenant with no policy
+// from one whose policy excludes the node, so it admits no node.
+var ErrNoPolicySource = errors.New("placementpolicy: no policy source is set")
+
 // NodeRefusedError is Admit's refusal: the tenant, the node and why.
 type NodeRefusedError struct {
 	Tenant string
@@ -141,7 +146,9 @@ type Evaluator struct {
 
 // NewEvaluator returns an Evaluator over the tenants' policies. attributes
 // and admission are the composer's seams; nil is a seam not set, which
-// refuses every node a policy needs it for.
+// refuses every node a policy needs it for. policies is required: an
+// Evaluator with a nil one refuses every node with ReasonPolicyUnreadable
+// (ErrNoPolicySource), never treating the tenant as having no policy.
 func NewEvaluator(policies PolicySource, attributes NodeAttributeSource, admission NodeAdmission) *Evaluator {
 	return &Evaluator{policies: policies, attributes: attributes, admission: admission}
 }
@@ -165,15 +172,14 @@ func (e *Evaluator) Admit(ctx context.Context, tenantID string, member Member) e
 	refuse := func(reason RefusalReason, detail string, err error) error {
 		return &NodeRefusedError{Tenant: tenantID, Node: member.name(), Reason: reason, Detail: detail, Err: err}
 	}
-	var (
-		p     Policy
-		found bool
-	)
-	if e.policies != nil {
-		var err error
-		if p, found, err = e.policies.Current(ctx, tenantID); err != nil {
-			return refuse(ReasonPolicyUnreadable, "", err)
-		}
+	// Without a source the tenant's policy is unknown, not absent: refusing
+	// keeps a stored policy from being bypassed.
+	if e.policies == nil {
+		return refuse(ReasonPolicyUnreadable, "", ErrNoPolicySource)
+	}
+	p, found, err := e.policies.Current(ctx, tenantID)
+	if err != nil {
+		return refuse(ReasonPolicyUnreadable, "", err)
 	}
 	// A policy names member identities and the NodeAdmission answers by one,
 	// so a member with no identity is refused only where one of them asks: a
