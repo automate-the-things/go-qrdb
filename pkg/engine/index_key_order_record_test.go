@@ -35,9 +35,10 @@ func keyOrderRecordMarked(eng *MVCCEngine) bool {
 
 // TestMVCCEngine_EarlierFormKeyOrderKeepsMainRules (go-qrdb#2633): a
 // key-order create of the earlier form, applied by the new code, gives what
-// the apply before KeyOrderRecord gives: without the catalog flag the index
-// is still built in the ordered encoding, and a re-create without the key
-// order rebuilds it in the raw encoding. Neither marks the index.
+// the apply before KeyOrderRecord gives: without the catalog flag the key
+// order is suppressed and the index is built in the raw encoding, with it
+// the index is upgraded to the ordered encoding, and a re-create without the
+// key order then changes nothing. None of them marks the index.
 func TestMVCCEngine_EarlierFormKeyOrderKeepsMainRules(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -50,9 +51,11 @@ func TestMVCCEngine_EarlierFormKeyOrderKeepsMainRules(t *testing.T) {
 	}
 
 	apply(uncataloguedCreate(t, 1, protocol.IndexCreateOptions{KeyOrder: true}))
-	wantTextEncoding(t, eng, index.TextEncodingVersion)
-	apply(catalogCreate(t, 2, protocol.IndexCreateOptions{}))
 	wantTextEncoding(t, eng, 0)
+	apply(catalogCreate(t, 2, protocol.IndexCreateOptions{KeyOrder: true}))
+	wantTextEncoding(t, eng, index.TextEncodingVersion)
+	apply(catalogCreate(t, 3, protocol.IndexCreateOptions{}))
+	wantTextEncoding(t, eng, index.TextEncodingVersion)
 	if keyOrderRecordMarked(eng) {
 		t.Fatal("an earlier-form create marked the index as built by the revised form")
 	}

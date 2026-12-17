@@ -35,8 +35,10 @@ func catalogRecorded(t *testing.T, s *PebbleStateMachine) bool {
 // create carrying it backfills from committed storage, as before the flag,
 // so a record staged earlier in the same Update is not indexed, and it
 // records no definition, so the index does not come back on reopen. A
-// value-type change from an ordered text index to numeric, which keeps the
-// flag (engine.IndexKeepTextEncoding), removes the text definition's record.
+// value-type change from an ordered text index to numeric of the revised
+// form removes the text definition's record; one without the flag keeps the
+// key order (indexdef.KeepTextEncoding) and records the numeric definition,
+// as the apply before the flag does.
 func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 	numeric := protocol.IndexCreateOptions{Numeric: true, KeyOrder: true, KeyOrderRecord: true}
 
@@ -76,9 +78,27 @@ func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 		if !catalogRecorded(t, s) {
 			t.Fatal("ordered text create recorded no catalog definition")
 		}
-		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(2, "n", protocol.IndexCreateOptions{Numeric: true})})
+		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(2, "n", numeric)})
 		if catalogRecorded(t, s) {
-			t.Error("numeric rebuild kept the text definition's catalog record")
+			t.Error("revised numeric rebuild kept the text definition's catalog record")
+		}
+	})
+
+	t.Run("text to numeric without the flag", func(t *testing.T) {
+		s := openExtendedStore(t)
+		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})})
+		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(2, "n", protocol.IndexCreateOptions{Numeric: true})})
+		v, closer, err := s.db.Get(index.CatalogKey("by_n"))
+		if err != nil {
+			t.Fatalf("numeric rebuild without the flag left no catalog record: %v", err)
+		}
+		_, _, opts, err := protocol.DecodeIndexCreateOpts(v)
+		_ = closer.Close()
+		if err != nil {
+			t.Fatalf("DecodeIndexCreateOpts: %v", err)
+		}
+		if !opts.Numeric || opts.KeyOrderRecord {
+			t.Errorf("catalog record %+v, want the numeric definition without KeyOrderRecord", opts)
 		}
 	})
 }

@@ -152,10 +152,10 @@ func (g *keyOrderRecordGroup) createThroughService() protocol.IndexCreateOptions
 // with index-key-order and the index catalog active, a group in which one
 // member ignores IndexCreateFlagKeyOrderRecord is proposed creates of the
 // earlier form only, and the new apply and the earlier one end every create
-// with equal state -- the earlier form's ordered build, no catalog record, and
-// a re-create without the key order back to the raw encoding. Once every
-// member knows the flag the next create carries it, and every member records
-// the definition.
+// with equal state -- the earlier form's ordered build with its catalog
+// record, and a re-create without the key order that changes nothing. Once
+// every member knows the flag the next create carries it, and every member
+// records the definition.
 func TestPebbleStateMachine_KeyOrderRecord_MixedVersionGroup(t *testing.T) {
 	g := newKeyOrderRecordGroup(t, false, false, true)
 
@@ -163,13 +163,13 @@ func TestPebbleStateMachine_KeyOrderRecord_MixedVersionGroup(t *testing.T) {
 	if !proposed.KeyOrder || !proposed.Catalog || proposed.KeyOrderRecord {
 		t.Fatalf("proposed %+v while a member ignores the flag, want KeyOrder and Catalog without KeyOrderRecord", proposed)
 	}
-	g.wantMembers(index.TextEncodingVersion, false, "an earlier-form ordered create")
+	g.wantMembers(index.TextEncodingVersion, true, "an earlier-form ordered create")
 
 	g.apply(mustEncode(protocol.EncodeIndexCreateOpts("by_n", "n", protocol.IndexCreateOptions{Catalog: true})))
-	g.wantMembers(0, false, "an earlier-form create without the key order")
+	g.wantMembers(index.TextEncodingVersion, true, "an earlier-form create without the key order")
 
 	g.createThroughService()
-	g.wantMembers(index.TextEncodingVersion, false, "an earlier-form ordered create again")
+	g.wantMembers(index.TextEncodingVersion, true, "an earlier-form ordered create again")
 
 	// The first create of the revised form over the earlier-form index
 	// rebuilds it and records its definition on every member.
@@ -200,29 +200,28 @@ func snapshotInto(t *testing.T, src, dst *PebbleStateMachine) {
 // TestPebbleStateMachine_KeyOrderRecord_MixedVersionSnapshot (go-qrdb#2633):
 // a member of the new apply and one of the earlier apply that each built
 // by_n from an earlier-form ordered create recover from each other's snapshot
-// with equal state: the new restore keeps the unrecorded ordered instance an
-// earlier-form create built, as the earlier restore does, and withdraws
-// nothing.
+// with equal state: both restore the index from the catalog record the
+// earlier-form create wrote.
 func TestPebbleStateMachine_KeyOrderRecord_MixedVersionSnapshot(t *testing.T) {
 	g := newKeyOrderRecordGroup(t, false, true)
 	if proposed := g.createThroughService(); proposed.KeyOrderRecord {
 		t.Fatalf("proposed %+v while a member ignores the flag, want no KeyOrderRecord", proposed)
 	}
-	g.wantMembers(index.TextEncodingVersion, false, "before the snapshot")
+	g.wantMembers(index.TextEncodingVersion, true, "before the snapshot")
 
 	snapshotInto(t, g.members[1], g.members[0])
-	g.wantMembers(index.TextEncodingVersion, false, "the new member recovered from the earlier member's snapshot")
+	g.wantMembers(index.TextEncodingVersion, true, "the new member recovered from the earlier member's snapshot")
 
 	snapshotInto(t, g.members[0], g.members[1])
-	g.wantMembers(index.TextEncodingVersion, false, "the earlier member recovered from the new member's snapshot")
+	g.wantMembers(index.TextEncodingVersion, true, "the earlier member recovered from the new member's snapshot")
 }
 
 // TestPebbleStateMachine_KeyOrderEarlierFormKeepsMainRules (go-qrdb#2633): a
 // key-order create of the earlier form, applied by the new code, gives what
-// the apply before the flag gives -- an ordered build with no catalog record,
-// and a re-create without the key order rebuilt in the raw encoding -- while
-// the revised form records its definition and keeps an ordered index
-// ordered.
+// the apply before the flag gives -- an upgrade of a raw index to the ordered
+// encoding with its catalog record, and a re-create without the key order
+// that changes nothing -- and the first revised-form create over that index
+// rebuilds and records it, after which neither form changes it.
 func TestPebbleStateMachine_KeyOrderEarlierFormKeepsMainRules(t *testing.T) {
 	s := openExtendedStore(t)
 	applyExtEntries(t, s, keyOrderPuts(t, 1))
@@ -245,13 +244,18 @@ func TestPebbleStateMachine_KeyOrderEarlierFormKeepsMainRules(t *testing.T) {
 		}
 	}
 
-	create(protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
-	want(index.TextEncodingVersion, false, "an earlier-form ordered create")
 	create(protocol.IndexCreateOptions{Catalog: true})
-	want(0, false, "an earlier-form re-create without the key order")
+	want(0, false, "a raw create")
+	create(protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
+	want(index.TextEncodingVersion, true, "an earlier-form ordered create over the raw index")
+	create(protocol.IndexCreateOptions{Catalog: true})
+	want(index.TextEncodingVersion, true, "an earlier-form re-create without the key order")
 
 	create(protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true})
-	want(index.TextEncodingVersion, true, "a revised-form ordered create over the raw index")
+	want(index.TextEncodingVersion, true, "a revised-form ordered create over the earlier-form index")
+	if !s.indexKeyOrderRecord["by_n"] {
+		t.Error("the revised-form create over the earlier-form index left it unmarked")
+	}
 	create(protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true})
 	want(index.TextEncodingVersion, true, "the revised-form create again")
 	create(protocol.IndexCreateOptions{Catalog: true})

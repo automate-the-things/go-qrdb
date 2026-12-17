@@ -3373,6 +3373,15 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		return sm.Result{}, nil, err
 	}
 
+	// A value-ordered create writes entries a fresh engine can read only
+	// through the definition the index catalog records, so the key-order flag
+	// takes effect only on a create that also records it (opts.Catalog): the
+	// definition and the rebuilt entries then commit together, in the apply
+	// batch. Without the catalog flag the create builds at the raw encoding,
+	// as one before the key-order flag did (go-qrdb#2601).
+	if opts.KeyOrder && !opts.Catalog {
+		opts.KeyOrder = false
+	}
 	// record is the catalog record of the definition this create applies:
 	// the payload itself, unless the definition applied differs from the
 	// command (an encoding-only rebuild keeps the existing definition, a
@@ -3389,28 +3398,12 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 
 	e.indexMu.Lock()
 	existing, exists := e.indexes[name]
-	// A create carrying KeyOrderRecord, or one over an index such a create
-	// built, applies the revised rules below; any other create applies the
-	// rules every member applied before the flag, so a member that predates
-	// it reaches the same state.
-	revised := opts.KeyOrderRecord || (exists && e.indexKeyOrderRecord[name])
-	if revised {
-		// A value-ordered create writes entries a fresh engine can read only
-		// through the definition the index catalog records, so the key-order
-		// flag takes effect only on a create that also records it
-		// (opts.Catalog): the definition and the rebuilt entries then commit
-		// together, in the apply batch. Without the catalog flag the create
-		// builds at the raw encoding (go-qrdb#2601).
-		if opts.KeyOrder && !opts.Catalog {
-			opts.KeyOrder = false
-		}
-		// The catalog record carries the flag, so an engine that restores
-		// the index knows the revised form built it.
-		if !opts.KeyOrderRecord {
-			opts.KeyOrderRecord = true
-			redefined = true
-		}
-	}
+	// A create carrying KeyOrderRecord applies the revised rules below; a
+	// create without it applies the rules every member applied before the
+	// flag, whatever index it applies over, so a member that predates the
+	// flag reaches the same state. The catalog record carries the flag, so
+	// an engine that restores the index knows the revised form built it.
+	revised := opts.KeyOrderRecord
 	// The shard's index cap is checked here, against the index set the create
 	// applies over, so it holds across replicas: a check in the service ahead
 	// of the proposal let two nodes each admit the last slot.
@@ -3438,44 +3431,36 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		// Under the rules from before KeyOrderRecord, a command asking for
-		// another text encoding (IndexTextEncodingChanged, either way)
-		// rebuilds the index from its records at the command's definition,
-		// as a value-type change does. Under the revised rules, a command
-		// asking for the ordered text encoding over an index stored at an
-		// older one (indexdef.TextEncodingUpgrade) rebuilds the index from
-		// its records, keeping its definition (indexdef.RebuildOptions), and
-		// any other rebuild keeps an ordered index ordered
+		// A command asking for the ordered text encoding over an index stored
+		// at an older one (indexdef.TextEncodingUpgrade) rebuilds the index
+		// from its records, keeping its definition (indexdef.RebuildOptions).
+		// Any other rebuild keeps an ordered index ordered
 		// (indexdef.KeepTextEncoding).
 		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
-		if !revised && sameDefinition && !IndexTextEncodingChanged(existing, opts) {
-			e.indexMu.Unlock()
-			return sm.Result{Value: 1}, nil, nil
-		}
-		// The first revised create over an index an earlier-form create
+		// The first revised create over an index a create without the flag
 		// built rebuilds it as an upgrade does, so the index is recorded and
 		// marked; a revised create over a marked index of its definition and
 		// encoding changes nothing.
-		adopt := hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
-		if revised && sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
+		adopt := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
+		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
 		}
-		if revised && sameDefinition {
+		if sameDefinition {
 			fieldName = e.indexFields[name]
 			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
 			redefined = true
-		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); revised && kept.KeyOrder != opts.KeyOrder {
-			// The rebuild keeps the ordered encoding, and ordered entries
-			// are read back only through the definition the catalog
-			// records, so the rebuilt definition is recorded with them in
-			// the batch even when the command (a create delayed past a
-			// flagged one) does not carry the catalog flag. Otherwise the
-			// branch below would delete the old record and store none, and
-			// a reopened engine or a snapshot recovery would lose the index
-			// and any unique constraint it enforces.
+		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+			// The rebuild keeps the ordered encoding. Under the revised rules
+			// ordered entries are read back only through the definition the
+			// catalog records, so the rebuilt definition is recorded with
+			// them in the batch even when the command does not carry the
+			// catalog flag; a create without the flag applies what every
+			// member applied before it.
 			opts = kept
-			opts.Catalog = true
+			if revised {
+				opts.Catalog = true
+			}
 			redefined = true
 		}
 		// A different value type (see IndexCreateValueType) or key scope
