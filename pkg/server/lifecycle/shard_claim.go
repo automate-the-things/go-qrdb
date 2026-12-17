@@ -17,6 +17,7 @@ package lifecycle
 import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -47,6 +48,34 @@ func newShardClaimer(store kvstore.KVStore, host service.Host) (*shard.Claimer, 
 		return nil, &ShardClaimerError{Err: err}
 	}
 	return claimer, nil
+}
+
+
+// isolatedTenantRequired is the tenant service's isolated-tenant admission
+// (tenant.WithPerNodeBarrierKeysGate): perNodeKeys, and on a host whose
+// groups can hold other binaries, cluster-shard-ids too. An isolated tenant's
+// home store is a Raft group whose shard ID is claimed cluster-wide
+// (newShardClaimer), so a create admitted before the feature is active would
+// commit its record and then be refused at the claim, leaving an undo to
+// clean up (#2624). Checked before the record is written, the create is
+// refused with the same typed error and nothing to undo. A host that gates
+// nothing claims at once, so only perNodeKeys applies.
+func isolatedTenantRequired(host service.Host, perNodeKeys func() error) func() error {
+	gated, ok := host.(service.FeatureGatedHost)
+	if !ok {
+		return perNodeKeys
+	}
+	return func() error {
+		if perNodeKeys != nil {
+			if err := perNodeKeys(); err != nil {
+				return err
+			}
+		}
+		if !gated.FeatureEnabled(shard.ShardKV, featuregate.ClusterShardIDs) {
+			return &feature.NotActiveError{Feature: featuregate.ClusterShardIDs}
+		}
+		return nil
+	}
 }
 
 // newClusterMigStore builds the cluster-migration coordination store over the

@@ -77,3 +77,42 @@ func TestNewShardClaimer_OtherFeaturesDoNotActivateClaims(t *testing.T) {
 		t.Fatalf("claim with only guarded-writes active = %v, want *feature.NotActiveError", err)
 	}
 }
+
+
+// An isolated tenant is admitted only once its home group's shard ID can be
+// claimed (#2624): on a gated host the admission refuses with
+// cluster-shard-ids until it is active, after per-node-barrier-keys, so the
+// create is refused before its record is written. A host that gates nothing
+// keeps the per-node-barrier-keys check alone.
+func TestIsolatedTenantRequired_WaitsForClusterShardIDs(t *testing.T) {
+	keysErr := &feature.NotActiveError{Feature: featuregate.PerNodeBarrierKeys}
+	keysActive := false
+	perNodeKeys := func() error {
+		if keysActive {
+			return nil
+		}
+		return keysErr
+	}
+	host := gatedHost{enabled: map[feature.Feature]bool{}}
+	required := isolatedTenantRequired(host, perNodeKeys)
+
+	if err := required(); err != keysErr {
+		t.Fatalf("admission with neither feature = %v, want the per-node-barrier-keys refusal", err)
+	}
+	keysActive = true
+	var inactive *feature.NotActiveError
+	if err := required(); !errors.As(err, &inactive) || inactive.Feature != featuregate.ClusterShardIDs {
+		t.Fatalf("admission before cluster-shard-ids = %v, want *feature.NotActiveError{cluster-shard-ids}", err)
+	}
+	host.enabled[featuregate.ClusterShardIDs] = true
+	if err := required(); err != nil {
+		t.Fatalf("admission with both features active = %v", err)
+	}
+
+	if err := isolatedTenantRequired(host, nil)(); err != nil {
+		t.Fatalf("gated admission with no per-node check = %v", err)
+	}
+	if got := isolatedTenantRequired(nil, nil); got != nil {
+		t.Fatal("a host that gates nothing gained an admission check")
+	}
+}
