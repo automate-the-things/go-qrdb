@@ -76,7 +76,7 @@ type LocalHomes struct {
 	// tenant ID. The handle resolves the tenant's current barrier and open
 	// home at each operation, so it survives a seal, an unseal and a
 	// barrier replaced by a migration.
-	handles sync.Map // map[string]*admittedHomeStore
+	handles sync.Map // map[string]homeHandle
 }
 
 // Compile-time interface check.
@@ -121,17 +121,28 @@ func (h *LocalHomes) EnsureHome(ctx context.Context, tenantID string) error {
 // barrier the registry replaced (a recycle, a restore, a migration) is
 // served through the home opened over the new one.
 func (h *LocalHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVStore, error) {
-	if _, err := h.registry.GetTenant(tenantID); err != nil {
+	tb, err := h.registry.GetTenant(tenantID)
+	if err != nil {
 		return nil, err
 	}
+	// The handle is matched on the barrier instance: a reused id (an undone
+	// create made again) gets a store of its own, never the one handed out
+	// over the barrier the undo closed.
 	if cached, ok := h.handles.Load(tenantID); ok {
-		if store, ok := cached.(*admittedHomeStore); ok {
-			return store, nil
+		if hd, ok := cached.(homeHandle); ok && hd.barrier == tb {
+			return hd.store, nil
 		}
 	}
-	actual, _ := h.handles.LoadOrStore(tenantID, &admittedHomeStore{homes: h, tenantID: tenantID})
-	store, _ := actual.(*admittedHomeStore)
-	return store, nil
+	hd := homeHandle{barrier: tb, store: &admittedHomeStore{homes: h, tenantID: tenantID}}
+	h.handles.Store(tenantID, hd)
+	return hd.store, nil
+}
+
+// homeHandle is the store HomeStore handed out for a tenant, with the
+// barrier it was handed out over.
+type homeHandle struct {
+	barrier *seal.TenantBarrier
+	store   *admittedHomeStore
 }
 
 // home returns tenantID's open home store over the barrier the registry

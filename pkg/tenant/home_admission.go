@@ -134,11 +134,11 @@ func (s *admittedHomeStore) Exists(ctx context.Context, key string) (bool, error
 // RegisterEntityIndexes implements kvstore.KVStore. It reads and writes no
 // record, so it needs no admission.
 func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
-	home, err := s.homes.home(context.Background(), s.tenantID)
-	if err != nil {
-		return err
-	}
-	return home.RegisterEntityIndexes(entityType, indexes)
+	// The home keeps its index catalog in its own store, so registering is
+	// a write and is admitted like one.
+	return admittedErr(context.Background(), s, func(inner HomeKVStore) error {
+		return inner.RegisterEntityIndexes(entityType, indexes)
+	})
 }
 
 // QueryIndex implements kvstore.KVStore.

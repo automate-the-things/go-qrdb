@@ -137,11 +137,11 @@ func homeStoreOpsWithContext(ctx context.Context, t *testing.T, store kvstore.KV
 	}
 }
 
-// indexOps are the homeStoreOps the barrier store refuses as unsupported
-// once admitted, which is its answer and not the admission's.
-var indexOps = map[string]bool{
-	"QueryIndex": true, "ScanIndex": true, "QueryCompoundIndex": true, "ScanCompoundIndex": true,
-}
+// compoundIndexOps are the homeStoreOps this package's in-memory test home
+// answers as unsupported once admitted (kvstore.MemoryKVStore keeps no
+// compound indexes): that is the home's answer, not the admission's. The
+// standalone engine's own indexes are covered in pkg/server/lifecycle.
+var compoundIndexOps = map[string]bool{"QueryCompoundIndex": true, "ScanCompoundIndex": true}
 
 // A refused admission refuses every data operation with its own error,
 // unchanged, and nothing reaches the barrier.
@@ -186,17 +186,28 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 	admission := &countingAdmission{}
 	f, store := admittedHomeFixture(t, admission)
 
+	// The index the index operations name, registered under one admission.
+	if err := store.RegisterEntityIndexes("users", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes admitted: %v", err)
+	}
 	ops := homeStoreOps(t, store)
 	for _, name := range []string{"Put", "Get", "Exists", "List", "Scan", "PutIfAbsent", "CompareAndSwap",
 		"CompareAndDelete", "Delete", "PutAllIfUnchanged", "PutAllIfAllUnchanged",
 		"QueryIndex", "ScanIndex", "QueryCompoundIndex", "ScanCompoundIndex"} {
-		if err := ops[name](); err != nil {
+		err := ops[name]()
+		if compoundIndexOps[name] {
+			if !errors.Is(err, kvstore.ErrIndexUnsupported) {
+				t.Errorf("%s admitted = %v, want the test home's kvstore.ErrIndexUnsupported", name, err)
+			}
+			continue
+		}
+		if err != nil {
 			t.Errorf("%s admitted = %v, want success", name, err)
 		}
 	}
 	admitted, released, inflight := admission.counts()
-	if admitted != len(ops) || released != admitted || inflight != 0 {
-		t.Fatalf("admitted %d, released %d, in flight %d; want %d, %d, 0", admitted, released, inflight, len(ops), len(ops))
+	if want := len(ops) + 1; admitted != want || released != admitted || inflight != 0 {
+		t.Fatalf("admitted %d, released %d, in flight %d; want %d, %d, 0 (one per operation and the registration)", admitted, released, inflight, want, want)
 	}
 	home := tenantHome(t, f, "vault")
 	ctx := context.Background()
