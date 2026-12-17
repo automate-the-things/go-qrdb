@@ -267,3 +267,18 @@ func (e *UnenforcedMethodRuleError) Error() string {
 	return "ratelimit: method rule names " + e.Method + ", but the enabled " + e.Transport +
 		" listener does not enforce method rules yet; declare the rule on the method's permission or disable the listener"
 }
+
+// UnauthenticatedMethodRuleError is the node's refusal to start on a method
+// rule while request authentication is disabled: no call is admitted through
+// the auth middleware, so no call would ever charge the rule's bucket, and a
+// misspelled rule would start the node as readily as a correct one (#2632).
+type UnauthenticatedMethodRuleError struct {
+	// Method is the full method name the rule names.
+	Method string
+}
+
+// Error names the method.
+func (e *UnauthenticatedMethodRuleError) Error() string {
+	return "ratelimit: method rule names " + e.Method +
+		", but request authentication is disabled, so no call is admitted through the rate limiter; enable authentication or remove the rule"
+}
