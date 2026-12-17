@@ -44,6 +44,12 @@ const (
 // down, and returns stdout, stderr and the exit status.
 func fipsTouchedMake(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
+	return fipsTouchedMakeEnv(t, nil, args...)
+}
+
+// fipsTouchedMakeEnv is fipsTouchedMake with env added to the environment.
+func fipsTouchedMakeEnv(t *testing.T, env []string, args ...string) (string, string, int) {
+	t.Helper()
 	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory"}, args...)...)
 	cmd.Dir = repoRoot(t)
 	for _, kv := range scopeEnv() {
@@ -51,6 +57,7 @@ func fipsTouchedMake(t *testing.T, args ...string) (string, string, int) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	cmd.Env = append(cmd.Env, env...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
@@ -191,6 +198,46 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 			t.Errorf("test-fips-touched on a docs-only range exited %d with %q; want 0 and %q\n%s", code, out, fipsTouchedNone, errOut)
 		}
 	})
+}
+
+// fipsTouchedScript writes an executable shell script with body to a
+// temporary directory and returns its path.
+func fipsTouchedScript(t *testing.T, name, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestFIPSTouched_FailedListingFails holds print-fips-packages, the inventory
+// test-fips-touched selects from, to fail when one of its whole-package go
+// list calls fails, never to print the partial list a pipe into sort would
+// pass on (#2506). A GO stub fails the one listing and runs the real go for
+// every other call.
+func TestFIPSTouched_FailedListingFails(t *testing.T) {
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := fipsTouchedScript(t, "go", `case "$PWD $*" in $FIPS_TOUCHED_FAIL) echo "go stub: failing go $*" >&2; exit 1 ;; esac
+exec "$FIPS_TOUCHED_REAL_GO" "$@"
+`)
+	for name, pattern := range map[string]string{
+		// Glob patterns from a variable keep quotes literal: ? stands for a space.
+		"root packages": `*?./pkg/...?./cmd/...*`,
+		"sdk packages":  `*/sdk/go?list?*?./...`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := []string{"FIPS_TOUCHED_REAL_GO=" + realGo, "FIPS_TOUCHED_FAIL=" + pattern}
+			out, errOut, code := fipsTouchedMakeEnv(t, env, "print-fips-packages", "GO="+stub)
+			if code == 0 || !strings.Contains(errOut, "go stub: failing") {
+				t.Errorf("print-fips-packages with the %s listing failing exited %d, stderr %q; want a non-zero exit after the stub's failure\n%s", name, code, errOut, out)
+			}
+		})
+	}
 }
 
 func TestFIPSTouched_NeedsBaseAndTip(t *testing.T) {
