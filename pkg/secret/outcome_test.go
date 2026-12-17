@@ -369,3 +369,97 @@ func TestProcess_Outcomes_WithholdResolverErrors(t *testing.T) {
 		}
 	}
 }
+
+
+// categoryScheme is claimed by categoryResolver, which fails each reference
+// with the kind of error its name asks for, quoting categoryDetail every time.
+const categoryScheme = "category://"
+
+// categoryDetail is credential-like detail categoryResolver puts in each error.
+const categoryDetail = "name-or-token-9f1c"
+
+type categoryResolver struct{}
+
+func (categoryResolver) Scheme() string { return "category" }
+
+func (categoryResolver) CanResolve(raw string) bool { return strings.HasPrefix(raw, categoryScheme) }
+
+func (categoryResolver) Resolve(_ context.Context, raw string) (*secret.SecretValue, error) {
+	switch strings.TrimPrefix(raw, categoryScheme) {
+	case "invalid":
+		return nil, &secret.InvalidSecretURIError{Raw: raw + categoryDetail}
+	case "missing":
+		return nil, &secret.SecretNotFoundError{Scheme: "category", Name: categoryDetail}
+	case "cancelled":
+		return nil, fmt.Errorf("fetch %s: %w", categoryDetail, context.Canceled)
+	default:
+		return nil, errors.New("backend down while fetching " + categoryDetail)
+	}
+}
+
+// TestProcess_Outcomes_KeepFailureCategory pins #2621: an outcome withholds a
+// resolver's message, name and reference, but keeps what kind of failure it
+// was, so a caller can tell a field that needs a configuration fix from one
+// whose backend needs a retry.
+func TestProcess_Outcomes_KeepFailureCategory(t *testing.T) {
+	type config struct {
+		Invalid   *secret.SecretValue
+		Missing   string
+		Cancelled *secret.SecretValue
+		Down      map[string]string
+	}
+	reg := secret.NewResolverRegistry()
+	reg.Register(categoryResolver{})
+	cfg := &config{
+		Invalid:   &secret.SecretValue{Raw: categoryScheme + "invalid"},
+		Missing:   categoryScheme + "missing",
+		Cancelled: &secret.SecretValue{Raw: categoryScheme + "cancelled"},
+		Down:      map[string]string{"api": categoryScheme + "down"},
+	}
+
+	result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("err = %v, want ErrUnresolvedSecretURI", err)
+	}
+	if len(result.Outcomes) != 4 {
+		t.Fatalf("Outcomes = %+v, want 4", result.Outcomes)
+	}
+	category := func(e error) string {
+		var invalid *secret.InvalidSecretURIError
+		var missing *secret.SecretNotFoundError
+		switch {
+		case errors.As(e, &invalid):
+			return "invalid"
+		case errors.As(e, &missing):
+			if missing.Scheme != "category" {
+				return "missing with scheme " + missing.Scheme
+			}
+			return "missing"
+		case errors.Is(e, context.Canceled):
+			return "cancelled"
+		default:
+			return "backend"
+		}
+	}
+	want := []string{"invalid", "missing", "cancelled", "backend"}
+	for i, o := range result.Outcomes {
+		var rfe *secret.ResolutionFailedError
+		if o.State != secret.ReferenceFailed || !errors.As(o.Err, &rfe) || rfe.Scheme != "category" || rfe.Raw != "" {
+			t.Errorf("Outcomes[%d] = %+v, want a category ResolutionFailedError without reference", i, o)
+			continue
+		}
+		if got := category(o.Err); got != want[i] {
+			t.Errorf("Outcomes[%d] (%s) category = %s, want %s", i, o.Path, got, want[i])
+		}
+		rendered := fmt.Sprintf("%+v %#v %s", o, o.Err, o.Err.Error())
+		if strings.Contains(rendered, categoryDetail) || strings.Contains(rendered, categoryScheme) {
+			t.Errorf("Outcomes[%d] discloses resolver detail: %s", i, rendered)
+		}
+	}
+	// The aggregate Errors keep the resolver's original errors.
+	for i, e := range result.Errors {
+		if !strings.Contains(e.Error(), categoryDetail) {
+			t.Errorf("Errors[%d] = %v, want the original resolver error", i, e)
+		}
+	}
+}
