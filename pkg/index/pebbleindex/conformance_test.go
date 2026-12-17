@@ -56,6 +56,24 @@ func TestIndex_StringScan(t *testing.T) {
 	indextest.StringScan(t, newConfigured)
 }
 
+func TestIndex_TextKeyOrder(t *testing.T) {
+	indextest.TextKeyOrder(t, newConfigured)
+}
+
+func TestIndex_TextEncodingRecorded(t *testing.T) {
+	indextest.TextEncodingRecorded(t, newConfigured)
+}
+
+// TestNew_IsLegacyText: the constructor that takes no config builds an index
+// at text encoding 0, the encoding of every index recorded before
+// index.TextEncodingVersion.
+func TestNew_IsLegacyText(t *testing.T) {
+	idx, _ := newPebbleIdx(t, "by_name", false)
+	if got := index.TextEncodingOf(idx); got != 0 {
+		t.Errorf("TextEncodingOf = %d, want 0", got)
+	}
+}
+
 func TestIndex_CaseFolding(t *testing.T) {
 	indextest.CaseFolding(t, newConfigured)
 }

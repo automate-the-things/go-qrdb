@@ -39,6 +39,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -1115,7 +1116,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
-	userIDGen, err := dao.NewSnowflakeGenerator(resolveReplicaID(infra.ReplicaID))
+	userIDGen, err := nodeUserIDGenerator(infra)
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
@@ -2099,6 +2100,12 @@ func (s sealGatedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvsto
 	return s.Store.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
+// IsSealed reports the system barrier's seal state, so a credential
+// backend that opens its own store keeps this gate.
+func (s sealGatedStore) IsSealed() bool {
+	return s.barrier.IsSealed()
+}
+
 // HasGuardedBatch reports what the credential store under the seal gate
 // reports (kvstore.GuardedBatchReporter).
 func (s sealGatedStore) HasGuardedBatch() bool {
@@ -2132,6 +2139,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// and writes nothing to the data plane, so it binds no store and
 		// starts on any backend.
 		if infra.CredentialCoreSvc.Strategy() == credentials.StrategyBarrier {
+			// The sealed value format is written once every member reads it.
+			infra.CredentialCoreSvc.SetSealedFormatGate(CredentialSealedFormatRequired(infra.Host))
 			var credStore credentials.Store = kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
 			onDataPlane := credentialStoreOnDataPlane(infra)
 			if !onDataPlane && credentialStoreKeptOnUnprovenDataPlane(infra) {
@@ -2213,6 +2222,10 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			certOpts := []cert.ProviderOption{
 				cert.WithTrustDomain(infra.ClusterTrustDomain),
 				cert.WithNewCAHook(n.ClientTrustChanges.Notify),
+				// The CA a certificate is about to be signed under is
+				// committed: the wired pool trusts it before the signing
+				// call (a tenant create's first admin) answers.
+				cert.WithHeldCAObserver(n.admitClientTrustCA),
 				// certs:revoke has no single caller every transport funnels
 				// through the way certs:issue/certs:enroll go through
 				// CertEnrollmentService, so its own audit trail (cert.revoke)
@@ -2342,7 +2355,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit := newBarrierInit(n.KV, infraClock(infra))
 		perNodeKeys := perNodeBarrierKeysRequired(infra.Host)
 		tenantOpts = append(tenantOpts,
-			tenant.WithPerNodeBarrierKeysGate(perNodeKeys),
+			tenant.WithPerNodeBarrierKeysGate(isolatedTenantRequired(infra.Host, perNodeKeys)),
 			tenant.WithBarrierInitBook(barrierInit.book(perNodeKeys)))
 		// Tenant metadata (TenantInfo) is replicated cluster state: back it with
 		// the REPLICATED system shard via the KV service — exactly like the
@@ -2455,7 +2468,10 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			trustanchor.WithAnchorAuditLogger(infra.AuditLogger),
 			trustanchor.WithAnchorAuditPolicy(infra.AuditFailurePolicy))
 	}
-	n.TrustAnchors = trustanchor.Observe(anchors, n.ClientTrustChanges.Notify)
+	// Anchors an Add commits on this node join its client-trust pool before
+	// Add returns, so a tenant create's bring-your-own-CA admin authenticates
+	// here the moment the create answers (#2240), not after a rebuild.
+	n.TrustAnchors = admitAddedAnchors(trustanchor.Observe(anchors, n.ClientTrustChanges.Notify), n.admitClientTrustAnchors)
 	n.PendingAdmins = tenantadmin.NewKVStore(certStore)
 	n.PendingSOs = tenantadmin.NewSOKVStore(certStore)
 	n.CertTargets = service.NewCertTargetGuard()
@@ -2652,6 +2668,16 @@ func resolveReplicaID(id uint64) uint64 {
 		return 1
 	}
 	return id
+}
+
+// nodeUserIDGenerator is the generator BuildServices' user stores share: the
+// process's one generator for the node's replica id (useridgen.For), the one
+// every other user store in the process (cmd/qrdbd's bootstrap stores) takes
+// too, so they all draw from one sequence. Two Snowflake generators seeded
+// with the same replica id each start at zero and repeat each other's ids
+// within a millisecond (go-qrdb#2608).
+func nodeUserIDGenerator(infra Infra) (dao.IDGenerator, error) {
+	return useridgen.For(resolveReplicaID(infra.ReplicaID))
 }
 
 // moveJournalReplicaRefusal is the placement store's replica-add fence

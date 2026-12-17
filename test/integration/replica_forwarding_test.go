@@ -22,6 +22,7 @@ package integration_test
 // answer.
 
 import (
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -161,7 +162,18 @@ func TestReplicaForwarding(t *testing.T) {
 		})
 	}
 
+	// The replica's node may lead the system and tenant groups too; the
+	// non-replica authorizes every request against them before it refuses,
+	// so wait for each to elect another leader. The database's own group
+	// has no other replica and stays down.
+	var led []uint64
+	for _, id := range c.ledBy(t, replica) {
+		if id != shard {
+			led = append(led, id)
+		}
+	}
 	c.stop(t, replica)
+	c.waitForLeaders(t, led)
 	for _, tr := range fwdTransports {
 		t.Run(tr.name()+"/with the replica down the non-replica refuses with the replica set", func(t *testing.T) {
 			// A forward already bound for the replica as it died fails with the
@@ -216,9 +228,15 @@ func TestReplicaForwarding_KillTheLeader(t *testing.T) {
 	}
 	killed := strconv.FormatUint(p.leaderRID, 10)
 	t.Logf("killing leader node %d (replica %s)", p.leader+1, killed)
+	// The node leads more than the database: the system and tenant groups
+	// every request is authorized against may be its too, and a request
+	// made before they elect another leader is unavailable however the
+	// forward goes. Wait for each, not only the database, before the puts.
+	led := c.ledBy(t, p.leader)
 	c.stop(t, p.leader)
 	after := c.placementOf(t, shard, 2)
-	t.Logf("new leader node %d (replica %d)", after.leader+1, after.leaderRID)
+	c.waitForLeaders(t, led)
+	t.Logf("new leader node %d (replica %d); shards %v led by the killed node have new leaders", after.leader+1, after.leaderRID, led)
 
 	for _, tr := range fwdTransports {
 		t.Run(tr.name(), func(t *testing.T) {
@@ -232,5 +250,33 @@ func TestReplicaForwarding_KillTheLeader(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFwdActivationPending: the tenant create in startFwdClusterWith retries
+// the two feature-activation refusals and nothing else -- go-qrdb#2524's 503
+// from a node that had not yet observed guarded-writes was the test's verdict
+// before.
+func TestFwdActivationPending(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"guarded writes not active (#2524)", http.StatusServiceUnavailable,
+			`{"error":"bootstrap: tenant record creation failed: barrierinit: claim init record: barrierinit: guarded writes are not active on this cluster"}`, true},
+		{"per-node-barrier-keys not active", http.StatusServiceUnavailable,
+			`{"error":"featuregate: cluster feature \"per-node-barrier-keys\" is not active yet: every node must run a release that supports it"}`, true},
+		{"other 503", http.StatusServiceUnavailable, `{"error":"barrier is sealed"}`, false},
+		{"guarded writes text on a 500", http.StatusInternalServerError,
+			`{"error":"barrierinit: guarded writes are not active on this cluster"}`, false},
+		{"created", http.StatusCreated, `{}`, false},
+		{"conflict", http.StatusConflict, `{"error":"tenant already exists"}`, false},
+	}
+	for _, tc := range cases {
+		if got := fwdActivationPending(tc.status, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: fwdActivationPending(%d, %s) = %v; want %v", tc.name, tc.status, tc.body, got, tc.want)
+		}
 	}
 }

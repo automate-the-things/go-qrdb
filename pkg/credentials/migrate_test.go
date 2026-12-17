@@ -768,9 +768,9 @@ func TestResolveMigrationConflict_ImportRacingAcrossDerivedServices(t *testing.T
 	writeLegacy(t, legacyB, "db", "kept", "kept-old", nil)
 	require.NoError(t, newMigratingService(t, legacyA).BindStore(ctx, home))
 	parent := newUnboundServiceWith(t, WithAuditLogger(al))
-	first, err := parent.ForTenant(ctx, home, legacyB)
+	first, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
-	second, err := parent.ForTenant(ctx, home, legacyB)
+	second, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
 	for _, svc := range []*CredentialService{first, second} {
 		conflicts, err := svc.ListMigrationConflicts(ctx)
@@ -839,9 +839,9 @@ func TestResolveMigrationConflict_ImportRecordReadFailsAfterRefusedBatch(t *test
 	writeLegacy(t, legacyB, "db", "kept", "kept-old", nil)
 	require.NoError(t, newMigratingService(t, legacyA).BindStore(ctx, home))
 	parent := newUnboundServiceWith(t, WithAuditLogger(al))
-	first, err := parent.ForTenant(ctx, home, legacyB)
+	first, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
-	second, err := parent.ForTenant(ctx, home, legacyB)
+	second, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
 	imported := importKey("db", keptCopyDigest(t, second, "db"))
 
@@ -910,7 +910,7 @@ func TestMigrateLegacy_DeleteAfterCompletedMigrationSettlesALaterDifferingCopy(t
 			require.NoError(t, nodeA.DeleteCredential(ctx, "db"))
 
 			parent := newUnboundServiceWith(t)
-			nodeB, err := parent.ForTenant(ctx, home, legacyB)
+			nodeB, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 			require.NoError(t, err)
 			conflicts, err := nodeB.ListMigrationConflicts(ctx)
 			require.NoError(t, err)
