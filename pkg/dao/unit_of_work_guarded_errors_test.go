@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
@@ -207,4 +208,76 @@ func TestUnitOfWork_RefusalWithUnreadableRecord(t *testing.T) {
 	}
 	store.failGet.Store(false)
 	requireName(t, users, 9, "theirs")
+}
+
+// TestUnitOfWork_CollisionAndRefusalBothReported proves a confirmed ID
+// collision does not hide a failed RegisterSaveIfAbsent in the same batch:
+// the error matches *IDCollisionError, the *GuardRefusedError naming the
+// occupied key, and kvstore.ErrNotApplied. When the batch's explicit
+// condition held, the collision is reported alone.
+func TestUnitOfWork_CollisionAndRefusalBothReported(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
+		WithIDGenerator(&collidingGenerator{fieldName: "Email", id: 42}))
+	if err != nil {
+		t.Fatalf("New(users): %v", err)
+	}
+	names, err := New[*TestEntity](store, "names", func() *TestEntity { return &TestEntity{} })
+	if err != nil {
+		t.Fatalf("New(names): %v", err)
+	}
+	if err := users.Save(ctx, &TestEntity{Name: "alice", Email: "alice@example.com"}); err != nil {
+		t.Fatalf("Save(alice): %v", err)
+	}
+	taken := &TestEntity{ID: 5, Name: "taken"}
+	if err := names.Save(ctx, taken); err != nil {
+		t.Fatalf("Save(name 5): %v", err)
+	}
+
+	t.Run("BothConfirmed", func(t *testing.T) {
+		uow := NewUnitOfWork(store)
+		if err := RegisterSave(uow, users, &TestEntity{Name: "bob", Email: "bob@example.com"}); err != nil {
+			t.Fatalf("RegisterSave(bob): %v", err)
+		}
+		if err := RegisterSaveIfAbsent(uow, names, &TestEntity{ID: 5, Name: "bob"}); err != nil {
+			t.Fatalf("RegisterSaveIfAbsent(name 5): %v", err)
+		}
+
+		err := uow.Commit(ctx)
+		var collision *IDCollisionError
+		if !errors.As(err, &collision) || collision.EntityType != "users" || collision.ID != 42 {
+			t.Fatalf("Commit = %v, want it to match *IDCollisionError{users, 42}", err)
+		}
+		var refused *GuardRefusedError
+		if !errors.As(err, &refused) || refused.EntityType != "names" || refused.ID != 5 || refused.Condition != "absent" {
+			t.Fatalf("Commit = %v, want it to match *GuardRefusedError{names, 5, absent}", err)
+		}
+		if !errors.Is(err, kvstore.ErrNotApplied) {
+			t.Fatalf("Commit = %v, want it to match kvstore.ErrNotApplied", err)
+		}
+		requireName(t, users, 42, "alice")
+		requireName(t, names, 5, "taken")
+	})
+
+	t.Run("ConditionHeld", func(t *testing.T) {
+		uow := NewUnitOfWork(store)
+		if err := RegisterSave(uow, users, &TestEntity{Name: "bob", Email: "bob@example.com"}); err != nil {
+			t.Fatalf("RegisterSave(bob): %v", err)
+		}
+		if err := RegisterCompareAndSwap(uow, names, taken, &TestEntity{ID: 5, Name: "renamed"}); err != nil {
+			t.Fatalf("RegisterCompareAndSwap(name 5): %v", err)
+		}
+
+		err := uow.Commit(ctx)
+		var collision *IDCollisionError
+		if !errors.As(err, &collision) || collision.ID != 42 {
+			t.Fatalf("Commit = %v, want *IDCollisionError{users, 42}", err)
+		}
+		var refused *GuardRefusedError
+		if errors.As(err, &refused) {
+			t.Fatalf("Commit = %v, names a refused condition although the compare-and-swap's held", err)
+		}
+		requireName(t, names, 5, "taken")
+	})
 }
