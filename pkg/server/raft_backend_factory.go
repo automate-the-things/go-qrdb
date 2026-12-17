@@ -274,6 +274,13 @@ type RaftBackendFactory struct {
 	// observed when the start held mu throughout.
 	starting map[raftShardKey]*startingShard
 
+	// rootMoves names, per shard, the pool roots a volume move copied the
+	// tenant's tree between, for the one start the move's reopen makes of
+	// that shard (SetShardRootMove until ClearShardRootMove). That start has
+	// its bootstrap record follow its files onto the new root
+	// (followRootMoveLocked). Guarded by mu.
+	rootMoves map[raftShardKey]shardRootMove
+
 	// generation counts the shards removed from shards (forgetLocked,
 	// CloseAll) and the purges of a database, cached or not (CloseAndPurge).
 	// A start planned with mu released re-checks it before starting: a
@@ -1388,6 +1395,22 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 	if err != nil {
 		return nil, err
 	}
+	unregisterWAL := func() {
+		if registeredWAL != nil {
+			if detached, ok := f.walMux.Unregister(shardID); ok && detached != nil {
+				_ = detached.Close()
+			}
+		}
+	}
+	// A volume move copies the tenant's tree, the WAL holding the shard's
+	// bootstrap record included, onto another pool root; go-quicraft refuses a
+	// start whose DataDir differs from the one that record names. The record
+	// is read through the LogDB that owns the shard, so it is the moved one.
+	restoreBootstrap, err := f.followRootMoveLocked(tenantID, db, shardID, replicaID, absDir)
+	if err != nil {
+		unregisterWAL()
+		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "relocate-bootstrap", Err: err}
+	}
 
 	shardCfg := quicraftconfig.Config{
 		ShardID:    shardID,
@@ -1408,11 +1431,13 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		done()
 	}
 	if err != nil {
-		if registeredWAL != nil {
-			if detached, ok := f.walMux.Unregister(shardID); ok && detached != nil {
-				_ = detached.Close()
-			}
+		// A record the move rewrote goes back to the directory it named, so
+		// a start that failed leaves go-quicraft's check as it found it.
+		if rerr := restoreBootstrap(); rerr != nil {
+			f.logger.Warn("restore the raft shard's bootstrap record after a failed start",
+				slog.String("tenant", tenantID), slog.Uint64("shard_id", shardID), slog.Any("error", rerr))
 		}
+		unregisterWAL()
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "start-shard", Err: err}
 	}
 
@@ -1467,6 +1492,96 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		slog.String("data_dir", absDir))
 
 	return rs, nil
+}
+
+// shardRootMove is the pair of pool roots a volume move copied a tenant's
+// tree between: from is the root the tree was copied from, to the root its
+// shards now start under.
+type shardRootMove struct {
+	from, to string
+}
+
+// SetShardRootMove tells the factory that a volume move copied tenantID's
+// tree from fromRoot to toRoot and is about to start its database db under
+// toRoot. Until ClearShardRootMove, a start of that shard whose bootstrap
+// record names a DataDir under fromRoot has the record rewritten to the same
+// path under toRoot first. A start of any other shard, of this tenant or
+// another, is not affected. Empty or equal roots clear the move.
+func (f *RaftBackendFactory) SetShardRootMove(tenantID, db, fromRoot, toRoot string) error {
+	key := raftShardKey{tenantID: tenantID, database: db}
+	if fromRoot == "" || toRoot == "" {
+		f.ClearShardRootMove(tenantID, db)
+		return nil
+	}
+	from, err := filepath.Abs(fromRoot)
+	if err != nil {
+		return err
+	}
+	to, err := filepath.Abs(toRoot)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if from == to {
+		delete(f.rootMoves, key)
+		return nil
+	}
+	if f.rootMoves == nil {
+		f.rootMoves = map[raftShardKey]shardRootMove{}
+	}
+	f.rootMoves[key] = shardRootMove{from: from, to: to}
+	return nil
+}
+
+// ClearShardRootMove ends the move SetShardRootMove named for tenantID's
+// database db: a later start of that shard gets go-quicraft's DataDir check
+// unchanged.
+func (f *RaftBackendFactory) ClearShardRootMove(tenantID, db string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.rootMoves, raftShardKey{tenantID: tenantID, database: db})
+}
+
+// followRootMoveLocked rewrites the bootstrap record of the shard's replica
+// to name absDir when a volume move is starting tenantID's database db and
+// the record names the same path under the move's source root as absDir
+// names under its destination: the copy moved the files, so the record that
+// names them moves with them. go-quicraft v1.0.0-rc.2 pins a replica's
+// DataDir in that record and refuses a start under any other. Any other
+// mismatch is left for that refusal. The returned restore writes the record
+// back as it was (a no-op when nothing was rewritten), for a start that then
+// fails. The caller holds f.mu.
+func (f *RaftBackendFactory) followRootMoveLocked(tenantID, db string, shardID, replicaID uint64, absDir string) (restore func() error, err error) {
+	noop := func() error { return nil }
+	mv, ok := f.rootMoves[raftShardKey{tenantID: tenantID, database: db}]
+	if !ok || f.walMux == nil {
+		return noop, nil
+	}
+	rec, found, err := f.walMux.GetBootstrap(shardID, replicaID)
+	if err != nil {
+		return noop, err
+	}
+	if !found || rec.DataDir == absDir {
+		return noop, nil
+	}
+	recRel, recUnder := pathUnder(rec.DataDir, mv.from)
+	dirRel, dirUnder := pathUnder(absDir, mv.to)
+	if !recUnder || !dirUnder || recRel != dirRel {
+		return noop, nil
+	}
+	moved := rec.DataDir
+	rec.DataDir = absDir
+	if err := f.walMux.SaveBootstrap(shardID, replicaID, rec); err != nil {
+		return noop, err
+	}
+	f.logger.Info("moved raft shard's bootstrap record follows its files onto the new pool root",
+		slog.String("tenant", tenantID), slog.String("database", db), slog.Uint64("shard_id", shardID),
+		slog.Uint64("replica_id", replicaID), slog.String("from", moved), slog.String("to", absDir))
+	return func() error {
+		rec.DataDir = moved
+		return f.walMux.SaveBootstrap(shardID, replicaID, rec)
+	}, nil
 }
 
 // dedicatedWALSubdir is the subdirectory under a dedicated-raft database's

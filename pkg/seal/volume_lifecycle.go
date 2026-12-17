@@ -143,7 +143,15 @@ type softwareVolumeKeyProvider struct {
 }
 
 // VolumeKey implements volume.KeyProvider.
+//
+// A system barrier in no-encryption mode (seal strategy none) holds no root
+// key, so no volume key derives from it: the call is refused with
+// *VolumeKeyNoRootKeyError, naming the pool and the remedy, and the pool
+// stays locked (unlockAll logs and audits it).
 func (p *softwareVolumeKeyProvider) VolumeKey(ctx context.Context, nodeID, pool, _ string) (volume.VolumeKey, error) {
+	if p.system.ActiveStrategy() == StrategyNone {
+		return volume.VolumeKey{}, &VolumeKeyNoRootKeyError{Pool: pool}
+	}
 	masterKey, err := p.system.GetMasterKey(ctx)
 	if err != nil {
 		return volume.VolumeKey{}, err

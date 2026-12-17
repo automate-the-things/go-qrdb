@@ -25,6 +25,12 @@ type RecoveryKeyResult struct {
 	ShareCount  int `json:"share_count"`
 	Threshold   int `json:"threshold"`
 	TotalShares int `json:"total_shares"`
+
+	// NoEncryption is true when the keys were made on a barrier in
+	// no-encryption mode (seal strategy none). They wrap a random key, not a
+	// root key, so they protect no data: they only authorise a recover
+	// ceremony, and the migration that enables encryption deletes them.
+	NoEncryption bool `json:"no_encryption,omitempty"`
 }
 
 // ErrRecoveryKeysExist is returned by GenerateRecoveryKeys when the barrier
@@ -43,12 +49,49 @@ var ErrRecoveryKeysExist = errors.New("qrdb/seal: recovery keys already exist; r
 //
 // The barrier must be unsealed. It is refused with ErrRecoveryKeysExist when
 // a recovery key already exists.
+//
+// The recovery keys wrap the root key in force when they are generated. An
+// encryption migration (AdoptMigratedRootKey) installs a new root key and
+// deletes them, so after it HasRecoveryKeys is false and they are generated
+// again; generation and that adoption hold the recovery domain's
+// redistribution slot, so neither sees the other half done, and a generation
+// on a barrier whose root key was adopted is refused with ErrRootKeyAdopted:
+// this barrier still holds the pre-migration key.
 func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int, policy FactorPolicy) (*RecoveryKeyResult, error) {
 	if b.IsSealed() {
 		return nil, ErrSealed
 	}
 	if threshold < 2 {
 		return nil, ErrShamirThresholdInvalid
+	}
+	if b.distributor == nil {
+		return nil, ErrCeremonyDistributorNotConfigured
+	}
+	// The key is read before the recovery domain's redistribution slot is
+	// taken: reading the root key may wait for the EpochBarrier lock, and an
+	// adoption waits for this slot, so holding the slot across that read
+	// would let an adoption made while the EpochBarrier lock is held and this
+	// generation wait on each other. The adoption is the only change of this
+	// barrier's root key and of its strategy, and it sets rootKeyAdopted
+	// while it holds the slot, so the key read here is still the one in
+	// force unless that flag is set below.
+	if b.rootKeyAdopted.Load() {
+		return nil, ErrRootKeyAdopted
+	}
+	noEncryption := b.ActiveStrategy() == StrategyNone
+	rootKey, err := b.recoveryRootKey(ctx, noEncryption)
+	if err != nil {
+		return nil, err
+	}
+	defer rootKey.Destroy()
+
+	release, err := b.lockRedistribution(ctx, DomainRecovery)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if b.rootKeyAdopted.Load() {
+		return nil, ErrRootKeyAdopted
 	}
 	exists, err := b.base.Exists(ctx, b.wrappedKeyPath(DomainRecovery))
 	if err != nil {
@@ -57,17 +100,35 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 	if exists {
 		return nil, ErrRecoveryKeysExist
 	}
-	rootKey, err := b.masterKeyBuffer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer rootKey.Destroy()
 
-	params, err := b.redistribute(ctx, DomainRecovery, rootKey, threshold, policy, nil, 0)
+	params, err := b.redistributeToLocked(ctx, b, DomainRecovery, rootKey, threshold, policy, nil, 0)
 	if err != nil {
 		return nil, err
 	}
-	return &RecoveryKeyResult{ShareCount: params.ShareCount, Threshold: params.Threshold, TotalShares: params.TotalShares}, nil
+	if noEncryption {
+		b.logger.Warn("recovery keys generated on a barrier with seal strategy none protect no data: they wrap a random key, authorise only a recover, and are deleted when encryption is enabled")
+	}
+	return &RecoveryKeyResult{ShareCount: params.ShareCount, Threshold: params.Threshold, TotalShares: params.TotalShares, NoEncryption: noEncryption}, nil
+}
+
+// recoveryRootKey returns the key GenerateRecoveryKeys wraps in the recovery
+// domain: the barrier's root key or, for a barrier in no-encryption mode, a
+// fresh random key of the same size. A no-encryption barrier holds no root
+// key at all, fresh or restarted (its RootKey answers ErrNoRootKeyAvailable),
+// yet a recover over it still needs a key the quorum reconstructs: it stamps
+// the no-encryption sealed blob with that key and unseals through it (see
+// stampNoneOriginSealedState), and the no-encryption strategy accepts any
+// key, so the random one authenticates the recover exactly as a root key
+// would. Those recovery keys open nothing a no-encryption barrier does not
+// already serve to anyone; their worth is the recover ceremony, and they last
+// only while the barrier stays unencrypted: the migration that encrypts it
+// deletes them (AdoptMigratedRootKey). The caller owns the buffer and must
+// destroy it.
+func (b *StorageBarrier) recoveryRootKey(ctx context.Context, noEncryption bool) (*secure.Buffer, error) {
+	if noEncryption {
+		return newUnsealKey()
+	}
+	return b.masterKeyBuffer(ctx)
 }
 
 // unsealFromRootKey unseals the EpochBarrier with a root key a completed
