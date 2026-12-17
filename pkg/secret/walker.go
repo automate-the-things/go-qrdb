@@ -54,6 +54,67 @@ type ProcessResult struct {
 	// continues after individual errors so the caller sees the full picture
 	// before deciding how to react.
 	Errors []error
+
+	// Outcomes holds one entry for every field the walk met that held a
+	// secret reference, in walk order: the field's path, whether it resolved
+	// and, when it failed, that field's own error. Every path counted in
+	// Resolved has a ReferenceResolved outcome and every path in Unresolved
+	// has a ReferenceFailed or ReferenceSkipped one. No outcome carries a
+	// value or a resolved secret.
+	Outcomes []ReferenceOutcome
+}
+
+// ReferenceState is what became of one secret reference during a walk.
+type ReferenceState int
+
+const (
+	// ReferenceResolved means the reference was resolved into its field.
+	ReferenceResolved ReferenceState = iota + 1
+	// ReferenceFailed means resolving the reference was attempted or required
+	// and did not succeed; the outcome's Err says why.
+	ReferenceFailed
+	// ReferenceSkipped means the processor deliberately left the reference in
+	// place without fetching it (a plain string field under
+	// WithNoPlaintextStrings). Nothing failed, so the outcome has no Err.
+	ReferenceSkipped
+)
+
+// String returns the state's lower-case name.
+func (s ReferenceState) String() string {
+	switch s {
+	case ReferenceResolved:
+		return "resolved"
+	case ReferenceFailed:
+		return "failed"
+	case ReferenceSkipped:
+		return "skipped"
+	default:
+		return fmt.Sprintf("ReferenceState(%d)", int(s))
+	}
+}
+
+// ReferenceOutcome reports what ConfigProcessor.Process did with the secret
+// reference held by one field. It names the field and its state only: it never
+// carries the reference's resolved value.
+type ReferenceOutcome struct {
+	// Path is the dot-notation path of the field (e.g. "Database.Password",
+	// "Extra[api]"), as used in ProcessResult.Unresolved.
+	Path string
+
+	// State is what became of the reference.
+	State ReferenceState
+
+	// Err is the error recorded for this field when State is ReferenceFailed,
+	// the same error that appears in ProcessResult.Errors. It is nil otherwise.
+	Err error
+}
+
+// Resolved reports whether the field's reference was resolved.
+func (o ReferenceOutcome) Resolved() bool { return o.State == ReferenceResolved }
+
+// addOutcome appends one field's outcome to the result.
+func (r *ProcessResult) addOutcome(path string, state ReferenceState, err error) {
+	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path, State: state, Err: err})
 }
 
 // ProcessorOption is a functional option for ConfigProcessor.
@@ -152,6 +213,7 @@ func (p *ConfigProcessor) Process(ctx context.Context, cfgPtr any) (*ProcessResu
 		ProtectedUnresolved: make([]string, 0),
 		PlaintextSkipped:    make([]string, 0),
 		Errors:              make([]error, 0),
+		Outcomes:            make([]ReferenceOutcome, 0),
 	}
 	p.processValue(ctx, elem, "", result, 0)
 
@@ -320,12 +382,14 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 			if p.noPlaintextStrings {
 				result.PlaintextSkipped = append(result.PlaintextSkipped, keyPath)
 				result.Unresolved = append(result.Unresolved, keyPath)
+				result.addOutcome(keyPath, ReferenceSkipped, nil)
 				continue
 			}
 			sv, err := p.registry.Resolve(ctx, raw)
 			if err != nil {
 				result.Errors = append(result.Errors, err)
 				result.Unresolved = append(result.Unresolved, keyPath)
+				result.addOutcome(keyPath, ReferenceFailed, err)
 				continue
 			}
 			plain, ok := p.readResolved(ctx, sv, keyPath, result)
@@ -339,6 +403,7 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 			nv.SetString(plain)
 			v.SetMapIndex(key, nv)
 			result.Resolved++
+			result.addOutcome(keyPath, ReferenceResolved, nil)
 		case reflect.Struct:
 			// Map struct values are not addressable; work on an addressable copy
 			// and store it back once processing completes.
@@ -409,6 +474,7 @@ func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Valu
 	}
 	target.adopt(resolved)
 	result.Resolved++
+	result.addOutcome(path, ReferenceResolved, nil)
 }
 
 // recordProtectedFailure reports a protected target that was reached and not
@@ -419,6 +485,7 @@ func (p *ConfigProcessor) recordProtectedFailure(path string, err error, result 
 	result.Errors = append(result.Errors, err)
 	result.Unresolved = append(result.Unresolved, path)
 	result.ProtectedUnresolved = append(result.ProtectedUnresolved, path)
+	result.addOutcome(path, ReferenceFailed, err)
 }
 
 // processString resolves a settable string field in place when it contains a
@@ -435,12 +502,14 @@ func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, pa
 	if p.noPlaintextStrings {
 		result.PlaintextSkipped = append(result.PlaintextSkipped, path)
 		result.Unresolved = append(result.Unresolved, path)
+		result.addOutcome(path, ReferenceSkipped, nil)
 		return
 	}
 	sv, err := p.registry.Resolve(ctx, raw)
 	if err != nil {
 		result.Errors = append(result.Errors, err)
 		result.Unresolved = append(result.Unresolved, path)
+		result.addOutcome(path, ReferenceFailed, err)
 		return
 	}
 	plain, ok := p.readResolved(ctx, sv, path, result)
@@ -449,6 +518,7 @@ func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, pa
 	}
 	v.SetString(plain)
 	result.Resolved++
+	result.addOutcome(path, ReferenceResolved, nil)
 }
 
 // readResolved reads a resolved plain-string value out of its sealed form and
@@ -462,8 +532,10 @@ func (p *ConfigProcessor) readResolved(ctx context.Context, sv *SecretValue, pat
 	defer sv.Clear()
 	plain, err := sv.readString(ctx)
 	if err != nil {
-		result.Errors = append(result.Errors, &ResolvedReadError{Path: path, Err: err})
+		readErr := &ResolvedReadError{Path: path, Err: err}
+		result.Errors = append(result.Errors, readErr)
 		result.Unresolved = append(result.Unresolved, path)
+		result.addOutcome(path, ReferenceFailed, readErr)
 		return "", false
 	}
 	return plain, true
