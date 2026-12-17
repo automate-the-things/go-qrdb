@@ -17,6 +17,8 @@ package middleware
 import (
 	"context"
 	"errors"
+	"net"
+	"strconv"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -144,13 +146,25 @@ func TestAdmit_PublicThrottledBySource(t *testing.T) {
 		requireRateLimited(t, m.Admit(context.Background(), call(spelling)))
 	}
 
-	// One link-local peer is one bucket whatever zone an adapter names it
-	// with: an interface name or its numeric index.
-	if err := m.Admit(context.Background(), call("[fe80::1%eth0]:5000")); err != nil {
+	// One link is one bucket however its zone is spelled; two links are two
+	// hosts with two buckets.
+	if err := m.Admit(context.Background(), call("[fe80::1%2]:5000")); err != nil {
 		t.Fatalf("first zoned public call refused: %v", err)
 	}
-	requireRateLimited(t, m.Admit(context.Background(), call("fe80::1%2")))
-	requireRateLimited(t, m.Admit(context.Background(), call("[fe80::1]:5001")))
+	requireRateLimited(t, m.Admit(context.Background(), call("fe80::1%02")))
+	if err := m.Admit(context.Background(), call("fe80::1%3")); err != nil {
+		t.Fatalf("a public call from the same address on another link refused: %v", err)
+	}
+	if err := m.Admit(context.Background(), call("fe80::1")); err != nil {
+		t.Fatalf("a public call from the address with no zone refused: %v", err)
+	}
+	if lo, ok := loopbackInterface(t); ok {
+		named := "[fe80::2%" + lo.Name + "]:5000"
+		if err := m.Admit(context.Background(), call(named)); err != nil {
+			t.Fatalf("first public call from %s refused: %v", named, err)
+		}
+		requireRateLimited(t, m.Admit(context.Background(), call("fe80::2%"+strconv.Itoa(lo.Index))))
+	}
 
 	// A public method with no policy throttles itself and is admitted.
 	free := Call{Method: admitTestMethod, Transport: TransportQUIC, Public: true, Source: "192.0.2.1:1"}
@@ -172,10 +186,13 @@ func TestPublicSourceKey(t *testing.T) {
 		{"[::ffff:192.0.2.1]:5000", "192.0.2.1"},
 		{"2001:0db8:0:0:0:0:0:1", "2001:db8::1"},
 		{"[2001:db8::1]", "2001:db8::1"},
-		{"[fe80::1%eth0]:5000", "fe80::1"},
-		{"fe80::1%2", "fe80::1"},
-		{"[fe80::1%25eth0]", "fe80::1"},
 		{"fe80::1", "fe80::1"},
+		{"fe80::1%1", "fe80::1%1"},
+		{"fe80::1%2", "fe80::1%2"},
+		{"fe80::1%002", "fe80::1%2"},
+		{"[fe80::1%2]:5000", "fe80::1%2"},
+		{"[fe80::1%2]", "fe80::1%2"},
+		{"[fe80::1%no-such-link0]:5000", "fe80::1%no-such-link0"},
 		{"example.com:443", "example.com"},
 		{"example.com", "example.com"},
 	} {
@@ -183,6 +200,37 @@ func TestPublicSourceKey(t *testing.T) {
 			t.Errorf("publicSourceKey(%q) = %q, want %q", tc.source, got, tc.want)
 		}
 	}
+	if publicSourceKey("fe80::1%1") == publicSourceKey("fe80::1%2") {
+		t.Error("fe80::1 on links 1 and 2 share a key")
+	}
+
+	t.Run("a named zone is its interface index", func(t *testing.T) {
+		lo, ok := loopbackInterface(t)
+		if !ok {
+			t.Skip("no loopback interface")
+		}
+		byIndex := publicSourceKey("fe80::1%" + strconv.Itoa(lo.Index))
+		for _, source := range []string{"fe80::1%" + lo.Name, "[fe80::1%" + lo.Name + "]:5000"} {
+			if got := publicSourceKey(source); got != byIndex {
+				t.Errorf("publicSourceKey(%q) = %q, want %q", source, got, byIndex)
+			}
+		}
+	})
+}
+
+// loopbackInterface is a loopback interface of this host, if it has one.
+func loopbackInterface(t *testing.T) (net.Interface, bool) {
+	t.Helper()
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return net.Interface{}, false
+	}
+	for _, ifi := range ifaces {
+		if ifi.Flags&net.FlagLoopback != 0 && ifi.Name != "" {
+			return ifi, true
+		}
+	}
+	return net.Interface{}, false
 }
 
 // TestAdmit_NoPermissionDenied: a non-public method that declares no
