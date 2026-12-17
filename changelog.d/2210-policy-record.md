@@ -1,0 +1,3 @@
+Added:
+
+- **A tenant's signed placement policy record (#2210).** `pkg/placementpolicy` holds a tenant's policy: a named set of member identities, or a selector over node attributes with spread keys, and whether nodes must be attested. The tenant signs it through its barrier's signer chain: the pending first admin at epoch 1, a certificate of the tenant's own CA after that, and the platform only for a tenant that chose platform custody. The signature algorithm is a signed field, refused when it is outside the cluster's allowed list or not the signing key's. `Book` claims epoch 1 and advances later epochs with guarded writes under `__sys:cluster/placement-policy/<tenant>`, once the new `serving-set-placement` feature gate is active. Nothing places by the policy yet.
