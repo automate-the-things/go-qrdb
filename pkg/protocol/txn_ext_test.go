@@ -133,7 +133,7 @@ func TestTxnExt_DecodeRefusesMalformedOpExtension(t *testing.T) {
 		ext  []byte
 		want string
 	}{
-		{"unknown flag", []byte{0x02}, "unknown op flags"},
+		{"unknown flag", []byte{0x04}, "unknown op flags"},
 		{"two bytes", []byte{OpFlagPrevKV, 0}, "trailing bytes after op"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -535,7 +535,6 @@ func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, co
 	return nil, status.Errorf(codes.Aborted, "txn: a kept key changed on each of %d attempts", putKeepRetries)
 }
 
-
 // readKept reads, into kept, each key a put of branch keeps the value or
 // lease of (ignore_value, ignore_lease), and answers the branch's guards:
 // that each of those keys' mod revision is still the one read (0 for an
@@ -858,7 +857,11 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			if r.Revision != 0 {
 				return nil, status.Error(codes.Unimplemented, "txn range at a past revision is not supported")
 			}
-			step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
+			// A count-only range reads no values at apply, so the
+			// reply budget is not spent on entries it never returns.
+			read := txnReadOp(r.Key, r.RangeEnd)
+			read.CountOnly = r.CountOnly
+			step.read = p.add(read)
 		case *pb.RequestOp_RequestPut:
 			r := o.RequestPut
 			if len(r.Key) == 0 {
