@@ -124,3 +124,48 @@ func TestPage_PositionBoundToIndex(t *testing.T) {
 		t.Fatalf("continue after a deleted entry = %+v, want k2", next.Entries)
 	}
 }
+
+// TestPage_PositionNeverNamesHiddenEntry: an entry skip hides is never the
+// page's position, even as the last entry read; a page of only hidden
+// entries with more to read fails closed (#2629).
+func TestPage_PositionNeverNamesHiddenEntry(t *testing.T) {
+	hide := func(key []byte) bool { return len(key) > 0 && key[0] == 's' }
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("hidden"))
+	putAll(t, idx, "k1", "v", "s1", "v")
+
+	page, err := idx.Page(nil, nil, nil, 2, hide)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "k1" || page.More {
+		t.Fatalf("page = %+v more=%v, want k1 alone and no more", page.Entries, page.More)
+	}
+	if _, key, ok := idx.decodePosition(page.Position); !ok || string(key) != "k1" {
+		t.Fatalf("position names %q (ok=%v), want k1", key, ok)
+	}
+
+	// Only a hidden entry: an empty page with no position.
+	only := newTestStoragePebbleIndex(t, pagedTextConfig("only"))
+	putAll(t, only, "s1", "v")
+	page, err = only.Page(nil, nil, nil, 5, hide)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if len(page.Entries) != 0 || page.Position != nil || page.More {
+		t.Fatalf("page = %+v position=%q more=%v, want empty, no position, no more", page.Entries, page.Position, page.More)
+	}
+
+	// A hidden entry fills the limit and more follow: refused, never a
+	// position naming s1. A larger limit passes it.
+	putAll(t, only, "t1", "v")
+	if _, err := only.Page(nil, nil, nil, 1, hide); !errors.As(err, new(*PageHiddenEntriesError)) {
+		t.Fatalf("err = %v, want *PageHiddenEntriesError", err)
+	}
+	page, err = only.Page(nil, nil, nil, 2, hide)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "t1" {
+		t.Fatalf("page = %+v, want t1", page.Entries)
+	}
+}
