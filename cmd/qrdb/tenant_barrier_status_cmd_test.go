@@ -18,6 +18,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -147,5 +148,49 @@ func TestTenantBarrierStatusCmd_RequiresID(t *testing.T) {
 	svc := &mockTenantService{}
 	if _, err := executeTenantCmd(t, svc, "barrier-status"); err == nil {
 		t.Fatal("expected error when --id is omitted")
+	}
+}
+
+// The table shows the key provider's last outcome, the custody of its last
+// release and the time of the attempt, and shows none of it for a barrier
+// without a key provider. JSON carries the same fields as key_provider.
+func TestTenantBarrierStatusCmd_KeyProvider(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)
+	status := &tenant.TenantBarrierStatus{Initialized: true, Sealed: true, Strategy: "none",
+		KeyProvider: &tenant.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: at}}
+	svc := &mockTenantService{
+		barrierStatusFn: func(_ context.Context, tenantID string) (*tenant.TenantBarrierStatus, error) {
+			st := *status
+			st.TenantID = tenantID
+			return &st, nil
+		},
+	}
+	out, err := executeTenantCmd(t, svc, "barrier-status", "--id", "acme")
+	if err != nil {
+		t.Fatalf("tenant barrier-status: %v", err)
+	}
+	for _, want := range []string{"Provider:    refused\n", "Custody:     owner\n", "Attempted:   2026-12-17T09:30:00Z\n"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output %q missing %q", out, want)
+		}
+	}
+
+	out, err = executeTenantCmdOut(t, svc, "json", "barrier-status", "--id", "acme")
+	if err != nil {
+		t.Fatalf("tenant barrier-status --output json: %v", err)
+	}
+	for _, want := range []string{`"key_provider"`, `"outcome": "refused"`, `"custody": "owner"`, `"attempted_at": "2026-12-17T09:30:00Z"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("json output %q missing %q", out, want)
+		}
+	}
+
+	status = &tenant.TenantBarrierStatus{Initialized: true, Strategy: "none"}
+	out, err = executeTenantCmd(t, svc, "barrier-status", "--id", "acme")
+	if err != nil {
+		t.Fatalf("tenant barrier-status: %v", err)
+	}
+	if strings.Contains(out, "Provider:") || strings.Contains(out, "Attempted:") {
+		t.Fatalf("output %q shows a key provider the status did not report", out)
 	}
 }

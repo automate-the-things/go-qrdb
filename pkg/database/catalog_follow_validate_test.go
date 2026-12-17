@@ -116,6 +116,34 @@ func TestFollowCatalog_RefusesARecordNamingNoValidDatabase(t *testing.T) {
 	}
 }
 
+// TestFollowCatalog_RefusedRecordReleasesNothing checks that a pass which
+// refuses the record of a database this node holds leaves the database open:
+// a refused record opens nothing and releases nothing, so the pass does not
+// take it for the record having gone.
+func TestFollowCatalog_RefusedRecordReleasesNothing(t *testing.T) {
+	m, cfg := newJoiningManager(t)
+	ctx := context.Background()
+	meta := catalogRecord(t, m, cfg.TenantID, cfg.Name)
+	if err := m.FollowCatalog(ctx); err != nil {
+		t.Fatalf("FollowCatalog: %v", err)
+	}
+	if _, ok := m.Local(cfg.Name, cfg.TenantID); !ok {
+		t.Fatal("the pass did not open the valid record")
+	}
+
+	forged := meta
+	forged.TenantID = cfg.TenantID + "-forged"
+	putRawCatalogRecord(t, m, cfg.TenantID, cfg.Name, forged)
+
+	var invalid *InvalidCatalogRecordError
+	if err := m.FollowCatalog(ctx); !errors.As(err, &invalid) {
+		t.Fatalf("FollowCatalog = %v, want *InvalidCatalogRecordError joined", err)
+	}
+	if _, ok := m.Local(cfg.Name, cfg.TenantID); !ok {
+		t.Fatal("the pass released the database whose record it refused")
+	}
+}
+
 // TestFollowCatalogRecord_ReconcilesTheDatabaseAnotherOpenerStored: an open
 // that held the name with the record's old, etcd-disabled content stores its
 // database while the follow of the enabling change waits on its claim; the
