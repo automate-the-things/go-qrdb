@@ -56,7 +56,3 @@ type (
 
 // ErrNodeRefused is matched (errors.Is) by every NodeRefusedError.
 var ErrNodeRefused = placementpolicy.ErrNodeRefused
-
-// SignPlacementPolicy signs a policy with the tenant's key; a device-held key
-// signs through the crypto.Signer seam.
-var SignPlacementPolicy = placementpolicy.Sign
