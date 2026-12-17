@@ -1914,6 +1914,41 @@ func TestHandleTenantBarrierUnseal_BarrierError(t *testing.T) {
 	assertStatus(t, rec, http.StatusInternalServerError)
 }
 
+// TestHandleTenantBarrier_KeyProviderOutcomes answers a barrier init or
+// unseal the key provider refused with 403 and one it could not answer with
+// 503, not as an internal fault.
+func TestHandleTenantBarrier_KeyProviderOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "tenant/acme"}, http.StatusForbidden},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme"}, http.StatusServiceUnavailable},
+	} {
+		failure := func(tenantID string) error {
+			return &tenant.BarrierError{TenantID: tenantID, Op: "strategy", Err: tc.err}
+		}
+		svc := &mockTenantService{
+			tenantBarrierInitFn: func(_ context.Context, tenantID string, _ []byte, _, _ int) error {
+				return failure(tenantID)
+			},
+			tenantBarrierUnsealFn: func(_ context.Context, tenantID string, _ []byte) error {
+				return failure(tenantID)
+			},
+		}
+		srv := newTenantServer(svc)
+		for _, path := range []string{"/v1/tenants/acme/barrier/init/complete", "/v1/tenants/acme/barrier/unseal"} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+				rec := httptest.NewRecorder()
+				srv.dispatch(rec, req)
+				assertStatus(t, rec, tc.want)
+			})
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // POST /v1/tenants/{id}/barrier/seal (TenantBarrierSeal)
 // ---------------------------------------------------------------------------
