@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci-affected.py v1 (ci-template v1.86.0): affected-package selection for a
+"""ci-affected.py v1.1 (ci-template v1.86.0): affected-package selection for a
 pull request's Go jobs, and its nightly audit.
 
 A pull request runs the tests (and the lint) of the packages its change can
@@ -36,8 +36,12 @@ embedded and not in a declared non-Go component (a test may read it at run
 time); a diff that cannot be read; a go list that fails; a Makefile that does
 not take the package list. Build tags: a pull request builds with
 CI_CORE_TAGS plus every tag of GO_BUILD_TAGS that a //go:build line of any
-file of a selected package names, so every tag-dependent file of the
-selection is compiled as the full build compiles it.
+file names in a selected package or in a package of the module that a
+selected package imports, directly or transitively, its test and
+external-test imports included. Every package a selected package's test
+binary compiles from the module is then compiled as the full build compiles
+it, so a selected package always builds (a package naming tag a whose
+imports are constrained to tag b gets b as well).
 
 Exit status: select 0 always once it has written its outputs (an error makes
 the run full, never red); contract 1 on a violation; audit 0, or 2 when it
@@ -53,7 +57,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "v1"
+VERSION = "v1.1"
 # Paths whose change the import graph cannot place. CUSTOMIZE through
 # CI_AFFECTED_ALL_PATTERN (a Python regular expression, the ERE subset);
 # this default always applies as well.
@@ -319,12 +323,30 @@ class Selector:
                 sel.add(ip)
         return sel
 
+    def build_set(self, sel):
+        """The selected packages and every package of the module their test
+        binaries compile: each one's transitive in-module imports, its own
+        test and external-test imports included."""
+        g = self.graph
+        seen = set(sel)
+        todo = []
+        for ip in sel:
+            p = g.pkgs[ip]
+            todo.extend(p["imports"] | p["testimports"])
+        while todo:
+            ip = todo.pop()
+            if ip in seen or ip not in g.pkgs:
+                continue
+            seen.add(ip)
+            todo.extend(g.pkgs[ip]["imports"])
+        return seen
+
     def tags_for(self, sel):
         scoped = set(self.full) - set(self.core)
         if not scoped:
             return sorted(self.full)
         need = set()
-        for ip in sel:
+        for ip in self.build_set(sel):
             # Every Go file in the package's directory, whatever the listed
             # tag sets excluded: a file no listing compiled still names its tags.
             d = os.path.join(self.workdir, self.graph.pkgs[ip]["dir"])

@@ -34,9 +34,12 @@ var (
 	catalogWatchBackoffCap = time.Minute
 )
 
-// catalogFollowTimeout bounds one follow the catalog watch runs, each on its
-// own context: one catalog read that never answered must not stall the watch.
-var catalogFollowTimeout = 30 * time.Second
+// catalogFollowTimeout bounds one record follow the catalog watch runs, each
+// on its own context: one catalog read that never answered must not stall the
+// watch. A full pass is not bounded as a whole: FollowCatalog bounds the
+// catalog read and each tenant's follow on clocks of their own, so a pass
+// over many tenants is not cut short before its last tenant.
+const catalogFollowTimeout = 30 * time.Second
 
 // catalogFollower is the database manager as the catalog watch drives it: one
 // record on demand, and every record after a gap in the watch.
@@ -199,9 +202,7 @@ func superviseCatalogWatch(ctx context.Context, ws prefixWatcher, f catalogFollo
 // queue on the watch meanwhile. It reports whether the pass succeeded; one
 // that failed is logged, and retried by consumeCatalogRecords.
 func followUnwatched(ctx context.Context, f catalogFollower, logger *slog.Logger) bool {
-	fctx, cancel := context.WithTimeout(ctx, catalogFollowTimeout)
-	defer cancel()
-	if err := f.FollowCatalog(fctx); err != nil {
+	if err := f.FollowCatalog(ctx); err != nil {
 		logger.Warn("lifecycle: database catalog pass failed; it is retried, and an access to a database still follows its record",
 			slog.Any("error", err))
 		return false

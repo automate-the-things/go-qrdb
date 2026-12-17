@@ -77,7 +77,10 @@ fixture() {
 
 	cat > "${DIR}/build/docker/devcontainer/Dockerfile" <<-'EOF'
 		ARG GO_IMAGE
-		ARG TRIVY_IMAGE
+		FROM ${GO_IMAGE} AS tools
+		RUN . /tmp/tool-pins.sh; \
+		    go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}" "golang.org/x/net@${XNET_VERSION}"; \
+		    go install github.com/aquasecurity/trivy/cmd/trivy
 		FROM ${GO_IMAGE} AS toolchain
 		ARG GOLANGCI_LINT_VERSION=v0.0.0-not-a-dev-stage-pin
 		FROM a AS dev
@@ -88,6 +91,8 @@ fixture() {
 		ARG GOVULNCHECK_VERSION=v1.8.0
 		ARG BUF_VERSION=v1.75.0
 		ARG TRIVY_VERSION=v0.75.0
+		RUN go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}" "golang.org/x/net@${XNET_VERSION}" && \
+		    go install github.com/aquasecurity/trivy/cmd/trivy
 		FROM dev AS dev-deps
 		FROM b AS gpu
 		ARG GOLANGCI_LINT_VERSION=v2.14.0
@@ -181,11 +186,28 @@ sed -i 's/ARG TRIVY_VERSION=v0.75.0/ARG TRIVY_VERSION=v0.60.0/' "${DIR}/build/do
 assert "a trivy default off the pin file is rejected" 1 \
 	"TRIVY_VERSION is v0.60.0 in build/docker/devcontainer/Dockerfile stage dev but v0.75.0" "${DIR}"
 
-# The shared global TRIVY_IMAGE has no default; one would be an unheld copy.
-DIR=$(fixture trivy-image-default)
-sed -i 's/^ARG TRIVY_IMAGE$/ARG TRIVY_IMAGE=example.test\/trivy:0.75.0@sha256:0123/' "${DIR}/build/docker/devcontainer/Dockerfile"
-assert "a default on the shared ARG TRIVY_IMAGE is rejected" 1 \
-	"build/docker/devcontainer/Dockerfile gives ARG TRIVY_IMAGE a default" "${DIR}"
+# trivy is built from source (#2556): the official image's binary must not
+# come back, whether as a stage or as a copy out of one.
+DIR=$(fixture trivy-image-stage)
+sed -i 's/^ARG GO_IMAGE$/ARG GO_IMAGE\nARG TRIVY_IMAGE\nFROM example.test\/trivy:0.75.0 AS trivy/' "${DIR}/build/docker/devcontainer/Dockerfile"
+assert "a stage FROM TRIVY_IMAGE is rejected" 1 \
+	"build/docker/devcontainer/Dockerfile names TRIVY_IMAGE or copies --from=trivy" "${DIR}"
+
+DIR=$(fixture trivy-image-copy)
+sed -i 's/^FROM dev AS dev-deps$/COPY --from=trivy \/usr\/local\/bin\/trivy \/usr\/local\/bin\/trivy\nFROM dev AS dev-deps/' "${DIR}/build/docker/devcontainer/Dockerfile"
+assert "a COPY --from=trivy is rejected" 1 \
+	"build/docker/devcontainer/Dockerfile names TRIVY_IMAGE or copies --from=trivy" "${DIR}"
+
+# Each stage that bakes trivy builds it at TRIVY_VERSION against XNET_VERSION.
+DIR=$(fixture trivy-tools-no-source-build)
+sed -i '/ AS tools$/,/ AS toolchain$/ s/cmd\/trivy@/cmd\/trivy@v0.60.0-/' "${DIR}/build/docker/devcontainer/Dockerfile"
+assert "a tools stage that builds trivy off TRIVY_VERSION is rejected" 1 \
+	"stage tools does not build trivy from source" "${DIR}"
+
+DIR=$(fixture trivy-dev-no-source-build)
+sed -i '/^FROM a AS dev$/,/^FROM dev AS dev-deps$/ { /aquasecurity\/trivy/d }' "${DIR}/build/docker/devcontainer/Dockerfile"
+assert "a dev stage that does not build trivy is rejected" 1 \
+	"stage dev does not build trivy from source" "${DIR}"
 
 # The authority is named in the diagnostic, because "these disagree" does not
 # tell the next person which one to change.

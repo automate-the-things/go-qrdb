@@ -1,0 +1,3 @@
+Added:
+
+- **Strict per-user auth-factor listing (#2567).** `service.StrictUserAuthFactorLister`, re-exported as `sdk.StrictUserAuthFactorLister`, adds `ListStrict`: every factor of the user, active and revoked, in registration order, or an error. It reads the primary records, so a factor the user's index does not name is included; an unreadable or undecodable record, a sealed tenant, or a factor set that keeps changing during the read (`*FactorListChangingError`) fails the call. The user auth-factor service and its tenant router implement it; reach it by asserting the servicer. `List` is unchanged: the display read that skips what it cannot read.

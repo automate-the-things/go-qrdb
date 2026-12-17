@@ -663,6 +663,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		RAG:         resp.GetRag(),
 
 		UnencryptedAtRest: resp.GetUnencryptedAtRest(),
+		ActiveFeatures:    resp.GetActiveFeatures(),
 	}, nil
 }
 

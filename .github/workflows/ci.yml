@@ -2631,6 +2631,10 @@ jobs:
   #     ID are this job's outputs, and every consumer loads the artifact and
   #     refuses an image whose ID is not this one. The artifact path needs no
   #     registry credential, so a fork's pull request runs it the same way;
+  #     #2375: `it-image` is uploaded after the push to the LAN CI registry
+  #     (CI_REGISTRY, self-hosted), and skipped only when that push landed
+  #     and no GitHub-hosted integration job (#2228) will run: the
+  #     self-hosted consumers pull it from the registry by its tag first;
   #   - on a push to main (CI_PUBLISH) both are also pushed to GHCR under the
   #     repository owner with the run's own GITHUB_TOKEN, by the image ID the
   #     save recorded, tagged <content-hash>-main-<run id>-<attempt>
@@ -3051,7 +3055,7 @@ jobs:
             export BASE_CACHE_REF="$base_ref" BASE_CACHE_CONFIG="$base_cfg"
             echo "base cache: $base_ref"
           else
-            echo "::notice title=base-cache::no ghcr.io base cache read; this job builds the modules and base stages"
+            echo "::notice title=base-cache::no ghcr.io base cache read; this job builds the modules, base and integration dependency stages"
           fi
           unset GHCR_TOKEN
           record() { [ -n "$CI_IMAGE_DIGEST_DIR" ] && [ -n "$1" ] && cat "$CI_IMAGE_DIGEST_DIR/$1" 2>/dev/null || true; }
@@ -3097,15 +3101,6 @@ jobs:
           id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
           echo "it_id=$id" >> "$GITHUB_OUTPUT"
 
-      - name: Upload the integration image
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: it-image
-          path: ${{ runner.temp }}/it-image/image.tar
-          retention-days: 1
-          compression-level: 1
-          if-no-files-found: error
-
       # #1593: see the toolchain job.
       - name: Push the integration image to the LAN CI registry
         id: registry
@@ -3127,6 +3122,32 @@ jobs:
             docker rmi "$ref" >/dev/null 2>&1 || true
           }
           lan_push "$IT_IMAGE" it-image it_tag
+
+      # #2375: the artifact after the bounded push above, and only when a
+      # consumer needs it. A merge-group run on the self-hosted pool uploaded
+      # about 1.5 GB to the Actions artifact store, which stalled (`Upload
+      # progress stalled.`) and failed the job, evicting the group. The
+      # self-hosted consumers (image, soak, publish) pull from the LAN CI
+      # registry first and check the image ID, so a run whose push set a tag
+      # uploads nothing for them. The integration jobs, though, run on
+      # GitHub-hosted runners on every event (#2228) and cannot reach the LAN
+      # registry, so the artifact is their only copy: the upload still runs
+      # whenever one of them will run (integration-cluster off a pr-proven
+      # verdict; integration-features and integration-standalone under their
+      # own event, ci:full and INTEGRATION_PATTERN conditions, mirrored here).
+      # Keep this condition in step with theirs (test/buildgates
+      # ci_it_image_upload_test.go): a hosted consumer that finds no artifact
+      # fails. A hosted run, a run with no CI_REGISTRY or a failed push sets
+      # no tag and uploads as before.
+      - name: Upload the integration image
+        if: ${{ steps.registry.outputs.it_tag == '' || needs.preflight.outputs.verdict != 'pr-proven' || ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.integration_paths != 'false') }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
 
       - name: Tear down
         if: always()
@@ -4232,6 +4253,7 @@ jobs:
           - api-keys
           - vector
           - storage
+          - powerloss
           - rest
           - sdk-transport
           - sdk-cluster
@@ -4840,6 +4862,8 @@ jobs:
           - "1"
           - "2"
           - "3"
+          - "4"
+          - "5"
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -5055,8 +5079,11 @@ jobs:
   # entry in the hardened integration container. The job loads the
   # integration image the integration-image job built (IT_PREBUILT=1), never
   # builds one.
-  # The longest feature, barrier-seal, measures about 580 s; at a 4x
-  # slowdown it fits the 120-minute limit with room to spare.
+  # A feature too long for one job runs as legs split by test name (#2418:
+  # IT_LEGS_ in the Makefile; an entry lists a leg as <feature>:<leg>), each
+  # leg in exactly one entry, its rest leg included. The longest entry runs
+  # about 6.5 minutes of go test; at a 4x slowdown it fits the 120-minute
+  # limit with room to spare.
   integration-features:
     name: Integration (${{ matrix.group }})
     runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
@@ -5082,12 +5109,21 @@ jobs:
         # 48441187505 (2026-12-10). A feature over 6 minutes keeps an entry of
         # its own; the rest are packed, longest first, into 8 entries of about
         # 10 minutes, so a job's setup (disk, download, load: about 3 minutes)
-        # is paid 11 times a run, not 40.
+        # is paid 13 times a run, not 40.
+        # #2418: barrier-seal (10.1 to 11.3 min a job) and multi-tenancy (9.8
+        # to 11.6) ran over 10 minutes in merge_group run 49353923830; each
+        # runs as two legs, its slowest tests by name and the rest leg. A
+        # leg's figure is the go test seconds of the tests it names in that
+        # run; a rest leg takes the feature's remainder.
         include:
-          - group: barrier-seal          # 9.4 min
-            features: barrier-seal
-          - group: multi-tenancy         # 9.9 min
-            features: multi-tenancy
+          - group: barrier-seal-enable-encryption   # 289.9 s: the five ClusterEnableEncryption_*_RF3 tests
+            features: barrier-seal:enable-encryption
+          - group: barrier-seal-rest                # the remainder: ClusterSeal_* 84.5 s, CLI and SDK tests
+            features: barrier-seal:rest
+          - group: multi-tenancy-cluster            # 231.9 s of its seven measured tests, and the shorter IsolationRaft ones
+            features: multi-tenancy:cluster
+          - group: multi-tenancy-rest               # the remainder: TenantCreate_FirstAdminGrantsRoleInTenant 40.0 s, the tenant CLI tests
+            features: multi-tenancy:rest
           - group: volume-pools          # 6.4 min
             features: volume-pools
           - group: features-1            # 10.0 min
@@ -5097,7 +5133,7 @@ jobs:
           - group: features-3            # 10.1 min
             features: key-value audit tenant-dek api-server auth-factors
           - group: features-4            # 9.8 min
-            features: databases replica-forwarding distributed-locks trust-bootstrap etcd-compatibility
+            features: databases replica-forwarding distributed-locks trust-bootstrap etcd-compatibility etcd-range-delete
           - group: features-5            # 8.7 min
             features: watch certificate-authority firstboot vectors
           - group: features-6            # 10.1 min
@@ -5236,6 +5272,10 @@ jobs:
   # image hand-off, teardown and project-name rules. One leg per suite, in
   # parallel: in one job the two ran one after the other, 13.6 minutes on a
   # pull request (clustering 7.0 of go test, cluster-verification 4.9).
+  # #2418: clustering grew to 18.0 minutes of go test (merge_group run
+  # 49353923830), 18.4 to 19.2 a job, the queue's longest; it runs as four
+  # legs split by test name (IT_LEGS_clustering in the Makefile), the rest
+  # leg taking every test no other leg names, so none runs over 10 minutes.
   integration-cluster:
     name: Integration (cluster) [${{ matrix.group }}]
     runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
@@ -5251,9 +5291,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # A leg's figure is the go test seconds of the tests it names in run
+        # 49353923830; the rest leg takes the remainder.
         include:
-          - group: clustering
-            features: clustering
+          - group: clustering-roll-forward   # 284.5 s: RollingUpgrade_RollForward_CLI
+            features: clustering:roll-forward
+          - group: clustering-upgrade        # 278.9 s: four RollingUpgrade_*_CLI tests
+            features: clustering:upgrade
+          - group: clustering-membership     # 257.3 s: leader transfer, join, T9 gating, admin cluster and two more
+            features: clustering:membership
+          - group: clustering-rest           # the remainder: 52 tests, the longest 23.9 s
+            features: clustering:rest
           - group: cluster-verification
             features: cluster-verification
     steps:
