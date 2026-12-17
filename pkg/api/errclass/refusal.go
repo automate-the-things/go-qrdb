@@ -101,7 +101,6 @@ func vlogRefusal(err error) (string, map[string]string, bool) {
 	return "", nil, false
 }
 
-
 // placementPolicyRefusal carries a refused placement policy as the
 // transport's typed refusal, so a client on any transport rebuilds it.
 func placementPolicyRefusal(err error) (string, map[string]string, bool) {

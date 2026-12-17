@@ -153,6 +153,16 @@ func (s *Service) Claim(ctx context.Context, c *Created) error {
 	return s.claim(ctx, c.policy, c.trust)
 }
 
+// CheckCreatePolicy is CheckCreate for a caller that keeps no policy type:
+// it returns the claim to run once the tenant is created.
+func (s *Service) CheckCreatePolicy(ctx context.Context, tenant string, raw []byte, admin crypto.PublicKey) (func(context.Context) error, error) {
+	c, err := s.CheckCreate(ctx, tenant, raw, admin)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error { return s.Claim(ctx, c) }, nil
+}
+
 // claim records p at epoch 1, reporting a tenant that already has a policy
 // as the epoch conflict it is.
 func (s *Service) claim(ctx context.Context, p Policy, t Trust) error {
