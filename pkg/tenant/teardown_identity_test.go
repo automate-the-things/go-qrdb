@@ -587,9 +587,9 @@ func TestRemoveTenantClaims_SystemAndEmptyAreNoops(t *testing.T) {
 	}
 }
 
-// A tenant's group claims are released, and counted as groups, beside its
-// user and role claims; another tenant's group claim stays.
-func TestReleaseTenantIdentities_CountsGroups(t *testing.T) {
+// A tenant's group claims are released beside its user and role claims;
+// another tenant's group claim stays.
+func TestRemoveTenantClaims_ReleasesGroups(t *testing.T) {
 	ctx := context.Background()
 	index, _ := newFaultableIdentityIndex(t)
 	releaser := index.(IdentityReleaser)
@@ -607,12 +607,11 @@ func TestReleaseTenantIdentities_CountsGroups(t *testing.T) {
 			t.Fatalf("Record %s/%s: %v", c.kind, c.id, err)
 		}
 	}
-	removed, err := releaser.ReleaseTenantIdentities(ctx, "acme")
-	if err != nil {
-		t.Fatalf("ReleaseTenantIdentities: %v", err)
+	if err := releaser.RemoveTenantClaims(ctx, "acme"); err != nil {
+		t.Fatalf("RemoveTenantClaims: %v", err)
 	}
-	if want := (IdentityRelease{Users: 1, Groups: 2}); removed != want {
-		t.Fatalf("released %+v, want %+v", removed, want)
+	if _, held, _ := index.Lookup(ctx, IdentityUser, "1101"); held {
+		t.Fatalf("user claim 1101 still held after the release")
 	}
 	for _, id := range []string{"3101", "3102"} {
 		if _, held, _ := index.Lookup(ctx, IdentityGroup, id); held {
