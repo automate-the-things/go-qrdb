@@ -100,8 +100,11 @@ type ReferenceOutcome struct {
 	// otherwise. It is safe to log or serialize: an error the walker raises
 	// itself (an *UnresolvableTargetError, *UnwritableTargetError or
 	// *ResolvedReadError) appears as recorded, while a resolver's failure
-	// appears as a *ResolutionFailedError naming only the resolver's scheme,
-	// with neither the reference nor the resolver's own error, which may hold
+	// appears as a *ResolutionFailedError naming the resolver's scheme and
+	// wrapping only the category of the failure — an *InvalidSecretURIError
+	// for a malformed reference, a *SecretNotFoundError for a missing secret,
+	// the context's error, or else a backend failure — with neither the
+	// reference, the secret's name nor the resolver's own error, which may hold
 	// credential material. The original error stays in ProcessResult.Errors.
 	Err error
 }
@@ -117,12 +120,49 @@ func (r *ProcessResult) addOutcome(path string, state ReferenceState, err error)
 // travels into an outcome a caller may log or serialize. Errors the walker
 // raises itself carry only a path and the walker's own causes, and pass
 // through unchanged.
+// outcomeError returns the per-field diagnostic an outcome carries for err. A
+// resolver failure keeps its scheme and the category of what went wrong, and
+// nothing else: the resolver interface places no limit on what its error says,
+// so neither that error, the credential name nor the reference travels into an
+// outcome a caller may log or serialize. The category is the wrapped cause:
+//
+//   - *InvalidSecretURIError, with Raw empty: the reference itself is malformed,
+//     a configuration fix;
+//   - *SecretNotFoundError, with Name empty: the backend holds no such secret,
+//     a configuration or provisioning fix;
+//   - context.Canceled or context.DeadlineExceeded: the walk's context ended;
+//   - otherwise an unexported sentinel: the backend or the resolver failed, and
+//     a retry may succeed.
+//
+// Errors the walker raises itself carry only a path and the walker's own
+// causes, and pass through unchanged.
 func outcomeError(err error) error {
 	var rfe *ResolutionFailedError
-	if errors.As(err, &rfe) {
-		return &ResolutionFailedError{Scheme: rfe.Scheme, Err: errResolverDetailWithheld}
+	if !errors.As(err, &rfe) {
+		return err
 	}
-	return err
+	return &ResolutionFailedError{Scheme: rfe.Scheme, Err: resolverFailureCategory(rfe.Err)}
+}
+
+// resolverFailureCategory reduces a resolver's error to a category that is safe
+// to log: one of the error types or sentinels outcomeError documents, with
+// every field that could hold a name, a reference or a value left empty.
+func resolverFailureCategory(err error) error {
+	var invalid *InvalidSecretURIError
+	if errors.As(err, &invalid) {
+		return &InvalidSecretURIError{}
+	}
+	var notFound *SecretNotFoundError
+	if errors.As(err, &notFound) {
+		return &SecretNotFoundError{Scheme: notFound.Scheme}
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	}
+	return errResolverDetailWithheld
 }
 
 // ProcessorOption is a functional option for ConfigProcessor.
