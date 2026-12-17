@@ -140,11 +140,11 @@ func TestAdmittedHomeStore_RefusedHomeFailsClosedOnEveryMethod(t *testing.T) {
 		}
 		assertSnapshotUnchanged(t, name+" on a refused home", before, tenantBarrierSnapshot(t, f, "vault"))
 	}
-	// The home keeps its index catalog in its own store: registering is a
-	// write, refused like the others.
-	var refusedReg *homeRefusedError
-	if err := store.RegisterEntityIndexes("user", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name"}}); !errors.As(err, &refusedReg) || refusedReg.tenantID != "vault" {
-		t.Errorf("RegisterEntityIndexes on a refused home = %v, want the typed refusal for vault", err)
+	// RegisterEntityIndexes takes no admission and answers with the home's
+	// own capability (the home indexes); it declares in memory and writes
+	// nothing to the refused home.
+	if err := store.RegisterEntityIndexes("user", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name"}}); err != nil {
+		t.Errorf("RegisterEntityIndexes on a refused home = %v, want the indexing home's success", err)
 	}
 	assertSnapshotUnchanged(t, "RegisterEntityIndexes on a refused home", before, tenantBarrierSnapshot(t, f, "vault"))
 	_ = kvstore.HasGuardedBatch(store)

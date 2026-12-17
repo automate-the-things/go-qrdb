@@ -16,6 +16,9 @@ package tenant
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
@@ -72,6 +75,10 @@ func WithHomeAdmission(admission HomeAdmission) LocalHomesOption {
 type admittedHomeStore struct {
 	homes    *LocalHomes
 	tenantID string
+
+	// indexes are the index declarations made on this store; see
+	// homeIndexDecls.
+	indexes homeIndexDecls
 }
 
 // Compile-time interface check.
@@ -92,7 +99,65 @@ func admitted[T any](ctx context.Context, s *admittedHomeStore, op func(HomeKVSt
 	if err != nil {
 		return zero, err
 	}
+	if s.homes.admission != nil {
+		if err := s.indexes.apply(home); err != nil {
+			return zero, err
+		}
+	}
 	return op(home)
+}
+
+// homeIndexDecl is one RegisterEntityIndexes call on an admitted home store.
+type homeIndexDecl struct {
+	entityType string
+	indexes    []kvstore.EntityIndex
+}
+
+// homeIndexDecls holds the index declarations made on one admitted home
+// store. RegisterEntityIndexes takes no admission, so it only records
+// the declaration here; every admitted operation applies the declarations
+// its home has not yet taken, under that operation's admission, before the
+// operation itself. A fenced home is thus never written by a registration,
+// and a home opened anew (over a barrier a migration installed) takes every
+// declaration again before its first operation.
+type homeIndexDecls struct {
+	mu    sync.Mutex
+	decls []homeIndexDecl
+	// home is the home the first applied declarations went to; a new home
+	// starts again from the first declaration.
+	home    HomeKVStore
+	applied int
+}
+
+// declare records one registration.
+func (d *homeIndexDecls) declare(entityType string, indexes []kvstore.EntityIndex) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.decls = append(d.decls, homeIndexDecl{entityType: entityType, indexes: slices.Clone(indexes)})
+}
+
+// apply registers on home, in order, the declarations it has not taken. A
+// declaration the home refuses as unsupported is reported once and
+// dropped, since registering it again can never succeed; any other failure
+// is reported and the declaration stays, to be applied by the next
+// operation.
+func (d *homeIndexDecls) apply(home HomeKVStore) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.home != home {
+		d.home, d.applied = home, 0
+	}
+	for d.applied < len(d.decls) {
+		decl := d.decls[d.applied]
+		if err := home.RegisterEntityIndexes(decl.entityType, decl.indexes); err != nil {
+			if errors.Is(err, kvstore.ErrIndexUnsupported) {
+				d.decls = slices.Delete(d.decls, d.applied, d.applied+1)
+			}
+			return err
+		}
+		d.applied++
+	}
+	return nil
 }
 
 // admittedErr runs op, which returns only an error, under one admission.
@@ -132,13 +197,28 @@ func (s *admittedHomeStore) Exists(ctx context.Context, key string) (bool, error
 }
 
 // RegisterEntityIndexes implements kvstore.KVStore. It reads and writes no
-// record, so it needs no admission.
+// record, so it needs no admission. Under an admission it declares the
+// indexes in memory only (homeIndexDecls): the home keeps its index list in
+// its own store, so the declaration reaches the home inside the next
+// admitted operation, and a fenced home is left unchanged; it fails only
+// when the tenant's barrier is no longer registered. Without an
+// admission there is no fence, and the home takes the declaration at once.
 func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
-	// The home keeps its index catalog in its own store, so registering is
-	// a write and is admitted like one.
-	return admittedErr(context.Background(), s, func(inner HomeKVStore) error {
-		return inner.RegisterEntityIndexes(entityType, indexes)
-	})
+	if s.homes.admission != nil {
+		// The tenant's barrier is resolved, which reads nothing from the
+		// home: a tenant whose barrier left the registry has no home to
+		// declare indexes on.
+		if _, err := s.homes.registry.GetTenant(s.tenantID); err != nil {
+			return err
+		}
+		s.indexes.declare(entityType, indexes)
+		return nil
+	}
+	home, err := s.homes.home(context.Background(), s.tenantID)
+	if err != nil {
+		return err
+	}
+	return home.RegisterEntityIndexes(entityType, indexes)
 }
 
 // QueryIndex implements kvstore.KVStore.
