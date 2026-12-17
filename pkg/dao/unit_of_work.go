@@ -112,8 +112,8 @@ type deterministicSaveInfo struct {
 //	dao.RegisterDelete(uow, sessionDAO, expiredSession)
 //	err := uow.Commit(ctx)
 type UnitOfWork struct {
-	store   kvstore.KVStore
-	ops     []unitOp
+	store kvstore.KVStore
+	ops   []unitOp
 	// guarded holds the key of every queued operation that carries a
 	// condition; a second operation on such a key is refused when it is
 	// registered.
@@ -257,7 +257,6 @@ func RegisterDelete[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) erro
 
 	return nil
 }
-
 
 // RegisterSaveIfAbsent queues a save of entity that applies only while its
 // key holds no record. If the entity has no ID, one is generated exactly as
@@ -570,7 +569,6 @@ func detectDeterministicCollision(ctx context.Context, store kvstore.KVStore, op
 	}
 	return nil
 }
-
 
 // detectGuardRefusal runs after a refused batch that carried at least one
 // RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch
