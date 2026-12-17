@@ -401,6 +401,10 @@ type RateLimitedError struct {
 	// Permission is the operation the caller was throttled on.
 	Permission permission.Permission
 
+	// Method is the full method name when the exhausted bucket is the one a
+	// method rule declares, and empty when it is the permission's.
+	Method string
+
 	// Subject and TenantID identify the caller whose bucket was exhausted.
 	Subject  string
 	TenantID string
@@ -412,8 +416,12 @@ type RateLimitedError struct {
 
 // Error returns a human-readable description of the refusal.
 func (e *RateLimitedError) Error() string {
+	on := e.Permission.String()
+	if e.Method != "" {
+		on = "method " + e.Method
+	}
 	return "auth/middleware: rate limit exceeded for " + e.Subject + " in tenant " + e.TenantID +
-		" on " + e.Permission.String() + "; retry after " + e.RetryAfter.String()
+		" on " + on + "; retry after " + e.RetryAfter.String()
 }
 
 // CertSerialUnresolvableError reports that a revocation could not be

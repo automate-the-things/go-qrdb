@@ -695,6 +695,62 @@ test-fips-leg:
 	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
 	exit $$rc
 
+# The FIPS tier on the packages a range touches (#2489), so a lane can run before it pushes what the
+# merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
+# ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
+# range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
+# make exports its own, so both BASE and TIP must come from the command line.
+FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
+FIPS_TOUCHED_GIT ?= git
+fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || [ -z '$(BASE)' ] || [ -z '$(TIP)' ]; then \
+	echo "usage: make $@ BASE=<sha> TIP=<sha>" >&2; exit 2; fi
+
+# print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
+# BASE..TIP touches: a file in the package's directory, or under a testdata directory of it, was added,
+# modified or deleted. A split package prints every one of its split-leg lines. It prints nothing when the
+# range touches no package the FIPS shards run.
+.PHONY: print-fips-touched-packages
+print-fips-touched-packages:
+	@$(fips-touched-check)
+	@set -e; \
+	changed=$$($(FIPS_TOUCHED_GIT) diff --name-only '$(BASE)' '$(TIP)' --); \
+	if [ -z "$$changed" ]; then exit 0; fi; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
+	{ printf '%s\n' "$$changed"; echo '::fips-packages::'; printf '%s\n' "$$list"; } | \
+	awk -v mod='$(MODULE)' \
+		'!sep { if ($$0 == "::fips-packages::") { sep = 1; next } \
+			n = split($$0, part, "/"); pre = ""; \
+			for (i = 1; i < n; i++) { if (part[i] == "testdata") touched[pre == "" ? "." : pre] = 1; \
+				pre = pre == "" ? part[i] : pre "/" part[i] } \
+			touched[pre == "" ? "." : pre] = 1; next } \
+		NF >= 2 { rel = $$2 == mod ? "." : (index($$2, mod "/") == 1 ? substr($$2, length(mod) + 2) : $$2); \
+			if (rel in touched) print }'
+
+# test-fips-touched runs the FIPS tier, under FIPS_TOUCHED_ENV, on print-fips-touched-packages the way
+# test-fips-leg runs a shard: each split leg with its unit-leg filter, then the whole packages of each
+# module in one go test, and test-clusterproof when the range touches test/clusterproof (the last shard
+# runs it). It fails when any of them fails.
+.PHONY: test-fips-touched
+test-fips-touched:
+	@$(fips-touched-check)
+	@set -e; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE='$(BASE)' TIP='$(TIP)'); \
+	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only '$(BASE)' '$(TIP)' -- test/clusterproof); \
+	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $(BASE)..$(TIP) touches no package the FIPS shards run"; exit 0; fi; \
+	export $(FIPS_TOUCHED_ENV); \
+	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $(BASE)..$(TIP) touches"; \
+	root=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = . ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
+	sdk=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = '$(SDK_DIR)' ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
+	legs=" $$(printf '%s\n' "$$list" | while read -r d p l; do if [ -n "$$l" ]; then printf '%s ' "$$l"; fi; done)"; \
+	rc=0; \
+	if [ -n "$$cp" ]; then $(MAKE) --no-print-directory test-clusterproof || rc=$$?; fi; \
+	$(foreach l,$(FIPS_SPLIT),case "$$legs" in (*" $(l) "*) \
+		echo "cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))"; \
+		(cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))) || rc=$$? ;; esac; ) \
+	if [ -n "$$root" ]; then echo "$(GOTEST) $(TAG_FLAG) $$root"; $(GOTEST) $(TAG_FLAG) $$root || rc=$$?; fi; \
+	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
+	exit $$rc
+
 # Unit tests of the cluster proof harness, a separate module under the clusterproof tag.
 .PHONY: test-clusterproof
 test-clusterproof:
@@ -2429,6 +2485,11 @@ check-tag-lockstep:
 test-tag-lockstep:
 	@./scripts/check-tag-lockstep_test.sh
 
+# release-alpha refuses a nested module whose root require is not the release.
+.PHONY: test-root-require-version
+test-root-require-version:
+	@./scripts/check-root-require-version_test.sh
+
 # VERSION, the newest CHANGELOG release heading and the git tag must agree.
 RELEASE_TAG :=
 
@@ -3396,6 +3457,7 @@ release-alpha: check-public-releasable check-tag-lockstep
 	done
 	@test -n "$$REL_VERSION" || { echo 'ERROR: state the version explicitly: make release-alpha VERSION=vX.Y.Z-alpha (release-versioning.md decides patch-vs-minor - the recipe refuses to guess)'; exit 1; }
 	@printf '%s' "$$REL_VERSION" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha$$' || { echo "ERROR: VERSION is not of the form vX.Y.Z-alpha (no leading zeroes): $$REL_VERSION"; exit 1; }
+	@./scripts/check-root-require-version.sh "$$REL_VERSION"
 	@test "$$(git rev-parse --abbrev-ref HEAD)" = main || { echo "ERROR: releases are cut from main; you are on $$(git rev-parse --abbrev-ref HEAD). Pushing HEAD would publish this branch."; exit 1; }
 # The working tree must be clean before anything with a side effect.
 	@test -z "$$(git status --porcelain)" || { echo 'ERROR: working tree not clean'; exit 1; }

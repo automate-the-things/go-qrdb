@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // Transport names the listener a Call came in on. It is recorded in the
@@ -93,23 +94,6 @@ func admittedCall(ctx context.Context) (Call, bool) {
 	return call, ok
 }
 
-// withAdmittedCall adds the method and transport of the Call Admit is
-// deciding to meta, allocating it when nil, and returns it. Outside Admit it
-// returns meta unchanged. Every record an admission decision writes goes
-// through it, so each one names the operation it concerns.
-func withAdmittedCall(ctx context.Context, meta map[string]string) map[string]string {
-	call, ok := admittedCall(ctx)
-	if !ok {
-		return meta
-	}
-	if meta == nil {
-		meta = make(map[string]string, 2)
-	}
-	meta[admitMethodAuditKey] = call.Method
-	meta[admitTransportAuditKey] = string(call.Transport)
-	return meta
-}
-
 // Admit is the one admission decision for a request on any transport. The
 // identity is the one the transport's authentication put in ctx. The order
 // of refusals is held here, and only here:
@@ -147,14 +131,23 @@ func (m *AuthMiddleware) Admit(ctx context.Context, call Call) error {
 	return m.authorize(ctx, identity, call.Permission)
 }
 
-// admitPublic throttles a no-login call by its source host under the call's
+// admitPublic throttles a no-login call by its source host: first under the
+// rule that names its method, when one does, and then under the call's
 // policy. An empty policy, like an unwired limiter, admits: such a method
-// throttles itself. A refusal is audited by CheckLoginRateLimit.
+// throttles itself. A refusal is audited, as CheckLoginRateLimit audits one.
 func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
+	source := publicSourceKey(call.Source)
+	if err := m.checkMethodRateLimit("", source, call.Method, call.Permission); err != nil {
+		identity := &auth.Identity{Subject: source, TenantID: tenantid.Normalize("")}
+		if auditErr := m.auditDecision(ctx, identity, call.Permission, err); auditErr != nil {
+			return auditErr
+		}
+		return err
+	}
 	if call.Permission == "" {
 		return nil
 	}
-	return m.CheckLoginRateLimit(ctx, "", publicSourceKey(call.Source), call.Permission)
+	return m.CheckLoginRateLimit(ctx, "", source, call.Permission)
 }
 
 // publicSourceKey is the bucket subject of a public call from source: the
