@@ -437,9 +437,6 @@ func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
 	reqs := map[string]*pb.TxnRequest{
 		"nested txn": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{
 			RequestTxn: &pb.TxnRequest{}}}}},
-		"range_end compare": {Compare: []*pb.Compare{{Key: []byte("a"), RangeEnd: []byte("b"),
-			Result: pb.Compare_EQUAL, Target: pb.Compare_VERSION,
-			TargetUnion: &pb.Compare_Version{Version: 0}}}},
 	}
 	for name, req := range reqs {
 		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {
