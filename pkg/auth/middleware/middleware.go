@@ -975,7 +975,9 @@ func (k userKey) get(ctx context.Context, users user.UserServicer, tenantID stri
 // issued its certificate answers (go-qrdb#1851). When this lookup finds no
 // account, or one without a binding, for that certificate, the pending record
 // is completed here and the account read once more: the second read is of
-// the write this request just made, not a retry (completePendingAdmin).
+// the write this request just made, not a retry (completePendingAdmin). A
+// record already gone when it is read is read once more too: a completion
+// that consumed it after this lookup wrote the account first (go-qrdb#2425).
 func (m *AuthMiddleware) lookupUser(ctx context.Context, tenantID string, key userKey) (*user.User, error) {
 	lookup := func() (*user.User, error) {
 		return service.SettleLeadership(ctx, m.lookupSettle, func(attemptCtx context.Context) (*user.User, error) {
@@ -1347,6 +1349,17 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 			delegationMeta = make(map[string]string, 1)
 		}
 		delegationMeta[auth.PrincipalKindMetadataKey] = auth.TenantServiceCeremonyKind
+	}
+
+	// A decision Admit is making names the method and the transport it was
+	// called on, so the trail says which operation was refused, not only
+	// which permission it is served under.
+	if call, ok := admittedCall(ctx); ok {
+		if delegationMeta == nil {
+			delegationMeta = make(map[string]string, 2)
+		}
+		delegationMeta[admitMethodAuditKey] = call.Method
+		delegationMeta[admitTransportAuditKey] = string(call.Transport)
 	}
 
 	entry := &audit.Entry{

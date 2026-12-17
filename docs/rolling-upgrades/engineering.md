@@ -63,6 +63,18 @@ node refuses a `dev` peer, since `dev` does not parse. Any other peer gets a
 release "0.60.0-alpha"`. The error class table maps it to
 `FailedPrecondition` (`pkg/api/errclass`).
 
+Adjacency admits a peer; it does not carry a node's data across a format the
+new release no longer reads. One such limit stands before v1: a data
+directory written before the database catalog (v0.51 through v0.58.1) holds a
+`meta.json` per database, and a node on v0.58.2 or later refuses to start on
+it with `database.UnmigratedDatabasesError` (`Manager.OpenAll`,
+`pkg/database/manager.go`) rather than leave those databases' data on disk
+with nothing that lists them. No data is migrated before v1 and the catalog
+adopts nothing: the operator exports the data with the old release, removes
+the listed directories, starts the new release and recreates the databases
+([databases/user.md](../databases/user.md), "Upgrading a node whose databases
+predate the catalog").
+
 ## Channels
 
 | Channel | Announced / negotiated | Where the check runs | Refusal | Package |
@@ -75,7 +87,7 @@ release "0.60.0-alpha"`. The error class table maps it to
 | QUIC frame protocol (clients and replica forwarding) | TLS ALPN (RFC 7301) from `wire.Protocols()`: the current identifier first and at most one previous; today `qrdb-quic/3` only (`protocols_release.go`; the test-only `qrdb_upgrade_probe` and `qrdb_upgrade_gap` builds swap the list) | the TLS 1.3 handshake | alert 120 `no_application_protocol` (QUIC error `0x178`), never a decode failure; the Go SDK reports it as a typed, non-retryable refusal; the replica `FrameForwarder` returns `*clusterkeys.WireVersionError`, channel `quic`, at once without retrying | `pkg/api/quic/wire`, `pkg/api/quic` (`replica_forward.go`), `sdk/go/transport/quic` |
 | Raft transport | unchanged: ALPN `quicraft`, go-quicraft `WireVersion` / `WireWindow`, internal to go-quicraft | go-quicraft | go-quicraft `ErrUnsupportedVersion` | go-quicraft (seam Q3, clause (7), open) |
 | Raft command encoding | `[op:1][payload]`, no version; a new command is used only after its feature activates (clause (4)) | the feature gate, before proposing | `UnsupportedFeatureError` / the documented pre-activation fallback | `pkg/protocol`, `pkg/cluster/featuregate` |
-| SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` is listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included (review finding #2465), and `users:create` also grants the capability report (`role.ImpliedGrants`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). After the create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
+| SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` is listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included (review finding #2465), and `users:create` also grants the capability report (`internal/impliedgrant`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). After the create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
 
 **Feature gate (clause (4)).** Each node advertises its features.
 `Gate.Enabled` is true only once a feature is activated cluster-wide (every
@@ -307,7 +319,7 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    `admin:capabilities` (the case
    `TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol` keeps) can still
    send its TTL, a role grant of `users:create` also grants the capability
-   report (`role.ImpliedGrants`, applied in the RBAC authorizer's role-grant
+   report (`internal/impliedgrant`, applied in the RBAC authorizer's role-grant
    resolution, so an ABAC denial of `admin:capabilities` stays final and a
    delegation's scope is never widened; the permissions listing and the
    Authorize endpoint report the same). The permission refusal stays in the
@@ -448,4 +460,4 @@ What remains open:
   transport (`pendingttl.Require`, T8). Open: its CLI run against a real
   older server, which waits on the released pair. A caller without
   `admin:capabilities` reads the report through `users:create`
-  (`role.ImpliedGrants`, review finding #2465).
+  (`internal/impliedgrant`, review finding #2465).
