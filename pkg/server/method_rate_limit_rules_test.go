@@ -30,6 +30,7 @@ import (
 	_ "google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -309,5 +310,31 @@ func TestStart_ModuleServiceInBuiltinProtoPackageAccepted(t *testing.T) {
 	var e *ratelimit.BuiltinMethodRuleError
 	if !errors.As(err, &e) || e.Method != pb.QRDBService_Get_FullMethodName {
 		t.Fatalf("Start = %T(%v), want *ratelimit.BuiltinMethodRuleError naming %s", err, err, pb.QRDBService_Get_FullMethodName)
+	}
+}
+
+// TestStart_MCPOptionMiddlewareMethodRuleRefused: a middleware an embedder
+// installs on the MCP listener through WithMCPServerOptions is checked too: a
+// method rule on it stops the node, naming the MCP listener, though the
+// node's own middleware declares none (#2632).
+func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(healthpb.Health_Check_FullMethodName, methodRulePolicy)
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	mcpMW := authmw.New(allowAll{}, authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
+
+	srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA),
+		WithAuthMiddleware(authmw.New(allowAll{})),
+		WithModule(healthModule{}),
+		WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW)))
+	err := srv.Start()
+	if err == nil {
+		srv.Stop()
+	}
+	var e *ratelimit.UnenforcedMethodRuleError
+	if !errors.As(err, &e) || e.Method != healthpb.Health_Check_FullMethodName || e.Transport != string(authmw.TransportMCP) {
+		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s on mcp", err, err, healthpb.Health_Check_FullMethodName)
 	}
 }
