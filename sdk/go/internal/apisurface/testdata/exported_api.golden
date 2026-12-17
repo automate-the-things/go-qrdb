@@ -427,8 +427,17 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierEncryptor	type = github.com/jeremyha
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierEncryptor.Decrypt	method(dst []byte, ciphertext []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierEncryptor.Encrypt	method(dst []byte, plaintext []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierEncryptor.IsSealed	method() bool
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyOutcome	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyOutcomeOf	var func(err error) (outcome github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome, ok bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyProvider	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyProvider.BarrierStrategy	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyRequest) (github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyStrategy, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefused	const github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome = "refused"
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyRefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError.Barrier	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyReleased	const github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome = "released"
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.Barrier	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.Epoch	field uint64
@@ -440,6 +449,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.CheckProtected	method (T
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Credential	field github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Custody	field github.com/jeremyhahn/go-qrdb/pkg/seal.Custody
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Strategy	field github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailable	const github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome = "unavailable"
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyUnavailableError
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Barrier	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierOfficerRegisterRequest	type = github.com/jeremyhahn/go-qrdb/pkg/service.BarrierOfficerRegisterRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierOfficerRegisterRequest.CSRPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierOfficerRegisterRequest.Designated	field string
@@ -2405,6 +2421,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrAlreadyExists	const github.com/jeremyhah
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrAlreadyInitialized	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrAlreadyUnsealed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrAuthFactorHardwareUnavailable	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrBarrierKeyRefused	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrBarrierKeyUnavailable	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCanceled	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 15
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCeremonyAlreadyInitialized	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCeremonyCANotInitialized	var error
