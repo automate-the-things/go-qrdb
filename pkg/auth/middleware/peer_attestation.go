@@ -281,11 +281,11 @@ func (m *AuthMiddleware) auditPeerAttestation(ctx context.Context, refusal *Peer
 		Action:    peerAttestationAuditAction,
 		Resource:  refusal.Permission.String(),
 		Result:    audit.ResultDenied,
-		Metadata: map[string]string{
+		Metadata: withAdmittedCall(ctx, map[string]string{
 			"reason":            string(refusal.Reason),
 			"security_relevant": strconv.FormatBool(refusal.SecurityRelevant),
 			"detail":            refusal.Detail,
-		},
+		}),
 	})
 	if err == nil {
 		return nil
