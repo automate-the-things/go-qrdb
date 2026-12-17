@@ -130,8 +130,7 @@ func checkUpsertNamespace(scoped string, info *vector.NamespaceInfo, dims int) e
 	if err := checkStoredGeometry(scoped, info); err != nil {
 		return err
 	}
-	// #nosec G115 -- vector dimension bounded by practical limits
-	if info.Dimension > 0 && uint32(dims) != info.Dimension {
+	if info.Dimension > 0 && int(info.Dimension) != dims {
 		return &DimensionMismatchError{Expected: int(info.Dimension), Actual: dims}
 	}
 	return nil

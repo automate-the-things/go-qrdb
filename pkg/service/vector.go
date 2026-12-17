@@ -327,12 +327,16 @@ func estimateIndexSizeBytes(index interfaces.HNSWIndex) uint64 {
 		return 0
 	}
 	stats := index.GetStats()
-	if stats == nil || stats.NodeCount <= 0 {
+	if stats == nil {
+		return 0
+	}
+	nodes, dims := stats.NodeCount, stats.Dimensions
+	if nodes <= 0 || dims < 0 {
 		return 0
 	}
 	const baseNodeOverhead = 8 + 8 + 24 + 48 // 88 bytes
 
-	vectorDataSize := uint64(stats.Dimensions) * 4 //nolint:gosec // G115: Dimensions is validated positive
+	vectorDataSize := uint64(dims) * 4
 
 	maxLayers := stats.MaxLayer + 1
 	if maxLayers < 1 {
@@ -342,7 +346,7 @@ func estimateIndexSizeBytes(index interfaces.HNSWIndex) uint64 {
 
 	perNodeSize := uint64(baseNodeOverhead) + vectorDataSize + connectionDataSize
 
-	return uint64(stats.NodeCount) * perNodeSize // #nosec G115 -- NodeCount is int64 from HNSW stats, checked positive above
+	return uint64(nodes) * perNodeSize
 }
 
 // refreshIndexSizeMetric sets the index_size_bytes share of a scoped

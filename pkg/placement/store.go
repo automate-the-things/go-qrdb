@@ -254,8 +254,10 @@ func (s *Store) resolveNames(ctx context.Context, ps ...*Placement) {
 		}
 		key := nameCacheKey(p.TenantID, p.DatabaseID)
 		if name, ok := s.names.Load(key); ok {
-			p.Database = name.(string) //nolint:errcheck // the cache only ever holds strings
-			continue
+			if n, isName := name.(string); isName {
+				p.Database = n
+				continue
+			}
 		}
 		ref := s.resolver.Load()
 		if ref == nil || resolving(ctx) {

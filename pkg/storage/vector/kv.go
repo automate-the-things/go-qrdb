@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -888,7 +889,7 @@ func (s *KVVectorStorage) ListNamespaces(ctx context.Context) ([]NamespaceInfo, 
 			return nil, err
 		}
 		results[i].VectorCount = stats.Count
-		results[i].StorageBytes = int64(stats.SizeBytes) //nolint:gosec // G115: size bounded by the store
+		results[i].StorageBytes = storageBytes(stats.SizeBytes)
 	}
 	return results, nil
 }
@@ -908,8 +909,17 @@ func (s *KVVectorStorage) GetNamespaceInfo(ctx context.Context, namespace string
 		return nil, err
 	}
 	info.VectorCount = stats.Count
-	info.StorageBytes = int64(stats.SizeBytes) //nolint:gosec // G115: size bounded by the store
+	info.StorageBytes = storageBytes(stats.SizeBytes)
 	return info, nil
+}
+
+// storageBytes is a stored-byte count as the int64 NamespaceInfo carries,
+// held at math.MaxInt64 when the count does not fit.
+func storageBytes(n uint64) int64 {
+	if n > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(n)
 }
 
 func (s *KVVectorStorage) stats(ctx context.Context, namespace string) (*NamespaceStats, error) {
