@@ -15,9 +15,13 @@
 package user
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // TestCreateUser_Sequential_TakenIDRefused reproduces go-qrdb#2608: two
@@ -31,7 +35,8 @@ import (
 // user's username resolved to it.
 func TestCreateUser_Sequential_TakenIDRefused(t *testing.T) {
 	kv := newMemKVStore()
-	svc, err := NewStore(kv, &fixedIDGen{id: 42})
+	gen := &fixedIDGen{id: 42}
+	svc, err := NewStore(kv, gen)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -72,22 +77,37 @@ func TestCreateUser_Sequential_TakenIDRefused(t *testing.T) {
 	}
 	assertUserFullyIndexed(t, svc, tenantID, "tenant-so", 42)
 
-	// The refused create gave back every handle it claimed.
-	if _, err := svc.GetUserByUsername(ctx, tenantID, "provisioner"); err == nil {
-		t.Error("GetUserByUsername(provisioner) succeeded after a refused create")
+	// The refused create left no handle behind. GetUserByUsername and
+	// GetUserByEmail check the handle against the primary record, so a leaked
+	// index entry naming id 42 would read as not found there too: the raw
+	// index keys are checked, and a create with both handles and a fresh id
+	// must succeed (go-qrdb#2628).
+	for _, key := range []string{
+		usernameIndexKey(tenantID, "provisioner"),
+		emailIndexKey(tenantID, "provisioner@example.com"),
+	} {
+		if v, _ := kv.Get(ctx, key); v != nil {
+			t.Errorf("index key %q left behind by a refused create", key)
+		}
 	}
-	if _, err := svc.GetUserByEmail(ctx, tenantID, "provisioner@example.com"); err == nil {
-		t.Error("GetUserByEmail(provisioner@example.com) succeeded after a refused create")
+	gen.id = 43
+	second, err := svc.CreateUser(ctx, &CreateUserRequest{
+		Username: "provisioner",
+		Email:    "provisioner@example.com",
+		TenantID: tenantID,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser(both handles, fresh id): %v", err)
 	}
+	assertUserFullyIndexed(t, svc, tenantID, "provisioner", second.ID)
 	list, err := svc.ListUsers(ctx, &ListUsersRequest{TenantID: tenantID})
 	if err != nil {
 		t.Fatalf("ListUsers: %v", err)
 	}
-	if len(list.Users) != 1 {
-		t.Errorf("ListUsers = %d users, want 1", len(list.Users))
+	if len(list.Users) != 2 {
+		t.Errorf("ListUsers = %d users, want 2", len(list.Users))
 	}
 }
-
 
 // TestCreateUser_Sequential_TakenIDKeepsAdoptedEmail covers the interleaving
 // go-qrdb#2628 names: a create handed an id already in use, and an update of
@@ -154,5 +174,56 @@ func TestCreateUser_Sequential_TakenIDKeepsAdoptedEmail(t *testing.T) {
 	}
 	if got.ID != 42 || got.Username != "tenant-so" {
 		t.Errorf("GetUserByEmail = id %d %q, want id 42 tenant-so", got.ID, got.Username)
+	}
+}
+
+// TestCreateUser_Atomic_OccupiedPrimaryRefused: an atomic create handed an id
+// whose primary record exists with NO identity claim naming it (the record of
+// a tenant whose users live in its home store, or any record written before a
+// claim), with fresh handles. Only the primary-key guard of the batch can
+// refuse it: the claim and handle guards all pass. It must be refused with
+// UserIDExistsError, leave the primary bytes as they were, and write no claim
+// and no index (go-qrdb#2628).
+func TestCreateUser_Atomic_OccupiedPrimaryRefused(t *testing.T) {
+	kv := newMemKVStore()
+	idx, err := tenant.NewIdentityIndex(kv)
+	if err != nil {
+		t.Fatalf("tenant.NewIdentityIndex: %v", err)
+	}
+	svc, err := NewStore(kv, &fixedIDGen{id: 42}, WithIdentityIndex(idx), WithAtomicIdentity(),
+		WithReconcilePolling(time.Millisecond, 50*time.Millisecond))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ctx := context.Background()
+	const tenantID = "acme"
+	seeded := []byte(`{"id":42,"username":"tenant-so","tenant_id":"acme"}`)
+	if err := kv.Put(ctx, primaryKey(42), seeded); err != nil {
+		t.Fatalf("seed primary: %v", err)
+	}
+
+	_, err = svc.CreateUser(ctx, &CreateUserRequest{
+		Username: "provisioner",
+		Email:    "provisioner@example.com",
+		TenantID: tenantID,
+	})
+	var target *UserIDExistsError
+	if !errors.As(err, &target) {
+		t.Fatalf("CreateUser(occupied primary): got %T, want *UserIDExistsError: %v", err, err)
+	}
+	if got, _ := kv.Get(ctx, primaryKey(42)); !bytes.Equal(got, seeded) {
+		t.Errorf("primary record changed: %s", got)
+	}
+	if _, held, lerr := idx.Lookup(ctx, tenant.IdentityUser, identityID(42)); lerr != nil || held {
+		t.Errorf("identity claim for 42: held=%v err=%v, want none", held, lerr)
+	}
+	for _, key := range []string{
+		usernameIndexKey(tenantID, "provisioner"),
+		emailIndexKey(tenantID, "provisioner@example.com"),
+		tenantIndexKey(tenantID, 42),
+	} {
+		if v, _ := kv.Get(ctx, key); v != nil {
+			t.Errorf("key %q written by a refused create", key)
+		}
 	}
 }

@@ -2337,7 +2337,7 @@ var errUnreleasableClaim = errors.New("release fault")
 func TestCreateUser_AClaimThatCouldNotBeReleasedIsReported(t *testing.T) {
 	ctx := context.Background()
 	kv := &faultKV{
-		memKVStore:    newMemKVStore(),
+		memKVStore: newMemKVStore(),
 		// The tenant index is written after every handle claim (the primary
 		// record fences the id before them, go-qrdb#2628), so faulting it
 		// fails the create with its claims made.
