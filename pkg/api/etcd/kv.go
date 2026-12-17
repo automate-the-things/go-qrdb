@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	kv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
@@ -397,8 +398,8 @@ func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (
 // etcd's does.
 //
 // What the translation cannot carry is refused with Unimplemented, never run
-// outside the transaction: a compare with a range end, a compare on a lease,
-// a range op at a past revision, and a nested txn.
+// outside the transaction: a compare on a lease, a range op at a past
+// revision, and a nested txn.
 func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse, error) {
 	if s.txSvc == nil {
 		return nil, status.Error(codes.Unimplemented, "transactions not available")
@@ -676,9 +677,13 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 				del.Deleted += deletedCount(resp, i)
 			}
 			if o.RequestDeleteRange.PrevKv {
+				// The prev_kvs of every read of the range, in key order as
+				// etcd answers them.
+				var prev []*kv.KeyValue
 				for _, i := range step.prevReads {
-					del.PrevKvs = append(del.PrevKvs, kvsToEtcd(resp.Responses[i].Kvs)...)
+					prev = append(prev, resp.Responses[i].Kvs...)
 				}
+				del.PrevKvs = kvsToEtcd(sortedByKey(prev))
 			}
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
 		}
@@ -688,9 +693,10 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 
 // txnRangeResponse answers an etcd range op from the read the transaction
 // answered: the request's limit, count_only and keys_only are applied to the
-// keys the read returned, in key order.
+// keys the read returned, in key order as etcd answers a range. The read
+// carries no limit, so the keys are put in order before the limit is taken.
 func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
-	kvs := read.Kvs
+	kvs := sortedByKey(read.Kvs)
 	resp := &pb.RangeResponse{Header: header, Count: read.Count}
 	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
 		kvs = kvs[:req.Limit]

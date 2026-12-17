@@ -18,6 +18,7 @@ package etcd
 
 import (
 	"bytes"
+	"slices"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
@@ -38,6 +39,13 @@ func kvToEtcd(src *kv.KeyValue) *mvccpb.KeyValue {
 		Version:        src.Version,
 		Lease:          src.LeaseID,
 	}
+}
+
+// sortedByKey returns a copy of kvs in key order.
+func sortedByKey(kvs []*kv.KeyValue) []*kv.KeyValue {
+	out := slices.Clone(kvs)
+	slices.SortFunc(out, func(a, b *kv.KeyValue) int { return bytes.Compare(a.Key, b.Key) })
+	return out
 }
 
 // kvsToEtcd converts a slice of qrdb KeyValues to etcd mvccpb.KeyValues.
