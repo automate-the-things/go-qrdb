@@ -17,32 +17,31 @@ package lifecycle
 import (
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 )
 
-// TestNodeUserIDGenerator_UsesTheComposersGenerator pins go-qrdb#2608: a
-// composer that builds user stores of its own passes its generator in, and
-// BuildServices' user stores draw from that one rather than a second
-// generator with the same node seed, whose sequence would repeat the first
-// one's ids within a millisecond.
-func TestNodeUserIDGenerator_UsesTheComposersGenerator(t *testing.T) {
-	shared, err := dao.NewSnowflakeGenerator(1)
+// TestNodeUserIDGenerator_UsesTheProcessGenerator pins go-qrdb#2608: the
+// generator BuildServices' user stores draw from is the process's one for the
+// replica id (useridgen.For), the one a composer's own user stores take too,
+// rather than a second generator with the same node seed, whose sequence
+// would repeat the first one's ids within a millisecond.
+func TestNodeUserIDGenerator_UsesTheProcessGenerator(t *testing.T) {
+	shared, err := useridgen.For(1)
 	if err != nil {
-		t.Fatalf("NewSnowflakeGenerator: %v", err)
+		t.Fatalf("useridgen.For(1): %v", err)
 	}
-	got, err := nodeUserIDGenerator(Infra{ReplicaID: 1, UserIDGenerator: shared})
+	got, err := nodeUserIDGenerator(Infra{ReplicaID: 1})
 	if err != nil {
 		t.Fatalf("nodeUserIDGenerator: %v", err)
 	}
-	if got != dao.IDGenerator(shared) {
-		t.Fatalf("nodeUserIDGenerator = %p, want the composer's generator %p", got, shared)
+	if got != shared {
+		t.Fatalf("nodeUserIDGenerator = %p, want the process's generator %p", got, shared)
 	}
 }
 
-// TestNodeUserIDGenerator_BuildsOneWhenNoneIsPassed covers the composer whose
-// only user stores are BuildServices': a generator seeded with the replica id
-// (zero maps to node 1), and an out-of-range replica id refused.
-func TestNodeUserIDGenerator_BuildsOneWhenNoneIsPassed(t *testing.T) {
+// TestNodeUserIDGenerator_ReplicaRange covers the seed: a generator seeded
+// with the replica id (zero maps to node 1), and an out-of-range replica id refused.
+func TestNodeUserIDGenerator_ReplicaRange(t *testing.T) {
 	gen, err := nodeUserIDGenerator(Infra{})
 	if err != nil {
 		t.Fatalf("nodeUserIDGenerator(replica 0): %v", err)

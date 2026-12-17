@@ -39,6 +39,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -548,16 +549,6 @@ type Infra struct {
 	// store BuildServices creates validates written policies against it
 	// (user.WithAuthMethodVocabulary). Nil means the built-in tokens only.
 	AuthMethodVocabulary func(method string) bool
-
-	// UserIDGenerator issues the ids of every user BuildServices' user
-	// stores create. A process that builds user stores of its own beside
-	// BuildServices (cmd/qrdbd's bootstrap stores) passes the ONE generator
-	// it gives them here too: two Snowflake generators seeded with the same
-	// replica id each start their sequence at zero, so two creates in the
-	// same millisecond, one through each, get the same id (go-qrdb#2608).
-	// Nil builds a generator from ReplicaID, for a composer whose only user
-	// stores are these.
-	UserIDGenerator dao.IDGenerator
 
 	// ClusterCAKeyProvider, when non-nil, replaces the built-in cluster CA
 	// (Key A) entirely: BuildServices never constructs a
@@ -2679,15 +2670,14 @@ func resolveReplicaID(id uint64) uint64 {
 	return id
 }
 
-// nodeUserIDGenerator is the generator BuildServices' user stores share:
-// infra.UserIDGenerator when the composer passed one, so every user store in
-// the process draws from one sequence, else a Snowflake generator seeded
-// with the node's replica id.
+// nodeUserIDGenerator is the generator BuildServices' user stores share: the
+// process's one generator for the node's replica id (useridgen.For), the one
+// every other user store in the process (cmd/qrdbd's bootstrap stores) takes
+// too, so they all draw from one sequence. Two Snowflake generators seeded
+// with the same replica id each start at zero and repeat each other's ids
+// within a millisecond (go-qrdb#2608).
 func nodeUserIDGenerator(infra Infra) (dao.IDGenerator, error) {
-	if infra.UserIDGenerator != nil {
-		return infra.UserIDGenerator, nil
-	}
-	return dao.NewSnowflakeGenerator(resolveReplicaID(infra.ReplicaID))
+	return useridgen.For(resolveReplicaID(infra.ReplicaID))
 }
 
 // moveJournalReplicaRefusal is the placement store's replica-add fence
