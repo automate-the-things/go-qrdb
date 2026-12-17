@@ -87,8 +87,14 @@ func TestTenantRoundTripper_FillsTheFieldEachRouteReads(t *testing.T) {
 		mux.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, bodyTenant(r)) })
 	}
 	mux.HandleFunc("GET /v1/roles/by-name", func(w http.ResponseWriter, r *http.Request) {
-		// #nosec G705 -- the httptest server echoes tenant_id back so the test can assert which tenant the round tripper attached; the reader is the test itself, never a browser.
-		_, _ = io.WriteString(w, r.URL.Query().Get("tenant_id"))
+		// Answer with the matching known tenant id, never the request's own
+		// text: the test asserts which tenant the round tripper attached.
+		q := r.URL.Query().Get("tenant_id")
+		for _, id := range []string{"acme", "globex"} {
+			if q == id {
+				_, _ = io.WriteString(w, id)
+			}
+		}
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
