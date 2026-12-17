@@ -76,8 +76,10 @@ const (
 	// and did not succeed; the outcome's Err says why.
 	ReferenceFailed
 	// ReferenceSkipped means the processor deliberately left the reference in
-	// place without fetching it (a plain string field under
-	// WithNoPlaintextStrings). Nothing failed, so the outcome has no Err.
+	// place without fetching it: a plain string field under
+	// WithNoPlaintextStrings, or a string the walk cannot write to, such as
+	// the dynamic value of an `any` field or a map[string]any value. Nothing
+	// failed, so the outcome has no Err.
 	ReferenceSkipped
 )
 
@@ -495,14 +497,21 @@ func recordProtectedAggregates(path string, err error, result *ProcessResult) {
 }
 
 // processString resolves a settable string field in place when it contains a
-// known-scheme secret URI. Non-settable fields are silently skipped. Under
+// known-scheme secret URI. A non-settable string holding one is left alone and
+// reported as a ReferenceSkipped outcome only. Under
 // WithNoPlaintextStrings the field is recorded and left untouched instead.
 func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, path string, result *ProcessResult) {
-	if !v.CanSet() {
-		return
-	}
 	raw := v.String()
 	if raw == "" || !p.registry.IsSecretURI(raw) {
+		return
+	}
+	if !v.CanSet() {
+		// A reference in a string the walk cannot write — the dynamic value
+		// of an interface, such as an `any` field or a map[string]any value —
+		// stays where it is and is not fetched, as before, but it is reported
+		// as skipped rather than passed over in silence. The aggregates keep
+		// their meaning and do not change.
+		result.addOutcome(path, ReferenceSkipped, nil)
 		return
 	}
 	if p.noPlaintextStrings {
