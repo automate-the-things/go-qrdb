@@ -779,3 +779,34 @@ func TestMapTenantBarrierCeremonyError_AllBranches(t *testing.T) {
 		})
 	}
 }
+
+// TestTenantBarrier_KeyProviderOutcomes answers an InitComplete or Unseal the
+// key provider refused with PermissionDenied and one it could not answer with
+// Unavailable, not as an internal fault.
+func TestTenantBarrier_KeyProviderOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want codes.Code
+	}{
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "tenant/acme"}, codes.PermissionDenied},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme"}, codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := func(tenantID string) error {
+				return &tenantpkg.BarrierError{TenantID: tenantID, Op: "strategy", Err: tc.err}
+			}
+			svc := newMockTenantService()
+			svc.barrierInitFn = func(_ context.Context, id string, _ []byte, _, _ int) error { return failure(id) }
+			svc.barrierUnsealFn = func(_ context.Context, id string, _ []byte) error { return failure(id) }
+			conn, cleanup := startTenantBarrierTestServer(t, svc)
+			defer cleanup()
+			client := pb.NewTenantBarrierServiceClient(conn)
+
+			_, err := client.InitComplete(context.Background(), &pb.TenantBarrierInitRequest{TenantId: "acme"})
+			requireCode(t, err, tc.want)
+			_, err = client.Unseal(context.Background(), &pb.TenantBarrierUnsealRequest{TenantId: "acme", Key: []byte("k")})
+			requireCode(t, err, tc.want)
+		})
+	}
+}
