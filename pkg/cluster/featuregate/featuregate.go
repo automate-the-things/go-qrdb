@@ -362,12 +362,16 @@ const CredentialSealedValues feature.Feature = "credential-sealed-values"
 // neither reads the policy nor refuses a node outside it, so it would place a
 // replica the policy forbids. Like PerNodeBarrierKeys it is enforced per node,
 // so a policy is accepted only once every member supports it
-// (docs/plans/2210.md).
+// (docs/plans/2210.md). It is not in supported yet: a binary advertises it
+// only once it enforces the policy on every placement path and delivery
+// (docs/SPEC.md row serving-set-placement), since a node that advertised it
+// without enforcing would let the gate activate it, and commit it to a
+// standalone ledger, while still placing replicas outside the signed set.
 const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, ServingSetPlacement}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
