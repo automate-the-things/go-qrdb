@@ -53,7 +53,7 @@ const Feature = "pending-user-ttl"
 //     code): *transport.CapabilityUnsupportedError wrapping that
 //     *transport.RequestError, and nothing is sent. The create needs positive
 //     confirmation: a current server grants the report to every holder of
-//     users:create (role.ImpliedGrants on the server), so a denial comes from
+//     users:create (internal/impliedgrant on the server), so a denial comes from
 //     a server that predates that grant, and may predate the TTL too, or from
 //     a policy that denies the report; sending would leave an account that
 //     never expires, which a caller without users:delete could not undo;
