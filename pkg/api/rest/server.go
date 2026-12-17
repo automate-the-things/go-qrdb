@@ -81,20 +81,6 @@ type Host interface {
 	RaftAddress() string
 }
 
-// ClusterKeyReceiver handles cluster peer key-transport endpoints. It is
-// satisfied by *clusterkeys.Receiver (duck-typed; the interface lives here
-// so the rest package does not import clusterkeys). When set, the server
-// registers /v1/cluster/keydelivery (POST) and /v1/cluster/nodekey (GET).
-// These routes are pre-exempt from the auth middleware (the receiver
-// self-authorises via node cert + placement check) and from the sealed-window
-// middleware (key transport must work before the tenant barrier is unsealed).
-type ClusterKeyReceiver interface {
-	// Handler returns the http.HandlerFunc for POST /v1/cluster/keydelivery.
-	Handler() http.HandlerFunc
-	// NodeKeyHandler returns the http.HandlerFunc for GET /v1/cluster/nodekey.
-	NodeKeyHandler() http.HandlerFunc
-}
-
 // LeaderAdminResolver resolves the admin HTTP base URL for a given Raft
 // address. When the leader's Raft address is known from a NotLeaderError,
 // this resolver returns the corresponding admin HTTP URL (e.g.,
@@ -333,11 +319,6 @@ type Server struct {
 	// pool's widened handshake). Nil falls back to authMW's.
 	peerChainVerifier auth.IssuerVerifier
 
-	// clusterKeyReceiver handles the cluster peer key-delivery endpoints
-	// (/v1/cluster/keydelivery and /v1/cluster/nodekey). When nil these
-	// routes are not registered.
-	clusterKeyReceiver ClusterKeyReceiver
-
 	// awaitingAdminCredentialProbe controls the awaiting-admin-credential
 	// gate (go-qrdb#548 review item 3). While it reports true, only
 	// ceremony status and ceremony-initialize are served -- anonymously,
@@ -527,28 +508,18 @@ func WithTLS(cfg *tls.Config) ServerOption {
 	}
 }
 
-// keyDeliveryTLS returns base offering the key-delivery ALPN protocols
-// (keydelivery.Protocols) after its own entries, so a cluster peer negotiates
-// the key-delivery wire version on this listener (SPEC rolling upgrades
-// clause (2)) and a peer offering none of the listener's protocols is refused
-// with the no_application_protocol alert. A base with no ALPN list keeps
-// serving HTTP/1.1 to its other clients by offering "http/1.1" first: with
-// only the key-delivery protocols offered, a client offering h2 and http/1.1
-// would be refused by the handshake. net/http closes a connection whose
-// negotiated protocol has no TLSNextProto entry, so Start registers
-// keydelivery.ServeProtocols on the server, which serves it as HTTP/1.1.
+// clusterProtocolsTLS returns base offering protos, ALPN identifiers of the
+// node-to-node channels this listener serves as HTTP/1.1 (cluster enrolment),
+// after its own entries, so a cluster peer negotiates the channel's wire
+// version on this listener (SPEC rolling upgrades clause (2)). A base with no
+// ALPN list keeps serving HTTP/1.1 to its other clients by offering
+// "http/1.1" first. net/http closes a connection whose negotiated protocol has
+// no TLSNextProto entry, so Start registers keydelivery.ServeHTTP1Protocols on
+// the server, which serves it as HTTP/1.1.
 //
 // It composes through clienttrust.ReassertListenerTLS, as WithTLS's floor
 // does, so a connection that takes the Key B GetConfigForClient path offers
 // the same protocols.
-func keyDeliveryTLS(base *tls.Config) *tls.Config {
-	return clusterProtocolsTLS(base, keydelivery.Protocols)
-}
-
-// clusterProtocolsTLS returns base offering protos, ALPN identifiers of the
-// node-to-node channels this listener serves as HTTP/1.1 (key delivery,
-// cluster enrolment), after its own entries, exactly as keyDeliveryTLS
-// describes for the key-delivery ones.
 func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
 	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
 		offered := slices.Clone(c.NextProtos)
@@ -565,14 +536,10 @@ func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
 }
 
 // clusterProtocols lists the ALPN identifiers of the node-to-node channels
-// this server serves: the key-delivery ones when it receives cluster keys
-// (WithClusterKeyReceiver), the enrolment ones when it signs joiners' CSRs
-// (WithClusterJoin). Empty when it serves neither.
+// this server serves: the enrolment ones when it signs joiners' CSRs
+// (WithClusterJoin). Empty otherwise.
 func (s *Server) clusterProtocols() []string {
 	var protos []string
-	if s.clusterKeyReceiver != nil {
-		protos = append(protos, keydelivery.Protocols...)
-	}
 	if s.clusterJoinProvider != nil {
 		protos = append(protos, clusterenroll.Protocols...)
 	}
@@ -1144,16 +1111,6 @@ func WithAwaitingAdminCredentialProbe(probe awaitingAdminCredentialProbe) Server
 	}
 }
 
-// WithClusterKeyReceiver registers the cluster peer key-delivery routes when
-// set. The receiver handles /v1/cluster/keydelivery (POST) for incoming HPKE
-// envelopes and /v1/cluster/nodekey (GET) for certificate advertisement. Both
-// routes are pre-exempt from the auth middleware and the sealed-window
-// middleware so they work in every daemon state. When nil, the routes are not
-// registered and peer key transport is disabled on this node.
-func WithClusterKeyReceiver(rcv ClusterKeyReceiver) ServerOption {
-	return func(s *Server) { s.clusterKeyReceiver = rcv }
-}
-
 // NewSealedWindowServer builds the REST server for a sealed window: the
 // barrier, ceremony and credential surfaces only, behind the sealed-window
 // listener gate backed by probe. It serves exactly the sealed allowlist
@@ -1474,7 +1431,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		IdleTimeout:  serverIdleTimeout,
 	}
 	if protos := s.clusterProtocols(); len(protos) > 0 {
-		// The listener offers the key-delivery and enrolment protocols
+		// The listener offers the enrolment protocols
 		// (clusterProtocolsTLS); serve a connection that negotiated one as
 		// HTTP/1.1.
 		keydelivery.ServeHTTP1Protocols(s.server, protos...)
@@ -1586,9 +1543,8 @@ func (s *Server) Start() error {
 	ln = observers.Listener(ln, apimodule.TransportREST)
 
 	// Wrap listener with TLS (always configured; guarded above). A node
-	// that receives cluster keys also offers the key-delivery ALPN
-	// protocols, and one that signs joiners' CSRs the enrolment ones: their
-	// wire-version negotiation.
+	// that signs joiners' CSRs also offers the enrolment ALPN protocols:
+	// their wire-version negotiation.
 	listenerTLS := s.tlsConfig
 	if protos := s.clusterProtocols(); len(protos) > 0 {
 		listenerTLS = clusterProtocolsTLS(listenerTLS, protos)
@@ -2806,19 +2762,6 @@ func (s *Server) registerRoutes() {
 		s.public(http.MethodPost, clusterenroll.JoinHTTPPath, s.handleClusterJoin)
 		s.public(http.MethodGet, clusterenroll.JoinReleaseHTTPPath, s.handleClusterJoinRelease)
 	}
-
-	// Cluster peer key-transport endpoints. Both routes are pre-exempt from
-	// the auth middleware (exact-path allowlist in middleware/rest.go) and on
-	// the SealedWindowAllowlist (/v1/cluster/ prefix) so they work in every
-	// daemon state. The receiver self-authorises via node-cert verification
-	// and placement-table gate.
-	var keyDeliveryH, nodeKeyH http.HandlerFunc
-	if s.clusterKeyReceiver != nil {
-		keyDeliveryH = s.clusterKeyReceiver.Handler()
-		nodeKeyH = s.clusterKeyReceiver.NodeKeyHandler()
-	}
-	s.publicIf(s.clusterKeyReceiver != nil, http.MethodPost, "/v1/cluster/keydelivery", keyDeliveryH)
-	s.publicIf(s.clusterKeyReceiver != nil, http.MethodGet, "/v1/cluster/nodekey", nodeKeyH)
 
 	// Barrier lifecycle routes.
 	barrierOn := s.barrierSvc != nil

@@ -6607,7 +6607,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHolderActLimiter	func(l github.com
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithIdentityHydrator	func(h github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.IdentityHydrator) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithInvitationRedeemLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithJoinAttestation	func(gate *github.com/jeremyhahn/go-qrdb/pkg/joinattest.Gate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
-github.com/jeremyhahn/go-qrdb/sdk/go/node.WithKeyDeliveryDecrypter	func(dec github.com/jeremyhahn/go-qrdb/pkg/keydelivery.Decrypter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithLogger	func(log *log/slog.Logger) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithLoginFactorVerifier	func(v github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithNoSyncWrites	func() github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption

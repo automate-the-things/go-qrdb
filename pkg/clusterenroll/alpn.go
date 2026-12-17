@@ -24,8 +24,6 @@ import (
 // ProtocolV1 is the TLS ALPN identifier (RFC 7301) of the first cluster
 // enrolment wire version over HTTPS: an HTTP/1.1 POST of a JSON JoinRequest
 // to JoinHTTPPath on the REST listener, answered with a JSON JoinResponse.
-// It sits beside the key-delivery identifiers (keydelivery.Protocols), which
-// the same listener offers.
 const ProtocolV1 = "qrdb-enroll/1"
 
 // Protocols is the ordered list of TLS ALPN identifiers a joiner offers and
@@ -59,8 +57,8 @@ func joinNextProtos() []string {
 // ServeProtocols makes srv serve a TLS connection that negotiated one of
 // Protocols as HTTP/1.1, the enrolment framing; srv's listener must offer
 // them in its tls.Config.NextProtos. Call it before srv serves. The REST
-// server registers Protocols together with the key-delivery ones through
-// keydelivery.ServeHTTP1Protocols instead.
+// server registers Protocols through keydelivery.ServeHTTP1Protocols
+// instead.
 func ServeProtocols(srv *http.Server) {
 	keydelivery.ServeHTTP1Protocols(srv, Protocols...)
 }

@@ -131,7 +131,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
-	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -608,10 +607,6 @@ type nodeOptions struct {
 	// Ignored for single-node clusters that use WithoutTransport.
 	raftMTLS *quicraftconfig.MTLSConfig
 
-	// keyDecrypter opens the tenant keys peers deliver to this node. See
-	// WithKeyDeliveryDecrypter.
-	keyDecrypter keydelivery.Decrypter
-
 	// noSyncWrites disables fsync on PebbleDB batch commits in the MVCC
 	// state machine. When true, Update() does not wait for OS-level write
 	// synchronisation. Use only in testing environments where overlay2/Docker
@@ -766,31 +761,16 @@ func WithLogger(log *slog.Logger) NodeOption {
 type RaftMTLSConfig = quicraftconfig.MTLSConfig
 
 // WithRaftMTLS injects the node's cluster mTLS identity: the Raft transport
-// and the cluster key plane both present it. It is only consulted for
+// presents it. It is only consulted for
 // multi-node clustered nodes (len(members) > 1); single-node clusters use
 // WithoutTransport and require no TLS material. CACert is always required.
 // The identity is either the Cert/Key PEM pair, loaded by the caller from
 // the operator-supplied certificate files, or Certificate, whose PrivateKey
 // may be a crypto.Signer whose key is held on a TPM or HSM -- the seam a
 // composer uses so the node key never enters the process; Certificate takes
-// precedence. A device-held key that cannot also agree keys
-// (ecdh.KeyExchanger) needs WithKeyDeliveryDecrypter for the key plane.
+// precedence.
 func WithRaftMTLS(mtls *RaftMTLSConfig) NodeOption {
 	return func(o *nodeOptions) { o.raftMTLS = mtls }
-}
-
-// WithKeyDeliveryDecrypter injects the decrypter a clustered node opens the
-// tenant keys its peers deliver with. Peers seal each delivery to the public
-// key of the node's Raft certificate (DHKEM-P-256), so dec must be that key.
-// It is the seam a composer (go-xkms) uses when that key is held on a TPM,
-// HSM or other device: build dec with keydelivery.NewDecrypter over an
-// ecdh.KeyExchanger that sends the key agreement to the device, and the
-// private key is never in this process. Without it the node derives the
-// software decrypter from its WithRaftMTLS key. A decrypter for any other key
-// leaves the cluster key plane off, with a warning. Ignored on a standalone
-// node, which has no key plane.
-func WithKeyDeliveryDecrypter(dec keydelivery.Decrypter) NodeOption {
-	return func(o *nodeOptions) { o.keyDecrypter = dec }
 }
 
 // WithClusterCAKeyProvider injects a cakey.Provider that replaces the
@@ -1532,10 +1512,6 @@ type Node struct {
 	// generated the cluster CA key into, removed from there once Key A is
 	// established (removeClusterCAKeyCache); empty when no key was cached.
 	clusterCAKeyCacheDir string
-
-	// keyDecrypter opens the tenant keys peers deliver to this node
-	// (WithKeyDeliveryDecrypter); nil derives it from clusterIdentity's key.
-	keyDecrypter keydelivery.Decrypter
 
 	// peerAttestation carries WithPeerAttestationGate from the node
 	// constructor to wireClientAndServer.
@@ -3886,7 +3862,6 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return nil, err
 	}
 	n.clusterIdentity = nOpts.raftMTLS
-	n.keyDecrypter = nOpts.keyDecrypter
 
 	dataDir := cfg.Raft.DataDir
 	if dataDir == "" {
@@ -5114,7 +5089,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	if authMW != nil {
 		allOpts = append(allOpts, server.WithAuthMiddleware(authMW))
 	}
-	allOpts = append(allOpts, n.raftTenantClusterOptions(svcNode, cfg, authMW, standalone)...)
+	n.composeRaftTenantCluster(svcNode, cfg, standalone)
 	allOpts = append(allOpts, n.clusterJoin.ServerOptions()...)
 	if awaitingAdminCredentialProbe != nil {
 		allOpts = append(allOpts, server.WithAwaitingAdminCredentialProbe(awaitingAdminCredentialProbe))

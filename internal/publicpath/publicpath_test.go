@@ -17,9 +17,20 @@ package publicpath
 import "testing"
 
 func TestIs_BuiltInAllowlist(t *testing.T) {
-	for _, path := range []string{"/v1/ca/bootstrap", "/v1/config/initialized", "/v1/cluster/keydelivery", "/v1/cluster/nodekey"} {
+	for _, path := range []string{"/v1/ca/bootstrap", "/v1/config/initialized"} {
 		if !Is(path) {
 			t.Errorf("Is(%q) = false, want true", path)
+		}
+	}
+}
+
+// TestIs_RemovedKeyRoutesAreNotPublic: no barrier key travels between nodes
+// (SPEC row barrier-key-provider), so the old key-delivery routes are not on
+// the allowlist.
+func TestIs_RemovedKeyRoutesAreNotPublic(t *testing.T) {
+	for _, path := range []string{"/v1/cluster/keydelivery", "/v1/cluster/nodekey"} {
+		if Is(path) {
+			t.Errorf("Is(%q) = true, want false", path)
 		}
 	}
 }

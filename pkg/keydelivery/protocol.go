@@ -19,80 +19,24 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 )
 
-// ProtocolV1 is the TLS ALPN identifier (RFC 7301) of the first key-delivery
-// wire version: an HTTP/1.1 POST of a JSON Envelope to /v1/cluster/keydelivery
-// on the REST listener, answered with a JSON acknowledgement.
-const ProtocolV1 = "qrdb-keydelivery/1"
-
-// Protocols is the ordered list of TLS ALPN identifiers a key-delivery peer
-// offers and accepts, current first. It is the wire-version negotiation of
-// the key-delivery channel (SPEC row rolling-upgrades, clause (2)): a release
-// that changes the envelope or its framing prepends its new identifier and
-// keeps exactly the previous one, which the release after deletes (ruling
-// 913, engineering note Q4). A sender that offers none of these is refused by
-// crypto/tls with the no_application_protocol alert (120), never a decode
-// failure. Callers must not modify it.
-var Protocols = []string{ProtocolV1}
-
-// Negotiated reports whether proto, a connection's negotiated ALPN protocol,
-// is one of Protocols.
-func Negotiated(proto string) bool {
-	return slices.Contains(Protocols, proto)
-}
-
-// HeaderWireVersions is the request header in which a key-delivery sender
-// carries the wire versions it speaks, comma-separated, current first (SPEC
-// row rolling-upgrades clause (2), ruling 1888: the HTTP-carried
-// key-delivery channel carries its version in a request header as well as
-// ALPN). The receiver refuses a request whose header names none of
-// Protocols before it reads the body.
-const HeaderWireVersions = "X-Qrdb-Keydelivery-Wire"
-
-// HeaderValue is the HeaderWireVersions value a sender of this build sends.
-func HeaderValue() string { return strings.Join(Protocols, ", ") }
-
-// SpeaksHeader parses a HeaderWireVersions value into the versions the
-// sender offered and reports whether any is one of Protocols. An absent or
-// empty header offers nothing.
-func SpeaksHeader(value string) (offered []string, ok bool) {
-	for _, p := range strings.Split(value, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			offered = append(offered, p)
-			if Negotiated(p) {
-				ok = true
-			}
-		}
-	}
-	return offered, ok
-}
-
-// ServeProtocols makes srv serve a TLS connection that negotiated one of
-// Protocols as HTTP/1.1, the key-delivery framing. net/http closes a TLS
-// connection whose negotiated ALPN protocol has no srv.TLSNextProto entry,
-// so each of Protocols gets one that serves the connection with srv's
-// handler. Registering a TLSNextProto entry turns off net/http's default
-// HTTP/2, so a server with no explicit Protocols keeps HTTP/1 and HTTP/2.
-// Call it before srv serves.
+// ServeHTTP1Protocols makes srv serve a TLS connection that negotiated one
+// of protos, ALPN identifiers of a node-to-node channel framed as HTTP/1.1
+// (the cluster-enrolment ones of pkg/clusterenroll), as HTTP/1.1 with srv's
+// handler. net/http closes a TLS connection whose negotiated ALPN protocol
+// has no srv.TLSNextProto entry, so each of protos gets one that serves the
+// connection with srv's handler. Registering a TLSNextProto entry turns off
+// net/http's default HTTP/2, so a server with no explicit Protocols keeps
+// HTTP/1 and HTTP/2. Call it before srv serves. The REST listener calls it
+// once with every such protocol it offers.
 //
 // Each negotiated connection is served by an inner HTTP/1.1 server, which
 // srv.Shutdown drains with srv: an idle kept-alive connection is closed at
 // once, an active one after its request, and a connection handed over once
 // the shutdown has begun is closed unserved.
-func ServeProtocols(srv *http.Server) {
-	ServeHTTP1Protocols(srv, Protocols...)
-}
-
-// ServeHTTP1Protocols makes srv serve a TLS connection that negotiated one
-// of protos, ALPN identifiers of a node-to-node channel framed as HTTP/1.1
-// (Protocols, and the cluster-enrolment ones of pkg/clusterenroll), as
-// HTTP/1.1 with srv's handler, exactly as ServeProtocols describes. The
-// REST listener calls it once with every such protocol it offers.
 func ServeHTTP1Protocols(srv *http.Server, protos ...string) {
 	if srv.Protocols == nil && srv.TLSNextProto == nil {
 		var p http.Protocols
@@ -152,8 +96,8 @@ func (i *innerServers) shutdown() {
 	}
 }
 
-// serveHTTP1 serves conn, a TLS connection that negotiated a key-delivery
-// protocol, as HTTP/1.1 with h until the connection closes: net/http closes
+// serveHTTP1 serves conn, a TLS connection that negotiated one of the
+// registered protocols, as HTTP/1.1 with h until the connection closes: net/http closes
 // conn when a TLSNextProto function returns. The connection reaches the
 // inner server behind a plain net.Conn, so it does not dispatch on the
 // negotiated protocol again; h (net/http's ALPN handler) still sets each

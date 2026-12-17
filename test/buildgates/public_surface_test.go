@@ -111,14 +111,12 @@ const restRegisterRoutesFile = "pkg/api/rest/server.go"
 // without authentication. Adding to it is a deliberate, reviewed edit --
 // see the file doc comment.
 var restPublicAllowlist = map[string]struct{}{
-	"GET /v1/config/initialized":   {}, // first-boot setup wizard checks provisioning state pre-credential.
-	"GET /health":                  {}, // load balancer / liveness probes reach it without a client cert.
-	"POST /invitations/redeem":     {}, // the one write any caller may make with no credential at all.
-	"GET /v1/ca/bootstrap":         {}, // joining nodes fetch the trust anchor before they hold credentials.
-	"POST /v1/enroll/join":         {}, // SPKI/Direct cluster join: the joiner has no credentials yet.
-	"GET /v1/enroll/join/release":  {}, // the joiner reads the member's release (read-only) before it posts its token.
-	"POST /v1/cluster/keydelivery": {}, // cluster peer plane: self-authorized by node cert + placement table.
-	"GET /v1/cluster/nodekey":      {}, // cluster peer plane: self-authorized by node cert + placement table.
+	"GET /v1/config/initialized":  {}, // first-boot setup wizard checks provisioning state pre-credential.
+	"GET /health":                 {}, // load balancer / liveness probes reach it without a client cert.
+	"POST /invitations/redeem":    {}, // the one write any caller may make with no credential at all.
+	"GET /v1/ca/bootstrap":        {}, // joining nodes fetch the trust anchor before they hold credentials.
+	"POST /v1/enroll/join":        {}, // SPKI/Direct cluster join: the joiner has no credentials yet.
+	"GET /v1/enroll/join/release": {}, // the joiner reads the member's release (read-only) before it posts its token.
 	// Account creation by a caller with no credential yet, only in a tenant
 	// whose effective registration mode is open, never the system tenant
 	// (row 1861, ruling 1873 item 461).

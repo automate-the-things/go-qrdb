@@ -40,7 +40,6 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
@@ -444,13 +443,8 @@ func TestNodeOptions_RecordTheirSeams(t *testing.T) {
 	}
 }
 
-func TestNodeOptions_RecordKeyDeliveryAndClusterCA(t *testing.T) {
+func TestNodeOptions_RecordClusterCA(t *testing.T) {
 	var o nodeOptions
-	dec := &stubDecrypter{}
-	WithKeyDeliveryDecrypter(dec)(&o)
-	if o.keyDecrypter != keydelivery.Decrypter(dec) {
-		t.Fatalf("keyDecrypter = %v, want the configured decrypter", o.keyDecrypter)
-	}
 	WithClusterCAMaterial([]byte("ca-cert"), []byte("ca-key"))(&o)
 	if string(o.clusterCACertPEM) != "ca-cert" || string(o.clusterCAKeyPEM) != "ca-key" {
 		t.Fatalf("cluster CA material = %q, %q", o.clusterCACertPEM, o.clusterCAKeyPEM)

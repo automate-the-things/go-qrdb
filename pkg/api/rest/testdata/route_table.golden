@@ -81,7 +81,6 @@ GET /v1/ca/bootstrap
 GET /v1/ceremony/status
 GET /v1/cluster/isolation-policy
 GET /v1/cluster/join-requests
-GET /v1/cluster/nodekey
 GET /v1/collections/*
 GET /v1/collections/list
 GET /v1/collections/{database}/{name}
@@ -233,7 +232,6 @@ POST /v1/cluster/join-identities/retire
 POST /v1/cluster/join-requests/approve
 POST /v1/cluster/join-requests/reject
 POST /v1/cluster/join-tokens
-POST /v1/cluster/keydelivery
 POST /v1/collections
 POST /v1/collections/*
 POST /v1/collections/{database}/{name}/documents

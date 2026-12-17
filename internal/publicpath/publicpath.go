@@ -24,10 +24,8 @@ import "sort"
 // paths is the built-in pre-authentication allowlist. See the comment at its
 // use in the REST authentication middleware for why each path is public.
 var paths = map[string]struct{}{
-	"/v1/ca/bootstrap":        {},
-	"/v1/config/initialized":  {},
-	"/v1/cluster/keydelivery": {},
-	"/v1/cluster/nodekey":     {},
+	"/v1/ca/bootstrap":       {},
+	"/v1/config/initialized": {},
 }
 
 // Is reports whether path is on the built-in pre-authentication allowlist.

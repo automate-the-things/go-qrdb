@@ -61,7 +61,7 @@ type nopCAProvider struct{ cakey.Provider }
 // A node composes the raft tenant cluster only when it is clustered: a
 // standalone node, one with no Raft host, or no configuration composes
 // nothing.
-func TestRaftTenantClusterOptions_NothingOffACluster(t *testing.T) {
+func TestComposeRaftTenantCluster_NothingOffACluster(t *testing.T) {
 	n := &Node{logger: slog.New(slog.DiscardHandler)}
 	cfg := qrdbconfig.DefaultConfig()
 	for name, tc := range map[string]struct {
@@ -72,8 +72,8 @@ func TestRaftTenantClusterOptions_NothingOffACluster(t *testing.T) {
 		"no Raft host":     {cfg: cfg},
 		"no configuration": {},
 	} {
-		if opts := n.raftTenantClusterOptions(&lifecycle.Node{}, tc.cfg, nil, tc.standalone); opts != nil {
-			t.Errorf("%s: composed %d server options; want none", name, len(opts))
+		if n.composeRaftTenantCluster(&lifecycle.Node{}, tc.cfg, tc.standalone) {
+			t.Errorf("%s: composed the raft tenant cluster; want nothing", name)
 		}
 	}
 }

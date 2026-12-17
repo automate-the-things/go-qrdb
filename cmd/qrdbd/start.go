@@ -2914,41 +2914,33 @@ func runStart(f *startFlags) (err error) {
 				Logger:        slog.Default(),
 			})
 
-			// The multi-node half of raft tenant isolation -- the cluster key
-			// plane, the key distributor, the rebalance dependencies and the
+			// The multi-node half of raft tenant isolation -- the
+			// platform-init signer, the rebalance dependencies and the
 			// replica host -- composed exactly as an embedded clustered node
-			// composes it. The key plane reuses the auth middleware's
-			// revocation checker, so auth.revocation_cache_ttl is one window
-			// for this node rather than one per plane; nil with auth off,
-			// which leaves the key plane as unenforced as every other plane.
-			var ckRevocation auth.RevocationChecker
-			if authResult != nil {
-				ckRevocation = authResult.authMW.RevocationChecker()
-			}
+			// composes it. No barrier key travels between nodes (SPEC row
+			// barrier-key-provider).
+			//
 			// The node's software key from its TLS bundle, through the one
 			// derivation an embedded clustered node's identity goes through
 			// too; a pair that does not parse leaves Identity nil, and the
-			// key plane and the platform-init signer off with a warning, as
-			// every other missing piece does.
+			// platform-init signer off with a warning, as every other
+			// missing piece does.
 			nodeIdentity, err := lifecycle.NodeIdentity(&quicraftconfig.MTLSConfig{
 				CACert: bundle.CACertPEM,
 				Cert:   bundle.CertPEM,
 				Key:    bundle.KeyPEM,
 			})
 			if err != nil {
-				slog.Warn("clusterkeys: no usable node identity", slog.Any("error", err))
+				slog.Warn("raft tenants: no usable node identity", slog.Any("error", err))
 			}
-			raftTenants := lifecycle.ComposeRaftTenantCluster(lifecycle.RaftTenantClusterConfig{
+			lifecycle.ComposeRaftTenantCluster(lifecycle.RaftTenantClusterConfig{
 				Services:      svcNode,
 				Host:          host,
 				FeatureGate:   featureGate,
-				Barriers:      barrierRegistry,
 				DedicatedRaft: raftBackendReg != nil,
 				RaftAddr:      f.raftAddress,
-				TrustDomain:   f.clusterTrustDomain,
 				CACertPool:    bundle.CACertPool,
 				Identity:      nodeIdentity,
-				Revocation:    ckRevocation,
 				Logger:        slog.Default(),
 			})
 
@@ -3323,7 +3315,6 @@ func runStart(f *startFlags) (err error) {
 			if quotaAccountant != nil {
 				serverOpts = append(serverOpts, server.WithQuotaAccountant(quotaAccountant))
 			}
-			serverOpts = append(serverOpts, raftTenants.ServerOptions()...)
 			if tenantSvcInst != nil {
 				serverOpts = append(serverOpts, server.WithTenantService(tenantSvcInst))
 				// The structurally-privileged system tenant is created earlier in
