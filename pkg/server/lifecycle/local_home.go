@@ -65,6 +65,7 @@ type LocalTenantHome struct {
 // LocalTenantHomeServices are the services of one tenant's standalone home.
 type LocalTenantHomeServices struct {
 	KV          service.KVServicer
+	MVCC        service.MVCCKVServicer
 	Index       service.IndexServicer
 	Transaction service.TransactionServicer
 	Lease       service.LeaseServicer
@@ -366,6 +367,7 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 	host := backend.NewLocalBackend(eng)
 	svcs := LocalTenantHomeServices{
 		KV:          service.NewKVService(host, 0),
+		MVCC:        service.NewMVCCKVService(host, 0),
 		Index:       service.NewIndexService(host, 0),
 		Transaction: service.NewTransactionService(host, 0),
 		Lease:       service.NewLeaseService(host, 0),

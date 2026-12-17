@@ -667,6 +667,14 @@ func (r *BarrierRegistry) ReplaceTenantBarrier(tenantID string, tb *TenantBarrie
 		return ErrTenantNotFound
 	}
 	r.tenants.Store(tenantID, tb)
+	// The replacement is the same tenant over the same data: a volume
+	// tenant's data root follows it to the new barrier, so its stores (its
+	// standalone home among them) still resolve there.
+	if rv, found := r.volumeRoots.Load(tenantID); found {
+		if root, _ := rv.(volumeRoot); root.barrier == old {
+			r.volumeRoots.Store(tenantID, volumeRoot{dataRoot: root.dataRoot, barrier: tb})
+		}
+	}
 	if old.(*TenantBarrier).Barrier() != tb.Barrier() { //nolint:errcheck // type assertion on a value this container only ever holds
 		watchTenantUnsealed(tenantID, tb, r.unsealedObservers)
 	}
