@@ -1,0 +1,4 @@
+Fixed:
+
+- **Module REST routes and refusal domains (#2597).** A module's direct route that differs from a protected route only by a trailing slash now fails the default-deny startup assertion instead of being served under no permission. A module's own route overrides a derived route only when chi would route them the same: a regexp-constrained parameter keeps the unconstrained derived route, and an own `{id}:cancel` overrides the derived one instead of failing construction. A module method's refusal from another ErrorInfo domain is relayed by the replica forwarder, not retried, and qrdb's own ErrorInfo is the answer wherever it stands among a status's details.
+- **The Go SDK reads a REST error's `domain` (#2597).** `transport.ErrorResponse` carries `Domain`; the REST and MCP transports rebuild a qrdb error (`BarrierSealedError`, the typed refusals) and fill `RequestError.Reason` only for qrdb's domain, so a module's own `SEALED` is not reported as a sealed node.

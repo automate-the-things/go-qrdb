@@ -402,4 +402,17 @@ type ErrorResponse struct {
 	// otherwise.
 	Code     string            `json:"code,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Domain is the google.rpc.ErrorInfo domain of a module method's
+	// refusal from outside qrdb's own, which the server leaves out. A Code
+	// with a Domain other than RefusalDomain is that domain's reason, never
+	// qrdb's: it rebuilds no qrdb error and fills no RequestError.Reason
+	// (IsRefusal).
+	Domain string `json:"domain,omitempty"`
+}
+
+// IsRefusal reports whether Code and Metadata are qrdb's structured
+// refusal: the body names no domain, or names RefusalDomain.
+func (e *ErrorResponse) IsRefusal() bool {
+	return e.Domain == "" || e.Domain == RefusalDomain
 }

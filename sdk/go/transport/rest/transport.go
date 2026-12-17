@@ -1102,13 +1102,21 @@ func (t *Transport) decodeErrorResponse(method string, resp *http.Response) erro
 	} else if msg = strings.TrimSpace(string(body)); msg == "" {
 		msg = resp.Status
 	}
+	// A code in another domain (a module method's own refusal) is that
+	// domain's reason, never qrdb's: it rebuilds no qrdb error and is not
+	// the RequestError's Reason, as on gRPC.
+	var reason string
+	var metadata map[string]string
+	if errResp.IsRefusal() {
+		reason, metadata = errResp.Code, errResp.Metadata
+	}
 	// A 503 alone also means a node that is not ready; the SEALED code is what
 	// makes it the sealed node's refusal.
-	if resp.StatusCode == http.StatusServiceUnavailable && errResp.Code == sealedwindow.ReasonSealed {
+	if resp.StatusCode == http.StatusServiceUnavailable && reason == sealedwindow.ReasonSealed {
 		return &transport.BarrierSealedError{Message: msg}
 	}
 
-	err := transport.RefusalError(errResp.Code, errResp.Metadata)
+	err := transport.RefusalError(reason, metadata)
 	if err == nil {
 		err = serverErrorFor(resp.StatusCode, msg)
 	}
@@ -1117,8 +1125,8 @@ func (t *Transport) decodeErrorResponse(method string, resp *http.Response) erro
 		StatusCode: resp.StatusCode,
 		Err:        err,
 		RetryAfter: retryAfterHeader(resp.Header.Get("Retry-After")),
-		Reason:     errResp.Code,
-		Metadata:   errResp.Metadata,
+		Reason:     reason,
+		Metadata:   metadata,
 	}
 }
 

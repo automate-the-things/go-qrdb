@@ -9604,7 +9604,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrAuthorizationDenied	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrEmbeddedOnly	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Code	field string `json:"code,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Domain	field string `json:"domain,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Error	field string `json:"error"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.IsRefusal	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EtcdProtocolConfig	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EtcdProtocolConfig.AdvertiseClientURLs	field []string `json:"advertiseClientUrls,omitempty"`

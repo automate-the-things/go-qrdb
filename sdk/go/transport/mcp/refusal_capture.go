@@ -121,6 +121,10 @@ func httpRefusal(method string, code wire.Code, resp *http.Response, body []byte
 	if json.Unmarshal(body, &errResp) == nil && errResp.Error != "" {
 		msg = errResp.Error
 	}
+	// Another domain's code is not qrdb's refusal (ErrorResponse.IsRefusal).
+	if !errResp.IsRefusal() {
+		errResp.Code, errResp.Metadata = "", nil
+	}
 	if msg == "" {
 		msg = resp.Status
 	}
