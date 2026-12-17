@@ -174,7 +174,7 @@ func testUsersPendingTTLOverProtocol(t *testing.T, node *multiProtoNode, proto m
 // provisioner role: users:create, plus admin:health, which every gRPC, QUIC
 // and Unix connection needs to open at all (see iamPermissions). It holds no
 // admin:capabilities: the capability report the SDK reads before it sends a
-// TTL is granted to it through users:create (role.ImpliedGrants).
+// TTL is granted to it through users:create (internal/impliedgrant).
 var usersCreateOnlyPermissions = []string{"users:create", "admin:health"}
 
 // pendingTTLActivation bounds the wait for a fresh Raft cluster to activate
@@ -191,7 +191,7 @@ const pendingTTLActivation = 90 * time.Second
 // ruling 1354 removed that pre-flight (f54b1b1f3). The clause (5) pre-send
 // check of ruling 1888 (pendingttl.Require) reads the report again and
 // refuses the TTL when that read is denied (review finding #2465), so
-// users:create also grants the report (role.ImpliedGrants); this test
+// users:create also grants the report (internal/impliedgrant); this test
 // proves the identity reads it and its TTL create still succeeds.
 //
 // It runs on a single-node node and on a three-node Raft cluster (ruling
@@ -273,7 +273,7 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	// The SDK sends a TTL only once the capability report confirms
 	// pending-user-ttl, and refuses it when the read is denied (review finding
 	// #2465), so the report must be readable with users:create alone
-	// (role.ImpliedGrants). Polled, because on the Raft leg target may
+	// (internal/impliedgrant). Polled, because on the Raft leg target may
 	// be a follower that has not yet applied the identity's user, role and
 	// binding; until it has, a certificate no user is bound to authenticates
 	// as a role-less base identity, which is refused.
