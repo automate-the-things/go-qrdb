@@ -63,7 +63,8 @@ func (it *valueIterator) Value() []byte {
 // that a page of L keys out of N reads the values of its L keys and no
 // others, at the current and at a past revision, in the default ascending
 // key order and in a metadata sort; and that a count-only range at a past
-// revision reads no value (#2620).
+// revision reads each counted key's value once, so a value fetch fault
+// fails it, and no older entry's (#2620).
 func TestRangePage_ReadsThePageValuesFromStorage(t *testing.T) {
 	s := newTestStore(t)
 	const n, limit = 40, 5
@@ -108,8 +109,8 @@ func TestRangePage_ReadsThePageValuesFromStorage(t *testing.T) {
 	if err != nil || count != n {
 		t.Fatalf("count-only at %d = %d, %v; want %d", past, count, err, n)
 	}
-	if r.values != 0 {
-		t.Fatalf("count-only at a past revision read %d values; want none", r.values)
+	if r.values != n {
+		t.Fatalf("count-only at a past revision read %d values; want one per key, %d", r.values, n)
 	}
 }
 
