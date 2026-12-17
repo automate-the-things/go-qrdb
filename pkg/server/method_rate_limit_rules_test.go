@@ -16,6 +16,8 @@ package server
 
 import (
 	"errors"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -336,5 +338,37 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
 	var e *ratelimit.UnenforcedMethodRuleError
 	if !errors.As(err, &e) || e.Method != healthpb.Health_Check_FullMethodName || e.Transport != string(authmw.TransportMCP) {
 		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s on mcp", err, err, healthpb.Health_Check_FullMethodName)
+	}
+}
+
+// TestStart_MCPOptionMiddlewareMethodRuleRefusedBeforeAnyListener: the
+// refusal of a method rule on the MCP listener's own middleware comes before
+// any listener opens, so the REST port enabled beside it is never bound
+// (#2632).
+func TestStart_MCPOptionMiddlewareMethodRuleRefusedBeforeAnyListener(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(healthpb.Health_Check_FullMethodName, methodRulePolicy)
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	mcpMW := authmw.New(allowAll{}, authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
+
+	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
+	srv := New(cfg, newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA),
+		WithAuthMiddleware(authmw.New(allowAll{})),
+		WithModule(healthModule{}),
+		WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW)))
+	err := srv.Start()
+	if err == nil {
+		srv.Stop()
+	}
+	var e *ratelimit.UnenforcedMethodRuleError
+	if !errors.As(err, &e) || e.Transport != string(authmw.TransportMCP) {
+		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError on mcp", err, err)
+	}
+	addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.AdminPort))
+	if conn, dialErr := net.Dial("tcp", addr); dialErr == nil {
+		_ = conn.Close()
+		t.Fatalf("the refused Start bound the REST port %s", addr)
 	}
 }

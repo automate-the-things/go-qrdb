@@ -39,3 +39,20 @@ func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 	methods := slices.Sorted(maps.Keys(rules))
 	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(authmw.TransportMCP)}
 }
+
+// CheckMethodRules returns the refusal Start would return for a method
+// rate-limit rule on the middleware a server built with opts admits
+// through: the one the last WithAuthMiddleware among opts supplies, as
+// NewServer applies them. The node calls it before any of its listeners
+// opens, so a rule MCP would never charge is refused before REST, gRPC,
+// QUIC or Unix serves a call (#2632). The rules are frozen as they are
+// read, as Start freezes them.
+func CheckMethodRules(opts ...ServerOption) error {
+	// NewServer applies the options to a bare Server too, so applying them
+	// here reads exactly the middleware the listener will admit through.
+	probe := &Server{}
+	for _, opt := range opts {
+		opt(probe)
+	}
+	return unenforcedMethodRuleError(probe.authMW)
+}
