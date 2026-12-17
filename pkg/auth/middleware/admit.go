@@ -139,8 +139,9 @@ func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 	if host, _, err := net.SplitHostPort(source); err == nil {
 		source = host
 	}
-	if err := m.checkMethodRateLimit("", source, call.Method, call.Permission); err != nil {
-		identity := &auth.Identity{Subject: source, TenantID: tenantid.Normalize("")}
+	tenant := tenantid.Normalize("")
+	if err := m.checkMethodRateLimit(tenant, source, call.Method, call.Permission); err != nil {
+		identity := &auth.Identity{Subject: source, TenantID: tenant}
 		if auditErr := m.auditDecision(ctx, identity, call.Permission, err); auditErr != nil {
 			return auditErr
 		}
