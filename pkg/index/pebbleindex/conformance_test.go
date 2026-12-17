@@ -56,6 +56,10 @@ func TestIndex_StringScan(t *testing.T) {
 	indextest.StringScan(t, newConfigured)
 }
 
+func TestIndex_TextKeyOrder(t *testing.T) {
+	indextest.TextKeyOrder(t, newConfigured)
+}
+
 func TestIndex_CaseFolding(t *testing.T) {
 	indextest.CaseFolding(t, newConfigured)
 }
