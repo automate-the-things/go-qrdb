@@ -562,22 +562,82 @@ func keptBranch(in []*pb.RequestOp, kept map[string]keptKey) (*txnPlan, bool, er
 	return plan, false, err
 }
 
-// txnInterval is the keys a delete of a Txn branch covers: one key when end
-// is nil, else [start, end).
+// txnInterval is the keys a delete of a Txn branch covers, in etcd's terms
+// (before etcdRangeBounds maps them to the store's): [start, end), every key
+// from start on when end is nil.
 type txnInterval struct {
 	start, end []byte
 }
 
-func (iv txnInterval) covers(key []byte) bool {
-	if iv.end == nil {
-		return bytes.Equal(key, iv.start)
+// etcdInterval is the interval of an etcd key and range end as etcd reads
+// it: an empty range end is the one key, a range end of one 0x00 byte every
+// key from key on. It is the client's interval, never the store's, so an
+// all-keys delete covers a client key that begins with a 0x00 byte too.
+func etcdInterval(key, rangeEnd []byte) txnInterval {
+	switch {
+	case len(rangeEnd) == 0:
+		return txnInterval{start: key, end: append(bytes.Clone(key), 0)}
+	case len(rangeEnd) == 1 && rangeEnd[0] == 0:
+		return txnInterval{start: key}
 	}
-	return bytes.Compare(key, iv.start) >= 0 && bytes.Compare(key, iv.end) < 0
+	return txnInterval{start: key, end: rangeEnd}
 }
 
-func txnCovered(dels []txnInterval, key []byte) bool {
-	for _, iv := range dels {
-		if iv.covers(key) {
+// covers reports whether key is in the interval.
+func (iv txnInterval) covers(key []byte) bool {
+	return bytes.Compare(key, iv.start) >= 0 && (iv.end == nil || bytes.Compare(key, iv.end) < 0)
+}
+
+// txnIntervalSet is the deletes of a branch, looked up by key in
+// logarithmic time: sorted by start, with the furthest end reached by each
+// prefix, so a key is covered when the furthest end of the intervals that
+// start at or before it lies past it.
+type txnIntervalSet struct {
+	ivs    []txnInterval
+	maxEnd [][]byte // maxEnd[i] is the furthest end of ivs[:i+1]; nil is unbounded
+	sorted bool
+}
+
+func (s *txnIntervalSet) add(ivs ...txnInterval) {
+	s.ivs = append(s.ivs, ivs...)
+	s.sorted = false
+}
+
+func (s *txnIntervalSet) covers(key []byte) bool {
+	if len(s.ivs) == 0 {
+		return false
+	}
+	if !s.sorted {
+		sort.Slice(s.ivs, func(i, j int) bool { return bytes.Compare(s.ivs[i].start, s.ivs[j].start) < 0 })
+		s.maxEnd = s.maxEnd[:0]
+		var furthest []byte
+		for i, iv := range s.ivs {
+			if i == 0 || (furthest != nil && (iv.end == nil || bytes.Compare(iv.end, furthest) > 0)) {
+				furthest = iv.end
+			}
+			s.maxEnd = append(s.maxEnd, furthest)
+		}
+		s.sorted = true
+	}
+	// The last interval that starts at or before key.
+	i := sort.Search(len(s.ivs), func(i int) bool { return bytes.Compare(s.ivs[i].start, key) > 0 }) - 1
+	return i >= 0 && (s.maxEnd[i] == nil || bytes.Compare(key, s.maxEnd[i]) < 0)
+}
+
+// txnPutsMeet reports whether one of ivs covers a key of puts, each interval
+// looked up in the sorted keys.
+func txnPutsMeet(puts map[string]struct{}, ivs []txnInterval) bool {
+	if len(puts) == 0 || len(ivs) == 0 {
+		return false
+	}
+	keys := make([]string, 0, len(puts))
+	for k := range puts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, iv := range ivs {
+		i := sort.SearchStrings(keys, string(iv.start))
+		if i < len(keys) && iv.covers([]byte(keys[i])) {
 			return true
 		}
 	}
@@ -587,20 +647,18 @@ func txnCovered(dels []txnInterval, key []byte) bool {
 // txnWriteSets answers the keys a branch puts and the ranges it deletes, its
 // nested transactions included, and etcd's duplicate-key error when the
 // branch puts one key twice or puts a key one of its deletes covers. It is
-// etcd's check (checkIntervals): the deletes of a level are collected first;
-// a nested transaction's puts may not repeat a put or meet a delete collected
-// so far, though its two branches may put the same key, as only one runs;
-// the level's own puts are checked last, against every put and delete of the
-// level and of its nested transactions.
+// etcd's check (checkIntervals) on the client's keys: the deletes of a level
+// are collected first; a nested transaction's puts may not repeat a put or
+// meet a delete collected so far, nor its deletes meet a put an earlier
+// sibling made, though its two branches may write the same keys, as only one
+// runs; the level's own puts are checked last, against every put and delete
+// of the level and of its nested transactions.
 func txnWriteSets(reqs []*pb.RequestOp) (map[string]struct{}, []txnInterval, error) {
-	var dels []txnInterval
+	var dels txnIntervalSet
 	for _, op := range reqs {
-		d := op.GetRequestDeleteRange()
-		if d == nil {
-			continue
+		if d := op.GetRequestDeleteRange(); d != nil {
+			dels.add(etcdInterval(d.Key, d.RangeEnd))
 		}
-		start, end := etcdRangeBounds(d.Key, d.RangeEnd)
-		dels = append(dels, txnInterval{start: start, end: end})
 	}
 	puts := make(map[string]struct{})
 	for _, op := range reqs {
@@ -616,24 +674,23 @@ func txnWriteSets(reqs []*pb.RequestOp) (map[string]struct{}, []txnInterval, err
 		if err != nil {
 			return nil, nil, err
 		}
-		for k := range putsThen {
-			if _, dup := puts[k]; dup || txnCovered(dels, []byte(k)) {
-				return nil, nil, rpctypes.ErrGRPCDuplicateKey
-			}
-			puts[k] = struct{}{}
+		if txnPutsMeet(puts, delsThen) || txnPutsMeet(puts, delsElse) {
+			return nil, nil, rpctypes.ErrGRPCDuplicateKey
 		}
-		for k := range putsElse {
-			if _, dup := puts[k]; dup {
-				if _, sameTxn := putsThen[k]; !sameTxn {
+		for _, branch := range []map[string]struct{}{putsThen, putsElse} {
+			for k := range branch {
+				if _, dup := puts[k]; dup || dels.covers([]byte(k)) {
 					return nil, nil, rpctypes.ErrGRPCDuplicateKey
 				}
 			}
-			if txnCovered(dels, []byte(k)) {
-				return nil, nil, rpctypes.ErrGRPCDuplicateKey
-			}
-			puts[k] = struct{}{}
 		}
-		dels = append(append(dels, delsThen...), delsElse...)
+		for _, branch := range []map[string]struct{}{putsThen, putsElse} {
+			for k := range branch {
+				puts[k] = struct{}{}
+			}
+		}
+		dels.add(delsThen...)
+		dels.add(delsElse...)
 	}
 	for _, op := range reqs {
 		put := op.GetRequestPut()
@@ -641,12 +698,12 @@ func txnWriteSets(reqs []*pb.RequestOp) (map[string]struct{}, []txnInterval, err
 			continue
 		}
 		k := string(put.Key)
-		if _, dup := puts[k]; dup || txnCovered(dels, put.Key) {
+		if _, dup := puts[k]; dup || dels.covers(put.Key) {
 			return nil, nil, rpctypes.ErrGRPCDuplicateKey
 		}
 		puts[k] = struct{}{}
 	}
-	return puts, dels, nil
+	return puts, dels.ivs, nil
 }
 
 // txnCompares translates etcd compares to the transaction service's.
