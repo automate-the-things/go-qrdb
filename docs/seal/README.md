@@ -484,7 +484,7 @@ Errors map through the class table every transport shares (`pkg/api/errclass/tab
 
 ## Web UI administration
 
-The browser admin UI (`cmd/qrdb/frontend`) drives the barrier entirely over the REST API above:
+The browser admin UI ([qrdb-console](https://github.com/automate-the-things/qrdb-console)) drives the barrier entirely over the REST API above:
 
 - **Bootstrap.** When the UI connects to a sealed, *uninitialized* server it routes to the Server Initialization wizard (none / passphrase / Shamir). **No share material is ever displayed.**
 - **Shamir share holders.** The web UI has no share-holder screens. Shamir enrolment, claims and quorum submissions are driven from the CLI (`qrdb barrier officer …`, `qrdb barrier quorum …`), the SDKs or the desktop application.
