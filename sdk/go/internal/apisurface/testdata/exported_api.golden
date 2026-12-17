@@ -6633,6 +6633,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secret.NewSecretValue	var func(ctx context.
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.NewTenantScopedCredentialRetrieve	var func(registry *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierRegistry, homes github.com/jeremyhahn/go-qrdb/pkg/tenant.HomeStoreSource, system *github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService, tenantIDFromCtx func(context.Context) (string, bool)) github.com/jeremyhahn/go-qrdb/pkg/secret.CredentialRetrieveFunc
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ProcessResult
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.Errors	field []error
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.Outcomes	field []github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceOutcome
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.PlaintextSkipped	field []string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.ProtectedUnresolved	field []string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.Resolved	field int
@@ -6641,6 +6642,16 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessorInputError	type = github.co
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessorInputError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessorInputError.Msg	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessorOption	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ProcessorOption
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceFailed	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 2
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceOutcome
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Path	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Resolved	method (T)() bool
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.State	field github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceResolved	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 1
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceSkipped	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 3
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ResolutionFailedError
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Error	method (*T)() string
