@@ -525,6 +525,149 @@ func TestEtcd_Txn(t *testing.T) {
 	}
 }
 
+// TestEtcd_TxnRequests drives row etcd-txn-requests with the upstream etcd
+// client: the operations inside a Txn answer as etcd's do.
+func TestEtcd_TxnRequests(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	mustTxn := func(name string, txn clientv3.Txn) *clientv3.TxnResponse {
+		t.Helper()
+		resp, err := txn.Commit()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return resp
+	}
+	getOne := func(key string) *clientv3.GetResponse {
+		t.Helper()
+		resp, err := cli.Get(ctx, key)
+		if err != nil {
+			t.Fatalf("Get %s: %v", key, err)
+		}
+		return resp
+	}
+
+	// A value compare on an absent key fails whatever its result.
+	for _, op := range []string{"=", "!=", "<", ">"} {
+		resp := mustTxn("absent value "+op, cli.Txn(ctx).
+			If(clientv3.Compare(clientv3.Value("/tr/absent"), op, "x")).
+			Then(clientv3.OpPut("/tr/ran", "then")).
+			Else(clientv3.OpPut("/tr/ran", "else")))
+		if resp.Succeeded {
+			t.Fatalf("value %s on an absent key succeeded", op)
+		}
+		if kvs := getOne("/tr/ran").Kvs; len(kvs) != 1 || string(kvs[0].Value) != "else" {
+			t.Fatalf("value %s on an absent key: ran = %+v, want else", op, kvs)
+		}
+	}
+
+	// ignore_value and ignore_lease keep the key's value and lease.
+	l1, err := cli.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	l2, err := cli.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err := cli.Put(ctx, "/tr/keep", "v1", clientv3.WithLease(l1.ID)); err != nil {
+		t.Fatalf("Put keep: %v", err)
+	}
+	mustTxn("ignore_value", cli.Txn(ctx).Then(
+		clientv3.OpPut("/tr/keep", "", clientv3.WithIgnoreValue(), clientv3.WithLease(l2.ID))))
+	if kvs := getOne("/tr/keep").Kvs; len(kvs) != 1 || string(kvs[0].Value) != "v1" || kvs[0].Lease != int64(l2.ID) {
+		t.Fatalf("after ignore_value: %+v, want v1 under lease %d", kvs, l2.ID)
+	}
+	mustTxn("ignore_lease", cli.Txn(ctx).Then(
+		clientv3.OpPut("/tr/keep", "v2", clientv3.WithIgnoreLease())))
+	if kvs := getOne("/tr/keep").Kvs; len(kvs) != 1 || string(kvs[0].Value) != "v2" || kvs[0].Lease != int64(l2.ID) {
+		t.Fatalf("after ignore_lease: %+v, want v2 under lease %d", kvs, l2.ID)
+	}
+
+	// Keeping an absent key's value answers key-not-found and writes nothing.
+	_, err = cli.Txn(ctx).Then(
+		clientv3.OpPut("/tr/side", "x"),
+		clientv3.OpPut("/tr/missing", "", clientv3.WithIgnoreValue())).Commit()
+	if !errors.Is(err, rpctypes.ErrKeyNotFound) {
+		t.Fatalf("ignore_value on an absent key: err = %v, want %v", err, rpctypes.ErrKeyNotFound)
+	}
+	if kvs := getOne("/tr/side").Kvs; len(kvs) != 0 {
+		t.Fatalf("ignore_value on an absent key wrote side = %+v", kvs)
+	}
+
+	// A branch that puts one key twice, or puts a key its delete covers,
+	// nested transactions included, is refused and writes nothing.
+	dups := map[string][]clientv3.Op{
+		"put twice": {clientv3.OpPut("/tr/dup", "1"), clientv3.OpPut("/tr/dup", "2")},
+		"put under a ranged delete": {
+			clientv3.OpDelete("/tr/", clientv3.WithPrefix()), clientv3.OpPut("/tr/dup", "1"),
+		},
+		"nested put of an outer put": {
+			clientv3.OpPut("/tr/dup", "1"),
+			clientv3.OpTxn(nil, []clientv3.Op{clientv3.OpPut("/tr/dup", "2")}, nil),
+		},
+	}
+	for name, ops := range dups {
+		_, err := cli.Txn(ctx).Then(ops...).Commit()
+		if !errors.Is(err, rpctypes.ErrDuplicateKey) {
+			t.Fatalf("%s: err = %v, want %v", name, err, rpctypes.ErrDuplicateKey)
+		}
+		if kvs := getOne("/tr/dup").Kvs; len(kvs) != 0 {
+			t.Fatalf("%s wrote dup = %+v", name, kvs)
+		}
+	}
+
+	// A range inside a Txn applies the sort and the bounds before the limit.
+	if _, err := cli.Put(ctx, "/rs/c", "3"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	pa, err := cli.Put(ctx, "/rs/a", "2")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	pb2, err := cli.Put(ctx, "/rs/b", "1")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, err := cli.Put(ctx, "/rs/a", "4"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	ra, rb := pa.Header.Revision, pb2.Header.Revision
+	ranges := []struct {
+		name string
+		opts []clientv3.OpOption
+		want string
+		more bool
+	}{
+		{"key descend", []clientv3.OpOption{clientv3.WithSort(clientv3.SortByKey, clientv3.SortDescend)}, "cba", false},
+		{"create ascend limit 2", []clientv3.OpOption{clientv3.WithSort(clientv3.SortByCreateRevision, clientv3.SortAscend), clientv3.WithLimit(2)}, "ca", true},
+		{"mod descend limit 1", []clientv3.OpOption{clientv3.WithSort(clientv3.SortByModRevision, clientv3.SortDescend), clientv3.WithLimit(1)}, "a", true},
+		{"value keys only", []clientv3.OpOption{clientv3.WithSort(clientv3.SortByValue, clientv3.SortAscend), clientv3.WithKeysOnly()}, "bca", false},
+		{"min mod before limit", []clientv3.OpOption{clientv3.WithMinModRev(rb), clientv3.WithLimit(1)}, "a", true},
+		{"max create", []clientv3.OpOption{clientv3.WithMaxCreateRev(ra)}, "ac", false},
+		{"min create", []clientv3.OpOption{clientv3.WithMinCreateRev(ra)}, "ab", false},
+		{"max mod", []clientv3.OpOption{clientv3.WithMaxModRev(rb)}, "bc", false},
+	}
+	for _, r := range ranges {
+		resp := mustTxn(r.name, cli.Txn(ctx).Then(clientv3.OpGet("/rs/", append([]clientv3.OpOption{clientv3.WithPrefix()}, r.opts...)...)))
+		rr := resp.Responses[0].GetResponseRange()
+		var got string
+		for _, kv := range rr.Kvs {
+			got += string(kv.Key[len("/rs/"):])
+		}
+		if got != r.want || rr.More != r.more || rr.Count != 3 {
+			t.Fatalf("%s: keys %q more %v count %d, want %q more %v count 3", r.name, got, rr.More, rr.Count, r.want, r.more)
+		}
+	}
+	resp := mustTxn("count only", cli.Txn(ctx).Then(clientv3.OpGet("/rs/", clientv3.WithPrefix(), clientv3.WithCountOnly())))
+	if rr := resp.Responses[0].GetResponseRange(); len(rr.Kvs) != 0 || rr.Count != 3 {
+		t.Fatalf("count only = %d kvs count %d, want 0 and 3", len(rr.Kvs), rr.Count)
+	}
+}
+
 func TestEtcd_Compact(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
