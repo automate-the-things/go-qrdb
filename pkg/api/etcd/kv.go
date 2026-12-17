@@ -468,32 +468,13 @@ func txnKeepsCurrent(ops []*pb.RequestOp) bool {
 func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, compares []service.Compare) (*pb.TxnResponse, error) {
 	for attempt := 0; attempt < putKeepRetries; attempt++ {
 		kept := make(map[string]keptKey)
-		var guards []service.Compare
-		for _, branch := range [][]*pb.RequestOp{req.Success, req.Failure} {
-			for _, op := range branch {
-				put := op.GetRequestPut()
-				if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
-					continue
-				}
-				if _, seen := kept[string(put.Key)]; seen {
-					continue
-				}
-				k := keptKey{absent: true}
-				cur, err := s.mvccSvc.GetRevision(ctx, string(put.Key))
-				if err != nil {
-					var notFound interface{ KeyNotFound() string }
-					if !errors.As(err, &notFound) {
-						return nil, revisionStatus("txn put", err)
-					}
-				} else {
-					k = keptKey{value: cur.Value, lease: cur.LeaseID, mod: cur.ModRevision}
-				}
-				kept[string(put.Key)] = k
-				guards = append(guards, service.Compare{
-					Key: put.Key, Target: service.CompareModRevision,
-					Result: service.CompareEqual, ModRevision: k.mod,
-				})
-			}
+		successGuards, err := s.readKept(ctx, req.Success, kept)
+		if err != nil {
+			return nil, err
+		}
+		failureGuards, err := s.readKept(ctx, req.Failure, kept)
+		if err != nil {
+			return nil, err
 		}
 		success, successAbsent, err := keptBranch(req.Success, kept)
 		if err != nil {
@@ -503,22 +484,40 @@ func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, co
 		if err != nil {
 			return nil, err
 		}
+		// Each branch is guarded on its own kept keys: a write to a key
+		// only the branch the compares did not choose keeps changes
+		// nothing.
+		guarded := func(guards []service.Compare, ops []service.Op) []service.Op {
+			return []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{Compares: guards, Success: ops}}}
+		}
 		nested := service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
-			Compares: compares, Success: success.ops, Failure: failure.ops,
+			Compares: compares,
+			Success:  guarded(successGuards, success.ops),
+			Failure:  guarded(failureGuards, failure.ops),
 		}}
-		resp, err := s.txSvc.Execute(ctx, guards, []service.Op{nested}, nil)
+		resp, err := s.txSvc.Execute(ctx, nil, []service.Op{nested}, nil)
 		if err != nil {
+			var leaseGone *service.LeaseNotFoundError
+			if errors.As(err, &leaseGone) && s.keptLeaseStale(ctx, kept) {
+				// A lease a put keeps was revoked, and its key with it,
+				// after the read: read the key again.
+				continue
+			}
 			return nil, revisionStatus("txn", err)
 		}
-		if !resp.Succeeded {
-			continue
-		}
-		if len(resp.Responses) != 1 || resp.Responses[0].Txn == nil {
+		if len(resp.Responses) != 1 || resp.Responses[0].Txn == nil ||
+			len(resp.Responses[0].Txn.Responses) != 1 || resp.Responses[0].Txn.Responses[0].Txn == nil {
 			return nil, status.Error(codes.Internal, "txn: the entry did not answer its nested transaction")
 		}
-		inner := resp.Responses[0].Txn
+		chosen := resp.Responses[0].Txn
+		inner := chosen.Responses[0].Txn
+		if !inner.Succeeded {
+			// A key the chosen branch keeps changed after the read: the
+			// branch wrote nothing; read it again.
+			continue
+		}
 		executed, absent := failure, failureAbsent
-		if inner.Succeeded {
+		if chosen.Succeeded {
 			executed, absent = success, successAbsent
 		}
 		if absent {
@@ -527,11 +526,77 @@ func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, co
 		header := responseHeader(s.clusterID, s.memberID, resp.Revision, 0)
 		return &pb.TxnResponse{
 			Header:    header,
-			Succeeded: inner.Succeeded,
+			Succeeded: chosen.Succeeded,
 			Responses: executed.responses(inner, header),
 		}, nil
 	}
 	return nil, status.Errorf(codes.Aborted, "txn: a kept key changed on each of %d attempts", putKeepRetries)
+}
+
+
+// readKept reads, into kept, each key a put of branch keeps the value or
+// lease of (ignore_value, ignore_lease), and answers the branch's guards:
+// that each of those keys' mod revision is still the one read (0 for an
+// absent key).
+func (s *kvServer) readKept(ctx context.Context, branch []*pb.RequestOp, kept map[string]keptKey) ([]service.Compare, error) {
+	var guards []service.Compare
+	seen := make(map[string]struct{})
+	for _, op := range branch {
+		put := op.GetRequestPut()
+		if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
+			continue
+		}
+		key := string(put.Key)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		k, read := kept[key]
+		if !read {
+			var err error
+			if k, err = s.readKeptKey(ctx, key); err != nil {
+				return nil, err
+			}
+			kept[key] = k
+		}
+		guards = append(guards, service.Compare{
+			Key: put.Key, Target: service.CompareModRevision,
+			Result: service.CompareEqual, ModRevision: k.mod,
+		})
+	}
+	return guards, nil
+}
+
+// readKeptKey reads key's value, lease and mod revision, or reports it
+// absent.
+func (s *kvServer) readKeptKey(ctx context.Context, key string) (keptKey, error) {
+	cur, err := s.mvccSvc.GetRevision(ctx, key)
+	if err != nil {
+		var notFound interface{ KeyNotFound() string }
+		if !errors.As(err, &notFound) {
+			return keptKey{}, revisionStatus("txn put", err)
+		}
+		return keptKey{absent: true}, nil
+	}
+	return keptKey{value: cur.Value, lease: cur.LeaseID, mod: cur.ModRevision}, nil
+}
+
+// keptLeaseStale reports whether a key whose lease a put kept has changed
+// since it was read: the lease the put carries may then be one revoked
+// since, and the Txn is read again rather than refused for it. A kept lease
+// whose key is unchanged, or a lease the client named, stays the client's
+// to answer for.
+func (s *kvServer) keptLeaseStale(ctx context.Context, kept map[string]keptKey) bool {
+	for key, k := range kept {
+		if k.absent || k.lease == 0 {
+			continue
+		}
+		now, err := s.readKeptKey(ctx, key)
+		if err == nil && (now.absent || now.mod != k.mod) {
+			return true
+		}
+	}
+	return false
 }
 
 // keptBranch plans a branch with each ignore_value or ignore_lease put given

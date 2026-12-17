@@ -23,6 +23,8 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // Row etcd-txn-requests: the operations inside a Txn answer as etcd's do.
@@ -392,5 +394,117 @@ func TestTxnRequests_RangeAscendUnequalKeyLengths(t *testing.T) {
 				t.Fatalf("limit %d: key %d is %q, want %q", limit, i, kv.Key, want[i])
 			}
 		}
+	}
+}
+
+
+// hookedMVCC runs after once a GetRevision of key has answered, before the
+// Txn that read it is proposed: a deterministic write between the read and
+// the entry.
+type hookedMVCC struct {
+	service.MVCCKVServicer
+	key   string
+	after func()
+	calls int
+}
+
+func (h *hookedMVCC) GetRevision(ctx context.Context, key string) (*service.KeyValue, error) {
+	kv, err := h.MVCCKVServicer.GetRevision(ctx, key)
+	if key == h.key {
+		h.calls++
+		if h.after != nil {
+			after := h.after
+			h.after = nil
+			after()
+		}
+	}
+	return kv, err
+}
+
+// A kept key written after the listener read it and before the entry: the
+// entry's guard fails, the Txn is read again, and the committed put keeps
+// the newer value and lease, with the companion put written exactly once.
+func TestTxnRequests_KeptKeyChangedAfterRead(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	l1, err := s.leaseSvc.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	s.put(t, "k", "old")
+	hook := &hookedMVCC{MVCCKVServicer: s.kv.mvccSvc, key: "k"}
+	hook.after = func() {
+		if _, err := s.kv.Put(ctx, &pb.PutRequest{Key: []byte("k"), Value: []byte("newer"), Lease: l1.ID}); err != nil {
+			t.Errorf("interleaved put: %v", err)
+		}
+	}
+	s.kv.mvccSvc = hook
+	resp := s.txn(t, &pb.TxnRequest{Success: ops(keepPutOp("k", "", 0, true, true), putOp("companion", "c"))})
+	if !resp.Succeeded || hook.calls < 2 {
+		t.Fatalf("txn = %+v after %d reads, want success after a second read", resp, hook.calls)
+	}
+	kvs := s.get(t, "k").Kvs
+	if len(kvs) != 1 || string(kvs[0].Value) != "newer" || kvs[0].Lease != l1.ID || kvs[0].Version != 3 {
+		t.Fatalf("k = %+v, want the newer value under lease %d at version 3", kvs, l1.ID)
+	}
+	if c := s.get(t, "companion").Kvs; len(c) != 1 || c[0].Version != 1 {
+		t.Fatalf("companion = %+v, want written once", c)
+	}
+}
+
+// A key only the branch the compares did not choose keeps may change on
+// every attempt: the chosen branch is not guarded on it, so the Txn
+// commits rather than aborting.
+func TestTxnRequests_UnchosenBranchKeptKeyDoesNotAbort(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	s.put(t, "hot", "0")
+	hook := &hookedMVCC{MVCCKVServicer: s.kv.mvccSvc, key: "hot"}
+	var rewrite func()
+	rewrite = func() {
+		if _, err := s.kv.Put(ctx, &pb.PutRequest{Key: []byte("hot"), Value: []byte("x")}); err != nil {
+			t.Errorf("interleaved put: %v", err)
+		}
+		hook.after = rewrite
+	}
+	hook.after = rewrite
+	s.kv.mvccSvc = hook
+	resp := s.txn(t, &pb.TxnRequest{
+		Compare: []*pb.Compare{valueCmp("hot", pb.Compare_NOT_EQUAL, "never")},
+		Success: ops(putOp("chosen", "1")),
+		Failure: ops(keepPutOp("hot", "", 0, true, false)),
+	})
+	if !resp.Succeeded || hook.calls != 1 {
+		t.Fatalf("txn = %+v after %d reads, want the success branch at the first entry", resp, hook.calls)
+	}
+	if got := s.get(t, "chosen").Kvs; len(got) != 1 {
+		t.Fatalf("chosen = %+v, want written", got)
+	}
+}
+
+// The lease a put keeps is revoked, and the key with it, after the read:
+// the Txn reads again and answers etcd's key-not-found error for the now
+// absent key, writing nothing, not the lease's not-found error.
+func TestTxnRequests_KeptLeaseRevokedAfterRead(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	l1, err := s.leaseSvc.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	s.txn(t, &pb.TxnRequest{Success: ops(keepPutOp("k", "v", l1.ID, false, false))})
+	hook := &hookedMVCC{MVCCKVServicer: s.kv.mvccSvc, key: "k"}
+	hook.after = func() {
+		if err := s.leaseSvc.Revoke(ctx, l1.ID); err != nil {
+			t.Errorf("Revoke: %v", err)
+		}
+	}
+	s.kv.mvccSvc = hook
+	_, err = s.kv.Txn(ctx, &pb.TxnRequest{Success: ops(keepPutOp("k", "v2", 0, false, true), putOp("companion", "c"))})
+	if !errors.Is(err, rpctypes.ErrGRPCKeyNotFound) {
+		t.Fatalf("err = %v, want etcd's key-not-found error", err)
+	}
+	if got := s.get(t, "companion").Kvs; len(got) != 0 {
+		t.Fatalf("companion = %+v, want nothing written", got)
 	}
 }
