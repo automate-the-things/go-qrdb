@@ -32,87 +32,89 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
-// ModuleMethodDescriptorError is the construction-time refusal of a module
+// moduleMethodDescriptorError is the construction-time refusal of a module
 // unary method the MCP server cannot derive a tool from: its method
 // descriptor is not in the protobuf registry (so there is no request schema
 // and no permission option to read), or it carries no (qrdb.v1.permission)
 // option and the module does not declare it public. NewServer panics with
 // it, the MCP transport's default-deny startup assertion for derived tools,
 // as the QUIC transport panics for the same method.
-type ModuleMethodDescriptorError struct {
+type moduleMethodDescriptorError struct {
 	Module     string
 	FullMethod string
 	Reason     string
 }
 
-func (e *ModuleMethodDescriptorError) Error() string {
+func (e *moduleMethodDescriptorError) Error() string {
 	return fmt.Sprintf("mcp: module %q method %s: %s", e.Module, e.FullMethod, e.Reason)
 }
 
-// ModuleToolNameCollisionError is the construction-time refusal of a derived
+// moduleToolNameCollisionError is the construction-time refusal of a derived
 // tool whose name a tool already on the server holds: one the module
 // registered by hand through RegisterMCP, a built-in tool, or a tool derived
 // from another method. NewServer panics with it rather than let one
 // registration silently replace the other.
-type ModuleToolNameCollisionError struct {
+type moduleToolNameCollisionError struct {
 	Module     string
 	FullMethod string
 	Tool       string
 }
 
-func (e *ModuleToolNameCollisionError) Error() string {
+func (e *moduleToolNameCollisionError) Error() string {
 	return fmt.Sprintf("mcp: module %q method %s: tool name %q is already registered", e.Module, e.FullMethod, e.Tool)
 }
 
-// ModuleMethodRequestTypeError reports a module method handler that asked
+// moduleMethodRequestTypeError reports a module method handler that asked
 // the derived tool to decode its request into a value that is not a
 // protobuf message: the module's grpc.ServiceDesc does not match its
 // generated code.
-type ModuleMethodRequestTypeError struct {
+type moduleMethodRequestTypeError struct {
 	FullMethod string
 }
 
-func (e *ModuleMethodRequestTypeError) Error() string {
+func (e *moduleMethodRequestTypeError) Error() string {
 	return "mcp: module method " + e.FullMethod + ": request is not a protobuf message"
 }
 
-// ModuleMethodResponseTypeError reports a module method handler that
+// moduleMethodResponseTypeError reports a module method handler that
 // returned a value that is not a protobuf message.
-type ModuleMethodResponseTypeError struct {
+type moduleMethodResponseTypeError struct {
 	FullMethod string
 }
 
-func (e *ModuleMethodResponseTypeError) Error() string {
+func (e *moduleMethodResponseTypeError) Error() string {
 	return "mcp: module method " + e.FullMethod + ": response is not a protobuf message"
 }
 
-// ModuleToolArgumentsError reports tool arguments that are not the
+// moduleToolArgumentsError reports tool arguments that are not the
 // protojson form of the method's request message. It carries the decode
 // error as its cause.
-type ModuleToolArgumentsError struct {
+type moduleToolArgumentsError struct {
 	FullMethod string
 	Err        error
 }
 
-func (e *ModuleToolArgumentsError) Error() string {
+func (e *moduleToolArgumentsError) Error() string {
 	return "mcp: module method " + e.FullMethod + ": arguments are not its request message: " + e.Err.Error()
 }
 
-func (e *ModuleToolArgumentsError) Unwrap() error { return e.Err }
+func (e *moduleToolArgumentsError) Unwrap() error { return e.Err }
 
 // ErrorClass classes the refusal as an invalid argument, so the caller is
 // answered CodeInvalidArgument, not an internal failure.
-func (e *ModuleToolArgumentsError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
+func (e *moduleToolArgumentsError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
 
 // registerModuleRPCTools derives one MCP tool per unary method of every
 // gRPC service module m registers through RegisterGRPC: the tool's input
 // schema comes from the method's request message descriptor and its
 // permission from the method's (qrdb.v1.permission) option, the one
 // declaration the gRPC, unix and QUIC transports authorize the method
-// against. NewServer calls it after m.RegisterMCP, so a hand-registered tool
-// of the same name is a collision, not a silent replacement.
+// against. NewServer calls it after every module's RegisterMCP, so a tool any
+// module registers by hand under the same name, before or after m in the
+// module order, is a collision, not a silent replacement.
 func (s *Server) registerModuleRPCTools(m apimodule.ServiceModule) {
 	m.RegisterGRPC(&moduleToolRegistrar{s: s, module: m})
 }
@@ -125,11 +127,13 @@ type moduleToolRegistrar struct {
 	module apimodule.ServiceModule
 }
 
-// RegisterService implements grpc.ServiceRegistrar. A method the module
-// declares public (apimodule.GRPCPublicMethodLister) gets no tool: an MCP
-// tool is never public by derivation, only through MCPPublicToolLister,
-// which refuses a tool that reaches data. Streaming methods get no tool:
-// a tool call has one request and one result.
+// RegisterService implements grpc.ServiceRegistrar. Every unary method
+// gets a tool, one the module declares public (apimodule.GRPCPublicMethodLister)
+// included: a declared-public method's tool carries the method's option, or
+// identity:public when it has none, and is still never public by
+// derivation. Only MCPPublicToolLister admits it anonymously, and that
+// refuses a tool whose permission reaches data. Streaming methods get no
+// tool: a tool call has one request and one result.
 func (r *moduleToolRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
 	if len(desc.Streams) > 0 {
 		skipped := make([]string, len(desc.Streams))
@@ -141,9 +145,6 @@ func (r *moduleToolRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 	}
 	for _, md := range desc.Methods {
 		fullMethod := "/" + desc.ServiceName + "/" + md.MethodName
-		if r.declaredPublic(fullMethod) {
-			continue
-		}
 		r.s.addTools(r.deriveTool(fullMethod, impl, md))
 	}
 }
@@ -153,27 +154,30 @@ func (r *moduleToolRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.MethodDesc) serverTool {
 	method, err := lookupMethodDescriptor(fullMethod)
 	if err != nil {
-		panic(&ModuleMethodDescriptorError{Module: r.module.Name(), FullMethod: fullMethod, Reason: err.Error()})
+		panic(&moduleMethodDescriptorError{Module: r.module.Name(), FullMethod: fullMethod, Reason: err.Error()})
 	}
 	perm, ok := authmw.LookupGRPCFromDescriptor(fullMethod)
+	if !ok && r.declaredPublic(fullMethod) {
+		perm, ok = permission.Public, true
+	}
 	if !ok {
-		panic(&ModuleMethodDescriptorError{
+		panic(&moduleMethodDescriptorError{
 			Module: r.module.Name(), FullMethod: fullMethod,
 			Reason: "no (qrdb.v1.permission) option and not declared public",
 		})
 	}
 	name := derivedToolName(fullMethod)
 	if r.s.mcpSrv.GetTool(name) != nil {
-		panic(&ModuleToolNameCollisionError{Module: r.module.Name(), FullMethod: fullMethod, Tool: name})
+		panic(&moduleToolNameCollisionError{Module: r.module.Name(), FullMethod: fullMethod, Tool: name})
 	}
 	schema, err := json.Marshal(derivedToolSchema(method.Input()))
 	if err != nil {
-		panic(&ModuleMethodDescriptorError{Module: r.module.Name(), FullMethod: fullMethod, Reason: "input schema: " + err.Error()})
+		panic(&moduleMethodDescriptorError{Module: r.module.Name(), FullMethod: fullMethod, Reason: "input schema: " + err.Error()})
 	}
 	return serverTool{
 		Tool:    mcp.NewToolWithRawSchema(name, "Calls "+fullMethod+" of module "+r.module.Name()+".", schema),
 		Perm:    perm,
-		Handler: moduleRPCToolHandler(fullMethod, impl, md),
+		Handler: moduleRPCToolHandler(fullMethod, method.Input(), impl, md),
 	}
 }
 
@@ -211,53 +215,135 @@ func derivedToolName(fullMethod string) string {
 // derivedToolSchema is the JSON Schema of a request message's protojson
 // form, the form the tool's arguments are decoded from: one property per
 // field under its JSON name, no unknown property (protojson refuses one).
+// Every message below the request message is defined once under $defs, by
+// its full name, and referenced with $ref wherever it is used: a recursive
+// field keeps its message's schema, and a message shared by several fields
+// is not expanded once per path.
+//
+// MCP requires an object input schema and object arguments, so a request
+// message whose protojson form is not an object (a well-known type such as
+// google.protobuf.Timestamp or ListValue) is wrapped: the arguments are
+// {"value": <request>}, and the handler unwraps them before decoding.
 func derivedToolSchema(msg protoreflect.MessageDescriptor) map[string]any {
-	return messageSchema(msg, map[protoreflect.FullName]bool{})
+	b := &schemaBuilder{defs: map[string]any{}}
+	var root map[string]any
+	switch wkt, ok := wellKnownSchema(msg.FullName()); {
+	case rootWrapped(msg):
+		root = map[string]any{
+			"type":                 "object",
+			"properties":           map[string]any{wrappedRootArgument: wkt},
+			"required":             []string{wrappedRootArgument},
+			"additionalProperties": false,
+		}
+	case ok:
+		root = wkt
+	default:
+		root = b.objectSchema(msg)
+	}
+	if len(b.defs) > 0 {
+		root["$defs"] = b.defs
+	}
+	return root
 }
 
-// messageSchema is the schema of one message. visiting holds the messages
-// on the path from the request message, so a recursive message ends in a
-// plain object instead of an infinite schema.
-func messageSchema(msg protoreflect.MessageDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
+// schemaBuilder builds one tool's input schema. defs holds the definition
+// of every message the schema refers to, keyed by full name.
+// wrappedRootArgument is the one argument of a tool whose request message
+// has no object form: it holds the request's protojson value.
+const wrappedRootArgument = "value"
+
+// rootWrapped reports whether a request message's protojson form is not a
+// JSON object, so its tool takes the request as wrappedRootArgument.
+func rootWrapped(msg protoreflect.MessageDescriptor) bool {
+	wkt, ok := wellKnownSchema(msg.FullName())
+	return ok && wkt["type"] != "object"
+}
+
+type schemaBuilder struct {
+	defs map[string]any
+}
+
+// messageSchema is the schema of a message-typed value: a well-known type's
+// own JSON form, or a $ref to the message's definition, built on its first
+// use. The name is reserved before the definition is built, so a recursive
+// use refers to the definition instead of expanding it again.
+func (b *schemaBuilder) messageSchema(msg protoreflect.MessageDescriptor) map[string]any {
 	if wkt, ok := wellKnownSchema(msg.FullName()); ok {
 		return wkt
 	}
-	if visiting[msg.FullName()] {
-		return map[string]any{"type": "object"}
+	name := string(msg.FullName())
+	if _, defined := b.defs[name]; !defined {
+		b.defs[name] = map[string]any{}
+		b.defs[name] = b.objectSchema(msg)
 	}
-	visiting[msg.FullName()] = true
-	defer delete(visiting, msg.FullName())
+	return map[string]any{"$ref": "#/$defs/" + name}
+}
 
+// objectSchema is the object schema of one message's fields.
+func (b *schemaBuilder) objectSchema(msg protoreflect.MessageDescriptor) map[string]any {
 	props := map[string]any{}
+	var required []string
 	fields := msg.Fields()
 	for i := range fields.Len() {
 		fd := fields.Get(i)
-		props[fd.JSONName()] = fieldSchema(fd, visiting)
+		props[fd.JSONName()] = b.fieldSchema(fd)
+		if fd.Cardinality() == protoreflect.Required {
+			required = append(required, fd.JSONName())
+		}
 	}
-	return map[string]any{
+	schema := map[string]any{
 		"type":                 "object",
 		"properties":           props,
 		"additionalProperties": false,
 	}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	if pairs := oneofPairs(msg); len(pairs) > 0 {
+		schema["not"] = map[string]any{"anyOf": pairs}
+	}
+	return schema
+}
+
+// oneofPairs is one {"required": [a, b]} schema per pair of members of the
+// same real oneof: an object that matches any of them sets two members of
+// one oneof, which protojson refuses. A proto3 optional field's synthetic
+// oneof has one member and constrains nothing.
+func oneofPairs(msg protoreflect.MessageDescriptor) []any {
+	var pairs []any
+	oneofs := msg.Oneofs()
+	for i := range oneofs.Len() {
+		od := oneofs.Get(i)
+		if od.IsSynthetic() {
+			continue
+		}
+		members := od.Fields()
+		for j := range members.Len() {
+			for k := j + 1; k < members.Len(); k++ {
+				pairs = append(pairs, map[string]any{"required": []string{members.Get(j).JSONName(), members.Get(k).JSONName()}})
+			}
+		}
+	}
+	return pairs
 }
 
 // fieldSchema is the schema of one field: a map is an object of its value
 // schema, a repeated field an array of its element schema.
-func fieldSchema(fd protoreflect.FieldDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
+func (b *schemaBuilder) fieldSchema(fd protoreflect.FieldDescriptor) map[string]any {
 	switch {
 	case fd.IsMap():
-		return map[string]any{"type": "object", "additionalProperties": singularSchema(fd.MapValue(), visiting)}
+		return map[string]any{"type": "object", "additionalProperties": b.singularSchema(fd.MapValue())}
 	case fd.IsList():
-		return map[string]any{"type": "array", "items": singularSchema(fd, visiting)}
+		return map[string]any{"type": "array", "items": b.singularSchema(fd)}
 	default:
-		return singularSchema(fd, visiting)
+		return b.singularSchema(fd)
 	}
 }
 
 // singularSchema is the schema of one value of a field, in protojson's
 // mapping: 64-bit integers are decimal strings, bytes are base64, an enum
 // is one of its value names.
-func singularSchema(fd protoreflect.FieldDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
+func (b *schemaBuilder) singularSchema(fd protoreflect.FieldDescriptor) map[string]any {
 	switch fd.Kind() {
 	case protoreflect.BoolKind:
 		return map[string]any{"type": "boolean"}
@@ -281,7 +367,7 @@ func singularSchema(fd protoreflect.FieldDescriptor, visiting map[protoreflect.F
 		}
 		return map[string]any{"type": "string", "enum": names}
 	default: // MessageKind, GroupKind
-		return messageSchema(fd.Message(), visiting)
+		return b.messageSchema(fd.Message())
 	}
 }
 
@@ -302,8 +388,10 @@ func wellKnownSchema(name protoreflect.FullName) (map[string]any, bool) {
 		return map[string]any{"type": "integer"}, true
 	case "google.protobuf.FloatValue", "google.protobuf.DoubleValue":
 		return map[string]any{"type": "number"}, true
-	case "google.protobuf.Struct", "google.protobuf.Any", "google.protobuf.Empty":
+	case "google.protobuf.Struct", "google.protobuf.Any":
 		return map[string]any{"type": "object"}, true
+	case "google.protobuf.Empty":
+		return map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, true
 	case "google.protobuf.ListValue":
 		return map[string]any{"type": "array"}, true
 	case "google.protobuf.Value":
@@ -320,19 +408,30 @@ func wellKnownSchema(name protoreflect.FullName) (map[string]any, bool) {
 // message is the tool's text result in protojson. A handler error is
 // returned as is, so the server's error-code middleware classifies a gRPC
 // status the way it classifies every tool's.
-func moduleRPCToolHandler(fullMethod string, impl any, md grpc.MethodDesc) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func moduleRPCToolHandler(fullMethod string, input protoreflect.MessageDescriptor, impl any, md grpc.MethodDesc) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		args, err := json.Marshal(req.GetArguments())
+		obj, err := toolArguments(req)
 		if err != nil {
-			return nil, &ModuleToolArgumentsError{FullMethod: fullMethod, Err: err}
+			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
+		}
+		request, err := unwrapRoot(input, obj)
+		if err != nil {
+			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
+		}
+		if err := check64BitStrings(input, request, ""); err != nil {
+			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
+		}
+		args, err := json.Marshal(request)
+		if err != nil {
+			return nil, &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
 		}
 		dec := func(v any) error {
 			msg, ok := v.(proto.Message)
 			if !ok {
-				return &ModuleMethodRequestTypeError{FullMethod: fullMethod}
+				return &moduleMethodRequestTypeError{FullMethod: fullMethod}
 			}
 			if err := protojson.Unmarshal(args, msg); err != nil {
-				return &ModuleToolArgumentsError{FullMethod: fullMethod, Err: err}
+				return &moduleToolArgumentsError{FullMethod: fullMethod, Err: err}
 			}
 			return nil
 		}
@@ -342,7 +441,7 @@ func moduleRPCToolHandler(fullMethod string, impl any, md grpc.MethodDesc) func(
 		}
 		msg, ok := out.(proto.Message)
 		if !ok {
-			return nil, &ModuleMethodResponseTypeError{FullMethod: fullMethod}
+			return nil, &moduleMethodResponseTypeError{FullMethod: fullMethod}
 		}
 		body, err := protojson.Marshal(msg)
 		if err != nil {
@@ -350,4 +449,116 @@ func moduleRPCToolHandler(fullMethod string, impl any, md grpc.MethodDesc) func(
 		}
 		return mcp.NewToolResultText(string(body)), nil
 	}
+}
+
+// toolArguments is the call's arguments object. The arguments member is
+// optional in tools/call, and a client calling a tool with no arguments
+// omits it, so an absent member is the empty object: it decodes as the
+// empty request, where null would be refused. Arguments that are present
+// and not an object are refused.
+func toolArguments(req mcp.CallToolRequest) (map[string]any, error) {
+	if req.Params.Arguments == nil {
+		return map[string]any{}, nil
+	}
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("arguments are a %T, not an object", req.Params.Arguments)
+	}
+	return args, nil
+}
+
+// unwrapRoot is the protojson value of the request in a call's arguments:
+// the arguments object itself, or, for a request message with no object
+// form, the one wrappedRootArgument it holds.
+func unwrapRoot(input protoreflect.MessageDescriptor, args map[string]any) (any, error) {
+	if !rootWrapped(input) {
+		return args, nil
+	}
+	v, ok := args[wrappedRootArgument]
+	if !ok || len(args) != 1 {
+		return nil, fmt.Errorf("arguments of a %s request are {%q: <request>}", input.FullName(), wrappedRootArgument)
+	}
+	return v, nil
+}
+
+// check64BitStrings refuses a JSON number anywhere the request message has
+// a 64-bit integer, at any depth: in a field, a list element, a map value
+// or an Int64Value/UInt64Value. The decoded arguments hold a number as a
+// float64, which rounds an integer above 2^53 (9007199254740993 arrives as
+// 9007199254740992), and re-encoding it would hand protojson a different
+// value than the caller sent. The schema advertises such a field as a
+// decimal string, the one form that keeps every 64-bit value exact.
+func check64BitStrings(msg protoreflect.MessageDescriptor, v any, path string) error {
+	switch msg.FullName() {
+	case "google.protobuf.Int64Value", "google.protobuf.UInt64Value":
+		return check64BitScalar(v, path)
+	}
+	if _, wkt := wellKnownSchema(msg.FullName()); wkt {
+		return nil
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil // not an object: protojson refuses it
+	}
+	fields := msg.Fields()
+	for name, fv := range obj {
+		fd := fields.ByJSONName(name)
+		if fd == nil {
+			fd = fields.ByName(protoreflect.Name(name))
+		}
+		if fd == nil {
+			continue // unknown field: protojson refuses it
+		}
+		if err := check64BitField(fd, fv, strings.TrimPrefix(path+"."+name, ".")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// check64BitField checks one field's value: each value of a map, each
+// element of a list, or the single value.
+func check64BitField(fd protoreflect.FieldDescriptor, v any, path string) error {
+	switch {
+	case fd.IsMap():
+		entries, _ := v.(map[string]any)
+		for key, ev := range entries {
+			if err := check64BitValue(fd.MapValue(), ev, path+"["+key+"]"); err != nil {
+				return err
+			}
+		}
+	case fd.IsList():
+		elems, _ := v.([]any)
+		for i, ev := range elems {
+			if err := check64BitValue(fd, ev, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	default:
+		return check64BitValue(fd, v, path)
+	}
+	return nil
+}
+
+// check64BitValue checks one value of a field.
+func check64BitValue(fd protoreflect.FieldDescriptor, v any, path string) error {
+	switch fd.Kind() {
+	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind,
+		protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
+		return check64BitScalar(v, path)
+	case protoreflect.MessageKind, protoreflect.GroupKind:
+		return check64BitStrings(fd.Message(), v, path)
+	}
+	return nil
+}
+
+// check64BitScalar refuses a 64-bit integer sent as a JSON number.
+func check64BitScalar(v any, path string) error {
+	if _, number := v.(float64); number {
+		if path == "" {
+			path = wrappedRootArgument
+		}
+		return fmt.Errorf("%s: a 64-bit integer is sent as a decimal string; a JSON number cannot hold every 64-bit value exactly", path)
+	}
+	return nil
 }
