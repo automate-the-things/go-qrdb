@@ -15,6 +15,7 @@
 package sdk_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -47,5 +48,54 @@ func TestKVStoreAdapter_HasGuardedBatch_OverAnEmbeddedTransportWithoutTransactio
 	}
 	if _, err := credentials.NewKVStore(adapter); !errors.Is(err, credentials.ErrStoreNotAtomic) {
 		t.Errorf("credentials.NewKVStore error = %v, want ErrStoreNotAtomic", err)
+	}
+}
+
+// TestKVStoreAdapter_GuardedBatch_OverAnEmbeddedTransportWithoutTransactionService
+// pins that the adapter refuses the batch HasGuardedBatch says it does not
+// have, before sending it: PutAllIfAllUnchanged returns
+// ErrAtomicWriteUnsupported rather than the transport's NilServiceError,
+// so a DAO unit of work's guarded commit over it reports
+// *sdk.DAOAtomicBatchUnsupportedError and writes nothing (#2568).
+func TestKVStoreAdapter_GuardedBatch_OverAnEmbeddedTransportWithoutTransactionService(t *testing.T) {
+	ctx := context.Background()
+	tr, err := embedded.New(newMockKVService(), &mockAdminService{})
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	adapter, err := sdk.NewKVStoreAdapter(tr, tr)
+	if err != nil {
+		t.Fatalf("NewKVStoreAdapter: %v", err)
+	}
+	batch, ok := adapter.(kvstore.MultiGuardedBatchKVStore)
+	if !ok {
+		t.Fatal("the KV store adapter does not implement kvstore.MultiGuardedBatchKVStore")
+	}
+	applied, err := batch.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: "k", Value: nil}},
+		[]kvstore.KV{{Key: "k", Value: []byte("v")}})
+	if applied || !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
+		t.Fatalf("PutAllIfAllUnchanged = (%v, %v), want (false, ErrAtomicWriteUnsupported)", applied, err)
+	}
+	var nilSvc *embedded.NilServiceError
+	if errors.As(err, &nilSvc) {
+		t.Fatalf("PutAllIfAllUnchanged error = %v, the transport's NilServiceError; want the refusal before dispatch", err)
+	}
+
+	members, err := sdk.NewDAO(adapter, "uow-embedded-members", func() *reexportMember { return &reexportMember{} })
+	if err != nil {
+		t.Fatalf("NewDAO: %v", err)
+	}
+	uow := sdk.NewDAOUnitOfWork(adapter)
+	if err := sdk.RegisterDAOSaveIfAbsent(uow, members, &reexportMember{ID: 7, Name: "ada"}); err != nil {
+		t.Fatalf("RegisterDAOSaveIfAbsent: %v", err)
+	}
+	var unsupported *sdk.DAOAtomicBatchUnsupportedError
+	if err := uow.Commit(ctx); !errors.As(err, &unsupported) {
+		t.Fatalf("Commit = %v (%T), want *sdk.DAOAtomicBatchUnsupportedError", err, err)
+	}
+	var notFound sdk.DAONotFoundError
+	if got, err := members.Get(ctx, 7); !errors.As(err, &notFound) {
+		t.Fatalf("Get after the refused commit = (%+v, %v), want DAONotFoundError", got, err)
 	}
 }
