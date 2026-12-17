@@ -16,6 +16,7 @@ package index
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/errors"
@@ -106,6 +107,71 @@ func ValidatePageLimit(limit int) error {
 	return nil
 }
 
+// pagePositionVersion is the layout of a page position (encodePosition).
+const pagePositionVersion = 1
+
+// positionEncoding names how idx stores its terms: numeric (1) or text (0),
+// and that kind's encoding version. A position taken under another encoding
+// names no place in the index's current entries.
+func (idx *StoragePebbleIndex) positionEncoding() (kind byte, version uint64) {
+	if idx.config.ValueType == IndexValueTypeNumeric {
+		return 1, uint64(idx.config.EncodingVersion)
+	}
+	return 0, uint64(idx.TextEncoding())
+}
+
+// encodePosition returns the page position of the entry (fieldValue,
+// entityKey) of idx: the layout version, the index name, its encoding, the
+// stored term and the record key. Binding the name and encoding lets
+// decodePosition refuse a position taken from another index.
+func (idx *StoragePebbleIndex) encodePosition(fieldValue, entityKey []byte) []byte {
+	kind, version := idx.positionEncoding()
+	buf := make([]byte, 0, 1+2*binary.MaxVarintLen64+len(idx.config.Name)+2+len(fieldValue)+len(entityKey)+binary.MaxVarintLen64)
+	buf = append(buf, pagePositionVersion)
+	buf = binary.AppendUvarint(buf, uint64(len(idx.config.Name)))
+	buf = append(buf, idx.config.Name...)
+	buf = append(buf, kind)
+	buf = binary.AppendUvarint(buf, version)
+	buf = binary.AppendUvarint(buf, uint64(len(fieldValue)))
+	buf = append(buf, fieldValue...)
+	buf = append(buf, entityKey...)
+	return buf
+}
+
+// decodePosition reverses encodePosition. ok is false unless pos is a
+// position of this index, by name, in its current encoding.
+func (idx *StoragePebbleIndex) decodePosition(pos []byte) (fieldValue, entityKey []byte, ok bool) {
+	if len(pos) == 0 || pos[0] != pagePositionVersion {
+		return nil, nil, false
+	}
+	rest := pos[1:]
+	n, w := binary.Uvarint(rest)
+	if w <= 0 || n > uint64(len(rest)-w) {
+		return nil, nil, false
+	}
+	rest = rest[w:]
+	if string(rest[:n]) != idx.config.Name {
+		return nil, nil, false
+	}
+	rest = rest[n:]
+	kind, version := idx.positionEncoding()
+	if len(rest) == 0 || rest[0] != kind {
+		return nil, nil, false
+	}
+	rest = rest[1:]
+	v, w := binary.Uvarint(rest)
+	if w <= 0 || v != version {
+		return nil, nil, false
+	}
+	rest = rest[w:]
+	n, w = binary.Uvarint(rest)
+	if w <= 0 || n > uint64(len(rest)-w) {
+		return nil, nil, false
+	}
+	rest = rest[w:]
+	return append([]byte(nil), rest[:n]...), append([]byte(nil), rest[n:]...), true
+}
+
 // Page reads one page of the index from its own storage. See PageFrom.
 func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip func(key []byte) bool) (*Page, error) {
 	return idx.PageFrom(idx.storage, start, end, after, limit, skip)
@@ -119,9 +185,9 @@ func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip fu
 // such an entry is read and counted, and the position still moves past it, so
 // a page may hold fewer than limit entries while More is true.
 //
-// The position is the index entry's storage key without the index prefix, so
-// it can only ever name a place inside this index; an after that does not
-// parse as an entry of this index is refused with *InvalidPagePositionError.
+// The position names its index and that index's encoding beside the entry
+// (encodePosition); an after that is not a position of this index, in its
+// current encoding, is refused with *InvalidPagePositionError.
 func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after []byte, limit int, skip func(key []byte) bool) (*Page, error) {
 	if err := ValidatePageLimit(limit); err != nil {
 		return nil, err
@@ -160,14 +226,13 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 		upperBound = idx.buildScanBound(ne)
 	}
 	if after != nil {
-		afterKey := make([]byte, 0, len(prefix)+len(after)+1)
-		afterKey = append(afterKey, prefix...)
-		afterKey = append(afterKey, after...)
-		if _, _, err := idx.parseKey(afterKey); err != nil {
+		afterValue, afterEntity, ok := idx.decodePosition(after)
+		if !ok {
 			return nil, &InvalidPagePositionError{IndexName: idx.config.Name}
 		}
-		// The smallest key strictly greater than the position.
-		afterKey = append(afterKey, 0x00)
+		// The smallest key strictly greater than the position's entry, which
+		// need not exist any more.
+		afterKey := append(idx.buildKey(afterValue, afterEntity), 0x00)
 		if bytes.Compare(afterKey, lowerBound) > 0 {
 			lowerBound = afterKey
 		}
@@ -198,7 +263,7 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 			idx.metrics.errors.Inc()
 			return nil, errors.Wrapf(err, errors.ErrStorage, "index.StoragePebbleIndex.PageFrom", "index %q holds an unreadable entry", idx.config.Name)
 		}
-		page.Position = append([]byte(nil), key[len(prefix):]...)
+		page.Position = idx.encodePosition(fieldValue, entityKey)
 		if skip != nil && skip(entityKey) {
 			continue
 		}
