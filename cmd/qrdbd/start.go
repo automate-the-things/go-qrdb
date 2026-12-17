@@ -1496,6 +1496,20 @@ func runStart(f *startFlags) (err error) {
 		return err
 	}
 
+	// ONE user id generator for the process (useridgen.For): BuildServices'
+	// user stores take the same one for this replica id (Infra.ReplicaID
+	// below), and the bootstrap stores draw from it too. Two generators
+	// seeded with the same replica id gave two users one id when both created
+	// in the same millisecond (go-qrdb#2608). It is built here, before
+	// anything with a side effect: a replica id outside the Snowflake node
+	// range is refused before the data plane (Raft host or standalone
+	// storage) is opened, so the refusal leaves no listener or data-directory
+	// lock behind (go-qrdb#2628).
+	userIDGen, err := newNodeUserIDGenerator(f.replicaID)
+	if err != nil {
+		return err
+	}
+
 	budgetMiB := f.secureMemoryBudgetMiB
 	resolved, rerr := resolveSecureMemoryBudget(budgetMiB)
 	if rerr != nil {
@@ -2214,18 +2228,13 @@ func runStart(f *startFlags) (err error) {
 			// database's, each time it runs (go-qrdb#1565).
 			var sharedRegistry atomic.Pointer[server.DatabaseServiceRegistry]
 			sharedDatabaseNames := lifecycle.SharedNames(f.sqlDatabase, registryNames(&sharedRegistry))
-			// ONE user id generator for the process (useridgen.For): BuildServices'
-			// user stores take the same one for this replica id, and the
-			// bootstrap stores below draw from it too. Two
-			// generators seeded with the same replica id gave two users one id
-			// when both created in the same millisecond (go-qrdb#2608).
-			userIDGen, err := newNodeUserIDGenerator(f.replicaID)
-			if err != nil {
-				return err
-			}
-
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
-			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
+			svcNode, err := buildNodeServices(sigCtx, lifecycle.Infra{
+				// The replica id seeds BuildServices' user stores' id
+				// generator: useridgen.For(f.replicaID), the one userIDGen
+				// above is. Left zero, it resolved to replica 1, so on any
+				// other replica the two stores' ids could collide (#2628).
+				ReplicaID:            f.replicaID,
 				AuthEnabled:          f.authEnabled,
 				SharedDatabaseNames:  sharedDatabaseNames,
 				ClusterSealer:        clusterSeal,
@@ -4656,6 +4665,11 @@ const (
 	pendingSystemSOClearInterval = 5 * time.Second
 	pendingSystemSOClearAttempts = 60
 )
+
+// buildNodeServices is the lifecycle.BuildServices runStart composes the
+// node's services with; a seam so a test can read the lifecycle.Infra the
+// daemon wires (go-qrdb#2628).
+var buildNodeServices = lifecycle.BuildServices
 
 // errNoUserIDGenerator is bootstrapUserRoleStores' refusal of a nil
 // generator: the stores it builds cannot create a user without one.
