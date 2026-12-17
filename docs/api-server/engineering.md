@@ -191,18 +191,26 @@ no permission is checked, and a holder identity is still refused. HTTP/3
 serves the same router and middleware. `sdkserver.NewModuleHTTPRegistrar` takes the
 optional registration function as its fourth argument.
 
-`RegisterQUIC` takes the identical `grpc.ServiceRegistrar` type `RegisterGRPC`
-does; a module usually implements it by calling the same generated
-`pb.Register<X>Server(reg, impl)`, or simply `func (m *M) RegisterQUIC(r
-grpc.ServiceRegistrar) { m.RegisterGRPC(r) }`. The QUIC server supplies a
+QUIC is derived from `RegisterGRPC`: the QUIC server calls the module's
+`RegisterGRPC` with its own registrar, so a module that implements only
+`RegisterGRPC` answers on QUIC. `RegisterQUIC` takes the identical
+`grpc.ServiceRegistrar` type and is an addition, not a requirement: the QUIC
+server calls it next on the same registrar, which skips every method
+`RegisterGRPC` already registered for that module, so a module whose
+`RegisterQUIC` delegates (`func (m *M) RegisterQUIC(r grpc.ServiceRegistrar) {
+m.RegisterGRPC(r) }`) registers each method once. The QUIC server supplies a
 registrar that PROJECTS the resulting `grpc.ServiceDesc` onto the native
 frame protocol: each unary method's frame key is its full gRPC method name
 (`/package.Service/Method`, identical to `grpc.UnaryServerInfo.FullMethod`),
 its permission comes from the same `(qrdb.v1.permission)` proto descriptor
 option `LookupGRPCFromDescriptor` resolves for gRPC and unix, and its payload
 is decoded/encoded with the request/response messages the generated
-`MethodDesc.Handler` already expects. Streaming methods
-(`grpc.ServiceDesc.Streams`) are not projected — logged, not fatal.
+`MethodDesc.Handler` already expects. A server-streaming method
+(`grpc.StreamDesc` with `ServerStreams` and not `ClientStreams`) is served on
+the request's stream: its messages are `OK` frames in send order, a FIN ends
+the call, an error ends it with one error frame, and its context is cancelled
+when the client goes or `Stop` begins. Client-streaming and bidirectional
+methods are not projected — logged, not fatal.
 
 The MCP server reads the same `RegisterGRPC` registration (it calls the
 hook once more with its own registrar) and derives one tool per unary
@@ -291,12 +299,16 @@ request.
 
 ## Invariants
 
-- **`RegisterGRPC` is invoked once per gRPC-wire transport** — gRPC *and* unix.
-  A module registering side effects there will see them twice.
-- **`RegisterQUIC` is invoked once, at QUIC server construction**, with a
-  registrar that projects unary methods onto the frame dispatch table — it is
-  NOT the same `*grpc.Server` `RegisterGRPC` receives, so a module that keys
-  state off the registrar identity will see two different objects.
+- **`RegisterGRPC` is invoked once per gRPC-wire transport** — gRPC *and* unix
+  — and once more by each server that derives from it (MCP and QUIC). A module
+  registering side effects there will see them several times.
+- **`RegisterGRPC` and then `RegisterQUIC` are invoked once each, at QUIC
+  server construction**, with one registrar that projects unary methods onto
+  the frame dispatch table — it is NOT the same `*grpc.Server` the gRPC
+  transport's `RegisterGRPC` call receives, so a module that keys state off
+  the registrar identity will see different objects. A method `RegisterQUIC`
+  registers that the same module's `RegisterGRPC` already registered is
+  skipped; the same method from two modules fails construction.
 - **`Start` runs after all transports register and before any accepts
   traffic**; `Stop` runs LIFO with the server's own stop.
 - **`BaseModule` does not implement `Name`**, forcing every module to supply its
@@ -310,8 +322,9 @@ request.
   `github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1`. That file is the one
   copy; qrdb's own `qrdb.proto` imports it by the same path. See
   [api.md](api.md#authorization).
-- **A `RegisterQUIC` method whose descriptor carries no `(qrdb.v1.permission)`
-  option fails QUIC server construction** — the same default-deny startup
+- **A unary `RegisterGRPC` or `RegisterQUIC` method whose descriptor carries no
+  `(qrdb.v1.permission)` option, and that is not in `PublicGRPCMethods()`,
+  fails QUIC server construction** — the same default-deny startup
   assertion an undeclared REST route or QUIC built-in method fails, just
   reached through the proto descriptor lookup instead of a missing literal.
 - **A unary `RegisterGRPC` method with no `(qrdb.v1.permission)` option that
@@ -331,8 +344,8 @@ request.
   the named methods, symmetric with `HandlePublic`. **A malformed method name is
   rejected at registration**, so a typo fails startup loudly rather than
   silently leaving the method auth-gated. **The native QUIC projection reads
-  the same list**: a declared-public method registered through `RegisterQUIC`
-  is served to a caller with no client certificate (the listener verifies a
+  the same list**: a declared-public method registered through `RegisterGRPC` or
+  `RegisterQUIC` is served to a caller with no client certificate (the listener verifies a
   certificate if given), so one declaration is the public set on gRPC, unix
   and QUIC. As on gRPC, the declaration wins over a `(qrdb.v1.permission)`
   option the method also carries.
@@ -494,7 +507,7 @@ admin credential, the tools that gate admits are listed as well.
 | unix | **gRPC over a UDS** — same service definitions as gRPC |
 | REST | HTTP/JSON, chi router |
 | gRPC | HTTP/2 |
-| QUIC | method/frame dispatch — module unary RPCs are reached via `RegisterQUIC` projection |
+| QUIC | method/frame dispatch — module unary RPCs are reached via the projection of `RegisterGRPC` (and `RegisterQUIC`) |
 | MCP | Model Context Protocol tools |
 
 ### gRPC-Web
