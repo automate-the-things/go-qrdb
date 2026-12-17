@@ -6838,6 +6838,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secure.TerminalProvider.Passphrase	method (
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.Wipe	func(b []byte)
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.WipeAll	func(ctx context.Context) (int, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware	type = github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.AuthMiddleware
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.Admit	method (*T)(ctx context.Context, call github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.Call) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitIdentity	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitStream	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) (time.Duration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitTenant	method (*T)(ctx context.Context, tenantID string) error
