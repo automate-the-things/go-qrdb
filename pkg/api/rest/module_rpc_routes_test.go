@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 )
 
@@ -397,4 +398,50 @@ func TestModuleRPCHandler_StatusErrorsMapThroughRESTConventions(t *testing.T) {
 	if body.Error != "slow down" || body.Code != "QUOTA" || body.Metadata["bucket"] != "b1" || body.Domain != "example.com" {
 		t.Fatalf("body = %+v, want the status message, reason, metadata and domain", body)
 	}
+}
+
+// TestWriteModuleRPCError_QrdbErrorInfoWinsInEitherOrder: a status carrying
+// both a foreign ErrorInfo and qrdb's NOT_A_REPLICA answers qrdb's refusal,
+// with no domain, whichever detail comes first; with qrdb's absent the
+// foreign one is the answer, under its domain (go-qrdb#2597 finding 5).
+func TestWriteModuleRPCError_QrdbErrorInfoWinsInEitherOrder(t *testing.T) {
+	foreign := &errdetails.ErrorInfo{Domain: "example.com", Reason: "QUOTA", Metadata: map[string]string{"bucket": "b1"}}
+	qrdb := &errdetails.ErrorInfo{Domain: replicaforward.ErrorDomain, Reason: replicaforward.ReasonNotAReplica, Metadata: map[string]string{"shard": "7"}}
+	answer := func(t *testing.T, details ...*errdetails.ErrorInfo) errorResponse {
+		t.Helper()
+		st := status.New(codes.Unavailable, "refused")
+		var err error
+		for _, d := range details {
+			if st, err = st.WithDetails(d); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			t.Fatalf("status details: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		writeModuleRPCError(rec, st.Err())
+		var body errorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode body %s: %v", rec.Body.String(), err)
+		}
+		return body
+	}
+	for name, details := range map[string][]*errdetails.ErrorInfo{
+		"foreign first": {foreign, qrdb},
+		"qrdb first":    {qrdb, foreign},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := answer(t, details...)
+			if body.Code != replicaforward.ReasonNotAReplica || body.Domain != "" || body.Metadata["shard"] != "7" {
+				t.Fatalf("body = %+v, want qrdb's NOT_A_REPLICA with its metadata and no domain", body)
+			}
+		})
+	}
+	t.Run("foreign alone", func(t *testing.T) {
+		body := answer(t, foreign)
+		if body.Code != "QUOTA" || body.Domain != "example.com" || body.Metadata["bucket"] != "b1" {
+			t.Fatalf("body = %+v, want the foreign reason under its domain", body)
+		}
+	})
 }

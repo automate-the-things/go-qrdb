@@ -458,18 +458,23 @@ func writeModuleRPCError(w http.ResponseWriter, err error) {
 		class = errclass.Unclassified
 	}
 	body := errorResponse{Error: st.Message()}
+	qrdbReason := false
 	for _, d := range st.Details() {
 		switch d := d.(type) {
 		case *errdetails.ErrorInfo:
 			// An ErrorInfo without a domain names no one's reason; one
 			// from another domain keeps its domain, so its reason is
 			// never read as qrdb's (refusalCatcher, as the gRPC
-			// forwarder checks the domain).
-			if body.Code == "" && d.GetDomain() != "" {
-				body.Code, body.Metadata = d.GetReason(), d.GetMetadata()
-				if d.GetDomain() != replicaforward.ErrorDomain {
-					body.Domain = d.GetDomain()
-				}
+			// forwarder checks the domain). qrdb's own ErrorInfo is the
+			// refusal wherever it stands among the details; the first
+			// foreign one is the fallback when qrdb's is absent.
+			switch {
+			case qrdbReason || d.GetDomain() == "":
+			case d.GetDomain() == replicaforward.ErrorDomain:
+				body.Code, body.Metadata, body.Domain = d.GetReason(), d.GetMetadata(), ""
+				qrdbReason = true
+			case body.Code == "":
+				body.Code, body.Metadata, body.Domain = d.GetReason(), d.GetMetadata(), d.GetDomain()
 			}
 		case *errdetails.RetryInfo:
 			if delay := d.GetRetryDelay(); delay != nil && delay.IsValid() {
