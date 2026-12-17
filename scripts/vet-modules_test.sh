@@ -346,6 +346,71 @@ case "$rc:$out" in
 *) bad "an empty declared set is refused" "rc=$rc out=$out" ;;
 esac
 
+# A PACKAGE LIST SCOPES THE SWEEP (make vet-tags VET_BASE=, #2540): only the
+# modules holding a listed package are vetted, each under every one of its sets,
+# on the listed packages rather than ./... ; the rest are skipped, not swept.
+: > "$LOG"
+out=$(cd "$TMP/v" && PATH="$TMP/bin:$PATH" VET_MODULES_ROOT=. \
+      "$UNDER_TEST" --vet "$SWEEP_SETS" gt "./pkg/a ./sdk/go/..." 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "a scoped sweep exits 0" || bad "a scoped sweep exits 0" "rc=$rc out=$out"
+n=$(grep -c '|vet' "$LOG" || true)
+[ "$n" = 6 ] && ok "a scoped sweep vets the root and sdk/go under every set, nothing else" \
+             || bad "a scoped sweep vets 6 times" "got $n: $(cat "$LOG")"
+want_line "|list -e -tags t3 -f"                          "the scoped packages are listed under each set"
+want_line "|vet -tags t3 example.com/pkg/a example.com/pkg/b" "the root vets the scoped packages, not ./..."
+want_line "/sdk/go|list -e -tags t1 -f {{.ImportPath}}{{\"\\t\"}}{{if .Error}}{{.Error.Err}}{{end}} ./..." \
+          "a whole nested module is listed as ./... from its own directory"
+if grep -q '/conformance|\|/kvcompare|' "$LOG"; then
+	bad "an unlisted module is skipped" "vetted: $(cat "$LOG")"
+else
+	ok "an unlisted module is skipped"
+fi
+case "$out" in
+*"(./sdk/go/gorm/conformance) not in scope: skipped"*) ok "a skipped module is named" ;;
+*) bad "a skipped module is named" "got: $out" ;;
+esac
+
+# A package the tags exclude is dropped for that set; a set building none of
+# the scoped packages is skipped, not vetted on nothing.
+mkdir -p "$TMP/bin6"
+cat > "$TMP/bin6/go" <<FAKE
+#!/bin/sh
+printf '%s|%s\n' "\$(pwd)" "\$*" >> "$LOG"
+case "\$1:\$4" in
+list:t2) printf 'example.com/pkg/a\tbuild constraints exclude all Go files in /x\n'; exit 0 ;;
+list:*) printf 'example.com/pkg/a\t\n'; exit 0 ;;
+esac
+exit 0
+FAKE
+chmod +x "$TMP/bin6/go"
+: > "$LOG"
+out=$(cd "$TMP/v" && PATH="$TMP/bin6:$PATH" VET_MODULES_ROOT=. \
+      "$UNDER_TEST" --vet "$SWEEP_SETS" gt "./pkg/a" 2>&1); rc=$?
+n=$(grep -c '|vet' "$LOG" || true)
+case "$rc:$n:$out" in
+0:2:*"no scoped package builds under [t2]"*) ok "a set excluding every scoped package is skipped" ;;
+*) bad "a set excluding every scoped package is skipped" "rc=$rc vets=$n out=$out" ;;
+esac
+
+# A listing that fails fails the scoped sweep: it is not read as "nothing builds".
+: > "$LOG"
+out=$(cd "$TMP/v" && PATH="$TMP/bin5:$PATH" VET_MODULES_ROOT=. \
+      "$UNDER_TEST" --vet "$SWEEP_SETS" gt "./pkg/a" 2>&1); rc=$?
+case "$rc:$out" in
+0:*) bad "a failed scoped listing fails the sweep" "exited 0: $out" ;;
+*"FAILED"*) ok "a failed scoped listing fails the sweep" ;;
+*) bad "a failed scoped listing fails the sweep" "rc=$rc out=$out" ;;
+esac
+
+# An empty package list is refused: it would vet nothing and report clean.
+out=$(cd "$TMP/v" && PATH="$TMP/bin:$PATH" VET_MODULES_ROOT=. \
+      "$UNDER_TEST" --vet "$SWEEP_SETS" gt " " 2>&1); rc=$?
+case "$rc:$out" in
+0:*) bad "an empty package list is refused" "accepted it: $out" ;;
+*"package list is empty"*) ok "an empty package list is refused" ;;
+*) bad "an empty package list is refused" "rc=$rc out=$out" ;;
+esac
+
 printf '\n%s: %d passed, %d failed\n' "$(basename "$0")" "$pass" "$fail"
 [ "$fail" -eq 0 ] || exit 1
 
