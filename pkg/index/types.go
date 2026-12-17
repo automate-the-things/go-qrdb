@@ -65,6 +65,14 @@ type IndexConfig struct {
 	// indexes ignore it.
 	EncodingVersion int
 
+	// TextEncoding is the text entry encoding the index's stored entries
+	// were written with: TextEncodingVersion for an index built by a create
+	// that asked for it, 0 for the raw-value encoding every index used
+	// before. A text index is written and read in the encoding its definition
+	// records, and moves to TextEncodingVersion only when a create rebuilds
+	// it from its records. Numeric indexes ignore it; see OrdersText.
+	TextEncoding int
+
 	// FieldNames is an ordered list of field names for compound indexes.
 	// When non-empty, this is a compound index.
 	FieldNames []string
@@ -129,6 +137,13 @@ type IndexConfig struct {
 	// naming an index another owner holds (see CheckCreateOwner) and removes
 	// an index on an owner-checked drop only for its owner (CheckDropOwner).
 	Owner string
+}
+
+// OrdersText reports whether c stores its single-field text entries at
+// TextEncodingVersion (EncodeTextValue), in value order. A numeric index and
+// a text index recorded at any other version store entries as before.
+func (c IndexConfig) OrdersText() bool {
+	return c.ValueType != IndexValueTypeNumeric && c.TextEncoding == TextEncodingVersion
 }
 
 // CheckEncoding returns a StaleEncodingError when c is a numeric index whose
