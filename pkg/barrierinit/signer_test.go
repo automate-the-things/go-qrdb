@@ -59,7 +59,6 @@ func TestCheckSigner_SharedChain(t *testing.T) {
 	}
 }
 
-
 // A set AcceptedAt holds a certified signer to its certificate and chain at
 // that trusted time as well as at the issue time it signs: an expired
 // certificate, or one whose CA has expired, authorizes nothing new, while a
