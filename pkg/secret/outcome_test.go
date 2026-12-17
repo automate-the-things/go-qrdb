@@ -167,3 +167,49 @@ func TestProcess_Outcomes_EmptyWhenNoReferences(t *testing.T) {
 		t.Errorf("Outcomes = %#v, want an empty non-nil slice", result.Outcomes)
 	}
 }
+
+// boxedTarget holds a protected target; stored by value in a map[string]any it
+// is unaddressable, so the walk reaches the target but cannot write to it.
+type boxedTarget struct {
+	S secret.SecretValue
+}
+
+func TestProcess_Outcomes_EmptyProtectedTargetHasNone(t *testing.T) {
+	type config struct {
+		Required secret.SecretValue
+		Boxed    map[string]any
+	}
+	cfg := &config{Boxed: map[string]any{
+		"empty": boxedTarget{},
+		"ref":   boxedTarget{S: secret.SecretValue{Raw: vaultScheme + "boxed"}},
+	}}
+
+	result, err := secret.NewConfigProcessor(newVaultRegistry()).Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("err = %v, want ErrUnresolvedSecretURI: empty protected targets still fail closed", err)
+	}
+
+	// The empty targets keep their fail-closed aggregate entries...
+	for _, path := range []string{"Required", "Boxed[empty].S", "Boxed[ref].S"} {
+		found := false
+		for _, p := range result.ProtectedUnresolved {
+			found = found || p == path
+		}
+		if !found {
+			t.Errorf("ProtectedUnresolved = %v, want it to contain %q", result.ProtectedUnresolved, path)
+		}
+	}
+	if len(result.Errors) != 3 {
+		t.Errorf("Errors = %v, want one per unresolved protected target", result.Errors)
+	}
+
+	// ...but only the target that held a reference has an outcome.
+	if len(result.Outcomes) != 1 {
+		t.Fatalf("Outcomes = %+v, want only the boxed reference", result.Outcomes)
+	}
+	o := result.Outcomes[0]
+	var unwritable *secret.UnwritableTargetError
+	if o.Path != "Boxed[ref].S" || o.State != secret.ReferenceFailed || !errors.As(o.Err, &unwritable) {
+		t.Errorf("Outcomes[0] = %+v, want Boxed[ref].S failed with *UnwritableTargetError", o)
+	}
+}
