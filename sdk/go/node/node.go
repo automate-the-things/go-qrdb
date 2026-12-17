@@ -238,9 +238,24 @@ func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
 // (middleware.AuthMiddleware.authorize). Nil -- the default -- declares no
 // policies, and the middleware enforces nothing. See WithRateLimiter for the
 // enforcement engine a non-nil Registry runs against.
+//
+// A rule may also name one module method (Registry.RegisterMethod), in a
+// bucket of its own; a call must then pass both the method's rule and its
+// permission's. The node refuses to start on a method rule that names a
+// method no module serves (*UnknownMethodError) or a built-in operation
+// (*BuiltinMethodRuleError, which names the permission to rule on instead).
 func WithRateLimitPolicies(policies *ratelimit.Registry) NodeOption {
 	return func(o *nodeOptions) { o.rateLimitPolicies = policies }
 }
+
+// UnknownMethodError is the node's refusal to start on a rate-limit rule
+// that names a method no module serves (WithRateLimitPolicies).
+type UnknownMethodError = ratelimit.UnknownMethodError
+
+// BuiltinMethodRuleError is the node's refusal to start on a rate-limit rule
+// that names a built-in operation's method; it names the permission a rule
+// for that operation takes (WithRateLimitPolicies).
+type BuiltinMethodRuleError = ratelimit.BuiltinMethodRuleError
 
 // WithRateLimiter overrides the enforcement engine WithRateLimitPolicies
 // runs against. Nil, with WithRateLimitPolicies set, constructs the built-in

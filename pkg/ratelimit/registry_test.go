@@ -15,6 +15,7 @@
 package ratelimit
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -115,5 +116,71 @@ func TestRegistry_EntriesOnEmptyRegistry(t *testing.T) {
 	entries := r.Entries()
 	if len(entries) != 0 {
 		t.Fatalf("want no entries on an empty registry, got %v", entries)
+	}
+}
+
+func TestRegistry_RegisterMethodAndLookupMethod(t *testing.T) {
+	const method = "/acme.widgets.v1.WidgetService/GetWidget"
+	r := NewRegistry()
+	policy := Policy{RatePerSecond: 2, Burst: 3}
+	r.RegisterMethod(method, policy)
+
+	if got, ok := r.LookupMethod(method); !ok || got != policy {
+		t.Fatalf("LookupMethod = %+v, %v; want %+v, true", got, ok, policy)
+	}
+	if _, ok := r.LookupMethod("/acme.widgets.v1.WidgetService/ListWidgets"); ok {
+		t.Fatal("a method no rule names was found")
+	}
+	if _, ok := r.Lookup(permission.Permission(method)); ok {
+		t.Fatal("a method rule answered a permission lookup")
+	}
+	entries := r.MethodEntries()
+	if len(entries) != 1 || entries[method] != policy {
+		t.Fatalf("MethodEntries = %v, want only %s", entries, method)
+	}
+	delete(entries, method)
+	if _, ok := r.LookupMethod(method); !ok {
+		t.Fatal("editing MethodEntries' result changed the registry")
+	}
+
+	var nilRegistry *Registry
+	if _, ok := nilRegistry.LookupMethod(method); ok {
+		t.Fatal("a nil registry declared a method rule")
+	}
+	if nilRegistry.MethodEntries() != nil {
+		t.Fatal("a nil registry returned method entries")
+	}
+}
+
+func TestRegistry_RegisterMethodPanics(t *testing.T) {
+	valid := Policy{RatePerSecond: 1, Burst: 1}
+	for name, register := range map[string]func(*Registry){
+		"no leading slash":  func(r *Registry) { r.RegisterMethod("acme.v1.S/M", valid) },
+		"no method":         func(r *Registry) { r.RegisterMethod("/acme.v1.S/", valid) },
+		"no service":        func(r *Registry) { r.RegisterMethod("//M", valid) },
+		"extra segment":     func(r *Registry) { r.RegisterMethod("/acme.v1.S/M/N", valid) },
+		"permission name":   func(r *Registry) { r.RegisterMethod("kv:put", valid) },
+		"invalid policy":    func(r *Registry) { r.RegisterMethod("/acme.v1.S/M", Policy{}) },
+		"duplicate methods": func(r *Registry) { r.RegisterMethod("/acme.v1.S/M", valid); r.RegisterMethod("/acme.v1.S/M", valid) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("RegisterMethod did not panic")
+				}
+			}()
+			register(NewRegistry())
+		})
+	}
+}
+
+func TestMethodRuleErrors_NameTheMethodAndPermission(t *testing.T) {
+	unknown := (&UnknownMethodError{Method: "/acme.v1.S/M"}).Error()
+	if !strings.Contains(unknown, "/acme.v1.S/M") {
+		t.Fatalf("UnknownMethodError = %q, want the method named", unknown)
+	}
+	builtin := (&BuiltinMethodRuleError{Method: "/qrdb.v1.QRDBService/Put", Permission: "kv:put"}).Error()
+	if !strings.Contains(builtin, "/qrdb.v1.QRDBService/Put") || !strings.Contains(builtin, "kv:put") {
+		t.Fatalf("BuiltinMethodRuleError = %q, want the method and permission named", builtin)
 	}
 }

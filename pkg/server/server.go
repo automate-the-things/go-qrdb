@@ -29,12 +29,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc"
 
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
@@ -2050,6 +2053,12 @@ func (s *Server) start() error {
 	// moment it is reachable.
 	s.wireModuleTenantTargetAuthorizers()
 
+	// Every method rate-limit rule must name a method a module serves,
+	// checked before any listener opens (plan 2357).
+	if err := s.checkMethodRateLimitRules(); err != nil {
+		return err
+	}
+
 	// The RAG pipeline resolves every record through the same
 	// per-(tenant, database) registry the transports use. A node with no
 	// database registry leaves it unbound, and RAG then refuses rather than
@@ -2182,6 +2191,57 @@ func (s *Server) start() error {
 	s.startPendingUserReaper()
 
 	return nil
+}
+
+// checkMethodRateLimitRules refuses a method rate-limit rule that does not
+// name a method one of the node's modules serves. The module methods are the
+// ones each module registers through RegisterGRPC and RegisterQUIC. A rule
+// naming a built-in operation -- a qrdb service method with a permission --
+// is refused with *ratelimit.BuiltinMethodRuleError, naming the permission a
+// rule for it takes; any other name with *ratelimit.UnknownMethodError. With
+// authentication disabled there are no rules to check.
+func (s *Server) checkMethodRateLimitRules() error {
+	rules := s.opts.authMW.RateLimitPolicies().MethodEntries()
+	if len(rules) == 0 {
+		return nil
+	}
+	capture := &moduleMethodCapture{methods: make(map[string]struct{})}
+	for _, m := range s.opts.modules {
+		m.RegisterGRPC(capture)
+		m.RegisterQUIC(capture)
+	}
+	methods := make([]string, 0, len(rules))
+	for method := range rules {
+		methods = append(methods, method)
+	}
+	slices.Sort(methods)
+	for _, method := range methods {
+		if _, ok := capture.methods[method]; ok {
+			continue
+		}
+		if perm, ok := authmw.LookupGRPCFromDescriptor(method); ok && strings.HasPrefix(method, "/qrdb.") {
+			return &ratelimit.BuiltinMethodRuleError{Method: method, Permission: perm}
+		}
+		return &ratelimit.UnknownMethodError{Method: method}
+	}
+	return nil
+}
+
+// moduleMethodCapture is the grpc.ServiceRegistrar checkMethodRateLimitRules
+// hands each module's RegisterGRPC and RegisterQUIC: it records the full
+// name of every method and stream the module registers, and serves nothing.
+type moduleMethodCapture struct {
+	methods map[string]struct{}
+}
+
+// RegisterService implements grpc.ServiceRegistrar.
+func (c *moduleMethodCapture) RegisterService(desc *grpc.ServiceDesc, _ any) {
+	for _, m := range desc.Methods {
+		c.methods["/"+desc.ServiceName+"/"+m.MethodName] = struct{}{}
+	}
+	for _, st := range desc.Streams {
+		c.methods["/"+desc.ServiceName+"/"+st.StreamName] = struct{}{}
+	}
 }
 
 // startModules runs each registered module's Start hook in registration order.

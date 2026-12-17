@@ -15,6 +15,7 @@
 package ratelimit
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -40,15 +41,23 @@ import (
 // capacity control an operation's owner opts into when it actually needs
 // one; it is not a security boundary, so its absence must never read as
 // authorization's default-deny.
+//
+// A rule may also name one method, by its full gRPC method name
+// ("/package.Service/Method"), through RegisterMethod. A method rule and a
+// permission rule may both apply to one call, and both must pass (plan 2357).
+// A method rule may name only a module method: the node refuses to start on
+// one that names a method no module serves (*UnknownMethodError) or a
+// built-in operation (*BuiltinMethodRuleError).
 type Registry struct {
 	mu       sync.RWMutex
 	policies map[permission.Permission]Policy
+	methods  map[string]Policy
 }
 
 // NewRegistry returns an empty policy registry: no permission is throttled
 // until Register is called.
 func NewRegistry() *Registry {
-	return &Registry{policies: make(map[permission.Permission]Policy)}
+	return &Registry{policies: make(map[permission.Permission]Policy), methods: make(map[string]Policy)}
 }
 
 // Register declares that perm is throttled under policy. It panics on an
@@ -100,4 +109,97 @@ func (r *Registry) Entries() map[permission.Permission]Policy {
 		out[p] = policy
 	}
 	return out
+}
+
+// RegisterMethod declares that the method named fullMethod, in the form
+// "/package.Service/Method", is throttled under policy, in a bucket of its
+// own per caller. It panics, as Register does, on a malformed method name, an
+// invalid policy or a duplicate registration for the same method. Whether a
+// module serves the method is checked when the node starts.
+func (r *Registry) RegisterMethod(fullMethod string, policy Policy) {
+	if !validFullMethod(fullMethod) {
+		panic("ratelimit: method rule " + fullMethod + " is not a full method name \"/package.Service/Method\"")
+	}
+	if policy.RatePerSecond <= 0 || policy.Burst <= 0 {
+		panic("ratelimit: policy for " + fullMethod + " must have a positive rate and burst")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, dup := r.methods[fullMethod]; dup {
+		panic("ratelimit: duplicate policy registration for " + fullMethod)
+	}
+	if r.methods == nil {
+		r.methods = make(map[string]Policy)
+	}
+	r.methods[fullMethod] = policy
+}
+
+// LookupMethod resolves the Policy declared for the method fullMethod. ok is
+// false when no method rule names it. A nil Registry declares nothing.
+func (r *Registry) LookupMethod(fullMethod string) (policy Policy, ok bool) {
+	if r == nil {
+		return Policy{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	policy, ok = r.methods[fullMethod]
+	return policy, ok
+}
+
+// MethodEntries returns a copy of the registered method -> policy map, for
+// the node's start-time check and for tests.
+func (r *Registry) MethodEntries() map[string]Policy {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]Policy, len(r.methods))
+	for m, policy := range r.methods {
+		out[m] = policy
+	}
+	return out
+}
+
+// validFullMethod reports whether name has the form "/package.Service/Method":
+// a leading slash, a non-empty service name and a non-empty method name, and
+// no further slash.
+func validFullMethod(name string) bool {
+	rest, ok := strings.CutPrefix(name, "/")
+	if !ok {
+		return false
+	}
+	service, method, ok := strings.Cut(rest, "/")
+	return ok && service != "" && method != "" && !strings.Contains(method, "/")
+}
+
+// UnknownMethodError is the node's refusal to start on a method rule that
+// names a method no module serves. A misspelled limit is never silently
+// absent.
+type UnknownMethodError struct {
+	// Method is the full method name the rule names.
+	Method string
+}
+
+// Error names the method.
+func (e *UnknownMethodError) Error() string {
+	return "ratelimit: method rule names " + e.Method + ", which no module serves"
+}
+
+// BuiltinMethodRuleError is the node's refusal to start on a method rule that
+// names a built-in operation. A built-in has its own REST, QUIC and MCP
+// names, so a rule on its gRPC method name would throttle it on gRPC only; a
+// rule on its permission throttles it the same on every transport, and is
+// the one to declare.
+type BuiltinMethodRuleError struct {
+	// Method is the full method name the rule names.
+	Method string
+	// Permission is the built-in's permission, the name a rule for it takes.
+	Permission permission.Permission
+}
+
+// Error names the method and the permission to rule on instead.
+func (e *BuiltinMethodRuleError) Error() string {
+	return "ratelimit: method rule names the built-in operation " + e.Method +
+		"; declare the rule on its permission " + e.Permission.String() + " instead"
 }
