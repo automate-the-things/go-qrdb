@@ -224,7 +224,6 @@ func TestQuotaTransactionService_DeleteOfLargeValuesPastReplyLimit(t *testing.T)
 	}
 }
 
-
 // The puts of a nested transaction, the shape the etcd listener proposes a
 // Txn that keeps a value or lease in (one OpTxn guarded on the kept key),
 // are charged as top-level puts are: the larger nested branch is reserved,
