@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
 
 // Txn answers an etcd Txn as one entry of the transaction service: the
@@ -45,7 +46,16 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	}
 	txn, err := txnFromEtcd(req.Compare, req.Success, req.Failure, 0)
 	if err != nil {
+		var sqliteKey *service.SQLiteKeyError
+		if errors.As(err, &sqliteKey) {
+			return nil, revisionStatus("txn", err)
+		}
 		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	// An etcd write answers with the revision it wrote at; a store without
+	// revision history has none (see Put).
+	if (txnWrites(req.Success) || txnWrites(req.Failure)) && !keepsRevisionHistory(s.mvccSvc) {
+		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
 	for _, branch := range [][]*pb.RequestOp{req.Success, req.Failure} {
 		if _, _, err := writtenKeys(branch); err != nil {
@@ -106,7 +116,10 @@ func compareFromEtcd(c *pb.Compare) (service.Compare, error) {
 	if len(c.Key) == 0 {
 		return service.Compare{}, &InvalidRequestError{Detail: "compare key is required"}
 	}
-	cmp := service.Compare{Key: c.Key, RangeEnd: c.RangeEnd}
+	cmp := service.Compare{Key: c.Key}
+	if len(c.RangeEnd) != 0 {
+		cmp.Key, cmp.RangeEnd = txnRangeBounds(c.Key, c.RangeEnd)
+	}
 	switch c.Result {
 	case pb.Compare_EQUAL:
 		cmp.Result = service.CompareEqual
@@ -161,7 +174,11 @@ func opFromEtcd(r *pb.RequestOp, depth int) (service.Op, error) {
 			// revision, which Txn has checked is not a future one.
 			return service.Op{Type: service.OpGet, Key: g.Key}, nil
 		}
-		return service.Op{Type: service.OpGet, Key: g.Key, RangeEnd: g.RangeEnd}, nil
+		if len(g.RangeEnd) == 0 {
+			return service.Op{Type: service.OpGet, Key: g.Key}, nil
+		}
+		start, end := txnRangeBounds(g.Key, g.RangeEnd)
+		return service.Op{Type: service.OpGet, Key: start, RangeEnd: end}, nil
 	case *pb.RequestOp_RequestPut:
 		p := o.RequestPut
 		if len(p.Key) == 0 {
@@ -170,21 +187,49 @@ func opFromEtcd(r *pb.RequestOp, depth int) (service.Op, error) {
 		if p.IgnoreValue || p.IgnoreLease {
 			return service.Op{}, &InvalidRequestError{Detail: "a put in a transaction takes no ignore_value or ignore_lease"}
 		}
+		// A put of a SQLite key is refused as sqlitevfs.GuardedMVCC
+		// refuses it: only the SQLite VFS writes a database's pages.
+		if err := sqlitevfs.RefuseKey(p.Key); err != nil {
+			return service.Op{}, err
+		}
 		return service.Op{Type: service.OpPut, Key: p.Key, Value: p.Value, LeaseID: p.Lease, PrevKV: p.PrevKv}, nil
 	case *pb.RequestOp_RequestDeleteRange:
 		d := o.RequestDeleteRange
 		if len(d.Key) == 0 {
 			return service.Op{}, &InvalidRequestError{Detail: "delete key is required"}
 		}
-		end := d.RangeEnd
-		if len(end) == 0 {
+		if len(d.RangeEnd) == 0 {
+			// A single-key delete of a SQLite key is refused as
+			// sqlitevfs.GuardedMVCC refuses its Delete.
+			if err := sqlitevfs.RefuseKey(d.Key); err != nil {
+				return service.Op{}, err
+			}
 			// A delete answers the keys it removed, which only the extended
 			// format counts: the one-key range [Key, Key+0x00) is proposed
 			// in it, so a cluster that has not activated it refuses the
 			// transaction before it is proposed rather than answer 0.
-			end = append(append([]byte{}, d.Key...), 0)
+			end := append(append([]byte{}, d.Key...), 0)
+			return service.Op{Type: service.OpDelete, Key: d.Key, RangeEnd: end, PrevKV: d.PrevKv}, nil
 		}
-		return service.Op{Type: service.OpDelete, Key: d.Key, RangeEnd: end, PrevKV: d.PrevKv}, nil
+		start, end := txnRangeBounds(d.Key, d.RangeEnd)
+		parts, err := sqliteFreeParts(start, end)
+		if err != nil {
+			return service.Op{}, err
+		}
+		if len(parts) == 1 {
+			return service.Op{Type: service.OpDelete, Key: parts[0][0], RangeEnd: parts[0][1], PrevKV: d.PrevKv}, nil
+		}
+		// A range across the SQLite key space deletes the parts outside it,
+		// as one nested transaction with no compares whose deletes txnToEtcd
+		// answers as the one delete.
+		if depth+1 > protocol.MaxTxnDepth {
+			return service.Op{}, &InvalidRequestError{Detail: fmt.Sprintf("txn: a delete across the SQLite key space nests more than %d levels deep", protocol.MaxTxnDepth)}
+		}
+		split := &service.TxnOp{}
+		for _, p := range parts {
+			split.Success = append(split.Success, service.Op{Type: service.OpDelete, Key: p[0], RangeEnd: p[1], PrevKV: d.PrevKv})
+		}
+		return service.Op{Type: service.OpTxn, Txn: split}, nil
 	case *pb.RequestOp_RequestTxn:
 		t := o.RequestTxn
 		nested, err := txnFromEtcd(t.Compare, t.Success, t.Failure, depth+1)
@@ -354,9 +399,20 @@ func (s *kvServer) txnToEtcd(ctx context.Context, success, failure []*pb.Request
 			}
 			out.Responses = append(out.Responses, &pb.ResponseOp{Response: &pb.ResponseOp_ResponsePut{ResponsePut: put}})
 		case *pb.RequestOp_RequestDeleteRange:
-			del := &pb.DeleteRangeResponse{Header: header, Deleted: got.Deleted}
-			if o.RequestDeleteRange.PrevKv {
-				del.PrevKvs = kvsToEtcd(got.PrevKvs)
+			del := &pb.DeleteRangeResponse{Header: header}
+			// partResp.Responses[first+j] is parts[j]: the delete's own
+			// response, or each part's when it ran as the deletes of its parts.
+			parts, partResp, first := []service.OpResponse{got}, resp, i
+			if got.Txn != nil {
+				// A delete across the SQLite key space ran as the deletes of
+				// its parts (see opFromEtcd).
+				parts, partResp, first = got.Txn.Responses, got.Txn, 0
+			}
+			for j, part := range parts {
+				del.Deleted += deletedCount(partResp, first+j)
+				if o.RequestDeleteRange.PrevKv {
+					del.PrevKvs = append(del.PrevKvs, kvsToEtcd(part.PrevKvs)...)
+				}
 			}
 			out.Responses = append(out.Responses, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
 		case *pb.RequestOp_RequestTxn:
@@ -453,6 +509,76 @@ func rangeCount(got service.OpResponse) int64 {
 		return got.Count
 	}
 	return int64(len(got.Kvs))
+}
+
+// txnWrites reports whether a branch, nested transactions included, puts or
+// deletes.
+func txnWrites(reqs []*pb.RequestOp) bool {
+	for _, r := range reqs {
+		switch {
+		case r.GetRequestPut() != nil, r.GetRequestDeleteRange() != nil:
+			return true
+		case r.GetRequestTxn() != nil:
+			t := r.GetRequestTxn()
+			if txnWrites(t.Success) || txnWrites(t.Failure) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// txnRangeBounds maps a non-empty etcd range end of a transaction's compare,
+// range or delete to the explicit [start, end) the service authorizes and
+// the engine applies, so both see the same bound: a range end of one 0x00
+// byte, every key from key on, ends at allKeysEnd, which sorts above every
+// key the protocol admits; with key "\x00" it is every key, from "\x01",
+// since "\x00" is the reserved 0x00 namespace a transaction may not name.
+func txnRangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
+	if isAllKeys(key, rangeEnd) {
+		return []byte{1}, rangeUpperBound()
+	}
+	return key, rangeEnd
+}
+
+// sqliteKeysStart and sqliteKeysEnd bound the SQLite key space
+// [sqlite/, sqlite0): every key of the sqlitevfs layout (meta, pages, stage
+// keys) sorts inside it.
+var (
+	sqliteKeysStart = []byte("sqlite/")
+	sqliteKeysEnd   = []byte("sqlite0")
+)
+
+// sqliteFreeParts returns the parts of the range [start, end) outside the
+// SQLite key space, in key order, so a ranged delete removes no SQLite key as
+// sqlitevfs.GuardedMVCC refuses to delete one. A range wholly inside that
+// space is refused with the *service.SQLiteKeyError the guard returns.
+func sqliteFreeParts(start, end []byte) ([][2][]byte, error) {
+	if bytes.Compare(start, sqliteKeysEnd) >= 0 || bytes.Compare(end, sqliteKeysStart) <= 0 {
+		return [][2][]byte{{start, end}}, nil
+	}
+	var parts [][2][]byte
+	if bytes.Compare(start, sqliteKeysStart) < 0 {
+		parts = append(parts, [2][]byte{start, sqliteKeysStart})
+	}
+	if bytes.Compare(end, sqliteKeysEnd) > 0 {
+		parts = append(parts, [2][]byte{sqliteKeysEnd, end})
+	}
+	if len(parts) == 0 {
+		return nil, &service.SQLiteKeyError{Key: string(start)}
+	}
+	return parts, nil
+}
+
+// deletedCount is the number of keys the delete at index i of a transaction
+// response removed. An etcd-txn entry (protocol.CmdFlagTxnExtended) answers it
+// in Deleted and says so with DeletedCounted; an entry in the plain format
+// answers it in Count.
+func deletedCount(resp *service.TransactionResponse, i int) int64 {
+	if resp.DeletedCounted {
+		return resp.Responses[i].Deleted
+	}
+	return resp.Responses[i].Count
 }
 
 // txnStatus maps a refused or failed transaction to its gRPC status: a

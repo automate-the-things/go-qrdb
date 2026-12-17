@@ -165,12 +165,11 @@ func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, o
 					return err
 				}
 			case op.Type == service.OpPut && op.LeaseID != 0:
+				// Every failure of the check -- a lease not found, or a
+				// lookup that timed out or failed -- comes before anything
+				// is proposed, so it is proven not stored; the cause is kept.
 				if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
-					var notFound *service.LeaseNotFoundError
-					if errors.As(err, &notFound) {
-						return &leaseNotStoredError{err: err}
-					}
-					return err
+					return &leaseNotStoredError{err: err}
 				}
 			}
 		}
@@ -179,7 +178,8 @@ func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, o
 }
 
 // leaseNotStoredError marks a lease refusal as proving nothing was stored,
-// keeping its *service.LeaseNotFoundError for errors.As.
+// keeping its cause (a *service.LeaseNotFoundError, or the lookup's own
+// failure) for errors.As.
 type leaseNotStoredError struct {
 	err error
 }

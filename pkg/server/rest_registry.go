@@ -1131,6 +1131,8 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 		leases = newNamespacedLeaseService(svcs.Lease, svcs.MVCC, prefix)
 		out.Lease = leases
 	}
+	// The MVCC and transaction views share one lease ownership check, so a
+	// transaction's put attaches only a lease PutWithLease would.
 	var owned leaseOwnership
 	switch {
 	case leases != nil:
@@ -1154,6 +1156,7 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 		txn := newNamespacedTransactionService(svcs.Transaction, prefix)
 		txn.leases = owned
 		txn.dbGuard = g
+		txn.leases = owned
 		out.Transaction = txn
 	}
 	if svcs.TimeSeries != nil {

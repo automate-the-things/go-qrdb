@@ -49,7 +49,21 @@ type recordingTx struct {
 func (r *recordingTx) Execute(_ context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
 	r.calls++
 	r.compares, r.success, r.failure = compares, success, failure
+	markDeletedCounted(r.resp)
 	return r.resp, r.err
+}
+
+// markDeletedCounted marks resp, nested responses included, as an etcd-txn
+// entry's answer, which counts each delete's removed keys in Deleted, as the
+// transaction service answers every etcd Txn.
+func markDeletedCounted(resp *service.TransactionResponse) {
+	if resp == nil {
+		return
+	}
+	resp.DeletedCounted = true
+	for _, r := range resp.Responses {
+		markDeletedCounted(r.Txn)
+	}
 }
 
 // noReadsMVCC fails the test on any read or write: a Txn goes to the
