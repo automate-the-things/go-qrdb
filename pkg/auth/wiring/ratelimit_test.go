@@ -116,3 +116,23 @@ func (s *spyLimiter) Allow(string, ratelimit.Policy) (bool, time.Duration) {
 }
 
 func (s *spyLimiter) Close() error { return nil }
+
+// TestBuildAuthMiddleware_MethodRuleRefusedWithoutAuthentication: with
+// authentication disabled no middleware runs, so a method rule is refused,
+// naming the first method in order, rather than dropped with the middleware;
+// a registry of permission rules alone still builds nothing (#2632).
+func TestBuildAuthMiddleware_MethodRuleRefusedWithoutAuthentication(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.Register(permission.AdminStatus, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mw, err := BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: policies})
+	require.NoError(t, err)
+	require.Nil(t, mw)
+
+	policies.RegisterMethod("/acme.v1.Widgets/Put", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mw, err = BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: policies})
+	var e *ratelimit.UnauthenticatedMethodRuleError
+	require.True(t, errors.As(err, &e), "err = %T(%v)", err, err)
+	assert.Equal(t, "/acme.v1.Widgets/Get", e.Method)
+	assert.Nil(t, mw)
+}
