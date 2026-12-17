@@ -43,7 +43,7 @@ func TestBookRefusesExpiredSignerCertificate(t *testing.T) {
 		t.Fatalf("Verify at issue time: %v", err)
 	}
 	requireReason(t, book.Advance(ctx, backdated, later), ReasonCertificateNotValidNow)
-	if cur, _, err := book.Current(ctx, "acme"); err != nil || cur.Epoch != 1 {
+	if cur, _, err := book.Current(ctx, "acme", later); err != nil || cur.Epoch != 1 {
 		t.Fatalf("Current after refused advance = epoch %d, %v; want epoch 1", cur.Epoch, err)
 	}
 
@@ -52,7 +52,7 @@ func TestBookRefusesExpiredSignerCertificate(t *testing.T) {
 	if err := book.Advance(ctx, backdated, now); err != nil {
 		t.Fatalf("Advance while the certificate is valid: %v", err)
 	}
-	if cur, _, err := book.Current(ctx, "acme"); err != nil || cur.Epoch != 2 {
+	if cur, _, err := book.Current(ctx, "acme", later); err != nil || cur.Epoch != 2 {
 		t.Fatalf("Current after expiry = epoch %d, %v; want epoch 2", cur.Epoch, err)
 	}
 

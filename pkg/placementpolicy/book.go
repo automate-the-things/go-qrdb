@@ -149,10 +149,20 @@ func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 }
 
 // Current returns tenant's recorded policy, and false when the tenant has
-// none: it keeps today's placement.
-func (b *Book) Current(ctx context.Context, tenant string) (Policy, bool, error) {
+// none: it keeps today's placement. The record is verified against t, the
+// tenant's trust, at its issue time (Verify) before it is returned: a record
+// whose node set, signer or signature was changed in the store, or whose
+// algorithm the cluster no longer allows, is *CorruptRecordError wrapping
+// the *PolicyError, never a policy placement follows.
+func (b *Book) Current(ctx context.Context, tenant string, t Trust) (Policy, bool, error) {
 	p, _, found, err := b.load(ctx, tenant)
-	return p, found, err
+	if err != nil || !found {
+		return Policy{}, false, err
+	}
+	if err := Verify(p, t); err != nil {
+		return Policy{}, false, &CorruptRecordError{Key: recordKey(tenant), Reason: "stored policy does not verify", Err: err}
+	}
+	return p, true, nil
 }
 
 // load reads tenant's record: its policy and its exact stored bytes.
