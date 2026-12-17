@@ -8,10 +8,12 @@ Changed:
   message with protojson, and a bad argument is answered as invalid_argument. A
   unary method with no option that is not declared public fails MCP server
   construction, and so does a derived name another tool already holds. A
-  method declared public is derived under `identity:public` and is anonymous
-  only when `PublicMCPTools()` lists it. A 64-bit integer argument is a
-  decimal string, and a request with no object form is sent as
-  `{"value": <request>}`.
+  method declared public is derived under `identity:public`; it is anonymous
+  when `PublicMCPTools()` lists it and otherwise serves any authenticated
+  caller. A 64-bit integer argument is a strict base-10 string, explicit
+  `null` arguments are refused, and a request with no object form is sent as
+  `{"value": <request>}`; a `google.protobuf.Value` request takes the
+  arguments object itself as its Value.
 
 Removed:
 
