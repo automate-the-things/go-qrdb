@@ -489,6 +489,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		KeyFingerprint:  resp.GetKeyFingerprint(),
 		Nodes:           holderconv.TenantBarrierNodesFromPB(resp.GetNodes()),
 		NodesUnreadable: resp.GetNodesUnreadable(),
+		KeyProvider:     holderconv.TenantBarrierKeyProviderFromPB(resp.GetKeyProvider()),
 	}, nil
 }
 

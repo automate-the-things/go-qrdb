@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -2128,6 +2129,50 @@ func TestMapTenantError_TeardownRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := mapHTTPError(tc.err); got != tc.want {
 				t.Errorf("mapHTTPError(%v) = %d, want %d", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, and the key_provider object each must read as on the wire.
+var keyProviderOutcomes = []struct {
+	status tenant.BarrierKeyProviderStatus
+	wire   map[string]any
+}{
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "refused", "custody": "owner", "attempted_at": "2026-12-17T09:30:00Z"},
+	},
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "unavailable", "attempted_at": "2026-12-17T09:31:00Z"},
+	},
+}
+
+// TestHandleTenantBarrierStatus_KeyProvider pins that both outcomes of the
+// key provider's last attempt are in the response as key_provider, the same
+// as on every other transport.
+func TestHandleTenantBarrierStatus_KeyProvider(t *testing.T) {
+	for _, tc := range keyProviderOutcomes {
+		t.Run(tc.status.Outcome, func(t *testing.T) {
+			kp := tc.status
+			svc := &mockTenantService{
+				tenantBarrierStatusFn: func(_ context.Context, tenantID string) (*tenant.TenantBarrierStatus, error) {
+					return &tenant.TenantBarrierStatus{TenantID: tenantID, Sealed: true, Initialized: true, KeyProvider: &kp}, nil
+				},
+			}
+			srv := newTenantServer(svc)
+
+			req := httptest.NewRequest(http.MethodGet, "/v1/tenants/acme/barrier/status", nil)
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
+
+			assertStatus(t, rec, http.StatusOK)
+			var got map[string]any
+			decodeJSON(t, rec, &got)
+			if !reflect.DeepEqual(got["key_provider"], tc.wire) {
+				t.Fatalf("key_provider = %#v, want %#v", got["key_provider"], tc.wire)
 			}
 		})
 	}

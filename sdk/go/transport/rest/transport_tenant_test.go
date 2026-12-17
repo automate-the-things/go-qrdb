@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -794,5 +795,51 @@ func TestListTenants_SendsStatusQuery(t *testing.T) {
 	}
 	if gotQuery != "" {
 		t.Fatalf("query = %q, want none without a filter", gotQuery)
+	}
+}
+
+// keyProviderWire is each outcome of the key provider's last attempt as the
+// server puts it on the wire, and the value the transport must return.
+var keyProviderWire = []struct {
+	wire string
+	want transport.TenantBarrierKeyProvider
+}{
+	{
+		wire: `{"outcome":"refused","custody":"owner","attempted_at":"2026-12-17T09:30:00Z"}`,
+		want: transport.TenantBarrierKeyProvider{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+	},
+	{
+		wire: `{"outcome":"unavailable","attempted_at":"2026-12-17T09:31:00Z"}`,
+		want: transport.TenantBarrierKeyProvider{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+	},
+}
+
+// checkKeyProvider fails unless got reads as want.
+func checkKeyProvider(t *testing.T, got *transport.TenantBarrierKeyProvider, want transport.TenantBarrierKeyProvider) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("KeyProvider = nil, want %+v", want)
+	}
+	if got.Outcome != want.Outcome || got.Custody != want.Custody || !got.AttemptedAt.Equal(want.AttemptedAt) {
+		t.Fatalf("KeyProvider = %+v, want %+v", *got, want)
+	}
+}
+
+// TestTenantBarrierStatus_DecodesKeyProvider pins that both outcomes of the
+// key provider's last attempt decode from the REST response as they do on
+// every other transport.
+func TestTenantBarrierStatus_DecodesKeyProvider(t *testing.T) {
+	for _, tc := range keyProviderWire {
+		body := `{"tenant_id":"acme","sealed":true,"initialized":true,"key_provider":` + tc.wire + `}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}))
+		resp, err := newWiredTransport(srv).TenantBarrierStatus(context.Background(), &transport.TenantBarrierStatusRequest{TenantID: "acme"})
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.want.Outcome, err)
+		}
+		checkKeyProvider(t, resp.KeyProvider, tc.want)
 	}
 }
