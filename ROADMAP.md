@@ -195,6 +195,8 @@ The cluster engine and database system for every project in the stack: embedded,
 - **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559) — open
 - **dek-named-lifecycle** — a tenant keeps named data-encryption keys beside its default keyring, on every transport, with a guarded rewrap; consumer go-xkms — [#2560](../../issues/2560) — open
+- **credential-store-backends** — the credential store keeps values through a registered backend that names its custody class, with one exported conformance suite; consumers go-xkms and go-quicbaas — [#2227](../../issues/2227), [docs/credentials/](docs/credentials/) — open
+- **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — open
 
 ## Future
 
