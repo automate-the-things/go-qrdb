@@ -128,7 +128,7 @@ func (prefixCompactionActivated) Delete(context.Context, string) error {
 // member of the trio runs this binary.
 func activatedGate(t *testing.T, host *quicraft.Host, replicaID uint64, dataDir string) *featuregate.Gate {
 	t.Helper()
-	gate, err := raftbackend.NewFeatureGate(host, replicaID, shard.ShardKV, dataDir)
+	gate, err := raftbackend.NewFeatureGate(host, replicaID, shard.ShardKV, dataDir, nil)
 	if err != nil || gate == nil {
 		t.Fatalf("NewFeatureGate(%d) = %v, %v; want a gate over a host with a transport", replicaID, gate, err)
 	}
