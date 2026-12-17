@@ -478,8 +478,9 @@ type quicTenantBarrierStatusResponse struct {
 
 	ClusterSeal *transport.ClusterSeal `json:"cluster_seal,omitempty"`
 
-	KeyFingerprint string                        `json:"key_fingerprint,omitempty"`
-	Nodes          []transport.TenantBarrierNode `json:"nodes,omitempty"`
+	KeyFingerprint string                              `json:"key_fingerprint,omitempty"`
+	Nodes          []transport.TenantBarrierNode       `json:"nodes,omitempty"`
+	KeyProvider    *transport.TenantBarrierKeyProvider `json:"key_provider,omitempty"`
 }
 
 // nilTenantBarrierRequestError is returned when a per-tenant barrier method
@@ -737,6 +738,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		ClusterSeal:     wire.ClusterSeal,
 		KeyFingerprint:  wire.KeyFingerprint,
 		Nodes:           wire.Nodes,
+		KeyProvider:     wire.KeyProvider,
 	}, nil
 }
 
