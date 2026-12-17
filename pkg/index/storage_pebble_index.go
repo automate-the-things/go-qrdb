@@ -890,6 +890,15 @@ func (idx *StoragePebbleIndex) Config() IndexConfig {
 	return idx.config
 }
 
+// TextEncoding returns the text entry encoding the index stores its entries
+// at; see TextEncodingOf.
+func (idx *StoragePebbleIndex) TextEncoding() int {
+	if idx.config.OrdersText() {
+		return TextEncodingVersion
+	}
+	return 0
+}
+
 // IsUnique reports whether this index enforces a unique constraint. It lets
 // callers (CheckUniqueViolation, CheckUniqueViolationsBatch) pre-validate a
 // write against this index via the uniqueIndexChecker capability, without
