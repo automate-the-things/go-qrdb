@@ -59,13 +59,21 @@ func decodeSealedV1(dataKey []byte, key string, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// NewGCMWithRandomNonce (12-byte nonce prefixed to the ciphertext) is the
-	// GCM mode GODEBUG=fips140=only allows; NewGCMWithNonceSize is refused there.
-	// Open takes the whole nonce-prefixed body with a nil nonce, so the pinned
-	// v1 framing (magic | 12-byte nonce | ciphertext+tag) and AAD stay checked.
+	// NewGCMWithRandomNonce is the GCM constructor fips140=only allows;
+	// NewGCMWithNonceSize is refused there. Its Open reads the nonce from the
+	// front of the ciphertext, which is the v1 frame after the magic:
+	// nonce || ciphertext || tag. It carries the nonce inside the ciphertext,
+	// so its NonceSize is 0 and its Overhead is the nonce and the tag; both are
+	// checked against the pinned v1 literals, and the AAD stays checked.
 	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, err
+	}
+	if gcm.NonceSize() != 0 {
+		return nil, fmt.Errorf("AEAD takes a %d-byte separate nonce, want the %d-byte nonce inside the frame", gcm.NonceSize(), sealedV1NonceSize)
+	}
+	if gcm.Overhead() != sealedV1NonceSize+sealedV1TagSize {
+		return nil, fmt.Errorf("AEAD overhead %d bytes, want %d-byte nonce plus %d-byte tag", gcm.Overhead(), sealedV1NonceSize, sealedV1TagSize)
 	}
 	return gcm.Open(nil, nil, body, []byte(sealedV1AADPrefix+key))
 }

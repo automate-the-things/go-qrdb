@@ -222,6 +222,23 @@ decodes its arguments with protojson into the request message, runs the
 generated `MethodDesc.Handler` and answers the response as protojson text.
 There is no second MCP permission table.
 
+For a module whose `RegisterHTTP` registers no route of its own, the REST
+server reads the same registration too and derives each unary method's routes
+(`pkg/api/rest/module_rpc_routes.go`): the routes its `google.api.http` rule
+names (the rule and its `additional_bindings`), or, without a rule,
+`POST /<package.Service>/<Method>` with the whole request as its body. The
+request message is transcoded from path variables, query parameters and the
+body with protojson; the response is the message, or its `response_body`
+field, as protojson. Each route is registered under the method's
+`(qrdb.v1.permission)` option, through the same registration helper (and
+`ModuleAuthFallback`) as a `Handle` route, or as public for a method in
+`PublicGRPCMethods()`. A request that does not fit its rule answers 400 and
+never reaches the handler; a gRPC status the handler returns answers the
+HTTP status of its class, with its `ErrorInfo` and `RetryInfo` details.
+A module with REST routes of its own keeps them as its REST surface and gets
+no derived route. Streaming methods get no route. So a method with
+no REST code is reachable over REST and denied without its permission.
+
 Optional extensions:
 
 ```go
@@ -313,6 +330,11 @@ request.
 - **A unary `RegisterGRPC` method with no `(qrdb.v1.permission)` option that
   is not in `PublicGRPCMethods()` fails MCP server construction**, as it fails
   QUIC; so does a derived tool name another tool already holds.
+- **The same method gets no derived REST route** (logged). A service whose
+  descriptor is not in the protobuf registry, a `google.api.http` rule the
+  server cannot serve, and a derived route that another module or a built-in
+  holds or overlaps fail REST server construction
+  (`*rest.ModuleHTTPRuleError`).
 - **An MCP tool registered by hand via `RegisterMCP` declares no permission
   and stays fail-closed** on an authenticated server: declare the capability
   as a proto method instead, or list it in `PublicMCPTools()` when it reaches
