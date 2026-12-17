@@ -90,8 +90,10 @@ func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 	if err != nil {
 		return err
 	}
-	if found && current.Epoch == 1 && samePolicy(current, p) {
-		return nil
+	if found {
+		if match, err := storedMatch(current, p, t); err != nil || match {
+			return err
+		}
 	}
 	return &PolicyExistsError{Tenant: p.Tenant}
 }
@@ -115,8 +117,10 @@ func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 	if err != nil {
 		return err
 	}
-	if found && current.Epoch == p.Epoch && samePolicy(current, p) {
-		return nil
+	if found {
+		if match, err := storedMatch(current, p, t); err != nil || match {
+			return err
+		}
 	}
 	if !found || current.Epoch != p.Epoch-1 {
 		return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
@@ -136,8 +140,8 @@ func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 	if current, _, _, err = b.load(ctx, p.Tenant); err != nil {
 		return err
 	}
-	if current.Epoch == p.Epoch && samePolicy(current, p) {
-		return nil
+	if match, err := storedMatch(current, p, t); err != nil || match {
+		return err
 	}
 	return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
 }
@@ -173,8 +177,23 @@ func (b *Book) load(ctx context.Context, tenant string) (Policy, []byte, bool, e
 // field, the signer's key and certificate among them, but the issue time,
 // which records when a retry signed it again. The signature is not compared
 // -- an ECDSA signer signs the same policy differently every call -- so both
-// must already have verified.
+// must already have verified (storedMatch).
 func samePolicy(a, b Policy) bool {
 	a.IssuedAt, b.IssuedAt = 0, 0
 	return bytes.Equal(a.Message(), b.Message())
+}
+
+// storedMatch reports whether the stored policy is p, signed again: the same
+// epoch and policy (samePolicy), with its own signature verifying against t.
+// samePolicy ignores the signature, so a matching record whose signature does
+// not verify is *CorruptRecordError: every reader refuses it, and a retry
+// must not acknowledge it as stored.
+func storedMatch(stored, p Policy, t Trust) (bool, error) {
+	if stored.Epoch != p.Epoch || !samePolicy(stored, p) {
+		return false, nil
+	}
+	if err := Verify(stored, t); err != nil {
+		return false, &CorruptRecordError{Key: recordKey(p.Tenant), Reason: "stored policy does not verify", Err: err}
+	}
+	return true, nil
 }
