@@ -1049,8 +1049,7 @@ func (s *Server) Start() error {
 	}
 	// A method rate-limit rule on the effective middleware is refused before
 	// the listener binds: MCP would never charge it (#2632).
-	if err := unenforcedMethodRuleError(s.authMW); err != nil {
-		s.closePrebound()
+	if err := s.methodRuleRefusal(); err != nil {
 		return err
 	}
 	// TLS-only: fail closed rather than bind a plaintext listener. The
@@ -1211,9 +1210,12 @@ func (s *Server) endpointHandler() http.Handler {
 	return mcpHandler
 }
 
-// Stop gracefully shuts down the MCP server.
+// Stop gracefully shuts down the MCP server. A server never started releases
+// the listener it was handed (WithListener) instead, so a node that built its
+// MCP server and then failed to start does not leave that listener bound.
 func (s *Server) Stop() {
 	if s.httpSrv == nil {
+		s.closePrebound()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

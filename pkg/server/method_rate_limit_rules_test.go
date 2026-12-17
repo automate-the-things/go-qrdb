@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -343,7 +344,8 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
 
 // TestStart_MCPOptionMiddlewareMethodRuleRefusedBeforeAnyListener: the
 // refusal of a method rule on the MCP listener's own middleware comes before
-// any listener opens, so the REST port enabled beside it is never bound
+// any listener is built: neither REST nor gRPC, enabled beside it, is ever
+// opened, even briefly, and the listener an MCP option supplied is released
 // (#2632).
 func TestStart_MCPOptionMiddlewareMethodRuleRefusedBeforeAnyListener(t *testing.T) {
 	policies := ratelimit.NewRegistry()
@@ -352,13 +354,21 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefusedBeforeAnyListener(t *testing.
 	t.Cleanup(func() { _ = limiter.Close() })
 	mcpMW := authmw.New(allowAll{}, authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
 
-	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
+	// The embedder hands the MCP listener a socket of its own, through the
+	// same options that carry the ruled middleware.
+	mcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpLn.Close() })
+
+	cfg := testConfigFull(t, protocolFlags{rest: true, grpc: true, mcp: true}, "")
 	srv := New(cfg, newMockKVService(), &mockAdminService{},
 		WithCeremonyCA(testServerCA),
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
-		WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW)))
-	err := srv.Start()
+		WithMCPServerOptions(mcpapi.WithListener(mcpLn), mcpapi.WithAuthMiddleware(mcpMW)))
+	err = srv.Start()
 	if err == nil {
 		srv.Stop()
 	}
@@ -366,9 +376,60 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefusedBeforeAnyListener(t *testing.
 	if !errors.As(err, &e) || e.Transport != string(authmw.TransportMCP) {
 		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError on mcp", err, err)
 	}
+	// No listener was ever built, let alone opened and then rolled back: a
+	// transport's server is recorded as it is built, before it binds, and a
+	// rollback stops it without clearing it.
+	if srv.restSrv != nil || srv.grpcSrv != nil {
+		t.Fatalf("the refused Start built a listener before the MCP refusal (REST %v, gRPC %v)", srv.restSrv != nil, srv.grpcSrv != nil)
+	}
 	addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.AdminPort))
 	if conn, dialErr := net.Dial("tcp", addr); dialErr == nil {
 		_ = conn.Close()
 		t.Fatalf("the refused Start bound the REST port %s", addr)
 	}
+	// The socket the options supplied is released, not left bound.
+	if _, acceptErr := mcpLn.Accept(); !errors.Is(acceptErr, net.ErrClosed) {
+		t.Fatalf("Accept on the MCP option's listener = %v, want net.ErrClosed", acceptErr)
+	}
+}
+
+// TestStart_MCPServerOptionsRunOnce: the node builds its MCP server once per
+// Start, so each WithMCPServerOptions option runs exactly once, whether the
+// method-rule check passes or refuses (#2632).
+func TestStart_MCPServerOptionsRunOnce(t *testing.T) {
+	t.Run("started", func(t *testing.T) {
+		var runs atomic.Int32
+		srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+			WithCeremonyCA(testServerCA),
+			WithMCPServerOptions(func(*mcpapi.Server) { runs.Add(1) }))
+		if err := srv.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		srv.Stop()
+		if got := runs.Load(); got != 1 {
+			t.Fatalf("the MCP option ran %d times, want once", got)
+		}
+	})
+	t.Run("refused", func(t *testing.T) {
+		policies := ratelimit.NewRegistry()
+		policies.RegisterMethod(healthpb.Health_Check_FullMethodName, methodRulePolicy)
+		mcpMW := authmw.New(allowAll{}, authmw.WithRateLimitPolicies(policies))
+		var runs atomic.Int32
+		srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+			WithCeremonyCA(testServerCA),
+			WithAuthMiddleware(authmw.New(allowAll{})),
+			WithModule(healthModule{}),
+			WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW), func(*mcpapi.Server) { runs.Add(1) }))
+		err := srv.Start()
+		if err == nil {
+			srv.Stop()
+		}
+		var e *ratelimit.UnenforcedMethodRuleError
+		if !errors.As(err, &e) {
+			t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
+		}
+		if got := runs.Load(); got != 1 {
+			t.Fatalf("the MCP option ran %d times, want once", got)
+		}
+	})
 }

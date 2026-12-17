@@ -18,6 +18,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
@@ -40,19 +41,34 @@ func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(authmw.TransportMCP)}
 }
 
-// CheckMethodRules returns the refusal Start would return for a method
-// rate-limit rule on the middleware a server built with opts admits
-// through: the one the last WithAuthMiddleware among opts supplies, as
-// NewServer applies them. The node calls it before any of its listeners
-// opens, so a rule MCP would never charge is refused before REST, gRPC,
-// QUIC or Unix serves a call (#2632). The rules are frozen as they are
-// read, as Start freezes them.
-func CheckMethodRules(opts ...ServerOption) error {
-	// NewServer applies the options to a bare Server too, so applying them
-	// here reads exactly the middleware the listener will admit through.
-	probe := &Server{}
-	for _, opt := range opts {
-		opt(probe)
+// methodRuleRefusal refuses a method rate-limit rule on the middleware s
+// admits through and, on that refusal, releases the listener s was handed,
+// so s starts nothing. Start runs it before it binds; the node runs it,
+// through internal/mcpstart, on the server it built, before any of its
+// listeners opens (#2632).
+func (s *Server) methodRuleRefusal() error {
+	if err := unenforcedMethodRuleError(s.authMW); err != nil {
+		s.closePrebound()
+		return err
 	}
-	return unenforcedMethodRuleError(probe.authMW)
+	return nil
+}
+
+// notAServerError is the refusal internal/mcpstart reports when the node
+// hands it a value that is not a *Server, so a wiring mistake stops the node
+// rather than skipping the check.
+type notAServerError struct{}
+
+func (notAServerError) Error() string {
+	return "mcp: the method-rule check was given a value that is not an MCP server"
+}
+
+func init() {
+	mcpstart.SetMethodRuleRefusal(func(srv any) error {
+		s, ok := srv.(*Server)
+		if !ok || s == nil {
+			return notAServerError{}
+		}
+		return s.methodRuleRefusal()
+	})
 }

@@ -19,6 +19,7 @@ import (
 	"net"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
@@ -65,24 +66,48 @@ func TestStart_RefusesMethodRuleOnItsMiddleware(t *testing.T) {
 	policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 }
 
-// TestCheckMethodRules_ReadsTheMiddlewareTheOptionsInstall: CheckMethodRules
-// checks the middleware the last WithAuthMiddleware among the options
-// supplies, as NewServer installs it, and passes with none (#2632).
-func TestCheckMethodRules_ReadsTheMiddlewareTheOptionsInstall(t *testing.T) {
-	if err := CheckMethodRules(); err != nil {
-		t.Fatalf("no options: %v", err)
+// TestMethodRuleRefusal_ReleasesTheServersListener: the refusal the node runs
+// through internal/mcpstart on the MCP server it built, before any listener
+// opens, names the rule and the MCP listener and releases the listener the
+// server was handed; a server with no method rule passes, and a value that
+// is not a server is refused rather than skipped (#2632).
+func TestMethodRuleRefusal_ReleasesTheServersListener(t *testing.T) {
+	if err := mcpstart.MethodRuleRefusal(NewServer(nil, nil, "127.0.0.1:0")); err != nil {
+		t.Fatalf("no middleware: %v", err)
 	}
-	plain := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))
+	if err := mcpstart.MethodRuleRefusal("not a server"); err == nil {
+		t.Fatal("a value that is not a server passed the check")
+	}
+
 	policies := ratelimit.NewRegistry()
 	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
-	ruled := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
-
-	if err := CheckMethodRules(WithAuthMiddleware(ruled), WithAuthMiddleware(plain)); err != nil {
-		t.Fatalf("a later option replaced the ruled middleware, yet: %v", err)
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
 	}
-	err := CheckMethodRules(WithAuthMiddleware(plain), WithAuthMiddleware(ruled))
+	t.Cleanup(func() { _ = ln.Close() })
+	err = mcpstart.MethodRuleRefusal(NewServer(nil, nil, ln.Addr().String(), WithListener(ln), WithAuthMiddleware(mw)))
 	var e *ratelimit.UnenforcedMethodRuleError
 	if !errors.As(err, &e) || e.Method != "/acme.v1.Widgets/Get" || e.Transport != string(authmw.TransportMCP) {
-		t.Fatalf("CheckMethodRules = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming /acme.v1.Widgets/Get on mcp", err, err)
+		t.Fatalf("MethodRuleRefusal = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming /acme.v1.Widgets/Get on mcp", err, err)
+	}
+	if _, acceptErr := ln.Accept(); !errors.Is(acceptErr, net.ErrClosed) {
+		t.Fatalf("Accept after the refusal = %v, want net.ErrClosed", acceptErr)
+	}
+}
+
+// TestStop_UnstartedServerReleasesItsListener: Stop on a server never started
+// closes the listener it was handed, so a node whose start failed after it
+// built its MCP server leaves nothing bound (#2632).
+func TestStop_UnstartedServerReleasesItsListener(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	NewServer(nil, nil, ln.Addr().String(), WithListener(ln)).Stop()
+	if _, acceptErr := ln.Accept(); !errors.Is(acceptErr, net.ErrClosed) {
+		t.Fatalf("Accept after Stop = %v, want net.ErrClosed", acceptErr)
 	}
 }
