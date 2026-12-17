@@ -418,6 +418,20 @@ Changed:
 - **Verifiable-log checkpoints carry C2SP cosignatures in the `pkg/vlog` library (#2231).** A log's descriptor can configure a set of Ed25519 cosigners and a threshold; `Descriptor.Cosigned` reports which of them cosigned a checkpoint and whether the threshold is reached, and a `Cosigner` cosigns only a checkpoint the log signed that extends the last one it cosigned, as c2sp.org/tlog-cosignature specifies. No transport or command exposes them yet.
 - An in-process host seeds or reconciles a tenant's built-in roles without holding role permissions (#2262). `node.Node.BuiltInRoleSeeder()` (and `lifecycle.Node.BuiltInRoleSeeder()`) returns a seeder whose `ReconcileBuiltInRoles(ctx, tenantID)` creates every absent built-in role, re-permissions every drifted one, leaves custom roles untouched and writes nothing when the tenant already agrees, through the same store as first-boot seeding; each change is audited under `host:builtin-role-seeder`. The host names only the tenant: an empty or invalid tenant id, or a node not yet composed, is refused with `*lifecycle.HostRoleSeederError`. No network transport reaches it; the remote `ReconcileBuiltInRoles` still requires `roles:create` and security-officer rights.
 - A capability module that registers its gRPC service and no REST route of its own is reachable over REST (#2355). Each unary method answers on the routes its `google.api.http` annotation names, or, without one, on `POST /<package.Service>/<Method>` with the request message as its JSON body; path variables, the query string and the body are transcoded into the request message and the response (or its `response_body` field) is written back as protobuf JSON. A route is authorized under the method's `(qrdb.v1.permission)` option, or served public when the module declares the method public; a method with neither gets no REST route. A rule the server cannot serve fails server construction with `*ModuleHTTPRuleError`, and a request that does not fit its rule is answered 400 without reaching the module. Streaming methods get no REST route.
+- **One admission decision for every transport (#2357).**
+  `AuthMiddleware.Admit` takes a `Call` (the full gRPC method name, the
+  transport, the permission, a public flag and the caller's source address)
+  and holds the order of refusals in one place: a public call is throttled by
+  its source host; otherwise no identity is unauthenticated, a method with no
+  permission is denied (`NoPermissionError`), then the rate limit, the
+  authorization decision and the attested-caller gate run as before. An audit
+  record written for a call admitted through `Admit` also names the method and
+  the transport. No transport calls `Admit` yet.
+- **`make test-fips-touched BASE=<sha> TIP=<sha>` runs the FIPS 140-3 tier on the packages a range touches (#2489).** It runs the lines of `make print-fips-touched-packages BASE= TIP=`, the share of `print-fips-packages` whose package directory (or its testdata) the range changes, the way `test-fips-leg` runs a shard: split packages leg by leg with their unit-leg filters, whole packages per module in one `go test`, and `test-clusterproof` when the range touches `test/clusterproof`. It sets the FIPS job's environment itself (`GOFIPS140=latest GODEBUG=fips140=only`, ci.yml's `FIPS_ENV`), so a change that only the merge queue's FIPS shards would fail fails before it is pushed. A range touching no such package passes with a line saying so.
+- **`ConfigProcessor.Process` reports an outcome for every secret reference (#2559).** `ProcessResult.Outcomes` holds one `ReferenceOutcome` per field that held a reference: its path, its `ReferenceState` (`ReferenceResolved`, `ReferenceFailed` or `ReferenceSkipped`) and, when it failed, that field's own error; a resolver's failure is reduced to its scheme, and the resolver's own error, which may quote credential material, stays only in `Errors`. No outcome carries a value or a resolved secret. `Resolved`, `Unresolved`, `ProtectedUnresolved`, `PlaintextSkipped` and `Errors` keep their meaning, and `sdk/go/secret` re-exports `ReferenceOutcome`, `ReferenceState` and the three states.
+- **Strict per-user auth-factor listing (#2567).** `service.StrictUserAuthFactorLister`, re-exported as `sdk.StrictUserAuthFactorLister`, adds `ListStrict`: every factor of the user, active and revoked, in registration order, or an error. It reads the primary records, so a factor the user's index does not name is included; an unreadable or undecodable record, a sealed tenant, or a factor set that keeps changing during the read (`*FactorListChangingError`) fails the call. The user auth-factor service and its tenant router implement it; reach it by asserting the servicer. `List` is unchanged: the display read that skips what it cannot read.
+- feat(tenant): a tenant barrier's status shows the last outcome of its key provider (released, refused or unavailable), the custody of the last release and the time of the attempt, on every transport, the SDK and `qrdb tenant barrier-status`; the reason a provider gives is logged, never reported.
+- **BREAKING:** feat(seal): a key provider's strategy must implement `ProtectedSealingStrategy` or it is refused; `sealtest.KeyProvider` is a provider a test can allow, refuse or take down.
 
 ### Changed
 
@@ -643,7 +657,7 @@ Changed:
 - **The built-in Operator holds four more time series calls (#1877).** `timeseries:write_point`, `timeseries:rich_query`, `timeseries:get_retention` and `timeseries:list_metrics` are added to the Operator's grants (`registerOperatorGrants`) in every tenant on reconcile (`qrdb roles reconcile-all`), so the `tenant-agent` role, which holds only what the tenant's Admin, Operator or Auditor holds, can hold them (owner ruling 1888, QR-10b).
 - The roles page reconciles the built-in roles, in the browser and on the desktop (#1893). "Reconcile built-in roles" converges the tenant filter's tenant (or the caller's own) and "Reconcile in every tenant" runs the platform operator's pass; each runs behind a confirm step, shows the server's report (created and updated roles with the permissions added and removed, agreement, skipped and failed tenants, a partial-pass header) and reloads the role list. A refusal shows the server's message. The TypeScript SDK's `RoleClient` gains `reconcileBuiltIn(tenantId?)` and `reconcileBuiltInAllTenants()` on `RestClient` and `WailsClient`, and the desktop's `RoleBinding` gains `Reconcile` and `ReconcileAllTenants`.
 - **The UI coverage matrix's row counts are computed, not stored (#2092).** `docs/gui/coverage-matrix.md` no longer carries a `Rows: <n> operations, ...` line: `make gui-coverage-counts` prints the counts by status from its Operations table, and fails when a stored `Rows:` line comes back; `make lint-gates` runs it.
-- **The system tenant has no lift into another tenant's users or roles (#2113).** A system-tenant caller, which an auth-off request runs as, creates, reads and lists users and roles in its own tenant only: a request naming no tenant, or `system`, lands there, and a request naming any other tenant, `default` included, is refused with `CrossTenantDeniedError` (403).
+- **The system tenant has no lift into another tenant's users or roles (#2113).** A system-tenant caller, which an auth-off request runs as, creates, reads and lists users and roles in its own tenant only: a request naming no tenant, or `system`, lands there, and a request naming any other tenant, `default` included, is refused with `CrossTenantDeniedError` (403). The tenant is named by `tenant_id` in a REST create body and by the `tenantID` query parameter of `GET /users/list` and `GET /roles/list`. This refusal holds for every auth-off request and every ordinary tenant-scoped call; an authenticated system admin holding the matching `roles:*:cross` or `users:*:cross` permission still reads and lists the users and roles of an `operator-access` tenant.
 - **Changelog entries are fragments (#2174).** A pull request now adds its entry as `changelog.d/<number>-<slug>.md`, whose first line names its Keep a Changelog section, instead of editing `CHANGELOG.md`'s `[Unreleased]` section; `make check-changelog-fragments [BASE=<ref>]` refuses a malformed fragment and a change that adds to `[Unreleased]`, and `make changelog-assemble VERSION=x.y.z-alpha` cuts the release section from the fragments and writes `VERSION`.
 - **etcd `Status` reports the group that serves the database (#2208).** The version is etcd 3.5.13, the lowest release at which the kube-apiserver enables every etcd feature it detects; the database size, Raft term, applied index and leader are those of the database's serving Raft group, and `MemberList` lists that group's members.
 - **A module's QUIC methods come from its `RegisterGRPC` (#2353).** The QUIC
@@ -662,21 +676,32 @@ Changed:
   `(qrdb.v1.permission)` option. A call decodes its arguments into the request
   message with protojson, and a bad argument is answered as invalid_argument. A
   unary method with no option that is not declared public fails MCP server
-  construction, and so does a derived name another tool already holds.
-
-Removed:
-
-- **`apimodule.MCPToolPermissioner` and `qrdbsdk.ModuleMCPToolPermissioner`
-  (#2356).** The second permission table is gone. A tool registered by hand
-  through `RegisterMCP` declares no permission and is default-denied on an
-  authenticated server unless `PublicMCPTools()` lists it. Move such a tool to
-  a proto method that carries the option.
+  construction, and so does a derived name another tool already holds. A
+  method declared public is derived under `identity:public` and is anonymous
+  only when `PublicMCPTools()` lists it. A 64-bit integer argument is a
+  decimal string, and a request with no object form is sent as
+  `{"value": <request>}`.
 - **The async-replica docs match the replica API (#2521).** They now document `EtcdSource`, `NewShipper`'s context argument and error return, `Shipper.Replica`, the rule that a stale sample does not count as lag, how the shipper batches records, and the conditions under which a promote is fenced.
+- **Pre-catalog data directories are refused and must be recreated (#2017).**
+  A node on v0.58.2 or later refuses to start on a data directory written
+  before the database catalog (v0.51 through v0.58.1) with
+  `UnmigratedDatabasesError`; no data is migrated before v1 and the catalog
+  adopts nothing. The databases user guide now gives the operator's steps:
+  export the data with the old release, stop the node, remove the listed
+  database directories, start the new release, recreate the databases and
+  load the data.
 
 ### Removed
 
 - The dev container's internal module-forge path (GITEA_HOST, MODULE_FORGE_TOKEN); modules resolve from the public proxy.
 - **The console front end moved to [qrdb-console](https://github.com/automate-the-things/qrdb-console) (#2351).** `cmd/qrdb/frontend`, `docs/gui` and `docs/desktop-gui` and their CI jobs, Makefile targets and container stages leave this repository; `-tags desktop` and `-tags qrdbd_webui` builds without the console's assets name qrdb-console.
+- **BREAKING: `apimodule.MCPToolPermissioner` and `qrdbsdk.ModuleMCPToolPermissioner`
+  (#2356).** The second permission table is gone. A tool registered by hand
+  through `RegisterMCP` declares no permission and is default-denied on an
+  authenticated server unless `PublicMCPTools()` lists it. Move such a tool to
+  a proto method that carries the option. A module that still implements
+  `MCPToolPermissions()` has it ignored, but a tool it maps to a data
+  permission is still refused as public.
 
 ### Fixed
 
@@ -1222,6 +1247,10 @@ Removed:
   other list.
 - The audit rotation-set test checks only the file name for the planted `2099` directory, so a random temporary-directory suffix containing `2099` no longer fails it (#2522).
 - test(integration): the replica-forwarding tests retry a tenant create refused while guarded writes are still activating.
+- **Text index entries are stored in value order (#2569).** A text value containing `:` is a value like any other: a lookup of `a` no longer returns records holding `a:b`, a unique index refuses only an equal value, and a range honours an exclusive start and an inclusive end. Numeric entries do not change. The encoding version, `index.TextEncodingVersion`, is recorded in the index definition, and a replicated group uses the new encoding only once every member has the cluster feature `index-key-order`.
+
+  Operator note: each text index is rebuilt from its records when it is next created; no record changes. Until then it keeps serving in its old encoding.
+- fix(user): qrdbd builds one user id generator per process and gives it to every user store; two generators with one node seed gave two users created in the same millisecond one id. A user create now refuses an id that already holds a record instead of overwriting it.
 
 ### Security
 
