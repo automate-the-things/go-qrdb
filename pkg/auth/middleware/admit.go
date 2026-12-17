@@ -152,9 +152,12 @@ func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 
 // publicSourceKey is the bucket subject of a public call from source: the
 // host with any port dropped and, when the host is an IP address, the
-// address in its canonical form with an IPv4-mapped IPv6 address unmapped.
-// Every spelling of one host ("2001:db8::1", "2001:0db8:0:0:0:0:0:1",
-// "[::ffff:192.0.2.1]:5000", "192.0.2.1") therefore draws on one bucket.
+// address in its canonical form with an IPv4-mapped IPv6 address unmapped
+// and any IPv6 zone dropped, as pkg/clientlimit keys a peer. Every spelling
+// of one host ("2001:db8::1", "2001:0db8:0:0:0:0:0:1",
+// "[::ffff:192.0.2.1]:5000", "192.0.2.1") therefore draws on one bucket, and
+// so does one link-local peer whatever zone an adapter reports it with
+// ("[fe80::1%eth0]:5000", "fe80::1%2", "fe80::1").
 // A host that is not an IP address is used as given.
 func publicSourceKey(source string) string {
 	host := source
@@ -164,7 +167,7 @@ func publicSourceKey(source string) string {
 		host = host[1 : len(host)-1]
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		return addr.Unmap().String()
+		return addr.Unmap().WithZone("").String()
 	}
 	return host
 }
