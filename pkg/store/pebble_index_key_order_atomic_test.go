@@ -49,7 +49,9 @@ func catalogRecord(t *testing.T, s *PebbleStateMachine) []byte {
 // clear, the backfill and the catalog record of a value-ordered rebuild are
 // staged in one apply batch (go-qrdb#2633): an Update whose commit fails
 // leaves the index's committed entries and its catalog record as they were,
-// so a reopened store serves the index it served before.
+// and the same open store serves the index at the definition it had before,
+// so the command applied again on that store rebuilds it, as it does on a
+// store that applied it once, and a reopen keeps the rebuilt index.
 func TestPebbleStateMachine_KeyOrderRebuildFailedCommitChangesNothing(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	open := func() *PebbleStateMachine {
@@ -80,8 +82,37 @@ func TestPebbleStateMachine_KeyOrderRebuildFailedCommitChangesNothing(t *testing
 	if !errors.Is(err, commitFailed) {
 		t.Fatalf("Update with a failed commit: err = %v, want %v", err, commitFailed)
 	}
+	sameAnswers := func(a, b map[string]map[string][]string) bool {
+		return maps.EqualFunc(a, b, func(x, y map[string][]string) bool {
+			return maps.EqualFunc(x, y, slices.Equal)
+		})
+	}
 	if got := catalogRecord(t, s); !bytes.Equal(got, wantRecord) {
 		t.Fatalf("catalog record after a failed commit = %q, want %q", got, wantRecord)
+	}
+	// The same open store serves the index as it was before the failed
+	// Update: its definition and scope, over the entries committed storage
+	// still holds.
+	if got := storeAnswers(t, s); !sameAnswers(got, wantAnswers) {
+		t.Fatalf("index after a failed rebuild = %v, want the entries before it %v", got, wantAnswers)
+	}
+
+	// The rescope applied again on the same store, before any reopen,
+	// rebuilds the index as a store that applied it once does.
+	if err := s.Update(context.Background(), []sm.Entry{rescope}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("rescope retried: %v", err)
+	}
+	ref := openExtendedStore(t)
+	applyExtEntries(t, ref, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true}), rescope))
+	wantRescoped := storeAnswers(t, ref)
+	if sameAnswers(wantRescoped, wantAnswers) {
+		t.Fatal("the rescope to one key changed no answer; the test proves nothing")
+	}
+	if got, want := catalogRecord(t, s), catalogRecord(t, ref); !bytes.Equal(got, want) {
+		t.Fatalf("catalog record after the retried rescope = %q, want %q", got, want)
+	}
+	if got := storeAnswers(t, s); !sameAnswers(got, wantRescoped) {
+		t.Fatalf("index after the retried rescope = %v, want %v", got, wantRescoped)
 	}
 	if err := s.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -89,12 +120,10 @@ func TestPebbleStateMachine_KeyOrderRebuildFailedCommitChangesNothing(t *testing
 
 	s = open()
 	defer func() { _ = s.Close(context.Background()) }()
-	if got := catalogRecord(t, s); !bytes.Equal(got, wantRecord) {
-		t.Fatalf("catalog record after reopen = %q, want %q", got, wantRecord)
+	if got, want := catalogRecord(t, s), catalogRecord(t, ref); !bytes.Equal(got, want) {
+		t.Fatalf("catalog record after reopen = %q, want %q", got, want)
 	}
-	if got := storeAnswers(t, s); !maps.EqualFunc(got, wantAnswers, func(a, b map[string][]string) bool {
-		return maps.EqualFunc(a, b, slices.Equal)
-	}) {
-		t.Fatalf("index after a failed rebuild and reopen = %v, want the entries before it %v", got, wantAnswers)
+	if got := storeAnswers(t, s); !sameAnswers(got, wantRescoped) {
+		t.Fatalf("index after the retried rescope and reopen = %v, want %v", got, wantRescoped)
 	}
 }
