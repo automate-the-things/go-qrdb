@@ -58,10 +58,37 @@ func TestNewStandaloneNode_MethodRuleRefusedWithoutAuthentication(t *testing.T) 
 	if n != nil {
 		t.Cleanup(func() { _ = n.Close() })
 	}
-	var e *UnauthenticatedMethodRuleError
-	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *UnauthenticatedMethodRuleError", err, err)
+	var e *ratelimit.UnauthenticatedMethodRuleError
+	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *ratelimit.UnauthenticatedMethodRuleError", err, err)
 	require.Equal(t, misspelt, e.Method)
 	require.Nil(t, n)
+}
+
+// TestNewStandaloneNode_UnauthenticatedFreezesMethodRules: an SDK node with
+// authentication disabled and no method rule starts, and its method rules
+// are then fixed: a RegisterMethod on its registry panics rather than being
+// accepted and never charged (#2632).
+func TestNewStandaloneNode_UnauthenticatedFreezesMethodRules(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Server.AdminPort = freeTCPPort(t)
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	require.NotNil(t, n)
+	t.Cleanup(func() { _ = n.Close() })
+
+	require.Panics(t, func() {
+		policies.RegisterMethod("/acme.widgets.v1.WidgetService/GetWidget", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	}, "RegisterMethod after an unauthenticated node started must panic")
+	require.Empty(t, policies.MethodEntries(), "a rule registered after start joined the registry")
 }
 
 // TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin: a clustered node
