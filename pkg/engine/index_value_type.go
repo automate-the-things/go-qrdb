@@ -39,3 +39,27 @@ func IndexCreateValueType(opts protocol.IndexCreateOptions) index.IndexValueType
 	}
 	return index.IndexValueTypeString
 }
+
+// IndexCreateTextEncoding returns the text entry encoding an index create
+// command asks for: index.TextEncodingVersion when the command carries the
+// key-order flag (protocol.IndexCreateOptions.KeyOrder), 0 -- the raw value,
+// what every create before the flag built -- otherwise.
+func IndexCreateTextEncoding(opts protocol.IndexCreateOptions) int {
+	if opts.KeyOrder {
+		return index.TextEncodingVersion
+	}
+	return 0
+}
+
+// IndexTextEncodingChanged reports whether a same-owner re-create must
+// rebuild existing because the command asks for its text entries in another
+// encoding than existing stores them at. Like a value-type change, the
+// rebuild clears the old entries and backfills from the records, so an index
+// is never read in an encoding its entries were not written in. A numeric
+// index has no text entries.
+func IndexTextEncodingChanged(existing index.Index, opts protocol.IndexCreateOptions) bool {
+	if IndexCreateValueType(opts) == index.IndexValueTypeNumeric {
+		return false
+	}
+	return index.TextEncodingOf(existing) != IndexCreateTextEncoding(opts)
+}
