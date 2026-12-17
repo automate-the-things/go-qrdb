@@ -138,7 +138,6 @@ func TextKeyOrder(t *testing.T, newIndex Factory) {
 	})
 }
 
-
 // TextEncodingRecorded checks that an index built by newIndex reports, through
 // index.TextEncodingOf, the text encoding its definition records: version 0
 // for a text index recorded before index.TextEncodingVersion, the new version
