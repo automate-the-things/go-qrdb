@@ -809,6 +809,17 @@ committed meanwhile is kept rather than refused.
   with the principal and the target tenant, and an admitted read whose record
   cannot be written is refused. There is no cross-tenant create, update or
   delete of a role or user.
+- **An auth-off caller is the system tenant.** With authentication disabled,
+  a request runs as the `system` tenant, so its role and user create and list
+  calls name no tenant (or name `system`): the record lands in, and is listed
+  from, the system tenant. The tenant is named by `tenant_id` in a REST
+  create body and by the `tenantID` query parameter of `GET /users/list` and
+  `GET /roles/list`. A create body or list query naming any other tenant,
+  `default` included, is refused with `CrossTenantDeniedError` (403), as it
+  is for every ordinary tenant-scoped call (#2113). The one exception is an
+  authenticated system admin's `:cross` read or list described above, which
+  `AuthMiddleware.AuthorizeCrossTenantRead` admits for an `operator-access`
+  tenant; an auth-off request never takes that path.
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
@@ -1453,18 +1464,28 @@ refuses a namespace create from a caller acting as the system tenant
 (`service.WithClusterIsolationPolicyReader`). Nothing else reads the policy:
 authorization does not consult the effective policy.
 
+**Built: the system tenant has no lift into another tenant's IAM records.**
+`tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant
+that differs from the caller's, for a system-tenant caller as for any other,
+with `tenant.CrossTenantDeniedError` (HTTP 403). The role and user routing
+services (`pkg/role/routing.go`, `pkg/user/routing.go`) resolve every create,
+read and list through it, and `user.NormalizeRoleBindings` refuses a binding
+that names a tenant other than the holder's. A request with authentication
+off runs as the system tenant: to create or list roles and users it omits
+the tenant, or names `system`. A REST create names the tenant with the body
+field `tenant_id`; `GET /users/list` and `GET /roles/list` name it with the
+query parameter `tenantID` (a `tenant_id` query parameter is not read, so
+`/users/list?tenant_id=default` lists the system tenant's users). Naming
+any other tenant, `default` included, in either place is refused with
+`CrossTenantDeniedError` (403) (#2113). The one way across is the system admin's read-only
+`roles:*:cross` and `users:*:cross` path described under
+[Strict tenant isolation](#strict-tenant-isolation--design).
+
 **Not built: the rest of the design.**
 
 - **`ScopeSelf` loses its system lift.** The system tenant would be confined
   to its own tenant like every other, and `permission.ScopeSelfStrict` would
   fold into `ScopeSelf`.
-- **`tenant.EffectiveTenant` stops honouring a requested tenant from a
-  system-tenant caller**, refusing with `tenant.CrossTenantDeniedError` unless
-  the operation is cross-scope. `tenant.OwnTenant` (`sdk.OwnTenant`) already
-  gives a caller this rule: it is `EffectiveTenant` with no system-tenant
-  exception, a second function rather than a flag.
-- **Role bindings name the holder's own tenant only.** The system-tenant
-  exception in `user.NormalizeRoleBindings` would be removed.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
   system-tenant records (registry, placement, pools, membership, node
   barriers, the platform audit trail) and are unaffected by the policy. The
