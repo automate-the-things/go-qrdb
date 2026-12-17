@@ -235,8 +235,79 @@ func TestTxnRequests_WriteSetsMatchEtcd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("txnWriteSets: %v", err)
 	}
-	if len(puts) != 2 || len(dels) != 1 || !txnCovered(dels, []byte("d")) || txnCovered(dels, []byte("e")) {
+	var set txnIntervalSet
+	set.add(dels...)
+	if len(puts) != 2 || len(dels) != 1 || !set.covers([]byte("d")) || set.covers([]byte("e")) {
 		t.Fatalf("puts %v dels %+v", puts, dels)
+	}
+
+	// The client's intervals, not the store's: an all-keys delete covers
+	// a key that begins with a 0x00 byte, which etcdRangeBounds leaves out.
+	refused := map[string][]*pb.RequestOp{
+		"all keys, 0x00 key": {
+			deleteOp(&pb.DeleteRangeRequest{Key: []byte{0}, RangeEnd: []byte{0}}),
+			putOp("\x00k", "1"),
+		},
+		"from key on": {
+			deleteOp(&pb.DeleteRangeRequest{Key: []byte("m"), RangeEnd: []byte{0}}),
+			putOp("zzz", "1"),
+		},
+		// A later nested delete meets an earlier sibling's put.
+		"nested delete after nested put": {
+			nestedOp(ops(putOp("k", "1")), nil),
+			nestedOp(ops(deleteOp(&pb.DeleteRangeRequest{Key: []byte("a"), RangeEnd: []byte("z")})), nil),
+		},
+		"nested else delete after nested put": {
+			nestedOp(nil, ops(putOp("k", "1"))),
+			nestedOp(nil, ops(deleteOp(&pb.DeleteRangeRequest{Key: []byte("k")}))),
+		},
+	}
+	for name, reqs := range refused {
+		if _, _, err := txnWriteSets(reqs); !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) {
+			t.Errorf("%s: err = %v, want the duplicate-key error", name, err)
+		}
+	}
+	allowed := map[string][]*pb.RequestOp{
+		"0x00 key outside the range": {
+			deleteOp(&pb.DeleteRangeRequest{Key: []byte("a"), RangeEnd: []byte{0}}),
+			putOp("\x00k", "1"),
+		},
+		// The two arms of one nested transaction never both run.
+		"one nested txn's arms": {
+			nestedOp(ops(putOp("k", "1")), ops(deleteOp(&pb.DeleteRangeRequest{Key: []byte("k")}))),
+		},
+		"disjoint siblings": {
+			nestedOp(ops(putOp("k", "1")), nil),
+			nestedOp(ops(deleteOp(&pb.DeleteRangeRequest{Key: []byte("l"), RangeEnd: []byte("m")})), nil),
+		},
+	}
+	for name, reqs := range allowed {
+		if _, _, err := txnWriteSets(reqs); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The delete index answers as a scan of every interval does, nested,
+// overlapping, unbounded and single-key intervals included.
+func TestTxnRequests_IntervalSetMatchesScan(t *testing.T) {
+	ivs := []txnInterval{
+		etcdInterval([]byte("k"), nil),
+		etcdInterval([]byte("a"), []byte("f")),
+		etcdInterval([]byte("b"), []byte("c")),
+		etcdInterval([]byte("p"), []byte("q")),
+		etcdInterval([]byte("x"), []byte{0}),
+	}
+	var set txnIntervalSet
+	set.add(ivs...)
+	for _, key := range []string{"", "\x00", "a", "b", "bz", "c", "e", "f", "g", "k", "k\x00", "ka", "p", "pz", "q", "w", "x", "zzz"} {
+		want := false
+		for _, iv := range ivs {
+			want = want || iv.covers([]byte(key))
+		}
+		if got := set.covers([]byte(key)); got != want {
+			t.Errorf("covers(%q) = %v, want %v", key, got, want)
+		}
 	}
 }
 
@@ -295,5 +366,31 @@ func TestTxnRequests_RangeSortBoundsLimit(t *testing.T) {
 	}})
 	if rr := resp.Responses[0].GetResponseRange(); len(rr.Kvs) != 0 || rr.Count != 3 {
 		t.Fatalf("count_only = %d kvs count %d, want 0 and 3", len(rr.Kvs), rr.Count)
+	}
+}
+
+
+// An ascending key range inside a Txn answers in bytewise key order, as
+// Range does, whatever order the store visits keys of unequal length in:
+// with p/b and p/aa, the first key of a limit-1 range is p/aa.
+func TestTxnRequests_RangeAscendUnequalKeyLengths(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "p/b", "1")
+	s.put(t, "p/aa", "2")
+	s.put(t, "p/c", "3")
+	for _, limit := range []int64{1, 2} {
+		resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+			rangeOp(&pb.RangeRequest{Key: []byte("p/"), RangeEnd: []byte("p0"), Limit: limit}),
+		}})
+		rr := resp.Responses[0].GetResponseRange()
+		want := []string{"p/aa", "p/b"}[:limit]
+		if len(rr.Kvs) != len(want) || !rr.More {
+			t.Fatalf("limit %d: %d keys more %v, want %v more", limit, len(rr.Kvs), rr.More, want)
+		}
+		for i, kv := range rr.Kvs {
+			if string(kv.Key) != want[i] {
+				t.Fatalf("limit %d: key %d is %q, want %q", limit, i, kv.Key, want[i])
+			}
+		}
 	}
 }
