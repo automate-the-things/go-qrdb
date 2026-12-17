@@ -1257,32 +1257,27 @@ production multi-tenant deployment that omits the tenant service has a real
 isolation gap.
 
 **A clustered node composes `raft` isolation across nodes through one
-helper.** `lifecycle.ComposeRaftTenantCluster` builds the cluster key plane (a
-receiver for the tenant keys peers deliver, served on the REST listener, and a
-sender delivering this node's), hands `DatabaseService` its key distributor
-and `RebalanceService` its placement table, key deliverer and barrier lookup,
-and gives both the replica host they add and remove replicas through.
-`qrdbd` and a clustered embedded node (`sdk/go/node`) both call it, so an
-embedded node is a full member: placed as a replica it receives the tenant's
-key and serves the database. It needs what a `qrdbd` node needs -- a REST
-listener (the key routes), its node identity (`WithRaftMTLS`, the SPIFFE SAN
-naming its Raft address; carried as `RaftTenantClusterConfig.Identity`, a
-`*tls.Certificate` whose key may be a device-held `crypto.Signer`), and `auth.peer_admin_urls` when nodes
-share a host on distinct admin ports. A missing piece disables what needs it,
-with a warning, rather than failing the boot.
+helper.** `lifecycle.ComposeRaftTenantCluster` signs the platform's init
+statement for a platform-custody tenant created on the node, starts the
+barrier-init watcher, hands `RebalanceService` its placement table, and gives
+the database and rebalance services the replica host they add and remove
+replicas through. It returns nothing and adds no server route: no barrier key
+travels between nodes. Each replica a create, scale or rebalance places makes
+its own tenant barrier key from the barrier owner's signed init statement, so
+every node's key fingerprint differs. `qrdbd` and a clustered embedded node
+(`sdk/go/node`) both call it, so an embedded node is a full member: placed as a
+replica it keys itself and serves the database. It needs its node identity
+(`WithRaftMTLS`, the SPIFFE SAN naming its Raft address; carried as
+`RaftTenantClusterConfig.Identity`, a `*tls.Certificate` whose key may be a
+device-held `crypto.Signer`), and `auth.peer_admin_urls` when nodes share a
+host on distinct admin ports. A missing piece disables what needs it, with a
+warning, rather than failing the boot.
 
-**The key plane opens deliveries through a decrypter, not a key.** Peers seal
-each tenant key to the public key of the node's certificate (DHKEM-P-256), and
-`keydelivery.NewReceiver` takes the `keydelivery.Decrypter` that opens them.
-`RaftTenantClusterConfig.Decrypter` carries it, and an embedder supplies it
-with `node.WithKeyDeliveryDecrypter`. A composer whose node key is held on a
-TPM or HSM builds it with `keydelivery.NewDecrypter` over an
-`ecdh.KeyExchanger` that runs the key agreement on the device. Left unset,
-the node derives the decrypter from its identity key: a software ECDSA key,
-as `qrdbd` has, or a device key that agrees keys itself. A signer that cannot
-agree keys and no decrypter leaves the key plane off, with a warning. A
-decrypter that is not for the certificate's key would fail every delivery, so
-it leaves the key plane off, with a warning.
+The key routes `GET /v1/cluster/nodekey` and `POST /v1/cluster/keydelivery`
+are removed, with `rest.WithClusterKeyReceiver`,
+`server.WithClusterKeyReceiver`, `node.WithKeyDeliveryDecrypter` and the
+`Barriers`, `TrustDomain`, `Decrypter`, `Revocation` and `Clock` fields of
+`RaftTenantClusterConfig`.
 
 ## Error semantics
 
@@ -1515,7 +1510,7 @@ Store key:
 | Audit events | `{dataDir}/audit-events.ndjson` (`audit.DefaultTrailFile`) | node-local, every tenant in one file; the replicated chain for a tenant whose audit entitlement is on | `audit.ChainFileLogger`, `service.ReplicatedLogger` | `ChainFileLogger.Query`, `ReplicatedLogger.Query` | Tenant events: the tenant's replicated trail in its home group. Platform events: the replicated platform trail in the system shard. The node-local file is the destination of neither. |
 | Rate-limit buckets | key `tenant\0subject\0perm` (`pkg/auth/middleware/ratelimit.go`) | node memory | limiter | limiter | Node memory; stays |
 | Metrics | `qrdb_vector_*{tenant}` (`pkg/service/vector.go`, `tenantMetricLabels`) | scrape | — | `/metrics` (authentication only, `pkg/api/rest/server.go`) | Namespace label removed (phase 10, built); the gauges sum over the tenant's namespaces |
-| Tenant key delivery | none: the transport is deleted | — | — | `pkg/clusterkeys/receiver.go` refuses every envelope at its mode dispatch | **Removed.** Verifier delivery replaces it. |
+| Tenant key delivery | none: the transport is deleted | — | — | the key routes and their receiver are deleted; each replica makes its own key | **Removed.** No barrier key leaves a node. |
 
 ### Rules that hold under every policy
 

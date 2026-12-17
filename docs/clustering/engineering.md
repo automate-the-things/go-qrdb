@@ -126,16 +126,14 @@ way. The one identity serves every consumer:
 - the Raft transport presents it (go-quicraft signs handshakes through the
   signer);
 - the local member identity is derived from its leaf;
-- the cluster key plane's sender presents it, through
-  `lifecycle.RaftTenantClusterConfig.Identity`, and its receiver publishes the
-  leaf for peers to seal tenant keys to;
+- the platform signs a raft tenant's init statement with it, through
+  `lifecycle.RaftTenantClusterConfig.Identity`;
 - the member-side cluster join reads the node certificate from it.
 
-The key plane also needs the node's HPKE decrypter. A device key that agrees
-keys itself (`ecdh.KeyExchanger`) serves as the default decrypter. Otherwise
-the composer supplies one with `WithKeyDeliveryDecrypter` (see
-`docs/multi-tenancy/engineering.md`); without one the key plane is off, with a
-warning. `qrdbd` builds the identity from its TLS bundle's software key.
+No barrier key travels between nodes, so the node needs no HPKE decrypter and
+serves no key route: each replica makes its own tenant barrier key from the
+barrier owner's signed init statement. `qrdbd` builds the identity from its TLS
+bundle's software key.
 
 Both binaries turn their identity into the node certificate through
 `lifecycle.NodeIdentity`, and compose the platform-init signer and the
