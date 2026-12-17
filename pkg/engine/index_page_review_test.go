@@ -131,3 +131,33 @@ func TestIndexPage_LegacyTextEncodingRefusedUntilRebuilt(t *testing.T) {
 		})
 	}
 }
+
+// TestIndexPage_KVCompoundIndexUnsupported: a compound index registered by
+// RegisterEntityType is listed by IndexList, so a page of it is refused with
+// *index.PageUnsupportedError, not *index.NotFoundError (#2629).
+func TestIndexPage_KVCompoundIndexUnsupported(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := NewKVEngine(stg)
+	if err := eng.RegisterEntityType("sessions", []EntityIndex{
+		{FieldNames: []string{"UserID", "DeviceID"}, JSONFieldNames: []string{"user_id", "device_id"}},
+	}); err != nil {
+		t.Fatalf("RegisterEntityType: %v", err)
+	}
+	if len(eng.compoundIndexes) != 1 {
+		t.Fatalf("compound indexes = %d, want 1", len(eng.compoundIndexes))
+	}
+	var name string
+	for n := range eng.compoundIndexes {
+		name = n
+	}
+	_, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 1})
+	var ue *index.PageUnsupportedError
+	if !errors.As(err, &ue) {
+		t.Fatalf("err = %v, want *index.PageUnsupportedError", err)
+	}
+	var nf *index.NotFoundError
+	if errors.As(err, &nf) {
+		t.Fatalf("err = %v, a known compound index reported missing", err)
+	}
+}
