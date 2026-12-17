@@ -82,6 +82,37 @@ func TestService_SetRefusals(t *testing.T) {
 	}
 }
 
+// TestService_TooFewNodes counts a named set against the cluster's member
+// identities: one named member admits it, none refuses it, and members that
+// cannot be read refuse it rather than admit it.
+func TestService_TooFewNodes(t *testing.T) {
+	ctx := context.Background()
+	admin := newKey(t)
+	anchor := thumbprint(t, admin.Public())
+
+	svc := newTestService(anchor)
+	if err := svc.Set(ctx, signed(t, admin, unsigned(1, "ghost-a", "node-b"))); err != nil {
+		t.Fatalf("Set naming one member: %v", err)
+	}
+
+	empty := NewService(NewBook(newMemKV(), nil), newTestService(anchor).anchors, DefaultAlgorithms(),
+		func(context.Context) ([]string, error) { return nil, nil }, func() time.Time { return testNow })
+	var few *TooFewNodesError
+	if err := empty.Set(ctx, signed(t, admin, unsigned(1, "node-a"))); !errors.As(err, &few) || few.Admitted != 0 {
+		t.Fatalf("Set on a cluster with no member identities = %v; want *TooFewNodesError", err)
+	}
+
+	unreadable := errors.New("membership unavailable")
+	broken := NewService(NewBook(newMemKV(), nil), newTestService(anchor).anchors, DefaultAlgorithms(),
+		func(context.Context) ([]string, error) { return nil, unreadable }, func() time.Time { return testNow })
+	if err := broken.Set(ctx, signed(t, admin, unsigned(1, "node-a"))); !errors.Is(err, unreadable) {
+		t.Fatalf("Set with unreadable members = %v; want the read error", err)
+	}
+	if _, found, _ := broken.Get(ctx, "acme"); found {
+		t.Fatal("a policy was recorded without counting its nodes")
+	}
+}
+
 func TestService_CheckCreate(t *testing.T) {
 	ctx := context.Background()
 	admin, eve := newKey(t), newKey(t)
