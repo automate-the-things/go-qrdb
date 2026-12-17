@@ -579,25 +579,22 @@ func (s *Server) filterToolList(ctx context.Context, _ any, _ *mcpgo.ListToolsRe
 	result.Tools = s.visibleTools(ctx, result.Tools)
 }
 
-// registerPublicTools records every tool a module declares public
-// (apimodule.MCPPublicToolLister) in the tool registry. It runs after every
-// built-in and module permission registration, so the registry can refuse a
-// declared tool that reaches data (*authmw.PublicMCPToolRefusedError); a
-// declared name no tool answers is refused with *UnknownPublicToolError.
-func (s *Server) registerPublicTools() error {
-	// The built-in no-login tools are publicverbs.Table's, the same table
-	// REST, gRPC and QUIC register theirs from. A row whose tool this
-	// endpoint does not serve is skipped: invitation redemption is on the
-	// separate invitation endpoint, and health is absent when the admin
-	// service is.
-	for name := range publicverbs.MCPTools() {
-		if s.mcpSrv.GetTool(name) == nil {
-			continue
-		}
+// registerPublicTools records every built-in no-login tool this endpoint
+// installed (builtins, from installedBuiltinPublicTools) and every tool a
+// module declares public (apimodule.MCPPublicToolLister) in the tool
+// registry. It runs after every built-in and module permission
+// registration, so the registry can refuse a declared tool that reaches data
+// (*authmw.PublicMCPToolRefusedError); a declared name no tool answers is
+// refused with *UnknownPublicToolError.
+func (s *Server) registerPublicTools(builtins []string) error {
+	for _, name := range builtins {
 		if err := s.toolPerms.RegisterPublic(name); err != nil {
 			return err
 		}
 	}
+	// Public tool names are server-wide, so a tool any module's legacy
+	// table protects stays protected whichever module declares it public.
+	legacy := legacyToolPermissions(s.modules)
 	for _, m := range s.modules {
 		lister, ok := m.(apimodule.MCPPublicToolLister)
 		if !ok {
@@ -607,7 +604,7 @@ func (s *Server) registerPublicTools() error {
 			if s.mcpSrv.GetTool(name) == nil {
 				return &UnknownPublicToolError{Tool: name}
 			}
-			if err := refuseLegacyPublicConflict(m, name); err != nil {
+			if err := refuseLegacyPublicConflict(legacy, name); err != nil {
 				return err
 			}
 			if err := s.toolPerms.RegisterPublic(name); err != nil {
@@ -616,6 +613,25 @@ func (s *Server) registerPublicTools() error {
 		}
 	}
 	return nil
+}
+
+// installedBuiltinPublicTools lists the built-in no-login tools this
+// endpoint serves. The built-in no-login tools are publicverbs.Table's, the
+// same table REST, gRPC and QUIC register theirs from. A row whose tool this
+// endpoint does not serve is skipped: invitation redemption is on the
+// separate invitation endpoint, and health is absent when the admin service
+// is. NewServer reads it before any module registers a tool, so a module
+// tool that takes the name of a built-in this endpoint does not serve is
+// never admitted anonymously by the built-in's row: only the module's own
+// PublicMCPTools opens it.
+func (s *Server) installedBuiltinPublicTools() []string {
+	var names []string
+	for name := range publicverbs.MCPTools() {
+		if s.mcpSrv.GetTool(name) != nil {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // legacyMCPToolPermissioner is the method set of the removed
@@ -630,21 +646,36 @@ type legacyMCPToolPermissioner interface {
 	MCPToolPermissions() map[string]permission.Permission
 }
 
-// refuseLegacyPublicConflict refuses a tool module m declares public that
-// its legacy MCPToolPermissions table maps to a permission no public tool
+// refuseLegacyPublicConflict refuses a tool a module declares public that
+// any module's legacy MCPToolPermissions table (legacy, from
+// legacyToolPermissions) maps to a permission no public tool
 // may carry, with the *middleware.PublicMCPToolRefusedError the table's
 // grant would have drawn. The check runs on a scratch registry, so the
 // legacy permission is never granted on the server.
-func refuseLegacyPublicConflict(m apimodule.ServiceModule, tool string) error {
-	legacy, ok := m.(legacyMCPToolPermissioner)
-	if !ok {
-		return nil
+func refuseLegacyPublicConflict(legacy map[string][]permission.Permission, tool string) error {
+	for _, perm := range legacy[tool] {
+		scratch := authmw.NewMCPToolRegistry()
+		scratch.Register(tool, perm)
+		if err := scratch.RegisterPublic(tool); err != nil {
+			return err
+		}
 	}
-	perm, mapped := legacy.MCPToolPermissions()[tool]
-	if !mapped {
-		return nil
+	return nil
+}
+
+// legacyToolPermissions collects every legacy MCPToolPermissions entry of
+// every module, keyed by tool name: a tool two modules map carries both
+// permissions.
+func legacyToolPermissions(modules []apimodule.ServiceModule) map[string][]permission.Permission {
+	out := map[string][]permission.Permission{}
+	for _, m := range modules {
+		legacy, ok := m.(legacyMCPToolPermissioner)
+		if !ok {
+			continue
+		}
+		for tool, perm := range legacy.MCPToolPermissions() {
+			out[tool] = append(out[tool], perm)
+		}
 	}
-	scratch := authmw.NewMCPToolRegistry()
-	scratch.Register(tool, perm)
-	return scratch.RegisterPublic(tool)
+	return out
 }
