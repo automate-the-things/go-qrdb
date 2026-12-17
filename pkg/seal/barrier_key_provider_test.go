@@ -113,6 +113,24 @@ func TestBarrierKeyProvider_FactoryError(t *testing.T) {
 	require.Nil(t, got.Strategy)
 }
 
+// TestBarrierKeyProvider_DefaultRefusesKeyRef refuses a request that names a
+// key reference: the default provider cannot resolve one, and a strategy it
+// picked by name -- even the none strategy -- must never stand in for the key
+// the reference names.
+func TestBarrierKeyProvider_DefaultRefusesKeyRef(t *testing.T) {
+	for _, id := range []StrategyID{StrategyNone, StrategyPassphrase} {
+		got, err := NewBarrierKeyProvider(nil).BarrierStrategy(context.Background(),
+			BarrierKeyRequest{Barrier: "tenant/acme", StrategyID: id, KeyRef: "kms://owner-key"})
+		var refused *BarrierKeyRefusedError
+		require.ErrorAs(t, err, &refused, id)
+		require.Equal(t, "tenant/acme", refused.Barrier)
+		outcome, ok := BarrierKeyOutcomeOf(err)
+		require.True(t, ok)
+		require.Equal(t, BarrierKeyRefused, outcome)
+		require.Nil(t, got.Strategy)
+	}
+}
+
 // unprotectedStrategy hides every method but SealingStrategy's, so the key it
 // unseals passes through ordinary memory.
 type unprotectedStrategy struct{ SealingStrategy }
