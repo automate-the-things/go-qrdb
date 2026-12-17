@@ -189,7 +189,6 @@ func TestMVCCEngine_KeyOrderRebuildRecordsKeptDefinition(t *testing.T) {
 	wantEmailKeys(t, reopened, "a@example.com", "user/1")
 }
 
-
 // TestMVCCEngine_DelayedRescopeKeepsOrderedRecord proves a create delayed past
 // a flagged one -- Rescope set, neither the catalog nor the key-order flag --
 // that rescopes an ordered index records the rebuilt definition with its
