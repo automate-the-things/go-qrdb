@@ -167,7 +167,6 @@ type ActiveFactorChecker interface {
 	HasActiveFactor(ctx context.Context, userID uint64) (bool, error)
 }
 
-
 // StrictUserAuthFactorLister is the strict per-user factor enumeration the
 // production user auth-factor service and its tenant router implement
 // alongside UserAuthFactorServicer. It has no wire call; an in-process caller

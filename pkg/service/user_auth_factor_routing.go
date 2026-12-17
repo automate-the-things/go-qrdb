@@ -403,7 +403,6 @@ func (r *routingUserAuthFactorService) List(ctx context.Context, userID uint64) 
 	return svc.List(ctx, userID)
 }
 
-
 // ListStrict resolves the user's owning tenant and lists the user's factors
 // strictly there; see StrictUserAuthFactorLister. A tenant whose store cannot
 // be resolved, a sealed one included (tenant.ErrTenantSealed), fails the call:
