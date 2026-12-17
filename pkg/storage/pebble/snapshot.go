@@ -140,7 +140,6 @@ func (s *pebbleSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iter
 	return newSnapshotIterator(s.snap, opts, s.store)
 }
 
-
 // IteratesBounded implements storage.BoundedReader: its iterators step
 // through the key space lazily.
 func (s *pebbleSnapshot) IteratesBounded() bool { return true }
