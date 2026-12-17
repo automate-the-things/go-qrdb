@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -62,11 +63,17 @@ const metaKeyLastApplied = "\x00__quicraft_last_applied__"
 //     catalog writes none, and a group whose members disagreed would
 //     diverge. An index created before the feature was active has no
 //     record and is not restored on a fresh engine until it is created
-//     again.
+//     again;
+//   - the index generations and their state records
+//     (pebbleindex.IsGenerationKey): a BatchBackfill create builds an index
+//     in a generation g >= 1 and records the generation it published, both
+//     in the reserved namespace; a snapshot that dropped them would hand the
+//     recovering replica an index whose entries are gone, and a later create
+//     would pick a generation the group's other members do not.
 func isNodeLocalKey(k []byte) bool {
 	return len(k) > 0 && k[0] == '\x00' &&
 		!lease.IsTableKey(k) && !compaction.IsTableKey(k) && !vlog.IsTableKey(k) && !importstage.IsTableKey(k) &&
-		!index.IsCatalogKey(k)
+		!index.IsCatalogKey(k) && !pebbleindex.IsGenerationKey(k)
 }
 
 // The internal key namespace is declared once, in pkg/service. This package

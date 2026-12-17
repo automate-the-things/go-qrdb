@@ -161,24 +161,66 @@ jobs:
 	}
 }
 
+// freeDiskStubs are the df and sudo the step runs under test: df reports
+// FAKE_AVAIL GiB free and echoes any other call, and sudo only logs its
+// arguments to SUDO_LOG.
+var freeDiskStubs = map[string]string{
+	"df":   "#!/bin/sh\ncase \"$*\" in\n  *--output=avail*) printf 'Avail\\n  %s\\n' \"$FAKE_AVAIL\" ;;\n  *) echo \"df-h-stub $*\" ;;\nesac\n",
+	"sudo": "#!/bin/sh\necho \"$*\" >> \"$SUDO_LOG\"\n",
+}
+
+// writeFreeDiskStubs writes freeDiskStubs as owner-only executables into a
+// fresh t.TempDir, which os.MkdirTemp creates owner-only (0o700), and
+// returns the directory. Each file is created, written and made executable
+// through its open handle, then closed before any child process runs.
+func writeFreeDiskStubs(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range freeDiskStubs {
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(body); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Chmod(0o700); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
 // Runs each kept job's step under the runner's bash with a stub df and sudo:
 // the rm runs below need + margin, not at or above it, and df -h prints
 // before and after either way.
+//
+// The stubs are executables in an owner-only directory put first on PATH,
+// so the step and every child process it starts (an xargs, an env, a
+// subshell) resolve sudo and df to the stubs: the test can never reach the
+// host's real sudo, which the test checks from a child process before it
+// runs any step.
 func TestCIFreeDisk_StepRemovesOnlyWhenShort(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatalf("bash: %v", err)
 	}
 	wf := parseFreeDiskWorkflow(t, readCIWorkflowBytes(t))
-	bin := t.TempDir()
-	stubs := map[string]string{
-		"df":   "#!/bin/sh\ncase \"$*\" in\n  *--output=avail*) printf 'Avail\\n  %s\\n' \"$FAKE_AVAIL\" ;;\n  *) echo \"df-h-stub $*\" ;;\nesac\n",
-		"sudo": "#!/bin/sh\necho \"$*\" >> \"$SUDO_LOG\"\n",
+	stubDir := writeFreeDiskStubs(t)
+	path := "PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	probe := exec.Command("bash", "--noprofile", "--norc", "-c", "command -v sudo; command -v df")
+	probe.Env = append(os.Environ(), path)
+	resolved, err := probe.Output()
+	if err != nil {
+		t.Fatalf("resolving sudo and df in a child process: %v", err)
 	}
-	for name, body := range stubs {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if want := filepath.Join(stubDir, "sudo") + "\n" + filepath.Join(stubDir, "df") + "\n"; string(resolved) != want {
+		t.Fatalf("a child process resolves sudo and df to %q; want the stubs %q", resolved, want)
 	}
 	for _, job := range freeDiskKeptJobs {
 		var step *freeDiskStep
@@ -208,7 +250,7 @@ func TestCIFreeDisk_StepRemovesOnlyWhenShort(t *testing.T) {
 			log := filepath.Join(t.TempDir(), "sudo.log")
 			cmd := exec.Command(bash, "--noprofile", "--norc", "-eo", "pipefail", script)
 			cmd.Env = append(os.Environ(),
-				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				path,
 				"FAKE_AVAIL="+strconv.Itoa(tc.avail),
 				"SUDO_LOG="+log,
 				"NEED_GIB="+step.Env["NEED_GIB"],

@@ -55,6 +55,11 @@ func JournalNamesSealStore(j *seal.MigrationJournal) bool {
 	return false
 }
 
+// sstablesHook, when set by a test, runs right before each store.SSTables
+// call in Compactor and retireFiles, after the flushes and writes before it
+// have succeeded. Nil in production.
+var sstablesHook func()
+
 // Compactor returns the step that retires the seal store's plaintext history
 // once enable-encryption has replaced its records: a whole-store compaction,
 // which flushes the memtable (rotating the WAL that holds the old writes) and
@@ -70,6 +75,9 @@ func Compactor(store *pebblestore.PebbleStorage) func() error {
 		// flushed (deleted keys included: their tombstones are in a table).
 		if err := store.Flush(); err != nil {
 			return err
+		}
+		if sstablesHook != nil {
+			sstablesHook()
 		}
 		levels, err := store.SSTables()
 		if err != nil {
@@ -241,6 +249,9 @@ func (r *Retirer) retireFiles(ctx context.Context) error {
 	}
 	if err := r.store.Delete(rotationKey); err != nil {
 		return fmt.Errorf("rotate write-ahead log: %w", err)
+	}
+	if sstablesHook != nil {
+		sstablesHook()
 	}
 	levels, err := r.store.SSTables()
 	if err != nil {
