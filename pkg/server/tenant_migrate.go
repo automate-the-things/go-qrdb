@@ -135,23 +135,18 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// ride the smDir swap; the shards' are staged in the shared host tree and
 	// recorded as the copy stages them.
 	j.StoreDirs = append([]string{smDir, walDir}, shards.StoreDirs()...)
-	// A standalone tenant's home (lifecycle.LocalTenantHomes) is a Pebble
-	// store of its own under the data root, every file encrypted under the
-	// tenant's barrier: it is re-encrypted and swapped with the Host's stores
-	// (a raft tenant's home group is one of its shards, and has no such
-	// directory).
-	homeDir := filepath.Join(tenant.LocalHomeDir(dataRoot), "pebble")
-	hasHome := false
-	if fi, serr := os.Stat(homeDir); serr == nil && fi.IsDir() {
-		hasHome = true
-		j.StoreDirs = append(j.StoreDirs, homeDir)
-	}
 	// The tenant's verifiable logs -- entries, tree state and signing keys --
 	// sit in the barrier's own backend, in their own keyspace
 	// (service.BarrierLogKeyspace) beside the root key and this journal: they
 	// are re-encrypted record by record into a staging keyspace the commit
-	// copies over them.
+	// copies over them. So are the home records earlier builds kept in the
+	// same backend under the tenant.HomeName keyspace: this build refuses to
+	// open a home over them (lifecycle.ErrLegacyHomeRecords), and a
+	// migration must not leave them under the source key or in plaintext.
 	j.StagedRecords = []seal.StagedRecords{{
+		Prefix:        tenant.HomeName + "/",
+		StagingPrefix: target.RootKeyPath() + "/records/",
+	}, {
 		Prefix:        service.BarrierLogKeyspace + "/",
 		StagingPrefix: target.RootKeyPath() + "/vlog-records/",
 	}}
@@ -188,13 +183,24 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	}
 	// Close the standalone home, flushing it under the tenant's key, and keep
 	// it closed -- an unseal of the source below would otherwise reopen it --
-	// until the keyed barrier is installed.
-	releaseHome, herr := r.holdLocalHome(tenantID)
+	// until the keyed barrier is installed. The home's store directory is
+	// read under the hold, so no open can create the home after it is read:
+	// a standalone tenant's home (lifecycle.LocalTenantHomes) is a Pebble
+	// store of its own, every file encrypted under the tenant's barrier, and
+	// is re-encrypted and swapped with the Host's stores (a raft tenant's home
+	// group is one of its shards, and has none). A home the migration cannot
+	// re-encrypt (memory, objstore) is refused by the hold, before anything
+	// is swapped.
+	homeDir, releaseHome, herr := r.holdLocalHome(tenantID)
 	if herr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce-home", Err: herr}
 		return err
 	}
 	defer releaseHome()
+	hasHome := homeDir != ""
+	if hasHome {
+		j.StoreDirs = append(j.StoreDirs, homeDir)
+	}
 	if qerr := shards.Quiesce(); qerr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce-shards", Err: qerr}
 		return err

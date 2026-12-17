@@ -99,9 +99,12 @@ func (r *TenantHostRegistry) AdmitHome(tenantID string) (func(), error) {
 // LocalHomeHolder closes a standalone tenant's home and keeps it closed
 // until the returned release runs (lifecycle.LocalTenantHomes): an encryption
 // migration holds the home while it re-encrypts the home's files, so neither
-// a request nor the barrier's unseal reopens it under the old key.
+// a request nor the barrier's unseal reopens it under the old key. storeDir
+// is the directory of the home's store to re-encrypt, read once the home is
+// held ("" when the tenant has no home); a home that cannot be re-encrypted
+// is refused with an error and not held.
 type LocalHomeHolder interface {
-	HoldHome(tenantID string) (release func(), err error)
+	HoldHome(tenantID string) (storeDir string, release func(), err error)
 }
 
 // SetLocalHomeHolder sets the holder of the node's standalone homes, which
@@ -112,14 +115,15 @@ func (r *TenantHostRegistry) SetLocalHomeHolder(h LocalHomeHolder) {
 	r.localHomes = h
 }
 
-// holdLocalHome closes tenantID's standalone home until release runs; with
-// no holder set it holds nothing.
-func (r *TenantHostRegistry) holdLocalHome(tenantID string) (func(), error) {
+// holdLocalHome closes tenantID's standalone home until release runs and
+// returns the directory of its store to re-encrypt; with no holder set it
+// holds nothing and reports no store.
+func (r *TenantHostRegistry) holdLocalHome(tenantID string) (string, func(), error) {
 	r.localHomesMu.Lock()
 	h := r.localHomes
 	r.localHomesMu.Unlock()
 	if h == nil {
-		return func() {}, nil
+		return "", func() {}, nil
 	}
 	return h.HoldHome(tenantID)
 }

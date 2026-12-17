@@ -53,9 +53,11 @@ type HomeKVStore interface {
 // barrier's own key-value store keeps seal material only.
 type HomeOpener interface {
 	// OpenHome returns the home store of tb's tenant over tb, opening it when
-	// it is not open or was opened over another barrier. It fails with
-	// seal.ErrSealed while tb is sealed.
-	OpenHome(ctx context.Context, tb *seal.TenantBarrier) (HomeKVStore, error)
+	// it is not open or was opened over another barrier, and counts the
+	// caller's use of it until the returned release runs: the opener does
+	// not close a home while a use is counted. It fails with seal.ErrSealed
+	// while tb is sealed.
+	OpenHome(ctx context.Context, tb *seal.TenantBarrier) (store HomeKVStore, release func(), err error)
 }
 
 // LocalHomes is the HomeStoreSource of a standalone node. An isolated
@@ -115,8 +117,12 @@ func (h *LocalHomes) EnsureHome(ctx context.Context, tenantID string) error {
 	if tb.IsSealed() {
 		return nil
 	}
-	_, err = h.opener.OpenHome(ctx, tb)
-	return err
+	_, release, err := h.opener.OpenHome(ctx, tb)
+	if err != nil {
+		return err
+	}
+	release()
+	return nil
 }
 
 // HomeStore implements HomeStoreSource. It fails where this node holds no
@@ -150,21 +156,26 @@ type homeHandle struct {
 }
 
 // home returns tenantID's open home store over the barrier the registry
-// holds for it now, opening it when needed.
-func (h *LocalHomes) home(ctx context.Context, tenantID string) (HomeKVStore, error) {
+// holds for it now, opening it when needed, and the release that ends the
+// caller's use of it (the opener keeps the home open until it runs).
+func (h *LocalHomes) home(ctx context.Context, tenantID string) (HomeKVStore, func(), error) {
 	tb, err := h.registry.GetTenant(tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if tb.IsSealed() {
-		return nil, seal.ErrSealed
+		return nil, nil, seal.ErrSealed
 	}
-	store, err := h.opener.OpenHome(ctx, tb)
+	store, release, err := h.opener.OpenHome(ctx, tb)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if release == nil {
+		release = func() {}
 	}
 	if store == nil {
-		return nil, ErrHomeStoreUnguarded
+		release()
+		return nil, nil, ErrHomeStoreUnguarded
 	}
-	return store, nil
+	return store, release, nil
 }
