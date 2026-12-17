@@ -277,13 +277,14 @@ func (s *Server) moduleRPCRouteHandler(b moduleRESTBinding, impl any, md grpc.Me
 		}
 		out, err := md.Handler(impl, r.Context(), dec, nil)
 		if err != nil {
+			// A request that does not fit its rule is classed InvalidArgument
+			// (400); anything else is the method's own refusal, classed by
+			// its gRPC status or its cause.
 			var reqErr *ModuleRESTRequestError
-			if errors.As(err, &reqErr) {
-				writeErrorJSON(w, http.StatusBadRequest, reqErr)
-				return
+			if !errors.As(err, &reqErr) {
+				err = &ModuleMethodCallError{FullMethod: b.FullMethod, Err: err}
 			}
-			callErr := &ModuleMethodCallError{FullMethod: b.FullMethod, Err: err}
-			writeErrorJSON(w, mapHTTPError(callErr), callErr)
+			writeErrorJSON(w, mapHTTPError(err), err)
 			return
 		}
 		msg, ok := out.(proto.Message)
@@ -293,7 +294,7 @@ func (s *Server) moduleRPCRouteHandler(b moduleRESTBinding, impl any, md grpc.Me
 		}
 		payload, err := b.encodeResponse(msg)
 		if err != nil {
-			writeErrorJSON(w, http.StatusInternalServerError, err)
+			writeErrorJSON(w, mapHTTPError(err), err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
