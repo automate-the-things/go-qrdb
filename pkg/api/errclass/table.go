@@ -1563,6 +1563,13 @@ var ceremonyRules = []rule{
 	is(seal.ErrStrategyNotFound, FailedPrecondition),
 	is(seal.ErrPassphraseStrategyNotSoftware, FailedPrecondition),
 	is(seal.ErrGuardedSwapUnsupported, FailedPrecondition),
+	// The barrier's key provider decided not to release this node's key (a
+	// tenant BarrierError carries it): the caller is not entitled to the key
+	// as things stand, and retrying the same request will not change that.
+	is(seal.ErrBarrierKeyRefused, PermissionDenied),
+	// The key provider could not answer; nothing was decided and a later
+	// request may succeed.
+	is(seal.ErrBarrierKeyUnavailable, Unavailable),
 	is(ceremony.ErrCertThumbprintMismatch, PermissionDenied),
 	// An anonymous officer registration after enrollment closed: retrying
 	// will not help; register through an authenticated listener.
