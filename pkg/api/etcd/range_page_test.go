@@ -210,7 +210,6 @@ func TestRange_PageSortsAndBoundsFromMetadata(t *testing.T) {
 	}
 }
 
-
 // valueCountingStorage is a storage whose reads count the MVCC data-entry
 // values they read -- an iterator's Value at a data key, or a Get of one --
 // through the storage or a snapshot of it: the values the store loaded,
@@ -278,7 +277,7 @@ func (it *valueCountingIterator) Value() []byte {
 // the listener loads: a page of L keys out of N, in etcd's default
 // ascending key order, at the current and at a past revision, loads the
 // values of its L keys alone; and a limited count-only Range at a past
-// revision loads none (#2620).
+// revision loads each counted key's value once and no older entry's (#2620).
 func TestRange_PageReadsThePageValuesFromStorage(t *testing.T) {
 	const n, limit = 40, 6
 	stg := &valueCountingStorage{Storage: memory.NewStorage(), values: new(atomic.Int64)}
@@ -319,7 +318,7 @@ func TestRange_PageReadsThePageValuesFromStorage(t *testing.T) {
 	if err != nil || resp.Count != n {
 		t.Fatalf("count-only at %d: %v, count %d; want %d", past, err, resp.GetCount(), n)
 	}
-	if read := stg.values.Load() - before; read != 0 {
-		t.Fatalf("limited count-only Range at a past revision read %d values; want none", read)
+	if read := stg.values.Load() - before; read != n {
+		t.Fatalf("limited count-only Range at a past revision read %d values; want one per key, %d", read, n)
 	}
 }
