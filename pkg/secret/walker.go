@@ -16,6 +16,7 @@ package secret
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -94,14 +95,33 @@ type ReferenceOutcome struct {
 	// State is what became of the reference.
 	State ReferenceState
 
-	// Err is the error recorded for this field when State is ReferenceFailed,
-	// the same error that appears in ProcessResult.Errors. It is nil otherwise.
+	// Err is the error for this field when State is ReferenceFailed, and nil
+	// otherwise. It is safe to log or serialize: an error the walker raises
+	// itself (an *UnresolvableTargetError, *UnwritableTargetError or
+	// *ResolvedReadError) appears as recorded, while a resolver's failure
+	// appears as a *ResolutionFailedError naming only the resolver's scheme,
+	// with neither the reference nor the resolver's own error, which may hold
+	// credential material. The original error stays in ProcessResult.Errors.
 	Err error
 }
 
 // addOutcome appends one field's outcome to the result.
 func (r *ProcessResult) addOutcome(path string, state ReferenceState, err error) {
-	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path, State: state, Err: err})
+	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path, State: state, Err: outcomeError(err)})
+}
+
+// outcomeError returns the per-field diagnostic an outcome carries for err. A
+// resolver failure is reduced to its scheme: the resolver interface places no
+// limit on what its error says, so neither that error nor the reference
+// travels into an outcome a caller may log or serialize. Errors the walker
+// raises itself carry only a path and the walker's own causes, and pass
+// through unchanged.
+func outcomeError(err error) error {
+	var rfe *ResolutionFailedError
+	if errors.As(err, &rfe) {
+		return &ResolutionFailedError{Scheme: rfe.Scheme, Err: errResolverDetailWithheld}
+	}
+	return err
 }
 
 // ProcessorOption is a functional option for ConfigProcessor.

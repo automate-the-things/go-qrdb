@@ -90,9 +90,10 @@ func TestProcess_Outcomes_ResolvedFailedSkipped(t *testing.T) {
 		}
 	}
 
-	// The failing outcome carries its own field's error.
-	if bad := result.Outcomes[1]; !errors.Is(bad.Err, errBrokenBackend) {
-		t.Errorf("failing outcome Err = %v, want %v", bad.Err, errBrokenBackend)
+	// The failing outcome carries its own field's error, reduced to the
+	// failing resolver's scheme.
+	if bad := result.Outcomes[1]; !isWithheldResolverFailure(bad.Err, "broken") {
+		t.Errorf("failing outcome Err = %v, want a broken resolver failure", bad.Err)
 	}
 
 	// The existing fields keep their meaning.
@@ -147,8 +148,8 @@ func TestProcess_Outcomes_PlainStringsAndMaps(t *testing.T) {
 	if o := result.Outcomes[0]; o.Path != "Legacy" || o.State != secret.ReferenceResolved || o.Err != nil {
 		t.Errorf("Outcomes[0] = %+v, want Legacy resolved", o)
 	}
-	if o := result.Outcomes[1]; o.Path != "Extra[api]" || o.State != secret.ReferenceFailed || !errors.Is(o.Err, errBrokenBackend) {
-		t.Errorf("Outcomes[1] = %+v, want Extra[api] failed with %v", o, errBrokenBackend)
+	if o := result.Outcomes[1]; o.Path != "Extra[api]" || o.State != secret.ReferenceFailed || !isWithheldResolverFailure(o.Err, "broken") {
+		t.Errorf("Outcomes[1] = %+v, want Extra[api] failed by the broken resolver", o)
 	}
 	for i, o := range result.Outcomes {
 		if strings.Contains(fmt.Sprintf("%+v", o), vaultPlaintext) {
@@ -246,6 +247,84 @@ func TestProcess_Outcomes_InterfaceHeldReferenceIsSkipped(t *testing.T) {
 		o := result.Outcomes[i]
 		if o.Path != path || o.State != secret.ReferenceSkipped || o.Err != nil {
 			t.Errorf("Outcomes[%d] = %+v, want %q skipped with no Err", i, o, path)
+		}
+	}
+}
+
+// isWithheldResolverFailure reports whether err is the outcome form of a
+// resolver failure: a *ResolutionFailedError naming scheme, with neither the
+// reference nor the resolver's own error.
+func isWithheldResolverFailure(err error, scheme string) bool {
+	var rfe *secret.ResolutionFailedError
+	return errors.As(err, &rfe) && rfe.Scheme == scheme && rfe.Raw == "" &&
+		!errors.Is(err, errBrokenBackend) && !errors.Is(err, errLeakyBackend)
+}
+
+// leakyScheme is claimed by leakyResolver, whose errors quote credential material.
+const leakyScheme = "leaky://"
+
+// leakyCredential is the credential material leakyResolver puts in its error.
+const leakyCredential = "s3cr3t-token-from-post-fetch-validation"
+
+// errLeakyBackend is the error leakyResolver returns: it quotes the credential.
+var errLeakyBackend = errors.New("validation rejected fetched value " + leakyCredential)
+
+// leakyResolver fails every reference with an error that contains credential material.
+type leakyResolver struct{}
+
+func (leakyResolver) Scheme() string { return "leaky" }
+
+func (leakyResolver) CanResolve(raw string) bool { return strings.HasPrefix(raw, leakyScheme) }
+
+func (leakyResolver) Resolve(context.Context, string) (*secret.SecretValue, error) {
+	return nil, errLeakyBackend
+}
+
+func TestProcess_Outcomes_WithholdResolverErrors(t *testing.T) {
+	type config struct {
+		Protected *secret.SecretValue
+		Legacy    string
+		Extra     map[string]string
+	}
+	reg := secret.NewResolverRegistry()
+	reg.Register(leakyResolver{})
+	cfg := &config{
+		Protected: &secret.SecretValue{Raw: leakyScheme + "protected"},
+		Legacy:    leakyScheme + "legacy",
+		Extra:     map[string]string{"api": leakyScheme + "api"},
+	}
+
+	result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("err = %v, want ErrUnresolvedSecretURI", err)
+	}
+
+	// The legacy Errors slice keeps the original resolver errors.
+	if len(result.Errors) != 3 {
+		t.Fatalf("Errors = %v, want 3", result.Errors)
+	}
+	for i, e := range result.Errors {
+		var rfe *secret.ResolutionFailedError
+		if !errors.As(e, &rfe) || !errors.Is(e, errLeakyBackend) || rfe.Raw == "" {
+			t.Errorf("Errors[%d] = %v, want the original ResolutionFailedError with its reference and cause", i, e)
+		}
+	}
+
+	// Each outcome carries a sanitized diagnostic for its own field.
+	if len(result.Outcomes) != 3 {
+		t.Fatalf("Outcomes = %+v, want 3", result.Outcomes)
+	}
+	for i, o := range result.Outcomes {
+		if o.State != secret.ReferenceFailed {
+			t.Errorf("Outcomes[%d] state = %v, want ReferenceFailed", i, o.State)
+		}
+		var rfe *secret.ResolutionFailedError
+		if !errors.As(o.Err, &rfe) || rfe.Scheme != "leaky" || rfe.Raw != "" || errors.Is(o.Err, errLeakyBackend) {
+			t.Errorf("Outcomes[%d].Err = %#v, want a leaky ResolutionFailedError without reference or cause", i, o.Err)
+		}
+		rendered := fmt.Sprintf("%+v %#v %s", o, o, o.Err.Error())
+		if strings.Contains(rendered, leakyCredential) || strings.Contains(rendered, leakyScheme) {
+			t.Errorf("Outcomes[%d] discloses resolver detail: %s", i, rendered)
 		}
 	}
 }
