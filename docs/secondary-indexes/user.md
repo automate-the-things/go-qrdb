@@ -155,6 +155,12 @@ without `--numeric`, so it compares text. Run `index create` for it again with
 from the stored records. An index the DAO
 registers from a tag switches to numeric terms by itself.
 
+**A lookup of `a` also returns records holding `a:b`, or a text range is off
+at its edges.** The text index was built before entries were stored in value
+order. Run `index create` for it again once every node in the group runs a
+release with the `index-key-order` cluster feature: the index is rebuilt from
+its records in value order. No record changes.
+
 **A numeric scan fails with an invalid bound.** A bound on a numeric index must
 be a number. `NaN` has no place in the order, so it is refused rather than
 treated as empty, and records holding `NaN` are never in the index.

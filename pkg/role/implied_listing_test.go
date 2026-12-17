@@ -19,52 +19,14 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-func heldBy(perms ...permission.Permission) func(permission.Permission) bool {
-	set := make(map[permission.Permission]struct{}, len(perms))
-	for _, p := range perms {
-		set[p] = struct{}{}
-	}
-	return func(p permission.Permission) bool { return permission.Granted(set, p) }
-}
-
-// users:create implies admin:capabilities, and nothing else implies
-// anything: the grant is one-way and confined to that one permission.
-func TestImpliedGrants(t *testing.T) {
-	if got := ImpliedGrants(heldBy(permission.UsersCreate)); !slices.Equal(got, []permission.Permission{permission.AdminCapabilities}) {
-		t.Fatalf("users:create implies %v; want [admin:capabilities]", got)
-	}
-	if got := ImpliedGrants(heldBy(permission.Permission("users:*"))); !slices.Equal(got, []permission.Permission{permission.AdminCapabilities}) {
-		t.Fatalf("users:* implies %v; want [admin:capabilities]", got)
-	}
-	for _, held := range [][]permission.Permission{
-		nil,
-		{permission.AdminCapabilities},
-		{permission.UsersCreate, permission.AdminCapabilities},
-		{permission.UsersRead, permission.UsersDelete, permission.AdminStatus},
-	} {
-		if got := ImpliedGrants(heldBy(held...)); got != nil {
-			t.Fatalf("%v implies %v; want nothing", held, got)
-		}
-	}
-}
-
-// The returned slice is the caller's: changing it does not change what the
-// next call grants.
-func TestImpliedGrants_ReturnsAFreshSlice(t *testing.T) {
-	got := ImpliedGrants(heldBy(permission.UsersCreate))
-	got[0] = permission.Permission("*:*")
-	if again := ImpliedGrants(heldBy(permission.UsersCreate)); !slices.Equal(again, []permission.Permission{permission.AdminCapabilities}) {
-		t.Fatalf("after the caller changed its slice, users:create implies %v", again)
-	}
-}
-
 // The effective-permissions listing shows the implied grant Authorize
-// extends, so a users:create provisioner sees it may read the capability
-// report.
+// extends (internal/impliedgrant), so a users:create provisioner sees it may
+// read the capability report.
 func TestEffectivePermissions_ListsImpliedGrants(t *testing.T) {
 	svc := &tenantRoutedResolver{grants: map[string]map[string][]permission.Permission{
 		"acme": {"prov": {permission.UsersCreate}, "reader": {permission.UsersRead}},
@@ -91,5 +53,35 @@ func TestEffectivePermissions_ListsImpliedGrants(t *testing.T) {
 	}
 	if !slices.ContainsFunc(listed, func(p PermissionInfo) bool { return p.Name == string(permission.AdminCapabilities) }) {
 		t.Fatalf("ListOwnPermissions for users:create = %v; want admin:capabilities listed", listed)
+	}
+}
+
+// A caller holding the provisioner role only through a RoleBinding in its
+// own tenant lists what Authorize grants it: users:create and the
+// admin:capabilities it implies (docs/SPEC.md rbac-list-own-permissions). A
+// binding in another tenant is not resolved in the caller's own listing.
+func TestListOwnPermissions_ResolvesOwnTenantBindings(t *testing.T) {
+	svc := &tenantRoutedResolver{grants: map[string]map[string][]permission.Permission{
+		"acme":  {"prov": {permission.UsersCreate}},
+		"other": {"reader": {permission.UsersRead}},
+	}}
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject:  "alice",
+		TenantID: "acme",
+		RoleBindings: []auth.RoleBinding{
+			{RoleID: "prov", TenantID: "acme"},
+			{RoleID: "reader", TenantID: "other"},
+		},
+	})
+	listed, err := ListOwnPermissions(ctx, svc, false)
+	if err != nil {
+		t.Fatalf("ListOwnPermissions: %v", err)
+	}
+	got := make([]string, len(listed))
+	for i, p := range listed {
+		got[i] = p.Name
+	}
+	if want := []string{string(permission.AdminCapabilities), string(permission.UsersCreate)}; !slices.Equal(got, want) {
+		t.Fatalf("binding-only provisioner lists %v; want %v", got, want)
 	}
 }
