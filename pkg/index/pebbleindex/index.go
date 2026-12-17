@@ -78,12 +78,16 @@ type iterSource interface {
 }
 
 func init() {
-	indexbatch.Register(func(idx index.Index, b *pebble.Batch) (index.Index, bool) {
+	indexbatch.Register(func(idx index.Index, b indexbatch.Batch) (index.Index, bool) {
 		p, ok := idx.(*Index)
 		if !ok {
 			return nil, false
 		}
-		return p.bound(b), true
+		pb, ok := b.(*pebble.Batch)
+		if !ok || pb == nil {
+			return nil, false
+		}
+		return p.bound(pb), true
 	})
 }
 
