@@ -70,6 +70,14 @@ older binary reads, and no data key is created. Reads accept both formats at
 all times, so a version an earlier rotation kept in plaintext stays readable
 after activation. A service `ForTenant` derives shares its parent's gate.
 
+The same gate activates the credential lifecycle (`pkg/credentials/softdelete.go`):
+until it reports true, `SoftDeleteCredential`, `UndeleteCredential`,
+`DestroyCredentialVersions` and `SetCredentialMetadata` write nothing and return
+`*LifecycleInactiveError` (matched by `ErrLifecycleInactive`), because a member
+that does not read the sealed format does not read lifecycle metadata either.
+These operations, and `DescribeCredential`, also require the `barrier` strategy;
+under `manual` they return `ErrStrategyNotSupported`.
+
 Its
 `CredentialRotateDue(ctx, now)` carries out every due policy in the system
 store and in each unsealed tenant's store; it is not a wire operation.
