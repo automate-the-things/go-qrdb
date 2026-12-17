@@ -42,6 +42,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -470,11 +471,10 @@ func TestEtcd_RangeBounds(t *testing.T) {
 	defer cancel()
 
 	zeroKey := "\x00zero"
-	// The longest key of 0xff bytes a client of this database can write.
-	// etcd-test is a dedicated raft database: its shard is its keyspace, so
-	// the listener adds no namespace prefix and a client key may take all
-	// of protocol.MaxClientKeyLength.
-	const namespacePrefix = ""
+	// The longest key of 0xff bytes a client of this database can write:
+	// the listener stores a key under the database's namespace, which takes
+	// its share of protocol.MaxClientKeyLength.
+	namespacePrefix := tenant.ComposeNamespace(adminTenant, "etcd-test")
 	longest := strings.Repeat("\xff", protocol.MaxClientKeyLength-len(namespacePrefix))
 	tooLong := longest + "\xff"
 	_, err := cli.Put(ctx, tooLong, "v")
