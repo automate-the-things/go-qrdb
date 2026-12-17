@@ -1,0 +1,224 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package placementpolicy
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+)
+
+// NodeAttributeSource returns a node's attested attributes: the values a
+// selector policy matches and its spread keys name. go-qrdb appraises
+// nothing; the source is the composer's (go-xkms), and it answers for the
+// node by its member identity, never by what the node says about itself.
+type NodeAttributeSource interface {
+	// NodeAttributes returns the attested attributes of the node whose member
+	// identity is identity. An error refuses the node.
+	NodeAttributes(ctx context.Context, identity string) (map[string]string, error)
+}
+
+// NodeAdmission appraises whether a node may serve a tenant now: the
+// attestation a policy with RequireAttestation needs, and, when it is set,
+// the answer for every tenant group. go-xkms implements it.
+type NodeAdmission interface {
+	// AdmitNode returns nil when the node whose member identity is identity
+	// may serve tenantID. Any error refuses the node.
+	AdmitNode(ctx context.Context, tenantID, identity string) error
+}
+
+// PolicySource returns a tenant's current policy; *Book is one.
+type PolicySource interface {
+	// Current returns tenant's policy and true, or false when it has none.
+	Current(ctx context.Context, tenant string) (Policy, bool, error)
+}
+
+// Member is the node a placement step would give a tenant's replica, a key
+// or an init statement.
+type Member struct {
+	// Identity is the member identity committed for the node
+	// (service.ResolveMemberIdentity); a policy names identities only.
+	Identity string
+	// Address is the node's Raft address. It names the node in a refusal and
+	// never decides one: an address can be given to another machine.
+	Address string
+	// Reported is what the node states about itself (its configuration, its
+	// join request). Admit never reads it: only the NodeAttributeSource's
+	// attested attributes match a selector.
+	Reported map[string]string
+}
+
+// name is how a refusal names the member.
+func (m Member) name() string {
+	if m.Identity != "" {
+		return m.Identity
+	}
+	return m.Address
+}
+
+// RefusalReason says why a node may not serve a tenant. The values are
+// stable: they reach the caller in the error text.
+type RefusalReason string
+
+// The reasons Admit refuses a node.
+const (
+	// ReasonNoIdentity: the node has no member identity, and a policy names
+	// identities only.
+	ReasonNoIdentity RefusalReason = "node has no member identity"
+	// ReasonPolicyUnreadable: the tenant's policy record could not be read.
+	ReasonPolicyUnreadable RefusalReason = "placement policy could not be read"
+	// ReasonNotInSet: the node is not in the policy's named set.
+	ReasonNotInSet RefusalReason = "node is not in the tenant's serving set"
+	// ReasonNoAttributeSource: the policy has a selector and the node has no
+	// NodeAttributeSource to match it against.
+	ReasonNoAttributeSource RefusalReason = "no NodeAttributeSource is set to match the selector"
+	// ReasonAttributeSourceFailed: the NodeAttributeSource returned an error.
+	ReasonAttributeSourceFailed RefusalReason = "NodeAttributeSource failed"
+	// ReasonSelectorMismatch: an attested attribute does not hold the
+	// selector's value.
+	ReasonSelectorMismatch RefusalReason = "attested attributes do not match the selector"
+	// ReasonSpreadKeyMissing: the node has no attested value for a spread
+	// key, so it belongs to no spread domain.
+	ReasonSpreadKeyMissing RefusalReason = "attested attributes lack a spread key"
+	// ReasonNoAdmission: the policy requires attestation and no
+	// NodeAdmission is set.
+	ReasonNoAdmission RefusalReason = "policy requires attestation and no NodeAdmission is set"
+	// ReasonAdmissionRefused: the NodeAdmission refused the node or failed.
+	ReasonAdmissionRefused RefusalReason = "NodeAdmission refused the node"
+)
+
+// ErrNodeRefused is matched (errors.Is) by every *NodeRefusedError.
+var ErrNodeRefused = errors.New("placementpolicy: node refused")
+
+// NodeRefusedError is Admit's refusal: the tenant, the node and why.
+type NodeRefusedError struct {
+	Tenant string
+	// Node is the member identity, or the Raft address of a node with none.
+	Node   string
+	Reason RefusalReason
+	// Detail names the attribute a selector or spread refusal is about.
+	Detail string
+	// Err is the seam's or the store's error, when there is one.
+	Err error
+}
+
+func (e *NodeRefusedError) Error() string {
+	msg := "placementpolicy: node " + e.Node + " may not serve tenant " + e.Tenant + ": " + string(e.Reason)
+	if e.Detail != "" {
+		msg += " (" + e.Detail + ")"
+	}
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *NodeRefusedError) Unwrap() error { return e.Err }
+
+// Is matches ErrNodeRefused.
+func (e *NodeRefusedError) Is(target error) bool { return target == ErrNodeRefused }
+
+// Evaluator answers whether a node may serve a tenant: the one function every
+// path that gives a node a replica, a key or an init statement asks.
+type Evaluator struct {
+	policies   PolicySource
+	attributes NodeAttributeSource
+	admission  NodeAdmission
+}
+
+// NewEvaluator returns an Evaluator over the tenants' policies. attributes
+// and admission are the composer's seams; nil is a seam not set, which
+// refuses every node a policy needs it for.
+func NewEvaluator(policies PolicySource, attributes NodeAttributeSource, admission NodeAdmission) *Evaluator {
+	return &Evaluator{policies: policies, attributes: attributes, admission: admission}
+}
+
+// AttributeSource returns the NodeAttributeSource the evaluator asks, nil when
+// none is set.
+func (e *Evaluator) AttributeSource() NodeAttributeSource { return e.attributes }
+
+// Admission returns the NodeAdmission the evaluator asks, nil when none is set.
+func (e *Evaluator) Admission() NodeAdmission { return e.admission }
+
+// Admit returns nil when member may serve tenantID, and a *NodeRefusedError
+// when it may not. A tenant with no policy keeps today's placement, on nodes
+// the NodeAdmission admits when that seam is set. A tenant with a policy is
+// served by a node in its named set, or whose attested attributes match its
+// selector and hold every spread key; with RequireAttestation, only while the
+// NodeAdmission admits it. A seam that is missing where the policy needs it,
+// or that errors, refuses: go-qrdb appraises nothing itself.
+func (e *Evaluator) Admit(ctx context.Context, tenantID string, member Member) error {
+	refuse := func(reason RefusalReason, detail string, err error) error {
+		return &NodeRefusedError{Tenant: tenantID, Node: member.name(), Reason: reason, Detail: detail, Err: err}
+	}
+	if member.Identity == "" {
+		return refuse(ReasonNoIdentity, "", nil)
+	}
+	var (
+		p     Policy
+		found bool
+	)
+	if e.policies != nil {
+		var err error
+		if p, found, err = e.policies.Current(ctx, tenantID); err != nil {
+			return refuse(ReasonPolicyUnreadable, "", err)
+		}
+	}
+	if found {
+		if err := e.admitByPolicy(ctx, p, member.Identity, refuse); err != nil {
+			return err
+		}
+	}
+	if e.admission == nil {
+		if found && p.RequireAttestation {
+			return refuse(ReasonNoAdmission, "", nil)
+		}
+		return nil
+	}
+	if err := e.admission.AdmitNode(ctx, tenantID, member.Identity); err != nil {
+		return refuse(ReasonAdmissionRefused, "", err)
+	}
+	return nil
+}
+
+// admitByPolicy checks the named set or, a verified policy having exactly one
+// of the two, the selector and spread keys.
+func (e *Evaluator) admitByPolicy(ctx context.Context, p Policy, identity string, refuse func(RefusalReason, string, error) error) error {
+	if len(p.Nodes) > 0 {
+		if !slices.Contains(p.Nodes, identity) {
+			return refuse(ReasonNotInSet, "", nil)
+		}
+		return nil
+	}
+	if e.attributes == nil {
+		return refuse(ReasonNoAttributeSource, "", nil)
+	}
+	attested, err := e.attributes.NodeAttributes(ctx, identity)
+	if err != nil {
+		return refuse(ReasonAttributeSourceFailed, "", err)
+	}
+	for _, key := range slices.Sorted(maps.Keys(p.Selector)) {
+		if got, ok := attested[key]; !ok || got != p.Selector[key] {
+			return refuse(ReasonSelectorMismatch, key, nil)
+		}
+	}
+	for _, key := range p.Spread {
+		if attested[key] == "" {
+			return refuse(ReasonSpreadKeyMissing, key, nil)
+		}
+	}
+	return nil
+}
