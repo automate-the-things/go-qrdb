@@ -167,8 +167,9 @@ func WithNodeAdmission(a placementpolicy.NodeAdmission) ServerOption {
 }
 
 // PlacementEvaluator returns the evaluator every placement path asks whether
-// a node may serve a tenant, over policies and the WithNodeAttributeSource and
-// WithNodeAdmission seams these options carry.
-func (c CryptoOptions) PlacementEvaluator(policies placementpolicy.PolicySource) *placementpolicy.Evaluator {
-	return placementpolicy.NewEvaluator(policies, c.NodeAttributeSource, c.NodeAdmission)
+// a node may serve a tenant, over policies -- each verified against trust
+// before it is used -- and the WithNodeAttributeSource and WithNodeAdmission
+// seams these options carry.
+func (c CryptoOptions) PlacementEvaluator(policies placementpolicy.PolicySource, trust placementpolicy.TrustSource) *placementpolicy.Evaluator {
+	return placementpolicy.NewEvaluator(policies, trust, c.NodeAttributeSource, c.NodeAdmission)
 }

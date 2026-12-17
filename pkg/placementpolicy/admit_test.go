@@ -16,15 +16,45 @@ package placementpolicy
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
-// policyMap is a PolicySource over fixed policies.
+// policyMap is a PolicySource over fixed policies and, for them, the
+// TrustSource they verify against.
 type policyMap struct {
 	policies map[string]Policy
 	err      error
+	trust    Trust
+	trustErr error
 }
+
+func (m policyMap) PolicyTrust(_ context.Context, _ string) (Trust, error) {
+	return m.trust, m.trustErr
+}
+
+// evaluator is NewEvaluator over src as both the policy and the trust source.
+func evaluator(src policyMap, attributes NodeAttributeSource, admission NodeAdmission) *Evaluator {
+	return NewEvaluator(src, src, attributes, admission)
+}
+
+// acmeAdmin is tenant acme's pending first admin, the signer of every epoch-1
+// policy acmePolicy returns.
+var acmeAdmin = sync.OnceValue(func() *ecdsa.PrivateKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return k
+})
 
 func (m policyMap) Current(_ context.Context, tenant string) (Policy, bool, error) {
 	if m.err != nil {
@@ -67,10 +97,26 @@ func (a *admitSet) AdmitNode(_ context.Context, _, identity string) error {
 	return nil
 }
 
+// acmePolicy returns p as tenant acme's epoch-1 policy, signed by acmeAdmin,
+// and the trust it verifies against.
 func acmePolicy(p Policy) policyMap {
 	p.Tenant = "acme"
 	p.Epoch = 1
-	return policyMap{policies: map[string]Policy{"acme": p}}
+	p.IssuedAt = testNow.Unix()
+	signed, err := Sign(acmeAdmin(), p)
+	if err != nil {
+		panic(err)
+	}
+	return policyMap{policies: map[string]Policy{"acme": signed}, trust: acmeTrust()}
+}
+
+// acmeTrust is tenant acme's anchors: acmeAdmin as the first admin.
+func acmeTrust() Trust {
+	tp, err := user.PublicKeySPKIThumbprint(acmeAdmin().Public())
+	if err != nil {
+		panic(err)
+	}
+	return trust(tp, nil, nil)
 }
 
 // wantRefused fails unless err is a *NodeRefusedError for tenant acme and
@@ -92,7 +138,7 @@ func wantRefused(t *testing.T, err error, node string, reason RefusalReason) *No
 
 func TestAdmit_NamedSet(t *testing.T) {
 	ctx := context.Background()
-	e := NewEvaluator(acmePolicy(Policy{Nodes: []string{"spki:a", "spki:b"}}), nil, nil)
+	e := evaluator(acmePolicy(Policy{Nodes: []string{"spki:a", "spki:b"}}), nil, nil)
 
 	if err := e.Admit(ctx, "acme", Member{Identity: "spki:a", Address: "10.0.0.1:7000"}); err != nil {
 		t.Fatalf("Admit(named member) = %v", err)
@@ -116,16 +162,16 @@ func TestAdmit_NoIdentityNeededWithoutPolicyOrAdmission(t *testing.T) {
 	ctx := context.Background()
 	anonymous := Member{Address: "10.0.0.1:7000"}
 
-	e := NewEvaluator(policyMap{}, nil, nil)
+	e := evaluator(policyMap{}, nil, nil)
 	if err := e.Admit(ctx, "acme", anonymous); err != nil {
 		t.Fatalf("Admit(no policy, no admission, no identity) = %v", err)
 	}
 
-	withPolicy := NewEvaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}}), nil, nil)
+	withPolicy := evaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}}), nil, nil)
 	wantRefused(t, withPolicy.Admit(ctx, "acme", anonymous), "10.0.0.1:7000", ReasonNoIdentity)
 
 	admission := &admitSet{admitted: map[string]bool{"spki:a": true}}
-	withAdmission := NewEvaluator(policyMap{}, nil, admission)
+	withAdmission := evaluator(policyMap{}, nil, admission)
 	wantRefused(t, withAdmission.Admit(ctx, "acme", anonymous), "10.0.0.1:7000", ReasonNoIdentity)
 	if admission.asked != 0 {
 		t.Fatalf("NodeAdmission asked %d times for a member with no identity", admission.asked)
@@ -138,14 +184,86 @@ func TestAdmit_NoIdentityNeededWithoutPolicyOrAdmission(t *testing.T) {
 func TestAdmit_NoPolicySourceRefuses(t *testing.T) {
 	ctx := context.Background()
 	for _, e := range []*Evaluator{
-		NewEvaluator(nil, nil, nil),
-		NewEvaluator(nil, &attributeMap{}, &admitSet{admitted: map[string]bool{"spki:a": true}}),
+		NewEvaluator(nil, policyMap{}, nil, nil),
+		NewEvaluator(nil, policyMap{}, &attributeMap{}, &admitSet{admitted: map[string]bool{"spki:a": true}}),
 	} {
 		r := wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnreadable)
 		if !errors.Is(r, ErrNoPolicySource) {
 			t.Fatalf("refusal %v does not carry ErrNoPolicySource", r)
 		}
 		wantRefused(t, e.Admit(ctx, "acme", Member{Address: "10.0.0.1:7000"}), "10.0.0.1:7000", ReasonPolicyUnreadable)
+	}
+}
+
+// TestAdmit_StoredPolicyVerified pins that the evaluator uses a stored policy
+// only once it verifies against the tenant's trust: a corrupted or
+// overwritten record -- tampered after signing, signed by another key, with
+// an algorithm the cluster does not allow, or another tenant's -- refuses
+// every node instead of altering the serving set or dropping the attestation
+// requirement (#2622).
+func TestAdmit_StoredPolicyVerified(t *testing.T) {
+	ctx := context.Background()
+	member := Member{Identity: "spki:z"}
+	good := acmePolicy(Policy{Nodes: []string{"spki:a"}, RequireAttestation: true})
+	stored := func(mutate func(*Policy)) policyMap {
+		p := good.policies["acme"]
+		p.Nodes = slices.Clone(p.Nodes)
+		mutate(&p)
+		return policyMap{policies: map[string]Policy{"acme": p}, trust: good.trust}
+	}
+	admitAll := &admitSet{admitted: map[string]bool{"spki:a": true, "spki:z": true}}
+
+	cases := map[string]struct {
+		src    policyMap
+		reason barrierinit.Reason
+	}{
+		"node added after signing": {stored(func(p *Policy) { p.Nodes = append(p.Nodes, "spki:z") }), barrierinit.ReasonBadSignature},
+		"attestation dropped":      {stored(func(p *Policy) { p.Nodes, p.RequireAttestation = []string{"spki:z"}, false }), barrierinit.ReasonBadSignature},
+		"another tenant's record":  {stored(func(p *Policy) { p.Tenant = "globex" }), barrierinit.ReasonMalformed},
+		"algorithm the cluster disallows": {func() policyMap {
+			m := stored(func(*Policy) {})
+			m.trust.Algorithms = []Algorithm{AlgorithmEd25519}
+			return m
+		}(), ReasonAlgorithmRefused},
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := Sign(other, Policy{Tenant: "acme", Epoch: 1, IssuedAt: testNow.Unix(), Nodes: []string{"spki:z"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases["signed by another key"] = struct {
+		src    policyMap
+		reason barrierinit.Reason
+	}{policyMap{policies: map[string]Policy{"acme": foreign}, trust: good.trust}, barrierinit.ReasonWrongSigner}
+
+	for name, c := range cases {
+		r := wantRefused(t, evaluator(c.src, nil, admitAll).Admit(ctx, "acme", member), "spki:z", ReasonPolicyUnverified)
+		var pe *PolicyError
+		if !errors.As(r, &pe) || pe.Reason != c.reason {
+			t.Fatalf("%s: refusal %v, want policy reason %q", name, r, c.reason)
+		}
+	}
+
+	// The trust cannot be resolved, or no trust source is set.
+	outage := errors.New("tenant record unavailable")
+	broken := good
+	broken.trustErr = outage
+	if r := wantRefused(t, evaluator(broken, nil, admitAll).Admit(ctx, "acme", member), "spki:z", ReasonPolicyUnverified); !errors.Is(r, outage) {
+		t.Fatalf("refusal %v does not carry the trust error", r)
+	}
+	if r := wantRefused(t, NewEvaluator(good, nil, nil, admitAll).Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnverified); !errors.Is(r, ErrNoTrustSource) {
+		t.Fatalf("refusal %v does not carry ErrNoTrustSource", r)
+	}
+	// A tenant with no stored policy needs no trust.
+	if err := NewEvaluator(policyMap{}, nil, nil, nil).Admit(ctx, "acme", member); err != nil {
+		t.Fatalf("Admit(no policy, no trust source) = %v", err)
+	}
+	// The untouched record admits its node.
+	if err := evaluator(good, nil, admitAll).Admit(ctx, "acme", Member{Identity: "spki:a"}); err != nil {
+		t.Fatalf("Admit(verified policy) = %v", err)
 	}
 }
 
@@ -156,7 +274,7 @@ func TestAdmit_Selector(t *testing.T) {
 		"spki:us":  {"region": "us", "tier": "gold"},
 		"spki:eu2": {"region": "eu"},
 	}}
-	e := NewEvaluator(acmePolicy(Policy{Selector: map[string]string{"region": "eu", "tier": "gold"}}), attrs, nil)
+	e := evaluator(acmePolicy(Policy{Selector: map[string]string{"region": "eu", "tier": "gold"}}), attrs, nil)
 
 	if err := e.Admit(ctx, "acme", Member{Identity: "spki:eu"}); err != nil {
 		t.Fatalf("Admit(matching node) = %v", err)
@@ -177,7 +295,7 @@ func TestAdmit_SpreadKeys(t *testing.T) {
 		"spki:nozone": {"region": "eu", "rack": "r2"},
 		"spki:blank":  {"region": "eu", "zone": "", "rack": "r3"},
 	}}
-	e := NewEvaluator(acmePolicy(Policy{
+	e := evaluator(acmePolicy(Policy{
 		Selector: map[string]string{"region": "eu"},
 		Spread:   []string{"zone", "rack"},
 	}), attrs, nil)
@@ -196,14 +314,14 @@ func TestAdmit_MissingSeamRefuses(t *testing.T) {
 	ctx := context.Background()
 	member := Member{Identity: "spki:a"}
 
-	selector := NewEvaluator(acmePolicy(Policy{Selector: map[string]string{"region": "eu"}}), nil, &admitSet{admitted: map[string]bool{"spki:a": true}})
+	selector := evaluator(acmePolicy(Policy{Selector: map[string]string{"region": "eu"}}), nil, &admitSet{admitted: map[string]bool{"spki:a": true}})
 	wantRefused(t, selector.Admit(ctx, "acme", member), "spki:a", ReasonNoAttributeSource)
 
-	attested := NewEvaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}, RequireAttestation: true}), nil, nil)
+	attested := evaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}, RequireAttestation: true}), nil, nil)
 	wantRefused(t, attested.Admit(ctx, "acme", member), "spki:a", ReasonNoAdmission)
 
 	// Neither seam is needed by a named set without attestation.
-	plain := NewEvaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}}), nil, nil)
+	plain := evaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}}), nil, nil)
 	if err := plain.Admit(ctx, "acme", member); err != nil {
 		t.Fatalf("Admit(named set, no seams) = %v", err)
 	}
@@ -215,28 +333,28 @@ func TestAdmit_SeamErrorRefuses(t *testing.T) {
 	outage := errors.New("attestation service unavailable")
 
 	attrs := &attributeMap{err: outage}
-	e := NewEvaluator(acmePolicy(Policy{Selector: map[string]string{"region": "eu"}}), attrs, nil)
+	e := evaluator(acmePolicy(Policy{Selector: map[string]string{"region": "eu"}}), attrs, nil)
 	if r := wantRefused(t, e.Admit(ctx, "acme", member), "spki:a", ReasonAttributeSourceFailed); !errors.Is(r, outage) {
 		t.Fatalf("refusal %v does not carry the source's error", r)
 	}
 
 	admission := &admitSet{err: outage}
-	e = NewEvaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}, RequireAttestation: true}), nil, admission)
+	e = evaluator(acmePolicy(Policy{Nodes: []string{"spki:a"}, RequireAttestation: true}), nil, admission)
 	if r := wantRefused(t, e.Admit(ctx, "acme", member), "spki:a", ReasonAdmissionRefused); !errors.Is(r, outage) {
 		t.Fatalf("refusal %v does not carry the admission's error", r)
 	}
 
 	// With the seam set, it answers for a tenant with no policy too.
-	e = NewEvaluator(policyMap{}, nil, admission)
+	e = evaluator(policyMap{}, nil, admission)
 	wantRefused(t, e.Admit(ctx, "acme", member), "spki:a", ReasonAdmissionRefused)
-	e = NewEvaluator(policyMap{}, nil, &admitSet{admitted: map[string]bool{"spki:a": true}})
+	e = evaluator(policyMap{}, nil, &admitSet{admitted: map[string]bool{"spki:a": true}})
 	if err := e.Admit(ctx, "acme", member); err != nil {
 		t.Fatalf("Admit(no policy, admitted node) = %v", err)
 	}
 
 	// A policy that cannot be read refuses.
 	unreadable := errors.New("system shard unavailable")
-	e = NewEvaluator(policyMap{err: unreadable}, nil, nil)
+	e = evaluator(policyMap{err: unreadable}, nil, nil)
 	if r := wantRefused(t, e.Admit(ctx, "acme", member), "spki:a", ReasonPolicyUnreadable); !errors.Is(r, unreadable) {
 		t.Fatalf("refusal %v does not carry the store's error", r)
 	}
@@ -245,7 +363,7 @@ func TestAdmit_SeamErrorRefuses(t *testing.T) {
 func TestAdmit_NodeReportedAttributeIgnored(t *testing.T) {
 	ctx := context.Background()
 	attrs := &attributeMap{attrs: map[string]map[string]string{"spki:a": {"region": "us"}}}
-	e := NewEvaluator(acmePolicy(Policy{Selector: map[string]string{"region": "eu"}}), attrs, nil)
+	e := evaluator(acmePolicy(Policy{Selector: map[string]string{"region": "eu"}}), attrs, nil)
 
 	// The node says it is in eu; its attested attributes say us.
 	claim := Member{Identity: "spki:a", Reported: map[string]string{"region": "eu"}}

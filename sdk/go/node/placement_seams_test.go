@@ -16,20 +16,51 @@ package node
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
-// fixedPolicy is a PolicySource holding one tenant's policy.
-type fixedPolicy struct{ p placementpolicy.Policy }
+// fixedPolicy is a PolicySource holding one tenant's policy, and the
+// TrustSource it verifies against.
+type fixedPolicy struct {
+	p     placementpolicy.Policy
+	trust placementpolicy.Trust
+}
 
 func (f fixedPolicy) Current(_ context.Context, tenant string) (placementpolicy.Policy, bool, error) {
 	return f.p, tenant == f.p.Tenant, nil
+}
+
+func (f fixedPolicy) PolicyTrust(context.Context, string) (placementpolicy.Trust, error) {
+	return f.trust, nil
+}
+
+// signedPolicy returns p as tenant acme's epoch-1 policy signed by a fresh
+// first admin, with the trust that verifies it.
+func signedPolicy(t *testing.T, p placementpolicy.Policy) fixedPolicy {
+	t.Helper()
+	admin, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tp, err := user.PublicKeySPKIThumbprint(admin.Public())
+	require.NoError(t, err)
+	p.Tenant, p.Epoch, p.IssuedAt = "acme", 1, time.Now().Unix()
+	p, err = placementpolicy.Sign(admin, p)
+	require.NoError(t, err)
+	return fixedPolicy{p: p, trust: placementpolicy.Trust{
+		Anchors:    barrierinit.Anchors{FirstAdmin: tp, At: time.Now()},
+		Algorithms: placementpolicy.DefaultAlgorithms(),
+	}}
 }
 
 // xkmsAttributes stands in for go-xkms's attested attribute source.
@@ -63,9 +94,8 @@ func TestNode_PlacementSeamsReachTheEvaluator(t *testing.T) {
 	require.Same(t, attrs, resolved.NodeAttributeSource)
 	require.Same(t, admission, resolved.NodeAdmission)
 
-	e := resolved.PlacementEvaluator(fixedPolicy{placementpolicy.Policy{
-		Tenant: "acme", Epoch: 1, Selector: map[string]string{"region": "eu"}, RequireAttestation: true,
-	}})
+	src := signedPolicy(t, placementpolicy.Policy{Selector: map[string]string{"region": "eu"}, RequireAttestation: true})
+	e := resolved.PlacementEvaluator(src, src)
 	require.Same(t, attrs, e.AttributeSource())
 	require.Same(t, admission, e.Admission())
 
@@ -78,9 +108,8 @@ func TestNode_PlacementSeamsReachTheEvaluator(t *testing.T) {
 	require.Equal(t, []string{"acme/spki:a", "acme/spki:b"}, admission.asked, "the admission seam was not asked")
 
 	// With neither option set, the evaluator has no seam: the policy refuses.
-	bare := server.ResolveCryptoOptions(mergeSeamOptions(nodeOptions{}, nil)...).PlacementEvaluator(fixedPolicy{placementpolicy.Policy{
-		Tenant: "acme", Epoch: 1, Selector: map[string]string{"region": "eu"},
-	}})
+	plain := signedPolicy(t, placementpolicy.Policy{Selector: map[string]string{"region": "eu"}})
+	bare := server.ResolveCryptoOptions(mergeSeamOptions(nodeOptions{}, nil)...).PlacementEvaluator(plain, plain)
 	require.Nil(t, bare.AttributeSource())
 	require.Nil(t, bare.Admission())
 	require.ErrorIs(t, bare.Admit(ctx, "acme", placementpolicy.Member{Identity: "spki:a"}), placementpolicy.ErrNodeRefused)
