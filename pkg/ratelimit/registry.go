@@ -15,6 +15,7 @@
 package ratelimit
 
 import (
+	"math"
 	"strings"
 	"sync"
 
@@ -54,6 +55,13 @@ type Registry struct {
 	methods  map[string]Policy
 }
 
+// valid reports whether p can be enforced: a finite positive refill rate and
+// a positive burst. A NaN rate fails every comparison, so it is refused by
+// name: a token bucket refilled by NaN never refuses a call (#2612).
+func (p Policy) valid() bool {
+	return p.RatePerSecond > 0 && !math.IsInf(p.RatePerSecond, 0) && p.Burst > 0
+}
+
 // NewRegistry returns an empty policy registry: no permission is throttled
 // until Register is called.
 func NewRegistry() *Registry {
@@ -71,8 +79,8 @@ func (r *Registry) Register(perm permission.Permission, policy Policy) {
 	if perm == "" {
 		panic("ratelimit: cannot register a policy for an empty permission")
 	}
-	if policy.RatePerSecond <= 0 || policy.Burst <= 0 {
-		panic("ratelimit: policy for " + perm.String() + " must have a positive rate and burst")
+	if !policy.valid() {
+		panic("ratelimit: policy for " + perm.String() + " must have a finite positive rate and a positive burst")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -120,8 +128,8 @@ func (r *Registry) RegisterMethod(fullMethod string, policy Policy) {
 	if !validFullMethod(fullMethod) {
 		panic("ratelimit: method rule " + fullMethod + " is not a full method name \"/package.Service/Method\"")
 	}
-	if policy.RatePerSecond <= 0 || policy.Burst <= 0 {
-		panic("ratelimit: policy for " + fullMethod + " must have a positive rate and burst")
+	if !policy.valid() {
+		panic("ratelimit: policy for " + fullMethod + " must have a finite positive rate and a positive burst")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -15,6 +15,7 @@
 package ratelimit
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -70,6 +71,9 @@ func TestRegistry_RegisterPanicsOnInvalidPolicy(t *testing.T) {
 		{"negative rate", Policy{RatePerSecond: -1, Burst: 5}},
 		{"zero burst", Policy{RatePerSecond: 5, Burst: 0}},
 		{"negative burst", Policy{RatePerSecond: 5, Burst: -1}},
+		{"NaN rate", Policy{RatePerSecond: math.NaN(), Burst: 5}},
+		{"+Inf rate", Policy{RatePerSecond: math.Inf(1), Burst: 5}},
+		{"-Inf rate", Policy{RatePerSecond: math.Inf(-1), Burst: 5}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,6 +165,8 @@ func TestRegistry_RegisterMethodPanics(t *testing.T) {
 		"extra segment":     func(r *Registry) { r.RegisterMethod("/acme.v1.S/M/N", valid) },
 		"permission name":   func(r *Registry) { r.RegisterMethod("kv:put", valid) },
 		"invalid policy":    func(r *Registry) { r.RegisterMethod("/acme.v1.S/M", Policy{}) },
+		"NaN rate":          func(r *Registry) { r.RegisterMethod("/acme.v1.S/M", Policy{RatePerSecond: math.NaN(), Burst: 1}) },
+		"+Inf rate":         func(r *Registry) { r.RegisterMethod("/acme.v1.S/M", Policy{RatePerSecond: math.Inf(1), Burst: 1}) },
 		"duplicate methods": func(r *Registry) { r.RegisterMethod("/acme.v1.S/M", valid); r.RegisterMethod("/acme.v1.S/M", valid) },
 	} {
 		t.Run(name, func(t *testing.T) {
