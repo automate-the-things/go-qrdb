@@ -26,7 +26,9 @@ import (
 )
 
 // recordingKeyProvider records every request and answers it with the
-// configured result, or with the default provider's when none is set.
+// configured result, or when none is set with the strategy the default
+// provider resolves by name (the key reference, which the default provider
+// refuses, left out).
 type recordingKeyProvider struct {
 	mu       sync.Mutex
 	requests []seal.BarrierKeyRequest
@@ -46,7 +48,9 @@ func (p *recordingKeyProvider) BarrierStrategy(ctx context.Context, req seal.Bar
 	if p.result != nil {
 		return *p.result, nil
 	}
-	return seal.NewBarrierKeyProvider(nil).BarrierStrategy(ctx, req)
+	byName := req
+	byName.KeyRef = ""
+	return seal.NewBarrierKeyProvider(nil).BarrierStrategy(ctx, byName)
 }
 
 // newKeyProviderService builds a TenantService over provider and creates
@@ -80,6 +84,30 @@ func TestTenantBarrierInit_RequestNamesBarrierNodeAndKeyRef(t *testing.T) {
 		KeyRef:     "slot-9",
 		Epoch:      1,
 	}, provider.requests[0])
+}
+
+// TestTenantBarrierInit_DefaultProviderRefusesKeyRef refuses an init that
+// names a key reference on a node whose provider is the default one: it cannot
+// resolve the reference, so the barrier is not keyed under a strategy chosen
+// by name -- not even the none strategy, which would leave it plaintext -- and
+// stays uninitialized.
+func TestTenantBarrierInit_DefaultProviderRefusesKeyRef(t *testing.T) {
+	const tenantID = "default-key-ref"
+	svc := newKeyProviderService(t, tenantID, seal.NewBarrierKeyProvider(nil))
+	ctx := WithTenantID(context.Background(), tenantID)
+
+	_, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, seal.StrategyNone, nil, WithBarrierKeyRef("kms://owner-key"))
+	require.ErrorIs(t, err, seal.ErrBarrierKeyRefused)
+	var barrierErr *BarrierError
+	require.ErrorAs(t, err, &barrierErr)
+	require.Equal(t, "strategy", barrierErr.Op)
+
+	st, err := svc.TenantBarrierStatus(ctx, tenantID)
+	require.NoError(t, err)
+	require.False(t, st.Initialized)
+
+	_, err = svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, seal.StrategyNone, nil)
+	require.NoError(t, err, "the same init without a key reference is a strategy chosen by name")
 }
 
 // TestTenantBarrierInit_NoKeyRefOrNodeID leaves both empty when neither the

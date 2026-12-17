@@ -145,6 +145,10 @@ var builtinStrategyTerms = map[StrategyID]strategyTerms{
 // under a key the owner controls injects its own provider to say so.
 var registryTerms = strategyTerms{CredentialNone, CustodyPlatform}
 
+// errKeyRefUnresolved is the default provider's reason for refusing a request
+// that names a key reference.
+const errKeyRefUnresolved = "the default key provider resolves no key reference"
+
 // registryBarrierKeyProvider is the default BarrierKeyProvider: it resolves a
 // strategy by name from a StrategyRegistry.
 type registryBarrierKeyProvider struct {
@@ -152,8 +156,11 @@ type registryBarrierKeyProvider struct {
 }
 
 // NewBarrierKeyProvider returns the default BarrierKeyProvider, which
-// resolves req.StrategyID from reg and ignores KeyRef, NodeID and Epoch: a
-// strategy built by a parameterless factory has nothing to bind them to. A nil
+// resolves req.StrategyID from reg and ignores NodeID and Epoch: a strategy
+// built by a parameterless factory has nothing to bind them to. It resolves no
+// key reference, so a request that names one is refused with
+// *BarrierKeyRefusedError: a barrier whose owner named a key opens only on the
+// key a composer's provider releases, never on a strategy chosen by name. A nil
 // reg is NewDefaultStrategyRegistry. An unregistered strategy is refused with
 // *StrategyNotRegisteredError.
 func NewBarrierKeyProvider(reg StrategyRegistry) BarrierKeyProvider {
@@ -165,6 +172,9 @@ func NewBarrierKeyProvider(reg StrategyRegistry) BarrierKeyProvider {
 
 // BarrierStrategy implements BarrierKeyProvider.
 func (p *registryBarrierKeyProvider) BarrierStrategy(_ context.Context, req BarrierKeyRequest) (BarrierKeyStrategy, error) {
+	if req.KeyRef != "" {
+		return BarrierKeyStrategy{}, &BarrierKeyRefusedError{Barrier: req.Barrier, Reason: errKeyRefUnresolved}
+	}
 	factory, err := p.registry.LookupFactory(req.StrategyID)
 	if err != nil {
 		return BarrierKeyStrategy{}, err
