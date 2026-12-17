@@ -1,0 +1,244 @@
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package middleware
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+)
+
+const admitTestMethod = "/acme.widgets.v1.WidgetService/GetWidget"
+
+// admitLimited is a middleware whose limiter allows one call per policy
+// bucket of perm, with the given authorizer and audit logger.
+func admitLimited(t *testing.T, authz auth.Authorizer, logger audit.Logger, perm permission.Permission) *AuthMiddleware {
+	t.Helper()
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	policies := ratelimit.NewRegistry()
+	policies.Register(perm, ratelimit.Policy{RatePerSecond: 0.001, Burst: 1})
+	opts := []Option{WithRateLimiter(limiter), WithRateLimitPolicies(policies)}
+	if logger != nil {
+		opts = append(opts, WithAuditLogger(logger))
+	}
+	return newTestMiddleware(authz, opts...)
+}
+
+func aliceContext() context.Context {
+	return auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+}
+
+func requireRateLimited(t *testing.T, err error) {
+	t.Helper()
+	var rl *RateLimitedError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err = %T(%v), want *RateLimitedError", err, err)
+	}
+}
+
+// TestAdmit_OrderOfRefusals pins the order Admit refuses in: unauthenticated,
+// then throttled, then denied, then the attested-caller gate.
+func TestAdmit_OrderOfRefusals(t *testing.T) {
+	call := Call{Method: admitTestMethod, Transport: TransportGRPC, Permission: permission.KVGet}
+
+	t.Run("unauthenticated before throttled and denied", func(t *testing.T) {
+		authz := &mockAuthorizer{err: auth.ErrUnauthorized}
+		m := admitLimited(t, authz, nil, permission.KVGet)
+		for i := 0; i < 3; i++ {
+			if err := m.Admit(context.Background(), call); !errors.Is(err, auth.ErrUnauthenticated) {
+				t.Fatalf("call %d: err = %v, want auth.ErrUnauthenticated", i, err)
+			}
+		}
+		if got := authz.calls.Load(); got != 0 {
+			t.Fatalf("authorizer called %d times for an unauthenticated call, want 0", got)
+		}
+	})
+
+	t.Run("throttled before denied", func(t *testing.T) {
+		authz := &mockAuthorizer{err: auth.ErrUnauthorized}
+		m := admitLimited(t, authz, nil, permission.KVGet)
+		ctx := aliceContext()
+		if err := m.Admit(ctx, call); ClassifyAuthError(err) != AuthFailureUnauthorized {
+			t.Fatalf("first call: err = %v, want the authorizer's denial", err)
+		}
+		requireRateLimited(t, m.Admit(ctx, call))
+		if got := authz.calls.Load(); got != 1 {
+			t.Fatalf("authorizer called %d times, want 1: the throttled call must not reach it", got)
+		}
+	})
+
+	t.Run("denied before the attested-caller gate", func(t *testing.T) {
+		f := newGateFixture(t)
+		gated := Call{Method: admitTestMethod, Transport: TransportGRPC, Permission: gatedPerm}
+		f.authz.err = auth.ErrUnauthorized
+		if err := f.m.Admit(f.ctx, gated); !errors.Is(err, auth.ErrUnauthorized) {
+			t.Fatalf("err = %v, want the authorizer's denial", err)
+		}
+		if f.verifier.callCount() != 0 {
+			t.Fatal("the attested-caller gate ran on a denied call")
+		}
+
+		f.authz.err = nil
+		requirePeerRefusal(t, f.m.Admit(f.ctx, gated), f.subject, PeerAttestationNoEvidence, false)
+
+		f.attest()
+		if err := f.m.Admit(f.ctx, gated); err != nil {
+			t.Fatalf("attested, granted call refused: %v", err)
+		}
+	})
+}
+
+// TestAdmit_PublicThrottledBySource: a public call is throttled by the host
+// it came from under its policy, and never reaches authentication or the
+// authorizer.
+func TestAdmit_PublicThrottledBySource(t *testing.T) {
+	authz := &mockAuthorizer{err: auth.ErrUnauthorized}
+	m := admitLimited(t, authz, nil, permission.AdminHealth)
+	call := func(source string) Call {
+		return Call{Method: admitTestMethod, Transport: TransportQUIC, Permission: permission.AdminHealth, Public: true, Source: source}
+	}
+
+	if err := m.Admit(context.Background(), call("192.0.2.1:5000")); err != nil {
+		t.Fatalf("first public call refused: %v", err)
+	}
+	// A new port is the same caller: reconnecting does not reset the bucket.
+	requireRateLimited(t, m.Admit(context.Background(), call("192.0.2.1:5001")))
+	if err := m.Admit(context.Background(), call("192.0.2.2:5000")); err != nil {
+		t.Fatalf("another source's public call refused: %v", err)
+	}
+	// A bare host is the same bucket as host:port.
+	requireRateLimited(t, m.Admit(context.Background(), call("192.0.2.2")))
+
+	// A public method with no policy throttles itself and is admitted.
+	free := Call{Method: admitTestMethod, Transport: TransportQUIC, Public: true, Source: "192.0.2.1:1"}
+	for i := 0; i < 3; i++ {
+		if err := m.Admit(context.Background(), free); err != nil {
+			t.Fatalf("call %d of a public method with no policy refused: %v", i, err)
+		}
+	}
+	if got := authz.calls.Load(); got != 0 {
+		t.Fatalf("authorizer called %d times for public calls, want 0", got)
+	}
+}
+
+// TestAdmit_NoPermissionDenied: a non-public method that declares no
+// permission is denied, audited, and never reaches the authorizer.
+func TestAdmit_NoPermissionDenied(t *testing.T) {
+	authz := &mockAuthorizer{}
+	logger := &mockAuditLogger{}
+	m := newTestMiddleware(authz, WithAuditLogger(logger))
+
+	err := m.Admit(aliceContext(), Call{Method: admitTestMethod, Transport: TransportREST})
+	var np *NoPermissionError
+	if !errors.As(err, &np) || np.Method != admitTestMethod {
+		t.Fatalf("err = %T(%v), want *NoPermissionError naming %s", err, err, admitTestMethod)
+	}
+	if !errors.Is(err, auth.ErrUnauthorized) || ClassifyAuthError(err) != AuthFailureUnauthorized {
+		t.Fatalf("err = %v is not classified as unauthorized", err)
+	}
+	if got := authz.calls.Load(); got != 0 {
+		t.Fatalf("authorizer called %d times, want 0", got)
+	}
+	if len(logger.entries) != 1 || logger.entries[0].Result != audit.ResultDenied {
+		t.Fatalf("audit entries = %+v, want one denial", logger.entries)
+	}
+}
+
+// TestAdmit_AuditNamesMethodAndTransport: each record Admit causes names the
+// method and the transport, a grant and a refusal alike; a decision made
+// outside Admit carries neither.
+func TestAdmit_AuditNamesMethodAndTransport(t *testing.T) {
+	logger := &mockAuditLogger{}
+	m := admitLimited(t, &mockAuthorizer{}, logger, permission.KVGet)
+	call := Call{Method: admitTestMethod, Transport: TransportMCP, Permission: permission.KVGet}
+
+	if err := m.Admit(aliceContext(), call); err != nil {
+		t.Fatalf("granted call refused: %v", err)
+	}
+	requireRateLimited(t, m.Admit(aliceContext(), call))
+	public := Call{Method: "/acme.widgets.v1.WidgetService/Ping", Transport: TransportREST, Permission: permission.KVGet, Public: true, Source: "192.0.2.9:1"}
+	if err := m.Admit(context.Background(), public); err != nil {
+		t.Fatalf("first public call refused: %v", err)
+	}
+	requireRateLimited(t, m.Admit(context.Background(), public))
+
+	want := []struct {
+		method    string
+		transport Transport
+		result    string
+	}{
+		{admitTestMethod, TransportMCP, audit.ResultSuccess},
+		{admitTestMethod, TransportMCP, audit.ResultDenied},
+		{public.Method, TransportREST, audit.ResultDenied},
+	}
+	if len(logger.entries) != len(want) {
+		t.Fatalf("audit entries = %d, want %d", len(logger.entries), len(want))
+	}
+	for i, w := range want {
+		e := logger.entries[i]
+		if e.Metadata[admitMethodAuditKey] != w.method || e.Metadata[admitTransportAuditKey] != string(w.transport) || e.Result != w.result {
+			t.Fatalf("entry %d = {%v %v}, want method %q transport %q result %v", i, e.Metadata, e.Result, w.method, w.transport, w.result)
+		}
+		if e.Resource != permission.KVGet.String() {
+			t.Fatalf("entry %d resource = %q, want the permission %q", i, e.Resource, permission.KVGet)
+		}
+	}
+
+	// A decision outside Admit is recorded as before, without the two fields.
+	logger.entries = nil
+	plain := newTestMiddleware(&mockAuthorizer{}, WithAuditLogger(logger))
+	if err := plain.authorize(context.Background(), &auth.Identity{Subject: "bob", TenantID: "acme"}, permission.KVGet); err != nil {
+		t.Fatalf("authorize: %v", err)
+	}
+	if len(logger.entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(logger.entries))
+	}
+	if _, ok := logger.entries[0].Metadata[admitMethodAuditKey]; ok {
+		t.Fatal("a decision outside Admit names a method")
+	}
+}
+
+// TestAdmit_NoIdentityRefused: a non-public call with no identity is refused
+// as unauthenticated before anything else runs, whatever its permission; a
+// nil middleware (authentication disabled) admits.
+func TestAdmit_NoIdentityRefused(t *testing.T) {
+	authz := &mockAuthorizer{}
+	logger := &mockAuditLogger{}
+	m := newTestMiddleware(authz, WithAuditLogger(logger))
+
+	for _, perm := range []permission.Permission{permission.KVGet, permission.IdentityGated, ""} {
+		err := m.Admit(context.Background(), Call{Method: admitTestMethod, Transport: TransportUnix, Permission: perm})
+		if !errors.Is(err, auth.ErrUnauthenticated) {
+			t.Fatalf("permission %q: err = %v, want auth.ErrUnauthenticated", perm, err)
+		}
+	}
+	if got := authz.calls.Load(); got != 0 {
+		t.Fatalf("authorizer called %d times, want 0", got)
+	}
+	if len(logger.entries) != 0 {
+		t.Fatalf("audit entries = %d, want 0: there is no one to attribute the refusal to", len(logger.entries))
+	}
+
+	var disabled *AuthMiddleware
+	if err := disabled.Admit(context.Background(), Call{Method: admitTestMethod, Permission: permission.KVGet}); err != nil {
+		t.Fatalf("nil middleware refused: %v", err)
+	}
+}
