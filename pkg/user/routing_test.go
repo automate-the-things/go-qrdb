@@ -522,8 +522,24 @@ func TestRoutingUserService_SystemCallerMayNotTargetTenant(t *testing.T) {
 // ("default" included) is refused, as
 // TestRoutingUserService_SystemCallerMayNotTargetTenant shows.
 func TestRoutingUserService_SystemCallerActsInItsOwnTenant(t *testing.T) {
+	// An auth-off REST request reaches routing with no tenant bound, and
+	// tenant.FromContext resolves it to the system tenant. The unbound case
+	// is that auth-off path; the bound case is a system caller with a binding.
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"unbound", context.Background()},
+		{"bound-system", tenant.WithTenantID(context.Background(), tenantid.System)},
+	} {
+		t.Run(tc.name, func(t *testing.T) { systemCallerUserRoundTrip(t, tc.ctx) })
+	}
+}
+
+// systemCallerUserRoundTrip creates, reads and lists users as the system caller sctx: an omitted or
+// `system` tenant lands in the system tenant, and `default` is refused.
+func systemCallerUserRoundTrip(t *testing.T, sctx context.Context) {
 	svc, storeA, storeB := crossTenantSetup(t)
-	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
 	omitted, err := svc.CreateUser(sctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: "omitted"})
 	if err != nil {
@@ -549,6 +565,11 @@ func TestRoutingUserService_SystemCallerActsInItsOwnTenant(t *testing.T) {
 		if !errors.As(err, &denied) {
 			t.Fatalf("CreateUser(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
 		}
+	}
+
+	var listDenied *tenant.CrossTenantDeniedError
+	if _, err := svc.ListUsers(sctx, &ListUsersRequest{TenantID: "default"}); !errors.As(err, &listDenied) {
+		t.Fatalf("ListUsers(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
 	}
 
 	list, err := svc.ListUsers(sctx, &ListUsersRequest{})
