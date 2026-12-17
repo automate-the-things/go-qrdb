@@ -16,6 +16,7 @@ package tenant
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -23,107 +24,132 @@ import (
 )
 
 // HomeName is the name of an isolated tenant's home store. In raft mode it
-// names the tenant's home group (database.TenantHomeName is this constant);
-// on a standalone node it is the keyspace the home store occupies inside the
-// tenant barrier. Because it is a reserved database name, no database of the
-// tenant can share that keyspace.
+// names the tenant's home group (database.TenantHomeName is this constant).
+// Because it is a reserved database name, no database of the tenant can
+// share it.
 const HomeName = "__home"
 
-// LocalHomes is the HomeStoreSource of a standalone node. An isolated
-// tenant's home store is its own barrier's backend, at the tenant's data
-// root, under the HomeName keyspace: every value is encrypted under the
-// tenant's key and none is in the system shard. It is the standalone half
-// of the one HomeStore seam; raft mode attaches the home groups instead.
-type LocalHomes struct {
-	registry barrierLookup
+// LocalHomeDirName is the directory, under an isolated tenant's data root,
+// that holds the tenant's standalone home store (LocalHomeDir).
+const LocalHomeDirName = "home"
 
-	// admission, when set, admits every operation on the stores HomeStore
-	// builds; see WithHomeAdmission.
-	admission HomeAdmission
-
-	// stores caches the store built over each tenant's current barrier,
-	// keyed by tenant ID; see HomeStore.
-	stores sync.Map // map[string]*localHomeEntry
+// LocalHomeDir returns the directory of the standalone home store of a
+// tenant whose data root is dataRoot.
+func LocalHomeDir(dataRoot string) string {
+	return filepath.Join(dataRoot, LocalHomeDirName)
 }
 
-// localHomeEntry is one cached home store and the barrier it was built over.
-type localHomeEntry struct {
-	barrier *seal.TenantBarrier
-	store   kvstore.KVStore
+// HomeKVStore is the method set a standalone home store serves: every
+// record and index operation, atomic writes and guarded batches.
+type HomeKVStore interface {
+	kvstore.AtomicKVStore
+	kvstore.MultiGuardedBatchKVStore
+}
 
-	// guarded is the barrier's own KV store an admitted store runs each
-	// operation against; nil when LocalHomes has no admission.
-	guarded barrierHomeKVStore
+// HomeOpener opens isolated tenants' standalone home stores. The composer
+// that owns the data plane implements it (lifecycle.LocalTenantHomes): each
+// home is the tenant's own engine over a store whose files are encrypted as a
+// whole under the tenant's barrier, at the tenant's data root. The tenant
+// barrier's own key-value store keeps seal material only.
+type HomeOpener interface {
+	// OpenHome returns the home store of tb's tenant over tb, opening it when
+	// it is not open or was opened over another barrier. It fails with
+	// seal.ErrSealed while tb is sealed.
+	OpenHome(ctx context.Context, tb *seal.TenantBarrier) (HomeKVStore, error)
+}
+
+// LocalHomes is the HomeStoreSource of a standalone node. An isolated
+// tenant's home store is its own engine, opened by the HomeOpener over the
+// barrier the registry holds for the tenant: every key and value is inside
+// files encrypted under the tenant's key and none is in the system shard. It
+// is the standalone half of the one HomeStore seam; raft mode attaches the
+// home groups instead.
+type LocalHomes struct {
+	registry barrierLookup
+	opener   HomeOpener
+
+	// admission, when set, admits every operation on the stores HomeStore
+	// returns; see WithHomeAdmission.
+	admission HomeAdmission
+
+	// handles caches the store HomeStore returns for each tenant, keyed by
+	// tenant ID. The handle resolves the tenant's current barrier and open
+	// home at each operation, so it survives a seal, an unseal and a
+	// barrier replaced by a migration.
+	handles sync.Map // map[string]*admittedHomeStore
 }
 
 // Compile-time interface check.
 var _ HomeStoreSource = (*LocalHomes)(nil)
 
 // NewLocalHomes returns the standalone home-store source over registry,
-// configured by opts. It returns ErrNilRegistry when registry is nil.
-func NewLocalHomes(registry *seal.BarrierRegistry, opts ...LocalHomesOption) (*LocalHomes, error) {
+// whose homes opener opens, configured by opts. It returns ErrNilRegistry
+// when registry is nil and ErrNilHomeOpener when opener is nil.
+func NewLocalHomes(registry *seal.BarrierRegistry, opener HomeOpener, opts ...LocalHomesOption) (*LocalHomes, error) {
 	if registry == nil {
 		return nil, ErrNilRegistry
 	}
-	h := &LocalHomes{registry: registry}
+	if opener == nil {
+		return nil, ErrNilHomeOpener
+	}
+	h := &LocalHomes{registry: registry, opener: opener}
 	for _, opt := range opts {
 		opt(h)
 	}
 	return h, nil
 }
 
-// EnsureHome implements HomeStoreSource. The store is the tenant barrier's
-// backend, which exists once the barrier is registered, so there is nothing
-// to provision: it reports whether this node holds the tenant's barrier.
-func (h *LocalHomes) EnsureHome(_ context.Context, tenantID string) error {
-	_, err := h.registry.GetTenant(tenantID)
+// EnsureHome implements HomeStoreSource. It reports whether this node holds
+// the tenant's barrier and, when the barrier is unsealed, opens the home so
+// it can serve. A sealed barrier is not a failure: the home opens when the
+// tenant is unsealed.
+func (h *LocalHomes) EnsureHome(ctx context.Context, tenantID string) error {
+	tb, err := h.registry.GetTenant(tenantID)
+	if err != nil {
+		return err
+	}
+	if tb.IsSealed() {
+		return nil
+	}
+	_, err = h.opener.OpenHome(ctx, tb)
 	return err
 }
 
 // HomeStore implements HomeStoreSource. It fails where this node holds no
-// barrier for the tenant; a sealed barrier surfaces seal.ErrSealed on every
-// operation, read live. The store is rebuilt whenever the registry holds a
-// different barrier for the tenant than the one it was built over (a
-// recycle, a restore).
+// barrier for the tenant. The store it returns resolves the tenant's
+// barrier at each operation: a sealed barrier surfaces seal.ErrSealed, and a
+// barrier the registry replaced (a recycle, a restore, a migration) is
+// served through the home opened over the new one.
 func (h *LocalHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVStore, error) {
-	entry, err := h.entry(tenantID)
-	if err != nil {
+	if _, err := h.registry.GetTenant(tenantID); err != nil {
 		return nil, err
 	}
-	return entry.store, nil
+	if cached, ok := h.handles.Load(tenantID); ok {
+		if store, ok := cached.(*admittedHomeStore); ok {
+			return store, nil
+		}
+	}
+	actual, _ := h.handles.LoadOrStore(tenantID, &admittedHomeStore{homes: h, tenantID: tenantID})
+	store, _ := actual.(*admittedHomeStore)
+	return store, nil
 }
 
-// entry returns the cached home store over the barrier the registry holds
-// for tenantID now, building it when the barrier differs from the one the
-// cache was built over. With admission, the store is an admittedHomeStore
-// and the barrier's own store must serve atomic and guarded writes, else
-// ErrHomeStoreUnguarded.
-func (h *LocalHomes) entry(tenantID string) (*localHomeEntry, error) {
+// home returns tenantID's open home store over the barrier the registry
+// holds for it now, opening it when needed.
+func (h *LocalHomes) home(ctx context.Context, tenantID string) (HomeKVStore, error) {
 	tb, err := h.registry.GetTenant(tenantID)
 	if err != nil {
 		return nil, err
 	}
-	if cached, ok := h.stores.Load(tenantID); ok {
-		if entry, ok := cached.(*localHomeEntry); ok && entry.barrier == tb {
-			return entry, nil
-		}
+	if tb.IsSealed() {
+		return nil, seal.ErrSealed
 	}
-	inner, err := seal.NewTenantBarrierKVStore(tb)
+	store, err := h.opener.OpenHome(ctx, tb)
 	if err != nil {
 		return nil, err
 	}
-	entry := &localHomeEntry{barrier: tb}
-	if h.admission != nil {
-		guarded, ok := inner.(barrierHomeKVStore)
-		if !ok {
-			return nil, ErrHomeStoreUnguarded
-		}
-		entry.guarded = guarded
-		inner = &admittedHomeStore{homes: h, tenantID: tenantID}
+	if store == nil {
+		return nil, ErrHomeStoreUnguarded
 	}
-	if entry.store, err = kvstore.NewNamespacedKVStore(inner, HomeName+"/"); err != nil {
-		return nil, err
-	}
-	h.stores.Store(tenantID, entry)
-	return entry, nil
+	return store, nil
 }
