@@ -635,7 +635,9 @@ func TestAll_TotalCount(t *testing.T) {
 	// + 2 tenants:set_registration (ScopeSelf) and
 	//   tenants:set_registration:cross (ScopeCross), the registration
 	//   mode (row registration-policy, #1861) = 437 total.
-	const expectedTotal = 437
+	// + 1 admin:feature_withdraw, the operator's withdrawal of a cluster
+	//   feature activation (ScopeCross, #2124) = 438 total.
+	const expectedTotal = 438
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

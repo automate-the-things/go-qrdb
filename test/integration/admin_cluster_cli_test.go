@@ -200,6 +200,7 @@ func startMultiProtocolClusterWithConfig(t *testing.T, spareCount int, nodeConfi
 	dataDirs := make([]string, n)
 	unixSockets := make([]string, n)
 	cmds := make([]*exec.Cmd, n)
+	logs := make([]*nodeLog, n)
 
 	for i := range n {
 		dataDirs[i] = t.TempDir()
@@ -240,7 +241,8 @@ func startMultiProtocolClusterWithConfig(t *testing.T, spareCount int, nodeConfi
 		args = append(args, nodeTLS[i]...)
 		nodeArgs[i] = args
 
-		var tee []io.Writer
+		logs[i] = &nodeLog{}
+		tee := []io.Writer{logs[i]}
 		if config.log != nil {
 			tee = append(tee, config.log)
 		}
@@ -332,6 +334,7 @@ func startMultiProtocolClusterWithConfig(t *testing.T, spareCount int, nodeConfi
 			startArgs:  nodeArgs[idx],
 			proc:       cmds[idx],
 			configPath: cfgPaths[idx],
+			log:        logs[idx],
 
 			clusterRestPorts: adminPorts,
 		}

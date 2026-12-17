@@ -119,6 +119,7 @@ func (s *Server) handleStreamOnly(method string, perm permission.Permission) {
 // share-holder quorum retired.
 func (s *Server) buildHandlers() {
 	s.handlers = make(map[string]methodHandler)
+	s.streamHandlers = make(map[string]streamMethodHandler)
 	s.methodPerms = authmw.NewQUICMethodRegistry()
 
 	// KV handlers are registered when a KV service is reachable — either the
@@ -180,6 +181,7 @@ func (s *Server) buildHandlers() {
 	s.handleIf(adminOn, "admin.GetNodeCompaction", permission.AdminNodeCompaction, s.handleGetNodeCompaction)
 	s.handleIf(adminOn, "admin.SetNodeCompaction", permission.AdminNodeCompaction, s.handleSetNodeCompaction)
 	s.handleIf(adminOn, "admin.GetStateHashes", permission.AdminStateHash, s.handleGetStateHashes)
+	s.handleIf(adminOn, "admin.WithdrawFeature", permission.AdminFeatureWithdraw, s.handleWithdrawFeature)
 	s.handleIf(adminOn, "admin.MintJoinToken", permission.ClusterJoinToken, s.handleMintJoinToken)
 	s.handleIf(adminOn, "admin.AddObserverMember", permission.AdminAddMember, s.handleAddObserverMember)
 	s.handleIf(adminOn, "admin.ListPendingJoinRequests", permission.ClusterJoinToken, s.handleListPendingJoinRequests)
@@ -468,6 +470,11 @@ func (s *Server) buildHandlers() {
 	s.handleIf(credOn, "credential.RetrieveVersion", permission.CredentialsRetrieveVersion, s.handleCredentialRetrieveVersion)
 	s.handleIf(credOn, "credential.ListVersions", permission.CredentialsListVersions, s.handleCredentialListVersions)
 	s.handleIf(credOn, "credential.GCExpired", permission.CredentialsGCExpired, s.handleCredentialGCExpired)
+	s.handleIf(credOn, "credential.SoftDelete", permission.CredentialsDelete, s.handleCredentialSoftDelete)
+	s.handleIf(credOn, "credential.Undelete", permission.CredentialsDelete, s.handleCredentialUndelete)
+	s.handleIf(credOn, "credential.DestroyVersions", permission.CredentialsDelete, s.handleCredentialDestroyVersions)
+	s.handleIf(credOn, "credential.SetMetadata", permission.CredentialsStore, s.handleCredentialSetMetadata)
+	s.handleIf(credOn, "credential.Describe", permission.CredentialsListVersions, s.handleCredentialDescribe)
 	s.handleIf(credOn, "credential.Store", permission.CredentialsStore, s.handleCredentialStore)
 	s.handleIf(credOn, "credential.Retrieve", permission.CredentialsRetrieve, s.handleCredentialRetrieve)
 
@@ -593,13 +600,18 @@ func (s *Server) buildHandlers() {
 }
 
 // assertMethodsAuthorized is the DEFAULT-DENY startup assertion: it walks the
-// dispatch map and panics if any registered handler is missing from the
+// dispatch maps (unary and stream) and panics if any registered handler is missing from the
 // methodPerms registry (i.e. was assigned to s.handlers directly instead of
 // through s.handle/s.handleIf, and would therefore be denied at runtime).
 // This mirrors the REST server's assertRoutesAuthorized structural invariant.
 func (s *Server) assertMethodsAuthorized() {
 	var missing []string
 	for method := range s.handlers {
+		if !s.methodPerms.Covered(method) {
+			missing = append(missing, method)
+		}
+	}
+	for method := range s.streamHandlers {
 		if !s.methodPerms.Covered(method) {
 			missing = append(missing, method)
 		}

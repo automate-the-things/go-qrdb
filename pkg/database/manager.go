@@ -109,6 +109,9 @@ type Manager struct {
 	// catalogTenants names the tenants whose catalog records live in a home
 	// of their own, for FollowCatalog (see SetCatalogTenants).
 	catalogTenants atomic.Pointer[func() []string]
+	// followTimeout bounds the catalog read and each tenant's follow in one
+	// FollowCatalog pass, every one on its own clock; zero is catalogTimeout.
+	followTimeout time.Duration
 	// defaults are the node's database_defaults, filled into a new
 	// database's record at create (WithDefaults).
 	defaults Defaults

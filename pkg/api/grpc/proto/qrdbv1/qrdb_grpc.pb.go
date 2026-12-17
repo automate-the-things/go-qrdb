@@ -132,6 +132,7 @@ const (
 	QRDBService_GetNodeCompaction_FullMethodName                  = "/qrdb.v1.QRDBService/GetNodeCompaction"
 	QRDBService_SetNodeCompaction_FullMethodName                  = "/qrdb.v1.QRDBService/SetNodeCompaction"
 	QRDBService_GetStateHashes_FullMethodName                     = "/qrdb.v1.QRDBService/GetStateHashes"
+	QRDBService_WithdrawFeature_FullMethodName                    = "/qrdb.v1.QRDBService/WithdrawFeature"
 	QRDBService_MintJoinToken_FullMethodName                      = "/qrdb.v1.QRDBService/MintJoinToken"
 	QRDBService_AddObserverMember_FullMethodName                  = "/qrdb.v1.QRDBService/AddObserverMember"
 	QRDBService_ListPendingJoinRequests_FullMethodName            = "/qrdb.v1.QRDBService/ListPendingJoinRequests"
@@ -272,6 +273,11 @@ const (
 	QRDBService_CredentialRetrieveVersion_FullMethodName          = "/qrdb.v1.QRDBService/CredentialRetrieveVersion"
 	QRDBService_CredentialListVersions_FullMethodName             = "/qrdb.v1.QRDBService/CredentialListVersions"
 	QRDBService_CredentialGCExpired_FullMethodName                = "/qrdb.v1.QRDBService/CredentialGCExpired"
+	QRDBService_CredentialSoftDelete_FullMethodName               = "/qrdb.v1.QRDBService/CredentialSoftDelete"
+	QRDBService_CredentialUndelete_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialUndelete"
+	QRDBService_CredentialDestroyVersions_FullMethodName          = "/qrdb.v1.QRDBService/CredentialDestroyVersions"
+	QRDBService_CredentialSetMetadata_FullMethodName              = "/qrdb.v1.QRDBService/CredentialSetMetadata"
+	QRDBService_CredentialDescribe_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialDescribe"
 	QRDBService_CredentialStore_FullMethodName                    = "/qrdb.v1.QRDBService/CredentialStore"
 	QRDBService_CredentialRetrieve_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialRetrieve"
 	QRDBService_TenantDEKStatus_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKStatus"
@@ -569,6 +575,14 @@ type QRDBServiceClient interface {
 	// that index, read locally with no proposal. admin:state_hash is
 	// ScopeCross: system tenant only.
 	GetStateHashes(ctx context.Context, in *GetStateHashesRequest, opts ...grpc.CallOption) (*GetStateHashesResponse, error)
+	// WithdrawFeature withdraws a cluster feature's activation that has not
+	// committed, on behalf of the answering node's system-shard replica, so
+	// the cluster can roll back to a release without it. A committed
+	// activation is refused with FAILED_PRECONDITION, a feature the node's
+	// binary does not gate with INVALID_ARGUMENT, each carrying its
+	// structured-refusal reason. admin:feature_withdraw is ScopeCross:
+	// system tenant only.
+	WithdrawFeature(ctx context.Context, in *WithdrawFeatureRequest, opts ...grpc.CallOption) (*WithdrawFeatureResponse, error)
 	// MintJoinToken mints a single-use, identity-bound member-side CSR join
 	// token (see pkg/clusterenroll.MintJoinToken). ScopeCross, platform-only:
 	// no built-in role carries cluster:join_token by default.
@@ -981,6 +995,21 @@ type QRDBServiceClient interface {
 	// CredentialGCExpired reaps historical versions whose grace period has
 	// elapsed. Returns the count reaped.
 	CredentialGCExpired(ctx context.Context, in *CredentialGCRequest, opts ...grpc.CallOption) (*CredentialGCResponse, error)
+	// CredentialSoftDelete marks a credential deleted and keeps every
+	// version. Reads of a deleted credential are FAILED_PRECONDITION.
+	CredentialSoftDelete(ctx context.Context, in *CredentialSoftDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CredentialUndelete makes a soft-deleted credential live again.
+	CredentialUndelete(ctx context.Context, in *CredentialUndeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CredentialDestroyVersions wipes the data of the named versions, or of
+	// every retained version when none is named, and keeps their numbers as
+	// tombstones.
+	CredentialDestroyVersions(ctx context.Context, in *CredentialDestroyVersionsRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CredentialSetMetadata replaces a credential's metadata. An empty map
+	// clears it.
+	CredentialSetMetadata(ctx context.Context, in *CredentialSetMetadataRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CredentialDescribe returns a credential's current version, delete and
+	// destroy state and metadata. No value is returned.
+	CredentialDescribe(ctx context.Context, in *CredentialDescribeRequest, opts ...grpc.CallOption) (*CredentialDescribeResponse, error)
 	// CredentialStore persists a credential value under the given name.
 	CredentialStore(ctx context.Context, in *CredentialStoreRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// CredentialRetrieve returns the credential value for the given name. For
@@ -2086,6 +2115,16 @@ func (c *qRDBServiceClient) GetStateHashes(ctx context.Context, in *GetStateHash
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetStateHashesResponse)
 	err := c.cc.Invoke(ctx, QRDBService_GetStateHashes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) WithdrawFeature(ctx context.Context, in *WithdrawFeatureRequest, opts ...grpc.CallOption) (*WithdrawFeatureResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WithdrawFeatureResponse)
+	err := c.cc.Invoke(ctx, QRDBService_WithdrawFeature_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3492,6 +3531,56 @@ func (c *qRDBServiceClient) CredentialGCExpired(ctx context.Context, in *Credent
 	return out, nil
 }
 
+func (c *qRDBServiceClient) CredentialSoftDelete(ctx context.Context, in *CredentialSoftDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialSoftDelete_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CredentialUndelete(ctx context.Context, in *CredentialUndeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialUndelete_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CredentialDestroyVersions(ctx context.Context, in *CredentialDestroyVersionsRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialDestroyVersions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CredentialSetMetadata(ctx context.Context, in *CredentialSetMetadataRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialSetMetadata_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CredentialDescribe(ctx context.Context, in *CredentialDescribeRequest, opts ...grpc.CallOption) (*CredentialDescribeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CredentialDescribeResponse)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialDescribe_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) CredentialStore(ctx context.Context, in *CredentialStoreRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
@@ -4183,6 +4272,14 @@ type QRDBServiceServer interface {
 	// that index, read locally with no proposal. admin:state_hash is
 	// ScopeCross: system tenant only.
 	GetStateHashes(context.Context, *GetStateHashesRequest) (*GetStateHashesResponse, error)
+	// WithdrawFeature withdraws a cluster feature's activation that has not
+	// committed, on behalf of the answering node's system-shard replica, so
+	// the cluster can roll back to a release without it. A committed
+	// activation is refused with FAILED_PRECONDITION, a feature the node's
+	// binary does not gate with INVALID_ARGUMENT, each carrying its
+	// structured-refusal reason. admin:feature_withdraw is ScopeCross:
+	// system tenant only.
+	WithdrawFeature(context.Context, *WithdrawFeatureRequest) (*WithdrawFeatureResponse, error)
 	// MintJoinToken mints a single-use, identity-bound member-side CSR join
 	// token (see pkg/clusterenroll.MintJoinToken). ScopeCross, platform-only:
 	// no built-in role carries cluster:join_token by default.
@@ -4595,6 +4692,21 @@ type QRDBServiceServer interface {
 	// CredentialGCExpired reaps historical versions whose grace period has
 	// elapsed. Returns the count reaped.
 	CredentialGCExpired(context.Context, *CredentialGCRequest) (*CredentialGCResponse, error)
+	// CredentialSoftDelete marks a credential deleted and keeps every
+	// version. Reads of a deleted credential are FAILED_PRECONDITION.
+	CredentialSoftDelete(context.Context, *CredentialSoftDeleteRequest) (*emptypb.Empty, error)
+	// CredentialUndelete makes a soft-deleted credential live again.
+	CredentialUndelete(context.Context, *CredentialUndeleteRequest) (*emptypb.Empty, error)
+	// CredentialDestroyVersions wipes the data of the named versions, or of
+	// every retained version when none is named, and keeps their numbers as
+	// tombstones.
+	CredentialDestroyVersions(context.Context, *CredentialDestroyVersionsRequest) (*emptypb.Empty, error)
+	// CredentialSetMetadata replaces a credential's metadata. An empty map
+	// clears it.
+	CredentialSetMetadata(context.Context, *CredentialSetMetadataRequest) (*emptypb.Empty, error)
+	// CredentialDescribe returns a credential's current version, delete and
+	// destroy state and metadata. No value is returned.
+	CredentialDescribe(context.Context, *CredentialDescribeRequest) (*CredentialDescribeResponse, error)
 	// CredentialStore persists a credential value under the given name.
 	CredentialStore(context.Context, *CredentialStoreRequest) (*emptypb.Empty, error)
 	// CredentialRetrieve returns the credential value for the given name. For
@@ -5010,6 +5122,9 @@ func (UnimplementedQRDBServiceServer) SetNodeCompaction(context.Context, *SetNod
 }
 func (UnimplementedQRDBServiceServer) GetStateHashes(context.Context, *GetStateHashesRequest) (*GetStateHashesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetStateHashes not implemented")
+}
+func (UnimplementedQRDBServiceServer) WithdrawFeature(context.Context, *WithdrawFeatureRequest) (*WithdrawFeatureResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method WithdrawFeature not implemented")
 }
 func (UnimplementedQRDBServiceServer) MintJoinToken(context.Context, *MintJoinTokenRequest) (*MintJoinTokenResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method MintJoinToken not implemented")
@@ -5430,6 +5545,21 @@ func (UnimplementedQRDBServiceServer) CredentialListVersions(context.Context, *C
 }
 func (UnimplementedQRDBServiceServer) CredentialGCExpired(context.Context, *CredentialGCRequest) (*CredentialGCResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CredentialGCExpired not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialSoftDelete(context.Context, *CredentialSoftDeleteRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialSoftDelete not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialUndelete(context.Context, *CredentialUndeleteRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialUndelete not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialDestroyVersions(context.Context, *CredentialDestroyVersionsRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialDestroyVersions not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialSetMetadata(context.Context, *CredentialSetMetadataRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialSetMetadata not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialDescribe(context.Context, *CredentialDescribeRequest) (*CredentialDescribeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialDescribe not implemented")
 }
 func (UnimplementedQRDBServiceServer) CredentialStore(context.Context, *CredentialStoreRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method CredentialStore not implemented")
@@ -7337,6 +7467,24 @@ func _QRDBService_GetStateHashes_Handler(srv interface{}, ctx context.Context, d
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).GetStateHashes(ctx, req.(*GetStateHashesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_WithdrawFeature_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WithdrawFeatureRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).WithdrawFeature(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_WithdrawFeature_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).WithdrawFeature(ctx, req.(*WithdrawFeatureRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -9861,6 +10009,96 @@ func _QRDBService_CredentialGCExpired_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_CredentialSoftDelete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialSoftDeleteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialSoftDelete(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialSoftDelete_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialSoftDelete(ctx, req.(*CredentialSoftDeleteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CredentialUndelete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialUndeleteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialUndelete(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialUndelete_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialUndelete(ctx, req.(*CredentialUndeleteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CredentialDestroyVersions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialDestroyVersionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialDestroyVersions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialDestroyVersions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialDestroyVersions(ctx, req.(*CredentialDestroyVersionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CredentialSetMetadata_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialSetMetadataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialSetMetadata(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialSetMetadata_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialSetMetadata(ctx, req.(*CredentialSetMetadataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CredentialDescribe_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialDescribeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialDescribe(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialDescribe_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialDescribe(ctx, req.(*CredentialDescribeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_CredentialStore_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CredentialStoreRequest)
 	if err := dec(in); err != nil {
@@ -11049,6 +11287,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QRDBService_GetStateHashes_Handler,
 		},
 		{
+			MethodName: "WithdrawFeature",
+			Handler:    _QRDBService_WithdrawFeature_Handler,
+		},
+		{
 			MethodName: "MintJoinToken",
 			Handler:    _QRDBService_MintJoinToken_Handler,
 		},
@@ -11607,6 +11849,26 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CredentialGCExpired",
 			Handler:    _QRDBService_CredentialGCExpired_Handler,
+		},
+		{
+			MethodName: "CredentialSoftDelete",
+			Handler:    _QRDBService_CredentialSoftDelete_Handler,
+		},
+		{
+			MethodName: "CredentialUndelete",
+			Handler:    _QRDBService_CredentialUndelete_Handler,
+		},
+		{
+			MethodName: "CredentialDestroyVersions",
+			Handler:    _QRDBService_CredentialDestroyVersions_Handler,
+		},
+		{
+			MethodName: "CredentialSetMetadata",
+			Handler:    _QRDBService_CredentialSetMetadata_Handler,
+		},
+		{
+			MethodName: "CredentialDescribe",
+			Handler:    _QRDBService_CredentialDescribe_Handler,
 		},
 		{
 			MethodName: "CredentialStore",

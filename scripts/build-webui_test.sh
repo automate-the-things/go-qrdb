@@ -143,10 +143,12 @@ if dry_as webui-tags build-server-webui WEBUI_DIST="$D/stub" GO_BUILD_TAGS=codec
 fi
 
 # ---------------------------------------------------------------------------
-# 2. build-headless and build-server build a headless qrdbd, no front end.
+# 2. build-headless and build-server build a headless qrdbd, no front end. The profile is pinned on the
+#    command line (no WITH_QRDBD_WEBUI, no caller tag set), so a caller's
+#    WITH_QRDBD_WEBUI=1 reaching this make through MAKEFLAGS does not change it.
 # ---------------------------------------------------------------------------
 for target in build-headless build-server; do
-    dry "$target" || continue
+    dry_as "$target" "$target" WITH_QRDBD_WEBUI=0 GO_BUILD_TAGS= || continue
     if [ -z "$(qrdbd_build "$D/$target")" ]; then
         bad "make $target does not build qrdbd"
     elif grep -q 'qrdbd_webui' "$D/$target"; then
@@ -250,11 +252,31 @@ if dry_as server-webui-explicit build-server-webui WEBUI_DIST="$D/stub" WITH_QRD
 fi
 
 # ---------------------------------------------------------------------------
+# 2d. A caller's WITH_QRDBD_WEBUI=1 is a supported profile: build-server
+#     builds qrdbd with qrdbd_webui and still builds no frontend (it embeds
+#     the bundle already staged).
+# ---------------------------------------------------------------------------
+if dry_as server-with-webui build-server WITH_QRDBD_WEBUI=1 GO_BUILD_TAGS=; then
+    if qrdbd_build "$D/server-with-webui" | grep -q -- '-tags "[^"]*qrdbd_webui'; then
+        ok "make build-server WITH_QRDBD_WEBUI=1 builds qrdbd with qrdbd_webui"
+    else
+        bad "make build-server WITH_QRDBD_WEBUI=1: $(qrdbd_build "$D/server-with-webui")"
+    fi
+    if grep -qE 'npm run build|client-build' "$D/server-with-webui"; then
+        bad "make build-server WITH_QRDBD_WEBUI=1 builds the frontend"
+    else
+        ok "make build-server WITH_QRDBD_WEBUI=1 builds no frontend"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # 3. lint and test gain no front-end dependency: no npm, no docker compose,
 #    no staged bundle and no qrdbd_webui tag.
 # ---------------------------------------------------------------------------
+# The default profile is pinned as in 2, so a caller's WITH_QRDBD_WEBUI=1 does
+# not turn these into assertions about another configuration.
 for target in lint test; do
-    dry "$target" || continue
+    dry_as "$target" "$target" WITH_QRDBD_WEBUI=0 GO_BUILD_TAGS= || continue
     if [ -z "$(npm_lines "$D/$target")" ]; then
         ok "make $target runs no npm"
     else
@@ -283,7 +305,9 @@ done
 #    checkout, which embeds nothing. With qrdb_console the embedded handler
 #    serves index.html at the root and never answers an API path with the SPA
 #    page; go:embed needs cmd/qrdbd/webui_dist, so those tests run in an
-#    isolated copy of the committed tree under $D with a stub bundle staged.
+#    isolated copy of the committed tree under $D with a stub bundle staged;
+#    there a daemon started through runStart with authentication on serves /
+#    and an embedded asset to a request with no client credential.
 # ---------------------------------------------------------------------------
 if (cd "$ROOT" && ${GO:-go} test -count=1 -tags "${WEBUI_NONE_TAGS:-qrdbd_webui}" \
     -run '^TestWebUIHandler_' ./cmd/qrdbd) > "$D/go-test-none" 2>&1; then
@@ -299,6 +323,8 @@ else
     rm -rf "$SRC/cmd/qrdbd/webui_dist"
     mkdir -p "$SRC/cmd/qrdbd/webui_dist"
     cp "$D/stub/index.html" "$SRC/cmd/qrdbd/webui_dist/index.html"
+    mkdir -p "$SRC/cmd/qrdbd/webui_dist/assets"
+    printf 'console.log("stub");\n' > "$SRC/cmd/qrdbd/webui_dist/assets/stub.js"
     if (cd "$SRC" && ${GO:-go} test -count=1 -tags "${WEBUI_TEST_TAGS:-qrdbd_webui qrdb_console}" \
         -run '^TestWebUIHandler_' ./cmd/qrdbd) > "$D/go-test" 2>&1; then
         ok "the qrdbd_webui qrdb_console handler tests pass with a staged bundle"
