@@ -154,6 +154,11 @@ func WithHolderActLimiter(l ratelimit.Limiter) ServerOption {
 // and its spread keys name (row serving-set-placement). Nil -- the default --
 // is no source: every node is refused for a tenant whose policy has a
 // selector.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
 func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) ServerOption {
 	return func(o *serverOptions) { o.nodeAttributeSource = src }
 }
@@ -162,6 +167,11 @@ func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) ServerOpti
 // (go-xkms). When set it answers for every tenant group; a tenant whose
 // policy requires attestation is served by no node without it. Nil -- the
 // default -- appraises nothing.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
 func WithNodeAdmission(a placementpolicy.NodeAdmission) ServerOption {
 	return func(o *serverOptions) { o.nodeAdmission = a }
 }

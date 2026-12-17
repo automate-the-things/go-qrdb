@@ -21,7 +21,9 @@ import "github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 // a selector over attested node attributes with spread keys. qrdb owns the
 // policy, its signer chain and the evaluator; it appraises no node itself.
 // The two seams the evaluator asks are go-xkms's, supplied by the composer
-// with node.WithNodeAttributeSource and node.WithNodeAdmission.
+// with node.WithNodeAttributeSource and node.WithNodeAdmission. In this
+// release those options only supply the dependencies for the row's placement
+// slices: no running node's placement or key delivery asks them yet.
 type (
 	// PlacementPolicy is one epoch of a tenant's placement policy, signed by
 	// the tenant.

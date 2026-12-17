@@ -423,6 +423,11 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 // and its spread keys name (row serving-set-placement). Equivalent to
 // server.WithNodeAttributeSource. Without it every node is refused for a
 // tenant whose policy has a selector: go-qrdb appraises nothing.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
 func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
 	return func(o *nodeOptions) { o.nodeAttributeSource = src }
 }
@@ -431,6 +436,11 @@ func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption
 // (go-xkms): when set it answers for every tenant group, and a tenant whose
 // placement policy requires attestation is served by no node without it.
 // Equivalent to server.WithNodeAdmission.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
 func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
 	return func(o *nodeOptions) { o.nodeAdmission = a }
 }
