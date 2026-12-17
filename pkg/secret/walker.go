@@ -79,20 +79,6 @@ const (
 	ReferenceSkipped
 )
 
-// String returns the state's lower-case name.
-func (s ReferenceState) String() string {
-	switch s {
-	case ReferenceResolved:
-		return "resolved"
-	case ReferenceFailed:
-		return "failed"
-	case ReferenceSkipped:
-		return "skipped"
-	default:
-		return fmt.Sprintf("ReferenceState(%d)", int(s))
-	}
-}
-
 // ReferenceOutcome reports what ConfigProcessor.Process did with the secret
 // reference held by one field. It names the field and its state only: it never
 // carries the reference's resolved value.
@@ -108,9 +94,6 @@ type ReferenceOutcome struct {
 	// the same error that appears in ProcessResult.Errors. It is nil otherwise.
 	Err error
 }
-
-// Resolved reports whether the field's reference was resolved.
-func (o ReferenceOutcome) Resolved() bool { return o.State == ReferenceResolved }
 
 // addOutcome appends one field's outcome to the result.
 func (r *ProcessResult) addOutcome(path string, state ReferenceState, err error) {
