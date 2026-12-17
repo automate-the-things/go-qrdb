@@ -213,6 +213,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 		return false
 	}
 	n.addCloser(opener.Close)
+	n.localHomes = opener
 	registry.OnTenantUnsealed(opener.openOnUnseal)
 	// An encryption migration holds a tenant's home closed while it
 	// re-encrypts the home's files.

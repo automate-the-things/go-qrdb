@@ -617,6 +617,8 @@ type Node struct {
 	// standalone home; set by BuildServices.
 	homeBackend database.BackendType
 	homeDataDir string
+	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
+	localHomes *LocalTenantHomes
 
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.

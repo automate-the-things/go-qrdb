@@ -367,7 +367,7 @@ func TestAttachLocalTenantHomes_AttachesToEveryServedResolver(t *testing.T) {
 	reg := newHomeRegistry(t)
 	router := &homeRouterResolver{}
 	served := &homeRouterResolver{}
-	n := &Node{StoreResolver: router}
+	n := &Node{StoreResolver: router, homeBackend: database.BackendMemory}
 	if !AttachLocalTenantHomes(n, reg, nil, served, plainResolver{}, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
@@ -399,7 +399,7 @@ func TestAttachLocalTenantHomes_CredentialStoreServesConditionalWrites(t *testin
 		t.Fatalf("Initialize: %v", err)
 	}
 	router := &homeRouterResolver{}
-	if !AttachLocalTenantHomes(&Node{StoreResolver: router}, reg, nil) {
+	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
 	homes, ok := router.src.(*tenant.LocalHomes)
@@ -441,8 +441,8 @@ func TestAttachLocalTenantHomes_Refuses(t *testing.T) {
 		node     *Node
 		registry *seal.BarrierRegistry
 	}{
-		{"no routing resolver", &Node{StoreResolver: plainResolver{}}, reg},
-		{"no registry", &Node{StoreResolver: &homeRouterResolver{}}, nil},
+		{"no routing resolver", &Node{StoreResolver: plainResolver{}, homeBackend: database.BackendMemory}, reg},
+		{"no registry", &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
