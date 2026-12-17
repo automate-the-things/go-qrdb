@@ -25,6 +25,12 @@ func TestFindAtRevisionFrom_CorruptMetadataIsAnError(t *testing.T) {
 	if err := b.Set(EncodeMetaKey([]byte("b")), []byte{0xff}); err != nil {
 		t.Fatalf("corrupt the metadata entry: %v", err)
 	}
+	// A historical entry's metadata is its revision-index record.
+	for rev := int64(1); rev <= s.CurrentRevision(); rev++ {
+		if err := b.Set(EncodeRevIndexKey(rev, []byte("b")), []byte{0xff}); err != nil {
+			t.Fatalf("corrupt the change record: %v", err)
+		}
+	}
 	if err := b.Commit(); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
