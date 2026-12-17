@@ -1767,6 +1767,11 @@ func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error
 	}
 	idx, exists := e.indexes[q.IndexName]
 	if !exists {
+		// A registered compound index exists (IndexList names it) but
+		// reads no page: refuse it as such, not as missing.
+		if _, compound := e.compoundIndexes[q.IndexName]; compound {
+			return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: "it is a compound index"}
+		}
 		return nil, &index.NotFoundError{Name: q.IndexName}
 	}
 	pager, ok := idx.(pagingIndex)
