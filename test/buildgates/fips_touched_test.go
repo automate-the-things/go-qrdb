@@ -12,7 +12,8 @@
 //     not pass it with the "touches no package" line;
 //   - a range touching a package does not list its print-fips-packages line,
 //     or a range touching a split package (FIPS_SPLIT) does not list every one
-//     of its split legs, from a code file or from its testdata;
+//     of its split legs, from a code file or from its testdata, or a range
+//     moving a file out of a package does not list the package it left;
 //   - BASE or TIP missing does not exit 2 with a usage line;
 //   - the environment test-fips-touched sets is not ci.yml's FIPS_ENV.
 //
@@ -75,8 +76,9 @@ func fipsTouchedMakeEnv(t *testing.T, env []string, args ...string) (string, str
 }
 
 // fipsTouchedRepo builds a throwaway repository with one commit per entry of
-// changes, each writing the named files, and returns its directory and the
-// commits, the first an initial commit of a README.
+// changes, each writing the named files (or, for an "<old>=><new>" entry,
+// moving old to new unchanged), and returns its directory and the commits,
+// the first an initial commit of a README.
 func fipsTouchedRepo(t *testing.T, changes ...[]string) (string, []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -108,6 +110,13 @@ func fipsTouchedRepo(t *testing.T, changes ...[]string) (string, []string) {
 	commits := []string{git("rev-parse", "HEAD")}
 	for i, files := range changes {
 		for _, f := range files {
+			if from, to, ok := strings.Cut(f, "=>"); ok {
+				if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(filepath.FromSlash(to))), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				git("mv", from, to)
+				continue
+			}
 			write(f)
 		}
 		git("add", "-A")
@@ -145,6 +154,9 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		[]string{"pkg/credentials/fips_touched.go"},
 		[]string{"sdk/go/node/fips_touched_test.go"},
 		[]string{"pkg/server/testdata/fips-touched/fixture.json"},
+		// A move out of a package to a directory no shard runs: git's rename
+		// detection would name only the destination.
+		[]string{"pkg/credentials/fips_touched.go=>notes/fips_touched.go"},
 	)
 	seam := "FIPS_TOUCHED_GIT=git -C " + dir
 	out, errOut, code := fipsTouchedMake(t, "print-fips-packages")
@@ -173,7 +185,8 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		{"pkg/credentials", c[1], c[2], fipsPackageLines(all, localModule+"/pkg/credentials")},
 		{"split sdk/go/node", c[2], c[3], split(localModule + "/sdk/go/node")},
 		{"split pkg/server testdata", c[3], c[4], split(localModule + "/pkg/server")},
-		{"empty range", c[4], c[4], nil},
+		{"move out of pkg/credentials", c[4], c[5], fipsPackageLines(all, localModule+"/pkg/credentials")},
+		{"empty range", c[5], c[5], nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
