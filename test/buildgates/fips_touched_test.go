@@ -253,6 +253,32 @@ exec "$FIPS_TOUCHED_REAL_GO" "$@"
 	}
 }
 
+// TestFIPSTouched_RevisionsAreData holds BASE and TIP out of the shell's
+// source (#2506): a revision carrying shell metacharacters runs nothing and
+// exits 2 as naming no commit. (A make function in a command-line variable
+// runs when make exports it, for any target; a git ref name, which holds no
+// space, cannot carry one.)
+func TestFIPSTouched_RevisionsAreData(t *testing.T) {
+	dir, c := fipsTouchedRepo(t, []string{"pkg/credentials/fips_touched.go"})
+	seam := "FIPS_TOUCHED_GIT=git -C " + dir
+	mark := t.TempDir()
+	for _, target := range []string{"print-fips-touched-packages", "test-fips-touched"} {
+		for i, args := range [][]string{
+			{"BASE=" + c[0], "TIP=" + c[1] + "'; touch " + filepath.Join(mark, "shell-tip") + "; '"},
+			{"BASE=" + c[0] + "\"; touch " + filepath.Join(mark, "shell-base") + "; \"", "TIP=" + c[1]},
+			{"BASE=" + c[0], "TIP=$$(touch " + filepath.Join(mark, "subst-tip") + ")"},
+		} {
+			out, errOut, code := fipsTouchedMake(t, append([]string{target, seam}, args...)...)
+			if code != 2 || !strings.Contains(errOut, "names no commit") {
+				t.Errorf("make %s, revisions %d, exited %d, stdout %q, stderr %q; want exit 2 naming no commit", target, i, code, out, errOut)
+			}
+		}
+	}
+	if ran, err := os.ReadDir(mark); err != nil || len(ran) != 0 {
+		t.Errorf("a revision ran code: %v %v", ran, err)
+	}
+}
+
 func TestFIPSTouched_NeedsBaseAndTip(t *testing.T) {
 	for _, target := range []string{"print-fips-touched-packages", "test-fips-touched"} {
 		for _, args := range [][]string{{"TIP=HEAD"}, {"BASE=HEAD"}, {"BASE=", "TIP=HEAD"}} {
