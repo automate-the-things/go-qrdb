@@ -2697,9 +2697,9 @@ func httpVectorListNS(t *testing.T, ca *testCA, port int) []string {
 
 // generateNodeCertWithSPIFFE creates a leaf certificate signed by this CA
 // with a SPIFFE URI SAN of the form spiffe://<trustDomain>/node/<raftAddr>.
-// This is required for Phase 4c-1c cluster key delivery: the sender's
-// fetchNodeKey verifies the recipient certificate carries the SPIFFE SAN and
-// rejects the transfer when it is absent (ErrRecipientUntrusted).
+// Cluster nodes authenticate each other's mTLS peers by that SPIFFE SAN. No
+// barrier key travels between nodes: each replica keys itself from the
+// barrier owner's signed init statement.
 func (ca *testCA) generateNodeCertWithSPIFFE(t *testing.T, raftAddr, trustDomain string) (certPath, keyPath string) {
 	t.Helper()
 	ca.useClusterTrustDomain(t, trustDomain)
