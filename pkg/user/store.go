@@ -841,7 +841,36 @@ func (s *kvUserStore) GetUserByUsername(ctx context.Context, tenantID, username 
 	if u.TenantID != tenantID || u.Username != username {
 		return nil, &UserNotFoundError{Lookup: tenantID + "/" + username}
 	}
+	if err := s.confirmCreateCommitted(ctx, u, "get_by_username", tenantID+"/"+username); err != nil {
+		return nil, err
+	}
 	return u, nil
+}
+
+// confirmCreateCommitted refuses a record whose create has not committed yet:
+// a handle resolves to a user only once that user's tenant index entry exists.
+//
+// CreateUser writes the primary record FIRST, to fence the id (go-qrdb#2628),
+// then claims the handles, then writes the tenant index LAST; the guarded
+// create batch writes all of them at once. Between the record and the tenant
+// index a create is still in flight: a later claim can still be refused (the
+// system sentinel, the email) and its rollback deletes the record. A lookup
+// that resolved the handle to that record would report a user that may never
+// exist, and a racing create that converged on it (first boot's admin,
+// go-qrdb#668) would succeed on a user its rival is about to roll back. So the
+// lookup reports not found until the create is done, which is what a create
+// that claims the handle before writing the record reported as well; the
+// tenant index is also what ListUsers reads, so a user is visible to a lookup
+// exactly when it is listed.
+func (s *kvUserStore) confirmCreateCommitted(ctx context.Context, u *User, op, lookup string) error {
+	v, err := s.store.Get(ctx, tenantIndexKey(u.TenantID, u.ID))
+	if err != nil {
+		return &StoreError{Op: op, Detail: "tenant index lookup", Err: err}
+	}
+	if v == nil {
+		return &UserNotFoundError{Lookup: lookup}
+	}
+	return nil
 }
 
 // GetUserByEmail resolves an email login key within a tenant via the secondary
@@ -886,6 +915,9 @@ func (s *kvUserStore) GetUserByEmail(ctx context.Context, tenantID, email string
 	// (Codex, PR #191).
 	if u.TenantID != tenantID || NormalizeEmail(u.Email) != normalized {
 		return nil, &UserNotFoundError{Lookup: tenantID + "/" + normalized}
+	}
+	if err := s.confirmCreateCommitted(ctx, u, "get_by_email", tenantID+"/"+normalized); err != nil {
+		return nil, err
 	}
 	return u, nil
 }
