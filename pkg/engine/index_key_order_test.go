@@ -111,7 +111,7 @@ func wantAnswersEqualFullScan(t *testing.T, eng valueTypeEngine, when string) {
 func TestHandleIndexCreate_KeyOrderRebuilds(t *testing.T) {
 	for name, c := range valueTypeEngines(t) {
 		t.Run(name, func(t *testing.T) {
-			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{})
+			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{Catalog: true})
 			var puts []sm.Entry
 			next := uint64(2)
 			for key, body := range keyOrderRecords(t) {
@@ -122,10 +122,10 @@ func TestHandleIndexCreate_KeyOrderRebuilds(t *testing.T) {
 				t.Fatalf("put: %v", err)
 			}
 
-			applyIndexCreate(t, c.eng, next, protocol.IndexCreateOptions{KeyOrder: true})
+			applyIndexCreate(t, c.eng, next, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
 			wantAnswersEqualFullScan(t, c.eng, "after a key-order re-create")
 
-			applyIndexCreate(t, c.eng, next+1, protocol.IndexCreateOptions{KeyOrder: true})
+			applyIndexCreate(t, c.eng, next+1, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
 			wantAnswersEqualFullScan(t, c.eng, "after a repeated key-order create")
 		})
 	}

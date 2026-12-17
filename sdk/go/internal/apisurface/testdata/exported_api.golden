@@ -436,6 +436,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.KeyRef	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.NodeID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.StrategyID	field github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyStrategy
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.CheckProtected	method (T)(req github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Credential	field github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Custody	field github.com/jeremyhahn/go-qrdb/pkg/seal.Custody
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Strategy	field github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy
@@ -4565,8 +4566,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitPolicy.Burst	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitPolicy.RatePerSecond	field float64
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Entries	method (*T)() map[github.com/jeremyhahn/go-qrdb/pkg/permission.Permission]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.FreezeMethods	method (*T)() map[string]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Lookup	method (*T)(perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) (policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy, ok bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.LookupMethod	method (*T)(fullMethod string) (policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy, ok bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.MethodEntries	method (*T)() map[string]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Register	method (*T)(perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.RegisterMethod	method (*T)(fullMethod string, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy)
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter.Allow	method(key string, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy) (allowed bool, retryAfter time.Duration)
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter.Close	method() error
@@ -4944,6 +4949,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.ClusterSeal	fiel
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.HardwareBacked	field bool `json:"hardware_backed"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.Initialized	field bool `json:"initialized"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.KeyFingerprint	field string `json:"key_fingerprint,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.KeyProvider	field *github.com/jeremyhahn/go-qrdb/pkg/tenant.BarrierKeyProviderStatus `json:"key_provider,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.Nodes	field []github.com/jeremyhahn/go-qrdb/pkg/tenant.BarrierNode `json:"nodes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.Sealed	field bool `json:"sealed"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.ShamirThreshold	field int `json:"shamir_threshold,omitempty"`
@@ -6434,6 +6440,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.BackupDestinationConflictError	type st
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BackupDestinationConflictError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder.ReconcileBuiltInRoles	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/role.ReconcileReport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.BuiltinMethodRuleError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Permission	field github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.ServiceThrottled	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.CeremonyOperationRefusedError
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Method	field string
@@ -6566,6 +6577,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Error	method
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnenforcedMethodRuleError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Transport	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnknownMethodError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError.Error	method (*T)() string
@@ -6654,12 +6672,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceFailed	const github.com/jer
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceOutcome
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Path	field string
-github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Resolved	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.State	field github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceResolved	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 1
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceSkipped	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 3
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
-github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ResolutionFailedError
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Error	method (*T)() string
@@ -6900,6 +6916,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.LimitPublicHTTP	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MCPToolVisible	method (*T)(ctx context.Context, tools *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.MCPToolRegistry, toolName string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MTLSBindingPolicy	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.MTLSBindingPolicy
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RESTMiddleware	method (*T)(routes *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.RESTRouteRegistry, next net/http.Handler) net/http.Handler
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RateLimitPolicies	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RegisterPublicGRPCMethods	method (*T)(methods []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RevocationChecker	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.RevocationChecker
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.SORoleGuard	method (*T)(ctx context.Context) github.com/jeremyhahn/go-qrdb/pkg/user.UpdateGuard
@@ -11054,6 +11071,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.TenantI
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.Threshold	field int `json:"threshold,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.TotalShares	field int `json:"total_shares,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.UnsealKeyCheck	field []byte `json:"unseal_key_check,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.AttemptedAt	field time.Time `json:"attempted_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.Custody	field string `json:"custody,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.Outcome	field string `json:"outcome"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode.Endpoints	field map[string]string `json:"endpoints,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode.Node	field string `json:"node"`
@@ -11090,6 +11111,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.Clust
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.HardwareBacked	field bool `json:"hardware_backed"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.Initialized	field bool `json:"initialized"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.KeyFingerprint	field string `json:"key_fingerprint,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.KeyProvider	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider `json:"key_provider,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.Nodes	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode `json:"nodes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.Sealed	field bool `json:"sealed"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.ShamirThreshold	field int `json:"shamir_threshold,omitempty"`

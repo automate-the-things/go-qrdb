@@ -63,7 +63,9 @@ type Index struct {
 	// (index.EncodeTextValue), in value order; without it a text entry is the
 	// raw value, as an index recorded at text encoding 0 was written.
 	orderText bool
-	closed    atomic.Bool
+	// config is the definition the index was built from (Config).
+	config index.IndexConfig
+	closed atomic.Bool
 }
 
 // New creates a new PebbleDB-backed index with the given name. The caller
@@ -110,7 +112,14 @@ func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig) (*Index
 		valueType:       config.ValueType,
 		caseInsensitive: !config.CaseSensitive && config.ValueType != index.IndexValueTypeNumeric,
 		orderText:       config.OrdersText(),
+		config:          config,
 	}, nil
+}
+
+// Config returns the definition the index was built from, so a re-create
+// that rebuilds it can keep that definition.
+func (idx *Index) Config() index.IndexConfig {
+	return idx.config
 }
 
 // encodeValue encodes a raw field value according to the index value type.

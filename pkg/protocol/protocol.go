@@ -834,11 +834,16 @@ type IndexCreateOptions struct {
 	// KeyOrder builds a text index at index.TextEncodingVersion, its entries
 	// in value order (index.EncodeTextValue). Without it a text index is
 	// built at encoding 0, the raw value, as every command written before the
-	// flag meant. A re-create whose text encoding differs from the existing
-	// index's rebuilds the index from its records. The proposer sets it only
-	// once featuregate.IndexKeyOrder is enabled for the group, so no replica
-	// writes the new encoding before every replica can. The catalog record
-	// is the create payload, so it records the encoding too.
+	// flag meant. A flagged re-create of an index stored at an older text
+	// encoding rebuilds the index from its records, keeping the existing
+	// definition. The comparison is one-way: a create without the flag
+	// never moves an existing index off the encoding it records, since a
+	// command proposed before activation can commit after a flagged one.
+	// The proposer sets it only once featuregate.IndexKeyOrder is enabled
+	// for the group, so no replica writes the new encoding before every
+	// replica can, and only together with Catalog, so the definition that
+	// says how to read the entries commits with them. The catalog record is
+	// the create payload, so it records the encoding too.
 	KeyOrder bool
 }
 
