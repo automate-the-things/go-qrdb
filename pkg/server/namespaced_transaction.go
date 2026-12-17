@@ -53,6 +53,11 @@ type namespacedTransactionService struct {
 	dbGuard
 	inner  service.TransactionServicer
 	prefix string
+
+	// leases decides which leases an op may attach: the namespace's own
+	// (see namespacedMVCCService.requireOwnedLease). With none, no lease
+	// can be attached.
+	leases leaseOwnership
 }
 
 // Compile-time interface check.
@@ -161,6 +166,55 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 	return out
 }
 
+// leaseRefusalError is a lease ownership refusal raised before anything is
+// proposed: it unwraps to its cause (a *service.LeaseNotFoundError, or the
+// lookup's own failure) and matches
+// service.ErrNotStored, so the quota wrapper above gives its reservation back.
+type leaseRefusalError struct{ err error }
+
+func (e leaseRefusalError) Error() string { return e.err.Error() }
+
+// Unwrap returns the refusal's cause.
+func (e leaseRefusalError) Unwrap() error { return e.err }
+
+// Is reports the refusal as proven not stored.
+func (e leaseRefusalError) Is(target error) bool { return target == service.ErrNotStored }
+
+// requireOwnedLeases refuses ops when a put in them, or in a nested
+// transaction's branches, names a lease this namespace does not own. The
+// engine checks only that a lease exists on the shard, so without this a
+// transaction could attach a key to another database's lease, which
+// PutWithLease and MovePrefix refuse.
+func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type == service.OpTxn {
+				if op.Txn == nil {
+					continue
+				}
+				if err := s.requireOwnedLeases(ctx, op.Txn.Success, op.Txn.Failure); err != nil {
+					return err
+				}
+				continue
+			}
+			if op.Type != service.OpPut || op.LeaseID == 0 {
+				continue
+			}
+			if s.leases == nil {
+				return leaseRefusalError{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
+			}
+			// Every failure of the check -- a lease not found, or a lookup
+			// that timed out or failed -- comes before anything is proposed,
+			// so it is proven not stored and the quota wrapper gives its
+			// reservation back; the cause is kept.
+			if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
+				return leaseRefusalError{err: err}
+			}
+		}
+	}
+	return nil
+}
+
 // stripResponse returns a copy of resp with key-value keys stripped from each
 // operation response.
 func (s *namespacedTransactionService) stripResponse(resp *service.TransactionResponse) *service.TransactionResponse {
@@ -184,6 +238,9 @@ func (s *namespacedTransactionService) stripResponse(resp *service.TransactionRe
 // Execute evaluates the prefixed compares and applies the prefixed operations
 // atomically.
 func (s *namespacedTransactionService) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	ctx = s.scope(ctx)
 	prefixedCompares, err := s.prefixCompares(compares)
 	if err != nil {
@@ -204,6 +261,9 @@ func (s *namespacedTransactionService) Execute(ctx context.Context, compares []s
 // ExecuteWithMode evaluates the prefixed compares and applies the prefixed
 // operations atomically with the specified write durability.
 func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	ctx = s.scope(ctx)
 	prefixedCompares, err := s.prefixCompares(compares)
 	if err != nil {
