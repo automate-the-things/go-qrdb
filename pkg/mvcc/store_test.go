@@ -2276,13 +2276,14 @@ func TestRange_SingleKey_CountOnly(t *testing.T) {
 var errMetaRead = errors.New("injected metadata read fault")
 
 // metaFaultReader reads through to its Reader except that every Get of a
-// metadata key fails.
+// key's metadata -- its metadata key, or a revision-index record, which
+// holds the metadata of a historical entry -- fails.
 type metaFaultReader struct {
 	storage.Reader
 }
 
 func (r metaFaultReader) Get(key []byte) ([]byte, error) {
-	if len(key) > 0 && key[0] == prefixMeta {
+	if len(key) > 0 && (key[0] == prefixMeta || key[0] == prefixRevIndex) {
 		return nil, errMetaRead
 	}
 	return r.Reader.Get(key)

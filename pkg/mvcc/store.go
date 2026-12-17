@@ -17,6 +17,7 @@ package mvcc
 import (
 	"bytes"
 	"errors"
+	"math"
 	"sort"
 	"sync/atomic"
 
@@ -439,7 +440,7 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 
 	// Single key lookup if no end specified.
 	if end == nil {
-		kv, err := s.rangeGetSingle(r, start, targetRev, ro)
+		kv, held, err := s.rangeGetSingle(r, start, targetRev, ro)
 		if refused := s.refusedAfterRead(start, nil, ro.Revision); refused != nil {
 			return nil, 0, 0, refused
 		}
@@ -452,6 +453,10 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 		}
 		if ro.CountOnly {
 			return nil, 1, currentRev, nil
+		}
+		if !held {
+			// The key is counted; the page's bounds leave it out.
+			return []*service.KeyValue{}, 1, currentRev, nil
 		}
 		var resultBytes int64
 		if tooLarge := resultBytesCrossed(&resultBytes, kv, ro.MaxResultBytes); tooLarge != nil {
@@ -501,7 +506,10 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 			return true
 		}
 
-		kv, err := s.findAtRevisionFrom(r, userKey, targetRev)
+		// A count-only or keys-only read answers no value, so it reads
+		// none: a key's liveness and metadata at the revision come from
+		// the revision index (findEntryAtRevisionFrom).
+		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, !ro.CountOnly && !ro.KeysOnly)
 		if err != nil {
 			if absentAtRevision(err) {
 				return true // The key does not exist at this revision.
@@ -564,11 +572,16 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 // bounds, the sort and the limit are applied to the keys' metadata; the
 // values of the page's keys alone are then loaded, through the same reader,
 // so the page is one read at one revision and holds the values of its own
-// keys, not of the range's. A sort by value reads the values of the range to
-// order it and keeps those of the page.
+// keys, not of the range's. The metadata is each key's entry's own at
+// targetRev, so a past revision's page selects as that revision stood. A
+// sort by value reads the values of the range to order it and keeps those
+// of the page. ro.MaxResultBytes bounds what the read holds while it
+// selects and every key it returns, the key past the page included.
 func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, start, end []byte, ro service.RangeOptions) ([]*service.KeyValue, int64, int64, error) {
 	page := ro.Page
 	byValue := ro.SortTarget == service.SortByValue && !ro.KeysOnly
+	// Ascending key order is the order the keys are read in only when
+	// they share a length, so every sort, the default one included, sorts.
 	sorting := ro.SortOrder != service.SortNone || ro.SortTarget != service.SortByKey
 
 	// The keys are enumerated as RangeFrom enumerates them.
@@ -582,19 +595,44 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	iter := r.NewIterator(bounds)
 	defer func() { _ = iter.Close() }()
 
-	// held is the keys within the page's bounds, by their metadata. Without
-	// a sort, the key past the limit closes it: every later key is only
-	// counted.
+	// keep is how many keys the page answers with: its limit and the key
+	// past it, which says more keys follow. Zero keeps every key.
+	var keep int64
+	if page.Limit > 0 && page.Limit < math.MaxInt64 {
+		keep = page.Limit + 1
+	}
+
+	// held is the keys within the page's bounds, by the metadata of their
+	// entry at targetRev, and, under a sort by value, their values; heldBytes
+	// is their key and value bytes, the data the read holds, counted against
+	// ro.MaxResultBytes as it is held. A sort keeps at most twice keep keys:
+	// past that, held is sorted and cut to keep. Without a sort, the key
+	// past the limit closes the page: every later key is only counted.
 	var held []*service.KeyValue
+	var heldBytes int64
 	var count int64
 	var readErr error
+	cut := func() error {
+		if err := sortKeyValues(held, ro.SortOrder, ro.SortTarget); err != nil {
+			return err
+		}
+		if keep > 0 && int64(len(held)) > keep {
+			clear(held[keep:])
+			held = held[:keep]
+		}
+		heldBytes = 0
+		for _, kv := range held {
+			heldBytes += int64(len(kv.Key)) + int64(len(kv.Value))
+		}
+		return nil
+	}
 	scanErr := forEachKey(iter, start, end, func(userKey []byte) bool {
-		full := !sorting && page.Limit > 0 && int64(len(held)) > page.Limit
+		full := !sorting && keep > 0 && int64(len(held)) >= keep
 		if full && !historical {
 			count++
 			return true
 		}
-		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, byValue)
+		kv, err := s.pageEntryFrom(r, userKey, targetRev, historical, byValue)
 		if err != nil {
 			if absentAtRevision(err) {
 				return true // The key does not exist at this revision.
@@ -603,8 +641,22 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 			return false
 		}
 		count++
-		if !full && page.Holds(kv.ModRevision, kv.CreateRevision) {
-			held = append(held, kv)
+		if full || !page.Holds(kv.ModRevision, kv.CreateRevision) {
+			return true
+		}
+		held = append(held, kv)
+		heldBytes += int64(len(kv.Key)) + int64(len(kv.Value))
+		overBound := ro.MaxResultBytes > 0 && heldBytes > ro.MaxResultBytes
+		if sorting && keep > 0 && int64(len(held)) > keep && (overBound || int64(len(held)) >= 2*keep) {
+			if err := cut(); err != nil {
+				readErr = err
+				return false
+			}
+			overBound = ro.MaxResultBytes > 0 && heldBytes > ro.MaxResultBytes
+		}
+		if overBound {
+			readErr = &service.RangeResultTooLargeError{Limit: ro.MaxResultBytes, Read: heldBytes}
+			return false
 		}
 		return true
 	})
@@ -619,35 +671,41 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	}
 
 	if sorting {
-		if err := sortKeyValues(held, ro.SortOrder, ro.SortTarget); err != nil {
+		if err := cut(); err != nil {
 			return nil, 0, 0, err
 		}
 	}
-	answered := len(held)
-	kept := answered
-	if page.Limit > 0 && int64(answered) > page.Limit {
+	answered := int64(len(held))
+	if keep > 0 && answered >= keep {
 		// The key past the page says more keys lie past it.
-		answered = int(page.Limit)
-		kept = answered + 1
+		answered = keep - 1
 	}
-	// A fresh slice, so the range's keys past the page, and a sort by
-	// value's values with them, are not held by the answer.
-	results := make([]*service.KeyValue, kept)
-	copy(results, held[:kept])
-	if kept > answered {
+	// A fresh slice, so the keys cut from the page, and a sort by value's
+	// values with them, are not held by the answer.
+	results := make([]*service.KeyValue, len(held))
+	copy(results, held)
+	if int64(len(results)) > answered {
 		results[answered].Value = nil
 	}
 
+	// The values of the page's keys alone are loaded, each from the entry
+	// its metadata was selected from. Every key the store returns, the
+	// key past the page included, counts against ro.MaxResultBytes.
 	var resultBytes int64
-	for i, kv := range results[:answered] {
-		if !ro.KeysOnly && !byValue {
-			loaded, err := s.findAtRevisionFrom(r, kv.Key, targetRev)
+	for i, kv := range results {
+		if int64(i) < answered && !ro.KeysOnly && !byValue {
+			value, err := s.valueAtFrom(r, kv.Key, kv.ModRevision)
 			if err != nil {
+				// A compaction since the scan removed the entry: the
+				// read is refused as the scan would have refused it.
+				if refused := s.refusedAfterRead(start, end, ro.Revision); refused != nil {
+					return nil, 0, 0, refused
+				}
 				return nil, 0, 0, err
 			}
-			results[i] = loaded
+			kv.Value = value
 		}
-		if tooLarge := resultBytesCrossed(&resultBytes, results[i], ro.MaxResultBytes); tooLarge != nil {
+		if tooLarge := resultBytesCrossed(&resultBytes, kv, ro.MaxResultBytes); tooLarge != nil {
 			return nil, 0, 0, tooLarge
 		}
 	}
@@ -655,6 +713,29 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 		return nil, 0, 0, refused
 	}
 	return results, count, currentRev, nil
+}
+
+// pageEntryFrom answers, through r, key's entry at targetRev for a page's
+// selection: its metadata, and its value only under a sort by value. At
+// the current revision the key's metadata is its entry's; at a past one the
+// entry's own metadata comes from the revision index, and no value is read.
+func (s *Store) pageEntryFrom(r storage.Reader, key []byte, targetRev int64, historical, byValue bool) (*service.KeyValue, error) {
+	if !historical && !byValue {
+		meta, err := s.getMetadataFrom(r, key)
+		if err != nil {
+			return nil, err
+		}
+		if meta.ModRevision <= targetRev {
+			return &service.KeyValue{
+				Key:            key,
+				CreateRevision: meta.CreateRevision,
+				ModRevision:    meta.ModRevision,
+				Version:        meta.Version,
+				LeaseID:        meta.LeaseID,
+			}, nil
+		}
+	}
+	return s.findEntryAtRevisionFrom(r, key, targetRev, byValue)
 }
 
 // resultBytesCrossed adds kv's key and value bytes to *total and reports a
@@ -910,8 +991,9 @@ func (s *Store) findAtRevisionFrom(r storage.Reader, key []byte, revision int64)
 }
 
 // findEntryAtRevisionFrom is findAtRevisionFrom; withValue false answers the
-// key's metadata alone, without copying its value into the answer, so a
-// caller holds no value it does not answer with.
+// entry's metadata alone and never reads its value, so a caller that selects
+// keys by their metadata reads no value it does not answer with. Either way
+// the metadata is the entry's own, as it stood at the entry's revision.
 func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision int64, withValue bool) (*service.KeyValue, error) {
 	prefix := DataKeyPrefix(key)
 	upper := DataKeyUpperBound(key)
@@ -938,63 +1020,171 @@ func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision i
 		return nil, err
 	}
 
-	val := iter.Value()
-	if err := iter.Error(); err != nil {
-		return nil, &StoreError{Op: "find at revision value", Err: err}
+	// The value, when asked for, is read before the entry's metadata moves
+	// the iterator. Without it the entry's value is never read: whether
+	// the entry is live comes from the revision index (entryMetaFrom).
+	var value []byte
+	if withValue {
+		val := iter.Value()
+		if err := iter.Error(); err != nil {
+			return nil, &StoreError{Op: "find at revision value", Err: err}
+		}
+		decoded, isTombstone, err := DecodeValue(val)
+		if err != nil {
+			return nil, err
+		}
+		if isTombstone {
+			return nil, &KeyNotFoundError{Key: string(key)}
+		}
+		value = make([]byte, len(decoded))
+		copy(value, decoded)
 	}
 
-	value, isTombstone, err := DecodeValue(val)
+	kv, err := s.entryMetaFrom(r, iter, key, entryRev)
+	if err != nil {
+		return nil, err
+	}
+	kv.Value = value
+	return kv, nil
+}
+
+// entryMetaFrom answers the metadata of key's data entry at entryRev -- its
+// create revision, version and lease as they stood at entryRev, not as they
+// stand now -- without reading the entry's value. The revision index
+// records, at each change's revision, whether it was a delete and the key's
+// metadata after it. A compaction removes the records at or below its floor
+// and keeps, of each key, only the newest entry at or below the floor, and
+// only when it is live: an entry with no record is that live survivor. Its
+// metadata follows from the key's next change, a rewrite in the same life,
+// to which iter, positioned at the entry, steps; or, when no change
+// followed, from the key's metadata. A survivor whose life a delete ended
+// has lost its create revision and version to the compaction, and answers
+// its own revision and version 1.
+func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byte, entryRev int64) (*service.KeyValue, error) {
+	rec, found, err := s.changeRecordFrom(r, key, entryRev)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		if rec.EventType == changeDelete {
+			return nil, &KeyNotFoundError{Key: string(key)}
+		}
+		return &service.KeyValue{
+			Key:            key,
+			CreateRevision: rec.CreateRevision,
+			ModRevision:    entryRev,
+			Version:        rec.Version,
+			LeaseID:        rec.LeaseID,
+		}, nil
+	}
+	lost := &service.KeyValue{Key: key, CreateRevision: entryRev, ModRevision: entryRev, Version: 1}
+
+	if iter.Prev() {
+		_, nextRev, err := DecodeDataKey(iter.Key())
+		if err != nil {
+			return nil, err
+		}
+		next, found, err := s.changeRecordFrom(r, key, nextRev)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			if next.EventType == changePut && next.CreateRevision <= entryRev && next.Version > 1 {
+				return &service.KeyValue{
+					Key:            key,
+					CreateRevision: next.CreateRevision,
+					ModRevision:    entryRev,
+					Version:        next.Version - 1,
+					LeaseID:        next.LeaseID,
+				}, nil
+			}
+			return lost, nil
+		}
+	} else if err := iter.Error(); err != nil {
+		return nil, &StoreError{Op: "find at revision next change", Err: err}
+	}
+
+	// No later change, or none recorded: the key's metadata.
+	meta, err := s.getMetadataFrom(r, key)
+	var notFound *KeyNotFoundError
+	if errors.As(err, &notFound) {
+		return lost, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &service.KeyValue{
+		Key:            key,
+		CreateRevision: meta.CreateRevision,
+		ModRevision:    entryRev,
+		Version:        meta.Version,
+		LeaseID:        meta.LeaseID,
+	}, nil
+}
+
+// changeRecordFrom reads, through r, the revision index's record of the
+// change to key at rev; found is false when there is none.
+func (s *Store) changeRecordFrom(r storage.Reader, key []byte, rev int64) (rec *ChangeRecord, found bool, err error) {
+	val, err := r.Get(EncodeRevIndexKey(rev, key))
+	if err != nil {
+		return nil, false, &StoreError{Op: "get change record", Err: err}
+	}
+	if val == nil {
+		return nil, false, nil
+	}
+	rec, err = DecodeChangeRecord(val)
+	if err != nil {
+		return nil, false, err
+	}
+	return rec, true, nil
+}
+
+// valueAtFrom reads, through r, the value of key's data entry at exactly
+// modRev: the value of an entry a page selected from its metadata. An entry
+// gone since, to a compaction, is a *RevisionNotFoundError.
+func (s *Store) valueAtFrom(r storage.Reader, key []byte, modRev int64) ([]byte, error) {
+	val, err := r.Get(EncodeDataKey(key, modRev))
+	if err != nil {
+		return nil, &StoreError{Op: "get page value", Err: err}
+	}
+	if val == nil {
+		return nil, &RevisionNotFoundError{Key: string(key), Revision: modRev}
+	}
+	decoded, isTombstone, err := DecodeValue(val)
 	if err != nil {
 		return nil, err
 	}
 	if isTombstone {
 		return nil, &KeyNotFoundError{Key: string(key)}
 	}
-
-	// Read metadata for full KeyValue construction. If metadata doesn't
-	// exist (key was deleted after this revision), construct partial metadata.
-	// Any other failure is a failed read, not a deletion.
-	meta, metaErr := s.getMetadataFrom(r, key)
-	var notFound *KeyNotFoundError
-	if metaErr != nil && !errors.As(metaErr, &notFound) {
-		return nil, metaErr
-	}
-	var kv service.KeyValue
-	if metaErr == nil {
-		kv = service.KeyValue{
-			Key:            key,
-			CreateRevision: meta.CreateRevision,
-			ModRevision:    entryRev,
-			Version:        meta.Version,
-			LeaseID:        meta.LeaseID,
-		}
-	} else {
-		// Key was deleted; provide revision info from the data entry.
-		kv = service.KeyValue{
-			Key:            key,
-			CreateRevision: entryRev,
-			ModRevision:    entryRev,
-			Version:        1,
-		}
-	}
-	if withValue {
-		kv.Value = make([]byte, len(value))
-		copy(kv.Value, value)
-	}
-
-	return &kv, nil
+	value := make([]byte, len(decoded))
+	copy(value, decoded)
+	return value, nil
 }
 
-// rangeGetSingle handles Range with nil end (single key lookup).
-func (s *Store) rangeGetSingle(r storage.Reader, key []byte, targetRev int64, ro service.RangeOptions) (*service.KeyValue, error) {
-	kv, err := s.findAtRevisionFrom(r, key, targetRev)
+// rangeGetSingle handles Range with nil end (single key lookup). Under a
+// page (service.WithPage) held is false for a key outside the page's
+// bounds, whose value is never read.
+func (s *Store) rangeGetSingle(r storage.Reader, key []byte, targetRev int64, ro service.RangeOptions) (kv *service.KeyValue, held bool, err error) {
+	paged := ro.Page != nil && !ro.CountOnly
+	withValue := !paged && !ro.KeysOnly && !ro.CountOnly
+	kv, err = s.findEntryAtRevisionFrom(r, key, targetRev, withValue)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if ro.KeysOnly {
-		kv.Value = nil
+	if paged {
+		// The page's bounds apply to the key's metadata before its value
+		// is read: a key outside them is counted, not answered.
+		if !ro.Page.Holds(kv.ModRevision, kv.CreateRevision) {
+			return kv, false, nil
+		}
+		if !ro.KeysOnly {
+			if kv.Value, err = s.valueAtFrom(r, key, kv.ModRevision); err != nil {
+				return nil, false, err
+			}
+		}
 	}
-	return kv, nil
+	return kv, true, nil
 }
 
 // absentAtRevision reports whether err, from findAtRevisionFrom, says the
