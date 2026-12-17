@@ -23,6 +23,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -323,6 +324,14 @@ func (t *Transport) dial(ctx context.Context) error {
 	// caller's bound.
 	conn, err := quicgo.DialAddr(ctx, addr, tlsCfg, quicCfg)
 	if err != nil {
+		if noApplicationProtocol(err) {
+			// The server speaks none of the protocols offered: a release
+			// outside the adjacent range (SPEC row rolling-upgrades).
+			return &transport.ConnectionError{
+				Address: t.config.Address,
+				Err:     &protocolRefusedError{Offered: slices.Clone(tlsCfg.NextProtos), Err: err},
+			}
+		}
 		return &transport.ConnectionError{
 			Address: t.config.Address,
 			Err:     &dialError{Err: err},
@@ -330,10 +339,11 @@ func (t *Transport) dial(ctx context.Context) error {
 	}
 
 	// A caller-supplied TLS config may offer other protocols alongside
-	// wire.ProtocolV3, and a server that is not a qrdb QUIC listener could
-	// select one of them. Every call on this connection relies on ProtocolV3's
-	// stream discipline, so anything else is refused rather than spoken to.
-	if got := conn.ConnectionState().TLS.NegotiatedProtocol; got != wire.ProtocolV3 {
+	// wire.Protocols, and a server that is not a qrdb QUIC listener could
+	// select one of them. Every call on this connection relies on the qrdb
+	// frame protocol's stream discipline, so anything else is refused rather
+	// than spoken to.
+	if got := conn.ConnectionState().TLS.NegotiatedProtocol; !wire.Accepts(got) {
 		_ = conn.CloseWithError(0, "unsupported protocol")
 		return &transport.ConnectionError{
 			Address: t.config.Address,
@@ -409,6 +419,10 @@ func (t *Transport) probeHealth(ctx context.Context) error {
 // and an Unauthenticated answer is a typed refusal Connect returns as
 // such. See the identical
 // helper in sdk/go/transport/grpc/transport.go for the full rationale.
+// permissionDeniedStatus is the RequestError.StatusCode of a call the server
+// refused on the caller's permissions.
+const permissionDeniedStatus = int(wire.StatusPermissionDenied)
+
 func reachableButUnauthorized(err error) bool {
 	var reqErr *transport.RequestError
 	if !errors.As(err, &reqErr) {
@@ -846,8 +860,10 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  resp.GetPostgresql(),
 		Etcd:        resp.GetEtcd(),
 		FTS:         resp.GetFts(),
+		RAG:         resp.GetRag(),
 
 		UnencryptedAtRest: resp.GetUnencryptedAtRest(),
+		ActiveFeatures:    resp.GetActiveFeatures(),
 	}, nil
 }
 
@@ -1258,8 +1274,8 @@ func callContextError(ctx context.Context, err error) error {
 }
 
 // buildTLSConfig constructs the TLS configuration from the transport
-// config. QUIC always requires TLS; ALPN offers wire.ProtocolV3, the only
-// protocol a qrdb QUIC listener accepts.
+// config. QUIC always requires TLS; ALPN offers wire.Protocols, the frame
+// protocols this release speaks, current first.
 func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 	return transport.BuildTLSConfig(transport.TLSBuildOptions{
 		Custom:     t.config.TLSConfig,
@@ -1267,7 +1283,7 @@ func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 		CAFile:     t.config.TLSCAFile,
 		CertFile:   t.config.TLSCertFile,
 		KeyFile:    t.config.TLSKeyFile,
-		NextProtos: []string{wire.ProtocolV3},
+		NextProtos: wire.Protocols(),
 	})
 }
 

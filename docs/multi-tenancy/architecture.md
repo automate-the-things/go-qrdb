@@ -26,7 +26,7 @@ and operational cost.
 
 | Mode (`IsolationType`) | Raft | Storage | At-rest crypto | What is isolated |
 |------------------------|------|---------|----------------|------------------|
-| **`prefix`** (default) | Shared system shard | Shared Pebble | Shared system barrier | Logical key prefix only |
+| **`prefix`** (default until the SPEC row tenant-isolated-by-default removes the type) | Shared system shard | Shared Pebble | Shared system barrier | Logical key prefix only |
 | **`barrier`** | Shared system shard | Dedicated Pebble for IAM data, from the volume pool | Per-tenant DEK (IAM data) | Key prefix + a per-tenant cryptographic barrier over the tenant's IAM data |
 | **`volume`** | Per-tenant single-node, transport-less Raft host | Dedicated filesystem `DataRoot` from the pool | Per-tenant DEK over all data, WAL included | Everything the tenant's databases hold |
 | **`raft`** | Dedicated Raft group per database | State-machine data under the tenant's `DataRoot`; raft log in the shared host LogDB | Per-tenant DEK over the SM data | Each database is its own Raft shard |
@@ -809,6 +809,12 @@ committed meanwhile is kept rather than refused.
   with the principal and the target tenant, and an admitted read whose record
   cannot be written is refused. There is no cross-tenant create, update or
   delete of a role or user.
+- **An auth-off caller is the system tenant.** With authentication disabled,
+  a request runs as the `system` tenant, so its role and user create and list
+  calls name no tenant (or name `system`): the record lands in, and is listed
+  from, the system tenant. A body or query naming any other tenant,
+  `default` included, is refused with `CrossTenantDeniedError` (403), as it
+  is for every caller (#2113).
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
@@ -952,7 +958,7 @@ tenant keeps only what it cannot do without.
 | **tenant barrier** | The barrier over one tenant's data on one node. It is keyed by that node's **replica key**. |
 | **database barrier** | An optional per-database barrier, layered on the tenant barrier ([../databases/architecture.md](../databases/architecture.md)). |
 | **replica key** | A tenant root key that exists on exactly one node. Every node in a tenant's serving set has its own. |
-| **serving set** | The nodes holding the tenant's home group replicas. Only they hold the tenant's keys, data or identity records. Every database group of the tenant is placed inside it. |
+| **serving set** | The nodes holding the tenant's home group replicas. Only they hold the tenant's keys, data or identity records. Every database group of the tenant is placed inside it. This is the specified shape (SPEC rows strict-tenant-isolation and serving-set-placement); until they ship the home group spans the cluster ([Remaining work](engineering.md#remaining-work)). |
 | **tenant home group / home store** | The store that holds an isolated tenant's own records: in a cluster, the per-tenant replicated group (`raft`, `barrier` and `volume` tenants); on a standalone node, a store under the tenant's barrier. |
 | **tenant registry entry** | The tenant's record in the system tenant: what the platform needs, and nothing more. |
 | **strict tenant** | A tenant whose effective isolation policy is `strict` (see [The isolation policy](#the-isolation-policy)). |
@@ -1041,8 +1047,10 @@ shard, and the strict policy has nothing to say about it. The consequences:
 - Strict-only behaviour (the strict default for isolated tenants, the home
   moves) applies to isolated tenants, behind the cluster feature gate
   described in [Feature gate and upgrade](#feature-gate-and-upgrade).
-- The system tenant is the platform itself. It stays `prefix`, and the floor
-  does not apply to it.
+- The system tenant is the platform itself. Under the SPEC row
+  tenant-isolated-by-default it is isolated like every other tenant and
+  protected from them; until that row ships it is `prefix`, and the floor does
+  not apply to it.
 
 Which kind a create gets when the request names none is the default tenant
 type, an admin setting.
@@ -1071,7 +1079,9 @@ type, an admin setting.
 > - **Shared tenants have no keys of their own.** The shared Raft group is one
 >   more tenant with its own barrier, which the platform manages. **A shared
 >   tenant's data is readable by the platform.** A tenant that needs
->   confidentiality from the platform chooses an isolated type.
+>   confidentiality from the platform chooses an isolated type. The SPEC row
+>   tenant-isolated-by-default removes the shared type: every tenant then has
+>   keys of its own.
 > - **The serving set is the tenant's replica count,** a tenant quota the
 >   system owner or a system admin sets through the existing quota and
 >   entitlement records. A tenant admin cannot change its own.
@@ -1431,7 +1441,7 @@ form within its startup budget.
 
 | Setting | Where | Values | Who sets it |
 |---|---|---|---|
-| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`. A value the stored floor already holds is a no-op. A node in FIPS 140 mode tightens it to `strict` at start. |
+| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot. A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
 | Tenant policy | the tenant's registry entry (`isolation_policy`) | `inherit` (empty, the default) or `strict` | The Go API: `tenant.WithIsolationPolicy` at create, or a `TenantPatch.IsolationPolicy` on update. No transport or CLI verb sets it. |
 
 `tenant.EffectiveIsolationPolicy` is `strict` when either setting is `strict`.
@@ -1449,18 +1459,24 @@ refuses a namespace create from a caller acting as the system tenant
 (`service.WithClusterIsolationPolicyReader`). Nothing else reads the policy:
 authorization does not consult the effective policy.
 
+**Built: the system tenant has no lift into another tenant's IAM records.**
+`tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant
+that differs from the caller's, for a system-tenant caller as for any other,
+with `tenant.CrossTenantDeniedError` (HTTP 403). The role and user routing
+services (`pkg/role/routing.go`, `pkg/user/routing.go`) resolve every create,
+read and list through it, and `user.NormalizeRoleBindings` refuses a binding
+that names a tenant other than the holder's. A request with authentication
+off runs as the system tenant: to create or list roles and users it omits
+`tenant_id`, or names `system`. Naming any other tenant, `default` included,
+is refused (#2113). The one way across is the system admin's read-only
+`roles:*:cross` and `users:*:cross` path described under
+[Strict tenant isolation](#strict-tenant-isolation--design).
+
 **Not built: the rest of the design.**
 
 - **`ScopeSelf` loses its system lift.** The system tenant would be confined
   to its own tenant like every other, and `permission.ScopeSelfStrict` would
   fold into `ScopeSelf`.
-- **`tenant.EffectiveTenant` stops honouring a requested tenant from a
-  system-tenant caller**, refusing with `tenant.CrossTenantDeniedError` unless
-  the operation is cross-scope. `tenant.OwnTenant` (`sdk.OwnTenant`) already
-  gives a caller this rule: it is `EffectiveTenant` with no system-tenant
-  exception, a second function rather than a flag.
-- **Role bindings name the holder's own tenant only.** The system-tenant
-  exception in `user.NormalizeRoleBindings` would be removed.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
   system-tenant records (registry, placement, pools, membership, node
   barriers, the platform audit trail) and are unaffected by the policy. The

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -167,7 +168,7 @@ func NewPebbleStateMachine(opts *pebble.Options) *PebbleStateMachine {
 // supported opcodes. Base KV opcodes (1-3) and extended protocol opcodes
 // (10+) are registered here for O(1) lookup during Update.
 func (s *PebbleStateMachine) buildUpdateHandlers() map[byte]pebbleUpdateHandler {
-	return map[byte]pebbleUpdateHandler{
+	handlers := map[byte]pebbleUpdateHandler{
 		// Base KV operations.
 		kv.OpPut:         pebbleHandlePut,
 		kv.OpGet:         pebbleHandleGet,
@@ -214,6 +215,10 @@ func (s *PebbleStateMachine) buildUpdateHandlers() map[byte]pebbleUpdateHandler 
 		protocol.OpTSDeleteSeries: s.pebbleHandleTSDeleteSeries,
 		protocol.OpTSSetRetention: s.pebbleHandleTSSetRetention,
 	}
+	// The rolling-upgrade matrix's synthetic N+1 command: present only in
+	// qrdb_upgrade_probe builds (upgrade_probe.go).
+	maps.Copy(handlers, upgradeProbeHandlers())
+	return handlers
 }
 
 // dispatch applies one complete, non-empty command into batch through the
@@ -2020,7 +2025,11 @@ func pebbleHandleTransaction(s *PebbleStateMachine, batch *pebble.Batch, payload
 	// Evaluate all compares against current state.
 	succeeded := true
 	for _, dc := range txn.Compares {
-		if !pebbleEvaluateCompare(s, batch, dc) {
+		holds, cerr := pebbleEvaluateCompare(s, batch, dc)
+		if cerr != nil {
+			return sm.Result{}, nil, cerr
+		}
+		if !holds {
 			succeeded = false
 			break
 		}
@@ -2068,12 +2077,21 @@ func pebbleHandleTransaction(s *PebbleStateMachine, batch *pebble.Batch, payload
 // are rejected up front by pebbleHandleTransaction and therefore never reach
 // this function. protocol.CompareHolds fails them closed rather than silently
 // comparing every key against revision 0 if one ever arrives by another path.
-func pebbleEvaluateCompare(s *PebbleStateMachine, batch *pebble.Batch, dc protocol.DecodedCompare) bool {
+func pebbleEvaluateCompare(s *PebbleStateMachine, batch *pebble.Batch, dc protocol.DecodedCompare) (bool, error) {
+	// Only a missing key reads as nil (version 0). Any other read error is a
+	// real fault and is returned: folding it into "absent" would let an
+	// absence guard pass on an occupied key and write over its holder, and
+	// because the fault is local to one replica, replicas whose read
+	// succeeded would take the other branch from the identical log.
 	val, err := s.getKeyInBatch(batch, dc.Key)
 	if err != nil {
+		var notFound *kv.KeyNotFoundError
+		if !errors.As(err, &notFound) {
+			return false, err
+		}
 		val = nil
 	}
-	return protocol.CompareHolds(dc, val)
+	return protocol.CompareHolds(dc, val), nil
 }
 
 // pebbleOpSupported reports whether pebbleExecuteOp can execute op. It is the

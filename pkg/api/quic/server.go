@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,6 +62,14 @@ import (
 // the serialized response payload or an error.
 type methodHandler func(ctx context.Context, payload []byte) ([]byte, error)
 
+// streamMethodHandler serves one server-streaming method on the request's own
+// QUIC stream: it writes each response message as a StatusOK frame tagged
+// with requestID, in the order the method sends them, and ends the call --
+// a FIN after the last message, or one error frame -- itself. A module's
+// server-streaming gRPC methods are projected onto this shape (see
+// projectGRPCServerStream).
+type streamMethodHandler func(ctx context.Context, stream *quicgo.Stream, requestID uint64, payload []byte) uint16
+
 // Server is the native QUIC transport server for QRDB. It listens for
 // QUIC connections, accepts bidirectional streams, and dispatches
 // requests to the service layer using a binary wire protocol.
@@ -83,6 +92,7 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnroll        service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
+	registration      service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
 	collectionSvc     service.CollectionServicer
 	databaseSvc       service.DatabaseServicer
@@ -152,6 +162,13 @@ type Server struct {
 	// declares.
 	listener connlimit.QUICAcceptor
 	handlers map[string]methodHandler
+
+	// streamHandlers holds the server-streaming methods served on the
+	// request's own stream rather than as one unary reply: a module's
+	// projected server-streaming gRPC methods. Each is declared in
+	// methodPerms like a unary handler, and assertMethodsAuthorized walks
+	// this map too.
+	streamHandlers map[string]streamMethodHandler
 
 	// udpConn and transport are the socket and the quic-go Transport the
 	// listener runs on. Start creates them itself rather than through
@@ -454,6 +471,13 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
 }
 
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default the tenant registration
+// read reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registration = svc }
+}
+
 // WithTenantOnboarding configures the service behind tenant.Create.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
@@ -752,9 +776,34 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 // and fail the handshake with "tls: server did not select an ALPN protocol"
 // (go-qrdb#560 review, B2-3).
 func quicOnlyTLSConfig(base *tls.Config) *tls.Config {
-	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
-		c.NextProtos = []string{wire.ProtocolV3}
+	cfg := clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
+		c.NextProtos = wire.Protocols()
 	})
+	// Observe every ClientHello so a peer refused for offering no
+	// protocol this release speaks (crypto/tls then ends the handshake
+	// with no_application_protocol, alert 120) is logged with both lists.
+	next := cfg.GetConfigForClient
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if !slices.ContainsFunc(hello.SupportedProtos, wire.Accepts) {
+			slog.Warn("quic: refusing a peer that offers no supported ALPN protocol",
+				slog.Any("offered", hello.SupportedProtos),
+				slog.Any("supported", wire.Protocols()),
+				slog.String("remote", remoteAddrString(hello)))
+		}
+		if next == nil {
+			return nil, nil
+		}
+		return next(hello)
+	}
+	return cfg
+}
+
+// remoteAddrString names the ClientHello's peer for a log line.
+func remoteAddrString(hello *tls.ClientHelloInfo) string {
+	if hello.Conn == nil || hello.Conn.RemoteAddr() == nil {
+		return ""
+	}
+	return hello.Conn.RemoteAddr().String()
 }
 
 // Start begins listening for QUIC connections and serving requests.
@@ -1098,6 +1147,12 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	defer s.streamWG.Done()
 	defer func() { _ = stream.Close() }()
 
+	// requestID is declared before the recovery below so a handler that
+	// panics after the request frame was decoded -- a projected streaming
+	// method may already have sent OK frames tagged with it -- ends the call
+	// with an error frame under the same ID, not under zero.
+	var requestID uint64
+
 	// Recover from panics in handlers.
 	defer func() {
 		if r := recover(); r != nil {
@@ -1106,15 +1161,23 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 				"stack", string(debug.Stack()),
 			)
 			st, body := errorFrameBody(wire.StatusError, wire.ErrorPayload{Message: internalErrorMessage})
-			_ = s.writeResponse(stream, 0, st, body)
+			if err := s.writeResponse(stream, requestID, st, body); err != nil {
+				// The deferred Close would otherwise end the stream with a
+				// clean FIN, which reads as a complete reply. Reset both
+				// halves instead.
+				slog.Debug("quic: panic response not delivered", "error", err)
+				stream.CancelWrite(0)
+				stream.CancelRead(0)
+			}
 		}
 	}()
 
-	method, database, requestID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
+	method, database, reqID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
 	if err != nil {
 		slog.Debug("quic: failed to read request", "error", err)
 		return
 	}
+	requestID = reqID
 
 	start := time.Now()
 
@@ -1262,6 +1325,14 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	if isWatchMethod(method) {
 		s.handleWatchStream(ctx, stream, requestID, method == watchPrefixMethodKey, payload)
 		s.logRequest(method, requestID, wire.StatusOK, start)
+		return
+	}
+
+	// A module's server-streaming method writes its messages as frames on
+	// this same stream, in order, and ends the call itself.
+	if streamHandler, ok := s.streamHandlers[method]; ok {
+		st := streamHandler(ctx, stream, requestID, payload)
+		s.logRequest(method, requestID, st, start)
 		return
 	}
 

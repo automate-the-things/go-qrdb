@@ -13,13 +13,13 @@
 // harness proves the working tree rather than a published version of it.
 module github.com/jeremyhahn/go-qrdb/test/clusterproof
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/anishathalye/porcupine v1.3.1
 	github.com/jeremyhahn/go-qrdb v0.58.0-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.85.0
 )
 
@@ -164,10 +164,10 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/telemetry v0.0.0-20261116191925-e77a43154acb // indirect

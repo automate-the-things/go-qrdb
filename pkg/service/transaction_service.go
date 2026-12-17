@@ -15,6 +15,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -71,7 +72,10 @@ func NewTransactionService(host Host, shardID uint64) TransactionServicer {
 // operation set through Raft consensus. When all compares succeed, successOps
 // are applied; otherwise failureOps are applied.
 func (s *TransactionService) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
-	if err := refuseRangedGets(successOps, failureOps); err != nil {
+	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
+		return nil, err
+	}
+	if err := s.refuseInactiveExt(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
@@ -100,7 +104,10 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 // Raft consensus. When all compares succeed, successOps are applied;
 // otherwise failureOps are applied.
 func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
-	if err := refuseRangedGets(successOps, failureOps); err != nil {
+	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
+		return nil, err
+	}
+	if err := s.refuseInactiveExt(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
@@ -126,48 +133,16 @@ func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Com
 // without proposing anything, if any success or failure operation is not a
 // supported transaction op type (see UnsupportedTransactionOpError).
 func (s *TransactionService) encodeTransactionCommand(compares []Compare, successOps, failureOps []Op) ([]byte, error) {
-	// Encode compares.
-	encodedCompares := make([][]byte, len(compares))
-	for i, c := range compares {
-		if len(c.Key) == 0 {
-			return nil, &InvalidKeyError{Field: "compare", Index: i}
-		}
-		encoded, err := protocol.EncodeCompare(
-			c.Key,
-			byte(c.Target),
-			byte(c.Result),
-			c.Value,
-			c.Version,
-			c.CreateRevision,
-			c.ModRevision,
-		)
-		if err != nil {
-			return nil, err
-		}
-		encodedCompares[i] = encoded
+	ext := s.extended(compares, successOps, failureOps)
+	encodedCompares, encodedSuccess, encodedFailure, err := encodeTxnParts(compares, successOps, failureOps, ext)
+	if err != nil {
+		return nil, err
 	}
-
-	// Encode success operations.
-	encodedSuccess := make([][]byte, len(successOps))
-	for i, op := range successOps {
-		encoded, err := encodeServiceOp(op)
-		if err != nil {
-			return nil, err
-		}
-		encodedSuccess[i] = encoded
+	flags := uniqueCheckFlags(s.host, s.shardID)
+	if ext {
+		flags |= protocol.CmdFlagTxnExtended
 	}
-
-	// Encode failure operations.
-	encodedFailure := make([][]byte, len(failureOps))
-	for i, op := range failureOps {
-		encoded, err := encodeServiceOp(op)
-		if err != nil {
-			return nil, err
-		}
-		encodedFailure[i] = encoded
-	}
-
-	return protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, uniqueCheckFlags(s.host, s.shardID))
+	return protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, flags)
 }
 
 // uniqueCheckFlags returns the flag trailer an OpTransaction or OpBatch
@@ -189,6 +164,14 @@ func uniqueCheckFlags(host Host, shardID uint64) byte {
 // buildTransactionResponse constructs a TransactionResponse from the Raft
 // proposal result and the original operation sets.
 func (s *TransactionService) buildTransactionResponse(result sm.Result, successOps, failureOps []Op) (*TransactionResponse, error) {
+	// An extended transaction answers every op (protocol.EncodeTxnResult).
+	if protocol.IsTxnResult(result.Data) {
+		r, err := protocol.DecodeTxnResult(result.Data)
+		if err != nil {
+			return nil, &TransactionResultError{Err: err}
+		}
+		return txnResponse(r, successOps, failureOps, int64(result.Value))
+	}
 	// Parse result: Value = revision, Data = the succeeded flag and, when the
 	// executed branch read, one answer per op (protocol.EncodeTransactionResult).
 	succeeded, reads, err := protocol.DecodeTransactionResult(result.Data)
@@ -222,6 +205,42 @@ func (s *TransactionService) buildTransactionResponse(result sm.Result, successO
 		Revision:  revision,
 		Responses: responses,
 	}, nil
+}
+
+// txnResponse maps an extended transaction's apply result onto the ops of the
+// branch it ran, nested transactions included. Every level answers at the
+// entry's revision.
+func txnResponse(r *protocol.TxnResult, successOps, failureOps []Op, revision int64) (*TransactionResponse, error) {
+	executedOps := failureOps
+	if r.Succeeded {
+		executedOps = successOps
+	}
+	if len(r.Ops) != len(executedOps) {
+		return nil, &TransactionResultError{Err: &TransactionResultShapeError{Ops: len(executedOps), Answers: len(r.Ops)}}
+	}
+	responses := make([]OpResponse, len(executedOps))
+	for i, op := range executedOps {
+		answer := r.Ops[i]
+		responses[i] = OpResponse{
+			Succeeded: true,
+			Kvs:       answer.Kvs,
+			Count:     answer.Count,
+			Deleted:   answer.Deleted,
+			PrevKvs:   answer.PrevKvs,
+		}
+		if op.Type != OpTxn {
+			continue
+		}
+		if answer.Txn == nil || op.Txn == nil {
+			return nil, &TransactionResultError{Err: &TransactionResultShapeError{Ops: len(executedOps), Answers: len(r.Ops)}}
+		}
+		nested, err := txnResponse(answer.Txn, op.Txn.Success, op.Txn.Failure, revision)
+		if err != nil {
+			return nil, err
+		}
+		responses[i].Txn = nested
+	}
+	return &TransactionResponse{Succeeded: r.Succeeded, Revision: revision, Responses: responses, DeletedCounted: true}, nil
 }
 
 // refuseInactiveReads refuses a transaction holding a read until every
@@ -365,49 +384,23 @@ var opTypeMap = map[OpType]byte{
 	OpRange:  protocol.OpMVCCRange,
 }
 
-// encodeServiceOp converts a service.Op of a transaction branch to its binary
-// protocol representation. A write is encoded as itself; a read (OpGet,
-// OpRange) is encoded as an OpMVCCRange the state machine answers inside the
-// same apply, carrying no value or lease, and an OpGet carrying no range end
-// whatever the caller set, so a get never widens into a range. An unmapped
-// OpType -- any future or invalid value -- fails closed with
-// UnsupportedTransactionOpError rather than silently defaulting to a write,
-// which would otherwise let a caller's request corrupt the target key with an
-// empty-value put.
-//
-// An empty key is refused here, before anything is proposed: no state machine
-// can store one, and refusing at the proposer is the early answer to the
-// refusal every state machine also makes at apply.
-func encodeServiceOp(op Op) ([]byte, error) {
-	protocolOp, ok := opTypeMap[op.Type]
-	if !ok {
-		return nil, &UnsupportedTransactionOpError{OpType: op.Type}
-	}
-	if len(op.Key) == 0 {
-		return nil, &InvalidKeyError{Field: "op"}
-	}
-	switch op.Type {
-	case OpGet:
-		if len(op.RangeEnd) != 0 {
-			return nil, &TransactionGetRangeEndError{Key: op.Key}
+// refuseInvertedRanges refuses, before anything is proposed, a transaction
+// read or compare whose range end does not sort after its key: such a get or
+// compare names no key range. Nested transactions are checked too.
+func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error {
+	for _, c := range compares {
+		if len(c.RangeEnd) > 0 && bytes.Compare(c.RangeEnd, c.Key) <= 0 {
+			return &EncodeRequestError{Err: &TransactionCompareRangeEndError{Key: c.Key}}
 		}
-		return protocol.EncodeOp(protocolOp, op.Key, nil, nil, 0)
-	case OpRange:
-		return protocol.EncodeOp(protocolOp, op.Key, nil, op.RangeEnd, 0)
 	}
-	return protocol.EncodeOp(protocolOp, op.Key, op.Value, op.RangeEnd, op.LeaseID)
-}
-
-// refuseRangedGets refuses a transaction whose branches carry a Get with a
-// range end. A transaction get reads one key, so a range end on it is a
-// client error; it is refused here, ahead of the hard-confinement guard and
-// the executor, rather than dropped, because the guard reads a nonempty
-// range end as a range and a dropped one would let the guard and the
-// executor disagree about which key is read.
-func refuseRangedGets(opSets ...[]Op) error {
-	for _, ops := range opSets {
+	for _, ops := range [][]Op{successOps, failureOps} {
 		for _, op := range ops {
-			if op.Type == OpGet && len(op.RangeEnd) != 0 {
+			switch {
+			case op.Type == OpTxn && op.Txn != nil:
+				if err := refuseInvertedRanges(op.Txn.Compares, op.Txn.Success, op.Txn.Failure); err != nil {
+					return err
+				}
+			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && bytes.Compare(op.RangeEnd, op.Key) <= 0:
 				return &EncodeRequestError{Err: &TransactionGetRangeEndError{Key: op.Key}}
 			}
 		}
@@ -415,11 +408,181 @@ func refuseRangedGets(opSets ...[]Op) error {
 	return nil
 }
 
+// encodeServiceOp encodes one op outside a transaction branch (batch and
+// prefix-move writes). A get there reads exactly its key, so a range end on a
+// get is refused.
+func encodeServiceOp(op Op) ([]byte, error) {
+	if op.Type == OpGet && len(op.RangeEnd) > 0 {
+		return nil, &TransactionGetRangeEndError{Key: op.Key}
+	}
+	return encodeTxnOp(op, false)
+}
+
+// encodeTxnOp converts a service.Op of a transaction branch to its binary
+// protocol representation. A write is encoded as itself; a read (OpGet,
+// OpRange) is encoded as an OpMVCCRange the state machine answers inside the
+// same apply, carrying no value or lease. An unmapped OpType -- any future or
+// invalid value -- fails closed with UnsupportedTransactionOpError rather
+// than silently defaulting to a write, which would otherwise let a caller's
+// request corrupt the target key with an empty-value put. With ext set, the
+// op may be a nested transaction and may carry the prev_kv flag.
+//
+// An empty key is refused here, before anything is proposed: no state machine
+// can store one, and refusing at the proposer is the early answer to the
+// refusal every state machine also makes at apply.
+func encodeTxnOp(op Op, ext bool) ([]byte, error) {
+	if op.Type == OpTxn {
+		if !ext || op.Txn == nil {
+			return nil, &UnsupportedTransactionOpError{OpType: op.Type}
+		}
+		compares, success, failure, err := encodeTxnParts(op.Txn.Compares, op.Txn.Success, op.Txn.Failure, ext)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.EncodeNestedTxn(compares, success, failure)
+	}
+	protocolOp, ok := opTypeMap[op.Type]
+	if !ok {
+		return nil, &UnsupportedTransactionOpError{OpType: op.Type}
+	}
+	if len(op.Key) == 0 {
+		return nil, &InvalidKeyError{Field: "op"}
+	}
+	var (
+		encoded []byte
+		err     error
+	)
+	switch op.Type {
+	case OpGet, OpRange:
+		// A get with a range end reads the range, as OpRange does.
+		encoded, err = protocol.EncodeOp(protocolOp, op.Key, nil, op.RangeEnd, 0)
+	default:
+		encoded, err = protocol.EncodeOp(protocolOp, op.Key, op.Value, op.RangeEnd, op.LeaseID)
+	}
+	if err != nil || !ext || !op.PrevKV {
+		return encoded, err
+	}
+	return protocol.EncodeOpExt(encoded, protocol.OpFlagPrevKV), nil
+}
+
+// encodeTxnParts encodes a transaction's compares and branches, in the
+// extended format when ext.
+func encodeTxnParts(compares []Compare, successOps, failureOps []Op, ext bool) (encodedCompares, encodedSuccess, encodedFailure [][]byte, err error) {
+	encodedCompares = make([][]byte, len(compares))
+	for i, c := range compares {
+		if len(c.Key) == 0 {
+			return nil, nil, nil, &InvalidKeyError{Field: "compare", Index: i}
+		}
+		if ext {
+			encodedCompares[i], err = protocol.EncodeCompareExt(c.Key, byte(c.Target), byte(c.Result), c.Value,
+				c.Version, c.CreateRevision, c.ModRevision, c.RangeEnd, c.Lease)
+		} else {
+			encodedCompares[i], err = protocol.EncodeCompare(c.Key, byte(c.Target), byte(c.Result), c.Value,
+				c.Version, c.CreateRevision, c.ModRevision)
+		}
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	encodeOps := func(ops []Op) ([][]byte, error) {
+		out := make([][]byte, len(ops))
+		for i, op := range ops {
+			encoded, err := encodeTxnOp(op, ext)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = encoded
+		}
+		return out, nil
+	}
+	if encodedSuccess, err = encodeOps(successOps); err != nil {
+		return nil, nil, nil, err
+	}
+	if encodedFailure, err = encodeOps(failureOps); err != nil {
+		return nil, nil, nil, err
+	}
+	return encodedCompares, encodedSuccess, encodedFailure, nil
+}
+
+// refuseInactiveExt refuses a transaction of the extended shape (a range or
+// lease compare, a prev_kv, a ranged delete or a nested transaction) until
+// every replica of the shard can apply one (featuregate.EtcdTxn): a replica
+// built before the extended format would refuse the entry its peers applied.
+func (s *TransactionService) refuseInactiveExt(compares []Compare, successOps, failureOps []Op) error {
+	shape := shapeOf(compares, successOps, failureOps)
+	if shape.ext && !s.etcdTxnActive() {
+		// Refused before anything is proposed, as refuseInactiveReads is.
+		return markNotStored(&feature.NotActiveError{Feature: featuregate.EtcdTxn, ShardID: s.shardID})
+	}
+	return nil
+}
+
+// etcdTxnActive reports whether the cluster activated the extended
+// transaction format. A host that does not gate features runs one binary.
+func (s *TransactionService) etcdTxnActive() bool {
+	if gated, ok := s.host.(FeatureGatedHost); ok {
+		return gated.FeatureEnabled(s.shardID, featuregate.EtcdTxn)
+	}
+	return true
+}
+
+// extended reports whether a transaction is proposed in the extended format
+// (protocol.CmdFlagTxnExtended): when it uses what only that format carries,
+// and, once the cluster activated it, when it deletes, so each delete answers
+// with the number of keys it removed.
+func (s *TransactionService) extended(compares []Compare, successOps, failureOps []Op) bool {
+	shape := shapeOf(compares, successOps, failureOps)
+	return shape.ext || (shape.del && s.etcdTxnActive())
+}
+
+// txnShape is what a transaction's compares and ops, nested ones included,
+// use.
+type txnShape struct {
+	// ext: a range or lease compare, a prev_kv, a ranged delete or a
+	// nested transaction, which only the extended format carries.
+	ext bool
+	// del: a delete.
+	del bool
+}
+
+func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
+	var shape txnShape
+	for _, c := range compares {
+		if len(c.RangeEnd) != 0 || c.Target == CompareLease {
+			shape.ext = true
+		}
+	}
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.PrevKV {
+				shape.ext = true
+			}
+			switch op.Type {
+			case OpDelete:
+				shape.del = true
+				if len(op.RangeEnd) != 0 {
+					shape.ext = true
+				}
+			case OpTxn:
+				shape.ext = true
+				if op.Txn != nil {
+					nested := shapeOf(op.Txn.Compares, op.Txn.Success, op.Txn.Failure)
+					shape.del = shape.del || nested.del
+				}
+			}
+		}
+	}
+	return shape
+}
+
 // hasReadOp reports whether either branch of a transaction holds a read.
 func hasReadOp(successOps, failureOps []Op) bool {
 	for _, ops := range [][]Op{successOps, failureOps} {
 		for _, op := range ops {
 			if op.Type == OpGet || op.Type == OpRange {
+				return true
+			}
+			if op.Type == OpTxn && op.Txn != nil && hasReadOp(op.Txn.Success, op.Txn.Failure) {
 				return true
 			}
 		}

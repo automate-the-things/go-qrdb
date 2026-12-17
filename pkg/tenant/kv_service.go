@@ -44,7 +44,11 @@ var ErrBarrierIsolationUnavailable = errors.New("tenant: barrier isolation requi
 // kvTenantService implements TenantServicer using a kvstore.KVStore backend.
 // It is used when the seal subsystem is not enabled and provides full tenant
 // CRUD with no-op barrier operations (TenantBarrierInit, TenantBarrierUnseal
-// return ErrBarrierNotEnabled).
+// return ErrBarrierNotEnabled). CreateTenant still requires a first admin;
+// the REST and gRPC transports create only through tenant onboarding, which a
+// node with the seal subsystem off lacks (no cluster CA), so on such a node
+// they answer 501 to a create and serve read, delete and update only, an
+// update to barrier isolation excepted (ErrBarrierIsolationUnavailable).
 type kvTenantService struct {
 	store kvstore.KVStore
 
@@ -65,6 +69,9 @@ type kvTenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see SetTenantUndoGate.
 	tenantUndoGate
+	// isolationFloorGate decides whether the cluster isolation floor may
+	// change; see WithIsolationFloorGate.
+	isolationFloorGate
 
 	// undoNode is this node's identity in its undo cleanup acknowledgements;
 	// see SetUndoCleanupRoster.
@@ -196,6 +203,9 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 		return nil, ErrBarrierIsolationUnavailable
 	}
 	if err := validateDescriptive(patch); err != nil {
+		return nil, err
+	}
+	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
 		return nil, err
 	}
 

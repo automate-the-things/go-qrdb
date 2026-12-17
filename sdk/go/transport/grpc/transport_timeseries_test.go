@@ -17,6 +17,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,10 @@ import (
 // ---------------------------------------------------------------------------
 
 type mockTSService struct {
+	// lastReadOpts is the read options the last QueryWithConsistency saw.
+	lastReadOptsMu sync.Mutex
+	lastReadOpts   *consistency.ReadOptions
+
 	writeErr        error
 	writeBatchErr   error
 	writePointErr   error
@@ -120,7 +125,10 @@ func (m *mockTSService) ListMetrics(_ string, _ int) ([]string, error) {
 	return m.listMetricsRes, nil
 }
 
-func (m *mockTSService) QueryWithConsistency(ctx context.Context, metric string, start, end time.Time, _ consistency.ReadOptions, opts ...timeseries.TSQueryOption) ([]timeseries.DataPoint, error) {
+func (m *mockTSService) QueryWithConsistency(ctx context.Context, metric string, start, end time.Time, ropts consistency.ReadOptions, opts ...timeseries.TSQueryOption) ([]timeseries.DataPoint, error) {
+	m.lastReadOptsMu.Lock()
+	m.lastReadOpts = &ropts
+	m.lastReadOptsMu.Unlock()
 	return m.Query(ctx, metric, start, end, opts...)
 }
 

@@ -309,18 +309,26 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 	// Write primary record. It is recorded LAST in `written` so the rollback
 	// removes it last, keeping the record findable while its indexes are
 	// cleaned up.
+	//
+	// Each key is recorded BEFORE its Put, not after it succeeds: a
+	// replicated Put that reports an error (a raft proposal that timed out)
+	// may still commit. Recording only successful writes left such a primary
+	// behind with its name claim released, so every retry of this create was
+	// refused "id already exists" while a lookup by name never found the
+	// role (#1911). The id is claimed by this call, so the key is this call's
+	// to delete whether or not the write landed.
 	pk := primaryKey(r.ID)
+	written = append([]string{pk}, written...)
 	if err := s.store.Put(ctx, pk, data); err != nil {
 		return nil, &StoreError{Op: "create", Detail: "put primary", Err: err}
 	}
-	written = append([]string{pk}, written...)
 
 	// Write tenant index.
 	tk := tenantIndexKey(tenantID, r.ID)
+	written = append([]string{tk}, written...)
 	if err := s.store.Put(ctx, tk, []byte(r.ID)); err != nil {
 		return nil, &StoreError{Op: "create", Detail: "put tenant index", Err: err}
 	}
-	written = append([]string{tk}, written...)
 
 	s.emitAudit(ctx, "create", "role:"+r.ID, map[string]any{
 		"name":        r.Name,
@@ -662,6 +670,120 @@ func (s *kvRoleStore) GetRoleByName(ctx context.Context, tenantID, name string) 
 	}
 
 	return s.GetRole(ctx, string(idBytes))
+}
+
+// RepairIndexes writes the name and tenant index entries of a role whose
+// primary record is stored but whose indexes are missing. A create can leave
+// that state behind: its primary Put reported an error but committed, and its
+// rollback could not remove the primary (#1911). Without the name index the
+// role is invisible to GetRoleByName and its name is free for another create.
+//
+// r must name the stored record: its id, name and tenant are checked against
+// the primary before anything is written. The writes use the same keys and
+// conditional semantics CreateRole uses. Under WithAtomicIdentity both
+// indexes go in one guarded batch that also requires the primary to be
+// unchanged, as createRoleAtomic writes them; otherwise the name index is
+// claimed with PutIfAbsent, as claimName does. A name index that already
+// points to r.ID is a completed repair, not a conflict; one that points to
+// another id is refused with *RoleNameExistsError. Any read or write fault is
+// returned: a nil error means both indexes now point to r.ID.
+func (s *kvRoleStore) RepairIndexes(ctx context.Context, r *Role) error {
+	if r == nil || r.ID == "" || r.Name == "" {
+		return &ValidationError{Field: "role", Reason: "id and name must not be empty"}
+	}
+	tenantID := r.TenantID
+	if tenantID == "" {
+		tenantID = tenantid.System
+	}
+
+	pk := primaryKey(r.ID)
+	data, err := s.store.Get(ctx, pk)
+	if err != nil {
+		return newStoreError("repair_indexes", "primary lookup", err)
+	}
+	if data == nil {
+		return &RoleNotFoundError{ID: r.ID}
+	}
+	var stored Role
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return &StoreError{Op: "repair_indexes", Detail: "unmarshal", Err: err}
+	}
+	if stored.Name != r.Name || stored.TenantID != tenantID {
+		return &ValidationError{Field: "role", Reason: "does not match the stored record under its id"}
+	}
+
+	nameKey := nameIndexKey(tenantID, r.Name)
+	tk := tenantIndexKey(tenantID, r.ID)
+	idBytes := []byte(r.ID)
+
+	if s.atomicIdentity {
+		guarded, ok := s.store.(kvstore.MultiGuardedBatchKVStore)
+		if !ok {
+			// Unreachable: NewStore refuses WithAtomicIdentity over a store
+			// without guarded batches.
+			return &StoreError{Op: "repair_indexes", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
+		}
+		guards := []kvstore.Guard{
+			{Key: pk, Value: data},
+			{Key: nameKey},
+		}
+		writes := []kvstore.KV{
+			{Key: tk, Value: idBytes},
+			{Key: nameKey, Value: idBytes},
+		}
+		applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
+		if err != nil {
+			return &StoreError{Op: "repair_indexes", Detail: "atomic index write", Err: err}
+		}
+		if !applied {
+			// The name index is taken or the primary changed. Only a name
+			// index already pointing to this id (a concurrent repair) is a
+			// success; a held name index means the tenant index went with
+			// it in the same batch.
+			return s.requireNameIndexHeldBy(ctx, nameKey, r, tenantID)
+		}
+	} else {
+		atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+		if !ok {
+			return ErrStoreNotAtomic
+		}
+		claimed, err := atomicStore.PutIfAbsent(ctx, nameKey, idBytes)
+		if err != nil {
+			return &StoreError{Op: "repair_indexes", Detail: "claim name index", Err: err}
+		}
+		if !claimed {
+			if err := s.requireNameIndexHeldBy(ctx, nameKey, r, tenantID); err != nil {
+				return err
+			}
+		}
+		if _, err := atomicStore.PutIfAbsent(ctx, tk, idBytes); err != nil {
+			return &StoreError{Op: "repair_indexes", Detail: "put tenant index", Err: err}
+		}
+	}
+
+	s.emitAudit(ctx, "repair_indexes", "role:"+r.ID, map[string]any{
+		"name":     r.Name,
+		"tenantID": tenantID,
+	})
+	return nil
+}
+
+// requireNameIndexHeldBy returns nil when nameKey points to r.ID,
+// *RoleNameExistsError when it points to another role, and an error when it
+// is absent or cannot be read.
+func (s *kvRoleStore) requireNameIndexHeldBy(ctx context.Context, nameKey string, r *Role, tenantID string) error {
+	held, err := s.store.Get(ctx, nameKey)
+	if err != nil {
+		return newStoreError("repair_indexes", "name index lookup", err)
+	}
+	switch {
+	case bytes.Equal(held, []byte(r.ID)):
+		return nil
+	case held != nil:
+		return &RoleNameExistsError{Name: r.Name, TenantID: tenantID}
+	default:
+		return &StoreError{Op: "repair_indexes", Detail: "primary record changed during the repair"}
+	}
 }
 
 // UpdateRole applies partial updates to an existing role. An empty
@@ -1017,6 +1139,10 @@ func (s *kvRoleStore) ResolvePermissions(ctx context.Context, roleIDs []string) 
 //  4. User — end-user cryptographic operations
 //  5. Auditor — read-only audit and state visibility
 //
+// Every tenant other than the system tenant also carries tenant-agent (row
+// #1877), the role of a Tenant Agent principal: not a FIPS role, read and
+// data grants only, assignable only within its own tenant.
+//
 // There is no custodian role. A key custodian is a share holder, and a share
 // holder is not an RBAC principal: it authenticates with its CA-issued holder
 // certificate and an enrolled factor, every holder operation is
@@ -1029,7 +1155,7 @@ func BuiltInRoles(tenantID string) []*Role {
 
 	now := time.Now().UTC()
 
-	return []*Role{
+	roles := []*Role{
 		{
 			ID:          SystemRoleID(tenantID, RoleNameSO),
 			Name:        RoleNameSO,
@@ -1076,11 +1202,32 @@ func BuiltInRoles(tenantID string) []*Role {
 			UpdatedAt:   now,
 		},
 	}
+	if !tenantid.IsSystem(tenantID) {
+		roles = append(roles, tenantAgentRole(tenantID, now))
+	}
+	return roles
+}
+
+// tenantAgentRole is the tenant-agent built-in role record of tenantID (row
+// #1877): the same shape as the five FIPS roles, with the grant set of
+// permission.RoleTenantAgent. BuiltInRoles carries it in every non-system
+// tenant only; the system tenant has no such role, and an assignment of its
+// would-be id is refused by validateAssignable with *TenantAgentScopeError.
+func tenantAgentRole(tenantID string, now time.Time) *Role {
+	return &Role{
+		ID:          SystemRoleID(tenantID, RoleNameTenantAgent),
+		Name:        RoleNameTenantAgent,
+		TenantID:    tenantID,
+		Permissions: permission.RolePermissions(permission.RoleTenantAgent),
+		System:      true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
 }
 
 // systemRoleNames is the set of role names that denote a system role.
 //
-// DERIVED from BuiltInRoles and OwnerRole rather than written out a second
+// DERIVED from BuiltInRoles, OwnerRole and tenantAgentRole rather than written out a second
 // time: a role added to either constructor becomes immutable without an edit
 // here, so the two statements of "which roles are built in" cannot drift
 // apart. A hand-maintained duplicate list is the shape that produced this
@@ -1098,6 +1245,11 @@ var systemRoleNames = sync.OnceValue(func() map[string]struct{} {
 		names[r.Name] = struct{}{}
 	}
 	names[OwnerRole(tenantid.System).Name] = struct{}{}
+	// tenant-agent is not seeded in the system tenant, but its name is
+	// reserved there too: no caller creates a custom role of that name in
+	// any tenant (canonicalSystemRole finds none in the system tenant, so
+	// requireCanonicalSystemRole refuses the create).
+	names[tenantAgentRole(tenantid.System, time.Time{}).Name] = struct{}{}
 	return names
 })
 

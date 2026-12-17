@@ -73,6 +73,7 @@ type Server struct {
 	certProv     cert.CertProvider
 	certEnroll   service.CertEnrollmentServicer
 	invitations  service.InvitationServicer
+	registration service.RegistrationServicer
 	// enrollSrv is the PUBLIC enrolment MCP server on EnrollPath; nil when
 	// no invitation service is wired.
 	enrollSrv         *mcpserver.MCPServer
@@ -471,6 +472,13 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // enrolment endpoint (EnrollPath) whose one tool redeems an invitation.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default the tenant registration
+// read reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registration = svc }
 }
 
 // WithTenantOnboarding wires the service behind qrdb_tenant_create.
@@ -946,8 +954,9 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.credentialSvc != nil {
 		s.addTools(credentialTools(s.credentialSvc)...)
 	}
+	s.addTools(registrationTools(s.registration)...)
 	if s.tenantSvc != nil {
-		s.addTools(tenantTools(s.tenantSvc, s.onboarding, s.authMW)...)
+		s.addTools(tenantTools(s.tenantSvc, s.onboarding, s.registration, s.authMW)...)
 		s.addTools(tenantBarrierTools(s.tenantSvc, tenantBarrierAuthorizers{
 			Op:         s.authorizeTenantBarrierOp,
 			InitBegin:  s.beginTenantBarrierInit,
@@ -982,19 +991,19 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 
 	// Register module tools last so they layer on top of the built-in tool
-	// sets on the same real mcp-go server. A module that implements
-	// MCPToolPermissioner declares each tool's permission, which is fed into
-	// the same toolPerms registry the built-in tools use — one authorization
-	// path for every tool on the server. A module tool registered WITHOUT a
-	// declaration stays fail-closed: when auth middleware is configured,
-	// AuthorizeMCP default-denies any tool absent from the registry.
+	// sets on the same real mcp-go server. Every unary method a module
+	// registers through RegisterGRPC is a tool derived from its method
+	// descriptor: the input schema from the request message, the permission
+	// from the method's (qrdb.v1.permission) option, fed into the same
+	// toolPerms registry the built-in tools use (registerModuleRPCTools).
+	// A tool the module adds by hand through RegisterMCP declares no
+	// permission anywhere, so it stays fail-closed: when auth middleware is
+	// configured, AuthorizeMCP default-denies any tool absent from the
+	// registry. Only MCPPublicToolLister opens one, and only one that
+	// reaches no data.
 	for _, m := range s.modules {
 		m.RegisterMCP(s.mcpSrv)
-		if tp, ok := m.(apimodule.MCPToolPermissioner); ok {
-			for name, perm := range tp.MCPToolPermissions() {
-				s.toolPerms.Register(name, perm)
-			}
-		}
+		s.registerModuleRPCTools(m)
 	}
 	// A sealed node answers the unseal call and nothing else: every built-in
 	// tool a listener does not serve is registered as the typed sealed

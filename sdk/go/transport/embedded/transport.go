@@ -110,10 +110,13 @@ type Transport struct {
 	certProv    cert.CertProvider
 	certEnroll  service.CertEnrollmentServicer
 	invitations service.InvitationServicer
-	onboarding  service.TenantOnboardingServicer
-	dbSvc       service.DatabaseServicer
-	barrierSvc  service.BarrierServicer
-	pinBackend  pin.PINBackend
+	// registration is the public Register verb and the node default
+	// registration mode; nil reports invite_only.
+	registration service.RegistrationServicer
+	onboarding   service.TenantOnboardingServicer
+	dbSvc        service.DatabaseServicer
+	barrierSvc   service.BarrierServicer
+	pinBackend   pin.PINBackend
 
 	// holderActLimiter throttles a share holder's claim begin and complete
 	// made with no identity on the context; see WithHolderActLimiter.
@@ -383,6 +386,14 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) Option {
 func WithInvitations(svc service.InvitationServicer) Option {
 	return func(t *Transport) {
 		t.invitations = svc
+	}
+}
+
+// WithRegistration installs the account registration service: the public
+// Register verb and the node default GetTenantRegistrationMode reports.
+func WithRegistration(svc service.RegistrationServicer) Option {
+	return func(t *Transport) {
+		t.registration = svc
 	}
 }
 
@@ -670,6 +681,11 @@ var requestHandlers = map[string]requestHandler{
 	"CredentialResolveMigrationConflict": handleCredentialResolveMigrationConflict,
 	"CredentialListVersions":             handleCredentialListVersions,
 	"CredentialGCExpired":                handleCredentialGCExpired,
+	"CredentialSoftDelete":               handleCredentialSoftDelete,
+	"CredentialUndelete":                 handleCredentialUndelete,
+	"CredentialDestroyVersions":          handleCredentialDestroyVersions,
+	"CredentialSetMetadata":              handleCredentialSetMetadata,
+	"CredentialDescribe":                 handleCredentialDescribe,
 	"IndexCreate":                        handleIndexCreate,
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,
@@ -1298,8 +1314,10 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  caps.PostgreSQL,
 		Etcd:        caps.Etcd,
 		FTS:         caps.FTS,
+		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	}, nil
 }
 

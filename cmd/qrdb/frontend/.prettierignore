@@ -1,5 +1,0 @@
-dist
-node_modules
-e2e/test-results
-playwright-report
-test-results

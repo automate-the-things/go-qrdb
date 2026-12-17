@@ -630,7 +630,12 @@ func TestAll_TotalCount(t *testing.T) {
 	// + 4 roles:read:cross, roles:list:cross, users:read:cross,
 	//   users:list:cross, the system admin's cross-tenant IAM reads
 	//   (ScopeCross, #1768) = 431 total.
-	const expectedTotal = 431
+	// + 2 tenants:set_registration (ScopeSelf) and
+	//   tenants:set_registration:cross (ScopeCross), the registration
+	//   mode (row registration-policy, #1861) = 433 total.
+	// + 1 admin:feature_withdraw, the operator's withdrawal of a cluster
+	//   feature activation (ScopeCross, #2124) = 434 total.
+	const expectedTotal = 434
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)
