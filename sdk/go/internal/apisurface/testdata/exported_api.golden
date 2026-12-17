@@ -5156,7 +5156,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.TrustDomain	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.URIs	method (*T)() ([]*net/url.URL, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.Username	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.ValidityDays	field int
-github.com/jeremyhahn/go-qrdb/sdk/go.SignPlacementPolicy	var func(signer crypto.Signer, p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignQuorumChallenge	var func(signer crypto.Signer, challengeID string, purpose string, nonce []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignShareClaim	var func(signer crypto.Signer, scopeLabel string, username string, nonce []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend	type = github.com/jeremyhahn/go-qrdb/pkg/pin.SoftwareBackend
