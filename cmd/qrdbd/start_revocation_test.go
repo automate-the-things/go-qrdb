@@ -41,7 +41,7 @@ func TestBootstrapAuthEnforcement_InvalidRevocationTTLFailsBoot(t *testing.T) {
 	node := &mockRaftNode{}
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, tx, node, testLeaderWait,
-		1, 1, &mockTenantServicer{}, false, nil, "", nil,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
 		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
 	)
 	require.NoError(t, err)

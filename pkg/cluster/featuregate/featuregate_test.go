@@ -730,7 +730,7 @@ func TestSupported(t *testing.T) {
 // TestSupported_ServingSetPlacementNotAdvertised pins that this binary does not
 // advertise serving-set-placement while no placement or key path asks the
 // tenant's policy: the gate must not commit it, and so forbid a rollback,
-// before enforcement exists (#2622).
+// before enforcement exists (review findings #2603, #2622).
 func TestSupported_ServingSetPlacementNotAdvertised(t *testing.T) {
 	assert.NotContains(t, Supported(), ServingSetPlacement)
 	assert.NotContains(t, SupportedNames(), string(ServingSetPlacement))

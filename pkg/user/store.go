@@ -467,9 +467,25 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 
 	// Write primary record. Recorded LAST in `written` so the rollback removes
 	// it last, keeping the record findable while its indexes are cleaned up.
+	//
+	// The primary key is CLAIMED, not overwritten (go-qrdb#2608). A tenant
+	// whose records live in its home store takes no identity claim (see
+	// tenant.IdentityIndex.Record), so for it this is the only place an id
+	// already in use can be caught: two generators sharing a node seed, or
+	// any other repeat, would otherwise let the second create replace the
+	// first user's record while both creates report success. The handle
+	// claims above (claimHandle) already require an atomic store.
 	pk := primaryKey(user.ID)
-	if err := s.store.Put(ctx, pk, data); err != nil {
+	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+	if !ok {
+		return nil, &StoreError{Op: "create", Detail: "put primary", Err: ErrStoreNotAtomic}
+	}
+	stored, err := atomicStore.PutIfAbsent(ctx, pk, data)
+	if err != nil {
 		return nil, &StoreError{Op: "create", Detail: "put primary", Err: err}
+	}
+	if !stored {
+		return nil, &UserIDExistsError{ID: user.ID, TenantID: tenantID}
 	}
 	written = append([]string{pk}, written...)
 
@@ -552,8 +568,11 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 	}
 	pk := primaryKey(u.ID)
 	tk := tenantIndexKey(tenantID, u.ID)
+	// The primary key is guarded with the claim: an id already holding a
+	// record is refused even where no claim names it (go-qrdb#2608).
 	guards := []kvstore.Guard{
 		{Key: claimKV.Key},
+		{Key: pk},
 		{Key: usernameKey},
 	}
 	writes := []kvstore.KV{
@@ -585,7 +604,7 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		return s.reconcileAmbiguousCreate(ctx, u, writes, err)
 	}
 	if !applied {
-		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKV.Key, usernameKey, emailKey, email)
+		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKV.Key, pk, usernameKey, emailKey, email)
 	}
 
 	s.emitAudit(ctx, "create", u.ID, map[string]any{
@@ -613,13 +632,13 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 // The read-back is POLLED within s.reconcileWindow, for the reason pkg/role's
 // identical function gives: under cmd/qrdbd's boot-time StaleRead the losing
 // node may not have applied the winner's keys yet.
-func (s *kvUserStore) diagnoseAtomicGuardFailure(ctx context.Context, req *CreateUserRequest, tenantID string, userID uint64, claimKey, usernameKey, emailKey, email string) error {
+func (s *kvUserStore) diagnoseAtomicGuardFailure(ctx context.Context, req *CreateUserRequest, tenantID string, userID uint64, claimKey, recordKey, usernameKey, emailKey, email string) error {
 	dctx, cancel := context.WithTimeout(ctx, s.reconcileWindow)
 	defer cancel()
 	var occupied error
 	s.pollVisible(dctx, func() bool {
 		switch {
-		case s.keyPresent(dctx, claimKey):
+		case s.keyPresent(dctx, claimKey), s.keyPresent(dctx, recordKey):
 			occupied = &UserIDExistsError{ID: userID, TenantID: tenantID}
 		case s.keyPresent(dctx, usernameKey):
 			occupied = &UsernameExistsError{Username: req.Username, TenantID: tenantID}
