@@ -15,9 +15,11 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -198,6 +200,62 @@ func TestTenantBarrierStatus_NoProviderDetail(t *testing.T) {
 	}
 	if st.KeyProvider != nil {
 		t.Fatalf("a barrier without a key reference reports a provider outcome: %+v", st.KeyProvider)
+	}
+}
+
+// TestTenantBarrierUnseal_ProviderDetailStaysInTheLog returns a refusal and
+// an unavailable provider as fresh typed errors naming only the outcome and
+// the barrier: the provider's reason and the failure behind an outage reach
+// this node's log, never the caller, not even through errors.As.
+func TestTenantBarrierUnseal_ProviderDetailStaysInTheLog(t *testing.T) {
+	var logged bytes.Buffer
+	provider := sealtest.NewKeyProvider()
+	svc, err := NewTenantService(seal.NewMemoryBackend(), newTestBarrierRegistry(t),
+		slog.New(slog.NewTextHandler(&logged, nil)),
+		WithBarrierKeyProvider(provider), WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{}))
+	if err != nil {
+		t.Fatalf("NewTenantService: %v", err)
+	}
+	f := keyStatusFixture{svc: svc, provider: provider, ctx: WithTenantID(context.Background(), "acme")}
+	if _, err := svc.CreateTenant(context.Background(), "acme", "acme", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := svc.UpdateEntitlements(context.Background(), "acme", &quota.Entitlements{
+		AllowedBarrierModes: []string{string(keyStatusStrategy)},
+	}); err != nil {
+		t.Fatalf("UpdateEntitlements: %v", err)
+	}
+	if _, err := svc.TenantBarrierInitWithStrategy(f.ctx, "acme", nil, 0, 0, keyStatusStrategy, nil,
+		WithInitStatement([]byte("signed")), WithBarrierKeyRef(providerUnsealKeyRef)); err != nil {
+		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
+	}
+	f.restart(t)
+
+	const reason = "quote rejected: pcr 7 expected 3f9a"
+	provider.Refuse(reason)
+	err = f.unseal()
+	var refused *seal.BarrierKeyRefusedError
+	if !errors.As(err, &refused) || refused.Reason != "" || refused.Barrier != "tenant/acme" {
+		t.Fatalf("unseal while refused = %v (%+v), want a refusal naming only tenant/acme", err, refused)
+	}
+	if !strings.Contains(logged.String(), "pcr 7") {
+		t.Fatalf("the refusal's reason is not in the node's log: %s", logged.String())
+	}
+
+	provider.TakeDown()
+	err = f.unseal()
+	if !errors.Is(err, seal.ErrBarrierKeyUnavailable) {
+		t.Fatalf("unseal while down = %v, want ErrBarrierKeyUnavailable", err)
+	}
+	if errors.Is(err, sealtest.ErrKeyProviderDown) || strings.Contains(err.Error(), sealtest.ErrKeyProviderDown.Error()) {
+		t.Fatalf("unseal while down carries the provider's failure: %v", err)
+	}
+	var unavailable *seal.BarrierKeyUnavailableError
+	if !errors.As(err, &unavailable) || unavailable.Err != nil || unavailable.Barrier != "tenant/acme" {
+		t.Fatalf("unseal while down = %+v, want an outage naming only tenant/acme", unavailable)
+	}
+	if !strings.Contains(logged.String(), sealtest.ErrKeyProviderDown.Error()) {
+		t.Fatalf("the outage's cause is not in the node's log: %s", logged.String())
 	}
 }
 

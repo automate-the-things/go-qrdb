@@ -2742,8 +2742,9 @@ func (s *TenantService) completeTenantShamir(ctx context.Context, info *TenantIn
 // resolveStrategy asks the BarrierKeyProvider for the strategy that seals this
 // node's key for tenantID's barrier at epoch. A strategy the provider does not
 // know is InvalidStrategyError, naming what it does know; any other provider
-// failure is a BarrierError carrying the cause. For a barrier with a key
-// reference the strategy must keep the key in protected memory
+// failure is a BarrierError carrying the cause, except that a refusal and an
+// unavailable provider carry only their outcome and the barrier
+// (providerFailure). For a barrier with a key reference the strategy must keep the key in protected memory
 // (seal.BarrierKeyStrategy.CheckProtected), and a release, a refusal and an
 // unavailable provider are recorded for TenantBarrierStatus.
 func (s *TenantService) resolveStrategy(ctx context.Context, tenantID string, id seal.StrategyID, keyRef string, epoch uint64) (seal.BarrierKeyStrategy, error) {
@@ -2767,7 +2768,7 @@ func (s *TenantService) resolveStrategy(ctx context.Context, tenantID string, id
 		if keyRef != "" {
 			s.recordKeyAttempt(tenantID, err, seal.CustodyNone)
 		}
-		return seal.BarrierKeyStrategy{}, &BarrierError{TenantID: tenantID, Op: "strategy", Err: err}
+		return seal.BarrierKeyStrategy{}, &BarrierError{TenantID: tenantID, Op: "strategy", Err: s.providerFailure(tenantID, req.Barrier, err)}
 	case resolved.Strategy == nil:
 		return seal.BarrierKeyStrategy{}, &BarrierError{TenantID: tenantID, Op: "strategy", Err: ErrNilBarrierStrategy}
 	}
@@ -2780,6 +2781,32 @@ func (s *TenantService) resolveStrategy(ctx context.Context, tenantID string, id
 	return resolved, nil
 }
 
+// providerFailure logs what the key provider answered for tenantID's barrier
+// and returns what a caller may see. A refusal or an unavailable provider
+// becomes a fresh typed error naming only the outcome and the barrier: the
+// provider's reason and the failure behind an outage stay in this node's log,
+// out of every client answer and out of reach of errors.As (docs/SPEC.md,
+// barrier-key-provider). Any other failure is returned as it is.
+func (s *TenantService) providerFailure(tenantID, barrier string, err error) error {
+	outcome, ok := seal.BarrierKeyOutcomeOf(err)
+	if !ok {
+		return err
+	}
+	if outcome == seal.BarrierKeyRefused {
+		reason := ""
+		var refused *seal.BarrierKeyRefusedError
+		if errors.As(err, &refused) {
+			reason = refused.Reason
+		}
+		s.logger.Warn("tenant barrier key release refused",
+			slog.String("tenant_id", tenantID), slog.String("reason", reason), slog.Any("error", err))
+		return &seal.BarrierKeyRefusedError{Barrier: barrier}
+	}
+	s.logger.Warn("tenant barrier key provider unavailable",
+		slog.String("tenant_id", tenantID), slog.Any("error", err))
+	return &seal.BarrierKeyUnavailableError{Barrier: barrier}
+}
+
 // recordKeyAttempt records what the provider answered for tenantID's barrier:
 // a release (err nil, with the custody it declared), a refusal or an
 // unavailable provider. Any other failure is not one of the outcomes and
@@ -2788,15 +2815,6 @@ func (s *TenantService) recordKeyAttempt(tenantID string, err error, custody sea
 	outcome, ok := seal.BarrierKeyOutcomeOf(err)
 	if !ok {
 		return
-	}
-	var refused *seal.BarrierKeyRefusedError
-	switch {
-	case errors.As(err, &refused):
-		s.logger.Warn("tenant barrier key release refused",
-			slog.String("tenant_id", tenantID), slog.String("reason", refused.Reason))
-	case err != nil:
-		s.logger.Warn("tenant barrier key provider unavailable",
-			slog.String("tenant_id", tenantID), slog.Any("error", err))
 	}
 	s.keyAttempts.record(tenantID, outcome, custody, time.Now().UTC().Truncate(time.Second))
 }
