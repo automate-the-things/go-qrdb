@@ -52,10 +52,14 @@ func requireMethodRateLimited(t *testing.T, err error, method string) {
 
 // TestMethodRule_OwnBucketPerMethod: a rule naming one method throttles that
 // method only, in a bucket of its own, though another method is served under
-// the same permission. A public call is held to the rule by its source.
+// the same permission. Two methods each with a one-call rule under the same
+// permission give the same caller exactly one call of each: neither spends
+// the other's bucket (#2632). A public call is held to the rule by its
+// source.
 func TestMethodRule_OwnBucketPerMethod(t *testing.T) {
 	policies := ratelimit.NewRegistry()
 	policies.RegisterMethod(admitTestMethod, oneCall)
+	policies.RegisterMethod(otherTestMethod, oneCall)
 	m := methodLimited(t, policies)
 	ctx := aliceContext()
 	limited := Call{Method: admitTestMethod, Transport: TransportGRPC, Permission: permission.KVGet}
@@ -65,11 +69,10 @@ func TestMethodRule_OwnBucketPerMethod(t *testing.T) {
 		t.Fatalf("first call of the ruled method refused: %v", err)
 	}
 	requireMethodRateLimited(t, m.Admit(ctx, limited), admitTestMethod)
-	for i := 0; i < 3; i++ {
-		if err := m.Admit(ctx, other); err != nil {
-			t.Fatalf("call %d of another method under the same permission refused: %v", i, err)
-		}
+	if err := m.Admit(ctx, other); err != nil {
+		t.Fatalf("first call of the other ruled method refused after the first method's bucket was spent: %v", err)
 	}
+	requireMethodRateLimited(t, m.Admit(ctx, other), otherTestMethod)
 
 	public := Call{Method: admitTestMethod, Transport: TransportQUIC, Public: true, Source: "192.0.2.7:1000"}
 	if err := m.Admit(context.Background(), public); err != nil {
