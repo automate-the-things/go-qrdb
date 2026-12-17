@@ -186,6 +186,15 @@ func (p *Index) decodeValue(encoded []byte) string {
 	return s
 }
 
+// TextEncoding returns the text entry encoding the index stores its entries
+// at; see index.TextEncodingOf.
+func (p *Index) TextEncoding() int {
+	if p.orderText {
+		return index.TextEncodingVersion
+	}
+	return 0
+}
+
 // Name returns the index name.
 func (p *Index) Name() string {
 	return p.name
