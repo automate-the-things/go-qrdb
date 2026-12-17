@@ -425,7 +425,9 @@ func (uow *UnitOfWork) refuseGuardedKey(op, entityType string, id uint64, key st
 // the batch applies. If the batch is refused
 // because of a confirmed collision, Commit returns *IDCollisionError and
 // NOTHING in the batch applies -- not even the operations that carried no
-// guard of their own.
+// guard of their own. When a read after the refusal confirms both a
+// collision and a failed condition, the error joins the two: it matches
+// *IDCollisionError, *GuardRefusedError and kvstore.ErrNotApplied.
 //
 // After Commit (success or failure), the UnitOfWork is closed and cannot
 // be reused.
@@ -471,7 +473,10 @@ func (uow *UnitOfWork) commitAtomic(ctx context.Context, store kvstore.MultiGuar
 // evaluated against); each deterministic save adds the create/update/
 // collision guard described on deterministicSaveInfo. A refused batch
 // reports *IDCollisionError when a deterministic save met a DIFFERENT
-// entity, and kvstore.ErrNotApplied otherwise; a store that turns the
+// entity (joined with *GuardRefusedError when a read also names a failed
+// RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch
+// condition), *GuardRefusedError when only a condition failed, and
+// kvstore.ErrNotApplied otherwise; a store that turns the
 // batch away reports *AtomicBatchUnsupportedError. UnitOfWork.Commit and
 // daoTransaction.Commit both commit through here.
 func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, ops []unitOp, extraGuards []kvstore.Guard) error {
@@ -529,10 +534,20 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 		return err
 	}
 	if !applied {
-		if collisionErr := detectDeterministicCollision(ctx, store, ops); collisionErr != nil {
+		collisionErr := detectDeterministicCollision(ctx, store, ops)
+		refusal := detectGuardRefusal(ctx, store, ops)
+		if collisionErr != nil {
+			// A confirmed collision and a confirmed explicit refusal in one
+			// batch are both reported: a caller matching *GuardRefusedError
+			// or kvstore.ErrNotApplied must not lose the condition it
+			// queued behind the collision.
+			var named *GuardRefusedError
+			if errors.As(refusal, &named) && named.Condition != "" {
+				return errors.Join(collisionErr, refusal)
+			}
 			return collisionErr
 		}
-		if refusal := detectGuardRefusal(ctx, store, ops); refusal != nil {
+		if refusal != nil {
 			return refusal
 		}
 		// Refused by contention alone (a concurrent writer winning the race
