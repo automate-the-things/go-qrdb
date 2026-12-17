@@ -30,6 +30,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +39,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
@@ -942,7 +944,17 @@ func startSelfIssuedCAFoundersOn(t *testing.T, bins [3]string, sm string) *sicac
 	// has a leader to persist it through -- neither can happen before node 2
 	// runs -- so both reads below see it.
 	c.ca = loadDaemonCA(t, c.dataDirs[0])
-	node2LeafPEM := signCertWithCA(t, c.caPath, caKeyPath, nodeLeafTemplate("node2"), &node2Key.PublicKey)
+	// Node 2's leaf names its node the way an enrolled member's does
+	// (clusterenroll: spiffe.NodeURI(trust domain, raft address)): a client
+	// that fans out to the serving set pins each node to that identity, and
+	// a leaf without it is refused as presenting no node identity.
+	node2Tmpl := nodeLeafTemplate("node2")
+	node2URI, err := url.Parse(spiffe.NodeURI(clusterTestTrustDomain, c.listeners[1].raftAddr()))
+	if err != nil {
+		t.Fatalf("startSelfIssuedCAFounders: node 2 SPIFFE URI: %v", err)
+	}
+	node2Tmpl.URIs = []*url.URL{node2URI}
+	node2LeafPEM := signCertWithCA(t, c.caPath, caKeyPath, node2Tmpl, &node2Key.PublicKey)
 	c.founderIdentity, c.founderPin = nodeIdentityAndPin(t, founderLeaf)
 	c.bringUp(0)
 
