@@ -246,8 +246,9 @@ func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
 // (*BuiltinMethodRuleError, which names the permission to rule on instead),
 // and on a method rule while an enabled listener does not yet enforce method
 // rules (*UnenforcedMethodRuleError) or request authentication is disabled
-// (*UnauthenticatedMethodRuleError). The method rules are fixed when the
-// node starts: a RegisterMethod on policies after Start panics.
+// (*ratelimit.UnauthenticatedMethodRuleError; match it with errors.As). The
+// method rules are fixed when the node starts, with authentication on or
+// off: a RegisterMethod on policies after Start panics.
 func WithRateLimitPolicies(policies *ratelimit.Registry) NodeOption {
 	return func(o *nodeOptions) { o.rateLimitPolicies = policies }
 }
@@ -265,11 +266,6 @@ type BuiltinMethodRuleError = ratelimit.BuiltinMethodRuleError
 // rule naming a method while an enabled listener does not enforce method
 // rules; it names the listener (WithRateLimitPolicies).
 type UnenforcedMethodRuleError = ratelimit.UnenforcedMethodRuleError
-
-// UnauthenticatedMethodRuleError is the node's refusal to start on a
-// rate-limit rule naming a method while request authentication is disabled:
-// no call would charge it (WithRateLimitPolicies).
-type UnauthenticatedMethodRuleError = ratelimit.UnauthenticatedMethodRuleError
 
 // WithRateLimiter overrides the enforcement engine WithRateLimitPolicies
 // runs against. Nil, with WithRateLimitPolicies set, constructs the built-in
