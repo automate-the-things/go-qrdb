@@ -42,6 +42,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
@@ -309,7 +310,7 @@ func (p Policy) wellFormed(signed bool) error {
 	case !validName(p.Tenant), strings.Contains(p.Tenant, "/"),
 		p.Epoch == 0,
 		p.IssuedAt <= 0,
-		p.Algorithm == "",
+		p.Algorithm == "", !utf8.ValidString(string(p.Algorithm)),
 		len(p.SignerSPKI) == 0,
 		signed && len(p.Signature) == 0,
 		// Exactly one of a named set and a selector.
@@ -321,7 +322,7 @@ func (p Policy) wellFormed(signed bool) error {
 		return p.refuse(barrierinit.ReasonMalformed, nil)
 	}
 	for k, v := range p.Selector {
-		if !validName(k) || len(v) > MaxFieldLength {
+		if !validName(k) || len(v) > MaxFieldLength || !utf8.ValidString(v) {
 			return p.refuse(barrierinit.ReasonMalformed, nil)
 		}
 	}
@@ -333,8 +334,10 @@ func (p Policy) wellFormed(signed bool) error {
 	return nil
 }
 
-// validName reports whether s is a non-empty name within MaxFieldLength.
-func validName(s string) bool { return s != "" && len(s) <= MaxFieldLength }
+// validName reports whether s is a non-empty name within MaxFieldLength in
+// valid UTF-8: the record is stored as JSON, which would replace an invalid
+// byte and so change the signed bytes after the signature verified.
+func validName(s string) bool { return s != "" && len(s) <= MaxFieldLength && utf8.ValidString(s) }
 
 // distinctNames reports whether every name is valid and none repeats.
 func distinctNames(names []string) bool {
