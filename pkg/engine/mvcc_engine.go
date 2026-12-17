@@ -3403,7 +3403,9 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// flag, whatever index it applies over, so a member that predates the
 	// flag reaches the same state. The catalog record carries the flag, so
 	// an engine that restores the index knows the revised form built it.
-	revised := opts.KeyOrderRecord
+	// The flag covers text indexes only: a numeric create carrying it
+	// applies the rules a create without it applies.
+	revised := opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric
 	// The shard's index cap is checked here, against the index set the create
 	// applies over, so it holds across replicas: a check in the service ahead
 	// of the proposal let two nodes each admit the last slot.
@@ -3461,6 +3463,19 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			if revised {
 				opts.Catalog = true
 			}
+			redefined = true
+		}
+		// A rebuild of an ordered text index the revised form built keeps
+		// that form whatever the command carries: its definition is
+		// recorded with the flag in the same batch as its entries, and its
+		// record is never removed, so a fresh engine restores it marked. A
+		// command without the catalog flag that predates the revised form
+		// can commit after it, as a delayed rescope does; every member
+		// applying it runs this rule, since the revised form is proposed
+		// only once every member does (featuregate.IndexKeyOrderRecord).
+		if !revised && e.indexKeyOrderRecord[name] && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.Catalog = true
+			opts.KeyOrderRecord = true
 			redefined = true
 		}
 		// A different value type (see IndexCreateValueType) or key scope
