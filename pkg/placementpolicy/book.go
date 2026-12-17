@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 )
@@ -59,6 +60,17 @@ func (b *Book) checkActive() error {
 
 func recordKey(tenant string) string { return Prefix + tenant }
 
+
+// encodeError is the refusal of a policy Marshal could not encode: its
+// *PolicyError -- an encoding Parse would refuse -- as is, else a StoreError.
+func encodeError(err error) error {
+	var refused *PolicyError
+	if errors.As(err, &refused) {
+		return refused
+	}
+	return &StoreError{Op: "encode policy record", Err: err}
+}
+
 // Claim records p as its tenant's first policy, with a guarded
 // create-if-absent: of two concurrent claims exactly one is stored, and the
 // other gets *PolicyExistsError. A retry of the stored policy succeeds,
@@ -75,7 +87,7 @@ func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 	}
 	raw, err := p.Marshal()
 	if err != nil {
-		return &StoreError{Op: "encode policy record", Err: err}
+		return encodeError(err)
 	}
 	stored, err := b.kv.PutIf(ctx, recordKey(p.Tenant), nil, raw)
 	if err != nil {
@@ -121,7 +133,7 @@ func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 	}
 	next, err := p.Marshal()
 	if err != nil {
-		return &StoreError{Op: "encode policy record", Err: err}
+		return encodeError(err)
 	}
 	stored, err := b.kv.PutIf(ctx, recordKey(p.Tenant), raw, next)
 	if err != nil {
