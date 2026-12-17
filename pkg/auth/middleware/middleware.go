@@ -1096,7 +1096,7 @@ func (m *AuthMiddleware) authorize(ctx context.Context, identity *auth.Identity,
 			}
 			return err
 		}
-		if err := m.checkRateLimit(identity, perm); err != nil {
+		if err := m.checkRateLimits(ctx, identity, perm); err != nil {
 			if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
 				return auditErr
 			}
