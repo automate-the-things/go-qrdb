@@ -148,6 +148,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-range-delete** — etcd `Range` with `count` and `more` from one read at one revision, compacted and future-revision errors, `RangeStream` unimplemented; `DeleteRange` at one revision; `Put` returns `prev_kv` — [#2206](../../issues/2206), [docs/etcd-range-delete/](docs/etcd-range-delete/) — done
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [#2204](../../issues/2204), [docs/firstboot-seed/](docs/firstboot-seed/) — done
 - **feature-withdraw** — an operator withdraws a prepared, not yet activated cluster feature — [#2123](../../issues/2123), [#2124](../../issues/2124) — done
+- **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — done
 
 ## Now
 
@@ -189,7 +190,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **ephemeral-replica-join** — a replica joins a Raft group only with fresh attestation and takes its state from the group, never its own disk — [#2235](../../issues/2235) — open
 - **tenant-export-import** — export a tenant's databases to a signed, encrypted bundle and import it elsewhere on a chosen isolation rung — [#2236](../../issues/2236) — open
 - **idp-role-mapping** — tenant identity provider claim mappings set a federated user's roles through one bind call; groups and per-user role bindings are removed — [#2404](../../issues/2404), [docs/identity-rbac/](docs/identity-rbac/) — open
-- **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — open
 - **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452) — open
 - **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — open
 - **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
