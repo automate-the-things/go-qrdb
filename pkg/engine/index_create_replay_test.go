@@ -32,9 +32,12 @@ func replayCreate(entry uint64, field string, opts protocol.IndexCreateOptions) 
 	return sm.Entry{Index: entry, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("by_n", field, opts))}
 }
 
-// replayIndexState is the definition, field and text encoding eng serves
-// by_n with, and what by_n answers for a set of scans.
-func replayIndexState(eng valueTypeEngine) string {
+// replayIndexState is replayIndexStateOf by_n.
+func replayIndexState(eng valueTypeEngine) string { return replayIndexStateOf(eng, "by_n") }
+
+// replayIndexStateOf is the definition, field and text encoding eng serves
+// the index name with, and what it answers for a set of scans.
+func replayIndexStateOf(eng valueTypeEngine, name string) string {
 	var (
 		idx   index.Index
 		field string
@@ -42,28 +45,28 @@ func replayIndexState(eng valueTypeEngine) string {
 	)
 	switch e := eng.(type) {
 	case *KVEngine:
-		idx, ok = e.indexes["by_n"]
-		field = e.indexFields["by_n"]
+		idx, ok = e.indexes[name]
+		field = e.indexFields[name]
 	case *MVCCEngine:
 		e.indexMu.RLock()
-		idx, ok = e.indexes["by_n"]
-		field = e.indexFields["by_n"]
+		idx, ok = e.indexes[name]
+		field = e.indexFields[name]
 		e.indexMu.RUnlock()
 	}
 	if !ok {
-		return "by_n absent"
+		return name + " absent"
 	}
 	var cfg any = "no definition"
 	if def, isDef := idx.(interface{ Config() index.IndexConfig }); isDef {
 		cfg = fmt.Sprintf("%+v", def.Config())
 	}
 	out := fmt.Sprintf("def={%v} field=%s encoding=%d", cfg, field, index.TextEncodingOf(idx))
-	for _, r := range [][2]string{{"", ""}, {"a", "a\x00"}, {"a1", "a1\x00"}, {"a:b", "a:b\x00"}, {"0", "9"}} {
+	for _, r := range [][2]string{{"", ""}, {"a", "a\x00"}, {"a1", "a1\x00"}, {"a:b", "a:b\x00"}, {"a@example.com", "a@example.com\x00"}, {"0", "9"}} {
 		var start, end []byte
 		if r[0] != "" {
 			start, end = []byte(r[0]), []byte(r[1])
 		}
-		got, err := eng.Lookup(context.Background(), index.IndexScanRequest{IndexName: "by_n", Start: start, End: end})
+		got, err := eng.Lookup(context.Background(), index.IndexScanRequest{IndexName: name, Start: start, End: end})
 		out += fmt.Sprintf(" [%q, %q) %v %v", r[0], r[1], got, err)
 	}
 	return out

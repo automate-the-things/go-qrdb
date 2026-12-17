@@ -191,29 +191,40 @@ func TestMVCCEngine_KeyOrderRebuildRecordsKeptDefinition(t *testing.T) {
 	wantEmailKeys(t, reopened, "a@example.com", "user/1")
 }
 
-// TestMVCCEngine_DelayedRescopeKeepsOrderedRecord proves a create delayed past
-// a flagged one of the revised form (KeyOrderRecord) -- Rescope set, neither the catalog nor the key-order flag --
-// that rescopes an ordered index records the rebuilt definition with its
-// ordered entries (go-qrdb#2633): a reopened engine still serves the index,
-// at the ordered encoding, with its unique constraint.
-func TestMVCCEngine_DelayedRescopeKeepsOrderedRecord(t *testing.T) {
-	stg := memory.NewStorage()
-	t.Cleanup(func() { _ = stg.Close() })
-	eng := openCatalogEngine(t, stg)
-	if err := eng.Update(context.Background(), []sm.Entry{
-		catalogCreate(t, 1, protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true}),
-		mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
-		uncataloguedCreate(t, 3, protocol.IndexCreateOptions{Unique: true, Rescope: true, KeyPrefix: "user/"}),
-	}, make([]sm.Result, 3)); err != nil {
-		t.Fatalf("apply: %v", err)
+// TestMVCCEngine_DelayedRescopeAppliesMergeBaseRules proves a create delayed
+// past a flagged one of the revised form (KeyOrderRecord) -- Rescope set,
+// neither the catalog nor the key-order flag -- applies the rules of the
+// merge base (go-qrdb#2639): the live index stays ordered and unique, and a
+// reopened engine serves what the merge base's handler leaves for the same
+// rescope of an ordered index the earlier form built.
+func TestMVCCEngine_DelayedRescopeAppliesMergeBaseRules(t *testing.T) {
+	served := func(t *testing.T, mergeBase bool, create protocol.IndexCreateOptions) (string, string) {
+		t.Helper()
+		stg := memory.NewStorage()
+		t.Cleanup(func() { _ = stg.Close() })
+		eng := openCatalogEngine(t, stg)
+		if mergeBase {
+			eng.updateHandlers[protocol.OpIndexCreate] = eng.mergeBaseMVCCHandleIndexCreate
+		}
+		if err := eng.Update(context.Background(), []sm.Entry{
+			catalogCreate(t, 1, create),
+			mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+			uncataloguedCreate(t, 3, protocol.IndexCreateOptions{Unique: true, Rescope: true, KeyPrefix: "user/"}),
+		}, make([]sm.Result, 3)); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		live := replayIndexStateOf(eng, catalogIdx)
+		return live, replayIndexStateOf(reopenCatalogEngine(t, eng, stg), catalogIdx)
 	}
-	reopened := reopenCatalogEngine(t, eng, stg)
-	wantTextEncoding(t, reopened, index.TextEncodingVersion)
-	cfg, _, _ := servedDefinition(t, reopened, catalogIdx)
-	if !cfg.Unique {
-		t.Error("the restored index lost its unique constraint")
+
+	live, reopened := served(t, false, protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true})
+	wantLive, wantReopened := served(t, true, protocol.IndexCreateOptions{Unique: true, KeyOrder: true})
+	if live != wantLive {
+		t.Fatalf("after the delayed rescope the engine serves\n%s\nthe merge base serves\n%s", live, wantLive)
 	}
-	wantEmailKeys(t, reopened, "a@example.com", "user/1")
+	if reopened != wantReopened {
+		t.Fatalf("reopened, the engine serves\n%s\nthe merge base serves\n%s", reopened, wantReopened)
+	}
 }
 
 // TestKVEngine_RegisterEntityTypeOrdersText: an entity index registered on
