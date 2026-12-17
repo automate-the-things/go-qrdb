@@ -2471,6 +2471,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrEncryptorNotAvailable	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrEnumerationNotSupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorAlreadyExists	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorConditionFailed	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorListChanging	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorRevoked	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorTypeUnsupported	var error
@@ -2679,6 +2680,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.FactorEnrolment	type = github.com/jeremyhah
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorEnrolment.Name	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorEnrolment.Params	field map[string]any
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorFIDO2	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "fido2"
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError	type = github.com/jeremyhahn/go-qrdb/pkg/service.FactorListChangingError
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Attempts	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.UserID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMTLS	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "mtls"
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorPIV	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "piv"
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorRevokedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.FactorRevokedError
@@ -5376,6 +5382,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StrategyRegistry.Register	method(name githu
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyRegistry.Unregister	method(name github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID)
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyShamir	const github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID = "shamir"
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategySystemBarrier	const github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID = "system-barrier"
+github.com/jeremyhahn/go-qrdb/sdk/go.StrictUserAuthFactorLister	type = github.com/jeremyhahn/go-qrdb/pkg/service.StrictUserAuthFactorLister
+github.com/jeremyhahn/go-qrdb/sdk/go.StrictUserAuthFactorLister.ListStrict	method(ctx context.Context, userID uint64) ([]*github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SupportedCodecs	var func() []github.com/jeremyhahn/go-qrdb/pkg/dao.CodecType
 github.com/jeremyhahn/go-qrdb/sdk/go.SwapConfigError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go.SwapConfigError.Error	method (*T)() string
@@ -6696,12 +6704,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceFailed	const github.com/jer
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceOutcome
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Path	field string
-github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Resolved	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.State	field github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceResolved	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 1
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceSkipped	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 3
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
-github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ResolutionFailedError
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Error	method (*T)() string
