@@ -94,7 +94,7 @@ type ReferenceOutcome struct {
 	// "Extra[#0]"), as used in ProcessResult.Unresolved except that a map
 	// entry is named by its position, "[#n]", and never by its key: a
 	// configuration may key a map by a token, and an outcome is safe to log or
-	// serialize. n counts from 0 over the map's keys sorted by their printed
+	// serialize. n counts from 0 over the map's keys sorted by their formatted
 	// form ("%v"), so the same map yields the same path on every walk.
 	Path string
 
@@ -150,20 +150,20 @@ func (w walkPath) entry(key reflect.Value, ord int) walkPath {
 	return walkPath{full: fmt.Sprintf("%s[%v]", w.full, key.Interface()), outcome: fmt.Sprintf("%s[#%d]", w.outcome, ord)}
 }
 
-// sortedMapKeys returns the keys of map v ordered by their printed form, so a
+// sortedMapKeys returns the keys of map v ordered by their formatted form, so a
 // map entry's position, and with it its outcome path, is the same on every
 // walk of the same map.
 func sortedMapKeys(v reflect.Value) []reflect.Value {
 	keys := v.MapKeys()
-	printed := make([]string, len(keys))
+	formatted := make([]string, len(keys))
 	for i, k := range keys {
-		printed[i] = fmt.Sprintf("%v", k.Interface())
+		formatted[i] = fmt.Sprintf("%v", k.Interface())
 	}
 	idx := make([]int, len(keys))
 	for i := range idx {
 		idx[i] = i
 	}
-	sort.SliceStable(idx, func(a, b int) bool { return printed[idx[a]] < printed[idx[b]] })
+	sort.SliceStable(idx, func(a, b int) bool { return formatted[idx[a]] < formatted[idx[b]] })
 	out := make([]reflect.Value, len(keys))
 	for i, j := range idx {
 		out[i] = keys[j]
