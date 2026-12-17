@@ -549,6 +549,16 @@ type Infra struct {
 	// (user.WithAuthMethodVocabulary). Nil means the built-in tokens only.
 	AuthMethodVocabulary func(method string) bool
 
+	// UserIDGenerator issues the ids of every user BuildServices' user
+	// stores create. A process that builds user stores of its own beside
+	// BuildServices (cmd/qrdbd's bootstrap stores) passes the ONE generator
+	// it gives them here too: two Snowflake generators seeded with the same
+	// replica id each start their sequence at zero, so two creates in the
+	// same millisecond, one through each, get the same id (go-qrdb#2608).
+	// Nil builds a generator from ReplicaID, for a composer whose only user
+	// stores are these.
+	UserIDGenerator dao.IDGenerator
+
 	// ClusterCAKeyProvider, when non-nil, replaces the built-in cluster CA
 	// (Key A) entirely: BuildServices never constructs a
 	// cakey.SoftwareProvider and never reads or writes
@@ -1115,7 +1125,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
-	userIDGen, err := dao.NewSnowflakeGenerator(resolveReplicaID(infra.ReplicaID))
+	userIDGen, err := nodeUserIDGenerator(infra)
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
@@ -2667,6 +2677,18 @@ func resolveReplicaID(id uint64) uint64 {
 		return 1
 	}
 	return id
+}
+
+
+// nodeUserIDGenerator is the generator BuildServices' user stores share:
+// infra.UserIDGenerator when the composer passed one, so every user store in
+// the process draws from one sequence, else a Snowflake generator seeded
+// with the node's replica id.
+func nodeUserIDGenerator(infra Infra) (dao.IDGenerator, error) {
+	if infra.UserIDGenerator != nil {
+		return infra.UserIDGenerator, nil
+	}
+	return dao.NewSnowflakeGenerator(resolveReplicaID(infra.ReplicaID))
 }
 
 // moveJournalReplicaRefusal is the placement store's replica-add fence
