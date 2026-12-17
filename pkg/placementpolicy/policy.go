@@ -42,6 +42,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
@@ -201,6 +202,9 @@ func Sign(signer crypto.Signer, p Policy) (Policy, error) {
 		return Policy{}, err
 	}
 	p.Signature = sig
+	if err := p.wellFormed(true); err != nil {
+		return Policy{}, err
+	}
 	return p, nil
 }
 
@@ -303,13 +307,13 @@ func (p Policy) signerKey() (crypto.PublicKey, error) {
 }
 
 // wellFormed checks every field's presence, size and shape; signed also
-// requires a signature.
+// requires a signature and an encoding within MaxEncodedLength.
 func (p Policy) wellFormed(signed bool) error {
 	switch {
 	case !validName(p.Tenant), strings.Contains(p.Tenant, "/"),
 		p.Epoch == 0,
 		p.IssuedAt <= 0,
-		p.Algorithm == "",
+		p.Algorithm == "", !utf8.ValidString(string(p.Algorithm)),
 		len(p.SignerSPKI) == 0,
 		signed && len(p.Signature) == 0,
 		// Exactly one of a named set and a selector.
@@ -321,7 +325,7 @@ func (p Policy) wellFormed(signed bool) error {
 		return p.refuse(barrierinit.ReasonMalformed, nil)
 	}
 	for k, v := range p.Selector {
-		if !validName(k) || len(v) > MaxFieldLength {
+		if !validName(k) || len(v) > MaxFieldLength || !utf8.ValidString(v) {
 			return p.refuse(barrierinit.ReasonMalformed, nil)
 		}
 	}
@@ -330,11 +334,20 @@ func (p Policy) wellFormed(signed bool) error {
 			return p.refuse(barrierinit.ReasonMalformed, nil)
 		}
 	}
+	// Fields each within their bounds can still add up to a record Parse
+	// refuses; a signed policy must encode within MaxEncodedLength.
+	if signed {
+		if _, err := p.Marshal(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
-// validName reports whether s is a non-empty name within MaxFieldLength.
-func validName(s string) bool { return s != "" && len(s) <= MaxFieldLength }
+// validName reports whether s is a non-empty name within MaxFieldLength in
+// valid UTF-8: the record is stored as JSON, which would replace an invalid
+// byte and so change the signed bytes after the signature verified.
+func validName(s string) bool { return s != "" && len(s) <= MaxFieldLength && utf8.ValidString(s) }
 
 // distinctNames reports whether every name is valid and none repeats.
 func distinctNames(names []string) bool {
@@ -351,9 +364,18 @@ func distinctNames(names []string) bool {
 	return true
 }
 
-// Marshal encodes p as a client sends it and the Book stores it.
+// Marshal encodes p as a client sends it and the Book stores it. An encoding
+// over MaxEncodedLength, which Parse would refuse, is refused with
+// barrierinit.ReasonMalformed as *PolicyError.
 func (p Policy) Marshal() ([]byte, error) {
-	return json.Marshal(p)
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return nil, p.refuse(barrierinit.ReasonMalformed, err)
+	}
+	if len(raw) > MaxEncodedLength {
+		return nil, p.refuse(barrierinit.ReasonMalformed, nil)
+	}
+	return raw, nil
 }
 
 // Parse decodes a policy a client sent. An oversized or undecodable one is
