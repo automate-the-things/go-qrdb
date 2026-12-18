@@ -207,6 +207,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.RegisterEntityIndexes	method(
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.Scan	method(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.ScanCompoundIndex	method(ctx context.Context, indexName string, prefixValues [][]byte, rangeStart []byte, rangeEnd []byte) (map[string][][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.ScanIndex	method(ctx context.Context, indexName string, start []byte, end []byte) (map[string][][]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.AttachPlacementPolicySignature	var func(p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, signature []byte) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel	type = github.com/jeremyhahn/go-qrdb/pkg/auth.AttestationLevel
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.Valid	method (T)() bool
@@ -2093,6 +2094,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DefaultOllamaEmbeddingBaseURL	const untyped
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultOllamaEmbeddingConfig	var func() github.com/jeremyhahn/go-qrdb/pkg/embedding.OllamaConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultOllamaEmbeddingModel	const untyped string = "nomic-embed-text"
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultOllamaEmbeddingTimeout	var time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go.DefaultPlacementPolicyAlgorithms	var func() []github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultQuorumTTL	const time.Duration = 300000000000
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultRetryConfig	var func() *github.com/jeremyhahn/go-qrdb/pkg/retry.Config
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultRevocationCacheTTL	const time.Duration = 30000000000
@@ -4115,6 +4117,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ParseEnrollmentSpecs	func(args []string) ([
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseHolderSignerPEM	var func(keyPEM []byte) (crypto.Signer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseMTLSBindingPolicy	var func(s string) (github.com/jeremyhahn/go-qrdb/pkg/auth.MTLSBindingPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParsePermission	var func(s string) (github.com/jeremyhahn/go-qrdb/pkg/permission.Permission, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.ParsePlacementPolicy	var func(raw []byte) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseShareEnvelope	var func(raw []byte) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.ShareEnvelope, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.PartitionedKVStoreProvider	type = github.com/jeremyhahn/go-qrdb/pkg/dao.PartitionedKVStoreProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestation
@@ -4400,6 +4403,47 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PermissionWildcardGrantError.Permission	fie
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionWildcardGrantError.Role	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionsByResource	var func(resource string) []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionsForRole	var func(role string) []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Algorithm	field github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm `json:"algorithm"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Epoch	field uint64 `json:"epoch"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.IssuedAt	field int64 `json:"issued_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Marshal	method (T)() ([]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Message	method (T)() []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Nodes	field []string `json:"nodes,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.RequireAttestation	field bool `json:"require_attestation,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Selector	field map[string]string `json:"selector,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Signature	field []byte `json:"signature"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.SignerCertificate	field []byte `json:"signer_certificate,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.SignerSPKI	field []byte `json:"signer_spki"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Spread	field []string `json:"spread,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Tenant	field string `json:"tenant"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAlgorithm	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.CorruptRecordError
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Key	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyECDSASHA256	const github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm = "ecdsa-sha256"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEd25519	const github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm = "ed25519"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.EpochConflictError
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError.Current	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError.Epoch	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.PolicyError
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Epoch	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Reason	field github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyExistsError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.PolicyExistsError
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyExistsError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyExistsError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyForSigner	var func(p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, pub crypto.PublicKey) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyRSAPKCS1v15SHA256	const github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm = "rsa-pkcs1v15-sha256"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReason	type = github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal	type = github.com/jeremyhahn/go-qrdb/pkg/auth.Principal
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal.Active	field bool `json:"active"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal.Email	field string `json:"email,omitempty"`
@@ -5120,6 +5164,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.TrustDomain	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.URIs	method (*T)() ([]*net/url.URL, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.Username	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.ValidityDays	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.SignPlacementPolicy	var func(signer crypto.Signer, p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignQuorumChallenge	var func(signer crypto.Signer, challengeID string, purpose string, nonce []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignShareClaim	var func(signer crypto.Signer, scopeLabel string, username string, nonce []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend	type = github.com/jeremyhahn/go-qrdb/pkg/pin.SoftwareBackend
@@ -5726,6 +5771,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VerifiedAttestation.Validate	method (T)() e
 github.com/jeremyhahn/go-qrdb/sdk/go.VerifyAdminCertBinding	var func(ctx context.Context, users github.com/jeremyhahn/go-qrdb/pkg/firstboot.AdminLookup, now time.Time) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VerifyAdminCertBindingWithin	var func(ctx context.Context, users github.com/jeremyhahn/go-qrdb/pkg/firstboot.AdminLookup, timeout time.Duration) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VerifyNaturalKey	var func(entity github.com/jeremyhahn/go-qrdb/pkg/dao.Entity, entityType string, fieldName string, expected string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VerifyPlacementPolicy	var func(p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, t github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Trust) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.AutoUnsealAvailable	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Backend	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendDescriptor
