@@ -1210,12 +1210,11 @@ func (s *Server) endpointHandler() http.Handler {
 	return mcpHandler
 }
 
-// Stop gracefully shuts down the MCP server. A server never started releases
-// the listener it was handed (WithListener) instead, so a node that built its
-// MCP server and then failed to start does not leave that listener bound.
+// Stop gracefully shuts down the MCP server. A server never started does
+// nothing: the listener it was handed (WithListener) is the server's only
+// from Start on, so until then it stays with the caller, open (#2632).
 func (s *Server) Stop() {
 	if s.httpSrv == nil {
-		s.closePrebound()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
