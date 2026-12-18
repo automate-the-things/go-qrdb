@@ -46,6 +46,9 @@ func TestPlacementPolicy_SignVerifyParseThroughTheSDK(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignPlacementPolicy: %v", err)
 	}
+	if alg, ok := PlacementPolicyAlgorithmFor(key.Public()); !ok || alg != PlacementPolicyECDSASHA256 {
+		t.Fatalf("PlacementPolicyAlgorithmFor = %q, %v, want %q", alg, ok, PlacementPolicyECDSASHA256)
+	}
 	if p.Algorithm != PlacementPolicyECDSASHA256 {
 		t.Fatalf("Algorithm = %q, want %q", p.Algorithm, PlacementPolicyECDSASHA256)
 	}
@@ -81,7 +84,7 @@ func TestPlacementPolicy_SignVerifyParseThroughTheSDK(t *testing.T) {
 	narrowed := trust
 	narrowed.Algorithms = []PlacementPolicyAlgorithm{PlacementPolicyEd25519}
 	var refused *PlacementPolicyError
-	if err := VerifyPlacementPolicy(p, narrowed); !errors.As(err, &refused) || refused.Reason == PlacementPolicyReason("") {
-		t.Fatalf("VerifyPlacementPolicy(narrowed) = %v, want *PlacementPolicyError", err)
+	if err := VerifyPlacementPolicy(p, narrowed); !errors.As(err, &refused) || refused.Reason != PlacementPolicyReasonAlgorithmRefused {
+		t.Fatalf("VerifyPlacementPolicy(narrowed) = %v, want %q", err, PlacementPolicyReasonAlgorithmRefused)
 	}
 }

@@ -61,11 +61,6 @@ func recordKey(tenant string) string { return Prefix + tenant }
 
 // Claim records p as its tenant's first policy, with a guarded
 // create-if-absent: of two concurrent claims exactly one is stored, and the
-// other gets *PolicyExistsError. A retry of the stored policy succeeds,
-// however it was signed again. p must verify against t, its signer
-// certificate valid at t's acceptance time (verifyNew).
-// Claim records p as its tenant's first policy, with a guarded
-// create-if-absent: of two concurrent claims exactly one is stored, and the
 // other gets *PolicyExistsError. p must verify against t at its issue time
 // (Verify). A retry of the stored policy succeeds, however it was signed
 // again and whenever it is retried; only a policy not yet stored must also
@@ -123,12 +118,6 @@ func (b *Book) claimed(ctx context.Context, p Policy, t Trust) (bool, error) {
 	return true, &PolicyExistsError{Tenant: p.Tenant}
 }
 
-// Advance records p as the policy after its tenant's current one, with a
-// guarded compare-and-set over the record read: a policy for any other epoch
-// -- an older one among them -- or one that lost a race to a rival for the
-// same epoch gets *EpochConflictError. A retry of the stored policy succeeds,
-// however it was signed again. p must verify against t, its signer
-// certificate valid at t's acceptance time (verifyNew).
 // Advance records p as the policy after its tenant's current one, with a
 // guarded compare-and-set over the record read: a policy for any other epoch
 // -- an older one among them -- or one that lost a race to a rival for the

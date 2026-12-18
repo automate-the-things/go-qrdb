@@ -28,8 +28,9 @@ type (
 	// the tenant: a named node set, or a selector over attested node
 	// attributes with spread keys.
 	PlacementPolicy = placementpolicy.Policy
-	// PlacementPolicyTrust is what a node verifies a policy against: the
-	// tenant's signer anchors and the cluster's allowed algorithms.
+	// PlacementPolicyTrust is what a policy verifies against: the tenant's
+	// signer anchors, the acceptance time and the cluster's allowed signature
+	// algorithms.
 	PlacementPolicyTrust = placementpolicy.Trust
 	// PlacementPolicyAnchors are the tenant's signer anchors, the same as its
 	// barrier's: the first admin for epoch 1, the tenant's CA after it.
@@ -59,6 +60,17 @@ const (
 	PlacementPolicyRSAPKCS1v15SHA256 = placementpolicy.AlgorithmRSAPKCS1v15SHA256
 	PlacementPolicyEd25519           = placementpolicy.AlgorithmEd25519
 )
+
+// The refusal reasons a placement policy adds to the signer chain's.
+const (
+	PlacementPolicyReasonAlgorithmRefused       = placementpolicy.ReasonAlgorithmRefused
+	PlacementPolicyReasonAlgorithmMismatch      = placementpolicy.ReasonAlgorithmMismatch
+	PlacementPolicyReasonCertificateNotValidNow = placementpolicy.ReasonCertificateNotValidNow
+)
+
+// PlacementPolicyAlgorithmFor names the algorithm a public key signs a policy
+// with, and false for a key no algorithm covers.
+var PlacementPolicyAlgorithmFor = placementpolicy.AlgorithmFor
 
 // SignPlacementPolicy fills in the signer's key and algorithm and signs p.
 var SignPlacementPolicy = placementpolicy.Sign

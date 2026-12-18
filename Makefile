@@ -610,8 +610,10 @@ print-fips-packages:
 	$(foreach l,$(FIPS_SPLIT),p=$$(cd $(call unit-leg-dir,$(l)) && $(GO) list $(TAG_FLAG) $(UNIT_LEG_$(l))); \
 		[ "$$(printf '%s\n' $$p | wc -w)" -eq 1 ] || { echo "print-fips-packages: split leg $(l) must name one package: $$p" >&2; exit 1; }; \
 		printf '%s %s %s\n' '$(call unit-leg-dir,$(l))' "$$p" '$(l)'; split="$$split$$p "; ) \
-	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS) | LC_ALL=C sort -u); \
-	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./... | LC_ALL=C sort -u); \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)) || { echo "print-fips-packages: go list $(TEST_PKGS) failed" >&2; exit 1; }; \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...) || { echo "print-fips-packages: go list ./... in $(SDK_DIR) failed" >&2; exit 1; }; \
+	all=$$(printf '%s\n' $$all | LC_ALL=C sort -u); \
+	sdk=$$(printf '%s\n' $$sdk | LC_ALL=C sort -u); \
 	for p in $$all; do case " $$split" in *" $$p "*) ;; *) printf '. %s\n' "$$p" ;; esac; done; \
 	for p in $$sdk; do case " $$split" in *" $$p "*) ;; *) printf '%s %s\n' '$(SDK_DIR)' "$$p" ;; esac; done
 
@@ -699,26 +701,48 @@ test-fips-leg:
 # merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
 # ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
 # range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
-# make exports its own, so both BASE and TIP must come from the command line.
+# make exports its own, so both BASE and TIP must come from the command line. A revision is text another
+# contributor may have chosen, so neither reaches the shell's source: both targets export them unexpanded
+# (as check-changelog-fragments does) as FIPS_TOUCHED_BASE and FIPS_TOUCHED_TIP, and fips-touched-resolve
+# turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses. The
+# packages and their tests are the work tree's, so TIP must be HEAD (as in scripts/touched-packages.sh).
 FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
 FIPS_TOUCHED_GIT ?= git
-fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || [ -z '$(BASE)' ] || [ -z '$(TIP)' ]; then \
+fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || \
+	[ -z "$$FIPS_TOUCHED_BASE" ] || [ -z "$$FIPS_TOUCHED_TIP" ]; then \
 	echo "usage: make $@ BASE=<sha> TIP=<sha>" >&2; exit 2; fi
+fips-touched-resolve = \
+	base=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_BASE^{commit}") || \
+		{ echo "$@: BASE names no commit" >&2; exit 2; }; \
+	tip=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_TIP^{commit}") || \
+		{ echo "$@: TIP names no commit" >&2; exit 2; }; \
+	head=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet HEAD) || { echo "$@: HEAD names no commit" >&2; exit 2; }; \
+	if [ "$$head" != "$$tip" ]; then \
+		echo "$@: HEAD is not TIP; packages are read from the work tree, so check out TIP first" >&2; exit 2; fi
+print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_BASE := $(value BASE)
+print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_TIP := $(value TIP)
 
 # print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
 # BASE..TIP touches: a file in the package's directory, or under a testdata directory of it, was added,
-# modified or deleted. A split package prints every one of its split-leg lines. It prints nothing when the
-# range touches no package the FIPS shards run.
+# modified or deleted (--no-renames: a moved file counts in the directory it left and in the one it entered).
+# git still quotes a path holding a double quote, a backslash or a control byte (core.quotePath=false
+# leaves other bytes, spaces and non-ASCII alike, as they are): the awk drops the enclosing quotes. The
+# C-style escapes left inside never hold a slash, and a Go package directory or testdata component holds
+# none of the bytes git escapes, so every directory that can name a package reads as it is.
+# A split package prints every one of its split-leg lines. It prints nothing when the range touches no
+# package the FIPS shards run.
 .PHONY: print-fips-touched-packages
 print-fips-touched-packages:
 	@$(fips-touched-check)
 	@set -e; \
-	changed=$$($(FIPS_TOUCHED_GIT) diff --name-only '$(BASE)' '$(TIP)' --); \
+	$(fips-touched-resolve); \
+	changed=$$($(FIPS_TOUCHED_GIT) -c core.quotePath=false diff --name-only --no-renames "$$base" "$$tip" --); \
 	if [ -z "$$changed" ]; then exit 0; fi; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
 	{ printf '%s\n' "$$changed"; echo '::fips-packages::'; printf '%s\n' "$$list"; } | \
 	awk -v mod='$(MODULE)' \
 		'!sep { if ($$0 == "::fips-packages::") { sep = 1; next } \
+			if ($$0 ~ /^".*"$$/) $$0 = substr($$0, 2, length($$0) - 2); \
 			n = split($$0, part, "/"); pre = ""; \
 			for (i = 1; i < n; i++) { if (part[i] == "testdata") touched[pre == "" ? "." : pre] = 1; \
 				pre = pre == "" ? part[i] : pre "/" part[i] } \
@@ -734,11 +758,12 @@ print-fips-touched-packages:
 test-fips-touched:
 	@$(fips-touched-check)
 	@set -e; \
-	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE='$(BASE)' TIP='$(TIP)'); \
-	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only '$(BASE)' '$(TIP)' -- test/clusterproof); \
-	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $(BASE)..$(TIP) touches no package the FIPS shards run"; exit 0; fi; \
+	$(fips-touched-resolve); \
+	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE="$$base" TIP="$$tip"); \
+	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames "$$base" "$$tip" -- test/clusterproof); \
+	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $$base..$$tip touches no package the FIPS shards run"; exit 0; fi; \
 	export $(FIPS_TOUCHED_ENV); \
-	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $(BASE)..$(TIP) touches"; \
+	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $$base..$$tip touches"; \
 	root=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = . ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
 	sdk=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = '$(SDK_DIR)' ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
 	legs=" $$(printf '%s\n' "$$list" | while read -r d p l; do if [ -n "$$l" ]; then printf '%s ' "$$l"; fi; done)"; \
