@@ -29,6 +29,8 @@ var freeDiskKeptJobs = []string{
 	"integration-standalone-arm64",
 	"lint",
 	"lint-gates",
+	// #2694: the toolchain image and the vet sweeps' Go build cache.
+	"lint-sweeps",
 	"publish",
 	"soak",
 	"test-tags",
