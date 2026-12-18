@@ -32,6 +32,9 @@ type (
 	// signer anchors, the acceptance time and the cluster's allowed signature
 	// algorithms.
 	PlacementPolicyTrust = placementpolicy.Trust
+	// PlacementPolicyAnchors are the tenant's signer anchors, the same as its
+	// barrier's: the first admin for epoch 1, the tenant's CA after it.
+	PlacementPolicyAnchors = barrierinit.Anchors
 	// PlacementPolicyAlgorithm names a policy's signature algorithm, carried
 	// inside the signed bytes.
 	PlacementPolicyAlgorithm = placementpolicy.Algorithm
