@@ -298,7 +298,7 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 				"RotateDue: ",
 				"0 nodes rotated the due credential, want exactly 1",
 				"the rotation value was drawn 0 times, want once",
-				`read "credtest-due" version 0 = "v1", want "credtest-due-rotated"`,
+				`read "credtest-due" version 0 returned a 2-byte value that differs from the 20-byte value written`,
 				`read "credtest-due" version 0 reports version 1, want 2`,
 				"second RotateDue: ",
 			},
