@@ -144,6 +144,14 @@ func TestAdmit_PublicThrottledBySource(t *testing.T) {
 		requireRateLimited(t, m.Admit(context.Background(), call(spelling)))
 	}
 
+	// One link-local peer is one bucket whatever zone an adapter names it
+	// with: an interface name or its numeric index.
+	if err := m.Admit(context.Background(), call("[fe80::1%eth0]:5000")); err != nil {
+		t.Fatalf("first zoned public call refused: %v", err)
+	}
+	requireRateLimited(t, m.Admit(context.Background(), call("fe80::1%2")))
+	requireRateLimited(t, m.Admit(context.Background(), call("[fe80::1]:5001")))
+
 	// A public method with no policy throttles itself and is admitted.
 	free := Call{Method: admitTestMethod, Transport: TransportQUIC, Public: true, Source: "192.0.2.1:1"}
 	for i := 0; i < 3; i++ {
@@ -153,6 +161,27 @@ func TestAdmit_PublicThrottledBySource(t *testing.T) {
 	}
 	if got := authz.calls.Load(); got != 0 {
 		t.Fatalf("authorizer called %d times for public calls, want 0", got)
+	}
+}
+
+// TestPublicSourceKey pins the bucket subject of each spelling of a source.
+func TestPublicSourceKey(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"192.0.2.1:5000", "192.0.2.1"},
+		{"192.0.2.1", "192.0.2.1"},
+		{"[::ffff:192.0.2.1]:5000", "192.0.2.1"},
+		{"2001:0db8:0:0:0:0:0:1", "2001:db8::1"},
+		{"[2001:db8::1]", "2001:db8::1"},
+		{"[fe80::1%eth0]:5000", "fe80::1"},
+		{"fe80::1%2", "fe80::1"},
+		{"[fe80::1%25eth0]", "fe80::1"},
+		{"fe80::1", "fe80::1"},
+		{"example.com:443", "example.com"},
+		{"example.com", "example.com"},
+	} {
+		if got := publicSourceKey(tc.source); got != tc.want {
+			t.Errorf("publicSourceKey(%q) = %q, want %q", tc.source, got, tc.want)
+		}
 	}
 }
 
