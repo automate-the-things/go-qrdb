@@ -169,7 +169,6 @@ func TestServeSealedWindow_RefusesMethodRuleBeforeListening(t *testing.T) {
 	require.True(t, n.IsSealed())
 }
 
-
 // TestUnseal_StandaloneRefusesRuleRegisteredBeforeStart: a sealed standalone
 // node with authentication off is built with an empty registry, so nothing
 // is refused at construction; a rule an embedder registers after that, and
