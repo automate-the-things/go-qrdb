@@ -1923,8 +1923,8 @@ func TestHandleTenantBarrier_KeyProviderOutcomes(t *testing.T) {
 		err  error
 		want int
 	}{
-		{"refused", &seal.BarrierKeyRefusedError{Barrier: "tenant/acme"}, http.StatusForbidden},
-		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme"}, http.StatusServiceUnavailable},
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "tenant/acme", Reason: "pcr 7 changed on hsm-secret-9"}, http.StatusForbidden},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: errors.New("dial hsm-secret-9: connection refused")}, http.StatusServiceUnavailable},
 	} {
 		failure := func(tenantID string) error {
 			return &tenant.BarrierError{TenantID: tenantID, Op: "strategy", Err: tc.err}
@@ -1944,6 +1944,11 @@ func TestHandleTenantBarrier_KeyProviderOutcomes(t *testing.T) {
 				rec := httptest.NewRecorder()
 				srv.dispatch(rec, req)
 				assertStatus(t, rec, tc.want)
+				// The raw body names the outcome and barrier alone: neither
+				// the provider's reason nor an outage's cause.
+				if body := rec.Body.String(); strings.Contains(body, "hsm-secret-9") || !strings.Contains(body, "tenant/acme") {
+					t.Fatalf("body = %s, want the barrier and no provider detail", body)
+				}
 			})
 		}
 	}
