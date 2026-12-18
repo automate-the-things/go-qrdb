@@ -18,6 +18,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -153,11 +154,14 @@ func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 // publicSourceKey is the bucket subject of a public call from source: the
 // host with any port dropped and, when the host is an IP address, the
 // address in its canonical form with an IPv4-mapped IPv6 address unmapped
-// and any IPv6 zone dropped, as pkg/clientlimit keys a peer. Every spelling
-// of one host ("2001:db8::1", "2001:0db8:0:0:0:0:0:1",
-// "[::ffff:192.0.2.1]:5000", "192.0.2.1") therefore draws on one bucket, and
-// so does one link-local peer whatever zone an adapter reports it with
-// ("[fe80::1%eth0]:5000", "fe80::1%2", "fe80::1").
+// and any IPv6 zone in its canonical form (canonicalZone). Every spelling of
+// one host ("2001:db8::1", "2001:0db8:0:0:0:0:0:1",
+// "[::ffff:192.0.2.1]:5000", "192.0.2.1") therefore draws on one bucket; so
+// does one link-local peer whether an adapter names its link by interface
+// ("[fe80::1%eth0]:5000") or by index ("fe80::1%2"), while fe80::1 on two
+// links is two hosts and draws on two buckets.
+// pkg/clientlimit drops the zone instead, merging those two hosts; that key
+// predates this one and is issue #2669.
 // A host that is not an IP address is used as given.
 func publicSourceKey(source string) string {
 	host := source
@@ -167,7 +171,24 @@ func publicSourceKey(source string) string {
 		host = host[1 : len(host)-1]
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		return addr.Unmap().WithZone("").String()
+		addr = addr.Unmap()
+		if zone := addr.Zone(); zone != "" {
+			addr = addr.WithZone(canonicalZone(zone))
+		}
+		return addr.String()
 	}
 	return host
+}
+
+// canonicalZone is the one spelling of an IPv6 zone: a numeric zone is the
+// interface index in decimal; a named zone is the index of the interface of
+// that name; a name that names no interface here is kept as written.
+func canonicalZone(zone string) string {
+	if index, err := strconv.ParseUint(zone, 10, 32); err == nil {
+		return strconv.FormatUint(index, 10)
+	}
+	if ifi, err := net.InterfaceByName(zone); err == nil {
+		return strconv.Itoa(ifi.Index)
+	}
+	return zone
 }
