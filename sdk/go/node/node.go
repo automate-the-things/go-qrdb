@@ -134,6 +134,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -439,6 +440,33 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 	return func(o *nodeOptions) { o.holderActLimiter = l }
 }
 
+// WithNodeAttributeSource installs the composer's source of attested node
+// attributes (go-xkms), which a tenant's selector placement policy matches
+// and its spread keys name (row serving-set-placement). Equivalent to
+// server.WithNodeAttributeSource. Without it every node is refused for a
+// tenant whose policy has a selector: go-qrdb appraises nothing.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
+	return func(o *nodeOptions) { o.nodeAttributeSource = src }
+}
+
+// WithNodeAdmission installs the composer's per-tenant node appraisal
+// (go-xkms): when set it answers for every tenant group, and a tenant whose
+// placement policy requires attestation is served by no node without it.
+// Equivalent to server.WithNodeAdmission.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
+	return func(o *nodeOptions) { o.nodeAdmission = a }
+}
+
 // mergeSeamOptions folds the node-level composition seams into the server
 // options, so the one funnel that reads them (server.ResolveCryptoOptions)
 // sees a single source of truth. Server options the caller passed explicitly
@@ -453,6 +481,8 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
 		server.WithRegistrationGate(n.registrationGate),
 		server.WithHolderActLimiter(n.holderActLimiter),
+		server.WithNodeAttributeSource(n.nodeAttributeSource),
+		server.WithNodeAdmission(n.nodeAdmission),
 		server.WithCertKeyProviderFactory(n.certKeyProviderFactory),
 	}
 	// The cert provider only when the composer set one. These options reach
@@ -617,6 +647,8 @@ type nodeOptions struct {
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	nodeAttributeSource     placementpolicy.NodeAttributeSource
+	nodeAdmission           placementpolicy.NodeAdmission
 	certKeyProviderFactory  cakey.ProviderFactory
 	certProvider            cert.CertProvider
 
