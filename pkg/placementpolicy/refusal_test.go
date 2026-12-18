@@ -463,7 +463,7 @@ func TestClaim_Refusals(t *testing.T) {
 		t.Fatalf("Claim(epoch 2) = %v, want *EpochConflictError", err)
 	}
 	requireReason(t, book.Claim(ctx, signed(t, intruder, unsigned(1)), tr), barrierinit.ReasonWrongSigner)
-	if _, found, _ := book.Current(ctx, "acme"); found {
+	if _, found, _ := book.Current(ctx, "acme", tr); found {
 		t.Fatal("refused Claim stored a policy")
 	}
 
@@ -480,7 +480,7 @@ func TestClaim_Refusals(t *testing.T) {
 	if err := book.Claim(ctx, signed(t, admin, unsigned(1, "node-z")), tr); !errors.As(err, &exists) || exists.Tenant != "acme" {
 		t.Fatalf("rival Claim = %v, want *PolicyExistsError", err)
 	}
-	cur, found, err := book.Current(ctx, "acme")
+	cur, found, err := book.Current(ctx, "acme", tr)
 	if err != nil || !found || !bytes.Equal(cur.Message(), first.Message()) {
 		t.Fatalf("Current = %+v, %v, %v; want the first claim", cur, found, err)
 	}
@@ -527,7 +527,7 @@ func TestAdvance_Refusals(t *testing.T) {
 	t.Run("uncertified signer", func(t *testing.T) {
 		kv := claimed(t)
 		requireReason(t, NewBook(kv, nil).Advance(ctx, signed(t, intruder, unsigned(2)), tr), barrierinit.ReasonUntrustedCertificate)
-		cur, _, _ := NewBook(kv, nil).Current(ctx, "acme")
+		cur, _, _ := NewBook(kv, nil).Current(ctx, "acme", tr)
 		if cur.Epoch != 1 {
 			t.Fatalf("refused Advance moved the record to epoch %d", cur.Epoch)
 		}
@@ -569,7 +569,7 @@ func TestAdvance_Refusals(t *testing.T) {
 		if err := NewBook(kv, nil).Advance(ctx, second, tr); !errors.As(err, &bad) || bad.Reason == "" {
 			t.Fatalf("Advance = %v, want *CorruptRecordError", err)
 		}
-		if _, _, err := NewBook(kv, nil).Current(ctx, "acme"); !errors.As(err, &bad) {
+		if _, _, err := NewBook(kv, nil).Current(ctx, "acme", tr); !errors.As(err, &bad) {
 			t.Fatalf("Current = %v, want *CorruptRecordError", err)
 		}
 	})

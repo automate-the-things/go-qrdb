@@ -12,7 +12,7 @@ require (
 	// go-quicraft v0.24.3-alpha, which builds on it (#944).
 	github.com/jeremyhahn/go-enclave v0.12.0-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
-	github.com/jeremyhahn/go-qrdb v0.59.0-alpha
+	github.com/jeremyhahn/go-qrdb v0.59.1-alpha
 	// go-quicraft: the newest tag, in lockstep with the root module (#944).
 	github.com/jeremyhahn/go-quicraft v0.24.3-alpha
 	github.com/mark3labs/mcp-go v1.7.0
