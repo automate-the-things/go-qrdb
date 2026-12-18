@@ -79,7 +79,12 @@ type KVEngine struct {
 	// recorded in the index catalog: a later rebuild keeps the form and
 	// rewrites the record, and a drop removes it.
 	indexKeyOrderRecord map[string]bool
-	entityIndexes       map[string][]EntityIndex
+	// restoreErr is the failure restoring the indexes the catalog records
+	// when the engine opened (restoreIndexes). Update, PutWithIndexes,
+	// DeleteWithIndexes and RegisterEntityType refuse with it while it is
+	// set, so no write applies over an index set storage does not hold.
+	restoreErr    error
+	entityIndexes map[string][]EntityIndex
 	// compoundIndexes stores compound (multi-field) indexes keyed by
 	// their fully-qualified name (e.g., "mydb.messages.ConversationID_Timestamp").
 	compoundIndexes map[string]*index.CompoundIndex
@@ -159,6 +164,10 @@ func NewKVEngine(stg storage.Storage, opts ...KVOption) *KVEngine {
 	}
 	e.handlers = e.buildHandlers()
 	e.extHandlers = e.buildExtHandlers()
+	// The indexes a create of the revised form recorded are restored from
+	// the catalog, so an engine reopened over the storage serves the
+	// definitions it holds (go-qrdb#2677).
+	e.restoreErr = e.restoreIndexes()
 	return e
 }
 
@@ -185,7 +194,18 @@ func (e *KVEngine) VectorIndex() *VectorIndexManager {
 // than halting Apply (statemachine.ResolveApplyError; go-qrdb#520). An entry
 // undecodable by both protocols yields an application-error result (see
 // CommandDecodeError) rather than being silently reported as applied.
+//
+// An engine whose index catalog could not be restored when it opened
+// (restoreIndexes) applies nothing: Update returns that error, with every
+// result failed, and so does a call with no entries, which is how an opener
+// checks the engine before handing it out (sdk.NewEmbeddedKVStore).
 func (e *KVEngine) Update(_ context.Context, entries []sm.Entry, results []sm.Result) error {
+	if e.restoreErr != nil {
+		for i := range results {
+			results[i] = sm.Result{Value: 1}
+		}
+		return e.restoreErr
+	}
 	for i := range entries {
 		// #nosec G602 -- i ranges over entries.
 		result, err := e.apply(entries[i].Cmd)
@@ -1116,49 +1136,17 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		}
 	}
 
-	cfg := index.IndexConfig{
-		Name: name,
-		Type: index.IndexTypeNormal,
-		// Derived from the command instead of hardcoded true. A DAO field
-		// tagged index:"case_insensitive" used to reach here as a
-		// case-SENSITIVE index, so a lookup for "Alpha" over a stored "alpha"
-		// returned empty with a nil error (go-qrdb#34).
-		CaseSensitive: !opts.CaseInsensitive,
-		// Sparse was decoded and discarded here. It is now recorded on the
-		// config for fidelity with the command, but nothing observable changes
-		// yet: no Index implementation reads IndexConfig.Sparse — skipping
-		// absent fields happens in the backfill/maintenance callers. Stated
-		// rather than claimed, since the field reads like a behaviour switch.
-		Sparse: opts.Sparse,
-		// The key scope the creator declared, relative to the namespace the
-		// name carries (go-qrdb#410).
-		KeyPrefix: opts.KeyPrefix,
-		Owner:     opts.Owner,
-		ValueType: valueType,
-	}
-	if opts.Unique {
-		cfg.Type = index.IndexTypeUnique
-		cfg.Unique = true
-	}
-	// A create builds the index now, so its terms are written at the current
-	// encoding; the clear below removes any written earlier.
-	cfg.EncodingVersion = index.NumericEncodingVersion
-	// Text entries are written in the encoding the command asks for, which
-	// it asks for only once every replica can (featuregate.IndexKeyOrder),
-	// or that the index it rebuilds already records.
-	cfg.TextEncoding = IndexCreateTextEncoding(opts)
-
-	log := e.logger
-	if log == nil {
-		log = defaultLogger()
-	}
-
-	idx, idxErr := index.NewStoragePebbleIndex(e.stg, cfg, log)
+	idx, idxErr := e.openIndex(name, opts)
 	if idxErr != nil {
 		return sm.Result{Value: 1}, idxErr
 	}
 
 	if revised {
+		// The new definition is installed only once its batch committed: a
+		// failed commit leaves the previous index, its definition and its
+		// catalog mark published, and the error stops the apply. Storage that
+		// kept the batch anyway (a sync failing after the write applied) is
+		// served from its catalog by the next open (restoreIndexes).
 		if err := e.writeRevisedIndex(idx, name, fieldName, scope, opts); err != nil {
 			_ = idx.Close()
 			return sm.Result{Value: 1}, err
@@ -1171,18 +1159,12 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// Entries already stored under the name -- left by a create applied
 		// again over storage that outlived the in-memory index, possibly in
 		// an older term encoding -- are cleared before the backfill rebuilds
-		// them.
-		if err := idx.Clear(); err != nil {
+		// them. A rebuild that leaves the revised form (a numeric re-create
+		// of an index it recorded) removes the catalog record in the batch
+		// that clears the entries, so no failure leaves a record describing
+		// entries already erased.
+		if err := e.clearForRebuild(idx, name); err != nil {
 			return sm.Result{Value: 1}, err
-		}
-		// A rebuild that leaves the revised form (a numeric re-create of an
-		// index it recorded) removes the record, so the catalog never holds
-		// a definition the index no longer has.
-		if e.indexKeyOrderRecord[name] {
-			if err := e.stg.Delete(index.CatalogKey(name)); err != nil {
-				return sm.Result{Value: 1}, err
-			}
-			delete(e.indexKeyOrderRecord, name)
 		}
 	}
 
@@ -1225,14 +1207,108 @@ func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte,
 	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
 }
 
+// openIndex builds the secondary index a create command defines over this
+// engine's storage. It does not clear, backfill or publish the index. The
+// apply path (handleIndexCreate) and the restore path (restoreIndexes) both
+// build through it, so an index restored on open is configured exactly as
+// the create configured it.
+func (e *KVEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*index.StoragePebbleIndex, error) {
+	cfg := index.IndexConfig{
+		Name: name,
+		Type: index.IndexTypeNormal,
+		// Derived from the command instead of hardcoded true. A DAO field
+		// tagged index:"case_insensitive" used to reach here as a
+		// case-SENSITIVE index, so a lookup for "Alpha" over a stored "alpha"
+		// returned empty with a nil error (go-qrdb#34).
+		CaseSensitive: !opts.CaseInsensitive,
+		// Sparse is recorded on the config for fidelity with the command;
+		// no Index implementation reads it -- skipping absent fields happens
+		// in the backfill/maintenance callers.
+		Sparse: opts.Sparse,
+		// The key scope the creator declared, relative to the namespace the
+		// name carries (go-qrdb#410).
+		KeyPrefix: opts.KeyPrefix,
+		Owner:     opts.Owner,
+		ValueType: IndexCreateValueType(opts),
+		// A create builds the index now, so its terms are written at the
+		// current encoding; the create's clear removes any written earlier,
+		// and a restored index was built by such a create.
+		EncodingVersion: index.NumericEncodingVersion,
+		// Text entries are written in the encoding the command asks for,
+		// which it asks for only once every replica can
+		// (featuregate.IndexKeyOrder), or that the index it rebuilds already
+		// records. A restored index takes it from its catalog record.
+		TextEncoding: IndexCreateTextEncoding(opts),
+	}
+	if opts.Unique {
+		cfg.Type = index.IndexTypeUnique
+		cfg.Unique = true
+	}
+	log := e.logger
+	if log == nil {
+		log = defaultLogger()
+	}
+	return index.NewStoragePebbleIndex(e.stg, cfg, log)
+}
+
+// restoreIndexes opens and publishes each index the committed index catalog
+// records: the text indexes creates of the revised form built
+// (writeRevisedIndex). Each record is the payload of the create that wrote
+// it; the index is built through openIndex but neither cleared nor
+// backfilled, since its entries were written in the batch that wrote the
+// record. An index of the same name already published is replaced.
+func (e *KVEngine) restoreIndexes() error {
+	start, end := index.CatalogRange()
+	it := e.stg.NewIterator(&storage.IteratorOptions{LowerBound: start, UpperBound: end})
+	type restored struct {
+		name, fieldName string
+		opts            protocol.IndexCreateOptions
+	}
+	var defs []restored
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		name, fieldName, opts, err := protocol.DecodeIndexCreateOpts(it.Value())
+		if err != nil {
+			_ = it.Close()
+			return err
+		}
+		defs = append(defs, restored{name: name, fieldName: fieldName, opts: opts})
+	}
+	if err := it.Error(); err != nil {
+		_ = it.Close()
+		return err
+	}
+	if err := it.Close(); err != nil {
+		return err
+	}
+	for _, d := range defs {
+		idx, err := e.openIndex(d.name, d.opts)
+		if err != nil {
+			return err
+		}
+		if old, held := e.indexes[d.name]; held {
+			_ = old.Close()
+		}
+		e.indexes[d.name] = idx
+		e.indexFields[d.name] = d.fieldName
+		e.indexScopes[d.name] = ComposeIndexScope(d.name, d.opts.KeyPrefix)
+		e.indexOwners[d.name] = d.opts.Owner
+		e.indexValueTypes[d.name] = IndexCreateValueType(d.opts)
+		e.indexKeyOrderRecord[d.name] = true
+	}
+	return nil
+}
+
 // writeRevisedIndex builds idx, the index a text create of the revised form
 // (protocol.IndexCreateOptions.KeyOrderRecord) defines, in one storage
 // batch: the entries stored under the name are cleared, the records in
 // scope are backfilled, and the definition applied -- name, field and
 // options, as protocol.DecodeIndexCreateOpts reads them -- is recorded in
 // the index catalog (index.CatalogKey). The batch commits all three or
-// none: a scan, insert, record or commit failure is returned and leaves the
-// storage as it was (go-qrdb#2677).
+// none (go-qrdb#2677).
+//
+// A scan, insert or record failure is returned before anything is written,
+// and a commit failure is returned as it is; the caller publishes the index
+// only when this returns nil (handleIndexCreate).
 func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldName string, scope []byte, opts protocol.IndexCreateOptions) error {
 	record, err := indexdef.Record(name, fieldName, opts)
 	if err != nil {
@@ -1249,18 +1325,33 @@ func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldN
 	if err := batch.Set(index.CatalogKey(name), record); err != nil {
 		return err
 	}
-	if kvRevisedCommitHook != nil {
-		if err := kvRevisedCommitHook(); err != nil {
-			return err
-		}
-	}
 	return batch.Commit()
 }
 
-// kvRevisedCommitHook, when set, runs before writeRevisedIndex commits its
-// batch and fails the write with the error it returns. It is nil outside
-// tests, which use it to inject a storage failure.
-var kvRevisedCommitHook func() error
+// clearForRebuild clears the entries stored under the name of idx, which a
+// create without the revised form rebuilds. When the index it replaces was
+// recorded in the index catalog (indexKeyOrderRecord), the record is deleted
+// in the same storage batch as the entries, so the catalog never holds a
+// definition whose entries were erased, nor loses one whose entries remain;
+// the mark is dropped only once the batch commits.
+func (e *KVEngine) clearForRebuild(idx *index.StoragePebbleIndex, name string) error {
+	if !e.indexKeyOrderRecord[name] {
+		return idx.Clear()
+	}
+	batch := e.stg.Batch()
+	defer func() { _ = batch.Close() }()
+	if err := idx.ClearBatch(batch); err != nil {
+		return err
+	}
+	if err := batch.Delete(index.CatalogKey(name)); err != nil {
+		return err
+	}
+	if err := batch.Commit(); err != nil {
+		return err
+	}
+	delete(e.indexKeyOrderRecord, name)
+	return nil
+}
 
 // handleIndexDrop removes a secondary index by name.
 func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
@@ -1474,6 +1565,9 @@ func (e *KVEngine) applyBatchOps(ops []protocol.DecodedOp) (sm.Result, error) {
 // error is returned. A retry after the cause is removed builds the indexes
 // again. Indexes registered by an earlier call are kept.
 func (e *KVEngine) RegisterEntityType(entityType string, indexes []EntityIndex) (retErr error) {
+	if e.restoreErr != nil {
+		return e.restoreErr
+	}
 	log := e.logger
 	if log == nil {
 		log = defaultLogger()
@@ -1717,6 +1811,9 @@ func defaultLogger() *logger.Logger {
 // exported updaters' merge-base semantics, where such an overwrite leaves the
 // old entries, so existing logs replay unchanged.
 func (e *KVEngine) PutWithIndexes(key, value []byte) error {
+	if e.restoreErr != nil {
+		return e.restoreErr
+	}
 	// A fault reading the previous value is returned, not taken for "no
 	// previous value": that would write the key without retracting the
 	// previous value's index entries, leaving them pointing at a value that no
@@ -1749,6 +1846,9 @@ func (e *KVEngine) PutWithIndexes(key, value []byte) error {
 // whose key scope covers it; see PutWithIndexes for why the selection is by
 // scope.
 func (e *KVEngine) DeleteWithIndexes(key []byte) error {
+	if e.restoreErr != nil {
+		return e.restoreErr
+	}
 	// As in PutWithIndexes, a read fault is returned rather than taken for
 	// absence, which would delete the key and leave its index entries behind.
 	prevVal, err := e.stg.Get(key)
