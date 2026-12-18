@@ -134,6 +134,29 @@ func TestBarrierInitWatch_HandleArmsAShamirTenantFromTheStatement(t *testing.T) 
 	}
 }
 
+
+// TestBarrierInitWatch_HandleRefusesAKeyRefOnABuiltinStrategy refuses a
+// signed statement that names a built-in strategy -- Shamir included -- with
+// a key reference before it reaches any entry point: no replica is armed for
+// holder-quorum unseal, and no key is initialized, while the reference goes
+// unused.
+func TestBarrierInitWatch_HandleRefusesAKeyRefOnABuiltinStrategy(t *testing.T) {
+	for _, id := range []seal.StrategyID{seal.StrategyShamir, seal.StrategyNone, seal.StrategyPassphrase} {
+		self := &selfIniterDouble{}
+		w := &barrierInitWatch{init: &BarrierInit{selfInit: self}}
+		s := barrierinit.InitStatement{Barrier: clusterseal.TenantBarrier("acme"), Epoch: 1, StrategyID: id,
+			KeyRef: "kms://owner-key", Threshold: 2, Roster: []byte("roster"), UnsealKeyCheck: []byte("check")}
+		err := w.handle(context.Background(), s)
+		var notHonored *seal.KeyRefNotHonoredError
+		if !errors.As(err, &notHonored) {
+			t.Fatalf("handle(%s) = %v, want *seal.KeyRefNotHonoredError", id, err)
+		}
+		if len(self.calls) != 0 || len(self.arms) != 0 {
+			t.Fatalf("handle(%s): self-inits = %+v, arms = %+v, want none", id, self.calls, self.arms)
+		}
+	}
+}
+
 func TestBarrierInitWatch_HandleRefusesALevelItDoesNotInitialize(t *testing.T) {
 	self := &selfIniterDouble{}
 	w := &barrierInitWatch{init: &BarrierInit{selfInit: self}}

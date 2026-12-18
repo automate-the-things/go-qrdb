@@ -261,6 +261,12 @@ type barrierInitWatch struct {
 func (w *barrierInitWatch) handle(ctx context.Context, s barrierinit.InitStatement) error {
 	handlers := map[clusterseal.Kind]func(context.Context, barrierinit.InitStatement) error{
 		clusterseal.KindTenant: func(ctx context.Context, s barrierinit.InitStatement) error {
+			// No built-in strategy honors a key reference: a signed
+			// statement naming one with a reference arms and initializes
+			// nothing, whichever entry point its strategy dispatches to.
+			if err := seal.CheckKeyRef(string(s.Barrier), s.StrategyID, s.KeyRef); err != nil {
+				return err
+			}
 			if s.StrategyID == seal.StrategyShamir {
 				return w.init.selfInit.TenantBarrierArmShamir(ctx, s.Barrier.Tenant(), s.Roster, s.UnsealKeyCheck)
 			}
