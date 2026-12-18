@@ -178,7 +178,6 @@ func TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites(t
 	}
 }
 
-
 // TestPebbleStateMachine_PrebindingCoversGuardedAndDelayedRebuilds proves
 // the prebinding pass (bindRevisedRebuilds) finds a revised rebuild the
 // Update carries inside an OpGuarded entry, and one a create without the
