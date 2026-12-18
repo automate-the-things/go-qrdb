@@ -379,6 +379,24 @@ func TestPeerAttestationGate_RefusalIsAuditedAsItsOwnEvent(t *testing.T) {
 		t.Fatalf("attestation record = %+v", attest)
 	}
 
+	// Through Admit, both records name the method and the transport.
+	f.audit.entries = nil
+	call := Call{Method: admitTestMethod, Transport: TransportQUIC, Permission: gatedPerm}
+	requirePeerRefusal(t, f.m.Admit(f.ctx, call), f.subject, PeerAttestationStateRejected, true)
+	var named int
+	for _, e := range f.audit.entries {
+		if e.Action != peerAttestationAuditAction && e.Action != "auth.authorize" {
+			continue
+		}
+		if e.Metadata[admitMethodAuditKey] != admitTestMethod || e.Metadata[admitTransportAuditKey] != string(TransportQUIC) {
+			t.Fatalf("%s record metadata = %v, want method %q transport %q", e.Action, e.Metadata, admitTestMethod, TransportQUIC)
+		}
+		named++
+	}
+	if named != 2 {
+		t.Fatalf("audit entries = %+v, want an auth.peer_attestation record AND the decision through Admit", f.audit.entries)
+	}
+
 	// An admitted request writes no attestation record, only the decision.
 	f2 := newGateFixture(t)
 	f2.attest()
