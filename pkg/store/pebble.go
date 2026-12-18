@@ -142,7 +142,7 @@ type PebbleStateMachine struct {
 	// batchBound holds, by index name, the indexes a create bound to the
 	// running Update's apply batch (indexbatch.Bind), with the store-bound
 	// instance each is returned to when the Update commits; a failed Update
-	// forgets each bound name (unbindIndexes).
+	// restores the index each bound name served before it (unbindIndexes).
 	batchBound map[string]boundIndex
 
 	// ts is the time-series storage engine. Nil if not configured.
@@ -2962,6 +2962,21 @@ func pebbleOrderedCreate(batch *pebble.Batch, opts protocol.IndexCreateOptions) 
 type boundIndex struct {
 	bound  index.Index
 	stored index.Index
+	// prior is the definition the name served before the first create of
+	// the running Update bound it, nil when the name served no index: a
+	// failed Update restores it (unbindIndexes).
+	prior *priorIndex
+}
+
+// priorIndex is the in-memory definition of an index as it stood before a
+// create of the running Update rebuilt it.
+type priorIndex struct {
+	owner          string
+	field          string
+	scope          []byte
+	valueType      index.IndexValueType
+	cfg            index.IndexConfig
+	keyOrderRecord bool
 }
 
 // forgetIndex removes the index named name and its per-name state from
@@ -2984,10 +2999,21 @@ func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index) {
 	if s.batchBound == nil {
 		s.batchBound = make(map[string]boundIndex)
 	}
+	b := boundIndex{bound: bound, stored: stored}
 	if earlier, ok := s.batchBound[name]; ok {
 		_ = earlier.stored.Close()
+		b.prior = earlier.prior
+	} else if _, held := s.indexes[name]; held {
+		b.prior = &priorIndex{
+			owner:          s.indexOwners[name],
+			field:          s.indexFields[name],
+			scope:          s.indexScopes[name],
+			valueType:      s.indexValueTypes[name],
+			cfg:            s.indexConfigs[name],
+			keyOrderRecord: s.indexKeyOrderRecord[name],
+		}
 	}
-	s.batchBound[name] = boundIndex{bound: bound, stored: stored}
+	s.batchBound[name] = b
 }
 
 // unbindIndexes ends the binding of every index bound to the apply batch of
@@ -2995,10 +3021,8 @@ func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index) {
 // committed or abandoned. When the Update committed, each index still bound
 // is returned to its store-bound instance; one dropped after it was bound
 // stays dropped. When it failed, the batch and everything staged in it are
-// abandoned and the name is forgotten: the failed Update's error stops the
-// shard on this replica, and a restart restores the index from committed
-// storage and replays from the applied index (restoreIndexes), so no
-// earlier definition is put back in memory.
+// abandoned, and the name serves again the index it served before the
+// Update, under that index's definition, or none when it served none.
 func (s *PebbleStateMachine) unbindIndexes(failed bool) {
 	for name, b := range s.batchBound {
 		delete(s.batchBound, name)
@@ -3016,6 +3040,34 @@ func (s *PebbleStateMachine) unbindIndexes(failed bool) {
 		}
 		_ = b.stored.Close()
 		s.forgetIndex(name)
+		// The failed batch staged nothing, so committed storage still holds
+		// the entries of the index the name served before the Update: it is
+		// served again under its prior definition, so a retry on this open
+		// store applies over the index a replica that never ran the failed
+		// Update holds -- an index without a catalog record included, whose
+		// definition nothing else keeps (go-qrdb#2660, go-qrdb#2675).
+		if b.prior != nil {
+			s.restorePriorIndex(name, b.prior)
+		}
+	}
+}
+
+// restorePriorIndex serves name again over committed storage under the
+// definition prior records.
+func (s *PebbleStateMachine) restorePriorIndex(name string, prior *priorIndex) {
+	idx, err := pebbleindex.NewWithConfig(s.db, name, prior.cfg)
+	if err != nil {
+		slog.Warn("pebble: index not restored after a failed Update", "index", name, "error", err)
+		return
+	}
+	s.indexes[name] = idx
+	s.indexOwners[name] = prior.owner
+	s.indexFields[name] = prior.field
+	s.indexScopes[name] = prior.scope
+	s.indexValueTypes[name] = prior.valueType
+	s.indexConfigs[name] = prior.cfg
+	if prior.keyOrderRecord {
+		s.indexKeyOrderRecord[name] = true
 	}
 }
 
