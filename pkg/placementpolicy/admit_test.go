@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -56,7 +57,7 @@ var acmeAdmin = sync.OnceValue(func() *ecdsa.PrivateKey {
 	return k
 })
 
-func (m policyMap) Current(_ context.Context, tenant string) (Policy, bool, error) {
+func (m policyMap) Current(_ context.Context, tenant string, _ Trust) (Policy, bool, error) {
 	if m.err != nil {
 		return Policy{}, false, m.err
 	}
@@ -267,6 +268,65 @@ func TestAdmit_StoredPolicyVerified(t *testing.T) {
 	}
 }
 
+
+// TestAdmit_OverTheBook pins that the Book is the evaluator's PolicySource: a
+// signed policy it holds admits its listed node and refuses another, a record
+// tampered with in the store refuses every node, and a tenant with no record
+// keeps today's placement even while its trust cannot be resolved (#2619
+// review).
+func TestAdmit_OverTheBook(t *testing.T) {
+	ctx := context.Background()
+	admin := newKey(t)
+	tr := trust(thumbprint(t, admin.Public()), nil, nil)
+	kv := newMemKV()
+	book := NewBook(kv, nil)
+	if err := book.Claim(ctx, signed(t, admin, unsigned(1, "spki:a")), tr); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	trusted := policyMap{trust: tr}
+	e := NewEvaluator(book, trusted, nil, nil)
+
+	if err := e.Admit(ctx, "acme", Member{Identity: "spki:a"}); err != nil {
+		t.Fatalf("Admit(listed node) = %v", err)
+	}
+	wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", ReasonNotInSet)
+
+	// The trust cannot be resolved: the stored policy is refused, never
+	// skipped, and a tenant with no record keeps today's placement.
+	outage := errors.New("tenant record unavailable")
+	broken := NewEvaluator(book, policyMap{trustErr: outage}, nil, nil)
+	if r := wantRefused(t, broken.Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnverified); !errors.Is(r, outage) {
+		t.Fatalf("refusal %v does not carry the trust error", r)
+	}
+	if r := wantRefused(t, NewEvaluator(book, nil, nil, nil).Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnverified); !errors.Is(r, ErrNoTrustSource) {
+		t.Fatalf("refusal %v does not carry ErrNoTrustSource", r)
+	}
+	if err := broken.Admit(ctx, "globex", Member{Identity: "spki:z"}); err != nil {
+		t.Fatalf("Admit(tenant with no record, trust unresolved) = %v", err)
+	}
+
+	// The stored record is widened to the unlisted node, then overwritten
+	// with bytes that are no policy: neither admits it.
+	p, _, err := book.Current(ctx, "acme", tr)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	p.Nodes = append(p.Nodes, "spki:z")
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	for name, record := range map[string][]byte{"node added after signing": raw, "not a policy": []byte("{")} {
+		kv.m[Prefix+"acme"] = record
+		r := wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", ReasonPolicyUnverified)
+		var corrupt *CorruptRecordError
+		if !errors.As(r, &corrupt) {
+			t.Fatalf("%s: refusal %v does not carry the *CorruptRecordError", name, r)
+		}
+		wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnverified)
+	}
+}
+
 func TestAdmit_Selector(t *testing.T) {
 	ctx := context.Background()
 	attrs := &attributeMap{attrs: map[string]map[string]string{
@@ -357,6 +417,29 @@ func TestAdmit_SeamErrorRefuses(t *testing.T) {
 	e = evaluator(policyMap{err: unreadable}, nil, nil)
 	if r := wantRefused(t, e.Admit(ctx, "acme", member), "spki:a", ReasonPolicyUnreadable); !errors.Is(r, unreadable) {
 		t.Fatalf("refusal %v does not carry the store's error", r)
+	}
+}
+
+
+// TestAdmit_AdmissionAnswersForEveryPolicy pins that a set NodeAdmission is
+// asked for a tenant whose policy names a set without RequireAttestation: a
+// listed node it does not admit is refused (#2619 review).
+func TestAdmit_AdmissionAnswersForEveryPolicy(t *testing.T) {
+	ctx := context.Background()
+	admission := &admitSet{admitted: map[string]bool{"spki:a": true}}
+	e := evaluator(acmePolicy(Policy{Nodes: []string{"spki:a", "spki:b"}}), nil, admission)
+
+	if err := e.Admit(ctx, "acme", Member{Identity: "spki:a"}); err != nil {
+		t.Fatalf("Admit(listed, admitted node) = %v", err)
+	}
+	wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:b"}), "spki:b", ReasonAdmissionRefused)
+	if admission.asked != 2 {
+		t.Fatalf("NodeAdmission asked %d times, want 2", admission.asked)
+	}
+	// A node outside the set is refused by the policy before the seam is asked.
+	wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", ReasonNotInSet)
+	if admission.asked != 2 {
+		t.Fatalf("NodeAdmission asked for a node outside the set")
 	}
 }
 
