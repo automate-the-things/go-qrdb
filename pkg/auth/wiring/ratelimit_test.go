@@ -132,18 +132,19 @@ func TestBuildAuthMiddleware_MethodRuleRefusedWithoutAuthentication(t *testing.T
 	policies.RegisterMethod("/acme.v1.Widgets/Put", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	mw, err = BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: policies})
-	var e *ratelimit.UnauthenticatedMethodRuleError
+	var e *ratelimit.UnenforcedMethodRuleError
 	require.True(t, errors.As(err, &e), "err = %T(%v)", err, err)
 	assert.Equal(t, "/acme.v1.Widgets/Get", e.Method)
+	assert.Empty(t, e.Transport, "no listener admits through the middleware with authentication off")
 	assert.Nil(t, mw)
 }
 
-// TestBuildAuthMiddleware_UnauthenticatedFreezesMethodRules: with
-// authentication disabled and no method rule the build succeeds, and the
-// method rules are fixed by it as they are with authentication on: a later
-// RegisterMethod panics rather than being accepted and never charged. A nil
-// registry builds too (#2632).
-func TestBuildAuthMiddleware_UnauthenticatedFreezesMethodRules(t *testing.T) {
+// TestBuildAuthMiddleware_UnauthenticatedLeavesRegistryOpen: with
+// authentication disabled and no method rule the build succeeds without
+// freezing the caller's registry -- no server has started, so a later
+// RegisterMethod still succeeds -- and a build after that rule joined still
+// refuses it. A nil registry builds too (#2632).
+func TestBuildAuthMiddleware_UnauthenticatedLeavesRegistryOpen(t *testing.T) {
 	mw, err := BuildAuthMiddleware(AuthMiddlewareConfig{})
 	require.NoError(t, err, "a nil registry declares no method rule")
 	require.Nil(t, mw)
@@ -152,8 +153,14 @@ func TestBuildAuthMiddleware_UnauthenticatedFreezesMethodRules(t *testing.T) {
 	mw, err = BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: policies})
 	require.NoError(t, err)
 	require.Nil(t, mw)
-	assert.Panics(t, func() {
+	require.NotPanics(t, func() {
 		policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
-	}, "RegisterMethod after an unauthenticated build must panic")
-	assert.Empty(t, policies.MethodEntries(), "a rule registered after the build joined the registry")
+	}, "building the disabled middleware froze the caller's registry")
+	require.Contains(t, policies.MethodEntries(), "/acme.v1.Widgets/Get")
+
+	mw, err = BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: policies})
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "err = %T(%v), want the method rule refused", err, err)
+	assert.Equal(t, "/acme.v1.Widgets/Get", e.Method)
+	assert.Nil(t, mw)
 }

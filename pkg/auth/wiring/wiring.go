@@ -432,8 +432,8 @@ func revocationChecker(provider cert.CertProvider, ttl time.Duration) auth.Revoc
 // caller must skip installing the middleware, matching qrdbd's own
 // --auth-enabled=false posture (auth explicitly disabled by the operator).
 // A method rule in cfg.RateLimitPolicies is then refused with
-// *ratelimit.UnauthenticatedMethodRuleError: without the middleware no call
-// would charge it.
+// *ratelimit.UnenforcedMethodRuleError, naming no listener: without the
+// middleware no call would charge it. The registry is read, not frozen.
 // When cfg.Enabled is true, UserService is always REQUIRED, and RoleService
 // is required unless cfg.Authorizer is set: their absence returns a
 // *MissingServiceError so an embedder (e.g. an SDK node whose service graph
@@ -471,12 +471,12 @@ func (d tenantDirectory) TenantExists(ctx context.Context, tenantID string) (boo
 
 // unauthenticatedMethodRuleError returns the refusal of the first method rule,
 // in name order, in policies, and nil when it declares none. The rules are
-// read through ratelimit.Registry.FreezeMethods, as the node's own check reads
-// them with authentication on, so a RegisterMethod after start panics whether
-// authentication is on or off: no rule joins unchecked. A nil policies
-// declares none.
+// read through ratelimit.Registry.MethodEntries, which does not freeze them:
+// building the middleware starts no server, so the caller's registry stays
+// open (the node fixes it when its server starts). A nil policies declares
+// none.
 func unauthenticatedMethodRuleError(policies *ratelimit.Registry) error {
-	rules := policies.FreezeMethods()
+	rules := policies.MethodEntries()
 	if len(rules) == 0 {
 		return nil
 	}
@@ -485,7 +485,9 @@ func unauthenticatedMethodRuleError(policies *ratelimit.Registry) error {
 		methods = append(methods, m)
 	}
 	slices.Sort(methods)
-	return &ratelimit.UnauthenticatedMethodRuleError{Method: methods[0]}
+	// No Transport: with authentication disabled no listener admits through
+	// the middleware, so none enforces the rule.
+	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0]}
 }
 
 func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, error) {
