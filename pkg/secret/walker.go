@@ -182,6 +182,34 @@ func sortedMapEntries(v reflect.Value) []mapEntry {
 // and last by the key's "%#v" form. Two distinct keys therefore never compare
 // equal, even when they format alike (the int 1 and the string "1" of a
 // map[any]); only identical values, such as two NaNs with the same bits, do.
+// mapKeyIsReflexive reports whether map key k equals itself, so the entry can
+// be looked up and written back under it. A key does not when it is or holds
+// a NaN: a float or complex NaN, or one inside an interface, struct or array.
+func mapKeyIsReflexive(k reflect.Value) bool {
+	switch k.Kind() {
+	case reflect.Interface:
+		return k.IsNil() || mapKeyIsReflexive(k.Elem())
+	case reflect.Float32, reflect.Float64:
+		return !math.IsNaN(k.Float())
+	case reflect.Complex64, reflect.Complex128:
+		c := k.Complex()
+		return !math.IsNaN(real(c)) && !math.IsNaN(imag(c))
+	case reflect.Struct:
+		for i := 0; i < k.NumField(); i++ {
+			if !mapKeyIsReflexive(k.Field(i)) {
+				return false
+			}
+		}
+	case reflect.Array:
+		for i := 0; i < k.Len(); i++ {
+			if !mapKeyIsReflexive(k.Index(i)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func compareMapKeys(a, b reflect.Value) int {
 	a, b = dynamicMapKey(a), dynamicMapKey(b)
 	if c := strings.Compare(mapKeyTypeName(a), mapKeyTypeName(b)); c != 0 {
@@ -274,23 +302,31 @@ func compareFloats(a, b float64) int {
 // The scheme is the one the registry recorded for the resolver it called, never
 // a field of the resolver's own error.
 //
-// An error is classified by its outer type, never by what it wraps: a
-// *ResolutionFailedError is always reduced as above, whatever its cause, so a
-// resolver cannot pass its own text through by wrapping one of the walker's
-// error types. Errors the walker raises itself carry only a path and the
-// walker's own causes; they are carried with the path rewritten to
-// outcomePath, the field's outcome path, so a map key never reaches an outcome
-// through them.
+// A walker error type found anywhere in err's chain, even inside a resolver's
+// error, is reduced to the path-only form the walker raises: the path is
+// rewritten to outcomePath, the field's outcome path, so a map key never
+// reaches an outcome, and nothing else of the error travels with it. A
+// *ResolvedReadError keeps its read cause only when it is the walker's own;
+// one that came out of a resolver failure carries a withheld cause instead.
+// Any other resolver failure is reduced to its scheme and category as above.
 func outcomeError(err error, outcomePath string) error {
-	switch e := err.(type) {
-	case *ResolutionFailedError:
-		return &ResolutionFailedError{Scheme: e.Scheme, Err: resolverFailureCategory(e.Scheme, e.Err)}
-	case *UnresolvableTargetError:
+	var unresolvable *UnresolvableTargetError
+	var unwritable *UnwritableTargetError
+	var readErr *ResolvedReadError
+	var rfe *ResolutionFailedError
+	fromResolver := errors.As(err, &rfe)
+	switch {
+	case errors.As(err, &unresolvable):
 		return &UnresolvableTargetError{Path: outcomePath}
-	case *UnwritableTargetError:
+	case errors.As(err, &unwritable):
 		return &UnwritableTargetError{Path: outcomePath}
-	case *ResolvedReadError:
-		return &ResolvedReadError{Path: outcomePath, Err: e.Err}
+	case errors.As(err, &readErr):
+		if fromResolver {
+			return &ResolvedReadError{Path: outcomePath, Err: errResolverDetailWithheld}
+		}
+		return &ResolvedReadError{Path: outcomePath, Err: readErr.Err}
+	case fromResolver:
+		return &ResolutionFailedError{Scheme: rfe.Scheme, Err: resolverFailureCategory(rfe.Scheme, rfe.Err)}
 	}
 	return err
 }
@@ -592,7 +628,7 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 	for ord, e := range sortedMapEntries(v) {
 		key, val := e.key, e.val
 		keyPath := path.entry(key, ord)
-		writable := key.Equal(key)
+		writable := mapKeyIsReflexive(key)
 
 		switch val.Kind() {
 		case reflect.String:
