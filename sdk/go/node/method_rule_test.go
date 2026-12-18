@@ -169,6 +169,46 @@ func TestServeSealedWindow_RefusesMethodRuleBeforeListening(t *testing.T) {
 	require.True(t, n.IsSealed())
 }
 
+
+// TestUnseal_StandaloneRefusesRuleRegisteredBeforeStart: a sealed standalone
+// node with authentication off is built with an empty registry, so nothing
+// is refused at construction; a rule an embedder registers after that, and
+// before the node's server starts, is refused at Unseal with
+// *UnenforcedMethodRuleError naming that method. The REST port is held here,
+// so a boot that reached the listener would fail on the bind instead: a
+// final check that froze the registry and ignored the rules it found would
+// not pass (#2695).
+func TestUnseal_StandaloneRefusesRuleRegisteredBeforeStart(t *testing.T) {
+	const late = "/acme.widgets.v1.WidgetService/ListWidgets"
+	policies := ratelimit.NewRegistry()
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Protocols.REST = true
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Server.AdminPort = freeTCPPort(t)
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	require.True(t, n.IsSealed())
+	t.Cleanup(func() { _ = n.Close() })
+
+	policies.RegisterMethod(late, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	restHeld, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Server.AdminPort)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = restHeld.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	err = n.Unseal(ctx, seal.MustCredentials(ctx, []byte("standalone-method-rule")))
+	var e *UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "Unseal = %T(%v), want *UnenforcedMethodRuleError", err, err)
+	require.Equal(t, late, e.Method)
+	require.Empty(t, e.Transport)
+	require.Panics(t, func() {
+		policies.RegisterMethod("/acme.widgets.v1.WidgetService/GetWidget", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	}, "the refused start fixed the method rules")
+}
+
 // TestUnseal_ClusteredRefusesMethodRuleBeforeRaftHost: a sealed clustered
 // node with authentication off refuses, at Unseal, a rule registered after
 // the node was built, before it binds its Raft host transport or its cluster
