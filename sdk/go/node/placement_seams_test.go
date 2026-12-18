@@ -38,7 +38,7 @@ type fixedPolicy struct {
 	trust placementpolicy.Trust
 }
 
-func (f fixedPolicy) Current(_ context.Context, tenant string) (placementpolicy.Policy, bool, error) {
+func (f fixedPolicy) Current(_ context.Context, tenant string, _ placementpolicy.Trust) (placementpolicy.Policy, bool, error) {
 	return f.p, tenant == f.p.Tenant, nil
 }
 
