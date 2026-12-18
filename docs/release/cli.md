@@ -31,13 +31,14 @@ no bot that performs this step instead.
 | Variable | Default | Meaning |
 |---|---|---|
 | `VERSION` | *(required)* | the release, `vX.Y.Z-alpha`. Must be given on the command line |
-| `RELEASE_REMOTE` | `dev` | the remote to publish to. A remote that points at github.com is refused |
+| `RELEASE_REMOTE` | `dev` | the remote to publish to. A remote that points at github.com is refused unless `APPROVED_GITHUB_RELEASE` states the approval |
+| `APPROVED_GITHUB_RELEASE` | *(empty)* | the owner's explicit approval to publish to a github.com `RELEASE_REMOTE`. It must equal `VERSION`; a value naming another version is refused, and empty keeps the github.com refusal. Every other guard still applies: the split fetch/push check, the tag fetch and lockstep audit, HEAD equal to the remote's main, signed tags and the atomic push |
 | `AGENT_GIT` | a fixed wrapper name set in the Makefile, resolved on `PATH` | the identity and signing wrapper every git write goes through |
 | `REPO_NAME` | `go-qrdb` | the literal repository name handed to the wrapper |
 
-`VERSION`, `RELEASE_REMOTE`, `AGENT_GIT`, `REPO_NAME` and `SUBMODULE_TAGS` are
-each refused when the value comes from the environment (`make -e`, including
-an inherited `MAKEFLAGS=-e`).
+`VERSION`, `RELEASE_REMOTE`, `AGENT_GIT`, `REPO_NAME`, `SUBMODULE_TAGS` and
+`APPROVED_GITHUB_RELEASE` are each refused when the value comes from the
+environment (`make -e`, including an inherited `MAKEFLAGS=-e`).
 
 `VERSION` is authoritative: the recipe tags `HEAD` and never writes VERSION
 or commits. It refuses unless `VERSION` on `HEAD` already names the requested
