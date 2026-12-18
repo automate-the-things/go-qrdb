@@ -62,7 +62,8 @@ func recordKey(tenant string) string { return Prefix + tenant }
 // Claim records p as its tenant's first policy, with a guarded
 // create-if-absent: of two concurrent claims exactly one is stored, and the
 // other gets *PolicyExistsError. A retry of the stored policy succeeds,
-// however it was signed again. p must verify against t, its signer
+// however it was signed again, and after its signer certificate expired
+// (retryOfStored). Any other p must verify against t, its signer
 // certificate valid at t.At (now when zero) as well as at its issue time.
 func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 	if err := b.checkActive(); err != nil {
@@ -70,6 +71,9 @@ func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 	}
 	if p.Epoch != 1 {
 		return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
+	}
+	if retry, err := b.retryOfStored(ctx, p, t); err != nil || retry {
+		return err
 	}
 	if err := verifyNew(p, t); err != nil {
 		return err
@@ -103,7 +107,8 @@ func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 // guarded compare-and-set over the record read: a policy for any other epoch
 // -- an older one among them -- or one that lost a race to a rival for the
 // same epoch gets *EpochConflictError. A retry of the stored policy succeeds,
-// however it was signed again. p must verify against t, its signer
+// however it was signed again, and after its signer certificate expired
+// (retryOfStored). Any other p must verify against t, its signer
 // certificate valid at t.At (now when zero) as well as at its issue time.
 func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 	if err := b.checkActive(); err != nil {
@@ -111,6 +116,9 @@ func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 	}
 	if p.Epoch < 2 {
 		return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
+	}
+	if retry, err := b.retryOfStored(ctx, p, t); err != nil || retry {
+		return err
 	}
 	if err := verifyNew(p, t); err != nil {
 		return err
@@ -200,6 +208,24 @@ func samePolicy(a, b Policy) bool {
 // samePolicy ignores the signature, so a matching record whose signature does
 // not verify is *CorruptRecordError: every reader refuses it, and a retry
 // must not acknowledge it as stored.
+// retryOfStored reports whether p is a retry of the policy its tenant already
+// has stored: the stored record matches p (storedMatch) and p verifies as a
+// record, at its issue time (Verify). It is checked before the acceptance-time
+// check of a new write, so a retry that only acknowledges a policy accepted
+// while its signer certificate was valid succeeds after the certificate
+// expires; it writes nothing. A p that is not a retry is refused or written as
+// a new policy.
+func (b *Book) retryOfStored(ctx context.Context, p Policy, t Trust) (bool, error) {
+	stored, _, found, err := b.load(ctx, p.Tenant)
+	if err != nil || !found {
+		return false, err
+	}
+	if match, err := storedMatch(stored, p, t); err != nil || !match {
+		return false, err
+	}
+	return Verify(p, t) == nil, nil
+}
+
 func storedMatch(stored, p Policy, t Trust) (bool, error) {
 	if stored.Epoch != p.Epoch || !samePolicy(stored, p) {
 		return false, nil
