@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
@@ -97,4 +98,37 @@ func TestNewStandaloneNode_MCPMethodRuleRefusalStopsRateLimiter(t *testing.T) {
 
 	require.Eventually(t, func() bool { return tokenBucketReapers() <= before }, 5*time.Second, 50*time.Millisecond,
 		"the refused boot left a token bucket reaper running: %d before, %d after", before, tokenBucketReapers())
+}
+
+// TestNewStandaloneNode_CloseStopsRateLimiter: a node with authentication on,
+// rate-limit rules and no WithRateLimiter builds its own token bucket; once
+// the node started, Close stops that bucket, so its reaper goroutine does
+// not outlive the node (#2632).
+func TestNewStandaloneNode_CloseStopsRateLimiter(t *testing.T) {
+	cfg := newTenantIsolationConfig(t)
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
+	cfg.Protocols.MCP = false
+	cfg.Server.Host = "127.0.0.1"
+
+	policies := ratelimit.NewRegistry()
+	policies.Register(permission.AdminStatus, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	before := tokenBucketReapers()
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	require.NotNil(t, n)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = n.Close()
+		}
+	})
+	require.NotNil(t, n.ownedRateLimiter, "the node built no token bucket of its own for its rules")
+	require.Greater(t, tokenBucketReapers(), before, "the started node's token bucket runs no reaper")
+
+	require.NoError(t, n.Close())
+	closed = true
+	require.Nil(t, n.ownedRateLimiter, "Close left the node holding its token bucket")
+	require.Eventually(t, func() bool { return tokenBucketReapers() <= before }, 5*time.Second, 50*time.Millisecond,
+		"Close left the token bucket reaper running: %d before, %d after", before, tokenBucketReapers())
 }

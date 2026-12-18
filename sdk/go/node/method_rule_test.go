@@ -58,9 +58,10 @@ func TestNewStandaloneNode_MethodRuleRefusedWithoutAuthentication(t *testing.T) 
 	if n != nil {
 		t.Cleanup(func() { _ = n.Close() })
 	}
-	var e *ratelimit.UnauthenticatedMethodRuleError
-	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *ratelimit.UnauthenticatedMethodRuleError", err, err)
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
 	require.Equal(t, misspelt, e.Method)
+	require.Empty(t, e.Transport, "with authentication off no listener enforces a method rule")
 	require.Nil(t, n)
 }
 

@@ -223,13 +223,17 @@ func TestMethodRuleErrors_NameTheMethodAndPermission(t *testing.T) {
 	}
 }
 
-func TestUnauthenticatedMethodRuleError_NamesTheMethodAndDisabledAuth(t *testing.T) {
-	msg := (&UnauthenticatedMethodRuleError{Method: "/acme.v1.S/M"}).Error()
+func TestUnenforcedMethodRuleError_NoListenerSaysAuthenticationDisabled(t *testing.T) {
+	msg := (&UnenforcedMethodRuleError{Method: "/acme.v1.S/M"}).Error()
 	if !strings.Contains(msg, "/acme.v1.S/M") {
-		t.Fatalf("UnauthenticatedMethodRuleError = %q, want the method named", msg)
+		t.Fatalf("UnenforcedMethodRuleError = %q, want the method named", msg)
 	}
 	if !strings.Contains(msg, "authentication is disabled") {
-		t.Fatalf("UnauthenticatedMethodRuleError = %q, want it to say authentication is disabled", msg)
+		t.Fatalf("UnenforcedMethodRuleError = %q, want it to say authentication is disabled", msg)
+	}
+	named := (&UnenforcedMethodRuleError{Method: "/acme.v1.S/M", Transport: "mcp"}).Error()
+	if !strings.Contains(named, "enabled mcp listener") || strings.Contains(named, "authentication is disabled") {
+		t.Fatalf("UnenforcedMethodRuleError = %q, want the listener named", named)
 	}
 }
 
