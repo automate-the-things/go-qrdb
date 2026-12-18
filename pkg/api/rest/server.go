@@ -238,6 +238,12 @@ type Server struct {
 	// Construction-time only.
 	directRouteKeys map[string]struct{}
 
+	// directRouteClaims are those routes as claimed, methods upper-cased
+	// (canonicalRouteMethod). The default-deny assertion checks each one's
+	// exact coverage itself, not only as chi.Walk reports it. Construction-
+	// time only.
+	directRouteClaims []apimodule.RouteClaim
+
 	// router is the top-level chi router carrying every route natively:
 	// capability-module routes (ServiceModule.RegisterHTTP) are registered
 	// first, then qrdb's own built-in routes. NotFound falls through to the
@@ -1331,13 +1337,20 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
-		directRoutes[m.Name()] = reg.DirectRoutes()
-		for _, claim := range directRoutes[m.Name()] {
+		// A claim records the method as the module spelled it; chi routes
+		// and walks it upper-cased, so every check below uses that spelling.
+		claims := reg.DirectRoutes()
+		for i := range claims {
+			claims[i].Method = canonicalRouteMethod(claims[i].Method)
+		}
+		directRoutes[m.Name()] = claims
+		for _, claim := range claims {
 			own.add(claim.Method, claim.Pattern)
 			if s.directRouteKeys == nil {
 				s.directRouteKeys = make(map[string]struct{})
 			}
 			s.directRouteKeys[authmw.RESTRouteKey(claim.Method, claim.Pattern)] = struct{}{}
+			s.directRouteClaims = append(s.directRouteClaims, claim)
 		}
 		s.registerModuleRPCRoutes(m, routeFn, own)
 	}
@@ -2246,13 +2259,28 @@ func (s *Server) allowedMethods(path string) string {
 // invariant enforced at construction time.
 func (s *Server) assertRoutesAuthorized() {
 	var missing []string
+	seen := make(map[string]struct{})
+	miss := func(route string) {
+		if _, dup := seen[route]; !dup {
+			seen[route] = struct{}{}
+			missing = append(missing, route)
+		}
+	}
+	// A module's direct claims are held to exact coverage as claimed, so a
+	// claim the walk below would not match to its key still has to be
+	// covered. A claim on every method is checked per method by the walk.
+	for _, claim := range s.directRouteClaims {
+		if claim.Method != apimodule.AnyMethod && !s.routePerms.Covered(claim.Method, claim.Pattern) {
+			miss(claim.Method + " " + claim.Pattern)
+		}
+	}
 	_ = chi.Walk(s.router, func(method, routePattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		// A route a module registered straight on the router is a pattern
 		// as registered, never a mount, so only its exact pattern's
 		// coverage counts: "/a/" and "/a" are different routes to chi.
 		if s.isDirectRoute(method, routePattern) {
 			if !s.routePerms.Covered(method, routePattern) {
-				missing = append(missing, method+" "+routePattern)
+				miss(method + " " + routePattern)
 			}
 			return nil
 		}
@@ -2263,7 +2291,7 @@ func (s *Server) assertRoutesAuthorized() {
 			trimmed = strings.TrimSuffix(trimmed, "/")
 		}
 		if !s.routePerms.Covered(method, routePattern) && !s.routePerms.Covered(method, trimmed) {
-			missing = append(missing, method+" "+trimmed)
+			miss(method + " " + trimmed)
 		}
 		return nil
 	})

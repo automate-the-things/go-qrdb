@@ -177,6 +177,10 @@ func TestModuleRouteGuard_DirectRouteWithTrailingSlashFailsDefaultDeny(t *testin
 	for name, register := range map[string]func(r *apimodule.HTTPRegistrar){
 		"Get":        func(r *apimodule.HTTPRegistrar) { r.Get("/status/", noopHandler) },
 		"HandleFunc": func(r *apimodule.HTTPRegistrar) { r.HandleFunc("/status/", noopHandler) },
+		// chi upper-cases a method; the claim keeps the module's spelling,
+		// which must still be held to exact coverage (go-qrdb#2597 P0).
+		"MethodFunc lower case": func(r *apimodule.HTTPRegistrar) { r.MethodFunc("get", "/status/", noopHandler) },
+		"Method mixed case":     func(r *apimodule.HTTPRegistrar) { r.Method("Get", "/status/", http.HandlerFunc(noopHandler)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := constructPanic(t, &httpModule{name: "slash", register: register})

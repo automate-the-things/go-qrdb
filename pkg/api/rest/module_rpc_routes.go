@@ -129,7 +129,18 @@ func (o *moduleOwnRoutes) add(method, pattern string) {
 	if o.keys == nil {
 		o.keys = make(map[string]struct{})
 	}
-	o.keys[authmw.RESTRouteKey(method, pattern)] = struct{}{}
+	o.keys[authmw.RESTRouteKey(canonicalRouteMethod(method), pattern)] = struct{}{}
+}
+
+// canonicalRouteMethod is method as chi routes and walks it: upper case,
+// with apimodule.AnyMethod kept as is. A registrar records the spelling a
+// module passed; chi upper-cases it, so every key, collision check and
+// coverage check compares this one spelling.
+func canonicalRouteMethod(method string) string {
+	if method == apimodule.AnyMethod {
+		return method
+	}
+	return strings.ToUpper(method)
 }
 
 // holds reports whether the module registered method and pattern itself,
@@ -138,7 +149,7 @@ func (o *moduleOwnRoutes) holds(method, pattern string) bool {
 	if o == nil {
 		return false
 	}
-	_, onMethod := o.keys[authmw.RESTRouteKey(method, pattern)]
+	_, onMethod := o.keys[authmw.RESTRouteKey(canonicalRouteMethod(method), pattern)]
 	_, onAny := o.keys[authmw.RESTRouteKey(apimodule.AnyMethod, pattern)]
 	return onMethod || onAny
 }
