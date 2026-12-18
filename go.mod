@@ -38,11 +38,11 @@ require (
 	// on go-enclave v0.10.0-alpha), go-truststrap v0.7.1-alpha (on
 	// v0.10.0-alpha) and go-objstore v0.9.2-alpha (on v0.11.1-alpha)
 	// resolve to it by minimum version selection.
-	github.com/jeremyhahn/go-enclave v0.12.0-alpha
+	github.com/jeremyhahn/go-enclave v0.13.0-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
 	// go-quicraft: the newest tag (#944), built on go-enclave v0.10.0-alpha.
-	github.com/jeremyhahn/go-quicraft v0.24.3-alpha
+	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeroenrinzema/psql-wire v0.20.0
 	github.com/mark3labs/mcp-go v1.7.0
