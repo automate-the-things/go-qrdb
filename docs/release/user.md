@@ -120,6 +120,8 @@ re-running the command is the whole recovery. The most common refusals:
 | `does not resolve standalone` | a nested module's `go.mod` or `go.sum` does not match its sources; run `GOWORK=off go mod tidy` in it. CI's `make check-mod-tidy` should have caught this first |
 | `carries no SSH signature` | the `VERSION` commit on `main` is unsigned |
 | `VERSION on HEAD names X, not Y` | the VERSION/CHANGELOG bump is not merged; make it with `make changelog-assemble`, merge it, then release |
+| `points at github.com` | `RELEASE_REMOTE` is GitHub. Publish there only with the owner's approval for this version, stated as `APPROVED_GITHUB_RELEASE=<VERSION>` on the command line |
+| `APPROVED_GITHUB_RELEASE=... does not equal VERSION` | the stated approval names another version; it approves nothing for this one |
 | `is not what ... main holds` | the commit being released is not exactly the remote's `main` |
 | `releases are cut from main` | the checkout is not on the `main` branch |
 | `working tree not clean` | the checkout has uncommitted or untracked changes |

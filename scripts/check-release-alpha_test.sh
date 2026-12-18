@@ -341,6 +341,7 @@ run() {
 			env -u VERSION -u RELEASE_REMOTE -u REPO_NAME -u AGENT_GIT \
 				-u REL_VERSION -u REL_REMOTE -u REL_REPO -u REL_AGENT_GIT \
 				-u REL_SUBMODULE_TAGS -u SUBMODULE_TAGS \
+				-u APPROVED_GITHUB_RELEASE -u REL_APPROVED_GITHUB \
 				-u MAKEFLAGS -u MAKELEVEL -u MFLAGS \
 				GIT_TERMINAL_PROMPT=0 \
 				GOPROXY=off GOFLAGS=-mod=mod \
@@ -548,6 +549,72 @@ git -C "${WORK}/github-rewritten-into" config \
 refuse "a benign remote rewritten INTO github.com is refused" \
 	"${WORK}/github-rewritten-into" "points at github.com" \
 	VERSION=v0.2.0-alpha RELEASE_REMOTE=elsewhere
+
+# An owner-approved GitHub publication (#2691). The remote is configured at
+# github.com, so every view the guard reads names github.com, and an insteadOf
+# rewrite of that exact URL sends the fetch and the push to the fixture's own
+# bare repository, which keeps the accepted case hermetic. The approval is a
+# named version: absent, or naming another version, the refusal stands.
+github_approved_fixture() {
+	fixture "$1"
+	git -C "${WORK}/$1" remote add github "https://github.com/jeremyhahn/go-qrdb.git"
+	git -C "${WORK}/$1" config \
+		"url.${WORK}/$1.git.insteadOf" "https://github.com/jeremyhahn/go-qrdb.git"
+}
+
+github_approved_fixture github-unapproved
+refuse "a github.com remote without APPROVED_GITHUB_RELEASE is refused" \
+	"${WORK}/github-unapproved" "points at github.com" \
+	VERSION=v0.2.0-alpha RELEASE_REMOTE=github
+
+github_approved_fixture github-approved-other
+refuse "a github.com remote approved for another version is refused" \
+	"${WORK}/github-approved-other" "does not equal VERSION" \
+	VERSION=v0.2.0-alpha RELEASE_REMOTE=github APPROVED_GITHUB_RELEASE=v0.1.0-alpha
+
+github_approved_fixture github-approved-empty
+refuse "an empty APPROVED_GITHUB_RELEASE keeps the github.com refusal" \
+	"${WORK}/github-approved-empty" "points at github.com" \
+	VERSION=v0.2.0-alpha RELEASE_REMOTE=github APPROVED_GITHUB_RELEASE=
+
+# The approval is a release input like VERSION: an inherited value is ignored,
+# and one that wins through make -e is refused.
+github_approved_fixture github-approved-inherited
+ENV_PRESET='APPROVED_GITHUB_RELEASE=v0.2.0-alpha'
+refuse "an inherited APPROVED_GITHUB_RELEASE does not approve anything" \
+	"${WORK}/github-approved-inherited" "points at github.com" \
+	VERSION=v0.2.0-alpha RELEASE_REMOTE=github
+
+github_approved_fixture github-approved-makeflags-e
+ENV_PRESET='MAKEFLAGS=-e APPROVED_GITHUB_RELEASE=v0.2.0-alpha'
+refuse "an environment APPROVED_GITHUB_RELEASE under MAKEFLAGS=-e is refused" \
+	"${WORK}/github-approved-makeflags-e" "coming from the ENVIRONMENT" \
+	VERSION=v0.2.0-alpha RELEASE_REMOTE=github
+
+NAME="a github.com remote approved for VERSION is accepted"
+github_approved_fixture github-approved
+DIR="${WORK}/github-approved"
+run "${DIR}" VERSION=v0.2.0-alpha RELEASE_REMOTE=github APPROVED_GITHUB_RELEASE=v0.2.0-alpha
+if [ "${STATUS}" -ne 0 ]; then
+	bad "${NAME}" "the release failed: exit ${STATUS}"
+	echo "${OUTPUT}" | sed 's/^/        /'
+else
+	case "${OUTPUT}" in
+	*"on the stated approval APPROVED_GITHUB_RELEASE=v0.2.0-alpha"*)
+		if [ "$(git ls-remote --tags "${DIR}.git" | grep -c -v '\^{}$')" -ne 2 ]; then
+			bad "${NAME}" "the release did not publish exactly two tags"
+		elif [ "$(git -C "${DIR}" cat-file -t v0.2.0-alpha)" != tag ]; then
+			bad "${NAME}" "the root tag is not annotated"
+		else
+			ok "${NAME}"
+		fi
+		;;
+	*)
+		bad "${NAME}" "the output does not name the approval"
+		echo "${OUTPUT}" | sed 's/^/        /'
+		;;
+	esac
+fi
 
 # A remote that fetches from one place and pushes to another. Neither URL is
 # GitHub, so the publication guard has nothing to say -- but when a push cannot

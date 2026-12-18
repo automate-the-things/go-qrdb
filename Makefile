@@ -3401,6 +3401,8 @@ help:
 	@echo "                         the root and every sdk/ module (VERSION is never"
 	@echo "                         written here; it must already be on HEAD), and"
 	@echo "                         pushes exactly those refs atomically."
+	@echo "                         A github.com RELEASE_REMOTE is refused unless"
+	@echo "                         APPROVED_GITHUB_RELEASE=<VERSION> states the approval."
 	@echo "  check-tag-lockstep     Audit root and nested-module tags for lockstep"
 	@echo "  check-version-reconciled [RELEASE_TAG=vX.Y.Z-alpha]"
 	@echo "                         Reconcile VERSION, CHANGELOG and tag"
@@ -3459,12 +3461,16 @@ VERSION        :=
 AGENT_GIT      := agent-git.sh
 REPO_NAME      := go-qrdb
 RELEASE_REMOTE := dev
+# APPROVED_GITHUB_RELEASE states the owner's approval to publish VERSION to a
+# github.com RELEASE_REMOTE; it must equal VERSION. Empty keeps the refusal.
+APPROVED_GITHUB_RELEASE :=
 
 release-alpha: override export REL_VERSION        := $(value VERSION)
 release-alpha: override export REL_REMOTE         := $(value RELEASE_REMOTE)
 release-alpha: override export REL_REPO           := $(value REPO_NAME)
 release-alpha: override export REL_AGENT_GIT      := $(value AGENT_GIT)
 release-alpha: override export REL_SUBMODULE_TAGS := $(value SUBMODULE_TAGS)
+release-alpha: override export REL_APPROVED_GITHUB := $(value APPROVED_GITHUB_RELEASE)
 
 # Record each release input's origin so values from the environment or make -e are refused.
 release-alpha: override export REL_ORIGIN_VERSION := $(origin VERSION)
@@ -3472,10 +3478,11 @@ release-alpha: override export REL_ORIGIN_REMOTE  := $(origin RELEASE_REMOTE)
 release-alpha: override export REL_ORIGIN_REPO    := $(origin REPO_NAME)
 release-alpha: override export REL_ORIGIN_AGENT   := $(origin AGENT_GIT)
 release-alpha: override export REL_ORIGIN_SUBMOD  := $(origin SUBMODULE_TAGS)
+release-alpha: override export REL_ORIGIN_APPROVED := $(origin APPROVED_GITHUB_RELEASE)
 
 # check-public-releasable and check-tag-lockstep are the offline pre-checks before the network.
 release-alpha: check-public-releasable check-tag-lockstep
-	@for o in "VERSION=$$REL_ORIGIN_VERSION" "RELEASE_REMOTE=$$REL_ORIGIN_REMOTE" "REPO_NAME=$$REL_ORIGIN_REPO" "AGENT_GIT=$$REL_ORIGIN_AGENT" "SUBMODULE_TAGS=$$REL_ORIGIN_SUBMOD"; do \
+	@for o in "VERSION=$$REL_ORIGIN_VERSION" "RELEASE_REMOTE=$$REL_ORIGIN_REMOTE" "REPO_NAME=$$REL_ORIGIN_REPO" "AGENT_GIT=$$REL_ORIGIN_AGENT" "SUBMODULE_TAGS=$$REL_ORIGIN_SUBMOD" "APPROVED_GITHUB_RELEASE=$$REL_ORIGIN_APPROVED"; do \
 	  case "$${o#*=}" in \
 	    environment|"environment override") echo "ERROR: $${o%%=*} is coming from the ENVIRONMENT, not from this Makefile or the command line. That happens under make -e, including an inherited MAKEFLAGS=-e that nobody typed, and it lets an exported value choose the version or the push destination for a release that cannot be retracted. Pass release inputs on the command line: make release-alpha VERSION=vX.Y.Z-alpha"; exit 1 ;; \
 	  esac; \
@@ -3493,14 +3500,17 @@ release-alpha: check-public-releasable check-tag-lockstep
 	@printf '%s' "$$REL_REPO" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$$' || { echo "ERROR: REPO_NAME is not a plain repo name: $$REL_REPO"; exit 1; }
 	@command -v "$$REL_AGENT_GIT" >/dev/null 2>&1 || { echo "ERROR: AGENT_GIT does not resolve to an executable: $$REL_AGENT_GIT. Every git write in this recipe signs through it, and a bad path must fail before VERSION is written. Put agent-git.sh on PATH or pass AGENT_GIT=/path/to/agent-git.sh"; exit 1; }
 	@test -n "$$REL_REMOTE" || { echo 'ERROR: RELEASE_REMOTE is empty - set it to the Gitea remote'; exit 1; }
-# The release remote must resolve and must not be GitHub.
+	@test -z "$$REL_APPROVED_GITHUB" || test "$$REL_APPROVED_GITHUB" = "$$REL_VERSION" || { echo "ERROR: APPROVED_GITHUB_RELEASE=$$REL_APPROVED_GITHUB does not equal VERSION=$$REL_VERSION. A GitHub publication is approved for one named version; an approval for another version approves nothing here"; exit 1; }
+# The release remote must resolve and must not be GitHub unless APPROVED_GITHUB_RELEASE equals VERSION.
 	@EFF_URLS=$$(git remote get-url --all "$$REL_REMOTE" 2>/dev/null) || { echo "ERROR: no git remote named $$REL_REMOTE. version-control.md names the Gitea remote dev; if this clone calls it something else pass RELEASE_REMOTE=<name>. The duplicate-tag check cannot answer against a remote that does not resolve, and refusing here is the difference between a clear error and a release that half-happens"; exit 1; }; \
 	EFF_PUSH=$$(git remote get-url --push --all "$$REL_REMOTE" 2>/dev/null) || { echo "ERROR: could not read the push URLs of $$REL_REMOTE. Refusing to publish to a remote this recipe cannot fully inspect"; exit 1; }; \
 	CFG_URLS=$$(git config --get-all "remote.$$REL_REMOTE.url" 2>/dev/null || true); \
 	CFG_PUSH=$$(git config --get-all "remote.$$REL_REMOTE.pushurl" 2>/dev/null || true); \
 	test -n "$$CFG_PUSH" || CFG_PUSH="$$CFG_URLS"; \
 	case "$$(printf '%s %s %s %s' "$$CFG_URLS" "$$CFG_PUSH" "$$EFF_URLS" "$$EFF_PUSH" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in \
-	  *github.com*) echo "ERROR: $$REL_REMOTE points at github.com. Configured: [$$CFG_URLS] push [$$CFG_PUSH]; after url.<base>.insteadOf rewriting: [$$EFF_URLS] push [$$EFF_PUSH]. BOTH views are checked - see the comment above. AGENTS.md requires explicit approval before any push to github.com, and a release tag is permanent and public the moment it lands - there is no retraction to fall back on. Releases are published to the Gitea remote; a GitHub publication is a separate, deliberate, approved step and never a side effect of RELEASE_REMOTE"; exit 1 ;; \
+	  *github.com*) if test -n "$$REL_APPROVED_GITHUB" && test "$$REL_APPROVED_GITHUB" = "$$REL_VERSION"; then \
+	    echo "release-alpha: $$REL_REMOTE points at github.com; publishing $$REL_VERSION there on the stated approval APPROVED_GITHUB_RELEASE=$$REL_APPROVED_GITHUB. Every other guard below still applies"; \
+	  else echo "ERROR: $$REL_REMOTE points at github.com. Configured: [$$CFG_URLS] push [$$CFG_PUSH]; after url.<base>.insteadOf rewriting: [$$EFF_URLS] push [$$EFF_PUSH]. BOTH views are checked - see the comment above. AGENTS.md requires explicit approval before any push to github.com, and a release tag is permanent and public the moment it lands - there is no retraction to fall back on. Releases are published to the Gitea remote; a GitHub publication is a separate, deliberate, approved step and never a side effect of RELEASE_REMOTE. When the owner has approved publishing this version to GitHub, state it: make release-alpha VERSION=$$REL_VERSION RELEASE_REMOTE=$$REL_REMOTE APPROVED_GITHUB_RELEASE=$$REL_VERSION"; exit 1; fi ;; \
 	esac; \
 	test "$$CFG_URLS" = "$$CFG_PUSH" || { echo "ERROR: $$REL_REMOTE fetches from [$$CFG_URLS] but pushes to [$$CFG_PUSH]. When a push cannot be confirmed, this recipe asks the remote what it holds - and that query reads the FETCH url. On a split remote it would be interrogating one server about what it wrote to another, and could answer 'nothing was published' about a live release. Point both at the same place, or release through a remote that does"; exit 1; }
 # Fetch tags before auditing them.
