@@ -88,10 +88,11 @@ func newKeyProviderService(t *testing.T, tenantID string, provider seal.BarrierK
 func TestTenantBarrierInit_RequestNamesBarrierNodeAndKeyRef(t *testing.T) {
 	const tenantID = "key-request"
 	provider := &recordingKeyProvider{}
-	svc := newKeyProviderService(t, tenantID, provider, WithNodeID("10.0.0.1:7000"))
+	svc := newKeyProviderService(t, tenantID, provider, WithNodeID("10.0.0.1:7000"), WithBarrierInitBook(&bookDouble{}))
 	entitleKeyStrategy(t, svc, tenantID)
 
-	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, keyStatusStrategy, nil, WithBarrierKeyRef("slot-9"))
+	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, keyStatusStrategy, nil,
+		WithInitStatement([]byte("signed")), WithBarrierKeyRef("slot-9"))
 	require.NoError(t, err)
 
 	require.Len(t, provider.requests, 1)
@@ -110,11 +111,12 @@ func TestTenantBarrierInit_RequestNamesBarrierNodeAndKeyRef(t *testing.T) {
 // by name and stays uninitialized.
 func TestTenantBarrierInit_DefaultProviderRefusesKeyRef(t *testing.T) {
 	const tenantID = "default-key-ref"
-	svc := newKeyProviderService(t, tenantID, seal.NewBarrierKeyProvider(nil))
+	svc := newKeyProviderService(t, tenantID, seal.NewBarrierKeyProvider(nil), WithBarrierInitBook(&bookDouble{}))
 	entitleKeyStrategy(t, svc, tenantID)
 	ctx := WithTenantID(context.Background(), tenantID)
 
-	_, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, keyStatusStrategy, nil, WithBarrierKeyRef("kms://owner-key"))
+	_, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, keyStatusStrategy, nil,
+		WithInitStatement([]byte("signed")), WithBarrierKeyRef("kms://owner-key"))
 	require.ErrorIs(t, err, seal.ErrBarrierKeyRefused)
 	var barrierErr *BarrierError
 	require.ErrorAs(t, err, &barrierErr)
