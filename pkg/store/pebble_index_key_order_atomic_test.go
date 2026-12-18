@@ -130,7 +130,6 @@ func sameKeyOrderAnswers(a, b map[string]map[string][]string) bool {
 	})
 }
 
-
 // TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites
 // proves the index writes an earlier entry of the same Update makes to an
 // index a later create of the revised form rebuilds are staged in the

@@ -1031,6 +1031,15 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// the old terms are cleared and only the new scope is backfilled. A
 	// same-owner create diverging in field or uniqueness alone is a no-op.
 	valueType := IndexCreateValueType(opts)
+	// A text create of the revised form promises its definition recorded in
+	// the index catalog and its rebuild applied atomically with it. This
+	// engine records no definition and applies no batch, so it refuses the
+	// form before it reads or changes anything (go-qrdb#2677). The flag
+	// covers text indexes only: a numeric create carrying it applies as one
+	// without it.
+	if opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric {
+		return sm.Result{}, &KeyOrderRecordUnsupportedError{Name: name}
+	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
 	existing, exists := e.indexes[name]
 	// The shard's index cap is checked against the index set the create
@@ -1053,8 +1062,8 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// from its records, keeping its definition (indexdef.RebuildOptions):
 		// the field, uniqueness and case folding the original create chose.
 		// Any other rebuild keeps an ordered index ordered
-		// (indexdef.KeepTextEncoding). The KeyOrderRecord flag changes
-		// nothing here: this engine records no definition.
+		// (indexdef.KeepTextEncoding). A text create carrying KeyOrderRecord
+		// was refused above: this engine records no definition.
 		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
 		if sameDefinition && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			return sm.Result{}, nil
