@@ -178,8 +178,73 @@ func TestAdmit_PublicThrottledBySource(t *testing.T) {
 	}
 }
 
+// TestAdmit_PublicZoneLookupFails: a link-local peer whose bucket is spent
+// stays throttled when the interface lookup then fails (the name is never a
+// second, full bucket), a zone never learned is refused before any bucket is
+// charged, and a call no rule throttles is never looked up.
+func TestAdmit_PublicZoneLookupFails(t *testing.T) {
+	m := admitLimited(t, &mockAuthorizer{err: auth.ErrUnauthorized}, nil, permission.AdminHealth)
+	call := func(source string) Call {
+		return Call{Method: admitTestMethod, Transport: TransportQUIC, Permission: permission.AdminHealth, Public: true, Source: source}
+	}
+	lookupErr := errors.New("netlink: no buffer space available")
+	table := func() ([]net.Interface, error) {
+		return []net.Interface{{Index: 7, Name: "eth7"}, {Index: 8, Name: "eth8"}}, nil
+	}
+	failing := func() ([]net.Interface, error) { return nil, lookupErr }
+
+	m.zones.interfaces = table
+	if err := m.Admit(context.Background(), call("[fe80::1%eth7]:5000")); err != nil {
+		t.Fatalf("first zoned public call refused: %v", err)
+	}
+	requireRateLimited(t, m.Admit(context.Background(), call("fe80::1%7")))
+
+	m.zones.interfaces = failing
+	requireRateLimited(t, m.Admit(context.Background(), call("[fe80::1%eth7]:5001")))
+
+	var zoneErr *ZoneLookupError
+	if err := m.Admit(context.Background(), call("[fe80::1%eth8]:5000")); !errors.As(err, &zoneErr) {
+		t.Fatalf("a never-learned zone on a failed lookup: err = %T(%v), want *ZoneLookupError", err, err)
+	}
+	// The refusal charged no bucket: once the lookup works, the peer's
+	// first call is admitted.
+	m.zones.interfaces = table
+	if err := m.Admit(context.Background(), call("fe80::1%eth8")); err != nil {
+		t.Fatalf("first call after the failed lookup refused: %v", err)
+	}
+	requireRateLimited(t, m.Admit(context.Background(), call("fe80::1%8")))
+
+	// No rule throttles the call: its source is not looked up.
+	looked := 0
+	m.zones.interfaces = func() ([]net.Interface, error) {
+		looked++
+		return nil, lookupErr
+	}
+	free := Call{Method: admitTestMethod, Transport: TransportQUIC, Public: true, Source: "fe80::1%eth9"}
+	if err := m.Admit(context.Background(), free); err != nil {
+		t.Fatalf("a public call no rule throttles refused: %v", err)
+	}
+	unwired := newTestMiddleware(&mockAuthorizer{err: auth.ErrUnauthorized})
+	unwired.zones.interfaces = m.zones.interfaces
+	if err := unwired.Admit(context.Background(), call("fe80::1%eth9")); err != nil {
+		t.Fatalf("a public call with no limiter wired refused: %v", err)
+	}
+	if looked != 0 {
+		t.Fatalf("interface table read %d times for calls no rule throttles, want 0", looked)
+	}
+}
+
 // TestPublicSourceKey pins the bucket subject of each spelling of a source.
 func TestPublicSourceKey(t *testing.T) {
+	var zones zoneTable
+	key := func(source string) string {
+		t.Helper()
+		got, err := zones.publicSourceKey(source)
+		if err != nil {
+			t.Fatalf("publicSourceKey(%q): %v", source, err)
+		}
+		return got
+	}
 	for _, tc := range []struct{ source, want string }{
 		{"192.0.2.1:5000", "192.0.2.1"},
 		{"192.0.2.1", "192.0.2.1"},
@@ -196,11 +261,11 @@ func TestPublicSourceKey(t *testing.T) {
 		{"example.com:443", "example.com"},
 		{"example.com", "example.com"},
 	} {
-		if got := publicSourceKey(tc.source); got != tc.want {
+		if got := key(tc.source); got != tc.want {
 			t.Errorf("publicSourceKey(%q) = %q, want %q", tc.source, got, tc.want)
 		}
 	}
-	if publicSourceKey("fe80::1%1") == publicSourceKey("fe80::1%2") {
+	if key("fe80::1%1") == key("fe80::1%2") {
 		t.Error("fe80::1 on links 1 and 2 share a key")
 	}
 
@@ -209,11 +274,51 @@ func TestPublicSourceKey(t *testing.T) {
 		if !ok {
 			t.Skip("no loopback interface")
 		}
-		byIndex := publicSourceKey("fe80::1%" + strconv.Itoa(lo.Index))
+		byIndex := key("fe80::1%" + strconv.Itoa(lo.Index))
 		for _, source := range []string{"fe80::1%" + lo.Name, "[fe80::1%" + lo.Name + "]:5000"} {
-			if got := publicSourceKey(source); got != byIndex {
+			if got := key(source); got != byIndex {
 				t.Errorf("publicSourceKey(%q) = %q, want %q", source, got, byIndex)
 			}
+		}
+	})
+
+	t.Run("a name no interface has keeps one key", func(t *testing.T) {
+		var missing zoneTable
+		missing.interfaces = func() ([]net.Interface, error) {
+			return []net.Interface{{Index: 7, Name: "eth7"}}, nil
+		}
+		for i := 0; i < 3; i++ {
+			got, err := missing.publicSourceKey("[fe80::1%no-such-link0]:500" + strconv.Itoa(i))
+			if err != nil || got != "fe80::1%no-such-link0" {
+				t.Fatalf("lookup %d: publicSourceKey = %q, %v, want fe80::1%%no-such-link0", i, got, err)
+			}
+		}
+	})
+
+	t.Run("a failed lookup keeps the learned index", func(t *testing.T) {
+		var flaky zoneTable
+		lookupErr := errors.New("netlink: no buffer space available")
+		flaky.interfaces = func() ([]net.Interface, error) {
+			return []net.Interface{{Index: 7, Name: "eth7"}}, nil
+		}
+		if got, err := flaky.publicSourceKey("fe80::1%eth7"); err != nil || got != "fe80::1%7" {
+			t.Fatalf("publicSourceKey = %q, %v, want fe80::1%%7", got, err)
+		}
+		flaky.interfaces = func() ([]net.Interface, error) { return nil, lookupErr }
+		if got, err := flaky.publicSourceKey("fe80::1%eth7"); err != nil || got != "fe80::1%7" {
+			t.Fatalf("failed lookup: publicSourceKey = %q, %v, want the learned fe80::1%%7", got, err)
+		}
+		// Gone from the table, the name keeps the index it was learned with.
+		flaky.interfaces = func() ([]net.Interface, error) { return nil, nil }
+		if got, err := flaky.publicSourceKey("fe80::1%eth7"); err != nil || got != "fe80::1%7" {
+			t.Fatalf("interface gone: publicSourceKey = %q, %v, want the learned fe80::1%%7", got, err)
+		}
+		// A name never learned is refused, never keyed by the name.
+		flaky.interfaces = func() ([]net.Interface, error) { return nil, lookupErr }
+		_, err := flaky.publicSourceKey("fe80::1%eth8")
+		var zoneErr *ZoneLookupError
+		if !errors.As(err, &zoneErr) || zoneErr.Zone != "eth8" || !errors.Is(err, lookupErr) {
+			t.Fatalf("unlearned name on a failed lookup: err = %T(%v), want *ZoneLookupError for eth8", err, err)
 		}
 	})
 }
