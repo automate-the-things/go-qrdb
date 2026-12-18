@@ -15,7 +15,6 @@
 package server
 
 import (
-	"errors"
 	"net"
 	"strconv"
 	"testing"
@@ -135,13 +134,16 @@ func TestMCPAddr_EmptyUntilListenerBound(t *testing.T) {
 	_ = conn.Close()
 }
 
-// TestStart_SecondStartKeepsRunningMCPListener: a second Start on a running
-// server is refused and leaves the MCP server it started owned -- still
-// advertised and accepting -- so Stop closes its listener. Before #2632 the
-// second Start rebuilt the MCP server over the running one, and Stop never
-// closed the first listener.
-func TestStart_SecondStartKeepsRunningMCPListener(t *testing.T) {
-	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+// TestStart_SecondStartKeepsServingMCP: a second Start on a running server
+// with MCP leaves the MCP server the first Start serves in place -- MCPAddr
+// unchanged and the first listener still accepting -- so Stop closes that
+// listener. The MCP pre-build runs before REST, so a second Start that then
+// fails at REST, on the port the first Start holds, has already passed it:
+// it neither replaces nor discards an MCP server that is already serving
+// (#2632). (Failing at REST keeps the second Start from also starting the
+// background schedulers again, which Stop could then not stop.)
+func TestStart_SecondStartKeepsServingMCP(t *testing.T) {
+	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
 	cfg.MCP.Port = 0
 
 	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
@@ -157,8 +159,8 @@ func TestStart_SecondStartKeepsRunningMCPListener(t *testing.T) {
 	}
 	srv.Stop()
 
-	if !errors.Is(secondErr, errServerRunning) {
-		t.Fatalf("second Start = %v, want errServerRunning", secondErr)
+	if secondErr == nil {
+		t.Fatal("second Start succeeded with the REST port the first Start holds")
 	}
 	if addrAfter != addr {
 		t.Fatalf("MCPAddr after the second Start = %q, want %q", addrAfter, addr)
