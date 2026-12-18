@@ -106,6 +106,22 @@ func TestManager_OpenAllRefusesRecordsThatPredateTheCatalog(t *testing.T) {
 	assert.Contains(t, err.Error(), "2 database record(s) predate the catalog")
 }
 
+
+// TestUnmigratedDatabasesError_MessageNamesTheFirstRecordOnly proves what the
+// databases user guide tells operators: the printed refusal carries the count
+// and the first record alone, so the other blocking directories are found
+// from Records or the shell, not from the message.
+func TestUnmigratedDatabasesError_MessageNamesTheFirstRecordOnly(t *testing.T) {
+	first := filepath.Join("data", databasesDir, "orders", legacyMetaFile)
+	second := filepath.Join("data", databasesDir, tenantDatabasesDir, "tenant-a", "invoices", legacyMetaFile)
+	err := &UnmigratedDatabasesError{Records: []string{first, second}}
+
+	msg := err.Error()
+	assert.Contains(t, msg, "2 database record(s)")
+	assert.Contains(t, msg, first)
+	assert.NotContains(t, msg, second)
+}
+
 // TestManager_OpenAllOpensWithDatabaseDirectoriesButNoLegacyRecords proves the
 // refusal is about the old record alone: a database directory holding data
 // but no meta.json, and a data directory with no databases at all, open.
