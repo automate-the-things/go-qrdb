@@ -15,7 +15,9 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"testing"
 
@@ -136,5 +138,133 @@ func TestKVEngine_RestoreFailureRefusesEveryWrite(t *testing.T) {
 		if after := kvStorageState(t, eng); !maps.Equal(before, after) {
 			t.Fatalf("%s over an engine whose restore failed changed storage", name)
 		}
+	}
+}
+
+// TestKVEngine_RestoreFailureRefusesIndexReads proves a KV engine that could
+// not restore the index catalog when it opened (go-qrdb#2677) refuses every
+// index query, scan and list with the restore failure rather than answer from
+// an index set storage does not hold -- an empty list, or "not found" for an
+// index the catalog records -- while a plain key read, which no index serves,
+// still answers.
+func TestKVEngine_RestoreFailureRefusesIndexReads(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	applyKVEntries(t, NewKVEngine(stg), []sm.Entry{kvPutEntry(1, "user:1", `{"name":"Alice"}`)})
+	if err := stg.Set(index.CatalogKey("by_name"), []byte{0xff}); err != nil {
+		t.Fatalf("seed catalog record: %v", err)
+	}
+
+	eng := NewKVEngine(stg)
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	if eng.restoreErr == nil {
+		t.Fatal("an undecodable catalog record did not fail the restore")
+	}
+	reads := map[string]any{
+		"IndexQueryRequest":         index.IndexQueryRequest{IndexName: "by_name", Value: []byte("Alice")},
+		"IndexScanRequest":          index.IndexScanRequest{IndexName: "by_name", Start: []byte("A"), End: []byte("z")},
+		"IndexListRequest":          index.IndexListRequest{},
+		"CompoundIndexQueryRequest": index.CompoundIndexQueryRequest{IndexName: "by_name", Values: [][]byte{[]byte("Alice")}},
+		"CompoundIndexScanRequest":  index.CompoundIndexScanRequest{IndexName: "by_name", PrefixValues: [][]byte{[]byte("Alice")}},
+	}
+	for name, query := range reads {
+		got, err := eng.Lookup(context.Background(), query)
+		if !errors.Is(err, eng.restoreErr) {
+			t.Errorf("%s over an engine whose restore failed = (%v, %v), want the restore failure", name, got, err)
+		}
+	}
+	if got, err := eng.Lookup(context.Background(), []byte("user:1")); err != nil || got == nil {
+		t.Fatalf("a key read over an engine whose restore failed = (%v, %v), want the stored value", got, err)
+	}
+}
+
+// catalogReadFailingStorage fails every read of the index catalog once a
+// batch commit ran while armed, so a failed revised commit's outcome cannot
+// be read back from storage.
+type catalogReadFailingStorage struct {
+	*failingStorage
+	armed, readFails bool
+}
+
+func (s *catalogReadFailingStorage) Batch() storage.Batch {
+	return &readFailArmingBatch{Batch: s.failingStorage.Batch(), s: s}
+}
+
+func (s *catalogReadFailingStorage) Get(key []byte) ([]byte, error) {
+	if s.readFails && bytes.Equal(key, index.CatalogKey("by_name")) {
+		return nil, &injectedError{msg: "injected catalog read error"}
+	}
+	return s.failingStorage.Get(key)
+}
+
+// readFailArmingBatch makes its storage's catalog reads fail once it commits
+// while the storage is armed.
+type readFailArmingBatch struct {
+	storage.Batch
+	s *catalogReadFailingStorage
+}
+
+func (b *readFailArmingBatch) Commit() error {
+	err := b.Batch.Commit()
+	if b.s.armed {
+		b.s.readFails = true
+	}
+	return err
+}
+
+// TestKVEngine_IndexCreate_KeyOrderRecordUnknownCommitRefuses proves a
+// revised rebuild whose commit fails with an outcome storage cannot tell --
+// the catalog record cannot be read back -- puts the KV engine in the
+// refusing state (go-qrdb#2677): every later write and index read is refused,
+// none applies or answers under either definition, and storage is left as
+// the failed commit left it. The engine opened again over the storage serves
+// the definition storage holds.
+func TestKVEngine_IndexCreate_KeyOrderRecordUnknownCommitRefuses(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	fs := &failingStorage{Storage: stg}
+	cs := &catalogReadFailingStorage{failingStorage: fs}
+	eng := newKVKeyOrderRecordEngineOver(t, cs)
+	applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(3, protocol.IndexCreateOptions{CaseInsensitive: true})})
+
+	fs.failBatchCommitApplied, cs.armed = true, true
+	err := eng.Update(context.Background(), []sm.Entry{kvRevisedCreate(4, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true})}, make([]sm.Result, 1))
+	if !isInjected(err, nil) {
+		t.Fatalf("Update = %v, want the injected commit failure", err)
+	}
+	fs.failBatchCommitApplied, cs.armed, cs.readFails = false, false, false
+
+	before := kvStorageState(t, eng)
+	results := make([]sm.Result, 1)
+	if err := eng.Update(context.Background(), []sm.Entry{kvPutEntry(5, "user:3", `{"name":"Carol"}`)}, results); err == nil || results[0].Value != 1 {
+		t.Fatalf("a put after an unknown revised commit = (%v, %+v), want refused", err, results[0])
+	}
+	if err := eng.PutWithIndexes([]byte("user:3"), []byte(`{"name":"Carol"}`)); err == nil {
+		t.Fatal("PutWithIndexes after an unknown revised commit returned nil")
+	}
+	if after := kvStorageState(t, eng); !maps.Equal(before, after) {
+		t.Fatal("a write after an unknown revised commit changed storage")
+	}
+	for name, query := range map[string]any{
+		"IndexQueryRequest": index.IndexQueryRequest{IndexName: "by_name", Value: []byte("alice")},
+		"IndexScanRequest":  index.IndexScanRequest{IndexName: "by_name", Start: []byte("a"), End: []byte("z")},
+		"IndexListRequest":  index.IndexListRequest{},
+	} {
+		if got, err := eng.Lookup(context.Background(), query); err == nil {
+			t.Errorf("%s after an unknown revised commit answered %v, want refused", name, got)
+		}
+	}
+
+	if err := eng.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	reopened := NewKVEngine(cs)
+	t.Cleanup(func() { _ = reopened.Close(context.Background()) })
+	if reopened.restoreErr != nil {
+		t.Fatalf("reopen: %v", reopened.restoreErr)
+	}
+	wantPublishedMatchesCatalog(t, reopened, "by_name", nil)
+	if got := lookupIndex(t, reopened, "by_name", "ALICE"); got != 1 {
+		t.Fatalf("reopened after an unknown revised commit, lookup ALICE matched %d keys, want 1", got)
 	}
 }

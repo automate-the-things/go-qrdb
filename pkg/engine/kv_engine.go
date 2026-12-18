@@ -79,10 +79,15 @@ type KVEngine struct {
 	// recorded in the index catalog: a later rebuild keeps the form and
 	// rewrites the record, and a drop removes it.
 	indexKeyOrderRecord map[string]bool
-	// restoreErr is the failure restoring the indexes the catalog records
-	// when the engine opened (restoreIndexes). Update, PutWithIndexes,
-	// DeleteWithIndexes and RegisterEntityType refuse with it while it is
-	// set, so no write applies over an index set storage does not hold.
+	// restoreErr is the failure that leaves the engine's index set not known
+	// to match storage: restoring the indexes the catalog records when the
+	// engine opened (restoreIndexes), or a revised create whose batch commit
+	// failed with an unknown outcome (revisedCommitError). Update,
+	// PutWithIndexes, DeleteWithIndexes and RegisterEntityType refuse with it
+	// while it is set, so no write applies over an index set storage does not
+	// hold, and Lookup refuses every index query, scan and list with it, so
+	// none answers from an index set storage does not hold. Only an engine
+	// opened again over the storage (NewKVEngine) clears it.
 	restoreErr    error
 	entityIndexes map[string][]EntityIndex
 	// compoundIndexes stores compound (multi-field) indexes keyed by
@@ -302,8 +307,17 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 //   - index.IndexScanRequest: range index scan
 //   - index.IndexListRequest: list all index names
 //
-// All other types return InvalidQueryError.
+// All other types return InvalidQueryError. While the engine's index set is
+// not known to match storage (restoreErr), every index query, scan and list
+// is refused with that error rather than answered from it.
 func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
+	switch query.(type) {
+	case index.IndexQueryRequest, index.IndexScanRequest, index.IndexListRequest,
+		index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
+		if e.restoreErr != nil {
+			return nil, e.restoreErr
+		}
+	}
 	switch q := query.(type) {
 	case []byte:
 		return e.lookupKey(q)
@@ -1141,16 +1155,30 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		return sm.Result{Value: 1}, idxErr
 	}
 
+	// commitErr is a failed revised commit storage applied anyway: the new
+	// definition is installed, and the error still stops the apply.
+	var commitErr error
 	if revised {
-		// The new definition is installed only once its batch committed: a
-		// failed commit leaves the previous index, its definition and its
-		// catalog mark published, and the error stops the apply. Storage that
-		// kept the batch anyway (a sync failing after the write applied) is
-		// served from its catalog by the next open (restoreIndexes).
-		if err := e.writeRevisedIndex(idx, name, fieldName, scope, opts); err != nil {
+		// The new definition is installed only once storage holds its batch,
+		// and any error stops the apply. A failure before the commit wrote
+		// nothing and leaves the previous index, its definition and its
+		// catalog mark published. A failed commit is resolved from storage
+		// (writeRevisedIndex): a batch storage kept anyway (a sync failing
+		// after the write applied) installs the new definition with the
+		// error, one storage refused leaves the previous one, and one whose
+		// outcome cannot be read puts the engine in the refusing state
+		// (restoreErr) until it is opened again, so no definition is served
+		// over entries written under another.
+		applied, err := e.writeRevisedIndex(idx, name, fieldName, scope, opts)
+		if !applied {
 			_ = idx.Close()
+			var unknown *revisedCommitError
+			if errors.As(err, &unknown) {
+				e.restoreErr = err
+			}
 			return sm.Result{Value: 1}, err
 		}
+		commitErr = err
 		if exists {
 			_ = existing.Close()
 		}
@@ -1180,6 +1208,9 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// A revised create backfilled in its batch above.
 	if !revised {
 		BackfillIndex(e.scanAllKVs, idx, fieldName, scope)
+	}
+	if commitErr != nil {
+		return sm.Result{Value: 1}, commitErr
 	}
 
 	return sm.Result{}, nil
@@ -1306,27 +1337,76 @@ func (e *KVEngine) restoreIndexes() error {
 // the index catalog (index.CatalogKey). The batch commits all three or
 // none (go-qrdb#2677).
 //
-// A scan, insert or record failure is returned before anything is written,
-// and a commit failure is returned as it is; the caller publishes the index
-// only when this returns nil (handleIndexCreate).
-func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldName string, scope []byte, opts protocol.IndexCreateOptions) error {
+// applied reports whether storage holds the batch, so the caller publishes
+// idx exactly when it is true (handleIndexCreate). A record, catalog read,
+// scan or insert failure is returned before anything is written, with
+// applied false. A commit failure is resolved by reading the catalog record
+// back (revisedCommitOutcome): a commit applies all of the batch or none of
+// it (storage.Batch), so the record tells which.
+func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldName string, scope []byte, opts protocol.IndexCreateOptions) (applied bool, err error) {
 	record, err := indexdef.Record(name, fieldName, opts)
 	if err != nil {
-		return err
+		return false, err
+	}
+	prior, err := e.stg.Get(index.CatalogKey(name))
+	if err != nil {
+		return false, err
 	}
 	batch := e.stg.Batch()
 	defer func() { _ = batch.Close() }()
 	if err := idx.ClearBatch(batch); err != nil {
-		return err
+		return false, err
 	}
 	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope); err != nil {
-		return err
+		return false, err
 	}
 	if err := batch.Set(index.CatalogKey(name), record); err != nil {
-		return err
+		return false, err
 	}
-	return batch.Commit()
+	if err := batch.Commit(); err != nil {
+		return e.revisedCommitOutcome(name, record, prior, err)
+	}
+	return true, nil
 }
+
+// revisedCommitOutcome resolves a failed commit of a revised create's batch
+// for name from the catalog record storage holds afterwards: record, the one
+// the batch wrote, means storage kept the batch (applied, with commitErr);
+// prior, the one it held before, means storage refused it (not applied, with
+// commitErr). When the record cannot be read, or the two records are the same
+// so the read cannot tell, the outcome is unknown and a *revisedCommitError is
+// returned, not applied: the engine refuses until it is opened again.
+func (e *KVEngine) revisedCommitOutcome(name string, record, prior []byte, commitErr error) (bool, error) {
+	held, err := e.stg.Get(index.CatalogKey(name))
+	switch {
+	case err != nil:
+		return false, &revisedCommitError{name: name, err: errors.Join(commitErr, err)}
+	case bytes.Equal(record, prior):
+		return false, &revisedCommitError{name: name, err: commitErr}
+	case bytes.Equal(held, record):
+		return true, commitErr
+	case bytes.Equal(held, prior):
+		return false, commitErr
+	default:
+		return false, &revisedCommitError{name: name, err: commitErr}
+	}
+}
+
+// revisedCommitError is a failed commit of a revised create's batch whose
+// outcome storage could not tell (revisedCommitOutcome): storage may or may
+// not hold the definition and entries the batch wrote, so the KV engine that
+// reports it refuses every later write and index read until it is opened
+// again over the storage.
+type revisedCommitError struct {
+	name string
+	err  error
+}
+
+func (e *revisedCommitError) Error() string {
+	return fmt.Sprintf("engine: the commit of index %q's revised definition failed and storage may hold it; the engine refuses until it is opened again: %v", e.name, e.err)
+}
+
+func (e *revisedCommitError) Unwrap() error { return e.err }
 
 // clearForRebuild clears the entries stored under the name of idx, which a
 // create without the revised form rebuilds. When the index it replaces was
