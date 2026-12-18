@@ -129,3 +129,52 @@ func sameKeyOrderAnswers(a, b map[string]map[string][]string) bool {
 		return maps.EqualFunc(x, y, slices.Equal)
 	})
 }
+
+
+// TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites
+// proves the index writes an earlier entry of the same Update makes to an
+// index a later create of the revised form rebuilds are staged in the
+// rebuild's apply batch (go-qrdb#2677): an Update whose commit fails leaves
+// the index as committed storage held it before the Update, not with the
+// entries of a put whose record never committed.
+func TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	open := func() *PebbleStateMachine {
+		t.Helper()
+		s := NewPebbleStateMachine(nil)
+		if _, err := s.Open(context.Background(), dir, nil); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		return s
+	}
+	s := open()
+	applyExtEntries(t, s, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})))
+	wantAnswers := storeAnswers(t, s)
+
+	// doc/0 moves from "a" to "a1": its put deletes one entry and writes
+	// another before the rescope rebuilds the index. The Update's commit
+	// fails.
+	commitFailed := errors.New("commit failed")
+	orig := commitPebbleBatch
+	commitPebbleBatch = func(*pebble.Batch) error { return commitFailed }
+	entries := []sm.Entry{
+		keyOrderPut(t, 11, 0, "a1"),
+		keyOrderCreate(12, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Rescope: true, KeyPrefix: "doc/"}),
+	}
+	err := s.Update(context.Background(), entries, make([]sm.Result, len(entries)))
+	commitPebbleBatch = orig
+	if !errors.Is(err, commitFailed) {
+		t.Fatalf("Update with a failed commit: err = %v, want %v", err, commitFailed)
+	}
+
+	// The failed Update forgot the index; a restart restores it from
+	// committed storage.
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	s = open()
+	defer func() { _ = s.Close(context.Background()) }()
+	if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
+		t.Fatalf("index after a failed Update = %v, want the entries before it %v", got, wantAnswers)
+	}
+}

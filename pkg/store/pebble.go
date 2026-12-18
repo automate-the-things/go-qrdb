@@ -145,6 +145,13 @@ type PebbleStateMachine struct {
 	// forgets each bound name (unbindIndexes).
 	batchBound map[string]boundIndex
 
+	// revisedRebuilds holds, for the running Update, the name of each index
+	// an entry of it creates by the value-ordered path of the revised form
+	// (bindRevisedRebuilds), so the index writes of the entries before that
+	// create are staged in the apply batch it commits atomically
+	// (go-qrdb#2677).
+	revisedRebuilds map[string]bool
+
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
 	// reader is the database's storage view, built once by Open and
@@ -733,6 +740,7 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	// would reach different states.
 	batch := s.db.NewIndexedBatch()
 	defer func() { _ = batch.Close() }()
+	s.bindRevisedRebuilds(batch, entries)
 
 	var lastIndex uint64
 	var notifications []pebbleNotification
@@ -2659,8 +2667,11 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// text index its rescope check and backfill read it (reboundView). A
 	// numeric create reads what it reads on the merge base, whatever bound
 	// the name before it.
-	_, rebound := s.batchBound[name]
-	rebound = rebound && batch != nil
+	// A binding bindRevisedRebuilds made ahead of a revised rebuild is not
+	// one: it stages the writes in the batch and reads the batch over
+	// committed storage, which holds what the unbound index wrote.
+	binding, rebound := s.batchBound[name]
+	rebound = rebound && !binding.early && batch != nil
 	reboundView := rebound && valueType != index.IndexValueTypeNumeric
 	// A create carrying KeyOrderRecord applies the revised rules: the
 	// one-way encoding upgrade that keeps the definition, and the
@@ -2783,14 +2794,19 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// a clear of committed storage would leave them, and its own writes must
 	// not land ahead of the batch's.
 	var live index.Index = idx
+	// A create ahead of a revised rebuild of its name later in the same
+	// Update (bindRevisedRebuilds) stages its clear and entries in the batch
+	// too, so the rebuild's failed commit leaves none of them (go-qrdb#2677);
+	// it reads what it reads unbound.
 	ordered := revised && pebbleOrderedCreate(batch, opts)
-	if ordered || rebound {
+	early := !ordered && !rebound && batch != nil && s.revisedRebuilds[name]
+	if ordered || rebound || early {
 		bound, ok := indexbatch.Bind(idx, batch)
 		if !ok {
 			return sm.Result{}, nil, &indexBindError{Name: name}
 		}
 		live = bound
-		s.bindIndex(name, bound, idx)
+		s.bindIndex(name, bound, idx, early)
 	}
 	if err := live.Clear(); err != nil {
 		return sm.Result{}, nil, err
@@ -2943,6 +2959,11 @@ func pebbleOrderedCreate(batch *pebble.Batch, opts protocol.IndexCreateOptions) 
 type boundIndex struct {
 	bound  index.Index
 	stored index.Index
+	// early marks a binding made only so the index writes ahead of a
+	// revised rebuild later in the Update are staged in the apply batch
+	// (bindRevisedRebuilds); a create over it reads what it reads over an
+	// index no earlier entry bound.
+	early bool
 }
 
 // forgetIndex removes the index named name and its per-name state from
@@ -2961,14 +2982,65 @@ func (s *PebbleStateMachine) forgetIndex(name string) {
 // the running Update, by bound: its writes, and those of every later entry
 // of the Update, are staged in the apply batch, and its reads -- a later
 // put's uniqueness check among them -- see the entries staged there.
-func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index) {
+func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index, early bool) {
 	if s.batchBound == nil {
 		s.batchBound = make(map[string]boundIndex)
 	}
 	if earlier, ok := s.batchBound[name]; ok {
 		_ = earlier.stored.Close()
 	}
-	s.batchBound[name] = boundIndex{bound: bound, stored: stored}
+	s.batchBound[name] = boundIndex{bound: bound, stored: stored, early: early}
+}
+
+// bindRevisedRebuilds binds to batch, before the first entry of the Update
+// applies, each index an entry of entries rebuilds by the value-ordered path
+// of the revised form: a text create carrying the key-order flag that
+// carries protocol.IndexCreateOptions.KeyOrderRecord or applies over an
+// index the revised form built (pebbleHandleIndexCreate). The index writes
+// of the entries ahead of that create -- a put's maintenance among them --
+// are then staged in the batch the rebuild commits atomically with its
+// clear, its backfill and its catalog record, so a failed commit leaves
+// none of them (go-qrdb#2677). A name no index holds yet is bound by the
+// earlier create that makes it (pebbleHandleIndexCreate).
+//
+// Binding changes only where the writes are staged: a bound index reads the
+// batch over committed storage, which holds every write an unbound one
+// made, so each entry reaches the result it reaches over an unbound index.
+// An index the binder refuses stays unbound; the create that names it
+// refuses it in turn.
+func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []sm.Entry) {
+	s.revisedRebuilds = nil
+	for _, e := range entries {
+		if len(e.Cmd) == 0 || e.Cmd[0] != protocol.OpIndexCreate {
+			continue
+		}
+		name, _, opts, err := protocol.DecodeIndexCreateOpts(e.Cmd[1:])
+		if err != nil || !pebbleOrderedCreate(batch, opts) {
+			continue
+		}
+		if !opts.KeyOrderRecord && !s.indexKeyOrderRecord[name] {
+			continue
+		}
+		if s.revisedRebuilds == nil {
+			s.revisedRebuilds = make(map[string]bool)
+		}
+		s.revisedRebuilds[name] = true
+	}
+	for name := range s.revisedRebuilds {
+		stored, held := s.indexes[name]
+		if !held {
+			continue
+		}
+		if _, bound := s.batchBound[name]; bound {
+			continue
+		}
+		bound, ok := indexbatch.Bind(stored, batch)
+		if !ok {
+			continue
+		}
+		s.indexes[name] = bound
+		s.bindIndex(name, bound, stored, true)
+	}
 }
 
 // unbindIndexes ends the binding of every index bound to the apply batch of
@@ -2981,6 +3053,7 @@ func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index) {
 // storage and replays from the applied index (restoreIndexes), so no
 // earlier definition is put back in memory.
 func (s *PebbleStateMachine) unbindIndexes(failed bool) {
+	s.revisedRebuilds = nil
 	for name, b := range s.batchBound {
 		delete(s.batchBound, name)
 		cur, held := s.indexes[name]
