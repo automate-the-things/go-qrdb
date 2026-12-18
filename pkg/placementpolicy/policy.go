@@ -202,6 +202,9 @@ func Sign(signer crypto.Signer, p Policy) (Policy, error) {
 		return Policy{}, err
 	}
 	p.Signature = sig
+	if err := p.wellFormed(true); err != nil {
+		return Policy{}, err
+	}
 	return p, nil
 }
 
@@ -304,7 +307,7 @@ func (p Policy) signerKey() (crypto.PublicKey, error) {
 }
 
 // wellFormed checks every field's presence, size and shape; signed also
-// requires a signature.
+// requires a signature and an encoding within MaxEncodedLength.
 func (p Policy) wellFormed(signed bool) error {
 	switch {
 	case !validName(p.Tenant), strings.Contains(p.Tenant, "/"),
@@ -331,6 +334,13 @@ func (p Policy) wellFormed(signed bool) error {
 			return p.refuse(barrierinit.ReasonMalformed, nil)
 		}
 	}
+	// Fields each within their bounds can still add up to a record Parse
+	// refuses; a signed policy must encode within MaxEncodedLength.
+	if signed {
+		if _, err := p.Marshal(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -354,9 +364,18 @@ func distinctNames(names []string) bool {
 	return true
 }
 
-// Marshal encodes p as a client sends it and the Book stores it.
+// Marshal encodes p as a client sends it and the Book stores it. An encoding
+// over MaxEncodedLength, which Parse would refuse, is refused with
+// barrierinit.ReasonMalformed as *PolicyError.
 func (p Policy) Marshal() ([]byte, error) {
-	return json.Marshal(p)
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return nil, p.refuse(barrierinit.ReasonMalformed, err)
+	}
+	if len(raw) > MaxEncodedLength {
+		return nil, p.refuse(barrierinit.ReasonMalformed, nil)
+	}
+	return raw, nil
 }
 
 // Parse decodes a policy a client sent. An oversized or undecodable one is

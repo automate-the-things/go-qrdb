@@ -73,9 +73,11 @@ func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
 	if err := Verify(p, t); err != nil {
 		return err
 	}
+	// Verify has bounded the encoding; Marshal refuses it again, as
+	// *PolicyError, before the guarded write.
 	raw, err := p.Marshal()
 	if err != nil {
-		return &StoreError{Op: "encode policy record", Err: err}
+		return err
 	}
 	stored, err := b.kv.PutIf(ctx, recordKey(p.Tenant), nil, raw)
 	if err != nil {
@@ -121,7 +123,7 @@ func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
 	}
 	next, err := p.Marshal()
 	if err != nil {
-		return &StoreError{Op: "encode policy record", Err: err}
+		return err
 	}
 	stored, err := b.kv.PutIf(ctx, recordKey(p.Tenant), raw, next)
 	if err != nil {
