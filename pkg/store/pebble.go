@@ -3049,11 +3049,13 @@ func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []
 }
 
 // pebbleIndexCreatePayload returns the index-create payload cmd applies,
-// unwrapping the guards around it, and false when cmd applies no index
-// create. A guard whose compares fail leaves the create unapplied; binding
+// top-level or as the inner command of an OpGuarded entry, and false when
+// cmd applies no index create. These are the only forms dispatch applies a
+// create in: OpBatch and OpTransaction carry put and delete operations alone
+// (pebbleOpSupported), and protocol.DecodeGuarded refuses a nested guard. A guard whose compares fail leaves the create unapplied; binding
 // it anyway changes only where the Update's index writes are staged.
 func pebbleIndexCreatePayload(cmd []byte) ([]byte, bool) {
-	for len(cmd) > 0 && cmd[0] == protocol.OpGuarded {
+	if len(cmd) > 0 && cmd[0] == protocol.OpGuarded {
 		_, inner, err := protocol.DecodeGuarded(cmd[1:])
 		if err != nil {
 			return nil, false

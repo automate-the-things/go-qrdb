@@ -178,19 +178,23 @@ func TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites(t
 	}
 }
 
-
-// TestPebbleStateMachine_PrebindingCoversGuardedAndDelayedRebuilds proves
-// the prebinding pass (bindRevisedRebuilds) finds a revised rebuild the
-// Update carries inside an OpGuarded entry, and one a create without the
-// key-order flags applies over an index the revised form recorded -- a
-// create proposed before featuregate.IndexKeyOrder that commits late, which
-// the handler rebuilds by the value-ordered path all the same
-// (go-qrdb#2677). In each, the index writes of a put ahead of the rebuild
-// are staged in the apply batch the rebuild commits: an Update whose commit
-// fails leaves the index as committed storage held it before the Update.
-func TestPebbleStateMachine_PrebindingCoversGuardedAndDelayedRebuilds(t *testing.T) {
-	revised := protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Rescope: true, KeyPrefix: "doc/"}
-	guarded := func(t *testing.T, entry uint64, inner sm.Entry) sm.Entry {
+// TestPebbleStateMachine_PrebindingCoversEveryRevisedRebuildForm proves the
+// prebinding pass (bindRevisedRebuilds) finds a revised rebuild in every form
+// an Update carries it: top-level or inside an OpGuarded entry,
+// carrying the key-order record flag, the key-order flag alone, or neither
+// over an index the revised form recorded -- a create proposed before
+// featuregate.IndexKeyOrderRecord that commits late, which the handler
+// rebuilds by the value-ordered path all the same (go-qrdb#2677). In each,
+// the index writes of a put ahead of the rebuild are staged in the apply
+// batch the rebuild commits: an Update whose commit fails leaves the index as
+// committed storage held it before the Update.
+func TestPebbleStateMachine_PrebindingCoversEveryRevisedRebuildForm(t *testing.T) {
+	rescope := protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "doc/"}
+	revised := rescope
+	revised.KeyOrder, revised.KeyOrderRecord = true, true
+	keyOrder := rescope
+	keyOrder.KeyOrder = true
+	guard := func(t *testing.T, inner sm.Entry) sm.Entry {
 		t.Helper()
 		c, err := protocol.EncodeCompare([]byte("fence"), protocol.CompareTargetVersion, protocol.CompareResultEqual, nil, 0, 0, 0)
 		if err != nil {
@@ -200,18 +204,27 @@ func TestPebbleStateMachine_PrebindingCoversGuardedAndDelayedRebuilds(t *testing
 		if err != nil {
 			t.Fatalf("EncodeGuarded: %v", err)
 		}
-		return sm.Entry{Index: entry, Cmd: cmd}
+		return sm.Entry{Index: inner.Index, Cmd: cmd}
 	}
-	rebuilds := map[string]func(t *testing.T) sm.Entry{
-		"guarded": func(t *testing.T) sm.Entry {
-			return guarded(t, 12, keyOrderCreate(12, "n", revised))
-		},
-		"delayed": func(*testing.T) sm.Entry {
-			return keyOrderCreate(12, "n", protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "doc/"})
-		},
+	// Each form pebbleHandleIndexCreate rebuilds by the value-ordered path
+	// over an index the revised form built: OpGuarded is the only command
+	// that carries another, and no guard carries a guard (OpBatch and
+	// OpTransaction carry put and delete operations alone), and a text create rebuilds by that path when it
+	// carries KeyOrderRecord or applies over an index the revised form
+	// recorded, whatever key-order flag it names.
+	forms := []struct {
+		name    string
+		rebuild func(t *testing.T) sm.Entry
+	}{
+		{"revised", func(*testing.T) sm.Entry { return keyOrderCreate(12, "n", revised) }},
+		{"key order without the record flag", func(*testing.T) sm.Entry { return keyOrderCreate(12, "n", keyOrder) }},
+		{"no key-order flag", func(*testing.T) sm.Entry { return keyOrderCreate(12, "n", rescope) }},
+		{"guarded revised", func(t *testing.T) sm.Entry { return guard(t, keyOrderCreate(12, "n", revised)) }},
+		{"guarded key order without the record flag", func(t *testing.T) sm.Entry { return guard(t, keyOrderCreate(12, "n", keyOrder)) }},
+		{"guarded no key-order flag", func(t *testing.T) sm.Entry { return guard(t, keyOrderCreate(12, "n", rescope)) }},
 	}
-	for name, rebuild := range rebuilds {
-		t.Run(name, func(t *testing.T) {
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "db")
 			open := func() *PebbleStateMachine {
 				t.Helper()
@@ -228,14 +241,16 @@ func TestPebbleStateMachine_PrebindingCoversGuardedAndDelayedRebuilds(t *testing
 
 			// The pass binds the index the rebuild names before the first
 			// entry applies.
-			entries := []sm.Entry{keyOrderPut(t, 11, 0, "a1"), rebuild(t)}
+			entries := []sm.Entry{keyOrderPut(t, 11, 0, "a1"), form.rebuild(t)}
 			batch := s.db.NewIndexedBatch()
 			s.bindRevisedRebuilds(batch, entries)
-			if b, bound := s.batchBound["by_n"]; !bound || !b.early {
-				t.Fatalf("the prebinding pass left by_n unbound (bound=%v)", bound)
-			}
+			b, bound := s.batchBound["by_n"]
 			s.unbindIndexes(false)
 			_ = batch.Close()
+			if !bound || !b.early {
+				_ = s.Close(context.Background())
+				t.Fatalf("the prebinding pass left by_n unbound (bound=%v)", bound)
+			}
 
 			// doc/0 moves from "a" to "a1" ahead of the rebuild, whose
 			// Update's commit fails: neither the put's index writes nor the
