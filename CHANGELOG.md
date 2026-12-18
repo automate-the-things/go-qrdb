@@ -13,6 +13,15 @@ are not reconstructed here — their history is in the git log.
 
 ## [Unreleased]
 
+## [0.59.1-alpha] - 2026-12-18
+
+### Fixed
+
+- **A tenant placement policy is written only under a signer certificate valid now, and is read only when it verifies.** `placementpolicy.Book.Claim` and `Book.Advance` validate the signer certificate and its chain at the trusted acceptance time (`Trust.At`, now when zero) as well as at the policy's issue time, so an expired credential that back-dates a policy is refused with `placementpolicy.ReasonCertificateNotValidNow`; a policy accepted while its certificate was valid keeps verifying after it expires, and a retry of that stored policy still succeeds, writing nothing. `Book.Current` takes the tenant's `Trust` and returns `placementpolicy.CorruptRecordError`, wrapping the `PolicyError`, for a stored policy whose signature is missing, whose algorithm the cluster refuses or whose signer is outside the tenant's chain. `sdk/go` re-exports the policy (`PlacementPolicy`, `PlacementPolicyTrust`, `SignPlacementPolicy`, `VerifyPlacementPolicy`, `ParsePlacementPolicy`, `PlacementPolicyAlgorithmFor`, its refusal reasons and its errors) (#2631).
+- **`credtest` no longer copies a protected credential into a string (#2694).** The conformance helper's read check compares the bytes in place inside `WithBytes` with `bytes.Equal` and reports only the length read on a mismatch, so the secure analyzer passes under every tag set.
+- **The whole-tree vet and secure-analyzer sweeps run on every pull request and merge group (#2694).** `make vet-tags` and `make secure-analyzer` over every module and every tag set in `SUPPORTED_TAG_SETS` are CI's `lint-sweeps` job on pull_request, merge_group, push and the nightly schedule, a CI Gate need, instead of a nightly-only step, so a finding fails the change that adds it rather than the next release tag.
+- **`make release-alpha` publishes to `dev`, the GitHub forge (#2691).** The recipe no longer refuses a release remote whose URL names github.com; a remote must still resolve, and one that fetches and pushes to different places is still refused.
+
 ## [0.59.0-alpha] - 2026-12-18
 
 ### Added
