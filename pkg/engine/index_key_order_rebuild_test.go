@@ -85,7 +85,8 @@ func applyCreateOn(t *testing.T, eng valueTypeEngine, entry uint64, field string
 }
 
 // TestHandleIndexCreate_KeyOrderRebuildKeepsDefinition: a key-order re-create
-// of an index stored at text encoding 0 rebuilds it at
+// of the revised form (KeyOrderRecord) of an index stored at text encoding 0
+// rebuilds it at
 // index.TextEncodingVersion with the definition it had -- unique, case
 // folded, over its field -- not the re-create's API defaults or other field
 // (go-qrdb#2601).
@@ -97,7 +98,7 @@ func TestHandleIndexCreate_KeyOrderRebuildKeepsDefinition(t *testing.T) {
 				t.Fatalf("put: %v", err)
 			}
 
-			applyCreateOn(t, c.eng, 3, "m", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
+			applyCreateOn(t, c.eng, 3, "m", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true})
 
 			cfg, field, enc := servedDefinition(t, c.eng, "by_n")
 			if enc != index.TextEncodingVersion {
@@ -120,8 +121,9 @@ func TestHandleIndexCreate_KeyOrderRebuildKeepsDefinition(t *testing.T) {
 }
 
 // TestHandleIndexCreate_UnflaggedCreateKeepsKeyOrder: a create without the
-// key-order flag committing after a flagged one -- proposed before
-// activation, or on a member yet to observe it -- leaves the index at
+// key-order flag committing after a flagged one of the revised form
+// (KeyOrderRecord) -- proposed before activation, or on a member yet to
+// observe it -- leaves the index the revised form built at
 // index.TextEncodingVersion, answering what a scan of the records answers
 // (go-qrdb#2601).
 func TestHandleIndexCreate_UnflaggedCreateKeepsKeyOrder(t *testing.T) {
@@ -137,7 +139,7 @@ func TestHandleIndexCreate_UnflaggedCreateKeepsKeyOrder(t *testing.T) {
 			if err := c.eng.Update(context.Background(), puts, make([]sm.Result, len(puts))); err != nil {
 				t.Fatalf("put: %v", err)
 			}
-			applyIndexCreate(t, c.eng, next, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
+			applyIndexCreate(t, c.eng, next, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true})
 
 			for i, delayed := range []protocol.IndexCreateOptions{{Catalog: true}, {}} {
 				applyIndexCreate(t, c.eng, next+1+uint64(i), delayed)
@@ -150,15 +152,15 @@ func TestHandleIndexCreate_UnflaggedCreateKeepsKeyOrder(t *testing.T) {
 	}
 }
 
-// TestMVCCEngine_KeyOrderNeedsCatalog: a key-order create without the catalog
-// flag builds at the raw encoding, so no ordered entries are written without
+// TestMVCCEngine_KeyOrderNeedsCatalog: a key-order create of the revised form
+// (KeyOrderRecord) without the catalog flag builds at the raw encoding, so no ordered entries are written without
 // the definition a fresh engine reads them through (go-qrdb#2601).
 func TestMVCCEngine_KeyOrderNeedsCatalog(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
 	eng := openCatalogEngine(t, stg)
 	if err := eng.Update(context.Background(), []sm.Entry{
-		uncataloguedCreate(t, 1, protocol.IndexCreateOptions{KeyOrder: true}),
+		uncataloguedCreate(t, 1, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true}),
 	}, make([]sm.Result, 1)); err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -166,7 +168,7 @@ func TestMVCCEngine_KeyOrderNeedsCatalog(t *testing.T) {
 }
 
 // TestMVCCEngine_KeyOrderRebuildRecordsKeptDefinition: the catalog record an
-// encoding-only rebuild writes is the kept definition at
+// encoding-only rebuild of the revised form (KeyOrderRecord) writes is the kept definition at
 // index.TextEncodingVersion, so a reopened engine restores the unique index
 // in the ordered encoding (go-qrdb#2601).
 func TestMVCCEngine_KeyOrderRebuildRecordsKeptDefinition(t *testing.T) {
@@ -176,7 +178,7 @@ func TestMVCCEngine_KeyOrderRebuildRecordsKeptDefinition(t *testing.T) {
 	if err := eng.Update(context.Background(), []sm.Entry{
 		catalogCreate(t, 1, protocol.IndexCreateOptions{Unique: true}),
 		mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
-		catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true}),
+		catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true}),
 	}, make([]sm.Result, 3)); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -186,6 +188,61 @@ func TestMVCCEngine_KeyOrderRebuildRecordsKeptDefinition(t *testing.T) {
 	if !cfg.Unique {
 		t.Error("the restored index lost its unique constraint")
 	}
+	wantEmailKeys(t, reopened, "a@example.com", "user/1")
+}
+
+// TestMVCCEngine_DelayedRescopeKeepsRevisedForm proves a rescope delayed
+// past a create of the revised form (KeyOrderRecord) -- Rescope set, neither
+// the catalog nor the key-order flag -- keeps the index in the revised form
+// (go-qrdb#2639): it stays ordered, unique and marked, its rebuilt definition
+// is recorded with the flag rather than its record removed, and a reopened
+// engine serves the rescoped index, uniqueness included.
+func TestMVCCEngine_DelayedRescopeKeepsRevisedForm(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := openCatalogEngine(t, stg)
+	if err := eng.Update(context.Background(), []sm.Entry{
+		catalogCreate(t, 1, protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true}),
+		mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+		mvccPutEntry(3, []byte("team/1"), []byte(`{"email":"b@example.com"}`), 0),
+		uncataloguedCreate(t, 4, protocol.IndexCreateOptions{Unique: true, Rescope: true, KeyPrefix: "user/"}),
+	}, make([]sm.Result, 4)); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	wantRevised := func(t *testing.T, eng *MVCCEngine, when string) {
+		t.Helper()
+		cfg, _, enc := servedDefinition(t, eng, catalogIdx)
+		if enc != index.TextEncodingVersion || !cfg.Unique || cfg.KeyPrefix != "user/" {
+			t.Errorf("%s: served definition %+v at text encoding %d, want unique, scoped to user/, at %d", when, cfg, enc, index.TextEncodingVersion)
+		}
+		eng.indexMu.RLock()
+		marked := eng.indexKeyOrderRecord[catalogIdx]
+		eng.indexMu.RUnlock()
+		if !marked {
+			t.Errorf("%s: the index lost the revised form's mark", when)
+		}
+		wantEmailKeys(t, eng, "a@example.com", "user/1")
+		wantEmailKeys(t, eng, "b@example.com")
+	}
+	wantRevised(t, eng, "after the delayed rescope")
+
+	record, err := stg.Get(index.CatalogKey(catalogIdx))
+	if err != nil || record == nil {
+		t.Fatalf("the delayed rescope left no catalog record (err %v)", err)
+	}
+	_, _, opts, err := protocol.DecodeIndexCreateOpts(record)
+	if err != nil {
+		t.Fatalf("DecodeIndexCreateOpts: %v", err)
+	}
+	if !opts.KeyOrderRecord || !opts.KeyOrder || !opts.Catalog || !opts.Unique || opts.KeyPrefix != "user/" {
+		t.Errorf("catalog record %+v, want the rescoped unique definition in the revised form", opts)
+	}
+
+	reopened := reopenCatalogEngine(t, eng, stg)
+	wantRevised(t, reopened, "reopened")
+	_ = reopened.Update(context.Background(), []sm.Entry{
+		mvccPutEntry(5, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0),
+	}, make([]sm.Result, 1))
 	wantEmailKeys(t, reopened, "a@example.com", "user/1")
 }
 
