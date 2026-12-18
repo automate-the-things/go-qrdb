@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
@@ -140,36 +141,58 @@ func TestKVEngine_IndexCreate_KeyOrderRecordWritesCatalogAndEntries(t *testing.T
 	}
 }
 
+// newKVKeyOrderRecordEngineOver opens a KV engine over stg holding the two
+// records newKVKeyOrderRecordEngine holds.
+func newKVKeyOrderRecordEngineOver(t *testing.T, stg storage.Storage) *KVEngine {
+	t.Helper()
+	eng := NewKVEngine(stg)
+	applyKVEntries(t, eng, []sm.Entry{
+		kvPutEntry(1, "user:1", `{"name":"Alice"}`),
+		kvPutEntry(2, "user:2", `{"name":"bob"}`),
+	})
+	return eng
+}
+
+// isInjected reports whether err carries a failure a failingStorage or a
+// test hook injected.
+func isInjected(err error, hook error) bool {
+	var injected *injectedError
+	return errors.As(err, &injected) || errors.Is(err, hook)
+}
+
 // TestKVEngine_IndexCreate_KeyOrderRecordFailedWriteLeavesNeither proves the
 // revised create's catalog record and index entries commit together
-// (go-qrdb#2677): a write that fails in the backfill or at the commit fails
-// the Update and leaves storage exactly as it was -- no catalog record, no
-// index entry -- and leaves an index the create would have rebuilt
-// published and answering over its entries.
+// (go-qrdb#2677): a write that fails in the backfill or at a commit the
+// storage refuses fails the Update and leaves storage exactly as it was --
+// no catalog record, no index entry -- and leaves an index the create would
+// have rebuilt published and answering over its entries.
 func TestKVEngine_IndexCreate_KeyOrderRecordFailedWriteLeavesNeither(t *testing.T) {
 	writeFailed := errors.New("injected write failure")
-	failures := map[string]func(){
-		"backfill insert": func() {
+	failures := map[string]func(*failingStorage){
+		"backfill insert": func(*failingStorage) {
 			backfillStrictPutHook = func([]byte) error { return writeFailed }
 		},
-		"batch commit": func() {
-			kvRevisedCommitHook = func() error { return writeFailed }
+		"batch commit": func(fs *failingStorage) {
+			fs.failBatchCommit = true
 		},
 	}
 	revised := protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, Unique: true}
 	for name, fail := range failures {
 		t.Run(name, func(t *testing.T) {
-			t.Cleanup(func() {
-				backfillStrictPutHook = nil
-				kvRevisedCommitHook = nil
-			})
+			t.Cleanup(func() { backfillStrictPutHook = nil })
+			open := func() (*KVEngine, *failingStorage) {
+				stg := memory.NewStorage()
+				t.Cleanup(func() { _ = stg.Close() })
+				fs := &failingStorage{Storage: stg}
+				return newKVKeyOrderRecordEngineOver(t, fs), fs
+			}
 
 			// A fresh name.
-			eng := newKVKeyOrderRecordEngine(t)
+			eng, fs := open()
 			before := kvStorageState(t, eng)
-			fail()
+			fail(fs)
 			err := eng.Update(context.Background(), []sm.Entry{kvRevisedCreate(3, revised)}, make([]sm.Result, 1))
-			if !errors.Is(err, writeFailed) {
+			if !isInjected(err, writeFailed) {
 				t.Fatalf("Update = %v, want the injected failure", err)
 			}
 			if after := kvStorageState(t, eng); !maps.Equal(before, after) {
@@ -180,13 +203,13 @@ func TestKVEngine_IndexCreate_KeyOrderRecordFailedWriteLeavesNeither(t *testing.
 			}
 
 			// An index built by a create without the flag.
-			backfillStrictPutHook, kvRevisedCommitHook = nil, nil
-			eng = newKVKeyOrderRecordEngine(t)
+			backfillStrictPutHook = nil
+			eng, fs = open()
 			applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(3, protocol.IndexCreateOptions{CaseInsensitive: true})})
 			before = kvStorageState(t, eng)
-			fail()
+			fail(fs)
 			err = eng.Update(context.Background(), []sm.Entry{kvRevisedCreate(4, revised)}, make([]sm.Result, 1))
-			if !errors.Is(err, writeFailed) {
+			if !isInjected(err, writeFailed) {
 				t.Fatalf("Update over an index = %v, want the injected failure", err)
 			}
 			if after := kvStorageState(t, eng); !maps.Equal(before, after) {
@@ -197,7 +220,8 @@ func TestKVEngine_IndexCreate_KeyOrderRecordFailedWriteLeavesNeither(t *testing.
 			}
 
 			// The same create, the failure gone, writes both.
-			backfillStrictPutHook, kvRevisedCommitHook = nil, nil
+			backfillStrictPutHook = nil
+			fs.failBatchCommit = false
 			applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(5, revised)})
 			if kvCatalogRecord(t, eng, "by_name") == nil {
 				t.Fatal("the revised rebuild recorded no catalog entry")
@@ -206,6 +230,126 @@ func TestKVEngine_IndexCreate_KeyOrderRecordFailedWriteLeavesNeither(t *testing.
 				t.Fatalf("revised rebuild: lookup alice matched %d keys, want 1", got)
 			}
 		})
+	}
+}
+
+// wantPublishedMatchesCatalog fails t unless the definition eng publishes for
+// name is the one its storage records: a catalog record is published with
+// the revised form's marker and the record's text encoding, uniqueness and
+// case folding; no record is published without the marker and, when prior
+// is given, at prior's text encoding.
+func wantPublishedMatchesCatalog(t *testing.T, eng *KVEngine, name string, prior *index.IndexConfig) {
+	t.Helper()
+	record := kvCatalogRecord(t, eng, name)
+	idx, published := eng.indexes[name]
+	if record == nil {
+		if eng.indexKeyOrderRecord[name] {
+			t.Fatalf("%s is published as recorded, but storage holds no catalog record", name)
+		}
+		if prior != nil {
+			if !published {
+				t.Fatalf("%s is not published", name)
+			}
+			if got := definitionOf(idx).TextEncoding; got != prior.TextEncoding {
+				t.Fatalf("%s is published at text encoding %v, storage holds entries at %v", name, got, prior.TextEncoding)
+			}
+		}
+		return
+	}
+	_, _, opts, err := protocol.DecodeIndexCreateOpts(record)
+	if err != nil {
+		t.Fatalf("decode catalog record: %v", err)
+	}
+	if !published || !eng.indexKeyOrderRecord[name] {
+		t.Fatalf("storage records %s, but it is published=%v recorded=%v", name, published, eng.indexKeyOrderRecord[name])
+	}
+	def := definitionOf(idx)
+	if def.TextEncoding != IndexCreateTextEncoding(opts) || def.Unique != opts.Unique || def.CaseSensitive == opts.CaseInsensitive {
+		t.Fatalf("%s is published as %+v, storage records %+v", name, def, opts)
+	}
+}
+
+// TestKVEngine_IndexCreate_KeyOrderRecordFailedCommitPublishesStorage proves
+// a revised rebuild whose commit fails leaves the KV engine publishing the
+// definition storage holds (go-qrdb#2677), before and after the engine is
+// reopened over that storage: a commit the storage refused keeps the
+// earlier index, and a commit that failed after its batch applied -- a
+// failed sync -- publishes the recorded one.
+func TestKVEngine_IndexCreate_KeyOrderRecordFailedCommitPublishesStorage(t *testing.T) {
+	revised := protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true}
+	modes := map[string]func(*failingStorage){
+		"commit refused":         func(fs *failingStorage) { fs.failBatchCommit = true },
+		"commit applied, failed": func(fs *failingStorage) { fs.failBatchCommitApplied = true },
+	}
+	for mode, fail := range modes {
+		t.Run(mode, func(t *testing.T) {
+			stg := memory.NewStorage()
+			t.Cleanup(func() { _ = stg.Close() })
+			fs := &failingStorage{Storage: stg}
+			eng := newKVKeyOrderRecordEngineOver(t, fs)
+			applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(3, protocol.IndexCreateOptions{CaseInsensitive: true})})
+			prior := definitionOf(eng.indexes["by_name"])
+
+			fail(fs)
+			err := eng.Update(context.Background(), []sm.Entry{kvRevisedCreate(4, revised)}, make([]sm.Result, 1))
+			if !isInjected(err, nil) {
+				t.Fatalf("Update = %v, want the injected commit failure", err)
+			}
+			fs.failBatchCommit, fs.failBatchCommitApplied = false, false
+			wantPublishedMatchesCatalog(t, eng, "by_name", &prior)
+			if got := lookupIndex(t, eng, "by_name", "ALICE"); got != 1 {
+				t.Fatalf("lookup ALICE after the failed commit matched %d keys, want 1", got)
+			}
+
+			if err := eng.Close(context.Background()); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+			reopened := NewKVEngine(fs)
+			t.Cleanup(func() { _ = reopened.Close(context.Background()) })
+			wantPublishedMatchesCatalog(t, reopened, "by_name", nil)
+		})
+	}
+}
+
+// TestKVEngine_IndexCreate_KeyOrderRecordRestoredOnReopen proves a catalog
+// record the revised create writes on the KV engine is read back when the
+// engine is reopened over its storage (go-qrdb#2677): the reopened engine
+// publishes the recorded index with its definition and the index answers
+// over the entries the create wrote.
+func TestKVEngine_IndexCreate_KeyOrderRecordRestoredOnReopen(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := newKVKeyOrderRecordEngineOver(t, stg)
+	revised := protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, CaseInsensitive: true, Unique: true}
+	if res := applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(3, revised)}); len(res[0].Data) != 0 {
+		t.Fatalf("revised create result = %q, want applied", res[0].Data)
+	}
+	record := kvCatalogRecord(t, eng, "by_name")
+	if record == nil {
+		t.Fatal("the revised create recorded no catalog entry")
+	}
+	if err := eng.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened := NewKVEngine(stg)
+	t.Cleanup(func() { _ = reopened.Close(context.Background()) })
+	if !bytes.Equal(kvCatalogRecord(t, reopened, "by_name"), record) {
+		t.Fatal("the reopened engine reads a different catalog record")
+	}
+	wantPublishedMatchesCatalog(t, reopened, "by_name", nil)
+	if reopened.indexFields["by_name"] != "name" {
+		t.Fatalf("restored field = %q, want name", reopened.indexFields["by_name"])
+	}
+	for _, probe := range []string{"alice", "BOB"} {
+		if got := lookupIndex(t, reopened, "by_name", probe); got != 1 {
+			t.Errorf("restored index: lookup %q matched %d keys, want 1", probe, got)
+		}
+	}
+	// A put after the reopen is maintained by the restored index.
+	applyKVEntries(t, reopened, []sm.Entry{kvPutEntry(4, "user:3", `{"name":"Carol"}`)})
+	if got := lookupIndex(t, reopened, "by_name", "carol"); got != 1 {
+		t.Errorf("restored index: lookup carol after a put matched %d keys, want 1", got)
 	}
 }
 
