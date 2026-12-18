@@ -290,7 +290,6 @@ func Verify(p Policy, t Trust) error {
 	return err
 }
 
-
 // verifyNew is Verify for a policy being written now, by Book.Claim and
 // Book.Advance: besides verifying at its issue time, a certified policy's
 // signer certificate must also be valid, and chain to t's anchors, at the
