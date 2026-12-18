@@ -15,9 +15,11 @@
 package barrierinit
 
 import (
+	"crypto/x509"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // CheckSigner judges any record signed through the owner's chain, not only an
@@ -51,5 +53,33 @@ func TestCheckSigner_SharedChain(t *testing.T) {
 	err = CheckSigner(malformed, a)
 	if !errors.As(err, &refused) || refused.Reason != ReasonMalformedKey || errors.Unwrap(err) == nil {
 		t.Fatalf("CheckSigner(malformed key) = %v, want %q wrapping the parse error", err, ReasonMalformedKey)
+	}
+}
+
+// A signer judged at an instant (Signed.At) is judged at that instant to the
+// nanosecond, not at its whole second: its certificate passes at NotAfter
+// and is refused half a second after it.
+func TestCheckSigner_AtKeepsItsFraction(t *testing.T) {
+	ca, admin := newCA(t), newKey(t)
+	s := unsigned(2, "")
+	s.SignerCertificate = ca.issue(t, admin.Public())
+	s = signed(t, admin, s)
+	cert, err := x509.ParseCertificate(s.SignerCertificate)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	sg := Signed{
+		Epoch: 2, IssuedAt: s.IssuedAt, SPKI: s.SignerSPKI, Certificate: s.SignerCertificate,
+		Message: s.Message(), Signature: s.Signature,
+	}
+
+	sg.At = cert.NotAfter
+	if err := CheckSigner(sg, Anchors{CA: ca.pool, At: sg.At}); err != nil {
+		t.Fatalf("CheckSigner at NotAfter: %v", err)
+	}
+	sg.At = cert.NotAfter.Add(500 * time.Millisecond)
+	var refused *SignerError
+	if err := CheckSigner(sg, Anchors{CA: ca.pool, At: sg.At}); !errors.As(err, &refused) || refused.Reason != ReasonNotValidAtIssue {
+		t.Fatalf("CheckSigner 500ms after NotAfter = %v, want %q", err, ReasonNotValidAtIssue)
 	}
 }
