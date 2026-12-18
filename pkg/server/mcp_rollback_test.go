@@ -102,3 +102,34 @@ func TestStart_MCPStartFailureAdvertisesNoMCPAddress(t *testing.T) {
 		t.Fatalf("MCPAddr after the MCP step failed = %q, want \"\"", addr)
 	}
 }
+
+// TestMCPAddr_EmptyUntilListenerBound: the MCP server the node built is not
+// advertised before its listener binds -- MCPAddr is empty between buildMCP
+// and startMCP, not the configured address -- and once startMCP bound it,
+// MCPAddr is the bound address, which accepts a connection (#2632).
+func TestMCPAddr_EmptyUntilListenerBound(t *testing.T) {
+	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+	cfg.MCP.Port = 0
+
+	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+	if err := srv.buildMCP(); err != nil {
+		t.Fatalf("buildMCP: %v", err)
+	}
+	if addr := srv.MCPAddr(); addr != "" {
+		t.Fatalf("MCPAddr before the MCP listener bound = %q, want \"\"", addr)
+	}
+	if err := srv.startMCP(); err != nil {
+		t.Fatalf("startMCP: %v", err)
+	}
+	t.Cleanup(srv.stopMCP)
+	addr := srv.MCPAddr()
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "0" {
+		t.Fatalf("MCPAddr after the MCP listener bound = %q, want the bound address", addr)
+	}
+	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	if err != nil {
+		t.Fatalf("dial MCPAddr %q: %v", addr, err)
+	}
+	_ = conn.Close()
+}
