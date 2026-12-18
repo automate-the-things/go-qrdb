@@ -4902,6 +4902,22 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// doc comments for exactly which of a resolver's two failure shapes
 	// still widens Key B and which does not.
 	var issuerVerifier auth.IssuerVerifier = pool
+	// The engine the rate-limit rules run through. With rules and no
+	// WithRateLimiter the node builds the token bucket itself rather than
+	// leaving it to BuildAuthMiddleware, so a boot refused after this point
+	// (a method rule the MCP listener cannot enforce, say) stops the bucket's
+	// reaper goroutine instead of leaking it for the life of the process
+	// (#2632).
+	rateLimiter := n.rateLimiter
+	if rateLimiter == nil && n.rateLimitPolicies != nil && cfg.Auth.IsEnabled() {
+		bucket := ratelimit.NewTokenBucketLimiter()
+		rateLimiter = bucket
+		defer func() {
+			if !wired {
+				_ = bucket.Close()
+			}
+		}()
+	}
 	authMW, err := wiring.BuildAuthMiddleware(wiring.AuthMiddlewareConfig{
 		Enabled:             cfg.Auth.IsEnabled(),
 		Authorizer:          n.authorizer,
@@ -4939,7 +4955,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		MTLSBindingPolicy:     bindingPolicy,
 		PeerAttestation:       n.peerAttestation,
 		RateLimitPolicies:     n.rateLimitPolicies,
-		RateLimiter:           n.rateLimiter,
+		RateLimiter:           rateLimiter,
 		// A principal of a suspended or disabled tenant is refused.
 		TenantStatusReader: svcNode.Tenant,
 		// unix.peer_credentials: a Unix-socket caller's SO_PEERCRED uid/gid
