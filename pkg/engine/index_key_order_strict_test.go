@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -46,6 +48,56 @@ func TestMVCCEngine_RevisedBackfillErrorFailsCreate(t *testing.T) {
 	eng.indexMu.RUnlock()
 	if marked {
 		t.Errorf("the failed create left the revised-form mark")
+	}
+}
+
+// TestMVCCEngine_RevisedUniqueCreateRefusesDuplicates: a unique value-ordered
+// create of the revised form over records that already hold two equal values
+// is refused, whether the records committed in an earlier batch or are staged
+// by earlier entries of the create's own batch (go-qrdb#2675, go-qrdb#2676):
+// the result is the conflict refusal, and no index, catalog record or
+// revised-form mark is left behind.
+func TestMVCCEngine_RevisedUniqueCreateRefusesDuplicates(t *testing.T) {
+	puts := func() []sm.Entry {
+		return []sm.Entry{
+			mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+			mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
+			mvccPutEntry(3, []byte("user/3"), []byte(`{"email":"a@example.com"}`), 0),
+		}
+	}
+	for _, grouping := range []string{"separate", "shared"} {
+		t.Run(grouping, func(t *testing.T) {
+			stg := memory.NewStorage()
+			t.Cleanup(func() { _ = stg.Close() })
+			eng := openCatalogEngine(t, stg)
+			create := catalogCreate(t, 10, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+			entries := []sm.Entry{create}
+			if grouping == "separate" {
+				if err := eng.Update(context.Background(), puts(), make([]sm.Result, 3)); err != nil {
+					t.Fatalf("puts: %v", err)
+				}
+			} else {
+				entries = append(puts(), create)
+			}
+			results := make([]sm.Result, len(entries))
+			if err := eng.Update(context.Background(), entries, results); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			got := results[len(results)-1]
+			if want := indexdef.UniqueConflict(catalogIdx); !bytes.Equal(got.Data, want) {
+				t.Fatalf("create result = %+v, want the conflict refusal %q", got, want)
+			}
+			if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr == nil && record != nil {
+				t.Errorf("the refused create committed a catalog record")
+			}
+			eng.indexMu.RLock()
+			_, served := eng.indexes[catalogIdx]
+			marked := eng.indexKeyOrderRecord[catalogIdx]
+			eng.indexMu.RUnlock()
+			if served || marked {
+				t.Errorf("the refused create left an index (%v) or the revised-form mark (%v)", served, marked)
+			}
+		})
 	}
 }
 
