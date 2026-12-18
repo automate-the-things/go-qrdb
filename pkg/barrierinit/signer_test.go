@@ -56,8 +56,8 @@ func TestCheckSigner_SharedChain(t *testing.T) {
 	}
 }
 
-// A signer judged at an instant (Signed.At) is judged at that instant to the
-// nanosecond, not at its whole second: its certificate passes at NotAfter
+// A signer judged at an instant (Signed.At) is judged at that instant at
+// full precision, not at its whole second: its certificate passes at NotAfter
 // and is refused half a second after it.
 func TestCheckSigner_AtKeepsItsFraction(t *testing.T) {
 	ca, admin := newCA(t), newKey(t)

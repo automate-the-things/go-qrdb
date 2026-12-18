@@ -293,8 +293,8 @@ func Verify(p Policy, t Trust) error {
 // verifyNew is the check a policy that verified (Verify) must also pass
 // before Book.Claim or Book.Advance writes it as a new record: a certified
 // policy's signer certificate must be valid, and chain to t's anchors, at the
-// trusted acceptance time -- t.At, or now when it is zero -- to the
-// nanosecond, so a certificate is refused from the first instant after its
+// trusted acceptance time -- t.At, or now when it is zero -- at full
+// precision, so a certificate is refused from the first instant after its
 // NotAfter. IssuedAt is the signer's own claim, so it cannot prove a
 // certificate that has since expired was valid when the signature was made.
 // A record already accepted keeps verifying at its issue time (Verify): the
