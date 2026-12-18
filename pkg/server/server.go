@@ -195,6 +195,10 @@ type Server struct {
 	quicSrv     *quicapi.Server
 	unixSrv     *unixapi.Server
 	mcpSrv      *mcpapi.Server
+	// mcpBuilt is the MCP server buildMCP built and startMCP has not yet
+	// started. It becomes mcpSrv only once its listener is bound, so MCPAddr
+	// never advertises an address nothing listens on (#2632).
+	mcpBuilt *mcpapi.Server
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
@@ -2083,9 +2087,10 @@ func (s *Server) start() error {
 		return err
 	}
 	// The MCP server is built, and its method rules checked, before any
-	// listener opens; startMCP below starts this same server (#2632). A
-	// failure before it serves drops it (discardMCP), so MCPAddr advertises
-	// no MCP address for a listener that never served.
+	// listener opens; startMCP below starts this same server (#2632). Until
+	// its listener is bound it is held apart from mcpSrv, so MCPAddr
+	// advertises no MCP address before then, and a failure before it serves
+	// drops it (discardMCP).
 	if s.config.Protocols.MCP {
 		if err := s.buildMCP(); err != nil {
 			return err
@@ -3416,9 +3421,11 @@ func (s *Server) startUnix() error {
 // and refuses a method rate-limit rule on the middleware it will admit
 // through: MCP never charges one. On that refusal the server releases the
 // listener it was handed and the node starts nothing (#2632). startMCP
-// starts this same server.
+// starts this same server; until it has, the built server is held in
+// mcpBuilt, not mcpSrv, so MCPAddr reports no address for it.
 func (s *Server) buildMCP() error {
 	s.mcpSrv = nil
+	s.mcpBuilt = nil
 	addr := net.JoinHostPort(s.config.Server.Host, strconv.Itoa(s.config.MCP.Port))
 
 	var mcpOpts []mcpapi.ServerOption
@@ -3597,22 +3604,27 @@ func (s *Server) buildMCP() error {
 	if s.opts.sealedWindowListener {
 		// One sealed MCP surface: the listener serves exactly the tools a
 		// host adds through mcpapi.SealedWindowTools.
-		s.mcpSrv = mcpapi.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), mcpOpts...)
+		s.mcpBuilt = mcpapi.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), mcpOpts...)
 	} else {
-		s.mcpSrv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
+		s.mcpBuilt = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
 	}
-	if err := mcpstart.MethodRuleRefusal(s.mcpSrv); err != nil {
-		s.mcpSrv = nil
+	if err := mcpstart.MethodRuleRefusal(s.mcpBuilt); err != nil {
+		s.mcpBuilt = nil
 		return err
 	}
 	return nil
 }
 
-// startMCP starts the MCP server buildMCP built.
+// startMCP starts the MCP server buildMCP built and, once its listener is
+// bound, publishes it as mcpSrv: MCPAddr reports the bound address from
+// then on, never the configured one before it.
 func (s *Server) startMCP() error {
-	if err := s.mcpSrv.Start(); err != nil {
+	srv := s.mcpBuilt
+	if err := srv.Start(); err != nil {
 		return err
 	}
+	s.mcpBuilt = nil
+	s.mcpSrv = srv
 
 	s.logger.Info("MCP server started", "addr", s.mcpSrv.Addr())
 	return nil
@@ -3654,12 +3666,12 @@ func (s *Server) stopMCP() {
 }
 
 // discardMCP drops the MCP server buildMCP built when Start rolls back before
-// that server serves, so MCPAddr advertises no MCP address for it. The server
+// that server serves; MCPAddr never advertised it (mcpBuilt). The server
 // is not stopped: never started, it holds nothing, and the listener it was
 // handed is its own only from its Start on (mcpapi.WithListener), so that
 // listener stays with whoever handed it over (#2632).
 func (s *Server) discardMCP() {
-	s.mcpSrv = nil
+	s.mcpBuilt = nil
 }
 
 // MySQLAddr returns the MySQL server's listener address, or empty string
