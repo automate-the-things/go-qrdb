@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -136,8 +137,16 @@ func (m *AuthMiddleware) Admit(ctx context.Context, call Call) error {
 // rule that names its method, when one does, and then under the call's
 // policy. An empty policy, like an unwired limiter, admits: such a method
 // throttles itself. A refusal is audited, as CheckLoginRateLimit audits one.
+// A source whose IPv6 zone cannot be resolved (*ZoneLookupError) is refused
+// before any bucket is charged.
 func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
-	source := publicSourceKey(call.Source)
+	if !m.throttlesPublic(call) {
+		return nil
+	}
+	source, err := m.zones.publicSourceKey(call.Source)
+	if err != nil {
+		return err
+	}
 	if err := m.checkMethodRateLimit("", source, call.Method, call.Permission); err != nil {
 		identity := &auth.Identity{Subject: source, TenantID: tenantid.Normalize("")}
 		if auditErr := m.auditDecision(ctx, identity, call.Permission, err); auditErr != nil {
@@ -151,6 +160,59 @@ func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 	return m.CheckLoginRateLimit(ctx, "", source, call.Permission)
 }
 
+// throttlesPublic reports whether a rule throttles the public call: a wired
+// limiter and either a rule that names its method or a policy for its
+// permission. A call no rule throttles needs no source key, so its source is
+// never looked up.
+func (m *AuthMiddleware) throttlesPublic(call Call) bool {
+	if m.limiter == nil || m.limits == nil {
+		return false
+	}
+	if call.Method != "" {
+		if _, ok := m.limits.LookupMethod(call.Method); ok {
+			return true
+		}
+	}
+	if call.Permission != "" {
+		if _, ok := m.limits.Lookup(call.Permission); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// ZoneLookupError is Admit's refusal of a public call whose source's IPv6 zone
+// names an interface this host's interface table could not be read for, and
+// whose index Admit has not learned before. Keying the call by the name would
+// give a peer known by its index a second, full bucket, so the call is
+// refused before any bucket is charged instead.
+type ZoneLookupError struct {
+	// Zone is the zone name that could not be resolved.
+	Zone string
+	// Err is the failure reading the interface table.
+	Err error
+}
+
+func (e *ZoneLookupError) Error() string {
+	return "auth/middleware: IPv6 zone " + strconv.Quote(e.Zone) + " of a public call's source cannot be resolved: " + e.Err.Error()
+}
+
+// Unwrap returns the failure reading the interface table.
+func (e *ZoneLookupError) Unwrap() error { return e.Err }
+
+// zoneTable turns the IPv6 zone of a public call's source into its one
+// spelling, and remembers the interface index it found for each name. Its
+// zero value reads this host's interface table.
+type zoneTable struct {
+	// interfaces lists this host's network interfaces. Nil reads as
+	// net.Interfaces; a test replaces it to make the lookup fail.
+	interfaces func() ([]net.Interface, error)
+	// learned maps an interface name to the decimal index it was last found
+	// with. It holds one entry per interface name a caller's zone has named
+	// that this host has had.
+	learned sync.Map
+}
+
 // publicSourceKey is the bucket subject of a public call from source: the
 // host with any port dropped and, when the host is an IP address, the
 // address in its canonical form with an IPv4-mapped IPv6 address unmapped
@@ -162,8 +224,9 @@ func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 // links is two hosts and draws on two buckets.
 // pkg/clientlimit drops the zone instead, merging those two hosts; that key
 // predates this one and is issue #2669.
-// A host that is not an IP address is used as given.
-func publicSourceKey(source string) string {
+// A host that is not an IP address is used as given. The error is
+// canonicalZone's.
+func (z *zoneTable) publicSourceKey(source string) (string, error) {
 	host := source
 	if h, _, err := net.SplitHostPort(source); err == nil {
 		host = h
@@ -173,22 +236,49 @@ func publicSourceKey(source string) string {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		addr = addr.Unmap()
 		if zone := addr.Zone(); zone != "" {
-			addr = addr.WithZone(canonicalZone(zone))
+			canonical, err := z.canonicalZone(zone)
+			if err != nil {
+				return "", err
+			}
+			addr = addr.WithZone(canonical)
 		}
-		return addr.String()
+		return addr.String(), nil
 	}
-	return host
+	return host, nil
 }
 
 // canonicalZone is the one spelling of an IPv6 zone: a numeric zone is the
 // interface index in decimal; a named zone is the index of the interface of
-// that name; a name that names no interface here is kept as written.
-func canonicalZone(zone string) string {
+// that name, which is learned; a name no interface has is the index last
+// learned for it, or, never learned, the name as written. When the interface
+// table cannot be read, a name is the index last learned for it, and a name
+// never learned is a *ZoneLookupError: the name is never a second key for a
+// link already keyed by its index.
+func (z *zoneTable) canonicalZone(zone string) (string, error) {
 	if index, err := strconv.ParseUint(zone, 10, 32); err == nil {
-		return strconv.FormatUint(index, 10)
+		return strconv.FormatUint(index, 10), nil
 	}
-	if ifi, err := net.InterfaceByName(zone); err == nil {
-		return strconv.Itoa(ifi.Index)
+	list := z.interfaces
+	if list == nil {
+		list = net.Interfaces
 	}
-	return zone
+	ifaces, err := list()
+	if err == nil {
+		for _, ifi := range ifaces {
+			if ifi.Name == zone {
+				index := strconv.Itoa(ifi.Index)
+				z.learned.Store(zone, index)
+				return index, nil
+			}
+		}
+	}
+	if learned, ok := z.learned.Load(zone); ok {
+		if index, ok := learned.(string); ok {
+			return index, nil
+		}
+	}
+	if err != nil {
+		return "", &ZoneLookupError{Zone: zone, Err: err}
+	}
+	return zone, nil
 }
