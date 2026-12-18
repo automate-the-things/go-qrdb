@@ -23,6 +23,7 @@ import (
 	"net"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -30,6 +31,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -138,4 +140,85 @@ func TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin(t *testing.T) {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(joinPort)))
 	require.NoError(t, err, "the refused boot left its cluster join listener on port %d", joinPort)
 	_ = ln.Close()
+}
+
+
+// TestServeSealedWindow_RefusesMethodRuleBeforeListening: a rule an embedder
+// registers on a sealed node, after the node was built and before its
+// sealed-window listener starts, is refused with authentication off before
+// that listener binds: ServeSealedWindow returns the refusal, not the
+// cancellation it would report once its listener had been up (#2632).
+func TestServeSealedWindow_RefusesMethodRuleBeforeListening(t *testing.T) {
+	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
+	policies := ratelimit.NewRegistry()
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	require.True(t, n.IsSealed())
+	t.Cleanup(func() { _ = n.Close() })
+
+	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // a listener that started would return SealedWindowCanceledError
+	err = ServeSealedWindow(ctx, n)
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "ServeSealedWindow = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
+	require.Equal(t, misspelt, e.Method)
+	require.Empty(t, e.Transport)
+	require.True(t, n.IsSealed())
+}
+
+// TestUnseal_ClusteredRefusesMethodRuleBeforeRaftHost: a sealed clustered
+// node with authentication off refuses, at Unseal, a rule registered after
+// the node was built, before it binds its Raft host transport or its cluster
+// join listener. Both ports are held here, so a boot that reached either
+// fails on the bind instead of reporting the refusal (#2632).
+func TestUnseal_ClusteredRefusesMethodRuleBeforeRaftHost(t *testing.T) {
+	ca := newOperatorCA(t)
+	raftPorts, err := qrdbdharness.ReserveUDPPorts(1)
+	require.NoError(t, err)
+	joinPort, err := qrdbdharness.ReserveTCPPort()
+	require.NoError(t, err)
+	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPorts[0])
+	certPEM, keyPEM := ca.nodeIdentity(t, raftAddr)
+	provider, err := cakey.NewStaticProvider(ca.key, ca.cert)
+	require.NoError(t, err)
+
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Raft.ReplicaID = 1
+	cfg.Raft.RaftAddress = raftAddr
+	cfg.Raft.ListenAddress = raftAddr
+	cfg.ClusterJoin.Enabled = true
+	cfg.ClusterJoin.ListenHost = "127.0.0.1"
+	cfg.ClusterJoin.ListenPort = joinPort
+
+	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
+	policies := ratelimit.NewRegistry()
+	n, err := NewClusteredNode(context.Background(), cfg, map[uint64]string{1: raftAddr}, nil,
+		WithRaftMTLS(&RaftMTLSConfig{CACert: ca.certPEM, Cert: certPEM, Key: keyPEM}),
+		WithClusterCAKeyProvider(provider),
+		WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	require.True(t, n.IsSealed())
+
+	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	raftHeld, err := net.ListenPacket("udp", raftAddr)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raftHeld.Close() })
+	joinHeld, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(joinPort)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = joinHeld.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	err = n.Unseal(ctx, seal.MustCredentials(ctx, []byte("clustered-method-rule")))
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "Unseal = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
+	require.Equal(t, misspelt, e.Method)
+	require.Empty(t, e.Transport)
+	require.True(t, n.IsSealed(), "a refused Unseal leaves the node sealed")
 }

@@ -57,6 +57,12 @@ func ServeSealedWindow(ctx context.Context, n *Node, extraOpts ...server.ServerO
 	if cfg == nil {
 		return &ConfigError{Field: "node", Message: "sealed node has no pending boot configuration"}
 	}
+	// The sealed-window listener is the node's first: its method rules are
+	// fixed and, with authentication disabled, refused before it binds
+	// (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+		return err
+	}
 
 	return server.ServeSealedWindow(ctx, cfg, n.barrier.Load(), n.sealedWindowOptions(extraOpts)...)
 }

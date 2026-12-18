@@ -2626,6 +2626,19 @@ func (n *Node) adoptRateLimiter(bucket *ratelimit.TokenBucketLimiter) {
 	n.ownedRateLimiter = bucket
 }
 
+// refuseUnauthenticatedMethodRules runs unauthenticatedMethodRuleRefusal over
+// the node's method rules when cfg disables authentication, and is a no-op
+// otherwise (the server the node starts checks them then). Every start path
+// calls it before it opens anything that listens -- the sealed-window
+// listener, the Raft host's transport, the cluster join listener and the
+// multi-protocol server -- so a refused rule leaves no port bound (#2632).
+func (n *Node) refuseUnauthenticatedMethodRules(cfg *qrdbconfig.Config) error {
+	if cfg == nil || cfg.Auth.IsEnabled() {
+		return nil
+	}
+	return unauthenticatedMethodRuleRefusal(n.rateLimitPolicies)
+}
+
 // unauthenticatedMethodRuleRefusal fixes the method rules of a node starting
 // with authentication disabled and refuses the first, in name order: no
 // listener admits a call through the rate limiter then, so no rule would be
@@ -2727,6 +2740,11 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	// by the boot itself.
 	barrier := n.barrier.Load()
 	barrierRegistry := n.barrierRegistry.Load()
+
+	// Before the Raft host binds its transport (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(pending.cfg); err != nil {
+		return err
+	}
 
 	var encryptor *atrest.Encryptor
 	if barrier != nil {
@@ -3985,7 +4003,11 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return n, nil
 	}
 
-	// Seal disabled: build the host and services immediately.
+	// Seal disabled: build the host and services immediately, once the
+	// method rules pass: before the Raft host binds its transport (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+		return nil, err
+	}
 	watchHub := watch.NewHub(n.watchHubOpts...)
 	lr := lease.NewLessor(lease.WithClock(n.clock))
 
@@ -4599,6 +4621,15 @@ func attemptAutoUnseal(ctx context.Context, barrier *seal.StorageBarrier, sealCf
 // and multi-protocol server. Used by both standalone and clustered builders
 // after the service graph is ready.
 func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node, cfg *qrdbconfig.Config, callerOpts []server.ServerOption, standalone bool) error {
+	// With authentication disabled no server check reads the method rules,
+	// so the node fixes them here, as the server it starts would with
+	// authentication on, before the cluster join listener or the server
+	// binds anything: a rule registered after Start panics, and one
+	// registered since the node was built sealed is refused rather than
+	// accepted and never charged (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+		return err
+	}
 	// Resolve caller-supplied crypto options once so the same instances back
 	// both the multi-protocol server and the in-process transport.
 	crypto := server.ResolveCryptoOptions(callerOpts...)
@@ -5253,20 +5284,6 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		allOpts = append(allOpts, server.WithPeerChainVerifier(pool))
 	}
 
-	// With authentication disabled no server check reads the method rules
-	// (BuildAuthMiddleware above refused any it saw, without freezing the
-	// embedder's registry), so the node fixes them here, as the server it
-	// is about to start would with authentication on: a rule registered
-	// after Start panics, and one registered since the check above is
-	// refused rather than accepted and never charged (#2632).
-	if !cfg.Auth.IsEnabled() {
-		if err := unauthenticatedMethodRuleRefusal(n.rateLimitPolicies); err != nil {
-			_ = client.Close()
-			n.client.Store(nil)
-			n.closeFeatureClient()
-			return err
-		}
-	}
 	srv := server.New(serverCfg, svcNode.KV, svcNode.Admin, allOpts...)
 	if err := srv.Start(); err != nil {
 		_ = client.Close()
