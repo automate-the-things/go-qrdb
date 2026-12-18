@@ -7729,6 +7729,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.Get	method (*T)(key []by
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.List	method (*T)(prefix []byte) ([][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.NewIterator	method (*T)(opts *github.com/jeremyhahn/go-qrdb/pkg/storage.IteratorOptions) github.com/jeremyhahn/go-qrdb/pkg/storage.Iterator
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.Set	method (*T)(key []byte, value []byte) (err error)
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.SettlePending	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.Snapshot	method (*T)() (github.com/jeremyhahn/go-qrdb/pkg/storage.Snapshot, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.Sync	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.GuardedStorage	type = github.com/jeremyhahn/go-qrdb/pkg/storage.GuardedStorage
@@ -9698,7 +9699,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrAuthorizationDenied	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrEmbeddedOnly	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Code	field string `json:"code,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Domain	field string `json:"domain,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Error	field string `json:"error"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.IsRefusal	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EtcdProtocolConfig	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EtcdProtocolConfig.AdvertiseClientURLs	field []string `json:"advertiseClientUrls,omitempty"`
