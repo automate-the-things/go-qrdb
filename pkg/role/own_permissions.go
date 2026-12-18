@@ -18,6 +18,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -49,8 +50,9 @@ type PermissionInfo struct {
 // registered permissions it matches: a wildcard is how the authorizer
 // matches a name, not a permission, and has no scope of its own to report.
 // The roles are resolved in the context tenant, as ResolvePermissions
-// resolves them. The grants those permissions imply (ImpliedGrants) are
-// listed too, as Authorize extends them.
+// resolves them. The grants those permissions imply are
+// listed too, as Authorize extends them
+// (internal/impliedgrant).
 func EffectivePermissions(ctx context.Context, svc RoleServicer, roleIDs []string) ([]permission.Permission, error) {
 	if svc == nil {
 		return nil, &ServiceRequiredError{}
@@ -59,14 +61,7 @@ func EffectivePermissions(ctx context.Context, svc RoleServicer, roleIDs []strin
 	if err != nil {
 		return nil, err
 	}
-	held := make(map[permission.Permission]struct{}, len(perms))
-	for _, p := range perms {
-		held[p] = struct{}{}
-	}
-	perms = append(slices.Clone(perms), ImpliedGrants(func(p permission.Permission) bool {
-		return permission.Granted(held, p)
-	})...)
-	return permission.ExpandAll(perms), nil
+	return permission.ExpandAll(impliedgrant.With(perms)), nil
 }
 
 // ListOwnPermissions returns the authenticated caller's own effective
@@ -93,17 +88,22 @@ func ListOwnPermissions(ctx context.Context, svc RoleServicer, strict bool) ([]P
 		return nil, auth.ErrUnauthenticated
 	}
 	ctx = tenant.WithTenantID(ctx, identity.TenantID)
-	perms, err := EffectivePermissions(ctx, svc, identity.Roles)
+	// The roles Authorize resolves in the caller's own tenant: those it holds
+	// directly and those a RoleBinding in that tenant gives it. A caller whose
+	// role is held only through a binding lists what that role grants, and
+	// the grants it implies, as Authorize allows them.
+	home := tenantid.Normalize(identity.TenantID)
+	ids := slices.Clone(identity.Roles)
+	for _, b := range identity.RoleBindings {
+		if b.TenantID == home && !slices.Contains(ids, b.RoleID) {
+			ids = append(ids, b.RoleID)
+		}
+	}
+	perms, err := EffectivePermissions(ctx, svc, ids)
 	if err != nil {
 		return nil, err
 	}
 	if tenantid.IsSystem(identity.TenantID) {
-		ids := slices.Clone(identity.Roles)
-		for _, b := range identity.RoleBindings {
-			if b.TenantID == identity.TenantID {
-				ids = append(ids, b.RoleID)
-			}
-		}
 		if grants := StrictSOGrants(strict, ids, identity.TenantID); len(grants) > 0 {
 			perms = append(slices.Clone(perms), grants...)
 			slices.Sort(perms)

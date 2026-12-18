@@ -1,0 +1,225 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package tenant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+)
+
+const keyStatusStrategy seal.StrategyID = "test-kms"
+
+// keyStatusFixture is tenant "acme" whose barrier was initialized through a
+// sealtest.KeyProvider with a key reference, holding one value.
+type keyStatusFixture struct {
+	svc      *TenantService
+	provider *sealtest.KeyProvider
+	ctx      context.Context
+}
+
+func newKeyStatusFixture(t *testing.T) keyStatusFixture {
+	t.Helper()
+	f := keyStatusFixture{provider: sealtest.NewKeyProvider(), ctx: WithTenantID(context.Background(), "acme")}
+	f.svc = newKeyProviderService(t, "acme", f.provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{}))
+	if _, err := f.svc.UpdateEntitlements(context.Background(), "acme", &quota.Entitlements{
+		AllowedBarrierModes: []string{string(keyStatusStrategy)},
+	}); err != nil {
+		t.Fatalf("UpdateEntitlements: %v", err)
+	}
+	if _, err := f.svc.TenantBarrierInitWithStrategy(f.ctx, "acme", nil, 0, 0, keyStatusStrategy, nil,
+		WithInitStatement([]byte("signed")), WithBarrierKeyRef(providerUnsealKeyRef)); err != nil {
+		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
+	}
+	tb, err := f.svc.registry.GetTenant("acme")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if err := tb.Barrier().Put(f.ctx, "k", []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	return f
+}
+
+// restart drops the tenant's in-memory barrier and re-registers its shell
+// with the system barrier's strategies, as the boot path does.
+func (f keyStatusFixture) restart(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	if err := f.svc.registry.ReleaseTenant(ctx, "acme"); err != nil {
+		t.Fatalf("ReleaseTenant: %v", err)
+	}
+	var system []seal.SealingStrategy
+	for _, s := range f.svc.registry.SystemBarrier().Strategies() {
+		system = append(system, s)
+	}
+	if _, err := f.svc.registry.RegisterTenantPooledWithStrategy(ctx, "acme", system...); err != nil {
+		t.Fatalf("RegisterTenantPooledWithStrategy(restart): %v", err)
+	}
+}
+
+func (f keyStatusFixture) unseal() error {
+	return f.svc.TenantBarrierUnseal(f.ctx, "acme", []byte("unused"))
+}
+
+func (f keyStatusFixture) status(t *testing.T) *TenantBarrierStatus {
+	t.Helper()
+	st, err := f.svc.TenantBarrierStatus(f.ctx, "acme")
+	if err != nil {
+		t.Fatalf("TenantBarrierStatus: %v", err)
+	}
+	return st
+}
+
+// wantKeyProvider checks the provider outcome a status reports.
+func wantKeyProvider(t *testing.T, st *TenantBarrierStatus, outcome seal.BarrierKeyOutcome, custody string, since time.Time) {
+	t.Helper()
+	if st.KeyProvider == nil {
+		t.Fatalf("status has no key provider outcome, want %q", outcome)
+	}
+	got := *st.KeyProvider
+	if got.Outcome != string(outcome) || got.Custody != custody {
+		t.Fatalf("key provider = %+v, want outcome %q custody %q", got, outcome, custody)
+	}
+	if got.AttemptedAt.Before(since.Truncate(time.Second)) || got.AttemptedAt.Location() != time.UTC {
+		t.Fatalf("attempted at %v, want UTC at or after %v", got.AttemptedAt, since)
+	}
+}
+
+// TestTenantBarrierStatus_ProviderOutcomes reports a release, a refusal and
+// an unavailable provider as three outcomes, with the custody of the last
+// release and the time of the attempt; a refused or unavailable barrier
+// stays sealed and opens once the provider releases again.
+func TestTenantBarrierStatus_ProviderOutcomes(t *testing.T) {
+	start := time.Now()
+	f := newKeyStatusFixture(t)
+	st := f.status(t)
+	if st.Sealed {
+		t.Fatal("an initialized barrier reports sealed")
+	}
+	wantKeyProvider(t, st, seal.BarrierKeyReleased, "owner", start)
+
+	f.restart(t)
+	f.provider.Refuse("pcr 7 changed")
+	if err := f.unseal(); !errors.Is(err, seal.ErrBarrierKeyRefused) {
+		t.Fatalf("unseal while refused = %v, want ErrBarrierKeyRefused", err)
+	}
+	st = f.status(t)
+	if !st.Sealed {
+		t.Fatal("a refused barrier is not sealed")
+	}
+	wantKeyProvider(t, st, seal.BarrierKeyRefused, "owner", start)
+
+	f.provider.TakeDown()
+	if err := f.unseal(); !errors.Is(err, seal.ErrBarrierKeyUnavailable) {
+		t.Fatalf("unseal while down = %v, want ErrBarrierKeyUnavailable", err)
+	}
+	st = f.status(t)
+	if !st.Sealed {
+		t.Fatal("a barrier whose provider is down is not sealed")
+	}
+	wantKeyProvider(t, st, seal.BarrierKeyUnavailable, "owner", start)
+
+	f.provider.Allow()
+	f.provider.SetCustody(seal.CustodyPlatform)
+	if err := f.unseal(); err != nil {
+		t.Fatalf("unseal once allowed: %v", err)
+	}
+	st = f.status(t)
+	if st.Sealed {
+		t.Fatal("the barrier stayed sealed once the provider released")
+	}
+	wantKeyProvider(t, st, seal.BarrierKeyReleased, "platform", start)
+	tb, err := f.svc.registry.GetTenant("acme")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if got, err := tb.Barrier().Get(f.ctx, "k"); err != nil || string(got) != "v" {
+		t.Fatalf("Get after unseal = %q, %v", got, err)
+	}
+}
+
+// TestTenantBarrierStatus_NoProviderDetail never carries the reason a
+// provider gives for a refusal, in the status or in the error a caller sees,
+// and reports no provider outcome for a barrier without a key reference.
+func TestTenantBarrierStatus_NoProviderDetail(t *testing.T) {
+	const reason = "quote rejected: pcr 7 expected 3f9a"
+	f := newKeyStatusFixture(t)
+	f.restart(t)
+	f.provider.Refuse(reason)
+
+	err := f.unseal()
+	if !errors.Is(err, seal.ErrBarrierKeyRefused) {
+		t.Fatalf("unseal = %v, want ErrBarrierKeyRefused", err)
+	}
+	if strings.Contains(err.Error(), "pcr 7") {
+		t.Fatalf("unseal error carries the provider's reason: %v", err)
+	}
+	raw, err := json.Marshal(f.status(t))
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(raw), "pcr 7") || strings.Contains(string(raw), "quote") {
+		t.Fatalf("status carries the provider's reason: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"outcome":"refused"`) {
+		t.Fatalf("status has no refused outcome: %s", raw)
+	}
+
+	const plain = "plain-barrier"
+	if _, err := f.svc.CreateTenant(context.Background(), plain, plain, "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := f.svc.TenantBarrierInitWithStrategy(WithTenantID(context.Background(), plain), plain, nil, 0, 0, seal.StrategyNone, nil); err != nil {
+		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
+	}
+	st, err := f.svc.TenantBarrierStatus(WithTenantID(context.Background(), plain), plain)
+	if err != nil {
+		t.Fatalf("TenantBarrierStatus: %v", err)
+	}
+	if st.KeyProvider != nil {
+		t.Fatalf("a barrier without a key reference reports a provider outcome: %+v", st.KeyProvider)
+	}
+}
+
+// TestResolveStrategy_UnprotectedProviderStrategyRefused refuses a provider's
+// strategy for a barrier with a key reference that does not keep the key in
+// protected memory, and records no outcome for it.
+func TestResolveStrategy_UnprotectedProviderStrategyRefused(t *testing.T) {
+	const tenantID = "unprotected"
+	unprotected := struct{ seal.SealingStrategy }{seal.NewNoneStrategy()}
+	svc := newKeyProviderService(t, tenantID, &recordingKeyProvider{result: &seal.BarrierKeyStrategy{
+		Strategy: unprotected, Credential: seal.CredentialNone, Custody: seal.CustodyOwner,
+	}})
+
+	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, seal.StrategyNone, nil, WithBarrierKeyRef("slot-9"))
+	if !errors.Is(err, seal.ErrUnprotectedStrategy) {
+		t.Fatalf("init = %v, want ErrUnprotectedStrategy", err)
+	}
+	var barrierErr *BarrierError
+	if !errors.As(err, &barrierErr) || barrierErr.Op != "strategy" {
+		t.Fatalf("init = %v, want a strategy BarrierError", err)
+	}
+	if st := svc.keyAttempts.status(tenantID); st != nil {
+		t.Fatalf("an unprotected strategy recorded outcome %+v", st)
+	}
+}
