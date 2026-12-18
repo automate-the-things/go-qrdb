@@ -173,6 +173,9 @@ func TestBarrierKeyOutcomeOf(t *testing.T) {
 		{"wrapped refused", fmt.Errorf("strategy: %w", &BarrierKeyRefusedError{Barrier: "tenant/a"}), BarrierKeyRefused, true},
 		{"unavailable", &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: errDial}, BarrierKeyUnavailable, true},
 		{"other", errDial, "", false},
+		{"outage wrapping a refusal", &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: &BarrierKeyRefusedError{Barrier: "tenant/a"}}, BarrierKeyUnavailable, true},
+		{"wrapped outage wrapping a refusal", fmt.Errorf("strategy: %w", &BarrierKeyUnavailableError{Err: fmt.Errorf("upstream: %w", ErrBarrierKeyRefused)}), BarrierKeyUnavailable, true},
+		{"joined refusal first", errors.Join(errDial, ErrBarrierKeyRefused, ErrBarrierKeyUnavailable), BarrierKeyRefused, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
