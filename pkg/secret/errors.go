@@ -233,7 +233,9 @@ func (e *UnresolvableTargetError) Error() string {
 
 // UnwritableTargetError is recorded by ConfigProcessor.Process when a
 // SecretValue holding a known reference is reachable but cannot be written to
-// — a value stored in an interface the walk cannot set, for example. The
+// — a value stored in an interface the walk cannot set, for example, or any
+// reference in a map entry whose key does not equal itself (a NaN), which
+// can be neither looked up nor written back. The
 // reference is reported rather than silently skipped, so a fail-closed walk can
 // never mistake an unresolvable target for a resolved one.
 type UnwritableTargetError struct {
