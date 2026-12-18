@@ -706,7 +706,7 @@ are not reconstructed here — their history is in the git log.
 ### Removed
 
 - The dev container's internal module-forge path (GITEA_HOST, MODULE_FORGE_TOKEN); modules resolve from the public proxy.
-- **BREAKING: the console front end moved to [qrdb-console](https://github.com/automate-the-things/qrdb-console) (#2351).** `cmd/qrdb/frontend`, `docs/gui` and `docs/desktop-gui` and their CI jobs, Makefile targets and container stages leave this repository, and the web assets now come from qrdb-console. For the web UI, stage its build in `cmd/qrdbd/webui_dist/` and run `make build-server-webui` (tags `qrdbd_webui qrdb_console`); for the desktop app, stage the bundle in `cmd/qrdb/frontend/dist` and build with tags `desktop qrdb_console`. `make build` stays headless.
+- **BREAKING: the console front end moved to [qrdb-console](https://github.com/automate-the-things/qrdb-console) (#2351).** `cmd/qrdb/frontend`, `docs/gui` and `docs/desktop-gui` and their CI jobs, Makefile targets and container stages leave this repository, and the web assets now come from qrdb-console: a build that used the in-repo frontend must build the assets in qrdb-console and stage them before rebuilding, and `make build-server-webui` exits while they are absent. For the web UI, stage its build in `cmd/qrdbd/webui_dist/` and run `make build-server-webui` (tags `qrdbd_webui qrdb_console`); for the desktop app, stage the bundle in `cmd/qrdb/frontend/dist` and build with tags `desktop qrdb_console`. `make build` stays headless.
 - **BREAKING: `apimodule.MCPToolPermissioner` and `qrdbsdk.ModuleMCPToolPermissioner`
   (#2356).** The second permission table is gone. A tool registered by hand
   through `RegisterMCP` declares no permission and is default-denied on an
