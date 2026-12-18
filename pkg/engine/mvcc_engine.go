@@ -34,8 +34,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
@@ -100,6 +102,13 @@ type MVCCEngine struct {
 	// indexValueTypes holds the term encoding each index was built with (see
 	// IndexCreateValueType). Guarded by indexMu with the maps above.
 	indexValueTypes map[string]index.IndexValueType
+
+	// indexKeyOrderRecord marks, by name, each index a create carrying
+	// protocol.IndexCreateOptions.KeyOrderRecord built, or rebuilt over such
+	// an index: a later create of the name applies the revised rebuild rules
+	// whether or not it carries the flag. A restored index takes the mark
+	// from its catalog record. Guarded by indexMu with the maps above.
+	indexKeyOrderRecord map[string]bool
 
 	// readerIndexes is the index set readers (Lookup) see. The maps above
 	// are the apply view: a create or drop changes them as it is applied,
@@ -236,7 +245,8 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 		indexScopes: make(map[string][]byte),
 		indexOwners: make(map[string]string),
 
-		indexValueTypes: make(map[string]index.IndexValueType),
+		indexValueTypes:     make(map[string]index.IndexValueType),
+		indexKeyOrderRecord: make(map[string]bool),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -454,6 +464,7 @@ func (e *MVCCEngine) restoreIndexes() error {
 	e.indexScopes = make(map[string][]byte, len(defs))
 	e.indexOwners = make(map[string]string, len(defs))
 	e.indexValueTypes = make(map[string]index.IndexValueType, len(defs))
+	e.indexKeyOrderRecord = make(map[string]bool)
 	for _, d := range defs {
 		idx, scope, err := e.openIndex(d.name, d.opts)
 		if err != nil {
@@ -3390,6 +3401,14 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 
 	e.indexMu.Lock()
 	existing, exists := e.indexes[name]
+	// A create carrying KeyOrderRecord applies the revised rules below; a
+	// create without it applies the rules every member applied before the
+	// flag, whatever index it applies over, so a member that predates the
+	// flag reaches the same state. The catalog record carries the flag, so
+	// an engine that restores the index knows the revised form built it.
+	// The flag covers text indexes only: a numeric create carrying it
+	// applies the rules a create without it applies.
+	revised := opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric
 	// The shard's index cap is checked here, against the index set the create
 	// applies over, so it holds across replicas: a check in the service ahead
 	// of the proposal let two nodes each admit the last slot.
@@ -3418,19 +3437,48 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
 		// A command asking for the ordered text encoding over an index stored
-		// at an older one (IndexTextEncodingUpgrade) rebuilds the index from
-		// its records, keeping its definition (IndexEncodingRebuildOptions).
+		// at an older one (indexdef.TextEncodingUpgrade) rebuilds the index
+		// from its records, keeping its definition (indexdef.RebuildOptions).
+		// Any other rebuild keeps an ordered index ordered
+		// (indexdef.KeepTextEncoding).
 		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
-		if sameDefinition && !IndexTextEncodingUpgrade(existing, opts) {
+		// The first revised create over an index a create without the flag
+		// built rebuilds it as an upgrade does, so the index is recorded and
+		// marked; a revised create over a marked index of its definition and
+		// encoding changes nothing.
+		adopt := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
+		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
 		}
 		if sameDefinition {
 			fieldName = e.indexFields[name]
-			opts = IndexEncodingRebuildOptions(existing, opts)
+			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
 			redefined = true
-		} else if kept := IndexKeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+			// The rebuild keeps the ordered encoding. Under the revised rules
+			// ordered entries are read back only through the definition the
+			// catalog records, so the rebuilt definition is recorded with
+			// them in the batch even when the command does not carry the
+			// catalog flag; a create without the flag applies what every
+			// member applied before it.
 			opts = kept
+			if revised {
+				opts.Catalog = true
+			}
+			redefined = true
+		}
+		// A rebuild of an ordered text index the revised form built keeps
+		// that form whatever the command carries: its definition is
+		// recorded with the flag in the same batch as its entries, and its
+		// record is never removed, so a fresh engine restores it marked. A
+		// command without the catalog flag that predates the revised form
+		// can commit after it, as a delayed rescope does; every member
+		// applying it runs this rule, since the revised form is proposed
+		// only once every member does (featuregate.IndexKeyOrderRecord).
+		if !revised && e.indexKeyOrderRecord[name] && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.Catalog = true
+			opts.KeyOrderRecord = true
 			redefined = true
 		}
 		// A different value type (see IndexCreateValueType) or key scope
@@ -3457,7 +3505,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		e.unpublishIndex(name, existing)
 	}
 	if redefined {
-		rebuilt, err := IndexCreateRecord(name, fieldName, opts)
+		rebuilt, err := indexdef.Record(name, fieldName, opts)
 		if err != nil {
 			e.indexMu.Unlock()
 			return sm.Result{}, nil, err
@@ -3505,12 +3553,26 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// clears the committed entries and writes the backfill outside it, and a
 	// put earlier in the same batch would leave the two with different
 	// entries. Without either flag, every member does what the old one does.
+	//
+	// A value-ordered text create of the revised form -- a first create, the
+	// rebuild that adopts an index built without the flag, or a rebuild that
+	// keeps the revised form -- backfills through backfillIndexInBatchStrict:
+	// a scan or insert failure is returned, so the batch does not commit and
+	// the Update fails rather than committing an incomplete index with its
+	// catalog record. Every other create backfills as before the flag.
 	if opts.Rescope || opts.Catalog {
 		if err := idx.ClearBatch(batch); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
-		BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+		if opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope); err != nil {
+				_ = idx.Close()
+				return sm.Result{}, nil, err
+			}
+		} else {
+			BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+		}
 	} else {
 		if exists {
 			e.indexMu.Lock()
@@ -3611,6 +3673,52 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
 }
 
+// backfillStrictPutHook, when set, runs before each insert of
+// backfillIndexInBatchStrict and fails it with the error it returns. It is
+// nil outside tests, which use it to inject a storage failure.
+var backfillStrictPutHook func(key []byte) error
+
+// backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
+// create of the revised form: a scan failure and an insert failure are
+// returned rather than logged, so the create fails and its batch does not
+// commit. A unique violation between existing records is not a storage
+// failure; it is logged and the entry skipped, as BackfillIndexInBatch does.
+func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
+	PutBatch(storage.Batch, []byte, []byte) error
+}, fieldName string, scope []byte) error {
+	kvs, err := scanner()
+	if err != nil {
+		return fmt.Errorf("engine: index backfill scan of field %q: %w", fieldName, err)
+	}
+	for _, kv := range kvs {
+		if len(kv.Value) == 0 || !KeyInScope(scope, kv.Key) {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(kv.Value, &fields) != nil {
+			continue
+		}
+		raw, exists := fields[fieldName]
+		if !exists {
+			continue
+		}
+		if backfillStrictPutHook != nil {
+			if err := backfillStrictPutHook(kv.Key); err != nil {
+				return err
+			}
+		}
+		if err := idx.PutBatch(batch, kv.Key, UnquoteJSON(raw)); err != nil {
+			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
+				slog.Warn("engine: index backfill entry failed; index built without this entry",
+					"field", fieldName, "key", string(kv.Key), "error", err)
+				continue
+			}
+			return fmt.Errorf("engine: index backfill of key %q: %w", kv.Key, err)
+		}
+	}
+	return nil
+}
+
 // publishIndex records idx and its definition in the engine's five index
 // maps. The caller holds e.indexMu.
 func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope []byte, opts protocol.IndexCreateOptions) {
@@ -3620,6 +3728,13 @@ func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope
 	e.indexScopes[name] = scope
 	e.indexOwners[name] = opts.Owner
 	e.indexValueTypes[name] = IndexCreateValueType(opts)
+	// The flag covers text indexes only (handleIndexCreate): a numeric index
+	// is never marked, whether a create or a restore publishes it.
+	if opts.KeyOrderRecord && IndexCreateValueType(opts) != index.IndexValueTypeNumeric {
+		e.indexKeyOrderRecord[name] = true
+	} else {
+		delete(e.indexKeyOrderRecord, name)
+	}
 	e.indexPublishPending = true
 }
 
@@ -3640,6 +3755,7 @@ func (e *MVCCEngine) unpublishIndex(name string, idx index.Index) {
 	delete(e.indexScopes, name)
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
+	delete(e.indexKeyOrderRecord, name)
 	e.indexRetired = append(e.indexRetired, idx)
 	e.indexPublishPending = true
 }
