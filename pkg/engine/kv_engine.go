@@ -1341,8 +1341,9 @@ func (e *KVEngine) restoreIndexes() error {
 // idx exactly when it is true (handleIndexCreate). A record, catalog read,
 // scan or insert failure is returned before anything is written, with
 // applied false. A commit failure is resolved by reading the catalog record
-// back (revisedCommitOutcome): a commit applies all of the batch or none of
-// it (storage.Batch), so the record tells which.
+// back (revisedCommitOutcome) once any commit storage left pending is settled:
+// a settled commit applied all of the batch or none of it (storage.Batch), so
+// the record tells which.
 func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldName string, scope []byte, opts protocol.IndexCreateOptions) (applied bool, err error) {
 	record, err := indexdef.Record(name, fieldName, opts)
 	if err != nil {
@@ -1369,6 +1370,16 @@ func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldN
 	return true, nil
 }
 
+// settlePending settles a commit the engine's storage left pending, when the
+// storage can have one (storage.PendingSettler); for any other storage, whose
+// failed commit applied nothing, it does nothing.
+func (e *KVEngine) settlePending() error {
+	if s, ok := e.stg.(storage.PendingSettler); ok {
+		return s.SettlePending()
+	}
+	return nil
+}
+
 // revisedCommitOutcome resolves a failed commit of a revised create's batch
 // for name from the catalog record storage holds afterwards: record, the one
 // the batch wrote, means storage kept the batch (applied, with commitErr);
@@ -1376,7 +1387,17 @@ func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldN
 // commitErr). When the record cannot be read, or the two records are the same
 // so the read cannot tell, the outcome is unknown and a *revisedCommitError is
 // returned, not applied: the engine refuses until it is opened again.
+//
+// A journaled storage (storage.PendingSettler: the file and object-store
+// engines) can fail a commit after its journal is durable and finish it on
+// its next write, so the record read straight after the failure can be the
+// prior one while the batch still lands. The pending commit is settled before
+// the read, so the record read is the one every later operation sees; a
+// settle that fails leaves the outcome unknown (go-qrdb#2702).
 func (e *KVEngine) revisedCommitOutcome(name string, record, prior []byte, commitErr error) (bool, error) {
+	if err := e.settlePending(); err != nil {
+		return false, &revisedCommitError{name: name, err: errors.Join(commitErr, err)}
+	}
 	held, err := e.stg.Get(index.CatalogKey(name))
 	switch {
 	case err != nil:
@@ -1427,6 +1448,13 @@ func (e *KVEngine) clearForRebuild(idx *index.StoragePebbleIndex, name string) e
 		return err
 	}
 	if err := batch.Commit(); err != nil {
+		// A journaled storage can still land the batch (settlePending): the
+		// mark follows the record storage holds once that is settled.
+		if e.settlePending() == nil {
+			if held, getErr := e.stg.Get(index.CatalogKey(name)); getErr == nil && held == nil {
+				delete(e.indexKeyOrderRecord, name)
+			}
+		}
 		return err
 	}
 	delete(e.indexKeyOrderRecord, name)
