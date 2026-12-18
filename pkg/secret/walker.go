@@ -15,11 +15,13 @@
 package secret
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -94,8 +96,10 @@ type ReferenceOutcome struct {
 	// "Extra[#0]"), as used in ProcessResult.Unresolved except that a map
 	// entry is named by its position, "[#n]", and never by its key: a
 	// configuration may key a map by a token, and an outcome is safe to log or
-	// serialize. n counts from 0 over the map's keys sorted by their formatted
-	// form ("%v"), so the same map yields the same path on every walk.
+	// serialize. n counts from 0 over the map's keys sorted by their dynamic type,
+	// then by value (numbers numerically, strings lexically, anything else by
+	// its "%v" and then its "%#v" form), so the same map yields the same path on
+	// every walk.
 	Path string
 
 	// State is what became of the reference.
@@ -145,38 +149,114 @@ func (w walkPath) index(i int) walkPath {
 }
 
 // entry returns the path of the map entry under key below w: the key itself
-// in full, and in outcome only ord, the key's position in sortedMapKeys.
+// in full, and in outcome only ord, the key's position in sortedMapEntries.
 func (w walkPath) entry(key reflect.Value, ord int) walkPath {
 	return walkPath{full: fmt.Sprintf("%s[%v]", w.full, key.Interface()), outcome: fmt.Sprintf("%s[#%d]", w.outcome, ord)}
 }
 
-// sortedMapKeys returns the keys of map v ordered by their formatted form, so a
-// map entry's position, and with it its outcome path, is the same on every
-// walk of the same map.
-func sortedMapKeys(v reflect.Value) []reflect.Value {
-	keys := v.MapKeys()
-	formatted := make([]string, len(keys))
-	for i, k := range keys {
-		formatted[i] = fmt.Sprintf("%v", k.Interface())
-	}
-	idx := make([]int, len(keys))
-	for i := range idx {
-		idx[i] = i
-	}
-	sort.SliceStable(idx, func(a, b int) bool { return formatted[idx[a]] < formatted[idx[b]] })
-	out := make([]reflect.Value, len(keys))
-	for i, j := range idx {
-		out[i] = keys[j]
-	}
-	return out
+// mapEntry is one key and its value, taken together from a map iteration, so a
+// value is never looked up again by a key that may not equal itself.
+type mapEntry struct {
+	key reflect.Value
+	val reflect.Value
 }
 
-// outcomeError returns the per-field diagnostic an outcome carries for err. A
-// resolver failure is reduced to its scheme: the resolver interface places no
-// limit on what its error says, so neither that error nor the reference
-// travels into an outcome a caller may log or serialize. Errors the walker
-// raises itself carry only a path and the walker's own causes, and pass
-// through unchanged.
+// sortedMapEntries returns the entries of map v in a deterministic order of
+// their keys (see compareMapKeys), so a map entry's position, and with it its
+// outcome path, is the same on every walk of the same map. Each value is the
+// one iterated with its key, so an entry whose key does not equal itself (a
+// NaN) keeps its value.
+func sortedMapEntries(v reflect.Value) []mapEntry {
+	entries := make([]mapEntry, 0, v.Len())
+	iter := v.MapRange()
+	for iter.Next() {
+		entries = append(entries, mapEntry{key: iter.Key(), val: iter.Value()})
+	}
+	slices.SortStableFunc(entries, func(a, b mapEntry) int { return compareMapKeys(a.key, b.key) })
+	return entries
+}
+
+// compareMapKeys orders two keys of one map: first by the key's dynamic type
+// (its package path and name), then by a comparison for that type (numbers
+// numerically, strings and booleans by value, anything else by its "%v" form),
+// and last by the key's "%#v" form. Two distinct keys therefore never compare
+// equal, even when they format alike (the int 1 and the string "1" of a
+// map[any]); only identical values, such as two NaNs with the same bits, do.
+func compareMapKeys(a, b reflect.Value) int {
+	a, b = dynamicMapKey(a), dynamicMapKey(b)
+	if c := strings.Compare(mapKeyTypeName(a), mapKeyTypeName(b)); c != 0 {
+		return c
+	}
+	if !a.IsValid() {
+		return 0 // both are the nil interface
+	}
+	if c := compareSameTypeKeys(a, b); c != 0 {
+		return c
+	}
+	return strings.Compare(fmt.Sprintf("%#v", a.Interface()), fmt.Sprintf("%#v", b.Interface()))
+}
+
+// dynamicMapKey returns the value an interface-typed key holds, or the invalid
+// Value for a nil interface; any other key is returned as it is.
+func dynamicMapKey(k reflect.Value) reflect.Value {
+	for k.Kind() == reflect.Interface {
+		if k.IsNil() {
+			return reflect.Value{}
+		}
+		k = k.Elem()
+	}
+	return k
+}
+
+// mapKeyTypeName names the dynamic type of k for ordering; the nil interface
+// has a name of its own.
+func mapKeyTypeName(k reflect.Value) string {
+	if !k.IsValid() {
+		return "<nil>"
+	}
+	return k.Type().PkgPath() + " " + k.Type().String()
+}
+
+// compareSameTypeKeys compares two keys of the same dynamic type by value.
+func compareSameTypeKeys(a, b reflect.Value) int {
+	switch a.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return cmp.Compare(a.Int(), b.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return cmp.Compare(a.Uint(), b.Uint())
+	case reflect.Float32, reflect.Float64:
+		return compareFloats(a.Float(), b.Float())
+	case reflect.Complex64, reflect.Complex128:
+		if c := compareFloats(real(a.Complex()), real(b.Complex())); c != 0 {
+			return c
+		}
+		return compareFloats(imag(a.Complex()), imag(b.Complex()))
+	case reflect.String:
+		return strings.Compare(a.String(), b.String())
+	case reflect.Bool:
+		switch {
+		case a.Bool() == b.Bool():
+			return 0
+		case b.Bool():
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(fmt.Sprintf("%v", a.Interface()), fmt.Sprintf("%v", b.Interface()))
+}
+
+// compareFloats orders floats numerically, NaNs first, and NaNs among
+// themselves by their bits.
+func compareFloats(a, b float64) int {
+	if c := cmp.Compare(a, b); c != 0 {
+		return c
+	}
+	if math.IsNaN(a) {
+		return cmp.Compare(math.Float64bits(a), math.Float64bits(b))
+	}
+	return 0
+}
+
 // outcomeError returns the per-field diagnostic an outcome carries for err. A
 // resolver failure keeps its scheme and the category of what went wrong, and
 // nothing else: the resolver interface places no limit on what its error says,
@@ -191,38 +271,42 @@ func sortedMapKeys(v reflect.Value) []reflect.Value {
 //   - otherwise an unexported sentinel: the backend or the resolver failed, and
 //     a retry may succeed.
 //
-// Errors the walker raises itself carry only a path and the walker's own
-// causes; they are carried with the path rewritten to outcomePath, the
-// field's outcome path, so a map key never reaches an outcome through them.
+// The scheme is the one the registry recorded for the resolver it called, never
+// a field of the resolver's own error.
+//
+// An error is classified by its outer type, never by what it wraps: a
+// *ResolutionFailedError is always reduced as above, whatever its cause, so a
+// resolver cannot pass its own text through by wrapping one of the walker's
+// error types. Errors the walker raises itself carry only a path and the
+// walker's own causes; they are carried with the path rewritten to
+// outcomePath, the field's outcome path, so a map key never reaches an outcome
+// through them.
 func outcomeError(err error, outcomePath string) error {
-	var unresolvable *UnresolvableTargetError
-	var unwritable *UnwritableTargetError
-	var readErr *ResolvedReadError
-	var rfe *ResolutionFailedError
-	switch {
-	case errors.As(err, &unresolvable):
+	switch e := err.(type) {
+	case *ResolutionFailedError:
+		return &ResolutionFailedError{Scheme: e.Scheme, Err: resolverFailureCategory(e.Scheme, e.Err)}
+	case *UnresolvableTargetError:
 		return &UnresolvableTargetError{Path: outcomePath}
-	case errors.As(err, &unwritable):
+	case *UnwritableTargetError:
 		return &UnwritableTargetError{Path: outcomePath}
-	case errors.As(err, &readErr):
-		return &ResolvedReadError{Path: outcomePath, Err: readErr.Err}
-	case !errors.As(err, &rfe):
-		return err
+	case *ResolvedReadError:
+		return &ResolvedReadError{Path: outcomePath, Err: e.Err}
 	}
-	return &ResolutionFailedError{Scheme: rfe.Scheme, Err: resolverFailureCategory(rfe.Err)}
+	return err
 }
 
 // resolverFailureCategory reduces a resolver's error to a category that is safe
 // to log: one of the error types or sentinels outcomeError documents, with
-// every field that could hold a name, a reference or a value left empty.
-func resolverFailureCategory(err error) error {
+// every field that could hold a name, a reference or a value left empty. scheme
+// is the registry's scheme for the resolver; nothing is copied from err itself.
+func resolverFailureCategory(scheme string, err error) error {
 	var invalid *InvalidSecretURIError
 	if errors.As(err, &invalid) {
 		return &InvalidSecretURIError{}
 	}
 	var notFound *SecretNotFoundError
 	if errors.As(err, &notFound) {
-		return &SecretNotFoundError{Scheme: notFound.Scheme}
+		return &SecretNotFoundError{Scheme: scheme}
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -491,15 +575,24 @@ func (p *ConfigProcessor) processSlice(ctx context.Context, v reflect.Value, pat
 	}
 }
 
-// processMap iterates map key-value pairs in sortedMapKeys order. String map values are resolved and
-// written back via SetMapIndex because map values are not addressable. Struct
-// map values — including a SecretValue target — are processed via an
-// addressable copy that is then stored back. Other value kinds are recursed
-// into directly.
+// processMap iterates map key-value pairs in sortedMapEntries order, each value
+// taken with its key, never looked up again by it. String map values are
+// resolved and written back via SetMapIndex because map values are not
+// addressable. Struct map values — including a SecretValue target — are
+// processed via an addressable copy that is then stored back. Other value
+// kinds are recursed into directly.
+//
+// An entry whose key does not equal itself (a NaN, or a key holding one) can
+// be neither looked up nor written back: SetMapIndex would add a new entry
+// beside it. Its value is walked as an unwritable one: a reference in a
+// string value is not fetched and fails as an *UnwritableTargetError, and
+// anything else is walked in place, where the walk reports what it cannot
+// write.
 func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
-	for ord, key := range sortedMapKeys(v) {
-		val := v.MapIndex(key)
+	for ord, e := range sortedMapEntries(v) {
+		key, val := e.key, e.val
 		keyPath := path.entry(key, ord)
+		writable := key.Equal(key)
 
 		switch val.Kind() {
 		case reflect.String:
@@ -511,6 +604,13 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 				result.PlaintextSkipped = append(result.PlaintextSkipped, keyPath.full)
 				result.Unresolved = append(result.Unresolved, keyPath.full)
 				result.addOutcome(keyPath, ReferenceSkipped, nil)
+				continue
+			}
+			if !writable {
+				err := &UnwritableTargetError{Path: keyPath.full}
+				result.Errors = append(result.Errors, err)
+				result.Unresolved = append(result.Unresolved, keyPath.full)
+				result.addOutcome(keyPath, ReferenceFailed, err)
 				continue
 			}
 			sv, err := p.registry.Resolve(ctx, raw)
@@ -533,6 +633,13 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 			result.Resolved++
 			result.addOutcome(keyPath, ReferenceResolved, nil)
 		case reflect.Struct:
+			if !writable {
+				// Walked as it is: its fields cannot be set, so the walk
+				// reports what it cannot write instead of resolving into a
+				// copy that could never be stored back.
+				p.processValue(ctx, val, keyPath, result, depth+1)
+				continue
+			}
 			// Map struct values are not addressable; work on an addressable copy
 			// and store it back once processing completes.
 			newVal := reflect.New(val.Type())
@@ -543,11 +650,16 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 			// A SecretValue boxed in an interface map value is doubly
 			// unaddressable, so it gets the same addressable-copy treatment and
 			// is stored back under its key. Any other dynamic type is walked as
-			// before.
+			// before. Under a key that cannot be written back, the boxed
+			// SecretValue is reported as unwritable.
 			if val.IsNil() {
 				continue
 			}
 			if dyn := val.Elem(); dyn.Type() == secretValueType {
+				if !writable {
+					p.recordUnwritableTarget(dyn, keyPath, result)
+					continue
+				}
 				newVal := reflect.New(dyn.Type()).Elem()
 				newVal.Set(dyn)
 				p.processValue(ctx, newVal, keyPath, result, depth+1)

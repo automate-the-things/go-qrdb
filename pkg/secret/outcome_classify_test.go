@@ -1,0 +1,161 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package secret_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secret"
+)
+
+// wrapperScheme is claimed by wrapperResolver, whose errors wrap the walker's
+// own error types around resolver detail.
+const wrapperScheme = "wrapper://"
+
+// wrapperDetail is the resolver detail wrapperResolver puts in each error.
+const wrapperDetail = "wrapped-resolver-detail-7c2e"
+
+type wrapperResolver struct{}
+
+func (wrapperResolver) Scheme() string { return "wrapper" }
+
+func (wrapperResolver) CanResolve(raw string) bool { return strings.HasPrefix(raw, wrapperScheme) }
+
+func (wrapperResolver) Resolve(_ context.Context, raw string) (*secret.SecretValue, error) {
+	switch strings.TrimPrefix(raw, wrapperScheme) {
+	case "unresolvable":
+		return nil, fmt.Errorf("lookup %s: %w", wrapperDetail, &secret.UnresolvableTargetError{Path: wrapperDetail})
+	case "unwritable":
+		return nil, &secret.UnwritableTargetError{Path: wrapperDetail}
+	case "read":
+		return nil, &secret.ResolvedReadError{Path: wrapperDetail, Err: errors.New("open " + wrapperDetail)}
+	default:
+		return nil, &secret.SecretNotFoundError{Scheme: "other-" + wrapperDetail, Name: wrapperDetail}
+	}
+}
+
+// TestProcess_Outcomes_ResolverErrorsClassifiedByOuterType pins #2670: a
+// resolver whose error is, or wraps, one of the walker's own error types still
+// yields an outcome reduced to a *ResolutionFailedError naming the registry's
+// scheme, with none of the resolver's text; and a missing secret's category
+// names the registry's scheme, not the one in the resolver's error.
+func TestProcess_Outcomes_ResolverErrorsClassifiedByOuterType(t *testing.T) {
+	type config struct {
+		Unresolvable *secret.SecretValue
+		Unwritable   string
+		Read         *secret.SecretValue
+		Missing      string
+	}
+	reg := secret.NewResolverRegistry()
+	reg.Register(wrapperResolver{})
+	cfg := &config{
+		Unresolvable: &secret.SecretValue{Raw: wrapperScheme + "unresolvable"},
+		Unwritable:   wrapperScheme + "unwritable",
+		Read:         &secret.SecretValue{Raw: wrapperScheme + "read"},
+		Missing:      wrapperScheme + "missing",
+	}
+
+	result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("err = %v, want ErrUnresolvedSecretURI", err)
+	}
+	if len(result.Outcomes) != 4 {
+		t.Fatalf("Outcomes = %+v, want 4", result.Outcomes)
+	}
+	for i, o := range result.Outcomes {
+		rfe, ok := o.Err.(*secret.ResolutionFailedError)
+		if o.State != secret.ReferenceFailed || !ok || rfe.Scheme != "wrapper" || rfe.Raw != "" {
+			t.Errorf("Outcomes[%d] (%s).Err = %#v, want a wrapper *ResolutionFailedError without reference", i, o.Path, o.Err)
+			continue
+		}
+		rendered := fmt.Sprintf("%+v %#v %#v %s", o, o.Err, rfe.Err, o.Err.Error())
+		if strings.Contains(rendered, wrapperDetail) || strings.Contains(rendered, wrapperScheme) {
+			t.Errorf("Outcomes[%d] (%s) discloses resolver detail: %s", i, o.Path, rendered)
+		}
+	}
+	var missing *secret.SecretNotFoundError
+	if o := result.Outcomes[3]; o.Path != "Missing" || !errors.As(o.Err, &missing) || missing.Scheme != "wrapper" || missing.Name != "" {
+		t.Errorf("Outcomes[3] = %+v, want Missing with a SecretNotFoundError naming the registry's scheme", o)
+	}
+}
+
+// TestProcess_Outcomes_NaNMapKeyDoesNotPanic pins #2670: a map entry whose key
+// does not equal itself is walked from its iterated value, not looked up by
+// key, and since it cannot be written back its reference is recorded as an
+// unwritable failure, neither fetched nor duplicated into the map.
+func TestProcess_Outcomes_NaNMapKeyDoesNotPanic(t *testing.T) {
+	type config struct {
+		M map[float64]string
+	}
+	ref := vaultScheme + "nan"
+	cfg := &config{M: map[float64]string{math.NaN(): ref, 1: "plain"}}
+
+	result, err := secret.NewConfigProcessor(newVaultRegistry()).Process(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(result.Outcomes) != 1 {
+		t.Fatalf("Outcomes = %+v, want the NaN entry only", result.Outcomes)
+	}
+	var unwritable *secret.UnwritableTargetError
+	// NaN sorts before every number, so the entry is M[#0].
+	if o := result.Outcomes[0]; o.Path != "M[#0]" || o.State != secret.ReferenceFailed || !errors.As(o.Err, &unwritable) || unwritable.Path != "M[#0]" {
+		t.Errorf("Outcomes[0] = %+v, want M[#0] failed with *UnwritableTargetError", o)
+	}
+	if result.Resolved != 0 || len(result.Unresolved) != 1 || len(result.Errors) != 1 {
+		t.Errorf("Resolved = %d, Unresolved = %v, Errors = %v, want the NaN entry unresolved", result.Resolved, result.Unresolved, result.Errors)
+	}
+	if len(cfg.M) != 2 {
+		t.Fatalf("map has %d entries, want 2: nothing written beside the NaN key", len(cfg.M))
+	}
+	for k, v := range cfg.M {
+		if math.IsNaN(k) && v != ref {
+			t.Errorf("NaN entry = %q, want the reference left in place", v)
+		}
+	}
+}
+
+// TestProcess_Outcomes_KeysFormattingAlikeKeepPositions pins #2670: distinct
+// keys of a map[any] that format alike (the int 1 and the string "1") keep the
+// same outcome positions on every walk.
+func TestProcess_Outcomes_KeysFormattingAlikeKeepPositions(t *testing.T) {
+	type config struct {
+		M map[any]string
+	}
+	for run := 0; run < 50; run++ {
+		cfg := &config{M: map[any]string{1: brokenScheme + "int", "1": vaultScheme + "string"}}
+		reg := newVaultRegistry()
+		reg.Register(brokenResolver{})
+		result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		if len(result.Outcomes) != 2 {
+			t.Fatalf("run %d: Outcomes = %+v, want 2", run, result.Outcomes)
+		}
+		// Ordered by dynamic type first: int before string.
+		if o := result.Outcomes[0]; o.Path != "M[#0]" || o.State != secret.ReferenceFailed {
+			t.Fatalf("run %d: Outcomes[0] = %+v, want M[#0] (the int key) failed", run, o)
+		}
+		if o := result.Outcomes[1]; o.Path != "M[#1]" || o.State != secret.ReferenceResolved {
+			t.Fatalf("run %d: Outcomes[1] = %+v, want M[#1] (the string key) resolved", run, o)
+		}
+	}
+}
