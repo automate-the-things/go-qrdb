@@ -314,6 +314,35 @@ directory that holds the `meta.json`) out of the data directory instead, to a
 place the node does not scan, and delete it only once the recreated databases
 hold the data and you have checked it.
 
+This guide gives no export procedure for these builds. Whatever export you
+use, check it against the source before you move or delete the old
+directories, and stop if it does not pass:
+
+- **Every tenant.** A database listing shows the databases of the tenant that
+  asks, the system tenant included. List and export each tenant's databases as
+  that tenant, keep each tenant's exports apart (two tenants may each have a
+  database of one name), and match every `meta.json` path listed above to an
+  export.
+- **Every value, byte for byte.** A text export can rewrite a value that is not
+  valid UTF-8. Compare each key's value in the source and the restored copy as
+  bytes, not as printed text.
+- **Every document and row.** A document list returns one page at a time; read
+  every page, and check that each restored document keeps its ID. A SQL
+  query's text output does not tell NULL from an empty string or keep binary
+  cells; check those columns in the restored rows.
+- **Every shard.** A Raft backup taken on one node covers the shards loaded on
+  that node. Check that the backups together hold the shard of every database
+  listed, and that each verify reports `Valid: true`.
+- **Every import.** An import can refuse a batch over its size limit; check
+  that each import reports no failed rows.
+- **Stores outside the data directory.** A database created with its own
+  `--data-dir` elsewhere keeps its store there, and moving its `meta.json`
+  directory does not move that store. Move it aside as well, and recreate the
+  database with a new, empty `--data-dir`, never the old path.
+- **Private files.** An export holds the data in plain text, decrypted when the
+  database has a barrier. Write it into a directory only its owner can read
+  (`mkdir -m 700`), and keep scratch restores there too.
+
 ## Upgrading a standalone node: `storage.backend` picks its store
 
 A standalone node's own store (the one that holds the system tenant's catalog,
