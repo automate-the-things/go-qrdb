@@ -6,3 +6,7 @@
 # A later commit renames it to a value no rule reads as a secret; this line
 # covers only the commit that added it.
 c6965e9124268f4d870eb4181fafedcb9456b7ae:pkg/secret/outcome_test.go:generic-api-key:301
+
+# The forge carries the commit above as its bot copy 66d7751696 (the PR
+# diff scan reads that sha), so the same finding is listed under it too.
+66d7751696bc34a6e839e45a20f389194a221227:pkg/secret/outcome_test.go:generic-api-key:301
