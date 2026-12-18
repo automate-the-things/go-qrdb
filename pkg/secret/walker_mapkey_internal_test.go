@@ -115,8 +115,11 @@ func TestCompareSameTypeKeys(t *testing.T) {
 		{"bool equal", true, true, 0},
 		{"bool false before true", false, true, -1},
 		{"bool true after false", true, false, 1},
-		{"struct falls back to %v", reflexiveKey{"a", 2}, reflexiveKey{"a", 1}, 1},
-		{"array falls back to %v", [1]int{1}, [1]int{2}, -1},
+		{"struct field by field", reflexiveKey{"a", 2}, reflexiveKey{"a", 1}, 1},
+		{"struct equal", reflexiveKey{"a", 1}, reflexiveKey{"a", 1}, 0},
+		{"array element by element", [2]int{1, 3}, [2]int{1, 2}, 1},
+		{"array equal", [1]int{1}, [1]int{1}, 0},
+		{"interface field by its dynamic value", struct{ V any }{1}, struct{ V any }{2}, -1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,6 +127,66 @@ func TestCompareSameTypeKeys(t *testing.T) {
 				t.Fatalf("compareSameTypeKeys(%v, %v) = %d, want %d", tc.a, tc.b, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestCompareSameTypeKeys_IdentityKinds pins that pointer and channel keys
+// order by identity, never by what they point to: two pointers to equal
+// structs format alike and must still compare unequal (#2670 review finding 2).
+func TestCompareSameTypeKeys_IdentityKinds(t *testing.T) {
+	p1, p2 := &reflexiveKey{"a", 1}, &reflexiveKey{"a", 1}
+	if fmt.Sprintf("%#v", p1) != fmt.Sprintf("%#v", p2) {
+		t.Fatal("precondition: the two pointers must format alike")
+	}
+	a, b := reflect.ValueOf(p1), reflect.ValueOf(p2)
+	want := 1
+	if a.Pointer() < b.Pointer() {
+		want = -1
+	}
+	if got := compareMapKeys(a, b); got != want {
+		t.Fatalf("compareMapKeys(p1, p2) = %d, want %d", got, want)
+	}
+	if got := compareMapKeys(b, a); got != -want {
+		t.Fatalf("compareMapKeys(p2, p1) = %d, want %d", got, -want)
+	}
+	if got := compareMapKeys(a, a); got != 0 {
+		t.Fatalf("compareMapKeys(p1, p1) = %d, want 0", got)
+	}
+	c1, c2 := make(chan int), make(chan int)
+	if got := compareSameTypeKeys(reflect.ValueOf(c1), reflect.ValueOf(c2)); got == 0 {
+		t.Fatal("two distinct channels compare equal")
+	}
+}
+
+// TestCompareMapEntries_IndistinguishableKeysOrderByValue pins that entries
+// under NaN keys with the same bits, which no key comparison tells apart, are
+// ordered by their values.
+func TestCompareMapEntries_IndistinguishableKeysOrderByValue(t *testing.T) {
+	nan := reflect.ValueOf(math.NaN())
+	a := mapEntry{key: nan, val: reflect.ValueOf("a")}
+	b := mapEntry{key: nan, val: reflect.ValueOf("b")}
+	if got := compareMapEntries(a, b); got != -1 {
+		t.Fatalf("compareMapEntries(a, b) = %d, want -1", got)
+	}
+	if got := compareMapEntries(b, a); got != 1 {
+		t.Fatalf("compareMapEntries(b, a) = %d, want 1", got)
+	}
+	if got := compareMapEntries(a, a); got != 0 {
+		t.Fatalf("compareMapEntries(a, a) = %d, want 0", got)
+	}
+	one := mapEntry{key: reflect.ValueOf(1.0), val: reflect.ValueOf("z")}
+	if got := compareMapEntries(a, one); got != -1 {
+		t.Fatalf("compareMapEntries(NaN, 1) = %d, want -1: keys decide before values", got)
+	}
+}
+
+// TestCompareMapKeys_SameNameDistinctTypes pins that keys of two distinct types
+// sharing a package path and name compare equal rather than panic.
+func TestCompareMapKeys_SameNameDistinctTypes(t *testing.T) {
+	a := func() any { type local struct{ A int }; return local{1} }()
+	b := func() any { type local struct{ B string }; return local{"x"} }()
+	if got := compareMapKeys(ifaceValue(a), ifaceValue(b)); got != 0 {
+		t.Fatalf("compareMapKeys = %d, want 0", got)
 	}
 }
 

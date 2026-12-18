@@ -97,8 +97,9 @@ type ReferenceOutcome struct {
 	// entry is named by its position, "[#n]", and never by its key: a
 	// configuration may key a map by a token, and an outcome is safe to log or
 	// serialize. n counts from 0 over the map's keys sorted by their dynamic type,
-	// then by value (numbers numerically, strings lexically, anything else by
-	// its "%v" and then its "%#v" form), so the same map yields the same path on
+	// then by value (numbers numerically, strings lexically, pointers and
+	// channels by identity, structs and arrays field by field), so the same map
+	// yields the same path on
 	// every walk.
 	Path string
 
@@ -130,17 +131,32 @@ func (r *ProcessResult) addOutcome(path walkPath, state ReferenceState, err erro
 // entry by its position instead, "[#n]", and is what a ReferenceOutcome
 // carries: a configuration may key a map by a token, and an outcome is a
 // report a caller logs or serializes, so a key never appears in it.
+//
+// unwritable marks a value held inside the value of a map entry that cannot
+// be written back (see processMap): a struct value and its fields, which the
+// walk can read but never store. A field inherits it from its struct; a
+// pointer, slice element, map entry or interface's dynamic value does not,
+// since each is reached by reference or decides for itself.
 type walkPath struct {
-	full    string
-	outcome string
+	full       string
+	outcome    string
+	unwritable bool
 }
 
 // field returns the path of the struct field name below w.
 func (w walkPath) field(name string) walkPath {
 	if w.full == "" {
-		return walkPath{full: name, outcome: name}
+		return walkPath{full: name, outcome: name, unwritable: w.unwritable}
 	}
-	return walkPath{full: w.full + "." + name, outcome: w.outcome + "." + name}
+	return walkPath{full: w.full + "." + name, outcome: w.outcome + "." + name, unwritable: w.unwritable}
+}
+
+// byReference returns w for a value reached through a reference (a pointer's
+// target or an interface's dynamic value), which no longer sits in an
+// unwritable map entry's own storage.
+func (w walkPath) byReference() walkPath {
+	w.unwritable = false
+	return w
 }
 
 // index returns the path of slice element i below w.
@@ -172,16 +188,26 @@ func sortedMapEntries(v reflect.Value) []mapEntry {
 	for iter.Next() {
 		entries = append(entries, mapEntry{key: iter.Key(), val: iter.Value()})
 	}
-	slices.SortStableFunc(entries, func(a, b mapEntry) int { return compareMapKeys(a.key, b.key) })
+	slices.SortStableFunc(entries, compareMapEntries)
 	return entries
 }
 
-// compareMapKeys orders two keys of one map: first by the key's dynamic type
-// (its package path and name), then by a comparison for that type (numbers
-// numerically, strings and booleans by value, anything else by its "%v" form),
-// and last by the key's "%#v" form. Two distinct keys therefore never compare
-// equal, even when they format alike (the int 1 and the string "1" of a
-// map[any]); only identical values, such as two NaNs with the same bits, do.
+// compareMapEntries orders two entries of one map by their keys. Keys that
+// compare equal are ones no comparison can tell apart, such as two NaNs with
+// the same bits, which a map holds as distinct entries; those entries are
+// ordered by their values' "%#v" form instead, so entries whose values differ
+// keep their positions from walk to walk, and entries left equal hold values
+// that read alike and so report alike in either order.
+func compareMapEntries(a, b mapEntry) int {
+	if c := compareMapKeys(a.key, b.key); c != 0 {
+		return c
+	}
+	if !a.val.CanInterface() || !b.val.CanInterface() {
+		return 0
+	}
+	return strings.Compare(fmt.Sprintf("%#v", a.val.Interface()), fmt.Sprintf("%#v", b.val.Interface()))
+}
+
 // mapKeyIsReflexive reports whether map key k equals itself, so the entry can
 // be looked up and written back under it. A key does not when it is or holds
 // a NaN: a float or complex NaN, or one inside an interface, struct or array.
@@ -210,18 +236,22 @@ func mapKeyIsReflexive(k reflect.Value) bool {
 	return true
 }
 
+// compareMapKeys orders two keys of one map: first by the key's dynamic type
+// (its package path and name), then by compareSameTypeKeys. It never formats a
+// key, so two distinct keys that format alike (the int 1 and the string "1" of
+// a map[any], or two pointers to equal structs) still compare unequal. Only
+// keys no comparison can tell apart compare equal: NaNs with the same bits
+// (see sortedMapEntries), and keys of two distinct types that share a package
+// path and name, such as types declared inside two functions.
 func compareMapKeys(a, b reflect.Value) int {
 	a, b = dynamicMapKey(a), dynamicMapKey(b)
 	if c := strings.Compare(mapKeyTypeName(a), mapKeyTypeName(b)); c != 0 {
 		return c
 	}
-	if !a.IsValid() {
-		return 0 // both are the nil interface
+	if !a.IsValid() || a.Type() != b.Type() {
+		return 0 // both are the nil interface, or the types cannot be told apart
 	}
-	if c := compareSameTypeKeys(a, b); c != 0 {
-		return c
-	}
-	return strings.Compare(fmt.Sprintf("%#v", a.Interface()), fmt.Sprintf("%#v", b.Interface()))
+	return compareSameTypeKeys(a, b)
 }
 
 // dynamicMapKey returns the value an interface-typed key holds, or the invalid
@@ -246,6 +276,11 @@ func mapKeyTypeName(k reflect.Value) string {
 }
 
 // compareSameTypeKeys compares two keys of the same dynamic type by value.
+// compareSameTypeKeys compares two keys of the same type by value: numbers
+// numerically, strings and booleans by value, pointers, channels and unsafe
+// pointers by the address they hold, interfaces by compareMapKeys, and structs
+// and arrays field by field and element by element, unexported fields
+// included. Those are all the kinds a map key can have.
 func compareSameTypeKeys(a, b reflect.Value) int {
 	switch a.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -269,8 +304,24 @@ func compareSameTypeKeys(a, b reflect.Value) int {
 			return -1
 		}
 		return 1
+	case reflect.Pointer, reflect.Chan, reflect.UnsafePointer:
+		return cmp.Compare(a.Pointer(), b.Pointer())
+	case reflect.Interface:
+		return compareMapKeys(a, b)
+	case reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			if c := compareSameTypeKeys(a.Field(i), b.Field(i)); c != 0 {
+				return c
+			}
+		}
+	case reflect.Array:
+		for i := 0; i < a.Len(); i++ {
+			if c := compareSameTypeKeys(a.Index(i), b.Index(i)); c != 0 {
+				return c
+			}
+		}
 	}
-	return strings.Compare(fmt.Sprintf("%v", a.Interface()), fmt.Sprintf("%v", b.Interface()))
+	return 0
 }
 
 // compareFloats orders floats numerically, NaNs first, and NaNs among
@@ -507,7 +558,7 @@ func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, pat
 		// secret-resolution.md, "The boundary: requiredness only for a leaf
 		// the walk reaches").
 		if !v.IsNil() {
-			p.processValue(ctx, v.Elem(), path, result, depth+1)
+			p.processValue(ctx, v.Elem(), path.byReference(), result, depth+1)
 		}
 	case reflect.Slice:
 		p.processSlice(ctx, v, path, result, depth)
@@ -517,7 +568,7 @@ func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, pat
 		p.processString(ctx, v, path, result)
 	case reflect.Interface:
 		if !v.IsNil() {
-			p.processInterface(ctx, v, path, result, depth)
+			p.processInterface(ctx, v, path.byReference(), result, depth)
 		}
 	}
 }
@@ -672,7 +723,10 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 			if !writable {
 				// Walked as it is: its fields cannot be set, so the walk
 				// reports what it cannot write instead of resolving into a
-				// copy that could never be stored back.
+				// copy that could never be stored back. The path carries the
+				// condition, so a string field holding a reference fails as
+				// unwritable, exactly as a string value under this key does.
+				keyPath.unwritable = true
 				p.processValue(ctx, val, keyPath, result, depth+1)
 				continue
 			}
@@ -774,11 +828,17 @@ func recordProtectedAggregates(path walkPath, err error, result *ProcessResult) 
 
 // processString resolves a settable string field in place when it contains a
 // known-scheme secret URI. A non-settable string holding one is left alone and
-// reported as a ReferenceSkipped outcome only. Under
+// reported as a ReferenceSkipped outcome only, unless it sits inside the value
+// of a map entry that cannot be written back: that one is reported by
+// recordUnwritableString and fails closed. Under
 // WithNoPlaintextStrings the field is recorded and left untouched instead.
 func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult) {
 	raw := v.String()
 	if raw == "" || !p.registry.IsSecretURI(raw) {
+		return
+	}
+	if !v.CanSet() && path.unwritable {
+		p.recordUnwritableString(path, result)
 		return
 	}
 	if !v.CanSet() {
@@ -810,6 +870,24 @@ func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, pa
 	v.SetString(plain)
 	result.Resolved++
 	result.addOutcome(path, ReferenceResolved, nil)
+}
+
+// recordUnwritableString reports a string holding a reference inside the value
+// of a map entry that cannot be written back, as processMap reports a string
+// value under such a key: under WithNoPlaintextStrings it is skipped and
+// recorded in PlaintextSkipped, and otherwise it is not fetched and fails as an
+// *UnwritableTargetError. Either way it lands in Unresolved, so WithFailClosed
+// refuses the config.
+func (p *ConfigProcessor) recordUnwritableString(path walkPath, result *ProcessResult) {
+	result.Unresolved = append(result.Unresolved, path.full)
+	if p.noPlaintextStrings {
+		result.PlaintextSkipped = append(result.PlaintextSkipped, path.full)
+		result.addOutcome(path, ReferenceSkipped, nil)
+		return
+	}
+	err := &UnwritableTargetError{Path: path.full}
+	result.Errors = append(result.Errors, err)
+	result.addOutcome(path, ReferenceFailed, err)
 }
 
 // readResolved reads a resolved plain-string value out of its sealed form and
