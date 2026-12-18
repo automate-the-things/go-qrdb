@@ -67,6 +67,37 @@ func TestStart_RefusesMethodRuleOnItsMiddleware(t *testing.T) {
 	policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 }
 
+// TestStart_FreezesMethodRulesWhenItServes: a Start that passes the check --
+// its middleware declares no method rule -- serves and freezes the rules
+// too, as the refused Start above does: a RegisterMethod on the registry
+// after a successful Start panics, so no rule joins after the check and is
+// then ignored by every call (#2632).
+func TestStart_FreezesMethodRulesWhenItServes(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
+		WithTLS(testTLSConfig(t)), WithAuthMiddleware(mw))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+	conn, err := net.DialTimeout("tcp", srv.Addr(), 10*time.Second)
+	if err != nil {
+		t.Fatalf("dial the started server: %v", err)
+	}
+	_ = conn.Close()
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("RegisterMethod after a successful Start did not panic: the rules were not frozen")
+		}
+		if got := policies.MethodEntries(); len(got) != 0 {
+			t.Fatalf("method rules after the panicking RegisterMethod = %v, want none", got)
+		}
+	}()
+	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+}
+
 // TestMethodRuleRefusal_ReleasesTheServersListener: the refusal the node runs
 // through internal/mcpstart on the MCP server it built, before any listener
 // opens, names the rule and the MCP listener and releases the listener the
