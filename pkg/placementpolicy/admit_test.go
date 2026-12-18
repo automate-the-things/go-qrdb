@@ -268,7 +268,6 @@ func TestAdmit_StoredPolicyVerified(t *testing.T) {
 	}
 }
 
-
 // TestAdmit_BookPolicies pins that the replicated Book feeds the evaluator
 // through Book.Policies: a policy claimed in the book decides admission, a
 // record changed in the store after it was claimed refuses every node as
@@ -322,6 +321,33 @@ func TestAdmit_BookPolicies(t *testing.T) {
 	var store *StoreError
 	if !errors.As(r, &store) || !errors.Is(r, down) {
 		t.Fatalf("refusal %v does not carry *StoreError wrapping the store's error", r)
+	}
+}
+
+// TestAdmit_AdmissionRefusesUnderOptionalAttestationPolicy pins that a
+// configured NodeAdmission refuses a node for a tenant whose policy admits it
+// and does not set RequireAttestation: the policy narrows the serving set and
+// never overrides the seam (#2688).
+func TestAdmit_AdmissionRefusesUnderOptionalAttestationPolicy(t *testing.T) {
+	ctx := context.Background()
+	member := Member{Identity: "spki:a"}
+	attrs := &attributeMap{attrs: map[string]map[string]string{"spki:a": {"region": "eu"}}}
+	for name, src := range map[string]policyMap{
+		"named set": acmePolicy(Policy{Nodes: []string{"spki:a"}}),
+		"selector":  acmePolicy(Policy{Selector: map[string]string{"region": "eu"}}),
+	} {
+		if src.policies["acme"].RequireAttestation {
+			t.Fatalf("%s: policy requires attestation", name)
+		}
+		refusing := &admitSet{}
+		r := wantRefused(t, evaluator(src, attrs, refusing).Admit(ctx, "acme", member), "spki:a", ReasonAdmissionRefused)
+		if refusing.asked != 1 || r.Err == nil {
+			t.Fatalf("%s: NodeAdmission asked %d times, refusal %v; want asked once and its error carried", name, refusing.asked, r)
+		}
+		admitting := &admitSet{admitted: map[string]bool{"spki:a": true}}
+		if err := evaluator(src, attrs, admitting).Admit(ctx, "acme", member); err != nil {
+			t.Fatalf("%s: Admit(policy and seam admit) = %v", name, err)
+		}
 	}
 }
 
