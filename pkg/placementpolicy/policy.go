@@ -42,6 +42,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
@@ -285,6 +286,43 @@ func Verify(p Policy, t Trust) error {
 	var refused *barrierinit.SignerError
 	if errors.As(err, &refused) {
 		return p.refuse(refused.Reason, refused.Err)
+	}
+	return err
+}
+
+// verifyNew is the check a policy that verified (Verify) must also pass
+// before Book.Claim or Book.Advance writes it as a new record: a certified
+// policy's signer certificate must be valid, and chain to t's anchors, at the
+// trusted acceptance time -- t.At, or now when it is zero -- at full
+// precision, so a certificate is refused from the first instant after its
+// NotAfter. IssuedAt is the signer's own claim, so it cannot prove a
+// certificate that has since expired was valid when the signature was made.
+// A record already accepted keeps verifying at its issue time (Verify): the
+// chain is judged once, on write, and a retry of the stored policy is
+// acknowledged without it (storedMatch).
+func verifyNew(p Policy, t Trust) error {
+	if len(p.SignerCertificate) == 0 {
+		// A first admin's epoch 1 carries no certificate to expire.
+		return nil
+	}
+	at := t.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	// The signature verified at the issue time; judging the same signer at
+	// the acceptance instant checks the certificate's validity and chain then.
+	err := barrierinit.CheckSigner(barrierinit.Signed{
+		Epoch:       p.Epoch,
+		IssuedAt:    p.IssuedAt,
+		At:          at,
+		SPKI:        p.SignerSPKI,
+		Certificate: p.SignerCertificate,
+		Message:     p.Message(),
+		Signature:   p.Signature,
+	}, t.Anchors)
+	var refused *barrierinit.SignerError
+	if errors.As(err, &refused) {
+		return p.refuse(ReasonCertificateNotValidNow, err)
 	}
 	return err
 }
