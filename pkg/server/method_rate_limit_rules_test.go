@@ -387,10 +387,14 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefusedBeforeAnyListener(t *testing.
 		_ = conn.Close()
 		t.Fatalf("the refused Start bound the REST port %s", addr)
 	}
-	// The socket the options supplied is released, not left bound.
-	if _, acceptErr := mcpLn.Accept(); !errors.Is(acceptErr, net.ErrClosed) {
-		t.Fatalf("Accept on the MCP option's listener = %v, want net.ErrClosed", acceptErr)
+	// The socket the options supplied is released, not left bound: its
+	// address rebinds at once (a rebind, not Accept, so a leak fails the test
+	// instead of blocking it).
+	rebound, rebindErr := net.Listen("tcp", mcpLn.Addr().String())
+	if rebindErr != nil {
+		t.Fatalf("the refused Start left the MCP option's listener on %s open: %v", mcpLn.Addr(), rebindErr)
 	}
+	_ = rebound.Close()
 }
 
 // TestStart_MCPServerOptionsRunOnce: the node builds its MCP server once per

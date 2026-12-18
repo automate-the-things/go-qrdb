@@ -135,42 +135,79 @@ func TestMCPAddr_EmptyUntilListenerBound(t *testing.T) {
 }
 
 // TestStart_SecondStartKeepsServingMCP: a second Start on a running server
-// with MCP leaves the MCP server the first Start serves in place -- MCPAddr
-// unchanged and the first listener still accepting -- so Stop closes that
-// listener. The MCP pre-build runs before REST, so a second Start that then
-// fails at REST, on the port the first Start holds, has already passed it:
-// it neither replaces nor discards an MCP server that is already serving
-// (#2632). (Failing at REST keeps the second Start from also starting the
-// background schedulers again, which Stop could then not stop.)
+// whose MCP listener was handed over (WithMCPListener), with REST on the port
+// the first Start holds, returns before it builds or opens anything: MCPAddr
+// is unchanged, and the handed-over MCP listener still accepts -- the
+// failed-start cleanup, which closes every pre-bound socket, never ran
+// (#2632).
 func TestStart_SecondStartKeepsServingMCP(t *testing.T) {
 	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
-	cfg.MCP.Port = 0
+	mcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpLn.Close() })
+
+	srv := New(cfg, newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA), WithMCPListener(mcpLn))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { stopWithin(t, srv, 30*time.Second) })
+	addr := srv.MCPAddr()
+
+	if err := srv.Start(); err != nil {
+		t.Fatalf("second Start on a server whose MCP server serves = %v, want nil", err)
+	}
+	if addrAfter := srv.MCPAddr(); addrAfter != addr {
+		t.Fatalf("MCPAddr after the second Start = %q, want %q", addrAfter, addr)
+	}
+	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	if err != nil {
+		t.Fatalf("dial the handed-over MCP listener after the second Start: %v", err)
+	}
+	_ = conn.Close()
+}
+
+// TestStart_TwiceThenStopReturns: two Starts on an MCP-only server on a
+// fixed port, then Stop, which returns: the second Start launched no
+// background work (modules, schedulers) beyond Stop's reach, and Stop
+// releases the MCP port (#2632).
+func TestStart_TwiceThenStopReturns(t *testing.T) {
+	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+	free := takePort(t, cfg.Server.Host, 0)
+	cfg.MCP.Port = free.Addr().(*net.TCPAddr).Port
+	_ = free.Close()
 
 	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	addr := srv.MCPAddr()
-	secondErr := srv.Start()
-	addrAfter := srv.MCPAddr()
-	conn, dialErr := net.DialTimeout("tcp", addr, 10*time.Second)
-	if dialErr == nil {
-		_ = conn.Close()
+	if err := srv.Start(); err != nil {
+		srv.Stop()
+		t.Fatalf("second Start = %v, want nil", err)
 	}
-	srv.Stop()
+	stopWithin(t, srv, 30*time.Second)
 
-	if secondErr == nil {
-		t.Fatal("second Start succeeded with the REST port the first Start holds")
-	}
-	if addrAfter != addr {
-		t.Fatalf("MCPAddr after the second Start = %q, want %q", addrAfter, addr)
-	}
-	if dialErr != nil {
-		t.Fatalf("dial the first MCP listener after the second Start: %v", dialErr)
-	}
+	addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.MCP.Port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		t.Fatalf("Stop left the first MCP listener on %s open: %v", addr, err)
+		t.Fatalf("Stop left the MCP listener on %s open: %v", addr, err)
 	}
 	_ = ln.Close()
+}
+
+// stopWithin fails the test unless srv.Stop returns within d.
+func stopWithin(t *testing.T, srv *Server, d time.Duration) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		srv.Stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("Stop did not return within %v", d)
+	}
 }

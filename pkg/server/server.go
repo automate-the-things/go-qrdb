@@ -200,8 +200,8 @@ type Server struct {
 	// never advertises an address nothing listens on (#2632).
 	mcpBuilt *mcpapi.Server
 	// mcpServing is set once startMCP has started mcpSrv and cleared by
-	// stopMCP. A Start while it is set neither rebuilds nor rolls back that
-	// MCP server, so it stays the one MCPAddr reports and Stop stops (#2632).
+	// stopMCP. A Start while it is set returns at once (Start), so that MCP
+	// server stays the one MCPAddr reports and Stop stops (#2632).
 	mcpServing  bool
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
@@ -2026,6 +2026,15 @@ func (s *Server) ensureUserAuthFactorService() error {
 // fails to start, all previously started servers are rolled back and the
 // error is returned.
 func (s *Server) Start() error {
+	// An MCP server a previous Start serves is left as it is: this Start
+	// returns before it builds, opens or launches anything, and before the
+	// failed-start cleanup below, which would close the pre-bound sockets
+	// that server holds. Building again would replace it, so MCPAddr and
+	// Stop would no longer reach it, and the background work start launches
+	// again would be beyond Stop's reach (#2632).
+	if s.mcpServing {
+		return nil
+	}
 	if err := s.start(); err != nil {
 		// A server that refuses to serve does not hand its pre-bound
 		// sockets back half-used: they are closed, as a caller that gave
@@ -2094,16 +2103,8 @@ func (s *Server) start() error {
 	// listener opens; startMCP below starts this same server (#2632). Until
 	// its listener is bound it is held apart from mcpSrv, so MCPAddr
 	// advertises no MCP address before then, and a failure before it serves
-	// drops it (discardMCP). An MCP server a previous Start serves is
-	// neither rebuilt nor rolled back by this one: it stays the one MCPAddr
-	// reports and Stop stops (#2632).
-	startsMCP := s.config.Protocols.MCP && !s.mcpServing
-	stopOwnMCP := func() {
-		if startsMCP {
-			s.stopMCP()
-		}
-	}
-	if startsMCP {
+	// drops it (discardMCP).
+	if s.config.Protocols.MCP {
 		if err := s.buildMCP(); err != nil {
 			return err
 		}
@@ -2142,7 +2143,7 @@ func (s *Server) start() error {
 		}
 	}
 
-	if startsMCP {
+	if s.config.Protocols.MCP {
 		if err := s.startMCP(); err != nil {
 			s.discardMCP()
 			s.stopUnix()
@@ -2159,7 +2160,7 @@ func (s *Server) start() error {
 	// unauthenticated surface.
 	if s.config.Protocols.MySQL && startMySQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startMySQLFn(s); err != nil {
-			stopOwnMCP()
+			s.stopMCP()
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2171,7 +2172,7 @@ func (s *Server) start() error {
 	if s.config.Protocols.PostgreSQL && startPgSQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startPgSQLFn(s); err != nil {
 			s.stopMySQL()
-			stopOwnMCP()
+			s.stopMCP()
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2187,7 +2188,7 @@ func (s *Server) start() error {
 		s.stopModules()
 		s.stopPgSQL()
 		s.stopMySQL()
-		stopOwnMCP()
+		s.stopMCP()
 		s.stopUnix()
 		s.stopQUIC()
 		s.stopGRPC()

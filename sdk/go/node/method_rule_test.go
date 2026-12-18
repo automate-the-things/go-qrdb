@@ -143,6 +143,59 @@ func TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin(t *testing.T) {
 	_ = ln.Close()
 }
 
+// TestNewClusteredNode_SealDisabledRefusesMethodRuleBeforeRaftHost: a
+// clustered node with sealing and authentication off builds its Raft host in
+// the constructor, and refuses a method rule before that host binds its
+// transport. The members name a second replica, which is never started, so
+// the host would bind its port (one member builds it without a transport);
+// that port is held here, so a constructor that reached the host would fail
+// on the bind, or wait for the peer, instead of reporting the refusal
+// (#2632).
+func TestNewClusteredNode_SealDisabledRefusesMethodRuleBeforeRaftHost(t *testing.T) {
+	ca := newOperatorCA(t)
+	raftPorts, err := qrdbdharness.ReserveUDPPorts(2)
+	require.NoError(t, err)
+	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPorts[0])
+	peerAddr := fmt.Sprintf("127.0.0.1:%d", raftPorts[1])
+	certPEM, keyPEM := ca.nodeIdentity(t, raftAddr)
+	peerCertPEM, _ := ca.nodeIdentity(t, peerAddr)
+	peerIdentity, err := MemberIdentityFromPEM(peerCertPEM)
+	require.NoError(t, err)
+
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+	cfg.Seal.Enabled = false
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Raft.ReplicaID = 1
+	cfg.Raft.RaftAddress = raftAddr
+	cfg.Raft.ListenAddress = raftAddr
+	cfg.Raft.MemberIdentities = "2=" + peerIdentity
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendPebble)}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+
+	const rule = "/acme.widgets.v1.WidgetService/GetWidget"
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(rule, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	raftHeld, err := net.ListenPacket("udp", raftAddr)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raftHeld.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	n, err := NewClusteredNode(ctx, cfg, map[uint64]string{1: raftAddr, 2: peerAddr}, nil,
+		WithRaftMTLS(&RaftMTLSConfig{CACert: ca.certPEM, Cert: certPEM, Key: keyPEM}),
+		WithRateLimitPolicies(policies))
+	if n != nil {
+		t.Cleanup(func() { _ = n.Close() })
+	}
+	var e *UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "NewClusteredNode = %T(%v), want *UnenforcedMethodRuleError", err, err)
+	require.Equal(t, rule, e.Method)
+	require.Empty(t, e.Transport, "with authentication off no listener enforces a method rule")
+	require.Nil(t, n)
+}
+
 // TestServeSealedWindow_RefusesMethodRuleBeforeListening: a rule an embedder
 // registers on a sealed node, after the node was built and before its
 // sealed-window listener starts, is refused with authentication off before
