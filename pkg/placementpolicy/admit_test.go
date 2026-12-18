@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -264,6 +265,63 @@ func TestAdmit_StoredPolicyVerified(t *testing.T) {
 	// The untouched record admits its node.
 	if err := evaluator(good, nil, admitAll).Admit(ctx, "acme", Member{Identity: "spki:a"}); err != nil {
 		t.Fatalf("Admit(verified policy) = %v", err)
+	}
+}
+
+
+// TestAdmit_BookPolicies pins that the replicated Book feeds the evaluator
+// through Book.Policies: a policy claimed in the book decides admission, a
+// record changed in the store after it was claimed refuses every node as
+// unverified, and a record that cannot be read refuses with the book's typed
+// error (#2688).
+func TestAdmit_BookPolicies(t *testing.T) {
+	ctx := context.Background()
+	trustSrc := policyMap{trust: acmeTrust()}
+	claimed := acmePolicy(Policy{Nodes: []string{"spki:a"}}).policies["acme"]
+	kv := newMemKV()
+	book := NewBook(kv, nil)
+	if err := book.Claim(ctx, claimed, acmeTrust()); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	e := NewEvaluator(book.Policies(), trustSrc, nil, nil)
+
+	if err := e.Admit(ctx, "acme", Member{Identity: "spki:a"}); err != nil {
+		t.Fatalf("Admit(node in the stored set) = %v", err)
+	}
+	wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", ReasonNotInSet)
+	if err := e.Admit(ctx, "globex", Member{Identity: "spki:z"}); err != nil {
+		t.Fatalf("Admit(tenant with no stored policy) = %v", err)
+	}
+
+	// The record is widened in the store after it was claimed.
+	tampered := claimed
+	tampered.Nodes = []string{"spki:a", "spki:z"}
+	raw, err := json.Marshal(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv.m[Prefix+"acme"] = raw
+	r := wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", ReasonPolicyUnverified)
+	var pe *PolicyError
+	if !errors.As(r, &pe) || pe.Reason != barrierinit.ReasonBadSignature {
+		t.Fatalf("refusal %v, want policy reason %q", r, barrierinit.ReasonBadSignature)
+	}
+
+	// A record that is not a policy.
+	kv.m[Prefix+"acme"] = []byte("{")
+	r = wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnreadable)
+	var bad *CorruptRecordError
+	if !errors.As(r, &bad) {
+		t.Fatalf("refusal %v does not carry *CorruptRecordError", r)
+	}
+
+	// The store cannot be read.
+	down := errors.New("system shard unavailable")
+	broken := NewBook(&faultKV{memKV: newMemKV(), getErr: down}, nil)
+	r = wantRefused(t, NewEvaluator(broken.Policies(), trustSrc, nil, nil).Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnreadable)
+	var store *StoreError
+	if !errors.As(r, &store) || !errors.Is(r, down) {
+		t.Fatalf("refusal %v does not carry *StoreError wrapping the store's error", r)
 	}
 }
 

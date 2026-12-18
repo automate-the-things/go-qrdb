@@ -42,12 +42,29 @@ type NodeAdmission interface {
 	AdmitNode(ctx context.Context, tenantID, identity string) error
 }
 
-// PolicySource returns a tenant's current policy; *Book is one. What it
-// returns is a stored record, not yet trusted: the Evaluator verifies it
-// against the tenant's TrustSource before using it.
+// PolicySource returns a tenant's current policy; Book.Policies is the
+// replicated book's. What it returns is a stored record, not yet trusted: the
+// Evaluator verifies it against the tenant's TrustSource before using it.
 type PolicySource interface {
 	// Current returns tenant's policy and true, or false when it has none.
 	Current(ctx context.Context, tenant string) (Policy, bool, error)
+}
+
+// Policies returns the PolicySource over b's records, the one NewEvaluator
+// takes. Its Current reads the tenant's stored record and returns it
+// unverified -- the Evaluator verifies it against its TrustSource, as
+// Book.Current does against a Trust -- and a record that cannot be read or is
+// not the tenant's policy is its typed error (*StoreError,
+// *CorruptRecordError), which the Evaluator refuses with
+// ReasonPolicyUnreadable.
+func (b *Book) Policies() PolicySource { return bookPolicies{b} }
+
+// bookPolicies is Book.Policies.
+type bookPolicies struct{ book *Book }
+
+func (s bookPolicies) Current(ctx context.Context, tenant string) (Policy, bool, error) {
+	p, _, found, err := s.book.load(ctx, tenant)
+	return p, found, err
 }
 
 // TrustSource returns what a tenant's stored policy is verified against: the
