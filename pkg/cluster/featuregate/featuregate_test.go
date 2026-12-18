@@ -727,10 +727,10 @@ func TestSupported(t *testing.T) {
 	assert.Equal(t, wantNames, SupportedNames())
 }
 
-// TestSupported_ServingSetPlacementNotAdvertised pins that the record slice
-// of serving-set-placement does not advertise the feature: this build does not
-// enforce the policy, so the gate must never activate it on its account
-// (review findings #2603).
+// TestSupported_ServingSetPlacementNotAdvertised pins that this binary does not
+// advertise serving-set-placement while no placement or key path asks the
+// tenant's policy: the gate must not commit it, and so forbid a rollback,
+// before enforcement exists (review findings #2603, #2622).
 func TestSupported_ServingSetPlacementNotAdvertised(t *testing.T) {
 	assert.NotContains(t, Supported(), ServingSetPlacement)
 	assert.NotContains(t, SupportedNames(), string(ServingSetPlacement))
