@@ -268,7 +268,6 @@ func TestAdmit_StoredPolicyVerified(t *testing.T) {
 	}
 }
 
-
 // TestAdmit_OverTheBook pins that the Book is the evaluator's PolicySource: a
 // signed policy it holds admits its listed node and refuses another, a record
 // tampered with in the store refuses every node, and a tenant with no record
@@ -419,7 +418,6 @@ func TestAdmit_SeamErrorRefuses(t *testing.T) {
 		t.Fatalf("refusal %v does not carry the store's error", r)
 	}
 }
-
 
 // TestAdmit_AdmissionAnswersForEveryPolicy pins that a set NodeAdmission is
 // asked for a tenant whose policy names a set without RequireAttestation: a
