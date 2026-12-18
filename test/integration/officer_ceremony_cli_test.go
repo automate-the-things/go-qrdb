@@ -1027,14 +1027,19 @@ func TestCLI_RecoveryOfficerFlow_CLI_PerProtocol(t *testing.T) {
 		t.Run(proto.name, func(t *testing.T) {
 			t.Parallel()
 			workDir := t.TempDir()
-			node := startFreshSealedNode(t, "none", 0, 0)
+			// Recovery keys split the system barrier's root key, so the
+			// node runs a strategy that holds one: the none strategy holds
+			// no root key (go-quicraft v1.0.0-rc.2) and refuses to generate
+			// them. The passphrase strategy, like none, seals on a single
+			// caller.
+			node := startFreshSealedNode(t, "passphrase", 0, 0)
 			noAuth := node.noAuthFlagsFor(proto)
 			waitForBarrierReachable(t, node.cli, noAuth, 60*time.Second)
 
 			// `qrdb init` is the only system bootstrap (go-qrdb#548): it
-			// brings the system barrier up itself (strategy "none" here),
-			// so no separate barrier-init call precedes it.
-			node.initSystem(t, proto, "--barrier-strategy", "none")
+			// brings the system barrier up itself, so no separate
+			// barrier-init call precedes it.
+			node.initSystem(t, proto, "--barrier-strategy", "passphrase", "--passphrase", "recovery-flow-passphrase")
 			node.waitForFullBoot(t)
 			flags := node.flagsFor(proto)
 			ep := endpoint{serverURL: node.serverURLFor(proto), caFile: node.ca.CertPath}
@@ -1073,7 +1078,7 @@ func TestCLI_RecoveryOfficerFlow_CLI_PerProtocol(t *testing.T) {
 			}
 
 			// The recover op requires the barrier SEALED; this node's
-			// primary strategy is "none", so the single-caller seal
+			// primary strategy is "passphrase", so the single-caller seal
 			// applies.
 			if out, err := runQRDB(t, node.cli, flags, "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN)); err != nil {
 				t.Fatalf("[%s] barrier seal: %v\noutput: %s", proto.name, err, out)

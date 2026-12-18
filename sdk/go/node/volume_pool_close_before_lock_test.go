@@ -91,6 +91,23 @@ func (p *testLockableProvider) Open(ctx context.Context, spec volume.Spec) (volu
 	return v, nil
 }
 
+// fixedVolumeKeyProvider hands every pool the same non-zero test key. The
+// none strategy holds no root key (go-quicraft v1.0.0-rc.2), so the default
+// software provider has nothing to derive a VolumeKey from and leaves the
+// pool locked; a composer running Lockable pools under it brings its own
+// key custody, which is what this stand-in is.
+type fixedVolumeKeyProvider struct{}
+
+func (fixedVolumeKeyProvider) VolumeKey(context.Context, string, string, string) (volume.VolumeKey, error) {
+	var key volume.VolumeKey
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	return key, nil
+}
+
+var _ volume.KeyProvider = fixedVolumeKeyProvider{}
+
 // TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume is the
 // integration proof for security review item 4(a): sealing a real Node
 // with a real IsolationVolume tenant open on a Lockable pool actually
@@ -126,14 +143,16 @@ func TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume(t *testing.T)
 	n, err := NewStandaloneNode(ctx, cfg, nil,
 		WithTenantIsolation(),
 		WithDefaultTenantEntitlements(volumeEntitlements()),
-		WithVolumeProvider(provider))
+		WithVolumeProvider(provider),
+		WithVolumeKeyProvider(fixedVolumeKeyProvider{}))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	require.False(t, n.IsSealed(), "none-strategy node must boot unsealed")
 	require.NotNil(t, provider.vol, "Open must have run against the configured pool during boot")
 
 	// Boot's own unlockAll already ran against the tracked Lockable volume:
-	// a none-strategy barrier auto-unseals during NewStandaloneNode.
+	// a none-strategy barrier auto-unseals during NewStandaloneNode, and the
+	// node's own key provider hands the pool its key.
 	unlocks, locks := provider.vol.counts()
 	require.Equal(t, 1, unlocks, "boot must unlock the tracked Lockable volume exactly once")
 	require.Zero(t, locks, "the volume must not be locked before Seal")
