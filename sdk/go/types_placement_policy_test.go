@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -49,8 +51,8 @@ func TestPlacementPolicy_SignVerifyParseThroughTheSDK(t *testing.T) {
 	if p.Algorithm != PlacementPolicyECDSASHA256 {
 		t.Fatalf("Algorithm = %q, want %q", p.Algorithm, PlacementPolicyECDSASHA256)
 	}
-	trust := PlacementPolicyTrust{
-		Anchors:    PlacementPolicyAnchors{FirstAdmin: thumb, At: now},
+	trust := placementpolicy.Trust{
+		Anchors:    barrierinit.Anchors{FirstAdmin: thumb, At: now},
 		Algorithms: DefaultPlacementPolicyAlgorithms(),
 	}
 	if err := VerifyPlacementPolicy(p, trust); err != nil {
