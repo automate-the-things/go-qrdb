@@ -3499,33 +3499,14 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 				return RescopeConflictResult(name), nil, nil
 			}
 		}
-	}
-	// A unique value-ordered create of the revised form is refused when the
-	// records its backfill reads -- the apply batch, so records earlier
-	// entries of the same batch staged count -- already hold two equal values
-	// in its scope. The check runs before the existing index leaves the
-	// apply view and before anything is staged, so the refusal leaves the
-	// index, its entries and its catalog record as they were (go-qrdb#2675,
-	// go-qrdb#2676).
-	if opts.KeyOrderRecord && opts.KeyOrder && opts.Unique && valueType != index.IndexValueTypeNumeric {
-		finalScope := ComposeIndexScope(name, opts.KeyPrefix)
-		check := NewUniqueScopeCheck(fieldName, finalScope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
-		start, end := backfillRange(finalScope)
-		conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
-			kvs, _, _, err := store.RangeInBatch(batch, start, end)
-			return kvs, err
-		})
-		if err != nil {
+		if refusal, refused, err := revisedUniqueDuplicates(store, batch, name, fieldName, valueType, opts); err != nil || refused {
 			e.indexMu.Unlock()
-			return sm.Result{}, nil, err
+			return refusal, nil, err
 		}
-		if conflict {
-			e.indexMu.Unlock()
-			return sm.Result{Data: indexdef.UniqueConflict(name)}, nil, nil
-		}
-	}
-	if exists {
 		e.unpublishIndex(name, existing)
+	} else if refusal, refused, err := revisedUniqueDuplicates(store, batch, name, fieldName, valueType, opts); err != nil || refused {
+		e.indexMu.Unlock()
+		return refusal, nil, err
 	}
 	if redefined {
 		rebuilt, err := indexdef.Record(name, fieldName, opts)
@@ -3699,13 +3680,46 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 // backfillStrictPutHook, when set, runs before each insert of
 // backfillIndexInBatchStrict and fails it with the error it returns. It is
 // nil outside tests, which use it to inject a storage failure.
+// revisedUniqueDuplicates refuses a unique value-ordered text create of the
+// revised form -- the create backfillIndexInBatchStrict builds -- when the
+// records in its scope, read through the apply batch the backfill reads,
+// hold a value twice (go-qrdb#2677). The create's index is unique, so a
+// backfill that skipped the second record would commit a unique index that
+// does not index a record in its scope, with its catalog record. The
+// refusal is an application conflict, answered before the existing index
+// leaves the apply view or anything is cleared, so the create writes
+// neither index entries nor a catalog record and the Update commits the
+// other entries. Any other create reports false and applies as before.
+func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
+	strict := (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
+	if !strict || !opts.Unique {
+		return sm.Result{}, false, nil
+	}
+	scope := ComposeIndexScope(name, opts.KeyPrefix)
+	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+	start, end := backfillRange(scope)
+	conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
+		kvs, _, _, err := store.RangeInBatch(batch, start, end)
+		return kvs, err
+	})
+	if err != nil {
+		return sm.Result{}, false, err
+	}
+	if !conflict {
+		return sm.Result{}, false, nil
+	}
+	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
+}
+
 var backfillStrictPutHook func(key []byte) error
 
 // backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
 // create of the revised form: a scan failure and an insert failure are
 // returned rather than logged, so the create fails and its batch does not
-// commit. A unique violation between existing records is not a storage
-// failure; it is logged and the entry skipped, as BackfillIndexInBatch does.
+// commit. A unique create whose records hold a value twice is refused
+// before it reaches here (revisedUniqueDuplicates); a unique violation the
+// backfill still meets is not a storage failure, and is logged and the
+// entry skipped, as BackfillIndexInBatch does.
 func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
 	PutBatch(storage.Batch, []byte, []byte) error
 }, fieldName string, scope []byte) error {
