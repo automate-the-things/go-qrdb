@@ -1097,7 +1097,12 @@ func (t *Transport) decodeErrorResponse(method string, resp *http.Response) erro
 
 	var msg string
 	var errResp transport.ErrorResponse
-	if json.Unmarshal(body, &errResp) == nil && errResp.Error != "" {
+	if json.Unmarshal(body, &errResp) != nil {
+		// A body that fails to decode may still have filled some fields
+		// (a Code before a Domain of the wrong type): none of them is read.
+		errResp = transport.ErrorResponse{}
+	}
+	if errResp.Error != "" {
 		msg = errResp.Error
 	} else if msg = strings.TrimSpace(string(body)); msg == "" {
 		msg = resp.Status

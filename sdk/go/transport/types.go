@@ -412,7 +412,8 @@ type ErrorResponse struct {
 }
 
 // IsRefusal reports whether Code and Metadata are qrdb's structured
-// refusal: the body names no domain, or names RefusalDomain.
+// refusal: the body carries a Code, and names no domain or names
+// RefusalDomain. A body with only an error message is no refusal.
 func (e *ErrorResponse) IsRefusal() bool {
-	return e.Domain == "" || e.Domain == RefusalDomain
+	return e.Code != "" && (e.Domain == "" || e.Domain == RefusalDomain)
 }

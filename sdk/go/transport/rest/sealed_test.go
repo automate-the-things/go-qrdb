@@ -87,6 +87,9 @@ func TestRequest_ForeignDomainCodeIsNotQrdbs(t *testing.T) {
 		"foreign SEALED":                  {`{"error":"vault sealed","code":"SEALED","domain":"example.com"}`, false, ""},
 		"foreign BARRIER_NOT_INITIALIZED": {`{"error":"not mine","code":"BARRIER_NOT_INITIALIZED","domain":"example.com"}`, false, ""},
 		"SEALED, no domain":               {`{"error":"barrier sealed","code":"SEALED"}`, true, ""},
+		// A Domain that fails to decode leaves the Code decoded beside
+		// it unread: the body is no refusal at all (review finding P1).
+		"SEALED, domain undecodable": {`{"error":"x","code":"SEALED","domain":7}`, false, ""},
 		"qrdb BARRIER_NOT_INITIALIZED": {`{"error":"no root key","code":"BARRIER_NOT_INITIALIZED","domain":"` + transport.RefusalDomain + `"}`,
 			false, transport.ReasonBarrierNotInitialized},
 	} {
