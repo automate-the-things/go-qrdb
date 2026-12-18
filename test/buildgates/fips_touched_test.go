@@ -46,6 +46,10 @@ const (
 	// fipsTouchedQuoted is a file of pkg/credentials whose path git prints
 	// quoted, with escapes, under its default core.quotePath.
 	fipsTouchedQuoted = "pkg/credentials/fips \"touched\" \u00e9.go"
+	// fipsTouchedFixture is a testdata fixture whose directory and name hold
+	// bytes git quotes and escapes in line-based output: a double quote, a
+	// backslash, a tab, a newline and a non-ASCII byte (#2679).
+	fipsTouchedFixture = "pkg/server/testdata/fips \"q\" \\ \u00e9/fix\tture\n.json"
 )
 
 // fipsTouchedMake runs make -s with args in the repository root, without the
@@ -185,6 +189,10 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		// non-ASCII byte in the name, added to a package and then moved out.
 		[]string{fipsTouchedQuoted},
 		[]string{fipsTouchedQuoted + "=>notes/" + filepath.Base(fipsTouchedQuoted)},
+		// A testdata fixture git must quote, added to a split package and then
+		// moved out to a directory no shard runs.
+		[]string{fipsTouchedFixture},
+		[]string{fipsTouchedFixture + "=>notes/" + filepath.Base(fipsTouchedFixture)},
 	)
 	out, errOut, code := fipsTouchedMake(t, "print-fips-packages")
 	if code != 0 {
@@ -215,6 +223,8 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		{"move out of pkg/credentials", c[4], c[5], fipsPackageLines(all, localModule+"/pkg/credentials")},
 		{"quoted path into pkg/credentials", c[5], c[6], fipsPackageLines(all, localModule+"/pkg/credentials")},
 		{"quoted path out of pkg/credentials", c[6], c[7], fipsPackageLines(all, localModule+"/pkg/credentials")},
+		{"quoted fixture into pkg/server testdata", c[7], c[8], split(localModule + "/pkg/server")},
+		{"quoted fixture out of pkg/server testdata", c[8], c[9], split(localModule + "/pkg/server")},
 		{"empty range", c[5], c[5], nil},
 	}
 	for _, tc := range cases {
