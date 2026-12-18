@@ -277,7 +277,6 @@ func TestLifecycle_ManualStrategyUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrStrategyNotSupported)
 }
 
-
 // TestLifecycle_StrategyCheckedBeforeGate pins the order the credentials
 // row of docs/SPEC.md states (#2657): a lifecycle mutation checks the
 // strategy before the activation gate, so a non-barrier store answers
