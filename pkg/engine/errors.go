@@ -32,6 +32,25 @@ func (e *UnsupportedOperationError) Capability() string {
 	return "opcode 0x" + hexByte(e.Op)
 }
 
+// KeyOrderRecordUnsupportedError refuses a text index create of the revised
+// form (protocol.IndexCreateOptions.KeyOrderRecord) on an engine that
+// records no index definition and stages no apply batch (KVEngine): it
+// cannot give the create the catalog record and the atomic rebuild the form
+// promises (go-qrdb#2677). It is a capability refusal, answered in the
+// result, and the create changes nothing.
+type KeyOrderRecordUnsupportedError struct {
+	Name string
+}
+
+func (e *KeyOrderRecordUnsupportedError) Error() string {
+	return "engine: index " + e.Name + ": the revised key-order create needs an engine that records index definitions"
+}
+
+// Capability names the absent verb. See protocol.CapabilityError.
+func (e *KeyOrderRecordUnsupportedError) Capability() string {
+	return "index key-order record"
+}
+
 // UnsupportedOperationError is an absent capability, not a fault: an engine
 // that has no handler for an opcode must answer the proposer, not halt.
 var _ protocol.CapabilityError = (*UnsupportedOperationError)(nil)
