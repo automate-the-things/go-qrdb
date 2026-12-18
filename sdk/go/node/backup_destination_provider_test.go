@@ -151,9 +151,11 @@ func TestBackupDestination_StorageProviderRefused_Standalone(t *testing.T) {
 func TestBackupDestination_RegisteredProvider_Standalone(t *testing.T) {
 	ctx := context.Background()
 	provider := objstoretest.NewProvider(t)
+	// A standalone backup is always encrypted.
+	serverOpts := standaloneBackupKey(t)
 	cfg := newTenantIsolationConfig(t)
 	cfg.Backup.Destination = &qrdbconfig.ObjstoreConfig{Provider: provider.Name()}
-	n, err := NewStandaloneNode(ctx, cfg, nil)
+	n, err := NewStandaloneNode(ctx, cfg, serverOpts)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	require.Len(t, provider.Deliveries(), 1, "the node opens its backup destination once")
@@ -161,7 +163,8 @@ func TestBackupDestination_RegisteredProvider_Standalone(t *testing.T) {
 	info, err := n.Services().Backup.CreateBackup(ctx, service.BackupOptions{
 		Destination: "backup-destination-registered",
 		Compression: service.CompressionNone,
-		Encryption:  service.EncryptionNone,
+		Encryption:  service.EncryptionAES256,
+		KeyRef:      standaloneBackupKeyRef,
 	})
 	require.NoError(t, err)
 	verified, err := n.Services().Backup.VerifyBackup(ctx, info.ID)

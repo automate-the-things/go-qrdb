@@ -111,6 +111,12 @@ type BackupRequest struct {
 	// ShardIDs restricts the backup to the specified shards. An empty
 	// slice backs up all shards.
 	ShardIDs []uint64 `json:"shard_ids,omitempty"`
+
+	// Tenants and Databases select a standalone node's units by name. An
+	// empty slice selects every unit. Refused on a raft node, as ShardIDs
+	// is on a standalone one.
+	Tenants   []string `json:"tenants,omitempty"`
+	Databases []string `json:"databases,omitempty"`
 }
 
 // BackupInfo contains metadata about a completed or in-progress backup.
@@ -165,6 +171,12 @@ type RestoreRequest struct {
 	// TargetShards restricts the restore to the specified shards.
 	// An empty slice restores all shards in the backup.
 	TargetShards []uint64 `json:"target_shards,omitempty"`
+
+	// Tenants and Databases select the standalone units a selective
+	// restore imports. An empty slice imports every captured unit.
+	// Refused on a raft node, as TargetShards is on a standalone one.
+	Tenants   []string `json:"tenants,omitempty"`
+	Databases []string `json:"databases,omitempty"`
 
 	// ValidateFirst runs a verification check before restoring.
 	ValidateFirst bool `json:"validate_first,omitempty"`

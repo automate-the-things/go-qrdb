@@ -763,6 +763,23 @@ func (lr *Lessor) LeaseOf(key []byte) int64 {
 //
 // A table that fails to read or validate leaves the Lessor unchanged.
 func (lr *Lessor) Restore(r storage.Reader) error {
+	return lr.install(r, false)
+}
+
+// Reload takes up the lease table in storage after records were imported
+// into it beside live state (an online restore). Unlike Restore, a lease the
+// lessor already holds under the same grant keeps its deadline: the import
+// did not renew it, so it still expires when it would have. A lease the
+// import brought in starts its TTL now, and one the table no longer holds is
+// revoked, as Restore does.
+func (lr *Lessor) Reload(r storage.Reader) error {
+	return lr.install(r, true)
+}
+
+// install replaces the lessor's state with the lease table r holds. With
+// keepDeadlines, a live lease the table keeps with the same granted TTL keeps
+// its current expiry instead of restarting its TTL from now.
+func (lr *Lessor) install(r storage.Reader, keepDeadlines bool) error {
 	t, err := readTable(r)
 	if err != nil {
 		return err
@@ -786,6 +803,13 @@ func (lr *Lessor) Restore(r storage.Reader) error {
 		if l, ok := leases[id]; ok {
 			if old.revokec != nil {
 				l.revokec = old.revokec
+			}
+			if keepDeadlines {
+				old.mu.RLock()
+				if old.ttl == l.ttl {
+					l.expiry = old.expiry
+				}
+				old.mu.RUnlock()
 			}
 			continue
 		}

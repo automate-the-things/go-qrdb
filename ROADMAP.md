@@ -150,6 +150,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **feature-withdraw** — an operator withdraws a prepared, not yet activated cluster feature — [#2123](../../issues/2123), [#2124](../../issues/2124) — done
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559), [docs/credentials/](docs/credentials/) — done
 - **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — done
+- **cli-recovery-keys** — the CLI generates recovery keys (`qrdb barrier recovery generate`) and recovers a sealed barrier with them (`qrdb barrier recovery recover`) over the shipped shamir-custody operations, with the same permissions and audit events as the other transports — [#1777](../../issues/1777), [docs/shamir-custody/](docs/shamir-custody/) — done
 
 ## Now
 
@@ -164,11 +165,11 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance`; it never gates a release — [#1708](../../issues/1708) — in progress
+- **standalone-backup-restore** — backup and restore on a standalone node: per-tenant and system units under their own envelope keys, a full restore at boot before listeners and the audit trail open, online selective restore, typed refusal of a non-empty target or a Raft backup (owner approval 2026-11-28) — [#1777](../../issues/1777), [docs/backup-restore/standalone.md](docs/backup-restore/standalone.md) — in progress
 - **auth-factors** — the `Factor` framework, PIN custody — [#1809](../../issues/1809), [docs/auth-factors/](docs/auth-factors/) — in progress
 - **credential-store-backends** — the credential store keeps values through a registered backend that names its custody class, with one exported conformance suite (registry, custody record and suite landed in PR #2246; custody on every transport read remains); consumers go-xkms and go-quicbaas — [#2227](../../issues/2227), [docs/credentials/](docs/credentials/) — in progress
 
 ## Next
-
 
 ## Later
 

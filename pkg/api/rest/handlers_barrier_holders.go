@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -436,4 +437,132 @@ func (s *Server) handleTenantBarrierOfficerRevoke(w http.ResponseWriter, r *http
 		}
 		return holderwire.RoundTo(round), nil
 	})
+}
+
+// tenantRecoveryCall is tenantHolderCall on the tenant service's recovery
+// domain: a service without one refuses with ErrBarrierNotEnabled after the
+// same authorization.
+func (s *Server) tenantRecoveryCall(w http.ResponseWriter, r *http.Request, tenantID string, perm permission.Permission, body any, call func(ctx context.Context, rh tenant.TenantRecoveryHolderServicer) (any, error)) {
+	s.tenantHolderCall(w, r, tenantID, perm, body, func(ctx context.Context) (any, error) {
+		rh, err := tenant.RecoveryHolders(s.tenantSvc)
+		if err != nil {
+			return nil, err
+		}
+		return call(ctx, rh)
+	})
+}
+
+// handleTenantBarrierRecoveryOfficerRegister handles
+// POST /v1/tenants/{id}/barrier/recovery/officers.
+func (s *Server) handleTenantBarrierRecoveryOfficerRegister(w http.ResponseWriter, r *http.Request, id string) {
+	var req transport.TenantOfficerRegisterRequest
+	s.tenantRecoveryCall(w, r, id, permission.TenantBarrierOfficerRegister, &req, func(ctx context.Context, rh tenant.TenantRecoveryHolderServicer) (any, error) {
+		reg := service.HolderRegistration(ctx, holderwire.TenantRegisterFrom(&req))
+		result, err := rh.TenantBarrierRecoveryOfficerRegister(ctx, id, &reg)
+		if err != nil {
+			return nil, err
+		}
+		return holderwire.TenantRegisterTo(result), nil
+	})
+}
+
+// handleTenantBarrierRecoveryOfficerList handles
+// GET /v1/tenants/{id}/barrier/recovery/officers.
+func (s *Server) handleTenantBarrierRecoveryOfficerList(w http.ResponseWriter, r *http.Request, id string) {
+	s.tenantRecoveryCall(w, r, id, permission.TenantBarrierOfficerList, nil, func(ctx context.Context, rh tenant.TenantRecoveryHolderServicer) (any, error) {
+		officers, err := rh.TenantBarrierRecoveryOfficerList(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"officers": holderwire.StatusesTo(officers)}, nil
+	})
+}
+
+// handleTenantBarrierRecoveryShareClaimBegin handles
+// POST /v1/tenants/{id}/barrier/recovery/officers/{username}/claim/begin.
+func (s *Server) handleTenantBarrierRecoveryShareClaimBegin(w http.ResponseWriter, r *http.Request, id, username string) {
+	thumbprint, err := restCertThumbprint(r)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	s.tenantRecoveryCall(w, r, id, permission.IdentityGated, nil, func(ctx context.Context, rh tenant.TenantRecoveryHolderServicer) (any, error) {
+		challenge, err := rh.TenantBarrierRecoveryShareClaimBegin(ctx, id, username, thumbprint)
+		if err != nil {
+			return nil, err
+		}
+		return transport.ShareClaimBeginResponse{NonceHex: hex.EncodeToString(challenge.Nonce), ExpiresAt: challenge.ExpiresAt}, nil
+	})
+}
+
+// handleTenantBarrierRecoveryShareClaimComplete handles
+// POST /v1/tenants/{id}/barrier/recovery/officers/{username}/claim/complete.
+func (s *Server) handleTenantBarrierRecoveryShareClaimComplete(w http.ResponseWriter, r *http.Request, id, username string) {
+	thumbprint, err := restCertThumbprint(r)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	var req transport.ShareClaimCompleteRequest
+	s.tenantRecoveryCall(w, r, id, permission.IdentityGated, &req, func(ctx context.Context, rh tenant.TenantRecoveryHolderServicer) (any, error) {
+		result, err := rh.TenantBarrierRecoveryShareClaimComplete(ctx, id, username, req.NonceHex, req.Signature, thumbprint)
+		if err != nil {
+			return nil, err
+		}
+		return transport.ShareClaimCompleteResponse{ShareIndex: result.ShareIndex, Envelope: result.Envelope}, nil
+	})
+}
+
+// handleTenantBarrierRecoveryGenerate handles
+// POST /v1/tenants/{id}/barrier/recovery/generate. It takes the rekey
+// permission: it redistributes key custody.
+func (s *Server) handleTenantBarrierRecoveryGenerate(w http.ResponseWriter, r *http.Request, id string) {
+	var req transport.TenantRecoveryGenerateRequest
+	s.tenantRecoveryCall(w, r, id, permission.TenantBarrierRekey, &req, func(ctx context.Context, rh tenant.TenantRecoveryHolderServicer) (any, error) {
+		if err := holderwire.CheckRecoveryThreshold(req.Threshold); err != nil {
+			return nil, err
+		}
+		res, err := rh.TenantBarrierRecoveryGenerate(ctx, id, req.Threshold, seal.FactorPolicy(req.Policy))
+		if err != nil {
+			return nil, err
+		}
+		return holderwire.RecoveryKeysTo(res), nil
+	})
+}
+
+// routeTenantBarrierRecoveryPost dispatches the POST routes of a tenant
+// barrier's recovery domain; suffix is the path after /v1/tenants/. It
+// reports whether it handled the request.
+//
+//	{id}/barrier/recovery/generate
+//	{id}/barrier/recovery/officers
+//	{id}/barrier/recovery/officers/{username}/claim/begin|complete
+func (s *Server) routeTenantBarrierRecoveryPost(w http.ResponseWriter, r *http.Request, suffix string) bool {
+	if id, found := strings.CutSuffix(suffix, "/barrier/recovery/generate"); found && id != "" {
+		s.handleTenantBarrierRecoveryGenerate(w, r, id)
+		return true
+	}
+	if id, found := strings.CutSuffix(suffix, "/barrier/recovery/officers"); found && id != "" {
+		s.handleTenantBarrierRecoveryOfficerRegister(w, r, id)
+		return true
+	}
+	const officers = "/barrier/recovery/officers/"
+	idx := strings.Index(suffix, officers)
+	if idx <= 0 {
+		return false
+	}
+	tenantID := suffix[:idx]
+	parts := strings.SplitN(suffix[idx+len(officers):], "/", 3)
+	if len(parts) != 3 || parts[0] == "" || parts[1] != "claim" {
+		return false
+	}
+	switch parts[2] {
+	case "begin":
+		s.handleTenantBarrierRecoveryShareClaimBegin(w, r, tenantID, parts[0])
+		return true
+	case "complete":
+		s.handleTenantBarrierRecoveryShareClaimComplete(w, r, tenantID, parts[0])
+		return true
+	}
+	return false
 }

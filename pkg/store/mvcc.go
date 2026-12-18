@@ -811,7 +811,11 @@ func (s *MVCCStateMachine) PrepareSnapshot() (interface{}, error) {
 	}
 	// A sealed or sealing barrier refuses the snapshot, and the snapshot
 	// carries this store's seal watch so SaveSnapshot refuses it once sealed.
-	return newSealedSnapshot(s.db, s.seals)
+	snap, err := newSealedSnapshot(s.db, s.seals)
+	if err != nil {
+		return nil, err
+	}
+	return snap, nil
 }
 
 // SaveSnapshot serializes the database state captured by PrepareSnapshot

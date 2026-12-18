@@ -93,6 +93,9 @@ func resolveTLS(f *startFlags, logger *slog.Logger) (*TLSBundle, *bootstrapServe
 		// keep the qrdbd-typed X.509 errors and returns BEFORE the delegation
 		// to clusterenroll.Resolve below, so the resume in Resolve's own
 		// cached path never runs for the daemon (go-qrdb#241).
+		if deferAnchorAdvertisement(f) {
+			return bundle, nil, nil
+		}
 		opts, optsErr := flagsToEnrollOptions(f)
 		if optsErr != nil {
 			return nil, nil, optsErr
@@ -112,6 +115,7 @@ func resolveTLS(f *startFlags, logger *slog.Logger) (*TLSBundle, *bootstrapServe
 	if err != nil {
 		return nil, nil, err
 	}
+	opts.DeferAdvertise = deferAnchorAdvertisement(f)
 	mat, adv, err := clusterenroll.Resolve(context.Background(), opts, logger)
 	if err != nil {
 		return nil, nil, err
@@ -123,6 +127,33 @@ func resolveTLS(f *startFlags, logger *slog.Logger) (*TLSBundle, *bootstrapServe
 	}
 
 	return tlsBundle, adv, nil
+}
+
+// deferAnchorAdvertisement reports whether this boot keeps the trust-anchor
+// advertisement off until its restore has ended: a --restore-backup-id boot
+// does (SPEC row 78, Tenant ruling 12-07 16:35Z). resolveTLS then starts no
+// advertiser, and runStart starts it with resumeAnchorAdvertiser once the
+// restore has completed.
+func deferAnchorAdvertisement(f *startFlags) bool {
+	return f.restoreBackupID != ""
+}
+
+// resumeAnchorAdvertiser starts the advertiser resolveTLS deferred, from the
+// role this node recorded and the material it persisted, exactly as a
+// restart of the node would (clusterenroll.ResumeAdvertiser). Operator-held
+// TLS (ExplicitTLS) never advertises, as in resolveTLS's first path.
+func resumeAnchorAdvertiser(f *startFlags, bundle *TLSBundle, logger *slog.Logger) (*bootstrapServers, error) {
+	if bundle == nil || bundle.ExplicitTLS {
+		return nil, nil
+	}
+	opts, err := flagsToEnrollOptions(f)
+	if err != nil {
+		return nil, err
+	}
+	return clusterenroll.ResumeAdvertiser(opts, &clustertls.Material{
+		CACertPEM: bundle.CACertPEM,
+		CAKeyPEM:  bundle.CAKeyPEM,
+	}, logger)
 }
 
 // flagsToEnrollOptions converts the daemon start flags to a

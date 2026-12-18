@@ -275,6 +275,13 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 	}
 	if cfg.BarrierReg != nil && cfg.VolumePoolConfigured {
 		if err := cfg.BarrierReg.RestoreVolumeTenants(cfg.Ctx); err != nil {
+			// A carried recovery keyring that did not install leaves its
+			// tenant behind a record its recovery holders cannot open:
+			// the boot restore fails with it (#1777).
+			var keyringErr *seal.CarriedKeyringInstallError
+			if errors.As(err, &keyringErr) {
+				return nil, err
+			}
 			logger.Warn("start: RestoreVolumeTenants failed; some tenant barriers may be deferred",
 				slog.Any("error", err))
 		}

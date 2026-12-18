@@ -258,27 +258,30 @@ func TestBackupDestination_Azure_NodeWritesAndSecondNodeReads(t *testing.T) {
 	endpoint := srv.URL + "/devstoreaccount1"
 	keyFile := azureAccountKeyFile(t)
 
+	// A standalone backup is always encrypted.
+	serverOpts := standaloneBackupKey(t)
 	cfg := newTenantIsolationConfig(t)
 	cfg.Backup.Destination = azureDestination(endpoint, keyFile)
-	first, err := NewStandaloneNode(ctx, cfg, nil)
+	first, err := NewStandaloneNode(ctx, cfg, serverOpts)
 	require.NoError(t, err)
 	info, err := first.Services().Backup.CreateBackup(ctx, service.BackupOptions{
 		Destination: "backup-destination-azure",
 		Compression: service.CompressionNone,
-		Encryption:  service.EncryptionNone,
+		KeyRef:      standaloneBackupKeyRef,
 	})
 	if err != nil {
 		_ = first.Close()
 		t.Fatalf("CreateBackup over an azure backup.destination: %v", err)
 	}
 	require.NoError(t, first.Close())
-	// A standalone node's backup holds no shard; the raft round trip proves a payload.
-	require.Zero(t, info.ShardCount)
+	// A standalone backup holds one artifact per captured unit, the
+	// system unit at least.
+	require.Positive(t, info.ShardCount)
 	require.NotEmpty(t, stub.names(), "the azure container holds no objects after the backup")
 
 	cfg2 := newTenantIsolationConfig(t)
 	cfg2.Backup.Destination = azureDestination(endpoint, keyFile)
-	second, err := NewStandaloneNode(ctx, cfg2, nil)
+	second, err := NewStandaloneNode(ctx, cfg2, serverOpts)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Close() })
 
@@ -308,15 +311,17 @@ func TestBackupDestination_Azure_RaftNodeRoundTrip(t *testing.T) {
 		stub.names)
 }
 
-func TestBackupDestination_Azure_PlaintextDeleteRemovesEveryObject(t *testing.T) {
+func TestBackupDestination_Azure_DeleteRemovesEveryObject(t *testing.T) {
 	ctx := context.Background()
 	stub, srv := newAzureBlobStub(t, "devstoreaccount1", "qrdb-backups")
 	endpoint := srv.URL + "/devstoreaccount1"
 	keyFile := azureAccountKeyFile(t)
 
+	// A standalone backup is always encrypted.
+	serverOpts := standaloneBackupKey(t)
 	cfg := newTenantIsolationConfig(t)
 	cfg.Backup.Destination = azureDestination(endpoint, keyFile)
-	n, err := NewStandaloneNode(ctx, cfg, nil)
+	n, err := NewStandaloneNode(ctx, cfg, serverOpts)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 
@@ -324,7 +329,7 @@ func TestBackupDestination_Azure_PlaintextDeleteRemovesEveryObject(t *testing.T)
 	info, err := n.Services().Backup.CreateBackup(ctx, service.BackupOptions{
 		Destination: "backup-destination-azure",
 		Compression: service.CompressionNone,
-		Encryption:  service.EncryptionNone,
+		KeyRef:      standaloneBackupKeyRef,
 	})
 	require.NoError(t, err)
 	require.NotEqual(t, before, stub.names(), "the backup wrote no objects")

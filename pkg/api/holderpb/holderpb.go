@@ -21,10 +21,12 @@ package holderpb
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -228,6 +230,44 @@ func TenantRegisterToPB(r *ceremony.RegisterOfficerResult) *pb.TenantBarrierOffi
 		EncryptionKem: r.EncryptionKEM,
 		Factors:       r.Factors,
 	}
+}
+
+// RecoveryKeysToPB maps a recovery key generation result to its wire form.
+// A count outside the int32 range (none is: the holder roster bounds them)
+// is sent as zero rather than wrapped.
+func RecoveryKeysToPB(r *seal.RecoveryKeyResult) *pb.BarrierRecoveryKeysResponse {
+	return &pb.BarrierRecoveryKeysResponse{
+		Threshold:  wireCount(r.Threshold),
+		Total:      wireCount(r.TotalShares),
+		ShareCount: wireCount(r.ShareCount),
+	}
+}
+
+// ShareClaimToPB maps a completed share claim to its wire form.
+func ShareClaimToPB(r *ceremony.ShareClaimResult) *pb.TenantBarrierShareClaimCompleteResponse {
+	return &pb.TenantBarrierShareClaimCompleteResponse{
+		ShareIndex: wireCount(r.ShareIndex),
+		Envelope:   r.Envelope,
+	}
+}
+
+// wireCount converts a non-negative count to int32, zero when out of range.
+func wireCount(n int) int32 {
+	if n > 0 && n <= math.MaxInt32 {
+		return int32(n)
+	}
+	return 0
+}
+
+// RecoveryThreshold validates a wire recovery threshold: it must be positive
+// (holderwire.CheckRecoveryThreshold). The service checks it against the
+// enrolled recovery holders.
+func RecoveryThreshold(t int32) (int, error) {
+	n := int(t)
+	if err := holderwire.CheckRecoveryThreshold(n); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // CeremonyInitFromPB converts a ceremony initialization request; see

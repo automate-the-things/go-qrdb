@@ -21,6 +21,8 @@ package holderconv
 
 import (
 	"encoding/json"
+	"math"
+	"strconv"
 	"time"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
@@ -254,6 +256,34 @@ func TenantRekeyToPB(req *transport.TenantRekeyStartRequest) *pb.TenantBarrierRe
 // TenantRevokeToPB encodes a tenant holder revocation.
 func TenantRevokeToPB(req *transport.TenantOfficerRevokeRequest) *pb.TenantBarrierOfficerRevokeRequest {
 	return &pb.TenantBarrierOfficerRevokeRequest{TenantId: req.TenantID, Username: req.Username, Threshold: int32(req.Threshold)} //nolint:gosec
+}
+
+// ThresholdError reports a recovery threshold that does not fit the wire's
+// int32 share count (it must be at least 1).
+type ThresholdError struct {
+	Threshold int
+}
+
+func (e *ThresholdError) Error() string {
+	return "holderconv: recovery threshold " + strconv.Itoa(e.Threshold) + " is out of range"
+}
+
+// TenantRecoveryGenerateToPB converts a tenant barrier recovery generate
+// request, refusing a threshold outside 1..math.MaxInt32.
+func TenantRecoveryGenerateToPB(req *transport.TenantRecoveryGenerateRequest) (*pb.TenantBarrierRecoveryGenerateRequest, error) {
+	if req.Threshold < 1 || req.Threshold > math.MaxInt32 {
+		return nil, &ThresholdError{Threshold: req.Threshold}
+	}
+	return &pb.TenantBarrierRecoveryGenerateRequest{TenantId: req.TenantID, Threshold: int32(req.Threshold), Policy: req.Policy}, nil
+}
+
+// RecoveryKeysFromPB converts a recovery generate response.
+func RecoveryKeysFromPB(resp *pb.BarrierRecoveryKeysResponse) *transport.BarrierRecoveryKeysResponse {
+	return &transport.BarrierRecoveryKeysResponse{
+		Threshold:  int(resp.GetThreshold()),
+		Total:      int(resp.GetTotal()),
+		ShareCount: int(resp.GetShareCount()),
+	}
 }
 
 // CeremonyInitToPB encodes a ceremony initialization. Officer Factors carry
