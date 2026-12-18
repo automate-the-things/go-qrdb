@@ -134,7 +134,6 @@ func TestBarrierInitWatch_HandleArmsAShamirTenantFromTheStatement(t *testing.T) 
 	}
 }
 
-
 // TestBarrierInitWatch_HandleRefusesAKeyRefOnABuiltinStrategy refuses a
 // signed statement that names a built-in strategy -- Shamir included -- with
 // a key reference before it reaches any entry point: no replica is armed for
