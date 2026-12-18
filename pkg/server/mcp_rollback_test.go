@@ -135,7 +135,6 @@ func TestMCPAddr_EmptyUntilListenerBound(t *testing.T) {
 	_ = conn.Close()
 }
 
-
 // TestStart_SecondStartKeepsRunningMCPListener: a second Start on a running
 // server is refused and leaves the MCP server it started owned -- still
 // advertised and accepting -- so Stop closes its listener. Before #2632 the

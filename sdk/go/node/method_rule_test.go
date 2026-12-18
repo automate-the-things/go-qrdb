@@ -142,7 +142,6 @@ func TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin(t *testing.T) {
 	_ = ln.Close()
 }
 
-
 // TestServeSealedWindow_RefusesMethodRuleBeforeListening: a rule an embedder
 // registers on a sealed node, after the node was built and before its
 // sealed-window listener starts, is refused with authentication off before
