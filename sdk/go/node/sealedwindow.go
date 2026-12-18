@@ -59,8 +59,14 @@ func ServeSealedWindow(ctx context.Context, n *Node, extraOpts ...server.ServerO
 	}
 	// The sealed-window listener is the node's first: its method rules are
 	// fixed and, with authentication disabled, refused before it binds
-	// (#2632).
+	// (#2632). A refusal releases the sockets the caller handed over in
+	// extraOpts, as Server.Start's failed-start cleanup would: the listener
+	// never took them, and they are not among the node's own sockets that
+	// Node.Close closes.
 	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+		for _, c := range server.PreboundSockets(extraOpts...) {
+			_ = c.Close()
+		}
 		return err
 	}
 

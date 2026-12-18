@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -169,6 +170,42 @@ func TestServeSealedWindow_RefusesMethodRuleBeforeListening(t *testing.T) {
 	require.True(t, n.IsSealed())
 }
 
+// TestServeSealedWindow_RefusalReleasesListeners: the sockets a caller hands
+// ServeSealedWindow (WithRESTListener, WithGRPCListener) are released when
+// the method-rule refusal stops it before its listener starts: the caller
+// can bind the same addresses again at once. They are not the node's own
+// sockets, so Node.Close would never close them (#2632).
+func TestServeSealedWindow_RefusalReleasesListeners(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	require.True(t, n.IsSealed())
+	t.Cleanup(func() { _ = n.Close() })
+
+	policies.RegisterMethod("/acme.widgets.v1.WidgetService/GetWidget", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	restLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = restLn.Close() })
+	grpcLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = grpcLn.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = ServeSealedWindow(ctx, n, server.WithRESTListener(restLn), server.WithGRPCListener(grpcLn))
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "ServeSealedWindow = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
+
+	for name, addr := range map[string]string{"REST": restLn.Addr().String(), "gRPC": grpcLn.Addr().String()} {
+		ln, err := net.Listen("tcp", addr)
+		require.NoError(t, err, "the refused sealed window left the %s socket on %s bound", name, addr)
+		_ = ln.Close()
+	}
+}
+
 // TestUnseal_StandaloneRefusesRuleRegisteredBeforeStart: a sealed standalone
 // node with authentication off is built with an empty registry, so nothing
 // is refused at construction; a rule an embedder registers after that, and
@@ -212,10 +249,13 @@ func TestUnseal_StandaloneRefusesRuleRegisteredBeforeStart(t *testing.T) {
 // node with authentication off refuses, at Unseal, a rule registered after
 // the node was built, before it binds its Raft host transport or its cluster
 // join listener. Both ports are held here, so a boot that reached either
-// fails on the bind instead of reporting the refusal (#2632).
+// fails on the bind instead of reporting the refusal. The initial members
+// name a second replica, which is never started: with one member the Raft
+// host would be built without a transport and never bind its port, so
+// holding that port could not tell a premature Raft start (#2632).
 func TestUnseal_ClusteredRefusesMethodRuleBeforeRaftHost(t *testing.T) {
 	ca := newOperatorCA(t)
-	raftPorts, err := qrdbdharness.ReserveUDPPorts(1)
+	raftPorts, err := qrdbdharness.ReserveUDPPorts(2)
 	require.NoError(t, err)
 	joinPort, err := qrdbdharness.ReserveTCPPort()
 	require.NoError(t, err)
@@ -224,17 +264,23 @@ func TestUnseal_ClusteredRefusesMethodRuleBeforeRaftHost(t *testing.T) {
 	provider, err := cakey.NewStaticProvider(ca.key, ca.cert)
 	require.NoError(t, err)
 
+	peerAddr := fmt.Sprintf("127.0.0.1:%d", raftPorts[1])
+	peerCertPEM, _ := ca.nodeIdentity(t, peerAddr)
+	peerIdentity, err := MemberIdentityFromPEM(peerCertPEM)
+	require.NoError(t, err)
+
 	cfg := sealedStandaloneConfig(t, t.TempDir())
 	cfg.Raft.ReplicaID = 1
 	cfg.Raft.RaftAddress = raftAddr
 	cfg.Raft.ListenAddress = raftAddr
+	cfg.Raft.MemberIdentities = "2=" + peerIdentity
 	cfg.ClusterJoin.Enabled = true
 	cfg.ClusterJoin.ListenHost = "127.0.0.1"
 	cfg.ClusterJoin.ListenPort = joinPort
 
 	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
 	policies := ratelimit.NewRegistry()
-	n, err := NewClusteredNode(context.Background(), cfg, map[uint64]string{1: raftAddr}, nil,
+	n, err := NewClusteredNode(context.Background(), cfg, map[uint64]string{1: raftAddr, 2: peerAddr}, nil,
 		WithRaftMTLS(&RaftMTLSConfig{CACert: ca.certPEM, Cert: certPEM, Key: keyPEM}),
 		WithClusterCAKeyProvider(provider),
 		WithRateLimitPolicies(policies))

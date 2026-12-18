@@ -199,11 +199,10 @@ type Server struct {
 	// started. It becomes mcpSrv only once its listener is bound, so MCPAddr
 	// never advertises an address nothing listens on (#2632).
 	mcpBuilt *mcpapi.Server
-	// running is set by a Start that succeeds and cleared by Stop. A Start
-	// while it is set is refused (errServerRunning) before it builds
-	// anything, so the servers the first Start runs -- the MCP server and
-	// its listener among them -- stay the ones Stop stops (#2632).
-	running     atomic.Bool
+	// mcpServing is set once startMCP has started mcpSrv and cleared by
+	// stopMCP. A Start while it is set neither rebuilds nor rolls back that
+	// MCP server, so it stays the one MCPAddr reports and Stop stops (#2632).
+	mcpServing  bool
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
@@ -2027,14 +2026,7 @@ func (s *Server) ensureUserAuthFactorService() error {
 // fails to start, all previously started servers are rolled back and the
 // error is returned.
 func (s *Server) Start() error {
-	// A running server is not started again. Refused before the cleanup
-	// below, which would close the sockets and client limiter the running
-	// servers hold (#2632).
-	if !s.running.CompareAndSwap(false, true) {
-		return errServerRunning
-	}
 	if err := s.start(); err != nil {
-		s.running.Store(false)
 		// A server that refuses to serve does not hand its pre-bound
 		// sockets back half-used: they are closed, as a caller that gave
 		// them up would otherwise leak them.
@@ -2102,8 +2094,16 @@ func (s *Server) start() error {
 	// listener opens; startMCP below starts this same server (#2632). Until
 	// its listener is bound it is held apart from mcpSrv, so MCPAddr
 	// advertises no MCP address before then, and a failure before it serves
-	// drops it (discardMCP).
-	if s.config.Protocols.MCP {
+	// drops it (discardMCP). An MCP server a previous Start serves is
+	// neither rebuilt nor rolled back by this one: it stays the one MCPAddr
+	// reports and Stop stops (#2632).
+	startsMCP := s.config.Protocols.MCP && !s.mcpServing
+	stopOwnMCP := func() {
+		if startsMCP {
+			s.stopMCP()
+		}
+	}
+	if startsMCP {
 		if err := s.buildMCP(); err != nil {
 			return err
 		}
@@ -2142,7 +2142,7 @@ func (s *Server) start() error {
 		}
 	}
 
-	if s.config.Protocols.MCP {
+	if startsMCP {
 		if err := s.startMCP(); err != nil {
 			s.discardMCP()
 			s.stopUnix()
@@ -2159,7 +2159,7 @@ func (s *Server) start() error {
 	// unauthenticated surface.
 	if s.config.Protocols.MySQL && startMySQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startMySQLFn(s); err != nil {
-			s.stopMCP()
+			stopOwnMCP()
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2171,7 +2171,7 @@ func (s *Server) start() error {
 	if s.config.Protocols.PostgreSQL && startPgSQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startPgSQLFn(s); err != nil {
 			s.stopMySQL()
-			s.stopMCP()
+			stopOwnMCP()
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2187,7 +2187,7 @@ func (s *Server) start() error {
 		s.stopModules()
 		s.stopPgSQL()
 		s.stopMySQL()
-		s.stopMCP()
+		stopOwnMCP()
 		s.stopUnix()
 		s.stopQUIC()
 		s.stopGRPC()
@@ -2459,7 +2459,6 @@ func (s *Server) Stop() {
 	s.stopReplicaForwarder()
 	s.closeClientLimiter()
 	s.wg.Wait()
-	s.running.Store(false)
 	s.logger.Info("server orchestrator stopped")
 }
 
@@ -3638,6 +3637,7 @@ func (s *Server) startMCP() error {
 	}
 	s.mcpBuilt = nil
 	s.mcpSrv = srv
+	s.mcpServing = true
 
 	s.logger.Info("MCP server started", "addr", s.mcpSrv.Addr())
 	return nil
@@ -3676,6 +3676,7 @@ func (s *Server) stopMCP() {
 	if s.mcpSrv != nil {
 		s.mcpSrv.Stop()
 	}
+	s.mcpServing = false
 }
 
 // discardMCP drops the MCP server buildMCP built when Start rolls back before
@@ -3742,10 +3743,6 @@ func (s *Server) EtcdAddr(tenantID, dbName string) string {
 
 // errEtcdServerStopped is applyEtcdConfig's answer to a setting that enables
 // etcd once the server has stopped its etcd listeners.
-// errServerRunning refuses a Start on a server already running: building its
-// transports again would drop the running ones from Stop (#2632).
-var errServerRunning = errors.New("server: already running; Stop it before starting it again")
-
 var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the server")
 
 // applyEtcdConfig brings tenantID's database dbName's etcd listener in line
