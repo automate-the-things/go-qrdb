@@ -155,7 +155,7 @@ The cluster engine and database system for every project in the stack: embedded,
 
 - **etcd-compatibility** — per-database etcd v3 endpoints; ships with etcd-txn — [docs/etcd-compatibility/](docs/etcd-compatibility/) — in progress
 - **replica-forwarding** — forward to the replica leader on every transport; for an isolated tenant only inside its serving set — [docs/replica-forwarding/](docs/replica-forwarding/) — in progress
-- **strict-tenant-isolation** — a home store per strict tenant; per-node tenant barrier init; every group confined to the serving set with a dedicated WAL; layer-4 passthrough from nodes outside it — [#683](../../issues/683), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **strict-tenant-isolation** — a home store per strict tenant; per-node tenant barrier init; every group confined to the serving set with a dedicated WAL; a tighten-only floor; only the first Admin's public data on the platform before setup; layer-4 passthrough from nodes outside it — [#683](../../issues/683), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-isolated-by-default** — every tenant, the system tenant included, in its own isolated store; the prefix type removed — [#1729](../../issues/1729), [docs/multi-tenancy/](docs/multi-tenancy/), [docs/plans/1729.md](docs/plans/1729.md) — open
 - **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
@@ -202,11 +202,15 @@ The cluster engine and database system for every project in the stack: embedded,
 - **barrier-key-provider** — a tenant or database barrier with a key reference opens only on the injected provider's key, a refusal and an unreachable provider are typed outcomes in status, and no sealed key leaves a node; consumer go-xkms — [#2574](../../issues/2574) — open
 - **credential-expected-version** — a credential is written only at the version the caller expects — [#2577](../../issues/2577), [docs/credentials/](docs/credentials/) — open
 - **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — open
+- **store-protection-report** — how each store and pool is protected, as data — [#2720](../../issues/2720), [docs/store-protection-report/](docs/store-protection-report/) — open
+- **pq-key-delivery** — node and tenant key delivery over ML-KEM and hybrid HPKE suites from the stack's one suite registry — [#2721](../../issues/2721), [docs/pq-key-delivery/](docs/pq-key-delivery/) — open
+- **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [#2722](../../issues/2722), [docs/pq-cluster-pki/](docs/pq-cluster-pki/) — open
+- **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723), [docs/at-rest-algorithm-parameters/](docs/at-rest-algorithm-parameters/) — open
 
 ## Future
 
 - **multi-model-databases** — a database as a multi-model container over one storage choice — [docs/databases/](docs/databases/) — open
-- **object-storage-lsm** — the object-storage LSM segment layout — [docs/storage-engines/](docs/storage-engines/) — blocked: pending decision
+- **object-storage-lsm** — the object-storage LSM segment layout over Pebble's remote storage — [#1864](../../issues/1864), [docs/storage-engines/](docs/storage-engines/) — open
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
 
 ## Dependencies
