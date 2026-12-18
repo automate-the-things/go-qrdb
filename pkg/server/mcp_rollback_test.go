@@ -15,6 +15,7 @@
 package server
 
 import (
+	"errors"
 	"net"
 	"strconv"
 	"testing"
@@ -132,4 +133,43 @@ func TestMCPAddr_EmptyUntilListenerBound(t *testing.T) {
 		t.Fatalf("dial MCPAddr %q: %v", addr, err)
 	}
 	_ = conn.Close()
+}
+
+
+// TestStart_SecondStartKeepsRunningMCPListener: a second Start on a running
+// server is refused and leaves the MCP server it started owned -- still
+// advertised and accepting -- so Stop closes its listener. Before #2632 the
+// second Start rebuilt the MCP server over the running one, and Stop never
+// closed the first listener.
+func TestStart_SecondStartKeepsRunningMCPListener(t *testing.T) {
+	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+	cfg.MCP.Port = 0
+
+	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	addr := srv.MCPAddr()
+	secondErr := srv.Start()
+	addrAfter := srv.MCPAddr()
+	conn, dialErr := net.DialTimeout("tcp", addr, 10*time.Second)
+	if dialErr == nil {
+		_ = conn.Close()
+	}
+	srv.Stop()
+
+	if !errors.Is(secondErr, errServerRunning) {
+		t.Fatalf("second Start = %v, want errServerRunning", secondErr)
+	}
+	if addrAfter != addr {
+		t.Fatalf("MCPAddr after the second Start = %q, want %q", addrAfter, addr)
+	}
+	if dialErr != nil {
+		t.Fatalf("dial the first MCP listener after the second Start: %v", dialErr)
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("Stop left the first MCP listener on %s open: %v", addr, err)
+	}
+	_ = ln.Close()
 }

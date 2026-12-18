@@ -199,6 +199,11 @@ type Server struct {
 	// started. It becomes mcpSrv only once its listener is bound, so MCPAddr
 	// never advertises an address nothing listens on (#2632).
 	mcpBuilt    *mcpapi.Server
+	// running is set by a Start that succeeds and cleared by Stop. A Start
+	// while it is set is refused (errServerRunning) before it builds
+	// anything, so the servers the first Start runs -- the MCP server and
+	// its listener among them -- stay the ones Stop stops (#2632).
+	running atomic.Bool
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
@@ -2022,7 +2027,14 @@ func (s *Server) ensureUserAuthFactorService() error {
 // fails to start, all previously started servers are rolled back and the
 // error is returned.
 func (s *Server) Start() error {
+	// A running server is not started again. Refused before the cleanup
+	// below, which would close the sockets and client limiter the running
+	// servers hold (#2632).
+	if !s.running.CompareAndSwap(false, true) {
+		return errServerRunning
+	}
 	if err := s.start(); err != nil {
+		s.running.Store(false)
 		// A server that refuses to serve does not hand its pre-bound
 		// sockets back half-used: they are closed, as a caller that gave
 		// them up would otherwise leak them.
@@ -2447,6 +2459,7 @@ func (s *Server) Stop() {
 	s.stopReplicaForwarder()
 	s.closeClientLimiter()
 	s.wg.Wait()
+	s.running.Store(false)
 	s.logger.Info("server orchestrator stopped")
 }
 
@@ -3729,6 +3742,10 @@ func (s *Server) EtcdAddr(tenantID, dbName string) string {
 
 // errEtcdServerStopped is applyEtcdConfig's answer to a setting that enables
 // etcd once the server has stopped its etcd listeners.
+// errServerRunning refuses a Start on a server already running: building its
+// transports again would drop the running ones from Stop (#2632).
+var errServerRunning = errors.New("server: already running; Stop it before starting it again")
+
 var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the server")
 
 // applyEtcdConfig brings tenantID's database dbName's etcd listener in line
