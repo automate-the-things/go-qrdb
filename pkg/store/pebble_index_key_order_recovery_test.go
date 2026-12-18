@@ -144,7 +144,7 @@ func TestPebbleStateMachine_KeyOrderIndexSurvivesReopen(t *testing.T) {
 	}
 
 	s := open()
-	applyExtEntries(t, s, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true})))
+	applyExtEntries(t, s, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})))
 	closeStore(s)
 
 	s = open()
@@ -171,7 +171,7 @@ func TestPebbleStateMachine_KeyOrderIndexSnapshotRecovery(t *testing.T) {
 	leader := openExtendedStore(t)
 	applyExtEntries(t, leader, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{})})
 	applyExtEntries(t, leader, keyOrderPuts(t, 2))
-	applyExtEntries(t, leader, []sm.Entry{keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true})})
+	applyExtEntries(t, leader, []sm.Entry{keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})})
 
 	snapCtx, err := leader.PrepareSnapshot()
 	if err != nil {
@@ -201,7 +201,7 @@ func TestPebbleStateMachine_KeyOrderIndexSnapshotRecovery(t *testing.T) {
 // applying the same entries in separate Updates does (go-qrdb#2601).
 func TestPebbleStateMachine_KeyOrderRebuildBatchGrouping(t *testing.T) {
 	entries := func(t *testing.T) []sm.Entry {
-		return append(keyOrderPuts(t, 2), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true}))
+		return append(keyOrderPuts(t, 2), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true}))
 	}
 	together := openExtendedStore(t)
 	applyExtEntries(t, together, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{})})
@@ -229,13 +229,13 @@ func TestPebbleStateMachine_KeyOrderRebuildKeepsDefinition(t *testing.T) {
 	s := openExtendedStore(t)
 	applyExtEntries(t, s, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{Unique: true})})
 	applyExtEntries(t, s, keyOrderPuts(t, 2))
-	applyExtEntries(t, s, []sm.Entry{keyOrderCreate(10, "m", protocol.IndexCreateOptions{KeyOrder: true})})
+	applyExtEntries(t, s, []sm.Entry{keyOrderCreate(10, "m", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})})
 	applyExtEntries(t, s, []sm.Entry{keyOrderCreate(11, "m", protocol.IndexCreateOptions{})})
 
 	if enc := servedTextEncoding(t, s); enc != index.TextEncodingVersion {
 		t.Fatalf("text encoding = %d, want %d", enc, index.TextEncodingVersion)
 	}
-	cfg := s.indexes["by_n"].(interface{ Config() index.IndexConfig }).Config()
+	cfg := s.indexConfigs["by_n"]
 	if !cfg.Unique {
 		t.Error("the rebuild dropped the unique constraint")
 	}

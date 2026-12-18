@@ -14,22 +14,75 @@
 
 package sdk
 
-import "github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+import (
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+)
 
-// A tenant's signed placement policy (SPEC row serving-set-placement): which
-// nodes may hold the tenant's Raft groups, a named set of member identities or
-// a selector over attested node attributes with spread keys. qrdb owns the
-// policy, its signer chain and the evaluator; it appraises no node itself.
-// The two seams the evaluator asks are go-xkms's, supplied by the composer
-// with node.WithNodeAttributeSource and node.WithNodeAdmission. In this
-// release those options only supply the dependencies for the row's placement
-// slices: no running node's placement or key delivery asks them yet.
+// A tenant's signed placement policy (SPEC row serving-set-placement): the
+// record that names the nodes a tenant's Raft groups may be placed on, how a
+// tenant signs it, and how a node verifies it. The admission seams the policy
+// is evaluated through are re-exported beside it as they land.
 type (
 	// PlacementPolicy is one epoch of a tenant's placement policy, signed by
-	// the tenant.
+	// the tenant: a named node set, or a selector over attested node
+	// attributes with spread keys.
 	PlacementPolicy = placementpolicy.Policy
-	// PlacementPolicyAlgorithm names the policy's signature algorithm.
+	// PlacementPolicyAlgorithm names a policy's signature algorithm, carried
+	// inside the signed bytes.
 	PlacementPolicyAlgorithm = placementpolicy.Algorithm
+	// PlacementPolicyReason is why a policy was refused.
+	PlacementPolicyReason = barrierinit.Reason
+	// PlacementPolicyError is the refusal of a policy that is malformed, or
+	// that the tenant's chain does not vouch for.
+	PlacementPolicyError = placementpolicy.PolicyError
+	// PlacementPolicyExistsError is the refusal of a first policy for a
+	// tenant that already has one.
+	PlacementPolicyExistsError = placementpolicy.PolicyExistsError
+	// PlacementPolicyEpochConflictError is the refusal of a policy whose epoch
+	// does not follow the tenant's current one.
+	PlacementPolicyEpochConflictError = placementpolicy.EpochConflictError
+	// PlacementPolicyCorruptRecordError is a stored policy record that does
+	// not decode, is not the tenant's, or does not verify.
+	PlacementPolicyCorruptRecordError = placementpolicy.CorruptRecordError
+)
+
+// The signature algorithms a placement policy can be signed with.
+const (
+	PlacementPolicyECDSASHA256       = placementpolicy.AlgorithmECDSASHA256
+	PlacementPolicyRSAPKCS1v15SHA256 = placementpolicy.AlgorithmRSAPKCS1v15SHA256
+	PlacementPolicyEd25519           = placementpolicy.AlgorithmEd25519
+)
+
+// SignPlacementPolicy fills in the signer's key and algorithm and signs p.
+var SignPlacementPolicy = placementpolicy.Sign
+
+// PlacementPolicyForSigner prepares p for a detached signature by pub: the
+// signer fields set, the signature empty. Sign its Message elsewhere and
+// attach the result with AttachPlacementPolicySignature.
+var PlacementPolicyForSigner = placementpolicy.ForSigner
+
+// AttachPlacementPolicySignature attaches a detached signature to p.
+var AttachPlacementPolicySignature = placementpolicy.Attach
+
+// VerifyPlacementPolicy reports whether p is well formed and signed by its
+// tenant's chain under an allowed algorithm.
+var VerifyPlacementPolicy = placementpolicy.Verify
+
+// ParsePlacementPolicy decodes a stored or transmitted policy.
+var ParsePlacementPolicy = placementpolicy.Parse
+
+// DefaultPlacementPolicyAlgorithms is the allowed list of a cluster that
+// configures none.
+var DefaultPlacementPolicyAlgorithms = placementpolicy.DefaultAlgorithms
+
+// The admission seams a tenant's placement policy is evaluated through. qrdb
+// owns the policy, its signer chain and the evaluator; it appraises no node
+// itself. The two seams the evaluator asks are go-xkms's, supplied by the
+// composer with node.WithNodeAttributeSource and node.WithNodeAdmission. In
+// this release those options only supply the dependencies for the row's
+// placement slices: no running node's placement or key delivery asks them yet.
+type (
 	// PlacementPolicyTrust is what a node verifies a policy against.
 	PlacementPolicyTrust = placementpolicy.Trust
 	// NodeAttributeSource returns a node's attested attributes. go-xkms
@@ -43,15 +96,6 @@ type (
 	// NodeRefusedError is the refusal of a node for a tenant: the tenant, the
 	// node and the reason. It matches ErrNodeRefused.
 	NodeRefusedError = placementpolicy.NodeRefusedError
-	// PlacementPolicyError is the refusal of a policy: a wrong signer, an
-	// algorithm outside the cluster's list, a malformed record.
-	PlacementPolicyError = placementpolicy.PolicyError
-	// PlacementPolicyExistsError is returned when a tenant's first policy is
-	// already recorded.
-	PlacementPolicyExistsError = placementpolicy.PolicyExistsError
-	// PlacementPolicyEpochConflictError is returned when a policy's epoch
-	// does not follow the tenant's current one.
-	PlacementPolicyEpochConflictError = placementpolicy.EpochConflictError
 )
 
 // ErrNodeRefused is matched (errors.Is) by every NodeRefusedError.
