@@ -30,6 +30,10 @@ const (
 	// ReasonAlgorithmMismatch: the policy's signature algorithm is not the one
 	// its signing key signs with.
 	ReasonAlgorithmMismatch barrierinit.Reason = "signature algorithm does not match the signer key"
+	// ReasonCertificateNotValidNow: a new policy's signer certificate is not
+	// valid at the time the book accepts it (Trust.At, or now): expired, or
+	// not yet valid, though it was at the policy's self-stated issue time.
+	ReasonCertificateNotValidNow barrierinit.Reason = "signer certificate not valid at acceptance"
 )
 
 // PolicyError is returned when a policy is refused: by Sign, ForSigner,
