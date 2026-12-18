@@ -124,9 +124,13 @@ func TestMethodRuleRefusal_ReleasesTheServersListener(t *testing.T) {
 	if !errors.As(err, &e) || e.Method != "/acme.v1.Widgets/Get" || e.Transport != string(authmw.TransportMCP) {
 		t.Fatalf("MethodRuleRefusal = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming /acme.v1.Widgets/Get on mcp", err, err)
 	}
-	if _, acceptErr := ln.Accept(); !errors.Is(acceptErr, net.ErrClosed) {
-		t.Fatalf("Accept after the refusal = %v, want net.ErrClosed", acceptErr)
+	// Rebinding the address, not Accept, so a leaked listener fails the
+	// test at once instead of blocking it.
+	rebound, rebindErr := net.Listen("tcp", ln.Addr().String())
+	if rebindErr != nil {
+		t.Fatalf("the refusal left the listener on %s open: %v", ln.Addr(), rebindErr)
 	}
+	_ = rebound.Close()
 }
 
 // TestStop_UnstartedServerLeavesTheCallersListener: Stop on a server never
