@@ -428,6 +428,59 @@ func TestReplicaForwardREST_AForeignDomainRefusalIsTheAnswer(t *testing.T) {
 	}
 }
 
+// TestReplicaForwardREST_AnExplicitQrdbDomainRefusalIsQrdbs: a NOT_LEADER
+// that names qrdb's own domain is qrdb's refusal, as one that leaves the
+// domain out is: the forwarder retries the leader it names.
+func TestReplicaForwardREST_AnExplicitQrdbDomainRefusalIsQrdbs(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	b := startRESTTarget(t, ca, "node-1", "raft-b")
+	cc := startRESTTarget(t, ca, "node-2", "raft-c")
+	b.setAnswer(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(errorResponse{
+			Error: "not leader", Code: replicaforward.ReasonNotLeader, Domain: replicaforward.ErrorDomain,
+			Metadata: map[string]string{"leader_raft_addr": "raft-c"},
+		})
+		return true
+	})
+	c := newRESTFwdCluster(t, ca, 5*time.Second, b, cc)
+
+	resp := c.put(t, "v")
+	if resp.status != http.StatusOK || resp.header.Get(replicaforward.MetadataForwardedTo) != "2" {
+		t.Fatalf("answer %d (%s); want the named leader, replica 2", resp.status, resp.body)
+	}
+	if b.calls.Load() != 1 || cc.calls.Load() != 1 {
+		t.Fatalf("calls b=%d c=%d; want one each", b.calls.Load(), cc.calls.Load())
+	}
+}
+
+// TestReplicaForwardREST_ARelayedRefusalLargerThanTheHoldIsWhole: a foreign
+// refusal whose body exceeds what the forwarder inspects reaches the caller
+// whole, not cut at maxHeldRefusal.
+func TestReplicaForwardREST_ARelayedRefusalLargerThanTheHoldIsWhole(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	b := startRESTTarget(t, ca, "node-1", "raft-b")
+	var want bytes.Buffer
+	if err := json.NewEncoder(&want).Encode(errorResponse{
+		Error: strings.Repeat("m", 2*maxHeldRefusal), Code: replicaforward.ReasonNotLeader, Domain: "example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.setAnswer(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write(want.Bytes())
+		return true
+	})
+	c := newRESTFwdCluster(t, ca, 5*time.Second, b)
+
+	resp := c.put(t, "v")
+	if resp.status != http.StatusServiceUnavailable || resp.body != want.String() {
+		t.Fatalf("answer %d with %d body bytes; want the target's 503 and all %d bytes", resp.status, len(resp.body), want.Len())
+	}
+}
+
 // A replica whose first handshakes fail, as one restarting or loaded does,
 // is reconnected to until one passes: its answer is the answer, not this
 // node's refusal.

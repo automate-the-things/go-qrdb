@@ -240,14 +240,20 @@ func (f *restReplicaForwarder) forward(w http.ResponseWriter, r *http.Request, p
 
 // classifyRESTAnswer reports whether resp is a replica refusal -- the
 // target holds no replica either, or is a follower refusing the write -- and
-// closes it when it is. Any other answer is the caller's, left unread.
+// closes it when it is. Any other answer is the caller's, to read whole:
+// the bytes inspected here are replayed ahead of the rest.
 func classifyRESTAnswer(resp *http.Response) (replicaforward.Result, bool) {
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		return replicaforward.Result{}, false
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHeldRefusal))
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	// Inspect at most maxHeldRefusal bytes, then replay them ahead of the
+	// unread rest: an answer that is relayed reaches the caller whole.
+	src := resp.Body
+	raw, err := io.ReadAll(io.LimitReader(src, maxHeldRefusal))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(raw), src), src}
 	if err != nil {
 		return replicaforward.Result{}, false
 	}
@@ -255,19 +261,30 @@ func classifyRESTAnswer(resp *http.Response) (replicaforward.Result, bool) {
 	if json.Unmarshal(raw, &body) != nil {
 		return replicaforward.Result{}, false
 	}
-	// A Code with a Domain is that domain's reason (a module method's
-	// refusal from outside qrdb), never qrdb's: the target's answer is
+	// A Code in another domain (a module method's refusal from outside
+	// qrdb) is that domain's reason, never qrdb's: the target's answer is
 	// relayed, not retried, as refusalCatcher and the gRPC forwarder do.
-	if body.Domain != "" {
+	if !isQrdbDomain(body.Domain) {
 		return replicaforward.Result{}, false
 	}
+	var res replicaforward.Result
 	switch body.Code {
 	case replicaforward.ReasonNotAReplica:
-		return replicaforward.Result{Outcome: replicaforward.NotAReplica}, true
+		res = replicaforward.Result{Outcome: replicaforward.NotAReplica}
 	case replicaforward.ReasonNotLeader:
-		return replicaforward.Result{Outcome: replicaforward.NotLeader, LeaderRaftAddr: replicaforward.LeaderRaftAddr(body.Metadata)}, true
+		res = replicaforward.Result{Outcome: replicaforward.NotLeader, LeaderRaftAddr: replicaforward.LeaderRaftAddr(body.Metadata)}
+	default:
+		return replicaforward.Result{}, false
 	}
-	return replicaforward.Result{}, false
+	_ = src.Close()
+	return res, true
+}
+
+// isQrdbDomain reports whether an error body's domain is qrdb's own: left
+// out, or named explicitly as replicaforward.ErrorDomain. The Go SDK applies
+// the same rule (transport.ErrorResponse.IsRefusal).
+func isQrdbDomain(domain string) bool {
+	return domain == "" || domain == replicaforward.ErrorDomain
 }
 
 // recordedBody keeps the request body the handler reads, so a refused
@@ -377,7 +394,7 @@ func (c *refusalCatcher) refusal() (*placement.NotAReplicaError, bool) {
 		return nil, false
 	}
 	var body errorResponse
-	if json.Unmarshal(c.buf.Bytes(), &body) != nil || body.Domain != "" || body.Code != replicaforward.ReasonNotAReplica {
+	if json.Unmarshal(c.buf.Bytes(), &body) != nil || !isQrdbDomain(body.Domain) || body.Code != replicaforward.ReasonNotAReplica {
 		return nil, false
 	}
 	refusal, err := replicaforward.ParseNotAReplica(body.Metadata)
