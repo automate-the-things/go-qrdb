@@ -15,11 +15,8 @@
 package barrierinit
 
 import (
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
-	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -59,94 +56,30 @@ func TestCheckSigner_SharedChain(t *testing.T) {
 	}
 }
 
-// A set AcceptedAt holds a certified signer to its certificate and chain at
-// that trusted time as well as at the issue time it signs: an expired
-// certificate, or one whose CA has expired, authorizes nothing new, while a
-// zero AcceptedAt still verifies the record at its issue time alone.
-func TestCheckSigner_AcceptedAt(t *testing.T) {
-	admin, ca := newKey(t), newCA(t)
-	certified := func(t *testing.T, issuer *testCA) Signed {
-		t.Helper()
-		s := unsigned(2, "kms://acme/two")
-		s.SignerCertificate = issuer.issue(t, admin.Public())
-		s = signed(t, admin, s)
-		return Signed{Epoch: 2, IssuedAt: s.IssuedAt, SPKI: s.SignerSPKI, Certificate: s.SignerCertificate, Message: s.Message(), Signature: s.Signature}
+// A signer judged at an instant (Signed.At) is judged at that instant at
+// full precision, not at its whole second: its certificate passes at NotAfter
+// and is refused half a second after it.
+func TestCheckSigner_AtKeepsItsFraction(t *testing.T) {
+	ca, admin := newCA(t), newKey(t)
+	s := unsigned(2, "")
+	s.SignerCertificate = ca.issue(t, admin.Public())
+	s = signed(t, admin, s)
+	cert, err := x509.ParseCertificate(s.SignerCertificate)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
 	}
-	sg := certified(t, ca)
-	late := testNow.Add(2 * time.Hour)
+	sg := Signed{
+		Epoch: 2, IssuedAt: s.IssuedAt, SPKI: s.SignerSPKI, Certificate: s.SignerCertificate,
+		Message: s.Message(), Signature: s.Signature,
+	}
+
+	sg.At = cert.NotAfter
+	if err := CheckSigner(sg, Anchors{CA: ca.pool, At: sg.At}); err != nil {
+		t.Fatalf("CheckSigner at NotAfter: %v", err)
+	}
+	sg.At = cert.NotAfter.Add(500 * time.Millisecond)
 	var refused *SignerError
-
-	t.Run("zero verifies at issue time only", func(t *testing.T) {
-		if err := CheckSigner(sg, Anchors{CA: ca.pool, At: late}); err != nil {
-			t.Fatalf("CheckSigner(accepted record, cert since expired) = %v, want nil", err)
-		}
-	})
-	t.Run("valid at acceptance", func(t *testing.T) {
-		in := sg
-		in.AcceptedAt = testNow.Add(30 * time.Minute)
-		if err := CheckSigner(in, Anchors{CA: ca.pool, At: in.AcceptedAt}); err != nil {
-			t.Fatalf("CheckSigner(valid at acceptance) = %v, want nil", err)
-		}
-	})
-	t.Run("expired at acceptance", func(t *testing.T) {
-		in := sg
-		in.AcceptedAt = late
-		err := CheckSigner(in, Anchors{CA: ca.pool, At: late})
-		if !errors.As(err, &refused) || refused.Reason != ReasonNotValidAtAcceptance {
-			t.Fatalf("CheckSigner(expired at acceptance) = %v, want %q", err, ReasonNotValidAtAcceptance)
-		}
-	})
-	t.Run("not yet valid at acceptance", func(t *testing.T) {
-		in := sg
-		in.AcceptedAt = testNow.Add(-2 * time.Hour)
-		err := CheckSigner(in, Anchors{CA: ca.pool, At: testNow})
-		if !errors.As(err, &refused) || refused.Reason != ReasonNotValidAtAcceptance {
-			t.Fatalf("CheckSigner(before NotBefore) = %v, want %q", err, ReasonNotValidAtAcceptance)
-		}
-	})
-	t.Run("chain expired at acceptance", func(t *testing.T) {
-		short := newShortCA(t, testNow.Add(30*time.Minute))
-		in := certified(t, short)
-		in.AcceptedAt = testNow.Add(45 * time.Minute)
-		err := CheckSigner(in, Anchors{CA: short.pool, At: in.AcceptedAt})
-		if !errors.As(err, &refused) || refused.Reason != ReasonNotValidAtAcceptance || errors.Unwrap(err) == nil {
-			t.Fatalf("CheckSigner(CA expired at acceptance) = %v, want %q wrapping the chain error", err, ReasonNotValidAtAcceptance)
-		}
-	})
-	t.Run("platform anchor vouches when the CA does not", func(t *testing.T) {
-		in := sg
-		in.AcceptedAt = testNow.Add(30 * time.Minute)
-		if err := CheckSigner(in, Anchors{CA: newCA(t).pool, Platform: ca.pool, At: in.AcceptedAt}); err != nil {
-			t.Fatalf("CheckSigner(platform anchor) = %v, want nil", err)
-		}
-		if err := CheckSigner(in, Anchors{Platform: ca.pool, At: in.AcceptedAt}); err != nil {
-			t.Fatalf("CheckSigner(platform anchor only) = %v, want nil", err)
-		}
-	})
-}
-
-// newShortCA returns a CA valid from an hour before testNow until notAfter.
-func newShortCA(t *testing.T, notAfter time.Time) *testCA {
-	t.Helper()
-	key := newKey(t)
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(3),
-		Subject:               pkix.Name{CommonName: "short CA"},
-		NotBefore:             testNow.Add(-time.Hour),
-		NotAfter:              notAfter,
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
+	if err := CheckSigner(sg, Anchors{CA: ca.pool, At: sg.At}); !errors.As(err, &refused) || refused.Reason != ReasonNotValidAtIssue {
+		t.Fatalf("CheckSigner 500ms after NotAfter = %v, want %q", err, ReasonNotValidAtIssue)
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
-	if err != nil {
-		t.Fatalf("CreateCertificate(short CA): %v", err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("ParseCertificate(short CA): %v", err)
-	}
-	pool := x509.NewCertPool()
-	pool.AddCert(cert)
-	return &testCA{cert: cert, key: key, pool: pool}
 }

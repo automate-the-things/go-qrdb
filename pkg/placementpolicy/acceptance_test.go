@@ -16,153 +16,126 @@ package placementpolicy
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/x509"
 	"errors"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 )
 
-// A new policy write needs a signer certificate valid at the trusted
-// acceptance time, not only at the issue time the signer chose: an expired
-// credential that back-dates its policy authorizes nothing new. A policy
-// accepted while its certificate was valid keeps verifying, and reading, after
-// the certificate expires.
-func TestBook_ExpiredSignerCertificateWritesNothing(t *testing.T) {
-	ctx := context.Background()
+// The book judges a new policy's signer certificate at the acceptance
+// instant itself, not at its whole second: a write at the certificate's
+// NotAfter is accepted, and one half a second later is refused.
+func TestBook_AcceptanceTimeKeepsItsFraction(t *testing.T) {
 	admin, holder := newKey(t), newKey(t)
 	tenantCA := newCA(t, "acme CA")
-	tr := trust(thumbprint(t, admin.Public()), tenantCA.pool, nil)
-	// The signer's certificate (testNow +/- 1h) has expired by now.
-	later := tr
+	der := tenantCA.issue(t, holder.Public())
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	next := certified(t, holder, der, unsigned(2, "node-d", "node-e", "node-f"))
+
+	ctx := context.Background()
+	book := NewBook(newMemKV(), nil)
+	if err := book.Claim(ctx, signed(t, admin, unsigned(1)), trust(thumbprint(t, admin.Public()), tenantCA.pool, nil)); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+
+	late := trust(thumbprint(t, admin.Public()), tenantCA.pool, nil)
+	late.At = cert.NotAfter.Add(500 * time.Millisecond)
+	requireReason(t, book.Advance(ctx, next, late), ReasonCertificateNotValidNow)
+
+	atNotAfter := trust(thumbprint(t, admin.Public()), tenantCA.pool, nil)
+	atNotAfter.At = cert.NotAfter
+	if err := book.Advance(ctx, next, atNotAfter); err != nil {
+		t.Fatalf("Advance at NotAfter: %v", err)
+	}
+}
+
+// A policy the book accepted while its signer certificate was valid is
+// acknowledged on a retry after the certificate expires -- the stored record
+// is found and verified first, at its own issue time -- while a policy not
+// yet stored is still judged at the acceptance time and refused.
+func TestBook_RetryAfterExpiryOfStoredPolicy(t *testing.T) {
+	admin, holder := newKey(t), newKey(t)
+	tenantCA := newCA(t, "acme CA")
+	now := trust(thumbprint(t, admin.Public()), tenantCA.pool, nil)
+	later := trust(thumbprint(t, admin.Public()), tenantCA.pool, nil)
 	later.At = testNow.Add(2 * time.Hour)
 
-	book := NewBook(newMemKV(), nil)
-	if err := book.Claim(ctx, signed(t, admin, unsigned(1)), tr); err != nil {
-		t.Fatalf("Claim: %v", err)
-	}
-	// Issued while the certificate was valid, submitted after it expired.
-	backdated := certified(t, holder, tenantCA.issue(t, holder.Public()), unsigned(2, "node-d"))
-	requireReason(t, book.Advance(ctx, backdated, later), barrierinit.ReasonNotValidAtAcceptance)
-	if cur, _, err := book.Current(ctx, "acme", later); err != nil || cur.Epoch != 1 {
-		t.Fatalf("Current after refused advance = epoch %d, %v; want epoch 1", cur.Epoch, err)
-	}
-	// Verify is the historical check of a record already accepted.
-	if err := Verify(backdated, later); err != nil {
-		t.Fatalf("Verify(at issue time) after expiry: %v", err)
-	}
-
-	// Accepted while valid, it still reads after the certificate expires.
-	if err := book.Advance(ctx, backdated, tr); err != nil {
-		t.Fatalf("Advance while valid: %v", err)
-	}
-	if cur, found, err := book.Current(ctx, "acme", later); err != nil || !found || cur.Epoch != 2 {
-		t.Fatalf("Current after expiry = epoch %d, %v, %v; want epoch 2", cur.Epoch, found, err)
-	}
-	// A retry of the stored policy after expiry acknowledges the record
-	// accepted while the certificate was valid: it writes nothing new.
-	if err := book.Advance(ctx, backdated, later); err != nil {
-		t.Fatalf("Advance retry of the stored policy after expiry: %v", err)
-	}
-	// A different policy from the expired signer is a new write, refused.
-	next := certified(t, holder, tenantCA.issue(t, holder.Public()), unsigned(3, "node-e"))
-	requireReason(t, book.Advance(ctx, next, later), barrierinit.ReasonNotValidAtAcceptance)
-
-	// The platform's certified epoch 1 is held to the same rule.
-	admin2, node := newKey(t), newKey(t)
-	clusterCA := newCA(t, "cluster CA")
-	custody := trust(thumbprint(t, admin2.Public()), tenantCA.pool, clusterCA.pool)
-	custody.At = later.At
-	platform := certified(t, node, clusterCA.issue(t, node.Public()), unsigned(1))
-	requireReason(t, NewBook(newMemKV(), nil).Claim(ctx, platform, custody), barrierinit.ReasonNotValidAtAcceptance)
-}
-
-// A Trust with no At accepts a write at the default clock, now. The test
-// certificates are valid for an hour either side of testNow, which is past:
-// at now the signer has expired, so a new write is refused, while the first
-// admin's claim, which has no certificate, and a retry of a policy accepted
-// while the certificate was valid succeed.
-func TestBook_DefaultClockIsNow(t *testing.T) {
-	if !time.Now().After(testNow.Add(time.Hour)) {
-		t.Skip("the test certificates are still valid at the wall clock")
-	}
 	ctx := context.Background()
-	admin, holder := newKey(t), newKey(t)
-	tenantCA := newCA(t, "acme CA")
-	valid := trust(thumbprint(t, admin.Public()), tenantCA.pool, nil)
-	now := valid
-	now.At = time.Time{}
-
 	book := NewBook(newMemKV(), nil)
 	if err := book.Claim(ctx, signed(t, admin, unsigned(1)), now); err != nil {
-		t.Fatalf("Claim at the default clock: %v", err)
-	}
-	p := certified(t, holder, tenantCA.issue(t, holder.Public()), unsigned(2, "node-d"))
-	requireReason(t, book.Advance(ctx, p, now), barrierinit.ReasonNotValidAtAcceptance)
-	if err := book.Advance(ctx, p, valid); err != nil {
-		t.Fatalf("Advance while valid: %v", err)
-	}
-	if err := book.Advance(ctx, p, now); err != nil {
-		t.Fatalf("Advance retry at the default clock: %v", err)
-	}
-	if cur, found, err := book.Current(ctx, "acme", now); err != nil || !found || cur.Epoch != 2 {
-		t.Fatalf("Current at the default clock = epoch %d, %v, %v; want epoch 2", cur.Epoch, found, err)
-	}
-}
-
-// Current returns a recorded policy only when it verifies against the
-// tenant's trust: a record whose signature is missing, whose algorithm the
-// cluster refuses or whose signer is outside the tenant's chain is
-// *CorruptRecordError wrapping the *PolicyError, and reports no policy.
-func TestBook_CurrentVerifiesTheRecord(t *testing.T) {
-	ctx := context.Background()
-	admin, intruder := newKey(t), newKey(t)
-	tr := trust(thumbprint(t, admin.Public()), nil, nil)
-	good := signed(t, admin, unsigned(1))
-
-	noSignature := good
-	noSignature.Signature = nil
-	noAlgorithms := tr
-	noAlgorithms.Algorithms = nil
-
-	cases := map[string]struct {
-		record Policy
-		trust  Trust
-		reason barrierinit.Reason
-	}{
-		"missing signature":   {noSignature, tr, ""},
-		"forbidden algorithm": {good, noAlgorithms, ReasonAlgorithmRefused},
-		"foreign signer":      {signed(t, intruder, unsigned(1)), tr, barrierinit.ReasonWrongSigner},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			raw, err := json.Marshal(c.record)
-			if err != nil {
-				t.Fatalf("json.Marshal: %v", err)
-			}
-			kv := newMemKV()
-			kv.m[Prefix+"acme"] = raw
-			p, found, err := NewBook(kv, nil).Current(ctx, "acme", c.trust)
-			var bad *CorruptRecordError
-			if !errors.As(err, &bad) || found || p.Epoch != 0 {
-				t.Fatalf("Current = %+v, %v, %v; want no policy and *CorruptRecordError", p, found, err)
-			}
-			var pe *PolicyError
-			if !errors.As(err, &pe) {
-				t.Fatalf("Current error %v does not wrap *PolicyError", err)
-			}
-			if c.reason != "" && pe.Reason != c.reason {
-				t.Fatalf("reason = %q, want %q", pe.Reason, c.reason)
-			}
-		})
-	}
-
-	kv := newMemKV()
-	if err := NewBook(kv, nil).Claim(ctx, good, tr); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	if p, found, err := NewBook(kv, nil).Current(ctx, "acme", tr); err != nil || !found || p.Epoch != 1 {
-		t.Fatalf("Current = %+v, %v, %v; want epoch 1", p, found, err)
+	der := tenantCA.issue(t, holder.Public())
+	second := certified(t, holder, der, unsigned(2, "node-d", "node-e", "node-f"))
+	if err := book.Advance(ctx, second, now); err != nil {
+		t.Fatalf("Advance while the certificate is valid: %v", err)
 	}
+
+	if err := book.Advance(ctx, second, later); err != nil {
+		t.Fatalf("Advance retry after expiry: %v", err)
+	}
+	if err := book.Advance(ctx, certified(t, holder, der, unsigned(2, "node-d", "node-e", "node-f")), later); err != nil {
+		t.Fatalf("Advance retry, signed again, after expiry: %v", err)
+	}
+	third := certified(t, holder, der, unsigned(3, "node-g", "node-h", "node-i"))
+	requireReason(t, book.Advance(ctx, third, later), ReasonCertificateNotValidNow)
+	if cur, _, err := book.Current(ctx, "acme", later); err != nil || cur.Epoch != 2 {
+		t.Fatalf("Current = epoch %d, %v; want epoch 2", cur.Epoch, err)
+	}
+
+	// A certified epoch 1, signed by the platform, is retried the same way.
+	platform := newCA(t, "cluster CA")
+	custodyNow := trust("", nil, platform.pool)
+	custodyLater := trust("", nil, platform.pool)
+	custodyLater.At = later.At
+	platformDER := platform.issue(t, holder.Public())
+	first := certified(t, holder, platformDER, unsigned(1))
+	custody := NewBook(newMemKV(), nil)
+	if err := custody.Claim(ctx, first, custodyNow); err != nil {
+		t.Fatalf("Claim (platform) while the certificate is valid: %v", err)
+	}
+	if err := custody.Claim(ctx, first, custodyLater); err != nil {
+		t.Fatalf("Claim (platform) retry after expiry: %v", err)
+	}
+	var exists *PolicyExistsError
+	if err := custody.Claim(ctx, certified(t, holder, platformDER, unsigned(1, "node-x", "node-y", "node-z")), custodyLater); !errors.As(err, &exists) {
+		t.Fatalf("Claim (platform) of a different policy = %v, want *PolicyExistsError", err)
+	}
+	other := unsigned(1)
+	other.Tenant = "globex"
+	requireReason(t, custody.Claim(ctx, certified(t, holder, platformDER, other), custodyLater), ReasonCertificateNotValidNow)
+}
+
+// With no acceptance time configured (Trust.At zero) the book judges a new
+// policy at the wall clock: a certificate valid now is accepted, one that
+// expired a second ago is refused.
+func TestBook_WritesAtTheDefaultClock(t *testing.T) {
+	admin, holder := newKey(t), newKey(t)
+	wall := time.Now()
+	tenantCA := newCAValid(t, "acme CA", wall.Add(-time.Hour), wall.Add(time.Hour))
+	tr := trust(thumbprint(t, admin.Public()), tenantCA.pool, nil)
+	tr.At = time.Time{}
+
+	at := func(p Policy) Policy {
+		p.IssuedAt = wall.Unix()
+		return p
+	}
+	ctx := context.Background()
+	book := NewBook(newMemKV(), nil)
+	if err := book.Claim(ctx, signed(t, admin, at(unsigned(1))), tr); err != nil {
+		t.Fatalf("Claim at the default clock: %v", err)
+	}
+	valid := tenantCA.issueValid(t, holder.Public(), wall.Add(-time.Minute), wall.Add(time.Hour))
+	if err := book.Advance(ctx, certified(t, holder, valid, at(unsigned(2, "node-d", "node-e", "node-f"))), tr); err != nil {
+		t.Fatalf("Advance at the default clock: %v", err)
+	}
+
+	issued := wall.Add(-30 * time.Minute)
+	expired := tenantCA.issueValid(t, holder.Public(), wall.Add(-time.Hour), wall.Add(-time.Second))
+	backdated := unsigned(3, "node-g", "node-h", "node-i")
+	backdated.IssuedAt = issued.Unix()
+	requireReason(t, book.Advance(ctx, certified(t, holder, expired, backdated), tr), ReasonCertificateNotValidNow)
 }

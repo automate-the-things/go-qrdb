@@ -45,10 +45,6 @@ const (
 	// ReasonNotValidAtIssue: the statement's signed issue time lies outside
 	// its signer certificate's validity window.
 	ReasonNotValidAtIssue Reason = "signer certificate not valid at issue time"
-	// ReasonNotValidAtAcceptance: a new record's signer certificate, or its
-	// chain, is not valid at the time the record is accepted for writing
-	// (Signed.AcceptedAt): an expired credential authorizes nothing new.
-	ReasonNotValidAtAcceptance Reason = "signer certificate not valid at acceptance time"
 	// ReasonBadSignature: the signature does not verify over the statement.
 	ReasonBadSignature Reason = "signature does not verify"
 	// ReasonMismatch: the statement names another barrier, epoch, strategy or
