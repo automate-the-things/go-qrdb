@@ -290,17 +290,17 @@ func Verify(p Policy, t Trust) error {
 	return err
 }
 
-// verifyNew is Verify for a policy being written now, by Book.Claim and
-// Book.Advance: besides verifying at its issue time, a certified policy's
-// signer certificate must also be valid, and chain to t's anchors, at the
-// trusted acceptance time -- t.At, or now when it is zero. IssuedAt is the
-// signer's own claim, so it cannot prove a certificate that has since expired
-// was valid when the signature was made. A record already accepted keeps
-// verifying at its issue time (Verify): the chain is judged once, on write.
+// verifyNew is the check a policy that verified (Verify) must also pass
+// before Book.Claim or Book.Advance writes it as a new record: a certified
+// policy's signer certificate must be valid, and chain to t's anchors, at the
+// trusted acceptance time -- t.At, or now when it is zero -- at full
+// precision, so a certificate is refused from the first instant after its
+// NotAfter. IssuedAt is the signer's own claim, so it cannot prove a
+// certificate that has since expired was valid when the signature was made.
+// A record already accepted keeps verifying at its issue time (Verify): the
+// chain is judged once, on write, and a retry of the stored policy is
+// acknowledged without it (storedMatch).
 func verifyNew(p Policy, t Trust) error {
-	if err := Verify(p, t); err != nil {
-		return err
-	}
 	if len(p.SignerCertificate) == 0 {
 		// A first admin's epoch 1 carries no certificate to expire.
 		return nil
@@ -309,11 +309,12 @@ func verifyNew(p Policy, t Trust) error {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	// The signature verified above; judging the same signer at the
-	// acceptance second checks the certificate's validity and chain then.
+	// The signature verified at the issue time; judging the same signer at
+	// the acceptance instant checks the certificate's validity and chain then.
 	err := barrierinit.CheckSigner(barrierinit.Signed{
 		Epoch:       p.Epoch,
-		IssuedAt:    at.Unix(),
+		IssuedAt:    p.IssuedAt,
+		At:          at,
 		SPKI:        p.SignerSPKI,
 		Certificate: p.SignerCertificate,
 		Message:     p.Message(),

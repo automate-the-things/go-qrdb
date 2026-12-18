@@ -160,6 +160,10 @@ type AuthMiddleware struct {
 	limiter ratelimit.Limiter
 	limits  *ratelimit.Registry
 
+	// zones resolves the IPv6 zone of a public call's source to the
+	// interface index its bucket is keyed by (see admitPublic).
+	zones zoneTable
+
 	// publicGRPCMethods holds the gRPC full method names ("/package.Service/
 	// Method") that bypass both authentication and authorization, declared by
 	// ServiceModules that implement apimodule.GRPCPublicMethodLister via

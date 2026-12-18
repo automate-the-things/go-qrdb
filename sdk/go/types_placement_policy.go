@@ -28,12 +28,6 @@ type (
 	// the tenant: a named node set, or a selector over attested node
 	// attributes with spread keys.
 	PlacementPolicy = placementpolicy.Policy
-	// PlacementPolicyTrust is what a node verifies a policy against: the
-	// tenant's signer anchors and the cluster's allowed algorithms.
-	PlacementPolicyTrust = placementpolicy.Trust
-	// PlacementPolicyAnchors are the tenant's signer anchors, the same as its
-	// barrier's: the first admin for epoch 1, the tenant's CA after it.
-	PlacementPolicyAnchors = barrierinit.Anchors
 	// PlacementPolicyAlgorithm names a policy's signature algorithm, carried
 	// inside the signed bytes.
 	PlacementPolicyAlgorithm = placementpolicy.Algorithm
