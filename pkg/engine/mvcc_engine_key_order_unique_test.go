@@ -16,11 +16,13 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
@@ -43,6 +45,12 @@ func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
 		mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0),
 		catalogCreate(t, 3, protocol.IndexCreateOptions{KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true}),
 	})
+	// The put ahead of the refused create committed: a read at the
+	// snapshot after the Update answers it.
+	if len(results[0].Data) != 0 {
+		t.Fatalf("put ahead of the create: result = %q, want applied", results[0].Data)
+	}
+	wantMVCCValue(t, eng, "user/2", `{"email":"a@example.com"}`)
 	if !bytes.HasPrefix(results[1].Data, protocol.EncodeAppError(protocol.AppErrorConflict, "")) {
 		t.Fatalf("unique revised create over duplicates: result = %q, want a conflict refusal", results[1].Data)
 	}
@@ -65,4 +73,21 @@ func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
 	})
 	wantEmailKeys(t, eng, "a@example.com", "user/1")
 	wantEmailKeys(t, eng, "b@example.com", "user/2")
+}
+
+// wantMVCCValue fails t unless key reads back as want at eng's latest
+// committed revision.
+func wantMVCCValue(t *testing.T, eng *MVCCEngine, key, want string) {
+	t.Helper()
+	got, err := eng.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte(key)})
+	if err != nil {
+		t.Fatalf("get %s: %v", key, err)
+	}
+	kv, ok := got.(*service.KeyValue)
+	if !ok || kv == nil {
+		t.Fatalf("get %s = %#v, want the committed record", key, got)
+	}
+	if string(kv.Value) != want {
+		t.Fatalf("get %s = %q, want %q", key, kv.Value, want)
+	}
 }
