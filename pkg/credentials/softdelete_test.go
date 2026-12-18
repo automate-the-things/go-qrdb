@@ -277,6 +277,29 @@ func TestLifecycle_ManualStrategyUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrStrategyNotSupported)
 }
 
+
+// TestLifecycle_StrategyCheckedBeforeGate pins the order the credentials
+// row of docs/SPEC.md states (#2657): a lifecycle mutation checks the
+// strategy before the activation gate, so a non-barrier store answers
+// ErrStrategyNotSupported, never LifecycleInactiveError, while the
+// cluster feature is still inactive.
+func TestLifecycle_StrategyCheckedBeforeGate(t *testing.T) {
+	ctx := context.Background()
+	svc, err := NewCredentialService(&Config{Strategy: StrategyManual}, nil, testLogger())
+	require.NoError(t, err)
+	svc.SetSealedFormatGate(func() bool { return false })
+	for op, call := range map[string]func() error{
+		"soft delete": func() error { return svc.SoftDeleteCredential(ctx, "db") },
+		"undelete":    func() error { return svc.UndeleteCredential(ctx, "db") },
+		"destroy":     func() error { return svc.DestroyCredentialVersions(ctx, "db", 1) },
+		"metadata":    func() error { return svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"}) },
+	} {
+		err := call()
+		require.ErrorIs(t, err, ErrStrategyNotSupported, op)
+		assert.NotErrorIs(t, err, ErrLifecycleInactive, op)
+	}
+}
+
 // A write that raced the record's read retries against the new record
 // instead of overwriting it.
 func TestLifecycle_ConcurrentMetaWritesAllLand(t *testing.T) {
