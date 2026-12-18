@@ -725,6 +725,10 @@ print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_TIP 
 # print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
 # BASE..TIP touches: a file in the package's directory, or under a testdata directory of it, was added,
 # modified or deleted (--no-renames: a moved file counts in the directory it left and in the one it entered).
+# git still quotes a path holding a double quote, a backslash or a control byte (core.quotePath=false
+# leaves other bytes, spaces and non-ASCII alike, as they are): the awk drops the enclosing quotes. The
+# C-style escapes left inside never hold a slash, and a Go package directory or testdata component holds
+# none of the bytes git escapes, so every directory that can name a package reads as it is.
 # A split package prints every one of its split-leg lines. It prints nothing when the range touches no
 # package the FIPS shards run.
 .PHONY: print-fips-touched-packages
@@ -732,12 +736,13 @@ print-fips-touched-packages:
 	@$(fips-touched-check)
 	@set -e; \
 	$(fips-touched-resolve); \
-	changed=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames "$$base" "$$tip" --); \
+	changed=$$($(FIPS_TOUCHED_GIT) -c core.quotePath=false diff --name-only --no-renames "$$base" "$$tip" --); \
 	if [ -z "$$changed" ]; then exit 0; fi; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
 	{ printf '%s\n' "$$changed"; echo '::fips-packages::'; printf '%s\n' "$$list"; } | \
 	awk -v mod='$(MODULE)' \
 		'!sep { if ($$0 == "::fips-packages::") { sep = 1; next } \
+			if ($$0 ~ /^".*"$$/) $$0 = substr($$0, 2, length($$0) - 2); \
 			n = split($$0, part, "/"); pre = ""; \
 			for (i = 1; i < n; i++) { if (part[i] == "testdata") touched[pre == "" ? "." : pre] = 1; \
 				pre = pre == "" ? part[i] : pre "/" part[i] } \

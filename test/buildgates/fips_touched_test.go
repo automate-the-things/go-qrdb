@@ -13,7 +13,8 @@
 //   - a range touching a package does not list its print-fips-packages line,
 //     or a range touching a split package (FIPS_SPLIT) does not list every one
 //     of its split legs, from a code file or from its testdata, or a range
-//     moving a file out of a package does not list the package it left;
+//     moving a file out of a package does not list the package it left, the
+//     same for a path git prints quoted;
 //   - BASE or TIP missing, naming no commit, carrying shell code that runs,
 //     or TIP not checked out (HEAD) does not exit 2;
 //   - the environment test-fips-touched sets is not ci.yml's FIPS_ENV, or a
@@ -42,6 +43,9 @@ const (
 	fipsTouchedNone   = "touches no package the FIPS shards run"
 	fipsTouchedEnvVar = "FIPS_TOUCHED_ENV"
 	fipsTouchedTarget = "test-fips-touched:"
+	// fipsTouchedQuoted is a file of pkg/credentials whose path git prints
+	// quoted, with escapes, under its default core.quotePath.
+	fipsTouchedQuoted = "pkg/credentials/fips \"touched\" \u00e9.go"
 )
 
 // fipsTouchedMake runs make -s with args in the repository root, without the
@@ -177,6 +181,10 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		// A move out of a package to a directory no shard runs: git's rename
 		// detection would name only the destination.
 		[]string{"pkg/credentials/fips_touched.go=>notes/fips_touched.go"},
+		// Paths git prints quoted, C-style: a space, a double quote and a
+		// non-ASCII byte in the name, added to a package and then moved out.
+		[]string{fipsTouchedQuoted},
+		[]string{fipsTouchedQuoted + "=>notes/" + filepath.Base(fipsTouchedQuoted)},
 	)
 	out, errOut, code := fipsTouchedMake(t, "print-fips-packages")
 	if code != 0 {
@@ -205,6 +213,8 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 		{"split sdk/go/node", c[2], c[3], split(localModule + "/sdk/go/node")},
 		{"split pkg/server testdata", c[3], c[4], split(localModule + "/pkg/server")},
 		{"move out of pkg/credentials", c[4], c[5], fipsPackageLines(all, localModule+"/pkg/credentials")},
+		{"quoted path into pkg/credentials", c[5], c[6], fipsPackageLines(all, localModule+"/pkg/credentials")},
+		{"quoted path out of pkg/credentials", c[6], c[7], fipsPackageLines(all, localModule+"/pkg/credentials")},
 		{"empty range", c[5], c[5], nil},
 	}
 	for _, tc := range cases {
@@ -313,12 +323,25 @@ func TestFIPSTouched_TipIsHead(t *testing.T) {
 	}
 }
 
+// fipsTouchedArgs returns the arguments the shell splits the make
+// expression expr into, as the GOTEST stub of TestFIPSTouched_RunsTheSelection
+// records them: each followed by a unit separator byte.
+func fipsTouchedArgs(t *testing.T, expr string) string {
+	t.Helper()
+	out, errOut, code := fipsTouchedMake(t, `--eval=fips-touched-args: ; @printf '%s\037' `+expr, "fips-touched-args")
+	if code != 0 || out == "" {
+		t.Fatalf("make --eval printing %s exited %d with %q\n%s", expr, code, out, errOut)
+	}
+	return out
+}
+
 // TestFIPSTouched_RunsTheSelection runs test-fips-touched on a range that
 // selects a whole root package and two split packages, with a GOTEST stub
-// that records each call (#2506): it wants one go test per split leg, in
-// its module's directory, and one for the root package, each under ci.yml's
-// FIPS environment, and a failing go test to fail the target after the
-// others still ran.
+// that records each call and its exact arguments (#2506): it wants each
+// distinct split leg's go test, told apart from its package's other legs by
+// its filter, to run exactly once in its module's directory, the root
+// package's once, and nothing else, each under ci.yml's FIPS environment,
+// and a failing go test to fail the target after the others still ran.
 func TestFIPSTouched_RunsTheSelection(t *testing.T) {
 	dir, c := fipsTouchedRepo(t, []string{
 		"pkg/credentials/fips_touched.go",
@@ -332,19 +355,31 @@ func TestFIPSTouched_RunsTheSelection(t *testing.T) {
 	}
 	root := repoRoot(t)
 	credentials := localModule + "/pkg/credentials"
-	wantDirs := map[string]int{root: 1} // the whole-package go test of pkg/credentials
+	// Each split leg is one go test: its module's directory and its exact
+	// arguments, which tell two legs of one package apart by their filters.
+	type run struct{ dir, args string }
+	legs := map[run]string{}
+	wantLegs := map[string]int{}
+	legDirs := map[string]bool{}
 	for _, l := range fipsLines(out) {
 		f := strings.Fields(l)
 		if len(f) == 3 {
-			wantDirs[filepath.Join(root, f[0])]++
+			r := run{filepath.Join(root, f[0]), fipsTouchedArgs(t, "$(TAG_FLAG) $(call unit-leg-filter,"+f[2]+") $(UNIT_LEG_"+f[2]+")")}
+			if other, dup := legs[r]; dup || wantLegs[f[2]] != 0 {
+				t.Fatalf("print-fips-touched-packages lists leg %s twice, or with the go test of leg %s", f[2], other)
+			}
+			legs[r] = f[2]
+			wantLegs[f[2]] = 1
+			legDirs[r.dir] = true
 		} else if f[1] != credentials {
 			t.Fatalf("print-fips-touched-packages lists %q; the range touches no other whole package", l)
 		}
 	}
-	if len(wantDirs) != 2 {
-		t.Fatalf("print-fips-touched-packages lists split legs in %v; want legs of the root and the sdk module", wantDirs)
+	if len(legDirs) != 2 || len(wantLegs) < 4 {
+		t.Fatalf("print-fips-touched-packages lists split legs %v in %v; want the legs of pkg/server and sdk/go/node, in the root and the sdk module", wantLegs, legDirs)
 	}
-	stub := fipsTouchedScript(t, "gotest", `printf '%s|%s|%s|%s\n' "$PWD" "$GOFIPS140" "$GODEBUG" "$*" >>"$FIPS_TOUCHED_LOG"
+	whole := run{root, fipsTouchedArgs(t, "$(TAG_FLAG) "+credentials)}
+	stub := fipsTouchedScript(t, "gotest", `{ printf '%s|%s|%s|' "$PWD" "$GOFIPS140" "$GODEBUG"; printf '%s\037' "$@"; echo; } >>"$FIPS_TOUCHED_LOG"
 case "$*" in $FIPS_TOUCHED_FAIL) exit 3 ;; esac
 `)
 	for _, tc := range []struct {
@@ -367,23 +402,28 @@ case "$*" in $FIPS_TOUCHED_FAIL) exit 3 ;; esac
 			if err != nil {
 				t.Fatalf("test-fips-touched ran no go test: %v\n%s\n%s", err, out, errOut)
 			}
-			gotDirs := map[string]int{}
-			ranCredentials := false
+			ranLegs := map[string]int{}
+			ranWhole := 0
 			for _, r := range fipsLines(string(rec)) {
 				f := strings.SplitN(r, "|", 4)
 				if len(f) != 4 {
 					t.Fatalf("stub record %q", r)
 				}
-				gotDirs[f[0]]++
 				if f[1] != "latest" || f[2] != "fips140=only" {
 					t.Errorf("go test %q ran with GOFIPS140=%q GODEBUG=%q; want ci.yml's FIPS_ENV", f[3], f[1], f[2])
 				}
-				if f[0] == root && strings.HasSuffix(f[3], " "+credentials) {
-					ranCredentials = true
+				got := run{f[0], f[3]}
+				switch leg, ok := legs[got]; {
+				case ok:
+					ranLegs[leg]++
+				case got == whole:
+					ranWhole++
+				default:
+					t.Errorf("test-fips-touched ran go test %q in %s, which is neither a listed split leg nor pkg/credentials", f[3], f[0])
 				}
 			}
-			if !maps.Equal(gotDirs, wantDirs) || !ranCredentials {
-				t.Errorf("test-fips-touched ran go test %v times per directory, pkg/credentials %v; want %v and true\n%s", gotDirs, ranCredentials, wantDirs, rec)
+			if !maps.Equal(ranLegs, wantLegs) || ranWhole != 1 {
+				t.Errorf("test-fips-touched ran the split legs %v and pkg/credentials %d times; want each leg once, %v, and pkg/credentials once\n%s", ranLegs, ranWhole, wantLegs, rec)
 			}
 		})
 	}
