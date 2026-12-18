@@ -15,9 +15,12 @@
 package index
 
 import (
+	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
@@ -236,5 +239,223 @@ func TestPage_NeverOutOfKeyOrder(t *testing.T) {
 	putAll(t, idx, "a", "v")
 	if _, err := idx.Page(nil, nil, page.Position, 1, nil); !errors.As(err, new(*PageUnsupportedError)) {
 		t.Fatalf("resume: err = %v, want *PageUnsupportedError", err)
+	}
+}
+
+// TestPage_ErrorMessages: each page refusal names its index and says why.
+func TestPage_ErrorMessages(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want []string
+	}{
+		{&PageLimitError{Limit: 0, Max: MaxPageLimit}, []string{"limit 0", "outside 1.."}},
+		{&InvalidPagePositionError{IndexName: "ix"}, []string{`"ix"`, "not a position of this index"}},
+		{&PageUnsupportedError{IndexName: "ix"}, []string{`"ix"`, "one page at a time"}},
+		{&PageUnsupportedError{IndexName: "ix", Reason: "why"}, []string{`"ix"`, "one page at a time: why"}},
+		{&PageHiddenEntriesError{IndexName: "ix", Limit: 3}, []string{`"ix"`, "next 3 entries"}},
+	} {
+		msg := c.err.Error()
+		for _, w := range c.want {
+			if !strings.Contains(msg, w) {
+				t.Errorf("%T.Error() = %q, want it to contain %q", c.err, msg, w)
+			}
+		}
+	}
+	if (&PageUnsupportedError{IndexName: "ix"}).Error() == (&PageUnsupportedError{IndexName: "ix", Reason: "why"}).Error() {
+		t.Error("a reason does not change the message")
+	}
+}
+
+// TestPage_RefusesLimitOutOfRange: a limit outside 1..MaxPageLimit is
+// refused with *PageLimitError before any read.
+func TestPage_RefusesLimitOutOfRange(t *testing.T) {
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("limit"))
+	putAll(t, idx, "k1", "v")
+	for _, limit := range []int{0, -1, MaxPageLimit + 1} {
+		_, err := idx.Page(nil, nil, nil, limit, nil)
+		var le *PageLimitError
+		if !errors.As(err, &le) || le.Limit != limit || le.Max != MaxPageLimit {
+			t.Fatalf("limit %d: err = %v, want *PageLimitError{%d, %d}", limit, err, limit, MaxPageLimit)
+		}
+	}
+	if _, err := idx.Page(nil, nil, nil, MaxPageLimit, nil); err != nil {
+		t.Fatalf("limit MaxPageLimit: %v", err)
+	}
+}
+
+// TestPage_RefusesMalformedPosition: a position that is empty, of another
+// layout version, truncated or of another encoding version is refused with
+// *InvalidPagePositionError.
+func TestPage_RefusesMalformedPosition(t *testing.T) {
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("pos"))
+	putAll(t, idx, "k1", "v", "k2", "v")
+	termV, err := idx.resolveScanBound([]byte("v"), "test")
+	if err != nil {
+		t.Fatalf("term of v: %v", err)
+	}
+	good := idx.encodePosition(termV, []byte("k1"))
+
+	otherVersion := append([]byte(nil), good...)
+	otherVersion[0] = pagePositionVersion + 1
+
+	head := []byte{pagePositionVersion}
+	head = binary.AppendUvarint(head, uint64(len("pos")))
+	head = append(head, "pos"...)
+	kind, version := idx.positionEncoding()
+	head = append(head, kind)
+	wrongEncoding := binary.AppendUvarint(append([]byte(nil), head...), version+1)
+	wrongEncoding = binary.AppendUvarint(wrongEncoding, 1)
+	wrongEncoding = append(wrongEncoding, 'v')
+	withVersion := binary.AppendUvarint(append([]byte(nil), head...), version)
+	termTooLong := binary.AppendUvarint(append([]byte(nil), withVersion...), 99)
+	noTermLength := append([]byte(nil), withVersion...)
+
+	for name, pos := range map[string][]byte{
+		"empty":                {},
+		"other layout version": otherVersion,
+		"name length too long": binary.AppendUvarint([]byte{pagePositionVersion}, 99),
+		"no name length":       {pagePositionVersion},
+		"no kind":              append(binary.AppendUvarint([]byte{pagePositionVersion}, 3), "pos"...),
+		"other encoding":       wrongEncoding,
+		"term length too long": termTooLong,
+		"no term length":       noTermLength,
+		"no encoding version":  append([]byte(nil), head...),
+	} {
+		if _, err := idx.Page(nil, nil, pos, 1, nil); !errors.As(err, new(*InvalidPagePositionError)) {
+			t.Errorf("%s: err = %v, want *InvalidPagePositionError", name, err)
+		}
+	}
+	page, err := idx.Page(nil, nil, good, 1, nil)
+	if err != nil {
+		t.Fatalf("good position: %v", err)
+	}
+	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "k2" {
+		t.Fatalf("after k1 = %+v, want k2", page.Entries)
+	}
+}
+
+// numericPageIndex is a numeric index in the current encoding.
+func numericPageIndex(t *testing.T, name string) *StoragePebbleIndex {
+	t.Helper()
+	c := normalConfig(name)
+	c.ValueType = IndexValueTypeNumeric
+	c.EncodingVersion = NumericEncodingVersion
+	return newTestStoragePebbleIndex(t, c)
+}
+
+// TestPage_NumericBounds: a numeric page reads the values in [start, end)
+// in numeric order; a start or end that is not a number is refused.
+func TestPage_NumericBounds(t *testing.T) {
+	idx := numericPageIndex(t, "num")
+	putAll(t, idx, "k10", "10", "k2", "2", "k3", "3", "k30", "30")
+
+	page, err := idx.Page([]byte("3"), []byte("30"), nil, 10, nil)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	var keys []string
+	for _, e := range page.Entries {
+		keys = append(keys, string(e.Key))
+	}
+	if strings.Join(keys, ",") != "k3,k10" || page.More {
+		t.Fatalf("[3, 30) = %q more=%v, want k3,k10 and no more", keys, page.More)
+	}
+
+	for name, bounds := range map[string][2][]byte{
+		"start": {[]byte("three"), nil},
+		"end":   {nil, []byte("thirty")},
+	} {
+		_, err := idx.Page(bounds[0], bounds[1], nil, 10, nil)
+		var be *InvalidNumericBoundError
+		if !errors.As(err, &be) {
+			t.Errorf("non-numeric %s: err = %v, want *InvalidNumericBoundError", name, err)
+		}
+	}
+}
+
+// TestPage_EmptyRange: a start at or after the end, or a position at or
+// past the end, reads nothing and returns an empty last page.
+func TestPage_EmptyRange(t *testing.T) {
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("empty"))
+	putAll(t, idx, "k1", "a", "k2", "b", "k3", "c")
+	termB, err := idx.resolveScanBound([]byte("b"), "test")
+	if err != nil {
+		t.Fatalf("term of b: %v", err)
+	}
+	for name, c := range map[string]struct{ start, end, after []byte }{
+		"start after end":   {start: []byte("c"), end: []byte("a")},
+		"start equals end":  {start: []byte("b"), end: []byte("b")},
+		"position past end": {end: []byte("b"), after: idx.encodePosition(termB, []byte("k2"))},
+	} {
+		page, err := idx.Page(c.start, c.end, c.after, 5, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(page.Entries) != 0 || page.More || page.Position != nil {
+			t.Fatalf("%s: page = %+v more=%v position=%q, want empty", name, page.Entries, page.More, page.Position)
+		}
+	}
+	// The last page of a walk: its entries, no more.
+	page, err := idx.Page([]byte("b"), nil, nil, 5, nil)
+	if err != nil {
+		t.Fatalf("last page: %v", err)
+	}
+	if len(page.Entries) != 2 || page.More {
+		t.Fatalf("last page = %+v more=%v, want b and c, no more", page.Entries, page.More)
+	}
+}
+
+// TestPage_UnreadableEntry: an entry under the index prefix that is not an
+// index key fails the page with a storage error naming the index, never a
+// page that drops it.
+func TestPage_UnreadableEntry(t *testing.T) {
+	for name, tail := range map[string][]byte{
+		"too short":                 []byte("x"),
+		"key longer than the entry": append([]byte("xxxxx"), 0, 0, 0, 99),
+		"no separator":              append([]byte("abk"), 0, 0, 0, 1),
+	} {
+		idx := newTestStoragePebbleIndex(t, pagedTextConfig("bad"))
+		if err := idx.storage.Set(append(idx.buildIndexPrefix(), tail...), nil); err != nil {
+			t.Fatalf("%s: set: %v", name, err)
+		}
+		_, err := idx.Page(nil, nil, nil, 5, nil)
+		if err == nil || !strings.Contains(err.Error(), "unreadable entry") {
+			t.Errorf("%s: err = %v, want an unreadable-entry error", name, err)
+		}
+	}
+}
+
+// unboundedReader hides the bounded capability of the reader it wraps.
+type unboundedReader struct{ storage.Reader }
+
+// failingReader is a bounded reader whose iterators report an error once
+// they end.
+type failingReader struct{ storage.Reader }
+
+func (failingReader) IteratesBounded() bool { return true }
+
+func (r failingReader) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return failingIterator{r.Reader.NewIterator(opts)}
+}
+
+type failingIterator struct{ storage.Iterator }
+
+func (failingIterator) Error() error { return errors.New("disk read failed") }
+
+// TestPageFrom_ReaderRefusals: a reader without the bounded capability is
+// refused before it is read; an iterator error fails the page.
+func TestPageFrom_ReaderRefusals(t *testing.T) {
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("reader"))
+	putAll(t, idx, "k1", "v")
+
+	_, err := idx.PageFrom(unboundedReader{idx.storage}, nil, nil, nil, 5, nil)
+	var ue *PageUnsupportedError
+	if !errors.As(err, &ue) || !strings.Contains(ue.Reason, "bounded") {
+		t.Fatalf("unbounded reader: err = %v, want *PageUnsupportedError naming the bounded range", err)
+	}
+
+	_, err = idx.PageFrom(failingReader{idx.storage}, nil, nil, nil, 5, nil)
+	if err == nil || !strings.Contains(err.Error(), "disk read failed") || !strings.Contains(err.Error(), `"reader"`) {
+		t.Fatalf("iterator error: err = %v, want it wrapped with the index name", err)
 	}
 }
