@@ -1,0 +1,3 @@
+Fixed:
+
+- **The pre-catalog data directory section says the refusal names the first directory only (#2663).** The databases user guide no longer says the `UnmigratedDatabasesError` refusal names each `meta.json` it found: `qrdbd` prints the count and the first path, and the full list is in the error's `Records`. The guide shows how to list every blocking record, at both `databases/<name>/meta.json` and `databases/tenants.d/<tenant>/<name>/meta.json`, and tells operators to move the old directories out of the data directory rather than delete them until the recreated databases hold the data and it is checked.
