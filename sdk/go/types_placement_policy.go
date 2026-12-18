@@ -90,3 +90,26 @@ var ParsePlacementPolicy = placementpolicy.Parse
 // DefaultPlacementPolicyAlgorithms is the allowed list of a cluster that
 // configures none.
 var DefaultPlacementPolicyAlgorithms = placementpolicy.DefaultAlgorithms
+
+// The admission seams a tenant's placement policy is evaluated through. qrdb
+// owns the policy, its signer chain and the evaluator; it appraises no node
+// itself. The two seams the evaluator asks are go-xkms's, supplied by the
+// composer with node.WithNodeAttributeSource and node.WithNodeAdmission. In
+// this release those options only supply the dependencies for the row's
+// placement slices: no running node's placement or key delivery asks them yet.
+type (
+	// NodeAttributeSource returns a node's attested attributes. go-xkms
+	// implements it.
+	NodeAttributeSource = placementpolicy.NodeAttributeSource
+	// NodeAdmission appraises whether a node may serve a tenant now. go-xkms
+	// implements it.
+	NodeAdmission = placementpolicy.NodeAdmission
+	// NodeRefusalReason says why a node may not serve a tenant.
+	NodeRefusalReason = placementpolicy.RefusalReason
+	// NodeRefusedError is the refusal of a node for a tenant: the tenant, the
+	// node and the reason. It matches ErrNodeRefused.
+	NodeRefusedError = placementpolicy.NodeRefusedError
+)
+
+// ErrNodeRefused is matched (errors.Is) by every NodeRefusedError.
+var ErrNodeRefused = placementpolicy.ErrNodeRefused
