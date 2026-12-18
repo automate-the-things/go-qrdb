@@ -1259,6 +1259,9 @@ var tenantRules = []rule{
 	// A platform statement names a barrier its owner keeps custody of: the
 	// platform holds no key for it, whatever the caller retries with.
 	is(tenant.ErrNotPlatformCustody, FailedPrecondition),
+	// Two key provider releases for one barrier overlapped and the newer was
+	// used: neither failed, and the older call may simply be retried.
+	is(tenant.ErrKeyAttemptSuperseded, Aborted),
 	is(tenant.ErrBarrierIsolationUnavailable, Unprocessable),
 	is(tenant.ErrBarrierNotEnabled, Unprocessable),
 	is(tenant.ErrTenantAlreadyExists, AlreadyExists),
@@ -1566,10 +1569,11 @@ var ceremonyRules = []rule{
 	// The barrier's key provider decided not to release this node's key (a
 	// tenant BarrierError carries it): the caller is not entitled to the key
 	// as things stand, and retrying the same request will not change that.
-	is(seal.ErrBarrierKeyRefused, PermissionDenied),
-	// The key provider could not answer; nothing was decided and a later
-	// request may succeed.
-	is(seal.ErrBarrierKeyUnavailable, Unavailable),
+	// Or the key provider could not answer; nothing was decided and a later
+	// request may succeed. The outermost outcome in the chain is the answer,
+	// as seal.BarrierKeyOutcomeOf reads it: an outage wrapping a refusal is
+	// an outage.
+	keyOutcome(),
 	// A key reference paired with a built-in strategy, which is bound to
 	// none: the barrier's configuration, not the caller's retry, must change.
 	is(seal.ErrKeyRefNotHonored, FailedPrecondition),
@@ -1965,4 +1969,27 @@ var authSamples = []error{
 	&rbac.ResolveError{Err: seal.ErrSealed},
 	&rbac.ResolveError{Err: seal.ErrBarrierSealed},
 	&rbac.ResolveError{Err: &tenant.StoreError{Op: "get", Err: context.DeadlineExceeded}},
+}
+
+// keyOutcome is the row for a key provider's outcome: the outermost
+// outcome in err's chain decides, so an outage wrapping a refusal is
+// Unavailable and a refusal wrapping an outage PermissionDenied.
+func keyOutcome() rule {
+	return rule{
+		name: "key provider outcome",
+		classify: func(err error) (Class, bool) {
+			var none Class
+			if err == nil {
+				return none, false
+			}
+			switch outcome, _ := seal.BarrierKeyOutcomeOf(err); outcome {
+			case seal.BarrierKeyRefused:
+				return PermissionDenied, true
+			case seal.BarrierKeyUnavailable:
+				return Unavailable, true
+			}
+			return none, false
+		},
+		samples: []error{seal.ErrBarrierKeyRefused, seal.ErrBarrierKeyUnavailable},
+	}
 }
