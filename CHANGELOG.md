@@ -13,7 +13,7 @@ are not reconstructed here — their history is in the git log.
 
 ## [Unreleased]
 
-## [0.59.0-alpha] - 2026-12-17
+## [0.59.0-alpha] - 2026-12-18
 
 ### Added
 
@@ -691,10 +691,9 @@ are not reconstructed here — their history is in the git log.
   A node on v0.58.2 or later refuses to start on a data directory written
   before the database catalog (v0.51 through v0.58.1) with
   `UnmigratedDatabasesError`; no data is migrated before v1 and the catalog
-  adopts nothing. The databases user guide now gives the operator's steps:
-  export the data with the old release, stop the node, remove the listed
-  database directories, start the new release, recreate the databases and
-  load the data. See
+  adopts nothing. The node leaves that directory untouched. To go on,
+  export the data with the build that wrote it, or start the new build on
+  an empty data directory. See
   [docs/databases/user.md](docs/databases/user.md#upgrading-a-node-whose-databases-predate-the-catalog).
 - **A limited etcd `Range` loads the values of its page alone (#2452).** The
   count, `more`, the mod- and create-revision bounds and a sort by key,
