@@ -8495,6 +8495,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse	t
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse.ShareCount	field int `json:"share_count"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse.Threshold	field int `json:"threshold"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse.TotalShares	field int `json:"total_shares"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierKeyMetadata	func(barrier string) map[string]string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse.ShareCount	field int `json:"share_count"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse.Threshold	field int `json:"threshold"`
@@ -10493,6 +10494,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.RangeResponse.Revision	field int6
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption	type func(*github.com/jeremyhahn/go-qrdb/sdk/go/transport.readOptions)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonAccountNotPending	const untyped string = "ACCOUNT_NOT_PENDING"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierCredentialMismatch	const untyped string = "BARRIER_CREDENTIAL_MISMATCH"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierKeyRefused	const untyped string = "BARRIER_KEY_REFUSED"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierKeyUnavailable	const untyped string = "BARRIER_KEY_UNAVAILABLE"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierNotInitialized	const untyped string = "BARRIER_NOT_INITIALIZED"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierPassphraseChangeConflict	const untyped string = "BARRIER_PASSPHRASE_CHANGE_CONFLICT"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierRootKeyWriteInProgress	const untyped string = "BARRIER_ROOT_KEY_WRITE_IN_PROGRESS"

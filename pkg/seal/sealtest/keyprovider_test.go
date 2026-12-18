@@ -17,6 +17,7 @@ package sealtest
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"errors"
 	"testing"
 
@@ -200,5 +201,60 @@ func TestDeviceStrategy_ProtectedUnsealOpensInTheEnclave(t *testing.T) {
 		if after := alloc.InUse(); after != before {
 			t.Fatalf("%s: a failed open left %d bytes reserved", name, after-before)
 		}
+	}
+}
+
+// openRecordingAEAD wraps a device's AEAD and records where its last
+// successful Open wrote the plaintext.
+type openRecordingAEAD struct {
+	cipher.AEAD
+	wrote *byte
+}
+
+func (a *openRecordingAEAD) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error) {
+	out, err := a.AEAD.Open(dst, nonce, ciphertext, additionalData)
+	if err == nil && len(out) > 0 {
+		a.wrote = &out[0]
+	}
+	return out, err
+}
+
+// TestDeviceStrategy_ProtectedUnsealDecryptsIntoTheReturnedEnclave holds the
+// device's AEAD to writing the root key into the memory of the enclave the
+// unseal returns: a device that decrypted on the heap and copied the key in,
+// or opened into one enclave and returned another, fails here.
+func TestDeviceStrategy_ProtectedUnsealDecryptsIntoTheReturnedEnclave(t *testing.T) {
+	ctx := context.Background()
+	d, err := NewDeviceStrategy("test-kms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte{7}, 32)
+	sealed, err := d.SealRootKey(ctx, append([]byte(nil), want...), seal.Credentials{})
+	if err != nil {
+		t.Fatalf("SealRootKey: %v", err)
+	}
+	recorder := &openRecordingAEAD{AEAD: d.aead}
+	d.aead = recorder
+
+	out, err := d.UnsealRootKeyProtected(ctx, sealed, seal.Credentials{})
+	if err != nil {
+		t.Fatalf("UnsealRootKeyProtected: %v", err)
+	}
+	t.Cleanup(func() { _ = out.Destroy() })
+	var held *byte
+	if err := out.WithBytes(func(view []byte) error {
+		if len(view) > 0 {
+			held = &view[0]
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes: %v", err)
+	}
+	if recorder.wrote == nil || held == nil || recorder.wrote != held {
+		t.Fatalf("Open wrote the root key at %p, want into the returned enclave's memory at %p", recorder.wrote, held)
+	}
+	if same, err := out.EqualTo(want); err != nil || !same {
+		t.Fatalf("unsealed key differs: %v", err)
 	}
 }

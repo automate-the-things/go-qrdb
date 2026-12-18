@@ -22,18 +22,22 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 )
 
 // recordingKeyProvider records every request and answers it with the
-// configured result, or when none is set with the strategy the default
-// provider resolves by name (the key reference, which the default provider
-// refuses, left out).
+// configured result, or when none is set as a sealtest.KeyProvider does: a
+// request with a key reference gets that reference's own device strategy,
+// and one without the strategy the default provider resolves by name. The
+// request is answered as it was made, key reference included.
 type recordingKeyProvider struct {
 	mu       sync.Mutex
 	requests []seal.BarrierKeyRequest
 	result   *seal.BarrierKeyStrategy
 	err      error
+	keys     *sealtest.KeyProvider
 }
 
 var _ seal.BarrierKeyProvider = (*recordingKeyProvider)(nil)
@@ -41,6 +45,10 @@ var _ seal.BarrierKeyProvider = (*recordingKeyProvider)(nil)
 func (p *recordingKeyProvider) BarrierStrategy(ctx context.Context, req seal.BarrierKeyRequest) (seal.BarrierKeyStrategy, error) {
 	p.mu.Lock()
 	p.requests = append(p.requests, req)
+	if p.keys == nil {
+		p.keys = sealtest.NewKeyProvider()
+	}
+	keys := p.keys
 	p.mu.Unlock()
 	if p.err != nil {
 		return seal.BarrierKeyStrategy{}, p.err
@@ -48,9 +56,18 @@ func (p *recordingKeyProvider) BarrierStrategy(ctx context.Context, req seal.Bar
 	if p.result != nil {
 		return *p.result, nil
 	}
-	byName := req
-	byName.KeyRef = ""
-	return seal.NewBarrierKeyProvider(nil).BarrierStrategy(ctx, byName)
+	return keys.BarrierStrategy(ctx, req)
+}
+
+// entitleKeyStrategy entitles tenantID to keyStatusStrategy, the strategy a
+// key provider resolves for a key reference in these tests, beside the none
+// strategy a tenant is entitled to by default.
+func entitleKeyStrategy(t *testing.T, svc *TenantService, tenantID string) {
+	t.Helper()
+	_, err := svc.UpdateEntitlements(context.Background(), tenantID, &quota.Entitlements{
+		AllowedBarrierModes: []string{string(keyStatusStrategy), string(seal.StrategyNone)},
+	})
+	require.NoError(t, err)
 }
 
 // newKeyProviderService builds a TenantService over provider and creates
@@ -72,15 +89,16 @@ func TestTenantBarrierInit_RequestNamesBarrierNodeAndKeyRef(t *testing.T) {
 	const tenantID = "key-request"
 	provider := &recordingKeyProvider{}
 	svc := newKeyProviderService(t, tenantID, provider, WithNodeID("10.0.0.1:7000"))
+	entitleKeyStrategy(t, svc, tenantID)
 
-	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, seal.StrategyNone, nil, WithBarrierKeyRef("slot-9"))
+	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, keyStatusStrategy, nil, WithBarrierKeyRef("slot-9"))
 	require.NoError(t, err)
 
 	require.Len(t, provider.requests, 1)
 	require.Equal(t, seal.BarrierKeyRequest{
 		Barrier:    "tenant/" + tenantID,
 		NodeID:     "10.0.0.1:7000",
-		StrategyID: seal.StrategyNone,
+		StrategyID: keyStatusStrategy,
 		KeyRef:     "slot-9",
 		Epoch:      1,
 	}, provider.requests[0])
@@ -89,14 +107,14 @@ func TestTenantBarrierInit_RequestNamesBarrierNodeAndKeyRef(t *testing.T) {
 // TestTenantBarrierInit_DefaultProviderRefusesKeyRef refuses an init that
 // names a key reference on a node whose provider is the default one: it cannot
 // resolve the reference, so the barrier is not keyed under a strategy chosen
-// by name -- not even the none strategy, which would leave it plaintext -- and
-// stays uninitialized.
+// by name and stays uninitialized.
 func TestTenantBarrierInit_DefaultProviderRefusesKeyRef(t *testing.T) {
 	const tenantID = "default-key-ref"
 	svc := newKeyProviderService(t, tenantID, seal.NewBarrierKeyProvider(nil))
+	entitleKeyStrategy(t, svc, tenantID)
 	ctx := WithTenantID(context.Background(), tenantID)
 
-	_, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, seal.StrategyNone, nil, WithBarrierKeyRef("kms://owner-key"))
+	_, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, keyStatusStrategy, nil, WithBarrierKeyRef("kms://owner-key"))
 	require.ErrorIs(t, err, seal.ErrBarrierKeyRefused)
 	var barrierErr *BarrierError
 	require.ErrorAs(t, err, &barrierErr)
@@ -108,6 +126,43 @@ func TestTenantBarrierInit_DefaultProviderRefusesKeyRef(t *testing.T) {
 
 	_, err = svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, seal.StrategyNone, nil)
 	require.NoError(t, err, "the same init without a key reference is a strategy chosen by name")
+}
+
+// TestTenantBarrierInit_KeyRefWithBuiltinStrategyRefused refuses an init, and
+// a signed init's begin, that names a built-in strategy with a key reference
+// before anything is prepared or claimed: no built-in honors a reference, so
+// the provider is not asked, no statement is claimed and the barrier stays
+// unregistered.
+func TestTenantBarrierInit_KeyRefWithBuiltinStrategyRefused(t *testing.T) {
+	for _, builtin := range []seal.StrategyID{seal.StrategyPassphrase, seal.StrategyShamir, seal.StrategySystemBarrier, seal.StrategyNone} {
+		t.Run(string(builtin), func(t *testing.T) {
+			book := &bookDouble{}
+			svc, hook := newClaimService(t, book, "acme")
+			ctx := WithTenantID(context.Background(), "acme")
+			wantNotHonored := func(err error) {
+				t.Helper()
+				var notHonored *seal.KeyRefNotHonoredError
+				require.ErrorIs(t, err, seal.ErrKeyRefNotHonored)
+				require.ErrorAs(t, err, &notHonored)
+				require.Equal(t, builtin, notHonored.Strategy)
+				require.Equal(t, "tenant/acme", notHonored.Barrier)
+			}
+
+			_, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", []byte("correct horse battery"), 2, 3, builtin, nil,
+				WithInitStatement([]byte("signed")), WithBarrierKeyRef("kms://owner-key"))
+			wantNotHonored(err)
+			_, err = svc.TenantBarrierInitBegin(ctx, &TenantBarrierInitBeginRequest{
+				TenantID: "acme", Strategy: builtin, KeyRef: "kms://owner-key", SignerPublicKey: signerSPKI, Threshold: 2, Shares: 3,
+			})
+			wantNotHonored(err)
+
+			require.Empty(t, svc.keyProvider.(*recordingKeyProvider).requests, "the provider was asked")
+			require.Empty(t, book.claimed(), "a statement was claimed")
+			require.Zero(t, hook.count())
+			_, err = svc.registry.GetTenant("acme")
+			require.ErrorIs(t, err, seal.ErrTenantNotFound, "the barrier was registered")
+		})
+	}
 }
 
 // TestTenantBarrierInit_NoKeyRefOrNodeID leaves both empty when neither the

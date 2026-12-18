@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -46,6 +47,7 @@ var refusals = []refusalEncoder{
 	commandConflictRefusal,
 	lockRefusal,
 	serverWriteRefusal,
+	barrierKeyRefusal,
 	barrierRefusal,
 	adminCredentialRequiresCARefusal,
 	backendIsolationRefusal,
@@ -227,6 +229,28 @@ func serverWriteRefusal(err error) (string, map[string]string, bool) {
 func barrierRefusal(err error) (string, map[string]string, bool) {
 	reason, ok := transport.BarrierRefusal(err)
 	return reason, nil, ok
+}
+
+// barrierKeyRefusal encodes a key provider's typed outcome -- the key refused,
+// or the provider unavailable -- with the barrier it is about, so a remote
+// client rebuilds *seal.BarrierKeyRefusedError or
+// *seal.BarrierKeyUnavailableError and errors.Is and seal.BarrierKeyOutcomeOf
+// answer as they do in-process. It is tried before barrierRefusal, so an
+// outcome is carried rather than a sentinel its cause may wrap, and, as with
+// lockRefusal, only an error that classifies as its outcome is one. The
+// refusal's Reason never goes on the wire.
+func barrierKeyRefusal(err error) (string, map[string]string, bool) {
+	switch Classify(err) {
+	case PermissionDenied:
+		if e, ok := errors.AsType[*seal.BarrierKeyRefusedError](err); ok {
+			return transport.ReasonBarrierKeyRefused, transport.BarrierKeyMetadata(e.Barrier), true
+		}
+	case Unavailable:
+		if e, ok := errors.AsType[*seal.BarrierKeyUnavailableError](err); ok {
+			return transport.ReasonBarrierKeyUnavailable, transport.BarrierKeyMetadata(e.Barrier), true
+		}
+	}
+	return "", nil, false
 }
 
 // adminCredentialRequiresCARefusal encodes a *ceremony.AdminCredentialRequiresCAError,
