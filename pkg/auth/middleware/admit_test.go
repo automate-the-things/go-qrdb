@@ -179,6 +179,26 @@ func TestAdmit_NoPermissionDenied(t *testing.T) {
 	}
 }
 
+// TestAdmit_NoPermissionAuditUnavailable: when the record of an unmapped
+// method's denial cannot be written under the fail-closed default, the
+// caller is told the audit is unavailable, not given an ordinary denial.
+func TestAdmit_NoPermissionAuditUnavailable(t *testing.T) {
+	authz := &mockAuthorizer{}
+	m := newTestMiddleware(authz, WithAuditLogger(&mockAuditLogger{err: errors.New("disk full")}))
+
+	err := m.Admit(aliceContext(), Call{Method: admitTestMethod, Transport: TransportREST})
+	var gate *audit.GateError
+	if !errors.As(err, &gate) {
+		t.Fatalf("err = %T(%v), want *audit.GateError", err, err)
+	}
+	if got := ClassifyAuthError(err); got != AuthFailureAuditUnavailable {
+		t.Fatalf("err = %v classified as %v, want AuthFailureAuditUnavailable", err, got)
+	}
+	if got := authz.calls.Load(); got != 0 {
+		t.Fatalf("authorizer called %d times, want 0", got)
+	}
+}
+
 // TestAdmit_AuditNamesMethodAndTransport: each record Admit causes names the
 // method and the transport, a grant and a refusal alike; a decision made
 // outside Admit carries neither.
