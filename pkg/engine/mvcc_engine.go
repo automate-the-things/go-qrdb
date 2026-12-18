@@ -34,7 +34,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
-	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
@@ -3500,6 +3499,32 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 				return RescopeConflictResult(name), nil, nil
 			}
 		}
+	}
+	// A unique value-ordered create of the revised form is refused when the
+	// records its backfill reads -- the apply batch, so records earlier
+	// entries of the same batch staged count -- already hold two equal values
+	// in its scope. The check runs before the existing index leaves the
+	// apply view and before anything is staged, so the refusal leaves the
+	// index, its entries and its catalog record as they were (go-qrdb#2675,
+	// go-qrdb#2676).
+	if opts.KeyOrderRecord && opts.KeyOrder && opts.Unique && valueType != index.IndexValueTypeNumeric {
+		finalScope := ComposeIndexScope(name, opts.KeyPrefix)
+		check := NewUniqueScopeCheck(fieldName, finalScope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+		start, end := backfillRange(finalScope)
+		conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
+			kvs, _, _, err := store.RangeInBatch(batch, start, end)
+			return kvs, err
+		})
+		if err != nil {
+			e.indexMu.Unlock()
+			return sm.Result{}, nil, err
+		}
+		if conflict {
+			e.indexMu.Unlock()
+			return sm.Result{Data: indexdef.UniqueConflict(name)}, nil, nil
+		}
+	}
+	if exists {
 		e.unpublishIndex(name, existing)
 	}
 	if redefined {
@@ -3705,12 +3730,11 @@ func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.
 				return err
 			}
 		}
+		// A unique violation is returned as any other failure: the create
+		// refused duplicates before staging (handleIndexCreate), so one here
+		// means the index would be built without an entry, and the batch
+		// must not commit it.
 		if err := idx.PutBatch(batch, kv.Key, UnquoteJSON(raw)); err != nil {
-			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
-				slog.Warn("engine: index backfill entry failed; index built without this entry",
-					"field", fieldName, "key", string(kv.Key), "error", err)
-				continue
-			}
 			return fmt.Errorf("engine: index backfill of key %q: %w", kv.Key, err)
 		}
 	}

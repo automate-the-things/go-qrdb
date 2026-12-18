@@ -2753,6 +2753,26 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 				return engine.RescopeConflictResult(name), nil, nil
 			}
 		}
+	}
+
+	// A unique value-ordered create of the revised form is refused when the
+	// records its backfill reads -- the apply batch, so records earlier
+	// entries of the same Update staged count as they do on a member that
+	// applied them in their own Update -- already hold two equal values in
+	// its scope. The check runs before anything is staged or closed, so the
+	// refusal leaves the existing index, its entries and its catalog record
+	// as they were (go-qrdb#2675, go-qrdb#2676).
+	ordered := revised && pebbleOrderedCreate(batch, opts)
+	if ordered && opts.Unique {
+		conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+		if err != nil {
+			return sm.Result{}, nil, err
+		}
+		if conflict {
+			return sm.Result{Data: indexdef.UniqueConflict(name)}, nil, nil
+		}
+	}
+	if exists {
 		if err := existing.Close(); err != nil {
 			return sm.Result{}, nil, err
 		}
@@ -2783,7 +2803,6 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// a clear of committed storage would leave them, and its own writes must
 	// not land ahead of the batch's.
 	var live index.Index = idx
-	ordered := revised && pebbleOrderedCreate(batch, opts)
 	if ordered || rebound {
 		bound, ok := indexbatch.Bind(idx, batch)
 		if !ok {
@@ -3185,13 +3204,12 @@ func (s *PebbleStateMachine) backfillIndexStrict(src pebble.Reader, idx index.In
 		}
 		keyCopy := make([]byte, len(key))
 		copy(keyCopy, key)
+		// A unique violation is returned as any other failure: the create
+		// refused duplicates before staging (pebbleHandleIndexCreate), so one
+		// here means the index would be built without an entry, and the
+		// Update fails rather than commit it.
 		if err := backfillPut(idx, keyCopy, engine.UnquoteJSON(raw)); err != nil {
-			var dup *index.UniqueViolationError
-			if !errors.As(err, &dup) {
-				return err
-			}
-			slog.Warn("pebble: index backfill entry failed; index built without this entry",
-				"field", fieldName, "key", string(keyCopy), "error", err)
+			return err
 		}
 	}
 	if err := iter.Error(); err != nil {
