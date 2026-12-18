@@ -37,7 +37,7 @@ type Signed struct {
 	// Unix epoch; a certificate is validated at it.
 	IssuedAt int64
 	// At, when set, is the instant the signer is judged at in place of
-	// IssuedAt: a record's acceptance time, kept to the nanosecond, so a
+	// IssuedAt: a record's acceptance time, kept at full precision, so a
 	// certificate is refused from the first instant after its NotAfter.
 	At time.Time
 	// SPKI is the DER SubjectPublicKeyInfo of the signing key.
