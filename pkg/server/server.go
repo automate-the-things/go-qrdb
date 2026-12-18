@@ -198,12 +198,12 @@ type Server struct {
 	// mcpBuilt is the MCP server buildMCP built and startMCP has not yet
 	// started. It becomes mcpSrv only once its listener is bound, so MCPAddr
 	// never advertises an address nothing listens on (#2632).
-	mcpBuilt    *mcpapi.Server
+	mcpBuilt *mcpapi.Server
 	// running is set by a Start that succeeds and cleared by Stop. A Start
 	// while it is set is refused (errServerRunning) before it builds
 	// anything, so the servers the first Start runs -- the MCP server and
 	// its listener among them -- stay the ones Stop stops (#2632).
-	running atomic.Bool
+	running     atomic.Bool
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
