@@ -306,6 +306,72 @@ func TestRefusal_serverWriteRefusalUnderAnotherClassCarriesNone(t *testing.T) {
 	}
 }
 
+
+// TestRefusal_barrierKeyOutcomes proves a key provider's refusal and outage
+// cross the wire with the barrier alone: the client rebuilds the typed error,
+// and the refusal's reason and the outage's cause stay on the server.
+func TestRefusal_barrierKeyOutcomes(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		class  Class
+		reason string
+	}{
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "b1", Reason: "pcr 7 mismatch"}, PermissionDenied, transport.ReasonBarrierKeyRefused},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "b1", Err: errors.New("dial hsm: connection refused")}, Unavailable, transport.ReasonBarrierKeyUnavailable},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &wrappedError{tc.err}
+			if got := Classify(err); got != tc.class {
+				t.Fatalf("Classify() = %v, want %v", got, tc.class)
+			}
+			reason, md, ok := Refusal(err)
+			if !ok || reason != tc.reason {
+				t.Fatalf("Refusal() = %q, %v; want %q, true", reason, ok, tc.reason)
+			}
+			if want := transport.BarrierKeyMetadata("b1"); !reflect.DeepEqual(md, want) {
+				t.Fatalf("metadata = %v, want %v (the barrier alone)", md, want)
+			}
+			rebuilt := transport.RefusalError(reason, md)
+			if rebuilt == nil {
+				t.Fatalf("RefusalError(%q) = nil", reason)
+			}
+			if reflect.TypeOf(rebuilt) != reflect.TypeOf(tc.err) {
+				t.Fatalf("rebuilt %T, want %T", rebuilt, tc.err)
+			}
+			switch e := rebuilt.(type) {
+			case *seal.BarrierKeyRefusedError:
+				if e.Barrier != "b1" || e.Reason != "" {
+					t.Fatalf("rebuilt refusal = %+v; want barrier b1 and no reason", e)
+				}
+			case *seal.BarrierKeyUnavailableError:
+				if e.Barrier != "b1" || e.Err != nil {
+					t.Fatalf("rebuilt outage = %+v; want barrier b1 and no cause", e)
+				}
+			}
+		})
+	}
+}
+
+// TestRefusal_barrierKeyOutcomeUnderAnotherClassCarriesNone proves a key
+// provider outcome wrapped by an error of another class does not reach the
+// client as the outcome.
+func TestRefusal_barrierKeyOutcomeUnderAnotherClassCarriesNone(t *testing.T) {
+	for _, cause := range []error{
+		&seal.BarrierKeyRefusedError{Barrier: "b1", Reason: "pcr 7 mismatch"},
+		&seal.BarrierKeyUnavailableError{Barrier: "b1"},
+	} {
+		err := &user.IndexCompensationError{Op: "update", Cause: cause}
+		if got := Classify(err); got != DataLoss {
+			t.Fatalf("Classify(%T) = %v, want DataLoss", cause, got)
+		}
+		if reason, md, ok := Refusal(err); ok || reason != "" || md != nil {
+			t.Fatalf("Refusal(%T) = %q, %v, %v; want none", cause, reason, md, ok)
+		}
+	}
+}
+
 func TestRefusal_adminCredentialRequiresCA(t *testing.T) {
 	want := &ceremony.AdminCredentialRequiresCAError{Path: "generate"}
 	reason, md, ok := Refusal(&wrappedError{want})
