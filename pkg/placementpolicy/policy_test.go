@@ -55,7 +55,7 @@ func TestVerify_FirstAdminSignsEpochOne(t *testing.T) {
 	if err := book.Claim(ctx, signed(t, other, unsigned(1, "node-evil")), tr); err == nil {
 		t.Fatal("Claim by another key succeeded")
 	}
-	if _, found, err := book.Current(ctx, "acme"); err != nil || found {
+	if _, found, err := book.Current(ctx, "acme", tr); err != nil || found {
 		t.Fatalf("Current after refused claim = found %v, %v; want none", found, err)
 	}
 	if err := book.Claim(ctx, p, tr); err != nil {
@@ -69,7 +69,7 @@ func TestVerify_FirstAdminSignsEpochOne(t *testing.T) {
 	if err := book.Claim(ctx, signed(t, admin, unsigned(1, "node-z")), tr); !errors.As(err, &exists) {
 		t.Fatalf("second Claim = %v, want *PolicyExistsError", err)
 	}
-	got, found, err := book.Current(ctx, "acme")
+	got, found, err := book.Current(ctx, "acme", tr)
 	if err != nil || !found || !bytes.Equal(got.Message(), p.Message()) {
 		t.Fatalf("Current = %+v, %v, %v; want the claimed policy", got, found, err)
 	}
@@ -102,13 +102,13 @@ func TestVerify_LaterEpochNeedsTenantCA(t *testing.T) {
 	if err := book.Advance(ctx, certified(t, holder, otherCA.issue(t, holder.Public()), unsigned(2, "node-evil")), tr); err == nil {
 		t.Fatal("Advance under another CA succeeded")
 	}
-	if cur, _, _ := book.Current(ctx, "acme"); cur.Epoch != 1 {
+	if cur, _, _ := book.Current(ctx, "acme", tr); cur.Epoch != 1 {
 		t.Fatalf("Current epoch after refused advance = %d, want 1", cur.Epoch)
 	}
 	if err := book.Advance(ctx, next, tr); err != nil {
 		t.Fatalf("Advance: %v", err)
 	}
-	if cur, _, _ := book.Current(ctx, "acme"); cur.Epoch != 2 || cur.Nodes[0] != "node-d" {
+	if cur, _, _ := book.Current(ctx, "acme", tr); cur.Epoch != 2 || cur.Nodes[0] != "node-d" {
 		t.Fatalf("Current = %+v, want epoch 2", cur)
 	}
 }

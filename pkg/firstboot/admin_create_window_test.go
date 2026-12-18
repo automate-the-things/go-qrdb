@@ -28,19 +28,20 @@ import (
 )
 
 // The user store's key layout, as the window store below must see it: the
-// primary record a create writes AFTER its username claim, and the admin's
-// username index entry that claim writes.
+// system tenant's index entry a create writes LAST, after its record and its
+// username claim (a lookup resolves the user only once it exists), and the
+// admin's username index entry that claim writes.
 const (
-	userPrimaryKeyPrefix   = "__sys:users/id/"
+	userTenantIndexPrefix  = "__sys:users/tenant/" + tenantid.System + "/"
 	adminUsernameIndexKey  = "__sys:user_idx/username/" + tenantid.System + "/" + adminUsername
 	adminClaimRefusalsSeen = 2
 )
 
 // adminCreateWindowStore holds a create open between its username claim and
-// its primary record, the window a user store without one guarded create
-// batch exposes to every concurrent reader.
+// its commit (the tenant index entry, its last write), the window a user store
+// without one guarded create batch exposes to every concurrent reader.
 //
-// The first primary-record write blocks, after closing held, until release is
+// The first tenant-index write blocks, after closing held, until release is
 // closed, whether it comes through Put or through PutIfAbsent. Every refused claim of the admin username is counted, and reclaimed
 // closes on the second: a refused create that is attempted AGAIN is a loser
 // waiting out the window rather than failing on it.
@@ -65,10 +66,10 @@ func newAdminCreateWindowStore() *adminCreateWindowStore {
 	}
 }
 
-// holdFirstPrimary holds the first primary-record write, through either
-// path, until release is closed.
-func (s *adminCreateWindowStore) holdFirstPrimary(key string) {
-	if !strings.HasPrefix(key, userPrimaryKeyPrefix) {
+// holdFirstCommit holds the first tenant-index write, through either path,
+// until release is closed.
+func (s *adminCreateWindowStore) holdFirstCommit(key string) {
+	if !strings.HasPrefix(key, userTenantIndexPrefix) {
 		return
 	}
 	first := false
@@ -79,16 +80,16 @@ func (s *adminCreateWindowStore) holdFirstPrimary(key string) {
 	}
 }
 
-// Put holds the first primary-record write until release is closed.
+// Put holds the first tenant-index write until release is closed.
 func (s *adminCreateWindowStore) Put(ctx context.Context, key string, value []byte) error {
-	s.holdFirstPrimary(key)
+	s.holdFirstCommit(key)
 	return s.guardedMemoryKVStore.Put(ctx, key, value)
 }
 
-// PutIfAbsent holds the first primary-record write until release is closed,
+// PutIfAbsent holds the first tenant-index write until release is closed,
 // counts refused admin-username claims and closes reclaimed on the second.
 func (s *adminCreateWindowStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	s.holdFirstPrimary(key)
+	s.holdFirstCommit(key)
 	stored, err := s.guardedMemoryKVStore.PutIfAbsent(ctx, key, value)
 	if err == nil && !stored && key == adminUsernameIndexKey && s.refused.Add(1) == adminClaimRefusalsSeen {
 		s.reclaimOnce.Do(func() { close(s.reclaimed) })
@@ -99,12 +100,12 @@ func (s *adminCreateWindowStore) PutIfAbsent(ctx context.Context, key string, va
 // TestInitialize_LoserWaitsOutTheWinnersAdminCreate pins go-qrdb#668: two
 // first boots racing for the admin over one real user store yield exactly one
 // admin, bound to the one adopted certificate, and BOTH runs succeed. The
-// loser finds the admin username claimed by a create that has not written its
-// record yet; it waits that create out and converges on the winner's admin
+// loser finds the admin username claimed by a create that has not committed
+// yet; it waits that create out and converges on the winner's admin
 // rather than failing with "username already exists".
 //
 // The window is forced, not hoped for: the winner is held between its claim
-// and its record until the loser has been refused AND has attempted the
+// and its commit until the loser has been refused AND has attempted the
 // create again. A loser that refuses the in-flight create returns instead,
 // and the test fails on that return.
 func TestInitialize_LoserWaitsOutTheWinnersAdminCreate(t *testing.T) {
@@ -144,7 +145,7 @@ func TestInitialize_LoserWaitsOutTheWinnersAdminCreate(t *testing.T) {
 	select {
 	case <-kv.held:
 	case o := <-winner:
-		t.Fatalf("winner returned before writing the admin record: %v", o.err)
+		t.Fatalf("winner returned before committing the admin record: %v", o.err)
 	}
 
 	loser := make(chan outcome, 1)
