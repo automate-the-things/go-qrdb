@@ -289,23 +289,24 @@ func outermostKeyOutcome(err error) (BarrierKeyOutcome, bool) {
 			return BarrierKeyUnavailable, true
 		}
 	}
-	switch err {
-	case ErrBarrierKeyRefused:
+	// The sentinels neither wrap nor match anything but themselves, so
+	// errors.Is with a sentinel as its first argument is true only when err
+	// is that sentinel: it looks at err alone, not at err's chain.
+	switch {
+	case errors.Is(ErrBarrierKeyRefused, err):
 		return BarrierKeyRefused, true
-	case ErrBarrierKeyUnavailable:
+	case errors.Is(ErrBarrierKeyUnavailable, err):
 		return BarrierKeyUnavailable, true
 	}
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
-		return outermostKeyOutcome(u.Unwrap())
-	case interface{ Unwrap() []error }:
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, e := range u.Unwrap() {
 			if outcome, ok := outermostKeyOutcome(e); ok {
 				return outcome, true
 			}
 		}
+		return "", false
 	}
-	return "", false
+	return outermostKeyOutcome(errors.Unwrap(err))
 }
 
 // ErrUnprotectedStrategy is what errors.Is finds in an
