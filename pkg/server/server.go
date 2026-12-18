@@ -198,7 +198,7 @@ type Server struct {
 	// mcpBuilt is the MCP server buildMCP built and startMCP has not yet
 	// started. It becomes mcpSrv only once its listener is bound, so MCPAddr
 	// never advertises an address nothing listens on (#2632).
-	mcpBuilt *mcpapi.Server
+	mcpBuilt    *mcpapi.Server
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
