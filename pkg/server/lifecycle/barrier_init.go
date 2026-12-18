@@ -72,10 +72,10 @@ func (b *BarrierInit) now() time.Time {
 }
 
 // barrierSelfIniter initializes this node's own tenant barrier key from a
-// verified statement's strategy and key reference, or, for a Shamir barrier,
+// verified statement's strategy, key reference and epoch, or, for a Shamir barrier,
 // arms it to take its own key from its holders' first quorum.
 type barrierSelfIniter interface {
-	TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error
+	TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error
 	TenantBarrierArmShamir(ctx context.Context, tenantID string, roster, check []byte) error
 }
 
@@ -264,7 +264,7 @@ func (w *barrierInitWatch) handle(ctx context.Context, s barrierinit.InitStateme
 			if s.StrategyID == seal.StrategyShamir {
 				return w.init.selfInit.TenantBarrierArmShamir(ctx, s.Barrier.Tenant(), s.Roster, s.UnsealKeyCheck)
 			}
-			return w.init.selfInit.TenantBarrierSelfInit(ctx, s.Barrier.Tenant(), s.StrategyID, s.KeyRef)
+			return w.init.selfInit.TenantBarrierSelfInit(ctx, s.Barrier.Tenant(), s.StrategyID, s.KeyRef, s.Epoch)
 		},
 	}
 	h, ok := handlers[s.Barrier.Kind()]

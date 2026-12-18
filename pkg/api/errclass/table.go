@@ -1570,6 +1570,9 @@ var ceremonyRules = []rule{
 	// The key provider could not answer; nothing was decided and a later
 	// request may succeed.
 	is(seal.ErrBarrierKeyUnavailable, Unavailable),
+	// A key reference paired with a built-in strategy, which is bound to
+	// none: the barrier's configuration, not the caller's retry, must change.
+	is(seal.ErrKeyRefNotHonored, FailedPrecondition),
 	is(ceremony.ErrCertThumbprintMismatch, PermissionDenied),
 	// An anonymous officer registration after enrollment closed: retrying
 	// will not help; register through an authenticated listener.

@@ -55,8 +55,13 @@ func newProviderUnsealFixture(t *testing.T, strategy seal.SealingStrategy) provi
 	}); err != nil {
 		t.Fatalf("UpdateEntitlements: %v", err)
 	}
-	if _, err := f.svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 0, 0, strategy.ID(), nil,
-		WithInitStatement([]byte("signed")), WithBarrierKeyRef(providerUnsealKeyRef)); err != nil {
+	opts := []TenantBarrierInitOption{WithInitStatement([]byte("signed"))}
+	// A built-in strategy is bound to no key reference, so its statement
+	// names none (seal.CheckKeyRef).
+	if seal.CheckKeyRef("tenant/acme", strategy.ID(), providerUnsealKeyRef) == nil {
+		opts = append(opts, WithBarrierKeyRef(providerUnsealKeyRef))
+	}
+	if _, err := f.svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 0, 0, strategy.ID(), nil, opts...); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
 	}
 	tb, err := f.svc.registry.GetTenant("acme")
@@ -143,27 +148,30 @@ func TestTenantBarrierUnseal_ReattachesAProviderBackedBarrierFromItsStatement(t 
 	}
 }
 
-// A system strategy registered under the same ID as the tenant's is never the
-// one that opens the key: the provider's is, and it stays registered.
-func TestTenantBarrierUnseal_NeverUsesASameIDSystemStrategy(t *testing.T) {
-	tenantKey, err := seal.NewSoftwareStrategy(context.Background(), []byte("tenant-provider-password"))
+// A stored statement that names a built-in strategy with a key reference is
+// refused before any strategy is tried: no built-in honors a reference, so
+// neither the provider nor the system's same-ID strategy is asked to open the
+// key, and the barrier stays sealed.
+func TestTenantBarrierUnseal_StatementKeyRefWithBuiltinStrategyRefused(t *testing.T) {
+	device, err := sealtest.NewDeviceStrategy("test-kms")
 	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
+		t.Fatalf("NewDeviceStrategy: %v", err)
 	}
-	f := newProviderUnsealFixture(t, tenantKey)
-	shell, ok := f.barrier(t).Barrier().Strategies()[tenantKey.ID()]
-	if !ok || shell == seal.SealingStrategy(tenantKey) {
-		t.Fatalf("test precondition: the restarted shell must carry the system's own %q strategy", tenantKey.ID())
+	f := newProviderUnsealFixture(t, device)
+	for _, builtin := range []seal.StrategyID{seal.StrategyPassphrase, seal.StrategyShamir, seal.StrategySystemBarrier, seal.StrategyNone} {
+		f.book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: builtin, KeyRef: providerUnsealKeyRef, Epoch: 1}}
+		err := f.unseal()
+		var notHonored *seal.KeyRefNotHonoredError
+		if !errors.Is(err, seal.ErrKeyRefNotHonored) || !errors.As(err, &notHonored) ||
+			notHonored.Strategy != builtin || notHonored.Barrier != "tenant/acme" {
+			t.Fatalf("unseal of a %s statement with a key reference = %v, want *seal.KeyRefNotHonoredError", builtin, err)
+		}
+		if !f.barrier(t).IsSealed() {
+			t.Fatalf("a %s statement with a key reference unsealed the barrier", builtin)
+		}
 	}
-
-	if err := f.unseal(); err != nil {
-		t.Fatalf("TenantBarrierUnseal: %v", err)
-	}
-	if got := f.barrier(t).Barrier().Strategies()[tenantKey.ID()]; got != seal.SealingStrategy(tenantKey) {
-		t.Fatal("the barrier was unsealed with the system's same-ID strategy, not the provider's")
-	}
-	if len(f.provider.requests) != 1 || f.provider.requests[0].StrategyID != tenantKey.ID() {
-		t.Fatalf("provider requests = %+v, want one for %q", f.provider.requests, tenantKey.ID())
+	if len(f.provider.requests) != 0 || device.Unwraps() != 0 {
+		t.Fatalf("a refused statement reached the provider (%d requests) or the device", len(f.provider.requests))
 	}
 }
 

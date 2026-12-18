@@ -42,8 +42,15 @@ type keyStatusFixture struct {
 
 func newKeyStatusFixture(t *testing.T) keyStatusFixture {
 	t.Helper()
+	return newKeyStatusFixtureOver(t, func(p *sealtest.KeyProvider) seal.BarrierKeyProvider { return p })
+}
+
+// newKeyStatusFixtureOver is newKeyStatusFixture with the node's provider
+// what wrap makes of the fixture's sealtest.KeyProvider.
+func newKeyStatusFixtureOver(t *testing.T, wrap func(*sealtest.KeyProvider) seal.BarrierKeyProvider) keyStatusFixture {
+	t.Helper()
 	f := keyStatusFixture{provider: sealtest.NewKeyProvider(), ctx: WithTenantID(context.Background(), "acme")}
-	f.svc = newKeyProviderService(t, "acme", f.provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{}))
+	f.svc = newKeyProviderService(t, "acme", wrap(f.provider), WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{}))
 	if _, err := f.svc.UpdateEntitlements(context.Background(), "acme", &quota.Entitlements{
 		AllowedBarrierModes: []string{string(keyStatusStrategy)},
 	}); err != nil {
@@ -269,8 +276,9 @@ func TestResolveStrategy_UnprotectedProviderStrategyRefused(t *testing.T) {
 	svc := newKeyProviderService(t, tenantID, &recordingKeyProvider{result: &seal.BarrierKeyStrategy{
 		Strategy: unprotected, Credential: seal.CredentialNone, Custody: seal.CustodyOwner,
 	}})
+	entitleKeyStrategy(t, svc, tenantID)
 
-	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, seal.StrategyNone, nil, WithBarrierKeyRef("slot-9"))
+	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, keyStatusStrategy, nil, WithBarrierKeyRef("slot-9"))
 	if !errors.Is(err, seal.ErrUnprotectedStrategy) {
 		t.Fatalf("init = %v, want ErrUnprotectedStrategy", err)
 	}
@@ -327,13 +335,8 @@ func TestTenantBarrierStatus_InitWithoutKeyRefClears(t *testing.T) {
 	const tenantID = "key-ref-cleared"
 	svc := newKeyProviderService(t, tenantID, sealtest.NewKeyProvider())
 	ctx := WithTenantID(context.Background(), tenantID)
-	svc.keyAttempts.commit(&keyAttempt{
-		tenantID: tenantID,
-		config:   barrierKeyConfig{strategy: keyStatusStrategy, keyRef: "kms://old-key", epoch: 1},
-		outcome:  seal.BarrierKeyReleased,
-		order:    svc.keyAttempts.begin(),
-		custody:  seal.CustodyOwner,
-	})
+	old := svc.keyAttempts.begin(tenantID, barrierKeyConfig{strategy: keyStatusStrategy, keyRef: "kms://old-key", epoch: 1})
+	svc.keyAttempts.commit(old.answer(seal.BarrierKeyReleased, seal.CustodyOwner))
 
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, seal.StrategyNone, nil); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
@@ -459,5 +462,136 @@ func TestTenantBarrierStatus_LateAnswerDoesNotReplaceNewer(t *testing.T) {
 	}
 	if st := svc.keyAttempts.status(tenantID); st != nil {
 		t.Fatalf("key provider after the clearing = %+v, want none", *st)
+	}
+	// The clearing is kept only while the attempt begun before it is in
+	// flight.
+	if n := keyAttemptEntries(svc); n != 0 {
+		t.Fatalf("%d provider record entries once every attempt settled, want 0", n)
+	}
+}
+
+// keyAttemptEntries counts what svc holds per tenant for provider attempts:
+// recorded outcomes, clearings and attempts in flight.
+func keyAttemptEntries(svc *TenantService) int {
+	svc.keyAttempts.mu.Lock()
+	defer svc.keyAttempts.mu.Unlock()
+	return len(svc.keyAttempts.last) + len(svc.keyAttempts.pending)
+}
+
+// TestTenantBarrierUnseal_SupersededReleaseUnsealsNothing applies the order
+// that decides which provider answer is recorded to which one is used: of two
+// overlapping unseals, the older one's release, arriving after the newer
+// one's refusal, unseals nothing, and the barrier stays sealed until the
+// provider releases again.
+func TestTenantBarrierUnseal_SupersededReleaseUnsealsNothing(t *testing.T) {
+	var gated *gatedKeyProvider
+	f := newKeyStatusFixtureOver(t, func(p *sealtest.KeyProvider) seal.BarrierKeyProvider {
+		gated = &gatedKeyProvider{inner: p}
+		return gated
+	})
+	f.restart(t)
+
+	entered, release := gated.hold()
+	older := make(chan error, 1)
+	go func() { older <- f.unseal() }()
+	<-entered
+
+	f.provider.Refuse("revoked")
+	if err := f.unseal(); !errors.Is(err, seal.ErrBarrierKeyRefused) {
+		t.Fatalf("newer unseal = %v, want ErrBarrierKeyRefused", err)
+	}
+	close(release)
+	if err := <-older; !errors.Is(err, seal.ErrBarrierKeyRefused) {
+		t.Fatalf("older unseal answered after the newer refusal = %v, want ErrBarrierKeyRefused", err)
+	}
+	st := f.status(t)
+	if !st.Sealed {
+		t.Fatal("a release superseded by a newer refusal unsealed the barrier")
+	}
+	if st.KeyProvider == nil || st.KeyProvider.Outcome != string(seal.BarrierKeyRefused) {
+		t.Fatalf("key provider = %+v, want the newer refusal", st.KeyProvider)
+	}
+
+	f.provider.Allow()
+	if err := f.unseal(); err != nil {
+		t.Fatalf("unseal once released again: %v", err)
+	}
+	if f.status(t).Sealed {
+		t.Fatal("the barrier stays sealed after a current release")
+	}
+}
+
+// switchableKeyProvider answers through inner until fail is set, then with
+// fail.
+type switchableKeyProvider struct {
+	inner seal.BarrierKeyProvider
+	mu    sync.Mutex
+	fail  error
+}
+
+func (p *switchableKeyProvider) failWith(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fail = err
+}
+
+func (p *switchableKeyProvider) BarrierStrategy(ctx context.Context, req seal.BarrierKeyRequest) (seal.BarrierKeyStrategy, error) {
+	p.mu.Lock()
+	fail := p.fail
+	p.mu.Unlock()
+	if fail != nil {
+		return seal.BarrierKeyStrategy{}, fail
+	}
+	return p.inner.BarrierStrategy(ctx, req)
+}
+
+// TestResolveStrategy_OutcomeBeforeItsCause reads a provider outcome before
+// any cause it wraps: an outage whose cause is a StrategyNotRegisteredError is
+// an outage, recorded as one, and the strategies that cause names reach
+// neither the caller's message nor errors.As.
+func TestResolveStrategy_OutcomeBeforeItsCause(t *testing.T) {
+	var switchable *switchableKeyProvider
+	f := newKeyStatusFixtureOver(t, func(p *sealtest.KeyProvider) seal.BarrierKeyProvider {
+		switchable = &switchableKeyProvider{inner: p}
+		return switchable
+	})
+	f.restart(t)
+	switchable.failWith(&seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: &seal.StrategyNotRegisteredError{
+		Name: keyStatusStrategy, Available: []seal.StrategyID{"hsm-secret-a", "hsm-secret-b"},
+	}})
+
+	err := f.unseal()
+	if !errors.Is(err, seal.ErrBarrierKeyUnavailable) {
+		t.Fatalf("unseal during the outage = %v, want ErrBarrierKeyUnavailable", err)
+	}
+	var invalid *InvalidStrategyError
+	var notRegistered *seal.StrategyNotRegisteredError
+	if errors.As(err, &invalid) || errors.As(err, &notRegistered) || strings.Contains(err.Error(), "hsm-secret") {
+		t.Fatalf("unseal during the outage carries the provider's strategy list: %v", err)
+	}
+	st := f.status(t)
+	if !st.Sealed {
+		t.Fatal("the barrier unsealed during the outage")
+	}
+	if st.KeyProvider == nil || st.KeyProvider.Outcome != string(seal.BarrierKeyUnavailable) {
+		t.Fatalf("key provider = %+v, want the outage recorded", st.KeyProvider)
+	}
+}
+
+// TestBarrierKeyAttempts_TeardownLeavesNoEntry leaves nothing in the provider
+// record for a retired tenant: neither one whose barrier never asked a
+// provider nor one whose barrier did.
+func TestBarrierKeyAttempts_TeardownLeavesNoEntry(t *testing.T) {
+	f := newKeyStatusFixture(t)
+	if _, err := f.svc.CreateTenant(context.Background(), "bare", "bare", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	for _, id := range []string{"bare", "acme"} {
+		if err := f.svc.DeleteTenant(context.Background(), id); err != nil {
+			t.Fatalf("DeleteTenant(%s): %v", id, err)
+		}
+	}
+	if n := keyAttemptEntries(f.svc); n != 0 {
+		t.Fatalf("%d provider record entries after teardown, want 0", n)
 	}
 }

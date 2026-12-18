@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -155,6 +156,9 @@ func (e *InitStatementRequiredError) Error() string {
 func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, statement []byte, strategyID seal.StrategyID, keyRef string) error {
 	if s.initBook == nil {
 		return nil
+	}
+	if err := seal.CheckKeyRef(string(clusterseal.TenantBarrier(info.ID)), strategyID, keyRef); err != nil {
+		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
 	}
 	if len(statement) == 0 {
 		if info.IsolationType == IsolationRaft {
@@ -317,8 +321,9 @@ func (s *TenantService) platformSelfInit(ctx context.Context, info *TenantInfo) 
 }
 
 // TenantBarrierSelfInit initializes this node's own key for tenantID's
-// barrier, through this node's BarrierKeyProvider, from the strategy and key
-// reference of the owner's init statement: one the watcher has already
+// barrier, through this node's BarrierKeyProvider, from the strategy, key
+// reference and epoch of the owner's init statement -- the provider is asked
+// for that epoch's key: one the watcher has already
 // verified against the barrier's anchors, and which carries no key. Only a
 // strategy whose key needs no caller credential is initialized here: a key
 // the provider resolves, or -- for a tenant that chose platform custody, whose
@@ -333,7 +338,12 @@ func (s *TenantService) platformSelfInit(ctx context.Context, info *TenantInfo) 
 // owner, on the node that took the init, and what it completes is replicated.
 // This node has no caller to run it as; a status read or unseal here runs it
 // as that caller should it still have work to do.
-func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error {
+func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error {
+	// No built-in strategy honors a key reference: a statement naming one
+	// with a reference initializes nothing, Shamir and platform included.
+	if err := seal.CheckKeyRef(string(clusterseal.TenantBarrier(tenantID)), strategyID, keyRef); err != nil {
+		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
+	}
 	if strategyID == seal.StrategyShamir {
 		return nil
 	}
@@ -344,16 +354,23 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	if strategyID == seal.StrategySystemBarrier {
 		return s.platformSelfInit(ctx, info)
 	}
-	resolved, attempt, err := s.resolveStrategy(ctx, tenantID, strategyID, keyRef, 1)
-	s.keyAttempts.commit(attempt)
+	resolved, attempt, err := s.resolveStrategy(ctx, tenantID, strategyID, keyRef, epoch)
+
+	// As on unseal (unsealBarrier), the answer is committed under the
+	// barrier's init lock, and one a newer attempt has superseded initializes
+	// nothing.
+	defer s.lockInit(tenantID)()
+	current := s.keyAttempts.commit(attempt)
 	if err != nil {
 		return err
+	}
+	if !current {
+		return s.supersededAnswer(tenantID)
 	}
 	if resolved.Credential != seal.CredentialNone {
 		return nil
 	}
 
-	defer s.lockInit(tenantID)()
 	if _, err := s.registry.GetTenant(tenantID); err != nil {
 		if _, regErr := s.registry.RegisterTenantPooledWithStrategy(ctx, tenantID, resolved.Strategy); regErr != nil {
 			return &BarrierError{TenantID: tenantID, Op: "register", Err: regErr}
@@ -454,6 +471,11 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		return s.unsealRegistered(ctx, info.ID, creds)
 	}
 	terms, found, err := s.initBook.TenantInit(ctx, info.ID)
+	if err == nil && found {
+		// A stored statement naming a built-in strategy with a key reference
+		// is refused before any strategy is tried: no built-in honors one.
+		err = seal.CheckKeyRef(string(clusterseal.TenantBarrier(info.ID)), terms.StrategyID, terms.KeyRef)
+	}
 	switch {
 	case err != nil:
 		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
@@ -468,9 +490,18 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		return s.unsealRegistered(ctx, info.ID, creds)
 	}
 	resolved, attempt, err := s.resolveStrategy(ctx, info.ID, terms.StrategyID, terms.KeyRef, terms.Epoch)
-	s.keyAttempts.commit(attempt)
+	// The order that decides which answer is recorded also decides which is
+	// used. Every answer is committed under the barrier's init lock, and a
+	// release unseals under it too, so no newer answer is recorded between a
+	// release's and its unseal, and a release a newer attempt (or a clearing)
+	// has superseded unseals nothing.
+	defer s.lockInit(info.ID)()
+	current := s.keyAttempts.commit(attempt)
 	if err != nil {
 		return err
+	}
+	if !current {
+		return s.supersededAnswer(info.ID)
 	}
 	if resolved.Credential == seal.CredentialNone {
 		// The provider binds this barrier to no credential: the root key was

@@ -314,3 +314,38 @@ func (s BarrierKeyStrategy) CheckProtected(req BarrierKeyRequest) error {
 	}
 	return &UnprotectedStrategyError{Barrier: req.Barrier, Strategy: req.StrategyID}
 }
+
+// ErrKeyRefNotHonored is what errors.Is finds in a *KeyRefNotHonoredError.
+var ErrKeyRefNotHonored = errors.New("seal: a built-in strategy is bound to no key reference")
+
+// KeyRefNotHonoredError refuses a key reference paired with a strategy that
+// go-qrdb builds itself (passphrase, Shamir, the system barrier, none): none
+// of them is bound to a reference, so the barrier would open without the key
+// the owner named. Nothing is registered or claimed when it is returned.
+type KeyRefNotHonoredError struct {
+	Barrier  string
+	Strategy StrategyID
+}
+
+// Error names the barrier and the strategy, never the reference.
+func (e *KeyRefNotHonoredError) Error() string {
+	return "seal: strategy " + string(e.Strategy) + " for barrier " + e.Barrier +
+		" is not bound to a key reference; only an injected key provider's strategy honors one"
+}
+
+// Is reports ErrKeyRefNotHonored.
+func (e *KeyRefNotHonoredError) Is(target error) bool { return target == ErrKeyRefNotHonored }
+
+// CheckKeyRef refuses a non-empty keyRef paired with a built-in strategy
+// (passphrase, Shamir, the system barrier, none) with *KeyRefNotHonoredError.
+// Any other pairing is nil: a strategy a provider resolves for the reference
+// is the only one that can honor it.
+func CheckKeyRef(barrier string, id StrategyID, keyRef string) error {
+	if keyRef == "" {
+		return nil
+	}
+	if _, builtin := builtinStrategyTerms[id]; !builtin {
+		return nil
+	}
+	return &KeyRefNotHonoredError{Barrier: barrier, Strategy: id}
+}
