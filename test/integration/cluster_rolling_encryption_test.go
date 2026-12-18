@@ -210,6 +210,52 @@ func TestRollingAwayClassification(t *testing.T) {
 	}
 }
 
+// TestRollingLeaderTermsAndHandersOn checks the log readers the coordinator
+// restart test judges a hand-on by: the terms a node led a shard at, and
+// which node handed an owner's turn on since a point in each log.
+func TestRollingLeaderTermsAndHandersOn(t *testing.T) {
+	log := strings.Join([]string{
+		`time=t level=INFO msg="became leader" shard=2 replica=1 term=9`,
+		`time=t level=INFO msg="became leader" shard=1 replica=1 term=4`,
+		`time=t level=INFO msg="leader lost" shard=1 replica=1 new_leader=2 term=5`,
+		`{"msg":"became leader","shard":1,"replica":1,"term":7}`,
+		`time=t level=INFO msg="became leader" shard=11 replica=1 term=8`,
+	}, "\n")
+	if got, want := leaderTermsIn(log, 1), []uint64{4, 7}; !slices.Equal(got, want) {
+		t.Errorf("leaderTermsIn(shard 1) = %v, want %v", got, want)
+	}
+	if got := leaderTermsIn(log, 3); len(got) != 0 {
+		t.Errorf("leaderTermsIn(shard 3) = %v, want none", got)
+	}
+	for _, tc := range []struct {
+		term uint64
+		want bool
+	}{{3, true}, {6, true}, {7, false}, {9, false}} {
+		if got := ledAfter(log, 1, tc.term); got != tc.want {
+			t.Errorf("ledAfter(shard 1, term %d) = %v, want %v", tc.term, got, tc.want)
+		}
+	}
+
+	handOnLine := func(node string) string {
+		return `time=t level=INFO msg="cluster-migration step handed on" scope=system generation=1 node=` + node + " catch_up_index=12\n"
+	}
+	logs := []*nodeLog{{}, {}, {}}
+	logs[0].buf.WriteString(handOnLine("n2"))
+	since := []int{logs[0].buf.Len(), 0, 0}
+	logs[0].buf.WriteString(handOnLine("n3"))
+	logs[1].buf.WriteString(handOnLine("n2"))
+	if got, want := handersOn(logs, since, "n2"), []int{1}; !slices.Equal(got, want) {
+		t.Errorf("handersOn(n2) = %v, want %v: a hand-on before the point is not counted", got, want)
+	}
+	logs[2].buf.WriteString(handOnLine("n2"))
+	if got, want := handersOn(logs, since, "n2"), []int{1, 2}; !slices.Equal(got, want) {
+		t.Errorf("handersOn(n2) = %v, want %v: every hand-on is counted", got, want)
+	}
+	if got := handersOn(logs, since, "n1"); len(got) != 0 {
+		t.Errorf("handersOn(n1) = %v, want none", got)
+	}
+}
+
 // TestClusterEnableEncryption_Rolling_RF3 proves the rolling system-scope
 // enable-encryption of #775 on a real three-node cluster: with the
 // rolling-migration feature gate activated, the owners recycle one at a time,
@@ -627,6 +673,20 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 		t.Fatalf("qrdb admin member transfer-leadership %d: %v: %s", coord+1, err, out)
 	}
 	waitForLeaderViaAdmin(t, ca, []int{adminPorts[coord]}, 60*time.Second)
+	// The term at which the restarted coordinator leads shard 1 again. A
+	// node other than the coordinator hands a turn on rightly only from a
+	// later term, once it has taken the shard over.
+	var coordTerm uint64
+	if !pollUntil(30*time.Second, 250*time.Millisecond, func() bool {
+		terms := leaderTermsIn(c.logs[coord].String()[restartedAt[coord]:], 1)
+		if len(terms) == 0 {
+			return false
+		}
+		coordTerm = terms[len(terms)-1]
+		return true
+	}) {
+		t.Fatalf("the restarted coordinator, node %d, logged no leadership of shard 1 within 30s", coord+1)
+	}
 
 	// Every node, over every transport: the record is where the restart
 	// found it.
@@ -649,29 +709,28 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 	}
 
 	// The restarted coordinator hands the second turn on once its owner is
-	// back, from the record, if it still leads. Raft keeps no leader in
-	// place: a leader that loses its quorum steps down, and the node elected
-	// then hands the turn on instead (Coordinator.Advance). So the hand-on is
-	// looked for in every node's log since the restart, and a node other
-	// than the coordinator may make it only once the coordinator has stepped
-	// down.
+	// back, from the record, if it still leads shard 1. Raft keeps no
+	// leader in place: leadership of the shard can move after the restart,
+	// and whichever node leads it then hands the turn on instead
+	// (Coordinator.Advance hands on only on the node that coordinates the
+	// shard). So the hand-on is looked for in every node's log since the
+	// restart: there is exactly one, made by the coordinator or by a node
+	// that led shard 1 at a term later than the coordinator's.
 	migrate(2, second)
-	handedOnBy := -1
+	var handers []int
 	if !pollUntil(60*time.Second, 250*time.Millisecond, func() bool {
-		for i, l := range c.logs {
-			if slices.ContainsFunc(handOnsInText(l.String()[restartedAt[i]:]), func(h handOn) bool { return h.node == secondID }) {
-				handedOnBy = i
-				return true
-			}
-		}
-		return false
+		handers = handersOn(c.logs, restartedAt, secondID)
+		return len(handers) > 0
 	}) {
 		t.Errorf("no node handed on %s's turn after the coordinator, node %d, restarted", secondID, coord+1)
-	} else if handedOnBy != coord {
-		if !steppedDown(c.logs[coord].String()[restartedAt[coord]:]) {
-			t.Errorf("node %d handed on %s's turn while the restarted coordinator, node %d, still led", handedOnBy+1, secondID, coord+1)
+	} else if len(handers) != 1 {
+		t.Errorf("%s's turn was handed on %d times after the restart (by node indexes %v), want once", secondID, len(handers), handers)
+	} else if by := handers[0]; by != coord {
+		if !ledAfter(c.logs[by].String()[restartedAt[by]:], 1, coordTerm) {
+			t.Errorf("node %d handed on %s's turn without leading shard 1 after term %d, at which the restarted coordinator, node %d, led",
+				by+1, secondID, coordTerm, coord+1)
 		}
-		t.Logf("the restarted coordinator, node %d, stepped down; node %d handed on %s's turn", coord+1, handedOnBy+1, secondID)
+		t.Logf("leadership of shard 1 moved from the restarted coordinator, node %d (term %d); node %d handed on %s's turn", coord+1, coordTerm, by+1, secondID)
 	}
 
 	// The coordinator's own turn comes last. The restart cost it the
@@ -918,16 +977,56 @@ func handOnsInText(log string) []handOn {
 	return got
 }
 
-// steppedDown reports whether a node's log records it giving up leadership
-// of the system shard, shard 1: quicraft logs "leader lost" on the leader
-// itself whenever it steps down, by a lost quorum or a transfer.
-func steppedDown(log string) bool {
+var (
+	leaderShardRE = regexp.MustCompile(`(?:^|[\s{,])"?shard"?[=:](\d+)(?:[\s,}]|$)`)
+	leaderTermRE  = regexp.MustCompile(`(?:^|[\s{,])"?term"?[=:](\d+)`)
+)
+
+// leaderTermsIn returns, in log order, the terms at which the node whose log
+// text this is became leader of shardID: quicraft logs "became leader", with
+// the shard and the term, on the node that takes a shard's leadership.
+func leaderTermsIn(log string, shardID uint64) []uint64 {
+	want := strconv.FormatUint(shardID, 10)
+	var got []uint64
 	for _, line := range strings.Split(log, "\n") {
-		if strings.Contains(line, `msg="leader lost"`) && strings.Contains(line, " shard=1 ") {
-			return true
+		if !strings.Contains(line, "became leader") {
+			continue
+		}
+		if m := leaderShardRE.FindStringSubmatch(line); m == nil || m[1] != want {
+			continue
+		}
+		m := leaderTermRE.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		term, err := strconv.ParseUint(m[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		got = append(got, term)
+	}
+	return got
+}
+
+// ledAfter reports whether a node's log records it becoming leader of
+// shardID at a term later than term.
+func ledAfter(log string, shardID, term uint64) bool {
+	return slices.ContainsFunc(leaderTermsIn(log, shardID), func(t uint64) bool { return t > term })
+}
+
+// handersOn returns the index of the node that logged each hand-on of
+// owner's turn, reading node i's log from byte since[i] on: one entry per
+// hand-on, so a turn handed on twice shows twice.
+func handersOn(logs []*nodeLog, since []int, owner string) []int {
+	var got []int
+	for i, l := range logs {
+		for _, h := range handOnsInText(l.String()[since[i]:]) {
+			if h.node == owner {
+				got = append(got, i)
+			}
 		}
 	}
-	return false
+	return got
 }
 
 // waitForHandOns polls the node logs until they hold want hand-on lines and

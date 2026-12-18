@@ -143,6 +143,8 @@ func TestTokenBucketLimiter_InvalidPolicyIsAlwaysDenied(t *testing.T) {
 		{"negative rate", Policy{RatePerSecond: -1, Burst: 5}},
 		{"zero burst", Policy{RatePerSecond: 5, Burst: 0}},
 		{"negative burst", Policy{RatePerSecond: 5, Burst: -1}},
+		{"NaN rate", Policy{RatePerSecond: math.NaN(), Burst: 5}},
+		{"+Inf rate", Policy{RatePerSecond: math.Inf(1), Burst: 5}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
