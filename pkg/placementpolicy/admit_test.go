@@ -304,8 +304,9 @@ func TestAdmit_OverTheBook(t *testing.T) {
 		t.Fatalf("Admit(tenant with no record, trust unresolved) = %v", err)
 	}
 
-	// The stored record is widened to the unlisted node, then overwritten
-	// with bytes that are no policy: neither admits it.
+	// The stored record is widened to the unlisted node (unverified), then
+	// overwritten with bytes that are no policy (unreadable): neither admits
+	// it.
 	p, _, err := book.Current(ctx, "acme", tr)
 	if err != nil {
 		t.Fatalf("Current: %v", err)
@@ -315,14 +316,103 @@ func TestAdmit_OverTheBook(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal: %v", err)
 	}
-	for name, record := range map[string][]byte{"node added after signing": raw, "not a policy": []byte("{")} {
-		kv.m[Prefix+"acme"] = record
-		r := wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", ReasonPolicyUnverified)
+	for name, c := range map[string]struct {
+		record []byte
+		reason RefusalReason
+	}{
+		"node added after signing": {raw, ReasonPolicyUnverified},
+		"not a policy":             {[]byte("{"), ReasonPolicyUnreadable},
+	} {
+		kv.m[Prefix+"acme"] = c.record
+		r := wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", c.reason)
 		var corrupt *CorruptRecordError
 		if !errors.As(r, &corrupt) {
 			t.Fatalf("%s: refusal %v does not carry the *CorruptRecordError", name, r)
 		}
-		wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnverified)
+		wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", c.reason)
+	}
+}
+
+// TestAdmit_BookPolicies pins that the replicated Book feeds the evaluator
+// through Book.Policies: a policy claimed in the book decides admission, a
+// record changed in the store after it was claimed refuses every node as
+// unverified, and a record that cannot be read refuses with the book's typed
+// error (#2688).
+func TestAdmit_BookPolicies(t *testing.T) {
+	ctx := context.Background()
+	trustSrc := policyMap{trust: acmeTrust()}
+	claimed := acmePolicy(Policy{Nodes: []string{"spki:a"}}).policies["acme"]
+	kv := newMemKV()
+	book := NewBook(kv, nil)
+	if err := book.Claim(ctx, claimed, acmeTrust()); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	e := NewEvaluator(book.Policies(), trustSrc, nil, nil)
+
+	if err := e.Admit(ctx, "acme", Member{Identity: "spki:a"}); err != nil {
+		t.Fatalf("Admit(node in the stored set) = %v", err)
+	}
+	wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", ReasonNotInSet)
+	if err := e.Admit(ctx, "globex", Member{Identity: "spki:z"}); err != nil {
+		t.Fatalf("Admit(tenant with no stored policy) = %v", err)
+	}
+
+	// The record is widened in the store after it was claimed.
+	tampered := claimed
+	tampered.Nodes = []string{"spki:a", "spki:z"}
+	raw, err := json.Marshal(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv.m[Prefix+"acme"] = raw
+	r := wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:z"}), "spki:z", ReasonPolicyUnverified)
+	var pe *PolicyError
+	if !errors.As(r, &pe) || pe.Reason != barrierinit.ReasonBadSignature {
+		t.Fatalf("refusal %v, want policy reason %q", r, barrierinit.ReasonBadSignature)
+	}
+
+	// A record that is not a policy.
+	kv.m[Prefix+"acme"] = []byte("{")
+	r = wantRefused(t, e.Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnreadable)
+	var bad *CorruptRecordError
+	if !errors.As(r, &bad) {
+		t.Fatalf("refusal %v does not carry *CorruptRecordError", r)
+	}
+
+	// The store cannot be read.
+	down := errors.New("system shard unavailable")
+	broken := NewBook(&faultKV{memKV: newMemKV(), getErr: down}, nil)
+	r = wantRefused(t, NewEvaluator(broken.Policies(), trustSrc, nil, nil).Admit(ctx, "acme", Member{Identity: "spki:a"}), "spki:a", ReasonPolicyUnreadable)
+	var store *StoreError
+	if !errors.As(r, &store) || !errors.Is(r, down) {
+		t.Fatalf("refusal %v does not carry *StoreError wrapping the store's error", r)
+	}
+}
+
+// TestAdmit_AdmissionRefusesUnderOptionalAttestationPolicy pins that a
+// configured NodeAdmission refuses a node for a tenant whose policy admits it
+// and does not set RequireAttestation: the policy narrows the serving set and
+// never overrides the seam (#2688).
+func TestAdmit_AdmissionRefusesUnderOptionalAttestationPolicy(t *testing.T) {
+	ctx := context.Background()
+	member := Member{Identity: "spki:a"}
+	attrs := &attributeMap{attrs: map[string]map[string]string{"spki:a": {"region": "eu"}}}
+	for name, src := range map[string]policyMap{
+		"named set": acmePolicy(Policy{Nodes: []string{"spki:a"}}),
+		"selector":  acmePolicy(Policy{Selector: map[string]string{"region": "eu"}}),
+	} {
+		if src.policies["acme"].RequireAttestation {
+			t.Fatalf("%s: policy requires attestation", name)
+		}
+		refusing := &admitSet{}
+		r := wantRefused(t, evaluator(src, attrs, refusing).Admit(ctx, "acme", member), "spki:a", ReasonAdmissionRefused)
+		if refusing.asked != 1 || r.Err == nil {
+			t.Fatalf("%s: NodeAdmission asked %d times, refusal %v; want asked once and its error carried", name, refusing.asked, r)
+		}
+		admitting := &admitSet{admitted: map[string]bool{"spki:a": true}}
+		if err := evaluator(src, attrs, admitting).Admit(ctx, "acme", member); err != nil {
+			t.Fatalf("%s: Admit(policy and seam admit) = %v", name, err)
+		}
 	}
 }
 

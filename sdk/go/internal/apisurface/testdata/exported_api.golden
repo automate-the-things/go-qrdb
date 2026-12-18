@@ -4433,6 +4433,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.SignerSPKI	field []byte `js
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Spread	field []string `json:"spread,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Tenant	field string `json:"tenant"`
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAlgorithm	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAlgorithmFor	var func(pub crypto.PublicKey) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm, bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.CorruptRecordError
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Error	method (*T)() string
@@ -4459,6 +4460,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyExistsError.Tenant	field str
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyForSigner	var func(p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, pub crypto.PublicKey) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyRSAPKCS1v15SHA256	const github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm = "rsa-pkcs1v15-sha256"
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReason	type = github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReasonAlgorithmMismatch	const github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason = "signature algorithm does not match the signer key"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReasonAlgorithmRefused	const github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason = "signature algorithm outside the cluster's policy"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReasonCertificateNotValidNow	const github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason = "signer certificate not valid at acceptance"
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Trust
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust.Algorithms	field []github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust.Anchors	embedded github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Anchors

@@ -42,22 +42,40 @@ type NodeAdmission interface {
 	AdmitNode(ctx context.Context, tenantID, identity string) error
 }
 
-// PolicySource returns a tenant's current policy; *Book is one. The Evaluator
-// passes the tenant's Trust, resolved from its TrustSource, and a source
-// returns a stored policy only once it verifies against that Trust
-// (Book.Current). The Evaluator verifies what it gets again before using it,
+// PolicySource returns a tenant's current policy; *Book is one, and
+// Book.Policies another. The Evaluator passes the tenant's Trust, resolved
+// from its TrustSource: Book.Current returns a stored policy only once it
+// verifies against it, while Book.Policies returns the stored record
+// unverified. Either way the Evaluator verifies what it gets before using it,
 // so a source that does not verify cannot widen a serving set. When the trust
 // cannot be resolved the Evaluator passes the zero Trust, which allows no
-// algorithm and so verifies no policy: a source then reports a stored policy
-// as an error, and a tenant with none as having none.
+// algorithm and so verifies no policy: a verifying source then reports a
+// stored policy as an error, and a tenant with none as having none.
 type PolicySource interface {
-	// Current returns tenant's policy, verified against t, and true, or false
-	// when it has none.
+	// Current returns tenant's policy and true, or false when it has none. A
+	// source that verifies does so against t.
 	Current(ctx context.Context, tenant string, t Trust) (Policy, bool, error)
 }
 
 // The Book is the PolicySource placement reads.
 var _ PolicySource = (*Book)(nil)
+
+// Policies returns the PolicySource over b's records that does not verify
+// them itself. Its Current reads the tenant's stored record and returns it
+// unverified -- the Evaluator verifies it against its TrustSource, as
+// Book.Current does against a Trust -- and a record that cannot be read or is
+// not the tenant's policy is its typed error (*StoreError,
+// *CorruptRecordError), which the Evaluator refuses with
+// ReasonPolicyUnreadable.
+func (b *Book) Policies() PolicySource { return bookPolicies{b} }
+
+// bookPolicies is Book.Policies.
+type bookPolicies struct{ book *Book }
+
+func (s bookPolicies) Current(ctx context.Context, tenant string, _ Trust) (Policy, bool, error) {
+	p, _, found, err := s.book.load(ctx, tenant)
+	return p, found, err
+}
 
 // TrustSource returns what a tenant's stored policy is verified against: the
 // tenant's barrier signer anchors and the cluster's allowed algorithms, the
@@ -102,7 +120,7 @@ const (
 	ReasonNoIdentity RefusalReason = "node has no member identity"
 	// ReasonPolicyUnreadable: the tenant's policy record could not be read.
 	ReasonPolicyUnreadable RefusalReason = "placement policy could not be read"
-	// ReasonPolicyUnverified: the tenant's stored record is not its own policy or
+	// ReasonPolicyUnverified: the tenant's stored policy is not its own or
 	// does not verify against its trust anchors and the cluster's allowed
 	// algorithms, or that trust could not be resolved.
 	ReasonPolicyUnverified RefusalReason = "stored placement policy does not verify"
@@ -212,14 +230,16 @@ func (e *Evaluator) Admit(ctx context.Context, tenantID string, member Member) e
 	if e.policies == nil {
 		return refuse(ReasonPolicyUnreadable, "", ErrNoPolicySource)
 	}
-	// The trust comes first: the source verifies what it returns against it.
-	// One that cannot be resolved leaves the zero Trust, which verifies no
+	// The trust comes first: a verifying source checks what it returns against
+	// it. One that cannot be resolved leaves the zero Trust, which verifies no
 	// stored policy, so only a tenant with none goes on.
 	t, trustErr := e.policyTrust(ctx, tenantID)
 	p, found, err := e.policies.Current(ctx, tenantID, t)
 	if err != nil {
-		var corrupt *CorruptRecordError
-		if errors.As(err, &corrupt) {
+		// A record the source read but could not verify is unverified; one it
+		// could not read or decode is unreadable.
+		var unverified *PolicyError
+		if errors.As(err, &unverified) {
 			return refuse(ReasonPolicyUnverified, "", errors.Join(trustErr, err))
 		}
 		return refuse(ReasonPolicyUnreadable, "", err)
