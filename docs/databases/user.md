@@ -287,39 +287,13 @@ database: <n> database record(s) predate the catalog and are not read by this ve
 where `<n>` is how many `meta.json` files were found and `<path>` is the first
 of them, in sorted order. The error value (`Records`) lists every path.
 
-No data is migrated before v1: the catalog adopts nothing from an old data
-directory, and no release converts a `meta.json` into a catalog entry. The
-refusal stays until the old directories are gone. To upgrade such a node:
-
-1. **List what the old release holds.** With the old release still running,
-   run `qrdb database list` and `qrdb database info <name>` and note each
-   database's name, backend and settings (barrier, raft replicas, data
-   directory).
-2. **Export the data with the old release.** For each database, read its data
-   out with the old release's client, for example
-   `qrdb --database <name> --output json kv list` for its keys, into files
-   you can load again with `qrdb batch import` (`qrdb batch import-formats`
-   lists the formats it reads). On a raft cluster, also take
-   `qrdb backup create --destination <label> --encryption-key-file <key>`:
-   it restores shards by shard ID and a recreated database is given a new
-   one, so keep it as the copy to return to the old release with, not as the
-   way to load the new databases.
-3. **Stop the node** (`qrdbd`).
-4. **Remove the listed database directories.** Each path the error names ends
-   in `meta.json`; remove the directory that holds it. A system-tenant
-   database is at `<data-dir>/databases/<name>/`; a database of any other
-   tenant is at `<data-dir>/databases/tenants.d/<tenant>/<name>/`. Remove only
-   those directories: the node's own store and the rest of the data directory
-   stay.
-5. **Start the node on the new release** (`qrdbd start`). It starts once no
-   `meta.json` is left under `<data-dir>/databases/`.
-6. **Recreate the databases** with `qrdb database create <name>` and the
-   flags you noted in step 1 (`--backend`, `--data-dir`, `--replicas`,
-   `--barrier-enabled`, ...). A tenant's database is created by a user of that
-   tenant.
-7. **Load the data** you exported in step 2 into each recreated database:
-   `qrdb --database <name> batch import --file <export> --format <format>`
-   (`--transactional` for an all-or-nothing load).
+No data is migrated before v1, and there is no migration between alpha
+builds: the catalog adopts nothing from an old data directory. A node given a
+data directory written before the catalog refuses to start, and the refusal
+names the directory by each `meta.json` path it found. The data stays
+untouched: the node changes nothing in that directory. To go on, export the
+data with the build that wrote it, or start the new build on an empty data
+directory.
 
 ## Upgrading a standalone node: `storage.backend` picks its store
 

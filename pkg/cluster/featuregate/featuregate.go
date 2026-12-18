@@ -398,6 +398,17 @@ const IndexRescope feature.Feature = "index-rescope"
 // (docs/secondary-indexes/engineering.md).
 const IndexKeyOrder feature.Feature = "index-key-order"
 
+// IndexKeyOrderRecord is the revised form of a key-order OpIndexCreate: a
+// command carrying the protocol.IndexCreateOptions.KeyOrderRecord flag
+// rebuilds an index only one way to the ordered encoding, keeping its
+// definition, builds ordered entries only with their catalog record, and on
+// the Pebble state machine stages the rebuild with that record in the apply
+// batch. A binary from before it refuses the flag, and applies a key-order
+// create by the earlier rules, so until every member of the group advertises
+// this feature the create is proposed without the flag and every replica
+// applies those rules (docs/secondary-indexes/engineering.md).
+const IndexKeyOrderRecord feature.Feature = "index-key-order-record"
+
 // CredentialSealedValues is the sealed credential value format: a value under
 // a credential key written as the sealed magic and an AEAD body under the
 // credential data key (pkg/credentials keywrap.go). A binary without it
@@ -422,7 +433,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, StrictIsolation, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, VectorStoredCount, AuditAppendOnce, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, StrictIsolation, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, VectorStoredCount, AuditAppendOnce, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
