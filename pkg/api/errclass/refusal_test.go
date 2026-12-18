@@ -306,7 +306,6 @@ func TestRefusal_serverWriteRefusalUnderAnotherClassCarriesNone(t *testing.T) {
 	}
 }
 
-
 // TestRefusal_barrierKeyOutcomes proves a key provider's refusal and outage
 // cross the wire with the barrier alone: the client rebuilds the typed error,
 // and the refusal's reason and the outage's cause stay on the server.
