@@ -513,7 +513,9 @@ func TestTenantBarrierSelfInit_ResolvesThroughTheProvider(t *testing.T) {
 		Credential: seal.CredentialNone,
 		Custody:    seal.CustodyOwner,
 	}}
-	svc := newKeyProviderService(t, "acme", provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{}))
+	svc := newKeyProviderService(t, "acme", provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{
+		recorded: map[string]BarrierInitTerms{"acme": {StrategyID: "test-kms", KeyRef: "kms://owner-key", Epoch: 1}},
+	}))
 	if err := svc.TenantBarrierSelfInit(context.Background(), "acme", "test-kms", "kms://owner-key", 1); err != nil {
 		t.Fatalf("TenantBarrierSelfInit: %v", err)
 	}
@@ -537,7 +539,9 @@ func TestTenantBarrierSelfInit_AsksForTheStatementsEpoch(t *testing.T) {
 		Credential: seal.CredentialNone,
 		Custody:    seal.CustodyOwner,
 	}}
-	svc := newKeyProviderService(t, "acme", provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{}))
+	svc := newKeyProviderService(t, "acme", provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{
+		recorded: map[string]BarrierInitTerms{"acme": {StrategyID: "test-kms", KeyRef: "kms://owner-key", Epoch: 2}},
+	}))
 	if err := svc.TenantBarrierSelfInit(context.Background(), "acme", "test-kms", "kms://owner-key", 2); err != nil {
 		t.Fatalf("TenantBarrierSelfInit: %v", err)
 	}

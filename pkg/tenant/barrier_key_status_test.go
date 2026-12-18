@@ -275,10 +275,11 @@ func TestResolveStrategy_UnprotectedProviderStrategyRefused(t *testing.T) {
 	unprotected := struct{ seal.SealingStrategy }{seal.NewNoneStrategy()}
 	svc := newKeyProviderService(t, tenantID, &recordingKeyProvider{result: &seal.BarrierKeyStrategy{
 		Strategy: unprotected, Credential: seal.CredentialNone, Custody: seal.CustodyOwner,
-	}})
+	}}, WithBarrierInitBook(&bookDouble{}))
 	entitleKeyStrategy(t, svc, tenantID)
 
-	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, keyStatusStrategy, nil, WithBarrierKeyRef("slot-9"))
+	_, err := svc.TenantBarrierInitWithStrategy(context.Background(), tenantID, nil, 0, 0, keyStatusStrategy, nil,
+		WithInitStatement([]byte("signed")), WithBarrierKeyRef("slot-9"))
 	if !errors.Is(err, seal.ErrUnprotectedStrategy) {
 		t.Fatalf("init = %v, want ErrUnprotectedStrategy", err)
 	}

@@ -435,6 +435,11 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 	} else if !isAbsent(err) {
 		return fail("live-record", "", err), nil
 	}
+	// The id is retired and has no live record: an attempt still asking a key
+	// provider about its barrier -- a watcher's first self-init, which has
+	// neither a directory nor a registry entry yet -- is invalidated before
+	// any return, so its late answer records and registers nothing.
+	s.keyAttempts.forget(id)
 
 	candidates, err := s.dataRootCandidates(ctx, id)
 	if err != nil {
@@ -456,7 +461,6 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 	if err := s.registry.ReleaseTenant(ctx, id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		return fail("release-barrier", "", err), nil
 	}
-	s.keyAttempts.forget(id)
 
 	var failed []*ResidueReconcileError
 	skipped := false
