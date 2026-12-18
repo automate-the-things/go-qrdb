@@ -199,10 +199,14 @@ type Server struct {
 	// started. It becomes mcpSrv only once its listener is bound, so MCPAddr
 	// never advertises an address nothing listens on (#2632).
 	mcpBuilt *mcpapi.Server
-	// mcpServing is set once startMCP has started mcpSrv and cleared by
-	// stopMCP. A Start while it is set returns at once (Start), so that MCP
-	// server stays the one MCPAddr reports and Stop stops (#2632).
-	mcpServing  bool
+	// startMu serializes Start: a Start that overlaps another waits for it
+	// to finish, so it reads mcpServing only once the other call's outcome --
+	// served, or rolled back -- is final (#2632).
+	startMu sync.Mutex
+	// mcpServing is set once a Start that started mcpSrv has succeeded and
+	// cleared by stopMCP. A Start while it is set returns at once (Start), so
+	// that MCP server stays the one MCPAddr reports and Stop stops (#2632).
+	mcpServing  atomic.Bool
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
@@ -2032,7 +2036,14 @@ func (s *Server) Start() error {
 	// that server holds. Building again would replace it, so MCPAddr and
 	// Stop would no longer reach it, and the background work start launches
 	// again would be beyond Stop's reach (#2632).
-	if s.mcpServing {
+	//
+	// The whole call holds startMu, so a Start that overlaps another waits
+	// for it: it returns nil only once that call has succeeded with its MCP
+	// server serving, and after one that failed and rolled back it runs a
+	// start of its own and reports that one's result.
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.mcpServing.Load() {
 		return nil
 	}
 	if err := s.start(); err != nil {
@@ -2043,6 +2054,9 @@ func (s *Server) Start() error {
 		s.closeClientLimiter()
 		return err
 	}
+	// Only a Start that succeeded marks its MCP server serving: one that
+	// failed after startMCP rolled it back (stopMCP).
+	s.mcpServing.Store(s.mcpSrv != nil)
 	return nil
 }
 
@@ -3638,7 +3652,6 @@ func (s *Server) startMCP() error {
 	}
 	s.mcpBuilt = nil
 	s.mcpSrv = srv
-	s.mcpServing = true
 
 	s.logger.Info("MCP server started", "addr", s.mcpSrv.Addr())
 	return nil
@@ -3677,7 +3690,10 @@ func (s *Server) stopMCP() {
 	if s.mcpSrv != nil {
 		s.mcpSrv.Stop()
 	}
-	s.mcpServing = false
+	// The stopped server is no longer published: MCPAddr reports no address
+	// once its listener is closed, after a rollback as after Stop (#2632).
+	s.mcpSrv = nil
+	s.mcpServing.Store(false)
 }
 
 // discardMCP drops the MCP server buildMCP built when Start rolls back before

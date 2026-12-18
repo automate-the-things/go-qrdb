@@ -179,8 +179,10 @@ func TestStart_MySQL_Failure_Rollback(t *testing.T) {
 	if srv.unixSrv == nil {
 		t.Fatal("expected unixSrv to have been created before rollback")
 	}
-	if srv.mcpSrv == nil {
-		t.Fatal("expected mcpSrv to have been created before rollback")
+	// MCP started before the failure and was rolled back: the stopped
+	// server is no longer published (#2632).
+	if addr := srv.MCPAddr(); addr != "" {
+		t.Fatalf("MCPAddr after the rollback = %q, want \"\"", addr)
 	}
 }
 
@@ -717,8 +719,10 @@ func TestStart_MySQL_Failure_FullCascadeRollback(t *testing.T) {
 	if srv.unixSrv == nil {
 		t.Fatal("expected unixSrv to have been created before rollback")
 	}
-	if srv.mcpSrv == nil {
-		t.Fatal("expected mcpSrv to have been created before rollback")
+	// MCP started before the failure and was rolled back: the stopped
+	// server is no longer published (#2632).
+	if addr := srv.MCPAddr(); addr != "" {
+		t.Fatalf("MCPAddr after the rollback = %q, want \"\"", addr)
 	}
 }
 
@@ -785,8 +789,10 @@ func TestStart_PgSQL_Failure_FullCascadeRollback(t *testing.T) {
 	if srv.unixSrv == nil {
 		t.Fatal("expected unixSrv to have been created before rollback")
 	}
-	if srv.mcpSrv == nil {
-		t.Fatal("expected mcpSrv to have been created before rollback")
+	// MCP started before the failure and was rolled back: the stopped
+	// server is no longer published (#2632).
+	if addr := srv.MCPAddr(); addr != "" {
+		t.Fatalf("MCPAddr after the rollback = %q, want \"\"", addr)
 	}
 	if srv.mysqlSrv != mysqlMock {
 		t.Fatal("expected mysqlSrv to have been set before rollback")

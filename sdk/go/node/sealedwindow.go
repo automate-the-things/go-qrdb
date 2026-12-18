@@ -16,8 +16,12 @@ package node
 
 import (
 	"context"
+	"maps"
+	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
 
@@ -58,12 +62,12 @@ func ServeSealedWindow(ctx context.Context, n *Node, extraOpts ...server.ServerO
 		return &ConfigError{Field: "node", Message: "sealed node has no pending boot configuration"}
 	}
 	// The sealed-window listener is the node's first: its method rules are
-	// fixed and, with authentication disabled, refused before it binds
-	// (#2632). A refusal releases the sockets the caller handed over in
+	// fixed and refused before it binds, with authentication disabled or
+	// enabled (refuseSealedWindowMethodRules, #2632). A refusal releases the sockets the caller handed over in
 	// extraOpts, as Server.Start's failed-start cleanup would: the listener
 	// never took them, and they are not among the node's own sockets that
 	// Node.Close closes.
-	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+	if err := n.refuseSealedWindowMethodRules(cfg); err != nil {
 		for _, c := range server.PreboundSockets(extraOpts...) {
 			_ = c.Close()
 		}
@@ -71,6 +75,52 @@ func ServeSealedWindow(ctx context.Context, n *Node, extraOpts ...server.ServerO
 	}
 
 	return server.ServeSealedWindow(ctx, cfg, n.barrier.Load(), n.sealedWindowOptions(extraOpts)...)
+}
+
+// refuseSealedWindowMethodRules refuses the node's method rules before the
+// sealed-window listener binds. With authentication disabled it is
+// refuseUnauthenticatedMethodRules. With it enabled the listener still
+// charges no rule: it is built without the node's policy registry and admits
+// no call through the node's rate limiter, so a rule -- one on a seal
+// operation the window serves, such as BarrierStatus, included -- would go
+// unchecked while the window is open. The first rule, in name order, is
+// refused with *ratelimit.UnenforcedMethodRuleError naming the first listener
+// the window opens, in the server's start order; a window that opens none is
+// let through. The rules are fixed either way (#2632).
+func (n *Node) refuseSealedWindowMethodRules(cfg *qrdbconfig.Config) error {
+	if !cfg.Auth.IsEnabled() {
+		return n.refuseUnauthenticatedMethodRules(cfg)
+	}
+	rules := n.rateLimitPolicies.FreezeMethods()
+	if len(rules) == 0 {
+		return nil
+	}
+	transport, ok := sealedWindowFirstListener(cfg)
+	if !ok {
+		return nil
+	}
+	return &ratelimit.UnenforcedMethodRuleError{Method: slices.Sorted(maps.Keys(rules))[0], Transport: string(transport)}
+}
+
+// sealedWindowFirstListener names the first listener, in the server's start
+// order, that the sealed-window listener opens for cfg. The window serves no
+// SQL wire protocol.
+func sealedWindowFirstListener(cfg *qrdbconfig.Config) (middleware.Transport, bool) {
+	for _, l := range []struct {
+		on        bool
+		transport middleware.Transport
+	}{
+		{cfg.Protocols.REST, middleware.TransportREST},
+		{cfg.Protocols.GRPC, middleware.TransportGRPC},
+		{cfg.Protocols.QUIC, middleware.TransportQUIC},
+		{cfg.Protocols.Unix, middleware.TransportUnix},
+		{cfg.Protocols.MCP, middleware.TransportMCP},
+	} {
+		if l.on {
+			return l.transport, true
+		}
+	}
+	return "", false
 }
 
 // sealedWindowConfig returns the *qrdbconfig.Config captured by the

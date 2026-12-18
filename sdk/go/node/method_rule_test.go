@@ -18,8 +18,15 @@ package node
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"strconv"
 	"testing"
@@ -256,6 +263,67 @@ func TestServeSealedWindow_RefusalReleasesListeners(t *testing.T) {
 		ln, err := net.Listen("tcp", addr)
 		require.NoError(t, err, "the refused sealed window left the %s socket on %s bound", name, addr)
 		_ = ln.Close()
+	}
+}
+
+// TestServeSealedWindow_AuthenticatedRefusesMethodRuleBeforeListening pins
+// the refusal with authentication enabled: the sealed-window listener is
+// built without the node's policy registry, so a rule on a seal operation it
+// serves would go unchecked while the window is open. The rule is refused,
+// naming the REST listener, before that listener's socket is taken, and the
+// socket is released (#2632).
+func TestServeSealedWindow_AuthenticatedRefusesMethodRuleBeforeListening(t *testing.T) {
+	const barrierStatus = "/qrdb.v1.QRDBService/BarrierStatus"
+	policies := ratelimit.NewRegistry()
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
+	cfg.Protocols.REST = true
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	require.True(t, n.IsSealed())
+	t.Cleanup(func() { _ = n.Close() })
+
+	policies.RegisterMethod(barrierStatus, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	restLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = restLn.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // a listener that started would return SealedWindowCanceledError
+	err = ServeSealedWindow(ctx, n, server.WithRESTListener(restLn), server.WithTLS(selfSignedTLSConfig(t)))
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "ServeSealedWindow = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
+	require.Equal(t, barrierStatus, e.Method)
+	require.Equal(t, "rest", e.Transport)
+	require.True(t, n.IsSealed())
+
+	ln, err := net.Listen("tcp", restLn.Addr().String())
+	require.NoError(t, err, "the refused sealed window left the REST socket on %s bound", restLn.Addr())
+	_ = ln.Close()
+}
+
+// selfSignedTLSConfig returns a server TLS config with a fresh self-signed
+// certificate for 127.0.0.1, so a test's REST listener can start.
+func selfSignedTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 	}
 }
 
