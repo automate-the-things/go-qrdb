@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -97,17 +98,35 @@ func TestMethodRuleRefusal_ReleasesTheServersListener(t *testing.T) {
 	}
 }
 
-// TestStop_UnstartedServerReleasesItsListener: Stop on a server never started
-// closes the listener it was handed, so a node whose start failed after it
-// built its MCP server leaves nothing bound (#2632).
-func TestStop_UnstartedServerReleasesItsListener(t *testing.T) {
+// TestStop_UnstartedServerLeavesTheCallersListener: Stop on a server never
+// started does not close the listener it was handed. The server owns that
+// listener only from Start on, so until then it is the caller's, and it still
+// accepts after the Stop (#2632).
+func TestStop_UnstartedServerLeavesTheCallersListener(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	NewServer(nil, nil, ln.Addr().String(), WithListener(ln)).Stop()
-	if _, acceptErr := ln.Accept(); !errors.Is(acceptErr, net.ErrClosed) {
-		t.Fatalf("Accept after Stop = %v, want net.ErrClosed", acceptErr)
+
+	if err := ln.(*net.TCPListener).SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("SetDeadline: %v", err)
+	}
+	dialed := make(chan error, 1)
+	go func() {
+		conn, dialErr := net.Dial("tcp", ln.Addr().String())
+		if dialErr == nil {
+			_ = conn.Close()
+		}
+		dialed <- dialErr
+	}()
+	conn, acceptErr := ln.Accept()
+	if acceptErr != nil {
+		t.Fatalf("Accept after Stop on an unstarted server = %v, want a connection", acceptErr)
+	}
+	_ = conn.Close()
+	if dialErr := <-dialed; dialErr != nil {
+		t.Fatalf("dial: %v", dialErr)
 	}
 }
