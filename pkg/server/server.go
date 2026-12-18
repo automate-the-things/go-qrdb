@@ -2084,7 +2084,8 @@ func (s *Server) start() error {
 	}
 	// The MCP server is built, and its method rules checked, before any
 	// listener opens; startMCP below starts this same server (#2632). A
-	// failure before then stops it, releasing the listener it was handed.
+	// failure before it serves drops it (discardMCP), so MCPAddr advertises
+	// no MCP address for a listener that never served.
 	if s.config.Protocols.MCP {
 		if err := s.buildMCP(); err != nil {
 			return err
@@ -2092,14 +2093,14 @@ func (s *Server) start() error {
 	}
 	if s.config.Protocols.REST {
 		if err := s.startREST(); err != nil {
-			s.stopMCP()
+			s.discardMCP()
 			return err
 		}
 	}
 
 	if s.config.Protocols.GRPC {
 		if err := s.startGRPC(); err != nil {
-			s.stopMCP()
+			s.discardMCP()
 			s.stopREST()
 			return err
 		}
@@ -2107,7 +2108,7 @@ func (s *Server) start() error {
 
 	if s.config.Protocols.QUIC {
 		if err := s.startQUIC(); err != nil {
-			s.stopMCP()
+			s.discardMCP()
 			s.stopGRPC()
 			s.stopREST()
 			return err
@@ -2116,7 +2117,7 @@ func (s *Server) start() error {
 
 	if s.config.Protocols.Unix {
 		if err := s.startUnix(); err != nil {
-			s.stopMCP()
+			s.discardMCP()
 			s.stopQUIC()
 			s.stopGRPC()
 			s.stopREST()
@@ -2126,6 +2127,7 @@ func (s *Server) start() error {
 
 	if s.config.Protocols.MCP {
 		if err := s.startMCP(); err != nil {
+			s.discardMCP()
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -3649,6 +3651,15 @@ func (s *Server) stopMCP() {
 	if s.mcpSrv != nil {
 		s.mcpSrv.Stop()
 	}
+}
+
+// discardMCP drops the MCP server buildMCP built when Start rolls back before
+// that server serves, so MCPAddr advertises no MCP address for it. The server
+// is not stopped: never started, it holds nothing, and the listener it was
+// handed is its own only from its Start on (mcpapi.WithListener), so that
+// listener stays with whoever handed it over (#2632).
+func (s *Server) discardMCP() {
+	s.mcpSrv = nil
 }
 
 // MySQLAddr returns the MySQL server's listener address, or empty string
