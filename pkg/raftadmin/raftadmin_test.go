@@ -20,14 +20,15 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
 )
 
-// The go-quicraft host is the engine every Raft-backed qrdb host wraps, so
-// its method set must keep satisfying the admin interface across go-quicraft
+// raft.HostAdapter embeds *quicraft.Host, whose add verbs it promotes, so
+// the adapter must keep satisfying the admin interface across go-quicraft
 // releases (v1.0.0-rc.2 added a variadic ConfigChangeOption to the add
 // verbs).
-var _ raftadmin.Host = (*quicraft.Host)(nil)
+var _ raftadmin.Host = (*raftbackend.HostAdapter)(nil)
 
 // TestHostAddVerbsAcceptConfigChangeOptions pins the add verbs to go-quicraft's
 // variadic ConfigChangeOption form, so a caller can pass
