@@ -253,6 +253,23 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 	return "", nil, false
 }
 
+// Message is the text a transport sends for err. A key provider's outcome
+// (barrierKeyRefusal) is sent as a fresh error naming only the outcome and
+// its barrier: neither a refusal's reason nor the failure behind an outage
+// leaves the node, whichever service produced err. Any other error is sent
+// as err.Error().
+func Message(err error) string {
+	if _, _, ok := barrierKeyRefusal(err); ok {
+		if e, refused := errors.AsType[*seal.BarrierKeyRefusedError](err); refused && Classify(err) == PermissionDenied {
+			return (&seal.BarrierKeyRefusedError{Barrier: e.Barrier}).Error()
+		}
+		if e, down := errors.AsType[*seal.BarrierKeyUnavailableError](err); down {
+			return (&seal.BarrierKeyUnavailableError{Barrier: e.Barrier}).Error()
+		}
+	}
+	return err.Error()
+}
+
 // adminCredentialRequiresCARefusal encodes a *ceremony.AdminCredentialRequiresCAError,
 // so a gRPC or Unix client rebuilds it and errors.As matches across the wire.
 func adminCredentialRequiresCARefusal(err error) (string, map[string]string, bool) {

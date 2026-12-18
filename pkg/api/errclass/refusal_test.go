@@ -339,6 +339,9 @@ func TestRefusal_barrierKeyOutcomes(t *testing.T) {
 			if reflect.TypeOf(rebuilt) != reflect.TypeOf(tc.err) {
 				t.Fatalf("rebuilt %T, want %T", rebuilt, tc.err)
 			}
+			if msg := Message(err); msg != rebuilt.Error() {
+				t.Fatalf("Message() = %q, want %q (the outcome and barrier alone)", msg, rebuilt.Error())
+			}
 			switch e := rebuilt.(type) {
 			case *seal.BarrierKeyRefusedError:
 				if e.Barrier != "b1" || e.Reason != "" {
@@ -367,6 +370,9 @@ func TestRefusal_barrierKeyOutcomeUnderAnotherClassCarriesNone(t *testing.T) {
 		}
 		if reason, md, ok := Refusal(err); ok || reason != "" || md != nil {
 			t.Fatalf("Refusal(%T) = %q, %v, %v; want none", cause, reason, md, ok)
+		}
+		if msg := Message(err); msg != err.Error() {
+			t.Fatalf("Message(%T) = %q, want the error's own text", cause, msg)
 		}
 	}
 }
