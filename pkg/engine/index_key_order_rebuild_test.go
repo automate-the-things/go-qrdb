@@ -93,9 +93,6 @@ func applyCreateOn(t *testing.T, eng valueTypeEngine, entry uint64, field string
 func TestHandleIndexCreate_KeyOrderRebuildKeepsDefinition(t *testing.T) {
 	for name, c := range valueTypeEngines(t) {
 		t.Run(name, func(t *testing.T) {
-			if _, kv := c.eng.(*KVEngine); kv {
-				t.Skip("the KV engine refuses a create of the revised form (TestKVEngine_IndexCreate_KeyOrderRecordRefused)")
-			}
 			applyCreateOn(t, c.eng, 1, "n", protocol.IndexCreateOptions{Unique: true, CaseInsensitive: true, Catalog: true})
 			if err := c.eng.Update(context.Background(), []sm.Entry{c.put(2, "doc-0", `{"n":"Alpha","m":"other"}`)}, make([]sm.Result, 1)); err != nil {
 				t.Fatalf("put: %v", err)
@@ -132,9 +129,6 @@ func TestHandleIndexCreate_KeyOrderRebuildKeepsDefinition(t *testing.T) {
 func TestHandleIndexCreate_UnflaggedCreateKeepsKeyOrder(t *testing.T) {
 	for name, c := range valueTypeEngines(t) {
 		t.Run(name, func(t *testing.T) {
-			if _, kv := c.eng.(*KVEngine); kv {
-				t.Skip("the KV engine refuses a create of the revised form (TestKVEngine_IndexCreate_KeyOrderRecordRefused)")
-			}
 			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{Catalog: true})
 			var puts []sm.Entry
 			next := uint64(2)

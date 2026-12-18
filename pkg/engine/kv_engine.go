@@ -74,7 +74,12 @@ type KVEngine struct {
 	// OpIndexCreate was built with (see IndexCreateValueType). An absent entry
 	// is a string index.
 	indexValueTypes map[string]index.IndexValueType
-	entityIndexes   map[string][]EntityIndex
+	// indexKeyOrderRecord marks, by name, each text index a create of the
+	// revised form (protocol.IndexCreateOptions.KeyOrderRecord) built and
+	// recorded in the index catalog: a later rebuild keeps the form and
+	// rewrites the record, and a drop removes it.
+	indexKeyOrderRecord map[string]bool
+	entityIndexes       map[string][]EntityIndex
 	// compoundIndexes stores compound (multi-field) indexes keyed by
 	// their fully-qualified name (e.g., "mydb.messages.ConversationID_Timestamp").
 	compoundIndexes map[string]*index.CompoundIndex
@@ -143,6 +148,7 @@ func NewKVEngine(stg storage.Storage, opts ...KVOption) *KVEngine {
 		indexScopes:         make(map[string][]byte),
 		indexOwners:         make(map[string]string),
 		indexValueTypes:     make(map[string]index.IndexValueType),
+		indexKeyOrderRecord: make(map[string]bool),
 		entityIndexes:       make(map[string][]EntityIndex),
 		compoundIndexes:     make(map[string]*index.CompoundIndex),
 		compoundIndexFields: make(map[string][]string),
@@ -1031,15 +1037,13 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// the old terms are cleared and only the new scope is backfilled. A
 	// same-owner create diverging in field or uniqueness alone is a no-op.
 	valueType := IndexCreateValueType(opts)
-	// A text create of the revised form promises its definition recorded in
-	// the index catalog and its rebuild applied atomically with it. This
-	// engine records no definition and applies no batch, so it refuses the
-	// form before it reads or changes anything (go-qrdb#2677). The flag
-	// covers text indexes only: a numeric create carrying it applies as one
-	// without it.
-	if opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric {
-		return sm.Result{}, &KeyOrderRecordUnsupportedError{Name: name}
-	}
+	// A text create of the revised form (protocol.IndexCreateOptions.
+	// KeyOrderRecord) records its definition in the index catalog and writes
+	// it with the cleared and rebuilt entries in one storage batch, so the
+	// definition and the entries commit together or not at all
+	// (go-qrdb#2677). The flag covers text indexes only: a numeric create
+	// carrying it applies as one without it.
+	revised := opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
 	existing, exists := e.indexes[name]
 	// The shard's index cap is checked against the index set the create
@@ -1062,10 +1066,14 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// from its records, keeping its definition (indexdef.RebuildOptions):
 		// the field, uniqueness and case folding the original create chose.
 		// Any other rebuild keeps an ordered index ordered
-		// (indexdef.KeepTextEncoding). A text create carrying KeyOrderRecord
-		// was refused above: this engine records no definition.
+		// (indexdef.KeepTextEncoding).
 		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
-		if sameDefinition && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
+		// The first revised create over an ordered index a create without
+		// the flag built rebuilds it as an upgrade does, so its definition
+		// is recorded; a revised create over a recorded index of its
+		// definition and encoding changes nothing.
+		adopt := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
+		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			return sm.Result{}, nil
 		}
 		if sameDefinition {
@@ -1074,6 +1082,15 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			scope = e.indexScopes[name]
 		} else {
 			opts = indexdef.KeepTextEncoding(existing, true, opts)
+		}
+		// A rebuild of an ordered text index the revised form recorded keeps
+		// that form whatever the command carries -- a create without the
+		// flag that predates it can commit after it, as a delayed rescope
+		// does -- so its catalog record is rewritten with its entries rather
+		// than left describing a definition the index no longer has.
+		if !revised && e.indexKeyOrderRecord[name] && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.KeyOrderRecord = true
+			revised = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
 			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
@@ -1085,6 +1102,15 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 				return RescopeConflictResult(name), nil
 			}
 		}
+	}
+	if revised {
+		if refusal, refused, err := e.revisedUniqueDuplicates(name, fieldName, scope, valueType, opts); err != nil || refused {
+			return refusal, err
+		}
+	}
+	// A revised create keeps the existing index open and published until
+	// its batch commits, so a failed write leaves it as it was.
+	if exists && !revised {
 		if err := existing.Close(); err != nil {
 			return sm.Result{Value: 1}, err
 		}
@@ -1132,11 +1158,32 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		return sm.Result{Value: 1}, idxErr
 	}
 
-	// Entries already stored under the name -- left by a create applied
-	// again over storage that outlived the in-memory index, possibly in an
-	// older term encoding -- are cleared before the backfill rebuilds them.
-	if err := idx.Clear(); err != nil {
-		return sm.Result{Value: 1}, err
+	if revised {
+		if err := e.writeRevisedIndex(idx, name, fieldName, scope, opts); err != nil {
+			_ = idx.Close()
+			return sm.Result{Value: 1}, err
+		}
+		if exists {
+			_ = existing.Close()
+		}
+		e.indexKeyOrderRecord[name] = true
+	} else {
+		// Entries already stored under the name -- left by a create applied
+		// again over storage that outlived the in-memory index, possibly in
+		// an older term encoding -- are cleared before the backfill rebuilds
+		// them.
+		if err := idx.Clear(); err != nil {
+			return sm.Result{Value: 1}, err
+		}
+		// A rebuild that leaves the revised form (a numeric re-create of an
+		// index it recorded) removes the record, so the catalog never holds
+		// a definition the index no longer has.
+		if e.indexKeyOrderRecord[name] {
+			if err := e.stg.Delete(index.CatalogKey(name)); err != nil {
+				return sm.Result{Value: 1}, err
+			}
+			delete(e.indexKeyOrderRecord, name)
+		}
 	}
 
 	e.indexes[name] = idx
@@ -1148,10 +1195,72 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// Backfill the index with the existing data INSIDE its scope. An unscoped
 	// backfill would seed the new index with every matching key in the state
 	// machine, other databases' and other tenants' included (go-qrdb#410).
-	BackfillIndex(e.scanAllKVs, idx, fieldName, scope)
+	// A revised create backfilled in its batch above.
+	if !revised {
+		BackfillIndex(e.scanAllKVs, idx, fieldName, scope)
+	}
 
 	return sm.Result{}, nil
 }
+
+// revisedUniqueDuplicates refuses a unique text create of the revised form
+// when the records in its scope hold a value twice (go-qrdb#2677): the
+// strict backfill would otherwise commit a unique index that does not index
+// a record in its scope, with its catalog record. The refusal is an
+// application conflict, answered before anything is cleared or written, so
+// the create leaves the index set and the catalog as they were. Any other
+// create reports false.
+func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
+	if !opts.Unique {
+		return sm.Result{}, false, nil
+	}
+	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+	conflict, err := check.ScanConflict(e.scanAllKVs)
+	if err != nil {
+		return sm.Result{Value: 1}, false, err
+	}
+	if !conflict {
+		return sm.Result{}, false, nil
+	}
+	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
+}
+
+// writeRevisedIndex builds idx, the index a text create of the revised form
+// (protocol.IndexCreateOptions.KeyOrderRecord) defines, in one storage
+// batch: the entries stored under the name are cleared, the records in
+// scope are backfilled, and the definition applied -- name, field and
+// options, as protocol.DecodeIndexCreateOpts reads them -- is recorded in
+// the index catalog (index.CatalogKey). The batch commits all three or
+// none: a scan, insert, record or commit failure is returned and leaves the
+// storage as it was (go-qrdb#2677).
+func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldName string, scope []byte, opts protocol.IndexCreateOptions) error {
+	record, err := indexdef.Record(name, fieldName, opts)
+	if err != nil {
+		return err
+	}
+	batch := e.stg.Batch()
+	defer func() { _ = batch.Close() }()
+	if err := idx.ClearBatch(batch); err != nil {
+		return err
+	}
+	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope); err != nil {
+		return err
+	}
+	if err := batch.Set(index.CatalogKey(name), record); err != nil {
+		return err
+	}
+	if kvRevisedCommitHook != nil {
+		if err := kvRevisedCommitHook(); err != nil {
+			return err
+		}
+	}
+	return batch.Commit()
+}
+
+// kvRevisedCommitHook, when set, runs before writeRevisedIndex commits its
+// batch and fails the write with the error it returns. It is nil outside
+// tests, which use it to inject a storage failure.
+var kvRevisedCommitHook func() error
 
 // handleIndexDrop removes a secondary index by name.
 func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
@@ -1169,12 +1278,20 @@ func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil
 	}
 
+	// The catalog record a create of the revised form wrote goes with the
+	// index, so a later create of the name never meets a stale definition.
+	if e.indexKeyOrderRecord[name] {
+		if err := e.stg.Delete(index.CatalogKey(name)); err != nil {
+			return sm.Result{Value: 1}, err
+		}
+	}
 	_ = idx.Close()
 	delete(e.indexes, name)
 	delete(e.indexFields, name)
 	delete(e.indexScopes, name)
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
+	delete(e.indexKeyOrderRecord, name)
 
 	return sm.Result{}, nil
 }
