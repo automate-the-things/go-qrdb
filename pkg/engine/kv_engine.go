@@ -80,8 +80,9 @@ type KVEngine struct {
 	// rewrites the record, and a drop removes it.
 	indexKeyOrderRecord map[string]bool
 	// restoreErr is the failure restoring the indexes the catalog records
-	// when the engine opened (restoreIndexes). Update refuses to apply while
-	// it is set, so no entry applies over an index set storage does not hold.
+	// when the engine opened (restoreIndexes). Update, PutWithIndexes,
+	// DeleteWithIndexes and RegisterEntityType refuse with it while it is
+	// set, so no write applies over an index set storage does not hold.
 	restoreErr    error
 	entityIndexes map[string][]EntityIndex
 	// compoundIndexes stores compound (multi-field) indexes keyed by
@@ -193,6 +194,11 @@ func (e *KVEngine) VectorIndex() *VectorIndexManager {
 // than halting Apply (statemachine.ResolveApplyError; go-qrdb#520). An entry
 // undecodable by both protocols yields an application-error result (see
 // CommandDecodeError) rather than being silently reported as applied.
+//
+// An engine whose index catalog could not be restored when it opened
+// (restoreIndexes) applies nothing: Update returns that error, with every
+// result failed, and so does a call with no entries, which is how an opener
+// checks the engine before handing it out (sdk.NewEmbeddedKVStore).
 func (e *KVEngine) Update(_ context.Context, entries []sm.Entry, results []sm.Result) error {
 	if e.restoreErr != nil {
 		for i := range results {
@@ -1135,17 +1141,16 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		return sm.Result{Value: 1}, idxErr
 	}
 
-	var revisedErr error
 	if revised {
-		landed, err := e.writeRevisedIndex(idx, name, fieldName, scope, opts)
-		if !landed {
+		// The new definition is installed only once its batch committed: a
+		// failed commit leaves the previous index, its definition and its
+		// catalog mark published, and the error stops the apply. Storage that
+		// kept the batch anyway (a sync failing after the write applied) is
+		// served from its catalog by the next open (restoreIndexes).
+		if err := e.writeRevisedIndex(idx, name, fieldName, scope, opts); err != nil {
 			_ = idx.Close()
 			return sm.Result{Value: 1}, err
 		}
-		// A commit that failed after its batch reached storage (a failed
-		// sync) still publishes the index it wrote, so readers see the
-		// definition storage holds; the error still stops the apply.
-		revisedErr = err
 		if exists {
 			_ = existing.Close()
 		}
@@ -1154,18 +1159,12 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// Entries already stored under the name -- left by a create applied
 		// again over storage that outlived the in-memory index, possibly in
 		// an older term encoding -- are cleared before the backfill rebuilds
-		// them.
-		if err := idx.Clear(); err != nil {
+		// them. A rebuild that leaves the revised form (a numeric re-create
+		// of an index it recorded) removes the catalog record in the batch
+		// that clears the entries, so no failure leaves a record describing
+		// entries already erased.
+		if err := e.clearForRebuild(idx, name); err != nil {
 			return sm.Result{Value: 1}, err
-		}
-		// A rebuild that leaves the revised form (a numeric re-create of an
-		// index it recorded) removes the record, so the catalog never holds
-		// a definition the index no longer has.
-		if e.indexKeyOrderRecord[name] {
-			if err := e.stg.Delete(index.CatalogKey(name)); err != nil {
-				return sm.Result{Value: 1}, err
-			}
-			delete(e.indexKeyOrderRecord, name)
 		}
 	}
 
@@ -1181,9 +1180,6 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// A revised create backfilled in its batch above.
 	if !revised {
 		BackfillIndex(e.scanAllKVs, idx, fieldName, scope)
-	}
-	if revisedErr != nil {
-		return sm.Result{Value: 1}, revisedErr
 	}
 
 	return sm.Result{}, nil
@@ -1310,42 +1306,51 @@ func (e *KVEngine) restoreIndexes() error {
 // the index catalog (index.CatalogKey). The batch commits all three or
 // none (go-qrdb#2677).
 //
-// landed reports whether storage holds the batch. A scan, insert or record
-// failure is returned before anything is written. A commit failure is not
-// proof the batch is absent -- a sync can fail after the write applied --
-// so the catalog record is read back: the batch landed when it holds the
-// definition just written. A failed read back is returned with the commit
-// error and reports the batch absent; the error stops the apply, and a
-// restart restores the indexes from the catalog (restoreIndexes).
-func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldName string, scope []byte, opts protocol.IndexCreateOptions) (landed bool, err error) {
+// A scan, insert or record failure is returned before anything is written,
+// and a commit failure is returned as it is; the caller publishes the index
+// only when this returns nil (handleIndexCreate).
+func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldName string, scope []byte, opts protocol.IndexCreateOptions) error {
 	record, err := indexdef.Record(name, fieldName, opts)
 	if err != nil {
-		return false, err
+		return err
 	}
 	batch := e.stg.Batch()
 	defer func() { _ = batch.Close() }()
 	if err := idx.ClearBatch(batch); err != nil {
-		return false, err
+		return err
 	}
 	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope); err != nil {
-		return false, err
+		return err
 	}
 	if err := batch.Set(index.CatalogKey(name), record); err != nil {
-		return false, err
+		return err
 	}
-	commitErr := batch.Commit()
-	if commitErr == nil {
-		return true, nil
+	return batch.Commit()
+}
+
+// clearForRebuild clears the entries stored under the name of idx, which a
+// create without the revised form rebuilds. When the index it replaces was
+// recorded in the index catalog (indexKeyOrderRecord), the record is deleted
+// in the same storage batch as the entries, so the catalog never holds a
+// definition whose entries were erased, nor loses one whose entries remain;
+// the mark is dropped only once the batch commits.
+func (e *KVEngine) clearForRebuild(idx *index.StoragePebbleIndex, name string) error {
+	if !e.indexKeyOrderRecord[name] {
+		return idx.Clear()
 	}
-	stored, getErr := e.stg.Get(index.CatalogKey(name))
-	if getErr != nil {
-		var notFound *storage.KeyNotFoundError
-		if errors.As(getErr, &notFound) || errors.Is(getErr, storage.ErrKeyNotFound) {
-			return false, commitErr
-		}
-		return false, errors.Join(commitErr, getErr)
+	batch := e.stg.Batch()
+	defer func() { _ = batch.Close() }()
+	if err := idx.ClearBatch(batch); err != nil {
+		return err
 	}
-	return bytes.Equal(stored, record), commitErr
+	if err := batch.Delete(index.CatalogKey(name)); err != nil {
+		return err
+	}
+	if err := batch.Commit(); err != nil {
+		return err
+	}
+	delete(e.indexKeyOrderRecord, name)
+	return nil
 }
 
 // handleIndexDrop removes a secondary index by name.
@@ -1560,6 +1565,9 @@ func (e *KVEngine) applyBatchOps(ops []protocol.DecodedOp) (sm.Result, error) {
 // error is returned. A retry after the cause is removed builds the indexes
 // again. Indexes registered by an earlier call are kept.
 func (e *KVEngine) RegisterEntityType(entityType string, indexes []EntityIndex) (retErr error) {
+	if e.restoreErr != nil {
+		return e.restoreErr
+	}
 	log := e.logger
 	if log == nil {
 		log = defaultLogger()
@@ -1803,6 +1811,9 @@ func defaultLogger() *logger.Logger {
 // exported updaters' merge-base semantics, where such an overwrite leaves the
 // old entries, so existing logs replay unchanged.
 func (e *KVEngine) PutWithIndexes(key, value []byte) error {
+	if e.restoreErr != nil {
+		return e.restoreErr
+	}
 	// A fault reading the previous value is returned, not taken for "no
 	// previous value": that would write the key without retracting the
 	// previous value's index entries, leaving them pointing at a value that no
@@ -1835,6 +1846,9 @@ func (e *KVEngine) PutWithIndexes(key, value []byte) error {
 // whose key scope covers it; see PutWithIndexes for why the selection is by
 // scope.
 func (e *KVEngine) DeleteWithIndexes(key []byte) error {
+	if e.restoreErr != nil {
+		return e.restoreErr
+	}
 	// As in PutWithIndexes, a read fault is returned rather than taken for
 	// absence, which would delete the key and leave its index entries behind.
 	prevVal, err := e.stg.Get(key)

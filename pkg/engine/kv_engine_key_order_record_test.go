@@ -269,13 +269,13 @@ func wantPublishedMatchesCatalog(t *testing.T, eng *KVEngine, name string, prior
 	}
 }
 
-// TestKVEngine_IndexCreate_KeyOrderRecordFailedCommitPublishesStorage proves
-// a revised rebuild whose commit fails leaves the KV engine publishing the
-// definition storage holds (go-qrdb#2677), before and after the engine is
-// reopened over that storage: a commit the storage refused keeps the
-// earlier index, and a commit that failed after its batch applied -- a
-// failed sync -- publishes the recorded one.
-func TestKVEngine_IndexCreate_KeyOrderRecordFailedCommitPublishesStorage(t *testing.T) {
+// TestKVEngine_IndexCreate_KeyOrderRecordFailedCommitKeepsPrevious proves a
+// revised rebuild whose commit fails leaves the KV engine serving the index
+// definition it served before (go-qrdb#2677), whether the storage refused
+// the batch or applied it before failing (a failed sync): the new definition
+// is installed only by a commit that succeeded. The engine reopened over
+// that storage publishes the definition storage holds.
+func TestKVEngine_IndexCreate_KeyOrderRecordFailedCommitKeepsPrevious(t *testing.T) {
 	revised := protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true}
 	modes := map[string]func(*failingStorage){
 		"commit refused":         func(fs *failingStorage) { fs.failBatchCommit = true },
@@ -288,7 +288,8 @@ func TestKVEngine_IndexCreate_KeyOrderRecordFailedCommitPublishesStorage(t *test
 			fs := &failingStorage{Storage: stg}
 			eng := newKVKeyOrderRecordEngineOver(t, fs)
 			applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(3, protocol.IndexCreateOptions{CaseInsensitive: true})})
-			prior := definitionOf(eng.indexes["by_name"])
+			previous := eng.indexes["by_name"]
+			prior := definitionOf(previous)
 
 			fail(fs)
 			err := eng.Update(context.Background(), []sm.Entry{kvRevisedCreate(4, revised)}, make([]sm.Result, 1))
@@ -296,9 +297,14 @@ func TestKVEngine_IndexCreate_KeyOrderRecordFailedCommitPublishesStorage(t *test
 				t.Fatalf("Update = %v, want the injected commit failure", err)
 			}
 			fs.failBatchCommit, fs.failBatchCommitApplied = false, false
-			wantPublishedMatchesCatalog(t, eng, "by_name", &prior)
-			if got := lookupIndex(t, eng, "by_name", "ALICE"); got != 1 {
-				t.Fatalf("lookup ALICE after the failed commit matched %d keys, want 1", got)
+			if eng.indexes["by_name"] != previous {
+				t.Fatal("a failed revised commit replaced the published index")
+			}
+			if eng.indexKeyOrderRecord["by_name"] {
+				t.Fatal("a failed revised commit marked the index recorded")
+			}
+			if got := definitionOf(eng.indexes["by_name"]); got.TextEncoding != prior.TextEncoding || got.CaseSensitive != prior.CaseSensitive || got.Unique != prior.Unique {
+				t.Fatalf("after a failed revised commit the index is published as %+v, want %+v", got, prior)
 			}
 
 			if err := eng.Close(context.Background()); err != nil {
