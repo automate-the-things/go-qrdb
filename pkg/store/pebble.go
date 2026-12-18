@@ -2993,10 +2993,11 @@ func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index, e
 }
 
 // bindRevisedRebuilds binds to batch, before the first entry of the Update
-// applies, each index an entry of entries rebuilds by the value-ordered path
-// of the revised form: a text create carrying the key-order flag that
-// carries protocol.IndexCreateOptions.KeyOrderRecord or applies over an
-// index the revised form built (pebbleHandleIndexCreate). The index writes
+// applies, each index an entry of entries may rebuild by the value-ordered
+// path of the revised form: a text create, top-level or wrapped in a guard,
+// that carries protocol.IndexCreateOptions.KeyOrderRecord or applies over an
+// index the revised form built, which pebbleHandleIndexCreate rebuilds by
+// that path even when the create names no key-order flag. The index writes
 // of the entries ahead of that create -- a put's maintenance among them --
 // are then staged in the batch the rebuild commits atomically with its
 // clear, its backfill and its catalog record, so a failed commit leaves
@@ -3010,12 +3011,16 @@ func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index, e
 // refuses it in turn.
 func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []sm.Entry) {
 	s.revisedRebuilds = nil
+	if batch == nil {
+		return
+	}
 	for _, e := range entries {
-		if len(e.Cmd) == 0 || e.Cmd[0] != protocol.OpIndexCreate {
+		payload, ok := pebbleIndexCreatePayload(e.Cmd)
+		if !ok {
 			continue
 		}
-		name, _, opts, err := protocol.DecodeIndexCreateOpts(e.Cmd[1:])
-		if err != nil || !pebbleOrderedCreate(batch, opts) {
+		name, _, opts, err := protocol.DecodeIndexCreateOpts(payload)
+		if err != nil || engine.IndexCreateValueType(opts) == index.IndexValueTypeNumeric {
 			continue
 		}
 		if !opts.KeyOrderRecord && !s.indexKeyOrderRecord[name] {
@@ -3041,6 +3046,24 @@ func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []
 		s.indexes[name] = bound
 		s.bindIndex(name, bound, stored, true)
 	}
+}
+
+// pebbleIndexCreatePayload returns the index-create payload cmd applies,
+// unwrapping the guards around it, and false when cmd applies no index
+// create. A guard whose compares fail leaves the create unapplied; binding
+// it anyway changes only where the Update's index writes are staged.
+func pebbleIndexCreatePayload(cmd []byte) ([]byte, bool) {
+	for len(cmd) > 0 && cmd[0] == protocol.OpGuarded {
+		_, inner, err := protocol.DecodeGuarded(cmd[1:])
+		if err != nil {
+			return nil, false
+		}
+		cmd = inner
+	}
+	if len(cmd) == 0 || cmd[0] != protocol.OpIndexCreate {
+		return nil, false
+	}
+	return cmd[1:], true
 }
 
 // unbindIndexes ends the binding of every index bound to the apply batch of

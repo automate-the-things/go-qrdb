@@ -177,3 +177,100 @@ func TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites(t
 		t.Fatalf("index after a failed Update = %v, want the entries before it %v", got, wantAnswers)
 	}
 }
+
+
+// TestPebbleStateMachine_PrebindingCoversGuardedAndDelayedRebuilds proves
+// the prebinding pass (bindRevisedRebuilds) finds a revised rebuild the
+// Update carries inside an OpGuarded entry, and one a create without the
+// key-order flags applies over an index the revised form recorded -- a
+// create proposed before featuregate.IndexKeyOrder that commits late, which
+// the handler rebuilds by the value-ordered path all the same
+// (go-qrdb#2677). In each, the index writes of a put ahead of the rebuild
+// are staged in the apply batch the rebuild commits: an Update whose commit
+// fails leaves the index as committed storage held it before the Update.
+func TestPebbleStateMachine_PrebindingCoversGuardedAndDelayedRebuilds(t *testing.T) {
+	revised := protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Rescope: true, KeyPrefix: "doc/"}
+	guarded := func(t *testing.T, entry uint64, inner sm.Entry) sm.Entry {
+		t.Helper()
+		c, err := protocol.EncodeCompare([]byte("fence"), protocol.CompareTargetVersion, protocol.CompareResultEqual, nil, 0, 0, 0)
+		if err != nil {
+			t.Fatalf("EncodeCompare: %v", err)
+		}
+		cmd, err := protocol.EncodeGuarded([][]byte{c}, inner.Cmd)
+		if err != nil {
+			t.Fatalf("EncodeGuarded: %v", err)
+		}
+		return sm.Entry{Index: entry, Cmd: cmd}
+	}
+	rebuilds := map[string]func(t *testing.T) sm.Entry{
+		"guarded": func(t *testing.T) sm.Entry {
+			return guarded(t, 12, keyOrderCreate(12, "n", revised))
+		},
+		"delayed": func(*testing.T) sm.Entry {
+			return keyOrderCreate(12, "n", protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "doc/"})
+		},
+	}
+	for name, rebuild := range rebuilds {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "db")
+			open := func() *PebbleStateMachine {
+				t.Helper()
+				s := NewPebbleStateMachine(nil)
+				if _, err := s.Open(context.Background(), dir, nil); err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				return s
+			}
+			s := open()
+			applyExtEntries(t, s, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})))
+			wantAnswers := storeAnswers(t, s)
+			wantRecord := catalogRecord(t, s)
+
+			// The pass binds the index the rebuild names before the first
+			// entry applies.
+			entries := []sm.Entry{keyOrderPut(t, 11, 0, "a1"), rebuild(t)}
+			batch := s.db.NewIndexedBatch()
+			s.bindRevisedRebuilds(batch, entries)
+			if b, bound := s.batchBound["by_n"]; !bound || !b.early {
+				t.Fatalf("the prebinding pass left by_n unbound (bound=%v)", bound)
+			}
+			s.unbindIndexes(false)
+			_ = batch.Close()
+
+			// doc/0 moves from "a" to "a1" ahead of the rebuild, whose
+			// Update's commit fails: neither the put's index writes nor the
+			// rebuild reach storage.
+			commitFailed := errors.New("commit failed")
+			orig := commitPebbleBatch
+			commitPebbleBatch = func(*pebble.Batch) error { return commitFailed }
+			err := s.Update(context.Background(), entries, make([]sm.Result, len(entries)))
+			commitPebbleBatch = orig
+			if !errors.Is(err, commitFailed) {
+				t.Fatalf("Update with a failed commit: err = %v, want %v", err, commitFailed)
+			}
+			if err := s.Close(context.Background()); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			s = open()
+			defer func() { _ = s.Close(context.Background()) }()
+			if got := catalogRecord(t, s); !bytes.Equal(got, wantRecord) {
+				t.Fatalf("catalog record after a failed Update = %q, want %q", got, wantRecord)
+			}
+			if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
+				t.Fatalf("index after a failed Update = %v, want the entries before it %v", got, wantAnswers)
+			}
+
+			// The same Update, committed, takes the value-ordered path: the
+			// rebuild records its definition.
+			if err := s.Update(context.Background(), entries, make([]sm.Result, len(entries))); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if got := storeAnswers(t, s); sameKeyOrderAnswers(got, wantAnswers) {
+				t.Fatal("the committed Update changed no answer; the test proves nothing")
+			}
+			if catalogRecord(t, s) == nil {
+				t.Fatal("the committed rebuild left no catalog record")
+			}
+		})
+	}
+}
