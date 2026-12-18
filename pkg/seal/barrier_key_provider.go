@@ -265,15 +265,45 @@ const (
 // BarrierKeyOutcomeOf classifies what BarrierStrategy returned: nil is
 // BarrierKeyReleased, an error that is ErrBarrierKeyRefused or
 // ErrBarrierKeyUnavailable is that outcome, and any other error is none of
-// them (ok false).
+// them (ok false). The outermost outcome in err's chain decides: an outage
+// whose cause is a refusal is an outage.
 func BarrierKeyOutcomeOf(err error) (outcome BarrierKeyOutcome, ok bool) {
-	switch {
-	case err == nil:
+	if err == nil {
 		return BarrierKeyReleased, true
-	case errors.Is(err, ErrBarrierKeyRefused):
+	}
+	return outermostKeyOutcome(err)
+}
+
+// outermostKeyOutcome walks err's chain from the outside in, depth first,
+// and returns the first outcome an error in it is by itself: an outage
+// wrapping a refusal is an outage, a refusal wrapping an outage a refusal.
+func outermostKeyOutcome(err error) (BarrierKeyOutcome, bool) {
+	if err == nil {
+		return "", false
+	}
+	if is, ok := err.(interface{ Is(error) bool }); ok {
+		switch {
+		case is.Is(ErrBarrierKeyRefused):
+			return BarrierKeyRefused, true
+		case is.Is(ErrBarrierKeyUnavailable):
+			return BarrierKeyUnavailable, true
+		}
+	}
+	switch err {
+	case ErrBarrierKeyRefused:
 		return BarrierKeyRefused, true
-	case errors.Is(err, ErrBarrierKeyUnavailable):
+	case ErrBarrierKeyUnavailable:
 		return BarrierKeyUnavailable, true
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		return outermostKeyOutcome(u.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			if outcome, ok := outermostKeyOutcome(e); ok {
+				return outcome, true
+			}
+		}
 	}
 	return "", false
 }
