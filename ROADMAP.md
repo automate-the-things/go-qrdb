@@ -209,10 +209,10 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-records-home** — the remaining tenant records leave the system shard; the residue test passes — [#2727](../../issues/2727), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-l4-passthrough** — a node outside the serving set relays a strict tenant's connection unterminated, by SNI — [#2728](../../issues/2728), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-audit-home** — each isolated tenant's audit trail in its home group; no tenant name in platform trail or metrics — [#2729](../../issues/2729), [docs/multi-tenancy/](docs/multi-tenancy/) — open
-- **store-protection-report** — how each store and pool is protected, as data — [#2720](../../issues/2720), [docs/store-protection-report/](docs/store-protection-report/) — open
-- **pq-key-delivery** — node and tenant key delivery over ML-KEM and hybrid HPKE suites from the stack's one suite registry — [#2721](../../issues/2721), [docs/pq-key-delivery/](docs/pq-key-delivery/) — open
-- **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [#2722](../../issues/2722), [docs/pq-cluster-pki/](docs/pq-cluster-pki/) — open
-- **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723), [docs/at-rest-algorithm-parameters/](docs/at-rest-algorithm-parameters/) — open
+- **store-protection-report** — how each store and pool is protected, as data — [#2720](../../issues/2720) — open
+- **pq-key-delivery** — node and tenant key delivery over ML-KEM and hybrid HPKE suites from the stack's one suite registry — [#2721](../../issues/2721) — open
+- **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [#2722](../../issues/2722) — open
+- **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723) — open
 - **tenant-dao-opener** — one go-qrdb call opens a DAO in a tenant's own store, resolved on every open, with its indexes registered once; consumers go-xkms and go-quicbaas — [#2732](../../issues/2732), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **tenant-login-routing** — a tenant's login domains and hosts as one tenant attribute, each name owned by one tenant, resolved before authentication; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 
