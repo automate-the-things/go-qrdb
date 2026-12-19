@@ -17,14 +17,18 @@ package server
 import (
 	"errors"
 	"net"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
 // listenerPort is the TCP port ln is bound on.
@@ -158,5 +162,84 @@ func TestStopMCP_ReleasesThePortAtOnce(t *testing.T) {
 		addr := srv.MCPAddr()
 		srv.stopMCP()
 		requirePortFree(t, addr, "MCP after stopMCP (iteration "+strconv.Itoa(i)+")")
+	}
+}
+
+// TestStart_MCPOptionListenerSuppliedTwiceServes: the same listener supplied
+// twice -- by two WithMCPServerOptions calls, each appending -- is the one MCP
+// serves on, and is not closed under it; a listener a later option supersedes
+// is closed (#2636).
+func TestStart_MCPOptionListenerSuppliedTwiceServes(t *testing.T) {
+	superseded := mustListen(t)
+	ln := mustListen(t)
+	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
+	cfg.MCP.Port = listenerPort(t, ln)
+
+	srv := New(cfg, newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA),
+		WithMCPServerOptions(mcpapi.WithListener(superseded), mcpapi.WithListener(ln)),
+		WithMCPServerOptions(mcpapi.WithListener(ln)))
+	if err := srv.Start(); err != nil {
+		_ = ln.Close()
+		t.Fatalf("Start with one MCP listener supplied twice: %v", err)
+	}
+	defer srv.Stop()
+	if got := srv.MCPAddr(); got != ln.Addr().String() {
+		t.Fatalf("MCP serves on %s, want the supplied %s", got, ln.Addr())
+	}
+	if !servesWithin(t, ln.Addr().String(), 5*time.Second) {
+		t.Fatal("the MCP listener supplied twice serves nothing after Start")
+	}
+	requirePortFree(t, superseded.Addr().String(), "a superseded MCP listener")
+}
+
+// shadowStatusModule registers a REST route over the built-in GET /status,
+// so building the REST server panics with *rest.RouteCollisionError.
+type shadowStatusModule struct{ apimodule.BaseModule }
+
+func (shadowStatusModule) Name() string { return "shadow-status" }
+
+func (shadowStatusModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
+	r.Handle(http.MethodGet, "/status", permission.KVGet, func(http.ResponseWriter, *http.Request) {})
+}
+
+// TestStart_RESTConstructionPanicReleasesMCP: a REST construction panic, which
+// comes after MCP has started, releases the MCP port and server before it
+// propagates, so a process that recovers it starts again on the same MCP port
+// (#2636).
+func TestStart_RESTConstructionPanicReleasesMCP(t *testing.T) {
+	probe := mustListen(t)
+	port := listenerPort(t, probe)
+	addr := probe.Addr().String()
+	_ = probe.Close()
+
+	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
+	cfg.MCP.Port = port
+	srv := New(cfg, newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA),
+		WithModule(shadowStatusModule{}))
+	recovered := func() (r any) {
+		defer func() { r = recover() }()
+		if err := srv.Start(); err == nil {
+			srv.Stop()
+		}
+		return nil
+	}()
+	err, _ := recovered.(error)
+	var collision *rest.RouteCollisionError
+	if !errors.As(err, &collision) {
+		t.Fatalf("Start panicked with %#v, want *rest.RouteCollisionError", recovered)
+	}
+	requirePortFree(t, addr, "MCP after a REST construction panic")
+
+	retryCfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
+	retryCfg.MCP.Port = port
+	retry := New(retryCfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+	if err := retry.Start(); err != nil {
+		t.Fatalf("Start again on MCP port %d after a recovered panic: %v", port, err)
+	}
+	defer retry.Stop()
+	if !servesWithin(t, addr, 5*time.Second) {
+		t.Fatal("the restarted MCP listener serves nothing")
 	}
 }

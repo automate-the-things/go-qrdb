@@ -2025,6 +2025,19 @@ func (s *Server) ensureUserAuthFactorService() error {
 // fails to start, all previously started servers are rolled back and the
 // error is returned.
 func (s *Server) Start() error {
+	// A panic while the transports start -- rest.NewServer's documented
+	// *rest.RouteCollisionError among them -- releases what an error return
+	// does before it propagates: MCP owns its socket and a serve goroutine
+	// by then, and a process that recovers the panic must be able to start
+	// again on the same ports (#2636).
+	defer func() {
+		if r := recover(); r != nil {
+			s.stopTransports()
+			s.closePreboundSockets()
+			s.closeClientLimiter()
+			panic(r)
+		}
+	}()
 	if err := s.start(); err != nil {
 		// A server that refuses to serve does not hand its pre-bound
 		// sockets back half-used: they are closed, as a caller that gave
@@ -3434,8 +3447,16 @@ func (s *Server) startMCP() error {
 	// The gate binds nothing yet: a WithMCPServerOptions option applied
 	// below may supply the listener (mcpapi.WithListener hands it to the
 	// gate), and the node's own is bound only when none was, after every
-	// check below that can refuse the start (bindMCP).
+	// check below that can refuse the start (bindMCP). Until the start
+	// commits, the gate owns what it was handed: a refusal, or a panic such
+	// as NewServer's on a colliding module tool, closes it.
 	gate := newGatedListener(nil)
+	committed := false
+	defer func() {
+		if !committed {
+			_ = gate.Close()
+		}
+	}()
 	mcpOpts = append(mcpOpts, mcpapi.WithListener(gate))
 	if s.opts.authMW != nil {
 		// Authenticate the mTLS peer and authorize every tool call
@@ -3455,10 +3476,10 @@ func (s *Server) startMCP() error {
 	if s.opts.groupSvc != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithGroupService(s.opts.groupSvc))
 	}
-	if gate, err := s.soGate(); err != nil {
+	if so, err := s.soGate(); err != nil {
 		return err
-	} else if gate != nil {
-		mcpOpts = append(mcpOpts, mcpapi.WithSOGate(gate))
+	} else if so != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithSOGate(so))
 	}
 	if s.opts.certProv != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithCertProvider(s.opts.certProv))
@@ -3596,15 +3617,24 @@ func (s *Server) startMCP() error {
 		s.mcpSrv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
 	}
 
-	if err := gate.bind(func() (net.Listener, error) { return s.bindMCP(addr) }); err != nil {
-		_ = gate.Close()
+	// Every option is applied: the last listener one handed over is the one
+	// MCP serves on, and any other is closed now, once.
+	gate.resolve()
+	// Start runs the checks of the configuration the server was actually
+	// built with -- a method rule on the middleware an option supplied among
+	// them -- before the node's own listener is bound below: a refused start
+	// returns its typed refusal, never a bind failure ahead of it, and never
+	// opens the port. Its serve goroutine waits on the gate, which accepts
+	// nothing until openMCP (#2636).
+	if err := s.mcpSrv.Start(); err != nil {
 		return err
 	}
-	if err := s.mcpSrv.Start(); err != nil {
-		_ = gate.Close()
+	if err := gate.bind(func() (net.Listener, error) { return s.bindMCP(addr) }); err != nil {
+		s.mcpSrv.Stop()
 		return err
 	}
 	s.mcpGate = gate
+	committed = true
 	return nil
 }
 
@@ -3674,6 +3704,18 @@ func (s *Server) stopMCP() {
 	if s.mcpGate != nil {
 		_ = s.mcpGate.Close()
 	}
+}
+
+// stopTransports stops every transport Server.start may have started, in the
+// reverse of their start order: the rollback of a start a panic interrupts.
+func (s *Server) stopTransports() {
+	s.stopPgSQL()
+	s.stopMySQL()
+	s.stopMCP()
+	s.stopUnix()
+	s.stopQUIC()
+	s.stopGRPC()
+	s.stopREST()
 }
 
 // MySQLAddr returns the MySQL server's listener address, or empty string
