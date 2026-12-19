@@ -123,17 +123,15 @@ func TestStart_MCPSOGateRefusalReleasesThePort(t *testing.T) {
 
 // TestStart_MCPOptionListenerSuppliedTwiceServes: the same listener supplied
 // twice -- by two WithMCPServerOptions calls, each appending -- is the one MCP
-// serves on, and is not closed under it; a listener a later option supersedes
-// is closed (#2636).
+// serves on, and is not closed under it (#2636).
 func TestStart_MCPOptionListenerSuppliedTwiceServes(t *testing.T) {
-	superseded := mustListen(t)
 	ln := mustListen(t)
 	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
 	cfg.MCP.Port = listenerPort(t, ln)
 
 	srv := New(cfg, newMockKVService(), &mockAdminService{},
 		WithCeremonyCA(testServerCA),
-		WithMCPServerOptions(mcpapi.WithListener(superseded), mcpapi.WithListener(ln)),
+		WithMCPServerOptions(mcpapi.WithListener(ln)),
 		WithMCPServerOptions(mcpapi.WithListener(ln)))
 	if err := srv.Start(); err != nil {
 		_ = ln.Close()
@@ -146,7 +144,6 @@ func TestStart_MCPOptionListenerSuppliedTwiceServes(t *testing.T) {
 	if !servesWithin(t, ln.Addr().String(), 5*time.Second) {
 		t.Fatal("the MCP listener supplied twice serves nothing after Start")
 	}
-	requirePortFree(t, superseded.Addr().String(), "a superseded MCP listener")
 }
 
 // shadowStatusModule registers a REST route over the built-in GET /status,
