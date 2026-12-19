@@ -482,6 +482,19 @@ func (e *MVCCEngine) restoreIndexes() error {
 		}
 		e.publishIndex(d.name, d.fieldName, idx, scope, d.opts)
 	}
+	// A restored index holds the entries in storage, as the one it replaces
+	// did, so a drop that cleared that one in part cleared this one too: its
+	// mark (clearedByDrop) moves to it, and its pages stay refused until a
+	// create rebuilds it. A mark whose index the catalog no longer holds goes.
+	for name, cleared := range e.clearedByDrop {
+		idx, ok := e.indexes[name]
+		if !ok {
+			delete(e.clearedByDrop, name)
+			continue
+		}
+		cleared.idx = idx
+		e.clearedByDrop[name] = cleared
+	}
 	return closeErr
 }
 
@@ -3961,12 +3974,16 @@ func (e *MVCCEngine) handleIndexDrop(store *mvcc.Store, _ *lease.Lessor, batch s
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil, nil
 	}
 	// The clear below removes the whole key range of name, so every live
-	// index sharing it loses the entries it holds there. A drop that clears
-	// in the batch restages those indexes in it from the records, so the
-	// store never holds one of them in part; any other drop marks them, and
-	// their pages are refused until they are rebuilt.
+	// index sharing it loses the entries it holds there. A drop proposed
+	// under the index-drop-restage feature (dropOpts.Restage) that clears in
+	// the batch restages those indexes in it from the records, so the store
+	// never holds one of them in part. Any other drop writes what a member
+	// that predates the feature writes, so every member keeps the same keys:
+	// it marks those indexes, and their pages are refused until they are
+	// rebuilt.
 	bIdx, clearable := idx.(batchClearableIndex)
 	inBatch := clearable && dropOpts.Catalog
+	restage := inBatch && dropOpts.Restage
 	type survivor struct {
 		name  string
 		field string
@@ -3976,7 +3993,7 @@ func (e *MVCCEngine) handleIndexDrop(store *mvcc.Store, _ *lease.Lessor, batch s
 		}
 	}
 	var survivors []survivor
-	if inBatch {
+	if restage {
 		for _, other := range slices.Sorted(namesExcept(e.indexes, name)) {
 			if !indexNamesOverlap(name, other) {
 				continue

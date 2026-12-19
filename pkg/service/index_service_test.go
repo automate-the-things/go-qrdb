@@ -130,6 +130,81 @@ func TestIndexService_CreateIndex_KeyOrderFollowsTheGate(t *testing.T) {
 	}
 }
 
+// dropGatedHost is a FeatureGatedHost that answers each feature in active
+// as active, and records every drop it is proposed.
+type dropGatedHost struct {
+	mockHost
+	active []feature.Feature
+	drops  []protocol.IndexDropOptions
+}
+
+func newDropGatedHost(t *testing.T, active ...feature.Feature) *dropGatedHost {
+	t.Helper()
+	h := &dropGatedHost{active: active}
+	h.syncProposeFn = func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		_, opts, err := protocol.DecodeIndexDropOpts(cmd[1:])
+		if err != nil {
+			t.Fatalf("DecodeIndexDropOpts: %v", err)
+		}
+		h.drops = append(h.drops, opts)
+		return sm.Result{Value: 1}, nil
+	}
+	return h
+}
+
+func (h *dropGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return slices.Contains(h.active, f)
+}
+
+// A drop restages the live indexes sharing its key range only once every
+// member of the group does: on a gated host both drops are proposed with
+// Restage exactly when index-drop-restage and index-catalog are active, and
+// on a host that gates nothing (a standalone node, the only replica) always.
+func TestIndexService_Drop_RestageFollowsTheGate(t *testing.T) {
+	cases := []struct {
+		active                []feature.Feature
+		wantCatalog, wantRest bool
+	}{
+		{nil, false, false},
+		{[]feature.Feature{featuregate.IndexCatalog}, true, false},
+		{[]feature.Feature{featuregate.IndexDropRestage}, false, false},
+		{[]feature.Feature{featuregate.IndexCatalog, featuregate.IndexDropRestage}, true, true},
+	}
+	for _, c := range cases {
+		host := newDropGatedHost(t, c.active...)
+		svc := NewIndexService(host, 1)
+		if err := svc.DropIndex(context.Background(), "idx"); err != nil {
+			t.Fatalf("DropIndex (%v): %v", c.active, err)
+		}
+		if err := svc.DropOwnedIndex(context.Background(), "idx", "owner"); err != nil {
+			t.Fatalf("DropOwnedIndex (%v): %v", c.active, err)
+		}
+		if len(host.drops) != 2 {
+			t.Fatalf("active %v: proposed %d drops, want 2", c.active, len(host.drops))
+		}
+		for _, d := range host.drops {
+			if d.Catalog != c.wantCatalog || d.Restage != c.wantRest {
+				t.Fatalf("active %v: proposed drop %+v, want Catalog=%v Restage=%v", c.active, d, c.wantCatalog, c.wantRest)
+			}
+		}
+		if !host.drops[1].CheckOwner || host.drops[1].Owner != "owner" {
+			t.Fatalf("active %v: owned drop %+v lost its owner", c.active, host.drops[1])
+		}
+	}
+
+	var proposed []byte
+	host := &mockHost{syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		proposed = cmd
+		return sm.Result{Value: 1}, nil
+	}}
+	if err := NewIndexService(host, 1).DropIndex(context.Background(), "idx"); err != nil {
+		t.Fatalf("DropIndex on an ungated host: %v", err)
+	}
+	if _, opts, err := protocol.DecodeIndexDropOpts(proposed[1:]); err != nil || !opts.Catalog || !opts.Restage {
+		t.Fatalf("ungated drop = %+v (%v), want Catalog and Restage set", opts, err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // NewIndexService
 // ---------------------------------------------------------------------------
