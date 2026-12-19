@@ -325,6 +325,25 @@ func TestBarrierStatus_Success(t *testing.T) {
 	}
 }
 
+// TestBarrierStatus_SealDisabled: a seal-disabled node's status reaches the
+// MCP client with SealDisabled set, and a seal-enabled node's with it clear,
+// so an MCP client never offers enable-encryption a node refuses.
+func TestBarrierStatus_SealDisabled(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		svc := newMockBarrierSvc()
+		svc.statusResp = &service.BarrierStatusInfo{Initialized: true, Strategy: "none", SealDisabled: disabled}
+		tr, cleanup := connectBarrierInProcess(t, svc)
+		resp, err := tr.BarrierStatus(context.Background())
+		cleanup()
+		if err != nil {
+			t.Fatalf("BarrierStatus: %v", err)
+		}
+		if resp.SealDisabled != disabled {
+			t.Errorf("SealDisabled = %v, want %v", resp.SealDisabled, disabled)
+		}
+	}
+}
+
 func TestBarrierStatus_ServiceError(t *testing.T) {
 	svc := newMockBarrierSvc()
 	svc.statusErr = errors.New("unavailable")
