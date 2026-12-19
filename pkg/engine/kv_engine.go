@@ -31,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
-	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	qkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
@@ -2161,6 +2160,26 @@ func (e *KVEngine) lookupIndexScan(q index.IndexScanRequest) (interface{}, error
 // entries. others yields the name of every other index: name itself is left
 // out of the map that holds it (namesExcept), and not of the other kind's.
 // It returns nil when no other index shares the range.
+// pageEncodingError refuses a page of the index name, idx, when its
+// definition records a text encoding that does not sort by value, with the
+// refusal PageFrom gives, naming the index and the encoding it records. The
+// engines check it first, before the index's page capability, the indexes
+// sharing its key range or its storage, so a legacy text index is refused as
+// such whatever else would refuse it (#2625, Codex P1 kv_engine.go:2443). It
+// returns nil for a numeric index, an ordered text index, or an index whose
+// definition cannot be read.
+func pageEncodingError(name string, idx index.Index) error {
+	configured, ok := idx.(interface{ Config() index.IndexConfig })
+	if !ok {
+		return nil
+	}
+	cfg := configured.Config()
+	if cfg.ValueType == index.IndexValueTypeNumeric || cfg.OrdersText() {
+		return nil
+	}
+	return &index.PageUnsupportedError{IndexName: name, Reason: fmt.Sprintf("its text entries are recorded at encoding version %d, which does not sort by value; rebuild the index at encoding version %d", cfg.TextEncoding, index.TextEncodingVersion)}
+}
+
 func pageOverlapError(name string, others ...iter.Seq[string]) error {
 	for _, names := range others {
 		for other := range names {
@@ -2190,99 +2209,37 @@ func namesExcept[V any](m map[string]V, name string) iter.Seq[string] {
 	}
 }
 
-// dropIndexEntries removes the entries of the dropped index name, and the
-// catalog record a create of the revised form wrote for it, in one storage
-// batch, so that no page, query or scan of an index created later reads
-// them as its own (#2625 F2). It deletes only the entries the index holds:
-// one for each stored record its definition (field and scope) gives a
-// value, computed as its writes computed them (DeleteBatch). The key range
-// "idx:<name>:" is never cleared whole, since a KV record of any key can lie
-// in it and must outlive the drop (#2625, Codex P0 kv_engine.go:2216).
+// dropIndexEntries removes the catalog record a create of the revised form
+// wrote for the dropped index name, and nothing else: a KV drop writes what
+// the release before writes. It deletes no entry, because none can be told
+// from a record: an entry is the key "idx:<name>:<term>:<key>" with an empty
+// value, and a KV record of any key, an empty-valued one at the very key of
+// an entry included, is stored in the same form (#2625, Codex P0
+// kv_engine.go:2330). The entries stay; a later create of the name clears its
+// own range before it builds, and a page of an index whose range they share
+// refuses them as entries no record gives it (lookupIndexPage).
 //
-// An entry of another live index sharing the range (indexNamesOverlap), of
-// either kind, can have the very key of an entry deleted: each of them is
-// staged again over every stored record in the same batch, strictly
-// (rebuildIndexInBatch, rebuildCompoundIndexInBatch), so a scan or staging
-// failure fails the drop before its commit, and the commit leaves every live
-// index all of its entries.
-//
-// applied reports whether storage holds the batch. A failure before the
-// commit wrote nothing: applied is false and the index stays. A failed
-// commit is resolved from the catalog record storage then holds
-// (revisedCommitOutcome, with the record absent as the batch's): applied is
-// true with the error when storage kept the batch, false when it refused it,
-// and false with a *revisedCommitError when that cannot be read, or when the
-// index has no record to read, so the engine refuses until it is opened
-// again (#2625, Codex P1 kv_engine.go:2242).
-func (e *KVEngine) dropIndexEntries(name string, idx index.Index) (applied bool, err error) {
-	dropper, ok := idx.(interface {
-		DeleteBatch(storage.Batch, []byte, []byte) error
-	})
-	if !ok {
-		return false, fmt.Errorf("engine: drop of index %q: it cannot delete its entries in a batch", name)
+// applied reports whether storage holds the drop. With no catalog record
+// there is nothing to write and applied is true. A failed commit is resolved
+// from the catalog record storage then holds (revisedCommitOutcome, with the
+// record absent as the batch's): applied is true with the error when storage
+// kept the delete, false when it refused it, and false with a
+// *revisedCommitError when that cannot be read, so the engine refuses until
+// it is opened again (#2625, Codex P1 kv_engine.go:2242).
+func (e *KVEngine) dropIndexEntries(name string, _ index.Index) (applied bool, err error) {
+	if !e.indexKeyOrderRecord[name] {
+		return true, nil
 	}
-	var shared, sharedCompound []string
-	for other := range namesExcept(e.indexes, name) {
-		if indexNamesOverlap(name, other) {
-			shared = append(shared, other)
-		}
-	}
-	for other := range e.compoundIndexes {
-		if indexNamesOverlap(name, other) {
-			sharedCompound = append(sharedCompound, other)
-		}
-	}
-	// Every replica stages the rebuilds in one order.
-	sort.Strings(shared)
-	sort.Strings(sharedCompound)
-
-	recorded := e.indexKeyOrderRecord[name]
-	var prior []byte
-	if recorded {
-		if prior, err = e.stg.Get(index.CatalogKey(name)); err != nil {
-			return false, fmt.Errorf("engine: drop of index %q: read its catalog record: %w", name, err)
-		}
-	}
-	// A scan failure is returned: a drop that read no records would delete
-	// none of the entries, and restage none of the live indexes.
-	kvs, err := e.scanAllKVs()
+	prior, err := e.stg.Get(index.CatalogKey(name))
 	if err != nil {
-		return false, fmt.Errorf("engine: drop of index %q: scan the records: %w", name, err)
+		return false, fmt.Errorf("engine: drop of index %q: read its catalog record: %w", name, err)
 	}
-
-	stgBatch := e.stg.Batch()
-	defer func() { _ = stgBatch.Close() }()
-	// Every delete and restage goes through entryOnlyBatch, so a key that
-	// holds a stored record -- even one whose key is exactly that of an
-	// entry -- is neither deleted nor overwritten (#2625, Codex P0
-	// kv_engine.go:2261).
-	batch := entryOnlyBatch{stgBatch}
-	field, scope := e.indexFields[name], e.indexScopes[name]
-	for _, kv := range kvs {
-		value, ok := indexedFieldValue(kv.Key, kv.Value, field, scope)
-		if !ok {
-			continue
-		}
-		if err := dropper.DeleteBatch(batch, kv.Key, value); err != nil {
-			return false, fmt.Errorf("engine: drop of index %q: delete the entry of key %q: %w", name, kv.Key, err)
-		}
+	batch := e.stg.Batch()
+	defer func() { _ = batch.Close() }()
+	if err := batch.Delete(index.CatalogKey(name)); err != nil {
+		return false, fmt.Errorf("engine: drop of index %q: delete its catalog record: %w", name, err)
 	}
-	if recorded {
-		if err := stgBatch.Delete(index.CatalogKey(name)); err != nil {
-			return false, fmt.Errorf("engine: drop of index %q: delete its catalog record: %w", name, err)
-		}
-	}
-	for _, other := range shared {
-		if err := e.rebuildIndexInBatch(batch, other, kvs); err != nil {
-			return false, fmt.Errorf("engine: drop of index %q: restage index %q: %w", name, other, err)
-		}
-	}
-	for _, other := range sharedCompound {
-		if err := e.rebuildCompoundIndexInBatch(batch, other, kvs); err != nil {
-			return false, fmt.Errorf("engine: drop of index %q: restage compound index %q: %w", name, other, err)
-		}
-	}
-	if err := stgBatch.Commit(); err != nil {
+	if err := batch.Commit(); err != nil {
 		applied, err := e.revisedCommitOutcome(name, nil, prior, err)
 		var unknown *revisedCommitError
 		if errors.As(err, &unknown) {
@@ -2312,97 +2269,6 @@ func indexedFieldValue(key, value []byte, field string, scope []byte) ([]byte, b
 	return UnquoteJSON(raw), true
 }
 
-// entryOnlyBatch is the batch of a KV index drop (dropIndexEntries): it
-// deletes and writes index entries only. An index entry holds an empty
-// value (StoragePebbleIndex.PutBatch); a key whose value, read through the
-// batch, is not empty holds a stored record, which a KV record of any key
-// can be, one at the very key of an entry included. Delete leaves such a
-// key alone, as the entry it would delete is not the index's; Set leaves it
-// alone too, so a restage never overwrites a record with an entry. A range
-// delete is refused: it cannot tell entries from records.
-type entryOnlyBatch struct{ storage.Batch }
-
-func (b entryOnlyBatch) holdsRecord(key []byte) (bool, error) {
-	value, err := b.Get(key)
-	if err != nil {
-		return false, fmt.Errorf("read key %q to tell an entry from a record: %w", key, err)
-	}
-	return len(value) != 0, nil
-}
-
-// Delete removes key unless it holds a stored record.
-func (b entryOnlyBatch) Delete(key []byte) error {
-	record, err := b.holdsRecord(key)
-	if err != nil || record {
-		return err
-	}
-	return b.Batch.Delete(key)
-}
-
-// Set writes key unless it holds a stored record.
-func (b entryOnlyBatch) Set(key, value []byte) error {
-	record, err := b.holdsRecord(key)
-	if err != nil || record {
-		return err
-	}
-	return b.Batch.Set(key, value)
-}
-
-// DeleteRange is refused: a range can hold records as well as entries.
-func (b entryOnlyBatch) DeleteRange(start, _ []byte) error {
-	return fmt.Errorf("engine: an index drop deletes entries one by one, never the range from %q", start)
-}
-
-// rebuildIndexInBatch stages into batch every entry of the live single-field
-// index name over the records kvs, strictly (backfillIndexInBatchStrict): a
-// staging failure is returned, never logged and skipped, so no batch
-// commits a partial rebuild (#2625, Codex P1 kv_engine.go:2260). A unique
-// conflict is not a failure of storage: the index refused that entry when
-// it was written, and holds none for it.
-func (e *KVEngine) rebuildIndexInBatch(batch storage.Batch, name string, kvs []*service.KeyValue) error {
-	idx, ok := e.indexes[name].(interface {
-		PutBatch(storage.Batch, []byte, []byte) error
-	})
-	if !ok {
-		return errors.New("it cannot stage its entries in a batch")
-	}
-	scanned := func() ([]*service.KeyValue, error) { return kvs, nil }
-	return backfillIndexInBatchStrict(batch, scanned, idx, e.indexFields[name], e.indexScopes[name])
-}
-
-// rebuildCompoundIndexInBatch stages into batch every entry of the live
-// compound index name over the records kvs in its scope, read through the
-// batch for its unique check (PutCompoundBatchOrdered). A unique conflict is
-// logged and the entry skipped, as the strict backfill does: the index
-// refused that entry when it was written. Any other failure is returned.
-func (e *KVEngine) rebuildCompoundIndexInBatch(batch storage.Batch, name string, kvs []*service.KeyValue) error {
-	idx := e.compoundIndexes[name]
-	scope := e.compoundIndexScopes[name]
-	fieldNames := e.compoundIndexFields[name]
-	for _, kv := range kvs {
-		if len(kv.Value) == 0 || IsSystemKey(kv.Key) || !KeyInScope(scope, kv.Key) {
-			continue
-		}
-		fields := parseIndexFields(kv.Value)
-		if fields == nil {
-			continue
-		}
-		values := extractCompoundFieldValues(fields, fieldNames)
-		if values == nil {
-			continue
-		}
-		if err := idx.PutCompoundBatchOrdered(batch, kv.Key, values); err != nil {
-			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
-				slog.Warn("engine: compound index rebuild entry failed; index rebuilt without this entry",
-					"index", name, "key", string(kv.Key), "error", err)
-				continue
-			}
-			return fmt.Errorf("key %q: %w", kv.Key, err)
-		}
-	}
-	return nil
-}
-
 // lookupIndexPage reads one page of an index: at most q.Limit+1 entries.
 // The caller (Lookup) holds indexMu for reading.
 //
@@ -2425,6 +2291,9 @@ func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error
 			return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: "it is a compound index"}
 		}
 		return nil, &index.NotFoundError{Name: q.IndexName}
+	}
+	if err := pageEncodingError(q.IndexName, idx); err != nil {
+		return nil, err
 	}
 	pager, ok := idx.(readerPagingIndex)
 	if !ok {
