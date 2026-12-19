@@ -555,3 +555,97 @@ func TestIndexPage_MVCCSurvivorOfOverlappingDrop(t *testing.T) {
 		t.Fatalf("page a:b created again = %q, err = %v; want [doc-2]", got, err)
 	}
 }
+
+// boundedCommitFailingStorage is a commitFailingStorage that keeps the
+// bounded iteration of the storage it wraps, so its indexes page.
+type boundedCommitFailingStorage struct{ *commitFailingStorage }
+
+func (s boundedCommitFailingStorage) IteratesBounded() bool {
+	return storage.IteratesBounded(s.commitFailingStorage.Storage)
+}
+
+// A drop under the index-catalog feature clears the dropped index's key range
+// in its batch and restages, in the same batch, every live index sharing that
+// range, so the survivor pages every record it indexes -- after the drop,
+// after a failed Update resyncs the indexes from the catalog, and after the
+// engine is opened again over the same storage.
+func TestIndexPage_MVCCDropRestagesSurvivor(t *testing.T) {
+	stg := boundedCommitFailingStorage{&commitFailingStorage{Storage: memory.NewStorage()}}
+	t.Cleanup(func() { _ = stg.Close() })
+	open := func() *MVCCEngine {
+		t.Helper()
+		eng, err := NewMVCCEngine(stg)
+		if err != nil {
+			t.Fatalf("NewMVCCEngine: %v", err)
+		}
+		t.Cleanup(func() { _ = eng.Close(context.Background()) })
+		return eng
+	}
+	eng := open()
+	entry := uint64(0)
+	update := func(e sm.Entry) error {
+		entry++
+		e.Index = entry
+		return eng.Update(context.Background(), []sm.Entry{e}, make([]sm.Result, 1))
+	}
+	apply := func(what string, e sm.Entry) {
+		t.Helper()
+		if err := update(e); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	create := func(name, field string) {
+		t.Helper()
+		apply("create "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexCreateOpts(name, field, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))})
+	}
+	drop := func(name string) {
+		t.Helper()
+		apply("drop "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts(name, protocol.IndexDropOptions{Catalog: true}))})
+	}
+	pages := func(when, name string, want ...string) {
+		t.Helper()
+		got, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 10})
+		if err != nil {
+			t.Fatalf("page %s %s: %v", name, when, err)
+		}
+		var keys []string
+		for _, e := range got.(*index.Page).Entries {
+			keys = append(keys, string(e.Key))
+		}
+		if !slices.Equal(keys, want) {
+			t.Fatalf("page %s %s = %q; want %q", name, when, keys, want)
+		}
+	}
+	resync := func() {
+		t.Helper()
+		stg.fail.Store(true)
+		err := update(mvccPutEntry(0, []byte("doc-9"), []byte(`{"n":"q"}`), 0))
+		stg.fail.Store(false)
+		if !errors.Is(err, errCommitRefused) {
+			t.Fatalf("update with a refused commit: err = %v; want errCommitRefused", err)
+		}
+	}
+
+	apply("put doc-1", mvccPutEntry(0, []byte("doc-1"), []byte(`{"n":"x"}`), 0))
+	apply("put doc-2", mvccPutEntry(0, []byte("doc-2"), []byte(`{"m":"y"}`), 0))
+	// The entry of a for "b:z" lies in the key range of a:b.
+	apply("put doc-3", mvccPutEntry(0, []byte("doc-3"), []byte(`{"n":"b:z"}`), 0))
+
+	create("a", "n")
+	create("a:b", "m")
+	drop("a:b")
+	pages("after the drop of a:b", "a", "doc-3", "doc-1")
+	resync()
+	pages("after a resync", "a", "doc-3", "doc-1")
+	eng = open()
+	pages("opened again", "a", "doc-3", "doc-1")
+
+	// Dropping a clears all of a:b's entries; a:b is restaged the same way.
+	create("a:b", "m")
+	drop("a")
+	pages("after the drop of a", "a:b", "doc-2")
+	resync()
+	pages("after a resync", "a:b", "doc-2")
+	eng = open()
+	pages("opened again", "a:b", "doc-2")
+}
