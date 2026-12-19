@@ -2020,9 +2020,6 @@ func outermostKeyError(err error) error {
 	if is, ok := err.(interface{ Is(error) bool }); ok && (is.Is(seal.ErrBarrierKeyRefused) || is.Is(seal.ErrBarrierKeyUnavailable)) {
 		return err
 	}
-	if errors.Is(seal.ErrBarrierKeyRefused, err) || errors.Is(seal.ErrBarrierKeyUnavailable, err) {
-		return err
-	}
 	if u, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, e := range u.Unwrap() {
 			if k := outermostKeyError(e); k != nil {
@@ -2031,5 +2028,12 @@ func outermostKeyError(err error) error {
 		}
 		return nil
 	}
-	return outermostKeyError(errors.Unwrap(err))
+	if next := errors.Unwrap(err); next != nil {
+		return outermostKeyError(next)
+	}
+	// A leaf with no Is method matches a sentinel only by being it.
+	if errors.Is(err, seal.ErrBarrierKeyRefused) || errors.Is(err, seal.ErrBarrierKeyUnavailable) {
+		return err
+	}
+	return nil
 }
