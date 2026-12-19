@@ -79,8 +79,15 @@ func (s *quotaBatchService) reserve(ctx context.Context, n int) error {
 func opPutBytes(ops []service.Op) int {
 	var n int
 	for _, op := range ops {
-		if op.Type == service.OpPut {
+		switch op.Type {
+		case service.OpPut:
 			n += len(op.Value)
+		case service.OpTxn:
+			// A nested transaction stores the puts of one of its two
+			// branches: the larger is what it may store.
+			if op.Txn != nil {
+				n += max(opPutBytes(op.Txn.Success), opPutBytes(op.Txn.Failure))
+			}
 		}
 	}
 	return n

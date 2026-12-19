@@ -2387,7 +2387,8 @@ func hasDecodedRead(ops []protocol.DecodedOp) bool {
 //
 // The reply is charged its framing (service.TxnReplyHeaderBytes, and
 // service.TxnReplyOpBytes for every op of the branch) and, for each entry a
-// read answers, service.TxnReplyKVBytes plus its key and value bytes. Each
+// read answers, service.TxnReplyKVBytes plus its key and value bytes; a
+// count-only read (protocol.OpFlagCountOnly) answers none. Each
 // read is charged the entries it answers over the state before the branch
 // plus the latest put staged ahead of it to each key in its range. That is
 // never less than what the read answers once the branch runs: a branch
@@ -2407,6 +2408,10 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 	for _, op := range ops {
 		if op.Type != protocol.OpMVCCRange {
 			staged.stage(op)
+			continue
+		}
+		if op.Flags&protocol.OpFlagCountOnly != 0 {
+			// A count-only read answers no entry: its framing is charged.
 			continue
 		}
 		total = staged.charge(op, total)
@@ -2507,7 +2512,14 @@ func txnRead(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedO
 	if len(op.RangeEnd) > 0 {
 		end = op.RangeEnd
 	}
-	kvs, count, _, err := s.RangeInBatchAt(batch, rev, op.Key, end)
+	// A count-only read reads keys only: the reserved and forged keys it
+	// must not count are told apart by key, and no value is kept.
+	countOnly := op.Flags&protocol.OpFlagCountOnly != 0
+	var opts []service.RangeOption
+	if countOnly {
+		opts = append(opts, service.WithKeysOnly())
+	}
+	kvs, count, _, err := s.RangeInBatchAt(batch, rev, op.Key, end, opts...)
 	if err != nil {
 		return protocol.TxnReadResult{}, err
 	}
@@ -2518,6 +2530,9 @@ func txnRead(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedO
 			continue
 		}
 		visible = append(visible, e)
+	}
+	if countOnly {
+		visible = nil
 	}
 	return protocol.TxnReadResult{Kvs: visible, Count: count}, nil
 }

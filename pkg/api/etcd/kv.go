@@ -411,6 +411,14 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if err != nil {
 		return nil, err
 	}
+	// A branch, its nested transactions included, that puts one key twice
+	// or puts a key one of its deletes covers is refused before anything
+	// is proposed, as etcd refuses it.
+	for _, branch := range [][]*pb.RequestOp{req.Success, req.Failure} {
+		if _, _, err := txnWriteSets(branch); err != nil {
+			return nil, err
+		}
+	}
 	success, err := txnBranch(req.Success)
 	if err != nil {
 		return nil, err
@@ -423,6 +431,9 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	// revision history has none (see Put).
 	if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
 		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
+	}
+	if txnKeepsCurrent(req.Success) || txnKeepsCurrent(req.Failure) {
+		return s.txnKeepingCurrent(ctx, req, compares)
 	}
 
 	resp, err := s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
@@ -439,6 +450,342 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		Succeeded: resp.Succeeded,
 		Responses: executed.responses(resp, header),
 	}, nil
+}
+
+// keptKey is a key a put with ignore_value or ignore_lease keeps the value or
+// lease of, as read before the entry; absent when the key has none.
+type keptKey struct {
+	value  []byte
+	lease  int64
+	mod    int64
+	absent bool
+}
+
+// txnKeepsCurrent reports whether a branch holds a put with ignore_value or
+// ignore_lease.
+func txnKeepsCurrent(ops []*pb.RequestOp) bool {
+	for _, op := range ops {
+		if put := op.GetRequestPut(); put != nil && (put.IgnoreValue || put.IgnoreLease) {
+			return true
+		}
+	}
+	return false
+}
+
+// txnKeepingCurrent runs a Txn whose puts keep a key's current value or lease
+// (ignore_value, ignore_lease). Each kept key is read, and the Txn runs as
+// the nested transaction of an entry; each of its branches runs as a further
+// nested transaction whose compares are that every key that branch keeps
+// still has the mod revision read, so the value or lease a put keeps is the
+// one the entry sees. A write in between to a key the chosen branch keeps
+// fails its guard, the branch writes nothing, and the Txn is tried again; a
+// write to a key only the other branch keeps does not. A branch that keeps
+// the value or lease of an absent key runs as no operation at all, and when
+// it is the branch the entry chose the Txn answers etcd's key-not-found
+// error, having written nothing.
+func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, compares []service.Compare) (*pb.TxnResponse, error) {
+	for attempt := 0; attempt < putKeepRetries; attempt++ {
+		kept := make(map[string]keptKey)
+		successGuards, err := s.readKept(ctx, req.Success, kept)
+		if err != nil {
+			return nil, err
+		}
+		failureGuards, err := s.readKept(ctx, req.Failure, kept)
+		if err != nil {
+			return nil, err
+		}
+		success, successAbsent, err := keptBranch(req.Success, kept)
+		if err != nil {
+			return nil, err
+		}
+		failure, failureAbsent, err := keptBranch(req.Failure, kept)
+		if err != nil {
+			return nil, err
+		}
+		// Each branch is guarded on its own kept keys: a write to a key
+		// only the branch the compares did not choose keeps changes
+		// nothing.
+		guarded := func(guards []service.Compare, ops []service.Op) []service.Op {
+			return []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{Compares: guards, Success: ops}}}
+		}
+		nested := service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
+			Compares: compares,
+			Success:  guarded(successGuards, success.ops),
+			Failure:  guarded(failureGuards, failure.ops),
+		}}
+		resp, err := s.txSvc.Execute(ctx, nil, []service.Op{nested}, nil)
+		if err != nil {
+			var leaseGone *service.LeaseNotFoundError
+			if errors.As(err, &leaseGone) && s.keptLeaseStale(ctx, kept) {
+				// A lease a put keeps was revoked, and its key with it,
+				// after the read: read the key again.
+				continue
+			}
+			return nil, revisionStatus("txn", err)
+		}
+		if len(resp.Responses) != 1 || resp.Responses[0].Txn == nil ||
+			len(resp.Responses[0].Txn.Responses) != 1 || resp.Responses[0].Txn.Responses[0].Txn == nil {
+			return nil, status.Error(codes.Internal, "txn: the entry did not answer its nested transaction")
+		}
+		chosen := resp.Responses[0].Txn
+		inner := chosen.Responses[0].Txn
+		if !inner.Succeeded {
+			// A key the chosen branch keeps changed after the read: the
+			// branch wrote nothing; read it again.
+			continue
+		}
+		executed, absent := failure, failureAbsent
+		if chosen.Succeeded {
+			executed, absent = success, successAbsent
+		}
+		if absent {
+			return nil, rpctypes.ErrGRPCKeyNotFound
+		}
+		header := responseHeader(s.clusterID, s.memberID, resp.Revision, 0)
+		return &pb.TxnResponse{
+			Header:    header,
+			Succeeded: chosen.Succeeded,
+			Responses: executed.responses(inner, header),
+		}, nil
+	}
+	return nil, status.Errorf(codes.Aborted, "txn: a kept key changed on each of %d attempts", putKeepRetries)
+}
+
+// readKept reads, into kept, each key a put of branch keeps the value or
+// lease of (ignore_value, ignore_lease), and answers the branch's guards:
+// that each of those keys' mod revision is still the one read (0 for an
+// absent key).
+func (s *kvServer) readKept(ctx context.Context, branch []*pb.RequestOp, kept map[string]keptKey) ([]service.Compare, error) {
+	var guards []service.Compare
+	seen := make(map[string]struct{})
+	for _, op := range branch {
+		put := op.GetRequestPut()
+		if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
+			continue
+		}
+		key := string(put.Key)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		k, read := kept[key]
+		if !read {
+			var err error
+			if k, err = s.readKeptKey(ctx, key); err != nil {
+				return nil, err
+			}
+			kept[key] = k
+		}
+		guards = append(guards, service.Compare{
+			Key: put.Key, Target: service.CompareModRevision,
+			Result: service.CompareEqual, ModRevision: k.mod,
+		})
+	}
+	return guards, nil
+}
+
+// readKeptKey reads key's value, lease and mod revision, or reports it
+// absent.
+func (s *kvServer) readKeptKey(ctx context.Context, key string) (keptKey, error) {
+	cur, err := s.mvccSvc.GetRevision(ctx, key)
+	if err != nil {
+		var notFound interface{ KeyNotFound() string }
+		if !errors.As(err, &notFound) {
+			return keptKey{}, revisionStatus("txn put", err)
+		}
+		return keptKey{absent: true}, nil
+	}
+	return keptKey{value: cur.Value, lease: cur.LeaseID, mod: cur.ModRevision}, nil
+}
+
+// keptLeaseStale reports whether a key whose lease a put kept has changed
+// since it was read: the lease the put carries may then be one revoked
+// since, and the Txn is read again rather than refused for it. A kept lease
+// whose key is unchanged, or a lease the client named, stays the client's
+// to answer for.
+func (s *kvServer) keptLeaseStale(ctx context.Context, kept map[string]keptKey) bool {
+	for key, k := range kept {
+		if k.absent || k.lease == 0 {
+			continue
+		}
+		now, err := s.readKeptKey(ctx, key)
+		if err == nil && (now.absent || now.mod != k.mod) {
+			return true
+		}
+	}
+	return false
+}
+
+// keptBranch plans a branch with each ignore_value or ignore_lease put given
+// the value or lease kept, and reports a branch that keeps those of an absent
+// key, which is planned as no operation.
+func keptBranch(in []*pb.RequestOp, kept map[string]keptKey) (*txnPlan, bool, error) {
+	out := make([]*pb.RequestOp, len(in))
+	for i, op := range in {
+		put := op.GetRequestPut()
+		if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
+			out[i] = op
+			continue
+		}
+		k := kept[string(put.Key)]
+		if k.absent {
+			return &txnPlan{}, true, nil
+		}
+		p := &pb.PutRequest{Key: put.Key, Value: put.Value, Lease: put.Lease, PrevKv: put.PrevKv}
+		if put.IgnoreValue {
+			p.Value = k.value
+		}
+		if put.IgnoreLease {
+			p.Lease = k.lease
+		}
+		out[i] = &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: p}}
+	}
+	plan, err := txnBranch(out)
+	return plan, false, err
+}
+
+// txnInterval is the keys a delete of a Txn branch covers, in etcd's terms
+// (before etcdRangeBounds maps them to the store's): [start, end), every key
+// from start on when end is nil.
+type txnInterval struct {
+	start, end []byte
+}
+
+// etcdInterval is the interval of an etcd key and range end as etcd reads
+// it: an empty range end is the one key, a range end of one 0x00 byte every
+// key from key on. It is the client's interval, never the store's, so an
+// all-keys delete covers a client key that begins with a 0x00 byte too.
+func etcdInterval(key, rangeEnd []byte) txnInterval {
+	switch {
+	case len(rangeEnd) == 0:
+		return txnInterval{start: key, end: append(bytes.Clone(key), 0)}
+	case len(rangeEnd) == 1 && rangeEnd[0] == 0:
+		return txnInterval{start: key}
+	}
+	return txnInterval{start: key, end: rangeEnd}
+}
+
+// covers reports whether key is in the interval.
+func (iv txnInterval) covers(key []byte) bool {
+	return bytes.Compare(key, iv.start) >= 0 && (iv.end == nil || bytes.Compare(key, iv.end) < 0)
+}
+
+// txnIntervalSet is the deletes of a branch, looked up by key in
+// logarithmic time: sorted by start, with the furthest end reached by each
+// prefix, so a key is covered when the furthest end of the intervals that
+// start at or before it lies past it.
+type txnIntervalSet struct {
+	ivs    []txnInterval
+	maxEnd [][]byte // maxEnd[i] is the furthest end of ivs[:i+1]; nil is unbounded
+	sorted bool
+}
+
+func (s *txnIntervalSet) add(ivs ...txnInterval) {
+	s.ivs = append(s.ivs, ivs...)
+	s.sorted = false
+}
+
+func (s *txnIntervalSet) covers(key []byte) bool {
+	if len(s.ivs) == 0 {
+		return false
+	}
+	if !s.sorted {
+		sort.Slice(s.ivs, func(i, j int) bool { return bytes.Compare(s.ivs[i].start, s.ivs[j].start) < 0 })
+		s.maxEnd = s.maxEnd[:0]
+		var furthest []byte
+		for i, iv := range s.ivs {
+			if i == 0 || (furthest != nil && (iv.end == nil || bytes.Compare(iv.end, furthest) > 0)) {
+				furthest = iv.end
+			}
+			s.maxEnd = append(s.maxEnd, furthest)
+		}
+		s.sorted = true
+	}
+	// The last interval that starts at or before key.
+	i := sort.Search(len(s.ivs), func(i int) bool { return bytes.Compare(s.ivs[i].start, key) > 0 }) - 1
+	return i >= 0 && (s.maxEnd[i] == nil || bytes.Compare(key, s.maxEnd[i]) < 0)
+}
+
+// txnPutsMeet reports whether one of ivs covers a key of puts, each interval
+// looked up in the sorted keys.
+func txnPutsMeet(puts map[string]struct{}, ivs []txnInterval) bool {
+	if len(puts) == 0 || len(ivs) == 0 {
+		return false
+	}
+	keys := make([]string, 0, len(puts))
+	for k := range puts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, iv := range ivs {
+		i := sort.SearchStrings(keys, string(iv.start))
+		if i < len(keys) && iv.covers([]byte(keys[i])) {
+			return true
+		}
+	}
+	return false
+}
+
+// txnWriteSets answers the keys a branch puts and the ranges it deletes, its
+// nested transactions included, and etcd's duplicate-key error when the
+// branch puts one key twice or puts a key one of its deletes covers. It is
+// etcd's check (checkIntervals) on the client's keys: the deletes of a level
+// are collected first; a nested transaction's puts may not repeat a put or
+// meet a delete collected so far, nor its deletes meet a put an earlier
+// sibling made, though its two branches may write the same keys, as only one
+// runs; the level's own puts are checked last, against every put and delete
+// of the level and of its nested transactions.
+func txnWriteSets(reqs []*pb.RequestOp) (map[string]struct{}, []txnInterval, error) {
+	var dels txnIntervalSet
+	for _, op := range reqs {
+		if d := op.GetRequestDeleteRange(); d != nil {
+			dels.add(etcdInterval(d.Key, d.RangeEnd))
+		}
+	}
+	puts := make(map[string]struct{})
+	for _, op := range reqs {
+		nested := op.GetRequestTxn()
+		if nested == nil {
+			continue
+		}
+		putsThen, delsThen, err := txnWriteSets(nested.Success)
+		if err != nil {
+			return nil, nil, err
+		}
+		putsElse, delsElse, err := txnWriteSets(nested.Failure)
+		if err != nil {
+			return nil, nil, err
+		}
+		if txnPutsMeet(puts, delsThen) || txnPutsMeet(puts, delsElse) {
+			return nil, nil, rpctypes.ErrGRPCDuplicateKey
+		}
+		for _, branch := range []map[string]struct{}{putsThen, putsElse} {
+			for k := range branch {
+				if _, dup := puts[k]; dup || dels.covers([]byte(k)) {
+					return nil, nil, rpctypes.ErrGRPCDuplicateKey
+				}
+			}
+		}
+		for _, branch := range []map[string]struct{}{putsThen, putsElse} {
+			for k := range branch {
+				puts[k] = struct{}{}
+			}
+		}
+		dels.add(delsThen...)
+		dels.add(delsElse...)
+	}
+	for _, op := range reqs {
+		put := op.GetRequestPut()
+		if put == nil {
+			continue
+		}
+		k := string(put.Key)
+		if _, dup := puts[k]; dup || dels.covers(put.Key) {
+			return nil, nil, rpctypes.ErrGRPCDuplicateKey
+		}
+		puts[k] = struct{}{}
+	}
+	return puts, dels.ivs, nil
 }
 
 // txnCompares translates etcd compares to the transaction service's.
@@ -514,9 +861,6 @@ type txnPlan struct {
 
 // txnBranch translates one branch of an etcd Txn.
 func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
-	if err := txnDuplicateKeys(in); err != nil {
-		return nil, err
-	}
 	p := &txnPlan{}
 	for _, op := range in {
 		step := txnStep{op: op, read: -1, write: -1}
@@ -529,11 +873,21 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			if r.Revision != 0 {
 				return nil, status.Error(codes.Unimplemented, "txn range at a past revision is not supported")
 			}
-			step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
+			// A count-only range reads no values at apply, so the
+			// reply budget is not spent on entries it never returns.
+			read := txnReadOp(r.Key, r.RangeEnd)
+			read.CountOnly = r.CountOnly
+			step.read = p.add(read)
 		case *pb.RequestOp_RequestPut:
 			r := o.RequestPut
 			if len(r.Key) == 0 {
 				return nil, status.Error(codes.InvalidArgument, "txn put: key is required")
+			}
+			if r.IgnoreValue && len(r.Value) != 0 {
+				return nil, rpctypes.ErrGRPCValueProvided
+			}
+			if r.IgnoreLease && r.Lease != 0 {
+				return nil, rpctypes.ErrGRPCLeaseProvided
 			}
 			// A put of a SQLite key is refused as sqlitevfs.GuardedMVCC
 			// refuses it: only the SQLite VFS writes a database's pages.
@@ -594,40 +948,6 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 		p.steps = append(p.steps, step)
 	}
 	return p, nil
-}
-
-// txnDuplicateKeys refuses a branch that writes one key twice, as etcd does
-// with its duplicate-key error: two puts of one key, or a put of a key a
-// delete-range of the same branch covers. Both writes would land at the
-// branch's one revision, where the MVCC record and the watch replay index of
-// the key hold one entry, so the second would erase the first.
-func txnDuplicateKeys(in []*pb.RequestOp) error {
-	puts := make(map[string]struct{})
-	var dels [][2][]byte
-	for _, op := range in {
-		switch o := op.Request.(type) {
-		case *pb.RequestOp_RequestPut:
-			k := string(o.RequestPut.Key)
-			if _, ok := puts[k]; ok {
-				return rpctypes.ErrGRPCDuplicateKey
-			}
-			puts[k] = struct{}{}
-		case *pb.RequestOp_RequestDeleteRange:
-			start, end := etcdRangeBounds(o.RequestDeleteRange.Key, o.RequestDeleteRange.RangeEnd)
-			if end == nil {
-				end = append(bytes.Clone(start), 0)
-			}
-			dels = append(dels, [2][]byte{start, end})
-		}
-	}
-	for k := range puts {
-		for _, d := range dels {
-			if bytes.Compare([]byte(k), d[0]) >= 0 && bytes.Compare([]byte(k), d[1]) < 0 {
-				return rpctypes.ErrGRPCDuplicateKey
-			}
-		}
-	}
-	return nil
 }
 
 // add appends op and returns its index.

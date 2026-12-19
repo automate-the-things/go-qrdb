@@ -208,6 +208,10 @@ type Op struct {
 	// replaced or removed (OpResponse.PrevKvs).
 	PrevKV bool
 
+	// CountOnly asks a get or range in an extended transaction to answer
+	// its count (OpResponse.Count) and no key-values.
+	CountOnly bool
+
 	// Txn is the nested transaction of an OpTxn.
 	Txn *TxnOp
 }

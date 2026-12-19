@@ -223,3 +223,65 @@ func TestQuotaTransactionService_DeleteOfLargeValuesPastReplyLimit(t *testing.T)
 		})
 	}
 }
+
+// The puts of a nested transaction, the shape the etcd listener proposes a
+// Txn that keeps a value or lease in (one OpTxn guarded on the kept key),
+// are charged as top-level puts are: the larger nested branch is reserved,
+// a put past the quota is refused before anything is stored, and the usage
+// settles to the nested branch that ran (#2588 review).
+func TestQuotaTransactionService_NestedTxnPutsCharged(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			txn, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			mvcc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("MVCCService: %v", err)
+			}
+			ctx := t.Context()
+			absent := service.Compare{Key: []byte("nested-guard"), Target: service.CompareVersion, Result: service.CompareEqual, Version: 0}
+			present := service.Compare{Key: []byte("nested-guard"), Target: service.CompareVersion, Result: service.CompareGreater, Version: 0}
+			nested := func(cmp service.Compare, key string, then, els int) []service.Op {
+				return []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{
+					Compares: []service.Compare{cmp},
+					Success:  []service.Op{{Type: service.OpPut, Key: []byte(key + "-then"), Value: make([]byte, then)}},
+					Failure:  []service.Op{{Type: service.OpPut, Key: []byte(key + "-else"), Value: make([]byte, els)}},
+				}}}
+			}
+
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(txn, acct, lockTenantA, 100)
+			if _, err := q.Execute(ctx, nil, nested(absent, "over", 160, 8), nil); err == nil {
+				t.Fatal("a nested put past the quota was not refused")
+			}
+			if _, err := mvcc.GetRevision(ctx, "over-then"); err == nil {
+				t.Fatal("the refused nested put was stored")
+			}
+			if got := acct.Usage(lockTenantA); got != 0 {
+				t.Fatalf("usage after the refusal = %d, want 0", got)
+			}
+
+			for _, tc := range []struct {
+				name string
+				cmp  service.Compare
+				want int64
+			}{{"then", absent, 64}, {"else", present, 32}} {
+				acct, _ := newTestAccountant(t, nil)
+				q := newQuotaTransactionService(txn, acct, lockTenantA, 1000)
+				resp, err := q.Execute(ctx, nil, nested(tc.cmp, "ran-"+tc.name, 64, 32), nil)
+				if err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+				if !resp.Succeeded || len(resp.Responses) != 1 || resp.Responses[0].Txn == nil {
+					t.Fatalf("%s: the nested transaction did not answer", tc.name)
+				}
+				if got := acct.Usage(lockTenantA); got != tc.want {
+					t.Fatalf("%s: usage = %d, want %d (the nested branch that ran)", tc.name, got, tc.want)
+				}
+			}
+		})
+	}
+}

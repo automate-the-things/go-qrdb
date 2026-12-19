@@ -27,7 +27,7 @@ import (
 // the same framing, as every other transaction; the flag says that:
 //
 //   - an op frame may carry one byte after its lease ID, the op's flags
-//     (OpFlagPrevKV);
+//     (OpFlagPrevKV, OpFlagCountOnly);
 //   - a compare frame may carry a range end and a lease operand after its
 //     mod revision (EncodeCompareExt), so a compare covers [key, range end)
 //     and may target the key's lease (CompareTargetLease);
@@ -52,6 +52,14 @@ const OpMVCCTxn byte = 13
 // OpFlagPrevKV asks a put or delete in an extended transaction to answer with
 // the key-values it replaced or removed.
 const OpFlagPrevKV byte = 0x01
+
+// OpFlagCountOnly asks a read (OpMVCCRange) in an extended transaction to
+// answer its count and no key-values; the reply is not charged the entries
+// it counts.
+const OpFlagCountOnly byte = 0x02
+
+// opFlagsKnown is every op flag a replica understands.
+const opFlagsKnown = OpFlagPrevKV | OpFlagCountOnly
 
 // CompareTargetLease is the compare target naming a key's lease ID, the
 // operand carried in the compare's extension (EncodeCompareExt).
@@ -113,7 +121,7 @@ func decodeOpExt(rest []byte) (byte, error) {
 	case 0:
 		return 0, nil
 	case 1:
-		if rest[0]&^OpFlagPrevKV != 0 {
+		if rest[0]&^opFlagsKnown != 0 {
 			return 0, &InvalidCommandError{Reason: "txn: unknown op flags"}
 		}
 		return rest[0], nil
