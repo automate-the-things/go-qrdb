@@ -257,3 +257,57 @@ func TestPebbleStateMachine_StrictCreateOverNonStrictBuildAfterReopen(t *testing
 		t.Fatalf("indexed keys after reopen = %v, want %v", keys, want)
 	}
 }
+
+
+// TestPebbleStateMachine_StrictCreateWithoutUniqueChecksUniqueBuild proves
+// the first strict create over a unique index a create without UniqueStrict
+// built decides from the retained definition, not the command's Unique: a
+// strict re-create asking for no uniqueness -- the API default -- keeps the
+// original's (indexdef.RebuildOptions), so it checks the records, refuses
+// on the duplicate the lenient build skipped and leaves the index and its
+// catalog record as they were, and once the duplicate is gone rebuilds the
+// index whole, recorded unique and strict, and marks it.
+func TestPebbleStateMachine_StrictCreateWithoutUniqueChecksUniqueBuild(t *testing.T) {
+	s := openExtendedStore(t)
+	lenient := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+	strict := func(entry uint64) sm.Entry {
+		return keyOrderCreate(entry, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true})
+	}
+	applyExtEntries(t, s, append(duplicatePuts(t), lenient))
+	before := catalogRecord(t, s)
+	if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, []string{"doc/0", "doc/1"}) {
+		t.Fatalf("indexed keys of the lenient build = %v, want the later duplicate skipped", keys)
+	}
+
+	got := applyExtEntries(t, s, []sm.Entry{strict(11)})[0]
+	if want := indexdef.UniqueConflict("by_n"); !bytes.Equal(got.Data, want) {
+		t.Fatalf("strict create without Unique over the lenient unique build = %+v, want the conflict refusal %q", got, want)
+	}
+	if record := catalogRecord(t, s); !bytes.Equal(record, before) {
+		t.Fatalf("the refused create changed the catalog record from %q to %q", before, record)
+	}
+	if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, []string{"doc/0", "doc/1"}) {
+		t.Fatalf("indexed keys after the refusal = %v, want the ones before it", keys)
+	}
+	if s.indexUniqueStrict["by_n"] {
+		t.Fatal("the refused create marked the index strict")
+	}
+
+	applyExtEntries(t, s, []sm.Entry{keyOrderPut(t, 12, 2, "c")})
+	if got := applyExtEntries(t, s, []sm.Entry{strict(13)})[0]; got.Value != 1 || len(got.Data) != 0 {
+		t.Fatalf("strict create without a duplicate = %+v, want success", got)
+	}
+	if keys, want := uniqueStrictKeys(t, s), []string{"doc/0", "doc/1", "doc/2"}; !slices.Equal(keys, want) {
+		t.Fatalf("indexed keys after the strict rebuild = %v, want %v", keys, want)
+	}
+	if !s.indexUniqueStrict["by_n"] {
+		t.Fatal("the strict rebuild did not mark the index strict")
+	}
+	_, _, opts, err := protocol.DecodeIndexCreateOpts(catalogRecord(t, s))
+	if err != nil {
+		t.Fatalf("decode catalog record: %v", err)
+	}
+	if !opts.Unique || !opts.UniqueStrict {
+		t.Fatalf("catalog record after the strict rebuild = %+v, want unique and strict", opts)
+	}
+}
