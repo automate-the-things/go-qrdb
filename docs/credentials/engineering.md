@@ -47,7 +47,8 @@ apart, for example with `credentials.NamespacedStore`), refuses the system
 tenant with `ErrForTenantSystem`, a nil home store with `ErrNilStore` and a nil barrier with
 `ErrNilBarrier`, first migrates the records the tenant barrier holds under the
 old `credentials/` layout into the home store (`MigrateLegacy`, once per
-barrier), and shares the parent's logger, audit logger,
+barrier; the service layer's `TenantStore` defers that migration to the
+store's first operation, below), and shares the parent's logger, audit logger,
 rotation value source and clock, so a tenant's scheduled rotations draw from
 the same source as the system store's.
 `service.WithCredentialTenantBarriers(registry)` binds the
@@ -94,15 +95,20 @@ migration that fails returns its own error, an `*OperationError` with
 `Op: "migrate"`. These operations, and `DescribeCredential`, require the
 `barrier` strategy; under `manual` they return `ErrStrategyNotSupported`.
 
-Known gap, tracked in #2756: on the service layer every call first resolves
-the tenant's credential service (`store`, `pkg/service/credential_service.go`,
-through `TenantStore`, `pkg/credentials/tenant_store.go`), and `ForTenant`
-(`pkg/credentials/service.go`) runs `MigrateLegacy` on a tenant barrier not
-yet migrated before the derived service serves any operation. A tenant call
-the gate refuses therefore writes that tenant's migration first, an unknown
-tenant fails first with `*NoTenantCredentialStoreError`, and a migration
-that fails there returns its own error (for example `seal.ErrSealed` on a
-sealed tenant barrier) before the gate is consulted.
+On the service layer every call first resolves the tenant's credential
+service (`store`, `pkg/service/credential_service.go`, through `TenantStore`,
+`pkg/credentials/tenant_store.go`). `TenantStore` builds it as `ForTenant`
+(`pkg/credentials/service.go`) does but does not run `MigrateLegacy` on the
+way: the derived service migrates the tenant barrier's old records before its
+first operation, through the same `ensureMigrated`, so a tenant lifecycle call
+the strategy, the gate or validation refuses writes no migration record
+either, and a migration that fails returns its own error from the operation
+(`TestCredentialService_TenantLifecycleChecksPrecedeMigration`,
+`TestLifecycle_ActiveGateInvalidInputOnUnmigratedStoreWritesNothing`).
+Resolving the store still comes first: a tenant with no dedicated barrier, a
+sealed tenant barrier or unattached home stores is refused with its resolution
+error (`*NoTenantCredentialStoreError`, `*BarrierSealedError`,
+`*CapabilityUnsupportedError`) before the gate is consulted.
 
 Its
 `CredentialRotateDue(ctx, now)` carries out every due policy in the system
