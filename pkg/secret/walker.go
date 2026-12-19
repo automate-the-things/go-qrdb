@@ -800,7 +800,10 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 			// unaddressable, so it gets the same addressable-copy treatment and
 			// is stored back under its key. Any other dynamic type is walked as
 			// before. Under a key that cannot be written back, the boxed
-			// SecretValue is reported as unwritable.
+			// SecretValue is reported as unwritable, and any other dynamic value
+			// is walked with the path marked unwritable: a non-pointer dynamic
+			// value stays in the entry's own storage, so a reference in a string
+			// or a struct's field fails exactly as under a struct value.
 			if val.IsNil() {
 				continue
 			}
@@ -815,8 +818,12 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 				v.SetMapIndex(key, newVal)
 				continue
 			}
+			keyPath.unwritable = !writable
 			p.processValue(ctx, val, keyPath, result, depth+1)
 		default:
+			// The path stays writable: a pointer's target, a slice's elements
+			// and a map's entries are reached by reference, not held in this
+			// entry's storage, and each decides for itself (see walkPath).
 			p.processValue(ctx, val, keyPath, result, depth+1)
 		}
 	}

@@ -398,6 +398,89 @@ func TestConfigProcessor_WithFailClosed_RefusesUnwritableMapEntryInterface(t *te
 	})
 }
 
+// unwritableAnyMapConfig holds references boxed directly in the any values of
+// a map, with no struct between the entry and the interface.
+type unwritableAnyMapConfig struct {
+	M map[float64]any
+}
+
+func TestConfigProcessor_WithFailClosed_RefusesUnwritableAnyMapValue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		v    any
+		path string
+	}{
+		{"string reference in the entry", vaultScheme + "token", "M[NaN]"},
+		{"struct holding a reference in the entry", unwritableAnyInner{Token: vaultScheme + "token"}, "M[NaN].Token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &unwritableAnyMapConfig{M: map[float64]any{math.NaN(): tc.v}}
+
+			result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+			if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+				t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+			}
+			if !slices.Equal(result.Unresolved, []string{tc.path}) {
+				t.Errorf("Unresolved = %v, want [%s]", result.Unresolved, tc.path)
+			}
+			var unwritable *secret.UnwritableTargetError
+			if len(result.Errors) != 1 || !errors.As(result.Errors[0], &unwritable) || unwritable.Path != tc.path {
+				t.Errorf("Errors = %v, want one *UnwritableTargetError at %s", result.Errors, tc.path)
+			}
+			if result.Resolved != 0 {
+				t.Errorf("Resolved = %d, want 0", result.Resolved)
+			}
+			if len(result.Outcomes) != 1 || result.Outcomes[0].State != secret.ReferenceFailed || !errors.As(result.Outcomes[0].Err, &unwritable) {
+				t.Errorf("Outcomes = %+v, want one failed with *UnwritableTargetError", result.Outcomes)
+			}
+		})
+	}
+
+	// Under a reflexive key the same values are skipped as before: the
+	// dynamic value cannot be written, but the walk passes over it.
+	for _, tc := range []struct {
+		name string
+		v    any
+	}{
+		{"string reference under a reflexive key", vaultScheme + "token"},
+		{"struct holding a reference under a reflexive key", unwritableAnyInner{Token: vaultScheme + "token"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &unwritableAnyMapConfig{M: map[float64]any{1: tc.v}}
+
+			result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("Process err = %v, want nil", err)
+			}
+			if len(result.Errors) != 0 || len(result.Unresolved) != 0 || result.Resolved != 0 {
+				t.Errorf("Errors = %v, Unresolved = %v, Resolved = %d, want none", result.Errors, result.Unresolved, result.Resolved)
+			}
+			if len(result.Outcomes) != 1 || result.Outcomes[0].State != secret.ReferenceSkipped {
+				t.Errorf("Outcomes = %+v, want one skipped", result.Outcomes)
+			}
+			if cfg.M[1] != tc.v {
+				t.Errorf("M[1] = %v, want %v unchanged", cfg.M[1], tc.v)
+			}
+		})
+	}
+
+	t.Run("pointer in the entry under a NaN key", func(t *testing.T) {
+		ref := vaultScheme + "via-pointer"
+		cfg := &unwritableAnyMapConfig{M: map[float64]any{math.NaN(): &ref}}
+
+		result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("Process err = %v, want nil", err)
+		}
+		if result.Resolved != 1 || ref != vaultPlaintext {
+			t.Errorf("Resolved = %d, *M[NaN] = %q, want the pointer's target resolved", result.Resolved, ref)
+		}
+		if len(result.Errors) != 0 || len(result.Unresolved) != 0 {
+			t.Errorf("Errors = %v, Unresolved = %v, want none", result.Errors, result.Unresolved)
+		}
+	})
+}
+
 // ---------- Process: map entry positions ----------
 
 type equalPointerKey struct{ A string }
