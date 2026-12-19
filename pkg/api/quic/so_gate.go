@@ -84,11 +84,12 @@ func (s *Server) soPINCarrier(method string) (protoreflect.MessageDescriptor, bo
 
 // soPINFromMessage is soPINFromPayload for a known carrier descriptor.
 func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byte {
-	fd := desc.Fields().ByName(soPINField)
+	fields := desc.Fields()
+	fd := fields.ByName(soPINField)
 	if fd == nil || fd.Kind() != protoreflect.StringKind {
 		return nil
 	}
-	siblings := oneofSiblings(fd)
+	oneof := fd.ContainingOneof()
 	var pin []byte
 	for b := payload; len(b) > 0; {
 		num, typ, n := protowire.ConsumeTag(b)
@@ -103,11 +104,7 @@ func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byt
 				return nil
 			}
 			b = b[n:]
-			// A later member of so_pin's oneof clears so_pin in the
-			// decoded request, so the PIN is gone here too (#2528). A
-			// member of another wire type is an unknown field to
-			// proto.Unmarshal, which keeps the PIN, and so does the scan.
-			if want, ok := siblings[num]; ok && want == typ {
+			if oneof != nil && num != fd.Number() && clearsSOPIN(fields.ByNumber(num), oneof, typ) {
 				pin = nil
 			}
 			continue
@@ -127,26 +124,16 @@ func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byt
 	return append([]byte(nil), pin...)
 }
 
-// oneofSiblings returns the field numbers of the other members of the oneof
-// so_pin belongs to, each with the wire type proto.Unmarshal decodes it from,
-// or nil when so_pin belongs to no oneof. A proto3 optional so_pin sits alone
-// in a synthetic oneof, so it has no siblings.
-func oneofSiblings(fd protoreflect.FieldDescriptor) map[protowire.Number]protowire.Type {
-	od := fd.ContainingOneof()
-	if od == nil {
-		return nil
-	}
-	var siblings map[protowire.Number]protowire.Type
-	fields := od.Fields()
-	for i := range fields.Len() {
-		if f := fields.Get(i); f.Number() != fd.Number() {
-			if siblings == nil {
-				siblings = make(map[protowire.Number]protowire.Type)
-			}
-			siblings[f.Number()] = wireTypeOf(f.Kind())
-		}
-	}
-	return siblings
+// clearsSOPIN reports whether field f, read from the wire with type typ,
+// clears so_pin, a member of oneof: a later member of so_pin's oneof clears
+// so_pin in the decoded request, so the PIN is gone from the scan too
+// (#2528). A member read with another wire type is an unknown field to
+// proto.Unmarshal, which keeps the PIN, and so does the scan. A proto3
+// optional so_pin sits alone in a synthetic oneof, so no field clears it.
+// The scan looks f up by number in the descriptor's own index, so a request
+// builds no table of so_pin's siblings.
+func clearsSOPIN(f protoreflect.FieldDescriptor, oneof protoreflect.OneofDescriptor, typ protowire.Type) bool {
+	return f != nil && f.ContainingOneof() == oneof && wireTypeOf(f.Kind()) == typ
 }
 
 // wireTypeOf returns the wire type a singular field of kind k is encoded
