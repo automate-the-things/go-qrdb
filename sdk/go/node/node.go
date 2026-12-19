@@ -4973,10 +4973,12 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// limiter here rather than leaving BuildAuthMiddleware to: a limiter
 	// runs a reaper goroutine until closed, and only one the node holds can
 	// be closed when this pass fails -- a method rule the server refuses at
-	// srv.Start, say -- or the node closes (#2632).
+	// srv.Start, say -- or the node closes (#2632). With authentication
+	// disabled no middleware runs, so nothing would charge a limiter and
+	// none is built; BuildAuthMiddleware still checks the policies.
 	rateLimiter := n.rateLimiter
 	var ownedLimiter *ratelimit.TokenBucketLimiter
-	if n.rateLimitPolicies != nil && rateLimiter == nil {
+	if n.rateLimitPolicies != nil && rateLimiter == nil && cfg.Auth.IsEnabled() {
 		ownedLimiter = ratelimit.NewTokenBucketLimiter()
 		rateLimiter = ownedLimiter
 		defer func() {

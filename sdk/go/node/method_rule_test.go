@@ -284,3 +284,20 @@ func TestNewStandaloneNode_MethodRuleRefusalClosesLimiter(t *testing.T) {
 		runtime.Gosched()
 	}
 }
+
+// TestNewStandaloneNode_AuthDisabledBuildsNoLimiter: an auth-disabled node
+// with rate-limit policies and no WithRateLimiter builds no limiter: no
+// middleware runs, so its reap goroutine would serve nothing (#2636).
+func TestNewStandaloneNode_AuthDisabledBuildsNoLimiter(t *testing.T) {
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(ratelimit.NewRegistry()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	require.Nil(t, n.ownedRateLimiter, "the auth-disabled node built a limiter nothing charges")
+}
