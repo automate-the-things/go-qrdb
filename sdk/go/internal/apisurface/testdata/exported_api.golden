@@ -6650,9 +6650,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Error	method
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Unwrap	method (*T)() error
-github.com/jeremyhahn/go-qrdb/sdk/go/node.UnauthenticatedMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnauthenticatedMethodRuleError
-github.com/jeremyhahn/go-qrdb/sdk/go/node.UnauthenticatedMethodRuleError.Error	method (*T)() string
-github.com/jeremyhahn/go-qrdb/sdk/go/node.UnauthenticatedMethodRuleError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnenforcedMethodRuleError
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Method	field string

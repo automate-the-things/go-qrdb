@@ -22,10 +22,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -221,5 +224,137 @@ func TestNewServer_MethodRuleRefusesModuleResourcesAndPrompts(t *testing.T) {
 	}
 	if got := mod.ran.Load(); got != 0 {
 		t.Fatalf("a module resource or prompt handler ran %d times on a server refused for a method rule", got)
+	}
+}
+
+// TestStart_FreezesMethodRulesWhenItServes: a Start that passes the check --
+// its middleware declares no method rule -- serves and freezes the rules
+// too, as the refused Start above does: a RegisterMethod on the registry
+// after a successful Start panics, so no rule joins after the check and is
+// then ignored by every call (#2632).
+func TestStart_FreezesMethodRulesWhenItServes(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
+		WithTLS(testTLSConfig(t)), WithAuthMiddleware(mw))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+	conn, err := net.DialTimeout("tcp", srv.Addr(), 10*time.Second)
+	if err != nil {
+		t.Fatalf("dial the started server: %v", err)
+	}
+	_ = conn.Close()
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("RegisterMethod after a successful Start did not panic: the rules were not frozen")
+		}
+		if got := policies.MethodEntries(); len(got) != 0 {
+			t.Fatalf("method rules after the panicking RegisterMethod = %v, want none", got)
+		}
+	}()
+	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+}
+
+// TestStart_BuiltinMethodRuleNamesItsThrottle: a standalone MCP server -- no
+// pkg/server linked, as here -- refuses a method rule on
+// /qrdb.v1.QRDBService/RedeemInvitation in its middleware as a rule on a
+// built-in, saying that its service throttles it, rather than with the
+// transport error whose remedy, a permission rule, does not exist for
+// invitation redemption; it says so even when a module method's rule sorts
+// first, and releases its listener (plan 2357, #2640 review).
+func TestStart_BuiltinMethodRuleNamesItsThrottle(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	policies.RegisterMethod(pb.QRDBService_RedeemInvitation_FullMethodName, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	srv := NewServer(nil, nil, ln.Addr().String(), WithListener(ln), WithAuthMiddleware(mw))
+	err = srv.Start()
+	if err == nil {
+		srv.Stop()
+	}
+	var e *ratelimit.BuiltinMethodRuleError
+	if !errors.As(err, &e) || e.Method != pb.QRDBService_RedeemInvitation_FullMethodName || !e.ServiceThrottled || e.Permission != "" {
+		t.Fatalf("Start = %T(%+v), want *ratelimit.BuiltinMethodRuleError for %s saying its service throttles it", err, err, pb.QRDBService_RedeemInvitation_FullMethodName)
+	}
+	rebound, rebindErr := net.Listen("tcp", ln.Addr().String())
+	if rebindErr != nil {
+		t.Fatalf("the refusal left the listener on %s open: %v", ln.Addr(), rebindErr)
+	}
+	_ = rebound.Close()
+}
+
+// TestMethodRuleRefusal_ReleasesTheServersListener: the refusal the node runs
+// through internal/mcpstart on the MCP server it built, before any listener
+// opens, names the rule and the MCP listener and releases the listener the
+// server was handed; a server with no method rule passes, and a value that
+// is not a server is refused rather than skipped (#2632).
+func TestMethodRuleRefusal_ReleasesTheServersListener(t *testing.T) {
+	if err := mcpstart.MethodRuleRefusal(NewServer(nil, nil, "127.0.0.1:0")); err != nil {
+		t.Fatalf("no middleware: %v", err)
+	}
+	if err := mcpstart.MethodRuleRefusal("not a server"); err == nil {
+		t.Fatal("a value that is not a server passed the check")
+	}
+
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	err = mcpstart.MethodRuleRefusal(NewServer(nil, nil, ln.Addr().String(), WithListener(ln), WithAuthMiddleware(mw)))
+	var e *ratelimit.UnenforcedMethodRuleError
+	if !errors.As(err, &e) || e.Method != "/acme.v1.Widgets/Get" || e.Transport != string(authmw.TransportMCP) {
+		t.Fatalf("MethodRuleRefusal = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming /acme.v1.Widgets/Get on mcp", err, err)
+	}
+	// Rebinding the address, not Accept, so a leaked listener fails the
+	// test at once instead of blocking it.
+	rebound, rebindErr := net.Listen("tcp", ln.Addr().String())
+	if rebindErr != nil {
+		t.Fatalf("the refusal left the listener on %s open: %v", ln.Addr(), rebindErr)
+	}
+	_ = rebound.Close()
+}
+
+// TestStop_UnstartedServerLeavesTheCallersListener: Stop on a server never
+// started does not close the listener it was handed. The server owns that
+// listener only from Start on, so until then it is the caller's, and it still
+// accepts after the Stop (#2632).
+func TestStop_UnstartedServerLeavesTheCallersListener(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	NewServer(nil, nil, ln.Addr().String(), WithListener(ln)).Stop()
+
+	if err := ln.(*net.TCPListener).SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("SetDeadline: %v", err)
+	}
+	dialed := make(chan error, 1)
+	go func() {
+		conn, dialErr := net.Dial("tcp", ln.Addr().String())
+		if dialErr == nil {
+			_ = conn.Close()
+		}
+		dialed <- dialErr
+	}()
+	conn, acceptErr := ln.Accept()
+	if acceptErr != nil {
+		t.Fatalf("Accept after Stop on an unstarted server = %v, want a connection", acceptErr)
+	}
+	_ = conn.Close()
+	if dialErr := <-dialed; dialErr != nil {
+		t.Fatalf("dial: %v", dialErr)
 	}
 }

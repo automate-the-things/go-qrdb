@@ -255,30 +255,24 @@ func (e *BuiltinMethodRuleError) Error() string {
 // method-keyed pipeline: the rule would be accepted and then ignored by every
 // call on that listener (#2612). A listener enforces method rules once its
 // adapter admits through AuthMiddleware.Admit (plan 2357, slices 3 to 6).
+// With request authentication disabled no listener admits through the
+// middleware at all, so every method rule is refused with Transport empty
+// (#2632).
 type UnenforcedMethodRuleError struct {
 	// Method is the full method name the rule names.
 	Method string
-	// Transport names the enabled listener that would not enforce it.
+	// Transport names the enabled listener that would not enforce it. It is
+	// empty when request authentication is disabled: then no listener does.
 	Transport string
 }
 
-// Error names the method and the listener.
+// Error names the method and the listener, or says authentication is
+// disabled when no listener is named.
 func (e *UnenforcedMethodRuleError) Error() string {
+	if e.Transport == "" {
+		return "ratelimit: method rule names " + e.Method +
+			", but request authentication is disabled, so no listener admits a call through the rate limiter; enable authentication or remove the rule"
+	}
 	return "ratelimit: method rule names " + e.Method + ", but the enabled " + e.Transport +
 		" listener does not enforce method rules yet; declare the rule on the method's permission or disable the listener"
-}
-
-// UnauthenticatedMethodRuleError is the node's refusal to start on a method
-// rule while request authentication is disabled: no call is admitted through
-// the auth middleware, so no call would ever charge the rule's bucket, and a
-// misspelled rule would start the node as readily as a correct one (#2632).
-type UnauthenticatedMethodRuleError struct {
-	// Method is the full method name the rule names.
-	Method string
-}
-
-// Error names the method.
-func (e *UnauthenticatedMethodRuleError) Error() string {
-	return "ratelimit: method rule names " + e.Method +
-		", but request authentication is disabled, so no call is admitted through the rate limiter; enable authentication or remove the rule"
 }
