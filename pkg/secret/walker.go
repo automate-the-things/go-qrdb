@@ -413,28 +413,16 @@ func compareFloats(a, b float64) int {
 // The scheme is the one the registry recorded for the resolver it called, never
 // a field of the resolver's own error.
 //
-// err is classified by its outermost type first. The registry wraps every
-// resolver failure in a *ResolutionFailedError, so a resolver whose own error
+// A *ResolutionFailedError anywhere in err's chain is classified first. The
+// registry wraps every resolver failure in one, so a resolver whose own error
 // is, or wraps, one of the walker's error types still yields a
 // *ResolutionFailedError naming its scheme, and that walker type is only its
 // cause, reduced to the withheld category like any other. An error the walker
 // raises itself (an *UnresolvableTargetError, *UnwritableTargetError or
-// *ResolvedReadError) keeps its type and its read cause, with its path
-// rewritten to outcomePath, the field's outcome path, so a map key never
-// reaches an outcome. Any other error is classified by the first of those
-// types its chain holds, a *ResolutionFailedError before the walker's own, and
-// a walker type found that way carries only the path (a read cause withheld).
+// *ResolvedReadError, none of which wraps a resolver failure) keeps its type
+// and its read cause, with its path rewritten to outcomePath, the field's
+// outcome path, so a map key never reaches an outcome.
 func outcomeError(err error, outcomePath string) error {
-	switch e := err.(type) {
-	case *ResolutionFailedError:
-		return &ResolutionFailedError{Scheme: e.Scheme, Err: resolverFailureCategory(e.Scheme, e.Err)}
-	case *UnresolvableTargetError:
-		return &UnresolvableTargetError{Path: outcomePath}
-	case *UnwritableTargetError:
-		return &UnwritableTargetError{Path: outcomePath}
-	case *ResolvedReadError:
-		return &ResolvedReadError{Path: outcomePath, Err: e.Err}
-	}
 	var rfe *ResolutionFailedError
 	var unresolvable *UnresolvableTargetError
 	var unwritable *UnwritableTargetError
@@ -447,7 +435,7 @@ func outcomeError(err error, outcomePath string) error {
 	case errors.As(err, &unwritable):
 		return &UnwritableTargetError{Path: outcomePath}
 	case errors.As(err, &readErr):
-		return &ResolvedReadError{Path: outcomePath, Err: errResolverDetailWithheld}
+		return &ResolvedReadError{Path: outcomePath, Err: readErr.Err}
 	}
 	return err
 }
