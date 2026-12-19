@@ -34,6 +34,11 @@ import (
 // unexported field name, so the mark adds nothing to its public API.
 type boundedIteration = boundediter.Marker
 
+// The mark is read only at run time (boundediter.Marked asserts an
+// unexported method on the store), which the unused linter cannot see; this
+// selects the embedded field at compile time so the mark counts as used.
+var _ = func(s *PebbleStorage) boundedIteration { return s.boundedIteration }
+
 // Compile-time interface assertion.
 var (
 	_ storage.Storage = (*PebbleStorage)(nil)
