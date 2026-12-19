@@ -15,10 +15,16 @@
 package mcp
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -115,5 +121,105 @@ func TestNewServer_MethodRuleRefusesDispatchWithoutStart(t *testing.T) {
 	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
 	if !res.IsError || !strings.Contains(resultText(t, res), want) {
 		t.Fatalf("tools/call through MCPServer = %+v, want the refusal %q", res, want)
+	}
+}
+
+// resourcePromptModule registers a resource and a prompt by hand through
+// RegisterMCP, counting every run of either handler.
+type resourcePromptModule struct {
+	apimodule.BaseModule
+	ran atomic.Int32
+}
+
+func (m *resourcePromptModule) Name() string { return "resource-prompt-module" }
+
+func (m *resourcePromptModule) RegisterMCP(s *mcpserver.MCPServer) {
+	s.AddResource(mcpgo.NewResource("acme://widgets", "widgets"), func(context.Context, mcpgo.ReadResourceRequest) ([]mcpgo.ResourceContents, error) {
+		m.ran.Add(1)
+		return []mcpgo.ResourceContents{mcpgo.TextResourceContents{URI: "acme://widgets", Text: "w"}}, nil
+	})
+	s.AddPrompt(mcpgo.NewPrompt("widgets"), func(context.Context, mcpgo.GetPromptRequest) (*mcpgo.GetPromptResult, error) {
+		m.ran.Add(1)
+		return &mcpgo.GetPromptResult{}, nil
+	})
+}
+
+// dispatchThroughServer sends one JSON-RPC request through the real mcp-go
+// server MCPServer returns, as an embedder mounting it would, and returns the
+// JSON-RPC error message, or "" when the request was answered with a result.
+func dispatchThroughServer(t *testing.T, s *Server, method string, params map[string]any) string {
+	t.Helper()
+	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	raw, err := json.Marshal(s.MCPServer().HandleMessage(context.Background(), msg))
+	if err != nil {
+		t.Fatalf("marshal reply: %v", err)
+	}
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("unmarshal reply %s: %v", raw, err)
+	}
+	if envelope.Error != nil {
+		return envelope.Error.Message
+	}
+	if len(envelope.Result) == 0 {
+		t.Fatalf("%s answered neither a result nor an error: %s", method, raw)
+	}
+	return ""
+}
+
+// TestNewServer_MethodRuleRefusesModuleResourcesAndPrompts: a server refused
+// for a method rule, mounted directly through MCPServer without Start,
+// refuses a resource read and a prompt a module registered with the
+// method-rule refusal, and neither handler runs. No tool middleware covers a
+// resource or a prompt, so the refusal is decided before mcp-go branches on
+// the request type. The same module on a server without a method rule serves
+// both, so the silence is the refusal (#2636).
+func TestNewServer_MethodRuleRefusesModuleResourcesAndPrompts(t *testing.T) {
+	const method = "/acme.v1.Widgets/Get"
+	requests := []struct {
+		method string
+		params map[string]any
+	}{
+		{"resources/read", map[string]any{"uri": "acme://widgets"}},
+		{"prompts/get", map[string]any{"name": "widgets"}},
+		{"resources/list", map[string]any{}},
+		{"prompts/list", map[string]any{}},
+	}
+
+	served := &resourcePromptModule{}
+	plain := NewServer(nil, nil, ":0",
+		WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))),
+		WithServiceModules([]apimodule.ServiceModule{served}))
+	for _, req := range requests[:2] {
+		if msg := dispatchThroughServer(t, plain, req.method, req.params); msg != "" {
+			t.Fatalf("%s on a server with no method rule = error %q, want it served", req.method, msg)
+		}
+	}
+	if got := served.ran.Load(); got != 2 {
+		t.Fatalf("module handlers ran %d times on a server with no method rule, want 2", got)
+	}
+
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mod := &resourcePromptModule{}
+	srv := NewServer(nil, nil, ":0",
+		WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))),
+		WithServiceModules([]apimodule.ServiceModule{mod}))
+	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
+	for _, req := range requests {
+		if msg := dispatchThroughServer(t, srv, req.method, req.params); !strings.Contains(msg, want) {
+			t.Fatalf("%s through MCPServer = error %q, want the refusal %q", req.method, msg, want)
+		}
+	}
+	if got := mod.ran.Load(); got != 0 {
+		t.Fatalf("a module resource or prompt handler ran %d times on a server refused for a method rule", got)
 	}
 }
