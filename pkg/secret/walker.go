@@ -739,6 +739,21 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 		key, val := e.key, e.val
 		keyPath := path.entry(key, ord)
 		writable := mapKeyIsReflexive(key)
+		if writable {
+			// The sorted list fixes only the order. The value is read again
+			// here, just before it is processed: a walk of an earlier entry can
+			// reach this same map (a cycle, or a second path to it) and store a
+			// resolved SecretValue under this key. Processing the copy taken
+			// before that walk would resolve a fresh enclave from the stale
+			// value and overwrite the stored one without destroying its
+			// enclave. A key that is not reflexive cannot be looked up, but its
+			// entry is never written either, so its listed value stays current.
+			cur := v.MapIndex(key)
+			if !cur.IsValid() {
+				continue
+			}
+			val = cur
+		}
 
 		switch val.Kind() {
 		case reflect.String:

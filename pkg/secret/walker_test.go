@@ -511,3 +511,74 @@ func TestConfigProcessor_PointerKeysToEqualStructsKeepPositions(t *testing.T) {
 		}
 	}
 }
+
+// recordingVaultResolver resolves as vaultResolver does and keeps a copy of
+// every SecretValue it hands out. A copy shares the original's enclave, so
+// after a walk the test can tell, for every enclave the walk created, whether
+// it is still alive.
+type recordingVaultResolver struct {
+	vaultResolver
+	issued []*secret.SecretValue
+}
+
+func (r *recordingVaultResolver) Resolve(ctx context.Context, raw string) (*secret.SecretValue, error) {
+	sv, err := r.vaultResolver.Resolve(ctx, raw)
+	if err == nil && sv != nil {
+		snap := *sv
+		r.issued = append(r.issued, &snap)
+	}
+	return sv, err
+}
+
+// A map that holds itself reaches its own entries again from inside the walk
+// of one of them. The protected entry sorts after the cyclic one, so every
+// nested walk of the map resolves it before the enclosing walk reaches it. The
+// enclosing walk must then read the value the nested walk stored, destroy that
+// enclave and resolve its own; working on a copy of the value taken before the
+// nested walk would overwrite the stored SecretValue and leave its enclave
+// alive with nothing referring to it.
+func TestConfigProcessor_CyclicMapDestroysEveryReplacedEnclave(t *testing.T) {
+	m := map[string]any{"z-secret": secret.SecretValue{Raw: vaultScheme + "db-key"}}
+	m["a-self"] = m
+	cfg := &struct{ M map[string]any }{M: m}
+
+	res := &recordingVaultResolver{}
+	reg := secret.NewResolverRegistry()
+	reg.Register(res)
+	result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(result.ProtectedUnresolved) != 0 {
+		t.Fatalf("ProtectedUnresolved = %v, want none", result.ProtectedUnresolved)
+	}
+	if len(res.issued) < 2 {
+		t.Fatalf("the walk resolved %d enclaves, want one per nested walk of the map", len(res.issued))
+	}
+
+	stored, ok := m["z-secret"].(secret.SecretValue)
+	if !ok {
+		t.Fatalf("m[z-secret] = %T, want secret.SecretValue", m["z-secret"])
+	}
+	defer stored.Clear()
+	if stored.Raw != vaultScheme+"db-key" {
+		t.Errorf("Raw = %q, want the reference kept", stored.Raw)
+	}
+	if got := plaintextOf(t, &stored); got != vaultPlaintext {
+		t.Fatalf("map value plaintext = %q, want %q", got, vaultPlaintext)
+	}
+
+	// The map holds one live enclave, so every other enclave the walk created
+	// must have been destroyed when the value holding it was replaced.
+	alive := 0
+	for _, sv := range res.issued {
+		buf, err := sv.Open(t.Context())
+		if err == nil && buf != nil {
+			alive++
+			buf.Destroy()
+		}
+	}
+	if alive != 1 {
+		t.Errorf("%d of the %d enclaves the walk created are alive, want only the one the map holds", alive, len(res.issued))
+	}
+}
