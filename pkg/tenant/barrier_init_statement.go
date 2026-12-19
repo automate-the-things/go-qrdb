@@ -459,7 +459,7 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	// nothing.
 	defer s.lockInit(tenantID)()
 	config := barrierKeyConfig{strategy: strategyID, keyRef: keyRef, epoch: epoch}
-	names, readErr := s.statementNames(ctx, tenantID, config, attempt)
+	stated, names, readErr := s.statementNames(ctx, tenantID, config, attempt)
 	switch {
 	case readErr != nil:
 		return readErr
@@ -467,7 +467,7 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 		// A superseded failure answers its own outcome and records nothing.
 		return err
 	case !names:
-		return s.supersededAnswer(tenantID, nil, nil)
+		return s.supersededAnswer(tenantID, attempt, stated, nil)
 	}
 	current := s.keyAttempts.commit(attempt)
 	if err != nil {
@@ -476,7 +476,7 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	if !current {
 		// A newer release for this same configuration initialized the
 		// barrier, or will: a repeated self-init answers nil.
-		return s.supersededAnswer(tenantID, &config, nil)
+		return s.supersededAnswer(tenantID, attempt, stated, nil)
 	}
 	if resolved.Credential != seal.CredentialNone {
 		return nil
@@ -629,8 +629,15 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 	// release's and its unseal, and a release a newer attempt (or a clearing)
 	// has superseded unseals nothing.
 	defer s.lockInit(info.ID)()
+	// Retirement clears the provider record under this lock: a tenant
+	// retired while its provider was asked is answered as retired, and its
+	// answer is neither recorded nor used (docs/plans/2697.md, R8).
+	if liveErr := s.liveTenant(ctx, info.ID); liveErr != nil {
+		s.keyAttempts.abandon(attempt)
+		return liveErr
+	}
 	config := barrierKeyConfig{strategy: terms.StrategyID, keyRef: terms.KeyRef, epoch: terms.Epoch}
-	names, readErr := s.statementNames(ctx, info.ID, config, attempt)
+	stated, names, readErr := s.statementNames(ctx, info.ID, config, attempt)
 	switch {
 	case readErr != nil:
 		return readErr
@@ -638,7 +645,7 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		// A superseded failure answers its own outcome and records nothing.
 		return err
 	case !names:
-		return s.supersededAnswer(info.ID, nil, nil)
+		return s.supersededAnswer(info.ID, attempt, stated, nil)
 	}
 	current := s.keyAttempts.commit(attempt)
 	if err != nil {
@@ -647,7 +654,7 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 	if !current {
 		// A newer release for this same configuration unsealed the barrier
 		// under this lock: this call answers what a repeated unseal does.
-		return s.supersededAnswer(info.ID, &config,
+		return s.supersededAnswer(info.ID, attempt, stated,
 			&BarrierError{TenantID: info.ID, Op: "unseal", Err: seal.ErrAlreadyUnsealed})
 	}
 	if resolved.Credential == seal.CredentialNone {
@@ -701,21 +708,26 @@ func (s *TenantService) unsealRegistered(ctx context.Context, tenantID string, c
 // with no key reference is checked all the same. A composition with no init
 // book has nothing to compare. A statement that can no longer be read or
 // verified is no confirmed change: att is abandoned and the failure is
-// returned, never answered as a superseded attempt.
-func (s *TenantService) statementNames(ctx context.Context, tenantID string, config barrierKeyConfig, att *keyAttempt) (bool, error) {
+// returned, never answered as a superseded attempt. stated is the
+// configuration the statement names now (config itself with no init book;
+// nil when there is no statement), what a superseded answer is decided for.
+func (s *TenantService) statementNames(ctx context.Context, tenantID string, config barrierKeyConfig, att *keyAttempt) (stated *barrierKeyConfig, names bool, err error) {
 	if s.initBook == nil {
-		return true, nil
+		return &config, true, nil
 	}
 	terms, found, err := s.initBook.TenantInit(ctx, tenantID)
 	if err != nil {
 		// A read or verification failure confirms no change: nothing is
 		// recorded for the attempt, and the failure is the answer.
 		s.keyAttempts.abandon(att)
-		return false, &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
+		return nil, false, &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
 	}
-	if found && terms.StrategyID == config.strategy && terms.KeyRef == config.keyRef && terms.Epoch == config.epoch {
-		return true, nil
+	if found {
+		stated = &barrierKeyConfig{strategy: terms.StrategyID, keyRef: terms.KeyRef, epoch: terms.Epoch}
+	}
+	if stated != nil && *stated == config {
+		return stated, true, nil
 	}
 	s.keyAttempts.abandon(att)
-	return false, nil
+	return stated, false, nil
 }

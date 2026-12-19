@@ -2488,7 +2488,7 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// claims, registers and initializes nothing.
 	ownerConfig := barrierKeyConfig{strategy: strategyID, keyRef: initOpts.keyRef, epoch: 1}
 	if !s.keyAttempts.current(attempt) {
-		return nil, s.supersededAnswer(tenantID, &ownerConfig,
+		return nil, s.supersededAnswer(tenantID, attempt, &ownerConfig,
 			&BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized})
 	}
 	if err := s.claimInit(ctx, info, initOpts.statement, strategyID, initOpts.keyRef); err != nil {
@@ -2545,7 +2545,7 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 		// Only a clearing (the tenant's teardown) can land between the check
 		// above and here: the release is not published, and the caller is
 		// told so.
-		return nil, s.supersededAnswer(tenantID, nil, nil)
+		return nil, s.supersededAnswer(tenantID, attempt, nil, nil)
 	}
 
 	s.logger.Info("tenant barrier initialized",
@@ -2939,22 +2939,27 @@ func (s *TenantService) providerFailure(tenantID, barrier string, err error) err
 	return &seal.BarrierKeyUnavailableError{Barrier: barrier}
 }
 
-// supersededAnswer is what a request for tenantID's barrier answers once a
-// newer attempt, a changed statement or a clearing has superseded it, so the
-// strategy it was answered with goes unused (docs/plans/2697.md, R4, R6,
-// R7): the newer refusal when that is what the record holds; repeated when
-// the record holds a release for config itself, the request's own
-// configuration (nil when the statement it was made for is no longer
-// current), which is what the same call repeated on a barrier that release
-// opened or initialized answers, while the barrier is still so; otherwise an
-// unavailable provider, to be asked again. None names more than the barrier. The init lock is held.
-func (s *TenantService) supersededAnswer(tenantID string, config *barrierKeyConfig, repeated error) error {
+// supersededAnswer is what a request for tenantID's barrier answers once att,
+// its provider attempt, has been superseded -- by a newer attempt, a changed
+// statement or a clearing -- so the strategy it was answered with goes
+// unused (docs/plans/2697.md, R4, R6, R7). stated is the configuration the
+// barrier's verified statement names now (the owner's own configuration for
+// an owner init; nil when nothing is stated). The record answers only when
+// it supersedes att and was decided for stated: its refusal then; or, when
+// it is a release for att's own configuration, repeated, what the same call
+// repeated on a barrier that release opened or initialized answers, while
+// the barrier is still so. A refusal recorded before att, or for terms the
+// statement no longer names, decided nothing for the current statement:
+// the answer is then an unavailable provider, to be asked again. None names
+// more than the barrier. The init lock is held.
+func (s *TenantService) supersededAnswer(tenantID string, att *keyAttempt, stated *barrierKeyConfig, repeated error) error {
 	barrier := string(clusterseal.TenantBarrier(tenantID))
 	rec, ok := s.keyAttempts.record(tenantID)
+	decided := ok && att != nil && stated != nil && rec.config == *stated && s.keyAttempts.supersedes(rec, true, att)
 	switch {
-	case ok && rec.status.Outcome == string(seal.BarrierKeyRefused):
+	case decided && rec.status.Outcome == string(seal.BarrierKeyRefused):
 		return &BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.BarrierKeyRefusedError{Barrier: barrier}}
-	case ok && rec.status.Outcome == string(seal.BarrierKeyReleased) && config != nil && rec.config == *config &&
+	case decided && rec.status.Outcome == string(seal.BarrierKeyReleased) && rec.config == att.config &&
 		s.repeatedHolds(tenantID, repeated):
 		return repeated
 	}
@@ -2962,23 +2967,30 @@ func (s *TenantService) supersededAnswer(tenantID string, config *barrierKeyConf
 }
 
 // keyProviderStatus is the key provider outcome tenantID's status reports:
-// the last one recorded, unless the barrier's current statement names no key
-// reference, in which case no provider is asked and none is reported
-// (docs/SPEC.md, barrier-key-provider). A record kept from an earlier
-// referenced configuration describes nothing the barrier runs. A book that
-// cannot be read leaves the record as it is.
+// the last one recorded, and only while the barrier's verified statement
+// names the strategy, key reference and epoch that outcome answered. A
+// statement that names no key reference, another one, or a later epoch not
+// yet asked about -- or no statement at all -- has no recorded outcome, so
+// none is reported (docs/SPEC.md, barrier-key-provider): a record kept from
+// an earlier configuration describes nothing the barrier runs. A
+// composition with no init book, or a book that cannot be read, leaves the
+// record as it is.
 func (s *TenantService) keyProviderStatus(ctx context.Context, tenantID string) *BarrierKeyProviderStatus {
 	if marked := s.keyRefMarkerStatus(ctx, tenantID); marked != nil {
 		return marked
 	}
-	st := s.keyAttempts.status(tenantID)
-	if st == nil || s.initBook == nil {
-		return st
-	}
-	if terms, found, err := s.initBook.TenantInit(ctx, tenantID); err == nil && found && terms.KeyRef == "" {
+	rec, ok := s.keyAttempts.record(tenantID)
+	if !ok {
 		return nil
 	}
-	return st
+	if s.initBook != nil {
+		terms, found, err := s.initBook.TenantInit(ctx, tenantID)
+		if err == nil && (!found || rec.config != (barrierKeyConfig{strategy: terms.StrategyID, keyRef: terms.KeyRef, epoch: terms.Epoch})) {
+			return nil
+		}
+	}
+	st := rec.status
+	return &st
 }
 
 // repeatedHolds reports whether tenantID's barrier is in the state a
@@ -3168,7 +3180,8 @@ func (a *barrierKeyAttempts) current(att *keyAttempt) bool {
 // supersedes reports whether rec, att's barrier's record (ok when present),
 // supersedes att: it was recorded or cleared after att began, or it answers
 // a later epoch of the barrier's signed configuration than att asked about,
-// however late that attempt was ordered. a.mu is held.
+// however late that attempt was ordered. It reads rec and att alone, so
+// a.mu need not be held.
 func (a *barrierKeyAttempts) supersedes(rec keyAttemptRecord, ok bool, att *keyAttempt) bool {
 	if !ok {
 		return false
