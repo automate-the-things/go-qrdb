@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"testing"
 
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -12,6 +13,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
@@ -106,8 +108,9 @@ func TestMVCCEngine_RevisedUniqueCreateRefusesDuplicates(t *testing.T) {
 // strict backfill of a revised-form unique create meets past the duplicate
 // refusal -- an ErrConflict from the index insert itself -- fails the Update
 // like any other insert failure, rather than build the index without the
-// entry: no catalog record, no served index, no revised-form mark, and a
-// retry once the insert succeeds builds the index whole.
+// entry: storage exactly as it was (no entry of the insert that succeeded
+// before the conflict, no catalog record), no served index, no revised-form
+// mark, and a retry once the insert succeeds builds the index whole.
 func TestMVCCEngine_RevisedBackfillConflictFailsCreate(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -118,6 +121,7 @@ func TestMVCCEngine_RevisedBackfillConflictFailsCreate(t *testing.T) {
 	}, make([]sm.Result, 2)); err != nil {
 		t.Fatalf("put: %v", err)
 	}
+	before := storageState(t, stg)
 
 	create := catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})
 	backfillStrictPutHook = func(key []byte) error {
@@ -132,6 +136,9 @@ func TestMVCCEngine_RevisedBackfillConflictFailsCreate(t *testing.T) {
 	backfillStrictPutHook = nil
 	if !qrdberrors.Is(err, qrdberrors.ErrConflict) {
 		t.Fatalf("Update = %v, want the backfill's unique conflict", err)
+	}
+	if after := storageState(t, stg); !maps.Equal(before, after) {
+		t.Fatalf("the failed create changed storage: %d keys before, %d after", len(before), len(after))
 	}
 
 	if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr == nil && record != nil {
@@ -151,6 +158,121 @@ func TestMVCCEngine_RevisedBackfillConflictFailsCreate(t *testing.T) {
 	if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr != nil || record == nil {
 		t.Fatalf("the retried create recorded no catalog definition (%v)", gerr)
 	}
+	wantEmailKeys(t, eng, "a@example.com", "user/1")
+	wantEmailKeys(t, eng, "b@example.com", "user/2")
+	eng.indexMu.RLock()
+	strict := eng.indexUniqueStrict[catalogIdx]
+	eng.indexMu.RUnlock()
+	if !strict {
+		t.Error("the retried strict create did not mark the index strict")
+	}
+}
+
+// TestMVCCEngine_StrictCreateOverLenientUniqueBuildRebuilds: a revised-form
+// unique index whose backfill skipped an entry -- a build without
+// UniqueStrict, as every revised create applied before go-qrdb#2677 was --
+// is not marked strict, on the engine that built it or on one restoring it
+// from its catalog record, so the first strict create of its definition,
+// asking for uniqueness or not (the retained definition's uniqueness
+// counts), checks the records and rebuilds it whole rather than report
+// success over it. The rebuild records the flag, so a reopened engine
+// restores the mark, and a later strict create over it changes nothing.
+func TestMVCCEngine_StrictCreateOverLenientUniqueBuildRebuilds(t *testing.T) {
+	for _, unique := range []bool{true, false} {
+		t.Run(map[bool]string{true: "unique", false: "default"}[unique], func(t *testing.T) {
+			t.Cleanup(func() { backfillStrictPutHook = nil })
+			stg := memory.NewStorage()
+			t.Cleanup(func() { _ = stg.Close() })
+			eng := openCatalogEngine(t, stg)
+			if err := eng.Update(context.Background(), []sm.Entry{
+				mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+				mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
+			}, make([]sm.Result, 2)); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			strictMarked := func(eng *MVCCEngine) bool {
+				eng.indexMu.RLock()
+				defer eng.indexMu.RUnlock()
+				return eng.indexUniqueStrict[catalogIdx]
+			}
+
+			backfillStrictPutHook = func(key []byte) error {
+				if string(key) == "user/2" {
+					return qrdberrors.Newf(qrdberrors.ErrConflict, "index.StoragePebbleIndex.checkUniqueConstraint",
+						"unique constraint violation: field value already exists")
+				}
+				return nil
+			}
+			lenient := catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+			if err := eng.Update(context.Background(), []sm.Entry{lenient}, make([]sm.Result, 1)); err != nil {
+				t.Fatalf("lenient create: %v", err)
+			}
+			backfillStrictPutHook = nil
+			wantEmailKeys(t, eng, "b@example.com")
+			if strictMarked(eng) {
+				t.Fatal("a build without UniqueStrict is marked strict")
+			}
+			eng = reopenCatalogEngine(t, eng, stg)
+			if strictMarked(eng) {
+				t.Fatal("the restored build without UniqueStrict is marked strict")
+			}
+
+			strict := catalogCreate(t, 4, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: unique})
+			results := make([]sm.Result, 1)
+			if err := eng.Update(context.Background(), []sm.Entry{strict}, results); err != nil {
+				t.Fatalf("strict create: %v", err)
+			}
+			if len(results[0].Data) != 0 {
+				t.Fatalf("strict create result = %+v, want success", results[0])
+			}
+			wantEmailKeys(t, eng, "a@example.com", "user/1")
+			wantEmailKeys(t, eng, "b@example.com", "user/2")
+			if !strictMarked(eng) {
+				t.Fatal("the strict rebuild did not mark the index strict")
+			}
+			record, err := stg.Get(index.CatalogKey(catalogIdx))
+			if err != nil || record == nil {
+				t.Fatalf("catalog record after the strict rebuild: %v", err)
+			}
+			if _, _, opts, err := protocol.DecodeIndexCreateOpts(record); err != nil || !opts.Unique || !opts.UniqueStrict {
+				t.Fatalf("catalog record after the strict rebuild = %+v (%v), want unique and strict", opts, err)
+			}
+
+			eng = reopenCatalogEngine(t, eng, stg)
+			if !strictMarked(eng) {
+				t.Fatal("the reopened engine lost the strict mark the rebuild recorded")
+			}
+			inserts := 0
+			backfillStrictPutHook = func([]byte) error { inserts++; return nil }
+			if err := eng.Update(context.Background(), []sm.Entry{catalogCreate(t, 5, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: unique})}, make([]sm.Result, 1)); err != nil {
+				t.Fatalf("repeated strict create: %v", err)
+			}
+			backfillStrictPutHook = nil
+			if inserts != 0 {
+				t.Fatalf("a strict create over a strict build rebuilt it (%d inserts)", inserts)
+			}
+			wantEmailKeys(t, eng, "b@example.com", "user/2")
+		})
+	}
+}
+
+// storageState is every key and value stg holds: records, index entries
+// and catalog records.
+func storageState(t *testing.T, stg storage.Storage) map[string]string {
+	t.Helper()
+	keys, err := stg.List(nil)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		v, err := stg.Get(k)
+		if err != nil {
+			t.Fatalf("Get(%q): %v", k, err)
+		}
+		out[string(k)] = string(v)
+	}
+	return out
 }
 
 // TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused: a revised-form
