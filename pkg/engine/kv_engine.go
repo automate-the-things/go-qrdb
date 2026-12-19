@@ -76,7 +76,13 @@ type KVEngine struct {
 	// OpIndexCreate was built with (see IndexCreateValueType). An absent entry
 	// is a string index.
 	indexValueTypes map[string]index.IndexValueType
-	entityIndexes   map[string][]EntityIndex
+	// droppedIndexEntries names the indexes dropped while another index
+	// shared their key range (pageOverlapError): the drop left their
+	// entries in storage, since clearing the range would delete the other
+	// index's too. A page of any index whose key range holds them is
+	// refused (lookupIndexPage) until a create clears that range.
+	droppedIndexEntries map[string]struct{}
+	entityIndexes       map[string][]EntityIndex
 	// compoundIndexes stores compound (multi-field) indexes keyed by
 	// their fully-qualified name (e.g., "mydb.messages.ConversationID_Timestamp").
 	compoundIndexes map[string]*index.CompoundIndex
@@ -1134,6 +1140,7 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	if err := idx.Clear(); err != nil {
 		return sm.Result{Value: 1}, err
 	}
+	e.forgetDroppedIndexEntries(name)
 
 	e.indexes[name] = idx
 	e.indexFields[name] = fieldName
@@ -1165,6 +1172,7 @@ func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil
 	}
 
+	e.dropIndexEntries(name, idx)
 	_ = idx.Close()
 	delete(e.indexes, name)
 	delete(e.indexFields, name)
@@ -1435,6 +1443,7 @@ func (e *KVEngine) RegisterEntityType(entityType string, indexes []EntityIndex) 
 		if cErr := idx.Clear(); cErr != nil {
 			return fmt.Errorf("register index %s: clear: %w", idxName, cErr)
 		}
+		e.forgetDroppedIndexEntries(idxName)
 
 		// Backfill from existing keys matching the entity prefix.
 		prefix := []byte(entityScope)
@@ -1489,6 +1498,7 @@ func (e *KVEngine) registerCompoundIndex(entityType string, def EntityIndex, log
 		cErr = fmt.Errorf("register compound index %s: clear: %w", idxName, cErr)
 		return "", errors.Join(cErr, e.unregisterCompoundIndex(idxName))
 	}
+	e.forgetDroppedIndexEntries(idxName)
 
 	// Backfill from existing data. On failure the index is cleared and
 	// unregistered, so a retry builds it again instead of keeping an
@@ -1793,12 +1803,47 @@ var _ pagingIndex = (*index.StoragePebbleIndex)(nil)
 func pageOverlapError(name string, indexes ...iter.Seq[string]) error {
 	for _, names := range indexes {
 		for other := range names {
-			if other != name && (strings.HasPrefix(other, name+":") || strings.HasPrefix(name, other+":")) {
+			if other != name && indexNamesOverlap(name, other) {
 				return &index.PageUnsupportedError{IndexName: name, Reason: fmt.Sprintf("its entries share a key range with index %q", other)}
 			}
 		}
 	}
 	return nil
+}
+
+// indexNamesOverlap reports whether the key ranges of the distinct indexes a
+// and b intersect: one name extends the other past a colon (pageOverlapError).
+func indexNamesOverlap(a, b string) bool {
+	return strings.HasPrefix(a, b+":") || strings.HasPrefix(b, a+":")
+}
+
+// dropIndexEntries removes the entries of the dropped index name from
+// storage, so that no page of an index created later reads them as its own
+// (#2625 F2). When a live index shares the key range, clearing it would
+// delete that index's entries too: they stay, and name is recorded in
+// droppedIndexEntries, which refuses a page of every index whose key range
+// holds them. A clear that fails is recorded the same way.
+func (e *KVEngine) dropIndexEntries(name string, idx index.Index) {
+	if pageOverlapError(name, maps.Keys(e.indexes), maps.Keys(e.compoundIndexes)) == nil {
+		if err := idx.Clear(); err == nil {
+			e.forgetDroppedIndexEntries(name)
+			return
+		}
+	}
+	if e.droppedIndexEntries == nil {
+		e.droppedIndexEntries = make(map[string]struct{})
+	}
+	e.droppedIndexEntries[name] = struct{}{}
+}
+
+// forgetDroppedIndexEntries forgets the dropped indexes whose key range lies
+// within that of name, whose entries a clear of name's range has removed.
+func (e *KVEngine) forgetDroppedIndexEntries(name string) {
+	for dropped := range e.droppedIndexEntries {
+		if dropped == name || strings.HasPrefix(dropped, name+":") {
+			delete(e.droppedIndexEntries, dropped)
+		}
+	}
 }
 
 // lookupIndexPage reads one page of an index: at most q.Limit+1 entries.
@@ -1821,6 +1866,11 @@ func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error
 	}
 	if err := pageOverlapError(q.IndexName, maps.Keys(e.indexes), maps.Keys(e.compoundIndexes)); err != nil {
 		return nil, err
+	}
+	for dropped := range e.droppedIndexEntries {
+		if dropped == q.IndexName || indexNamesOverlap(dropped, q.IndexName) {
+			return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: fmt.Sprintf("dropped index %q left entries in its key range", dropped)}
+		}
 	}
 	return pager.Page(q.Start, q.End, q.After, q.Limit, IsSystemKey)
 }

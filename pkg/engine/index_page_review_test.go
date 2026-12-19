@@ -264,3 +264,85 @@ func TestIndexPage_MVCCIndexWithoutPage(t *testing.T) {
 		t.Fatalf("page err = %v, want *index.PageUnsupportedError for by_n", err)
 	}
 }
+
+// TestIndexPage_KVDroppedIndexEntries: a KV drop left its entries in storage,
+// where a page of an index sharing their key range read them as its own
+// (#2625 F2). A drop with no other index in its key range now clears them;
+// one beside such an index leaves them, and a page of any index whose range
+// holds them is refused with *index.PageUnsupportedError until a create
+// clears that range.
+func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := NewKVEngine(stg)
+	entry := uint64(0)
+	apply := func(what string, cmd []byte) {
+		t.Helper()
+		entry++
+		if err := eng.Update(context.Background(), []sm.Entry{{Index: entry, Cmd: cmd}}, make([]sm.Result, 1)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	create := func(name, field string) {
+		t.Helper()
+		apply("create "+name, mustEncode(protocol.EncodeIndexCreateOpts(name, field, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})))
+	}
+	drop := func(name string) {
+		t.Helper()
+		apply("drop "+name, mustEncode(protocol.EncodeIndexDrop(name)))
+	}
+	page := func(name string) (*index.Page, error) {
+		got, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 10})
+		if err != nil {
+			return nil, err
+		}
+		return got.(*index.Page), nil
+	}
+	stored := func(prefix string) int {
+		t.Helper()
+		it := stg.NewIterator(&storage.IteratorOptions{LowerBound: []byte(prefix), UpperBound: []byte(strings.TrimSuffix(prefix, ":") + ";"), OnlyKeys: true})
+		defer func() { _ = it.Close() }()
+		n := 0
+		for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+			n++
+		}
+		return n
+	}
+
+	apply("put doc-1", kvPutEntry(0, "doc-1", `{"n":"x"}`).Cmd)
+	apply("put doc-2", kvPutEntry(0, "doc-2", `{"m":"y"}`).Cmd)
+
+	// No other index in its range: the drop clears its entries.
+	create("c:d", "m")
+	if n := stored("idx:c:d:"); n != 1 {
+		t.Fatalf("c:d holds %d entries, want 1", n)
+	}
+	drop("c:d")
+	if n := stored("idx:c:d:"); n != 0 {
+		t.Fatalf("dropped c:d left %d entries in storage", n)
+	}
+
+	// Beside a: the entries of a:b stay, and a page of a is refused.
+	create("a", "n")
+	create("a:b", "m")
+	drop("a:b")
+	if n := stored("idx:a:b:"); n != 1 {
+		t.Fatalf("a:b dropped beside a left %d entries, want its 1 kept", n)
+	}
+	got, err := page("a")
+	var ue *index.PageUnsupportedError
+	if !errors.As(err, &ue) || !strings.Contains(ue.Reason, `dropped index "a:b"`) {
+		t.Fatalf("page a over the entries a:b left = %+v, err = %v; want *index.PageUnsupportedError", got, err)
+	}
+
+	// Dropping a clears its whole range; a created again pages doc-1 alone.
+	drop("a")
+	if n := stored("idx:a:"); n != 0 {
+		t.Fatalf("dropped a left %d entries in storage", n)
+	}
+	create("a", "n")
+	got, err = page("a")
+	if err != nil || len(got.Entries) != 1 || string(got.Entries[0].Key) != "doc-1" {
+		t.Fatalf("page a created again = %+v, err = %v; want doc-1 alone", got, err)
+	}
+}
