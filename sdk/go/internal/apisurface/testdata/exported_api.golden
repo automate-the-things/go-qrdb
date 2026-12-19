@@ -11170,7 +11170,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.Thresho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.TotalShares	field int `json:"total_shares,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.UnsealKeyCheck	field []byte `json:"unseal_key_check,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider	type struct
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.AttemptedAt	field time.Time `json:"attempted_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.AttemptedAt	field time.Time `json:"attempted_at,omitzero"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.Custody	field string `json:"custody,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.Outcome	field string `json:"outcome"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode	type struct
