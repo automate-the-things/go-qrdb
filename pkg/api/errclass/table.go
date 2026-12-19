@@ -1563,6 +1563,20 @@ var ceremonyRules = []rule{
 	is(seal.ErrStrategyNotFound, FailedPrecondition),
 	is(seal.ErrPassphraseStrategyNotSoftware, FailedPrecondition),
 	is(seal.ErrGuardedSwapUnsupported, FailedPrecondition),
+	// The barrier's key provider decided not to release this node's key (a
+	// tenant BarrierError carries it): the caller is not entitled to the key
+	// as things stand, and retrying the same request will not change that.
+	// Or the key provider could not answer; nothing was decided and a later
+	// request may succeed. The outermost outcome in the chain is the answer,
+	// as seal.BarrierKeyOutcomeOf reads it: an outage wrapping a refusal is
+	// an outage. A cause the outcome wraps never answers for it, whatever
+	// row the cause matches first (keyOutcomeOverCause): an outage wrapping
+	// seal.ErrInvalidCredentials is an outage, not PermissionDenied.
+	keyOutcome(),
+	// A key reference nothing on this node can honor (a built-in strategy,
+	// the default provider, a strategy that takes a credential): the request
+	// names a configuration this node refuses (plan 2574 slice 1).
+	is(seal.ErrKeyRefNotHonored, InvalidArgument),
 	is(ceremony.ErrCertThumbprintMismatch, PermissionDenied),
 	// An anonymous officer registration after enrollment closed: retrying
 	// will not help; register through an authenticated listener.
@@ -1955,4 +1969,69 @@ var authSamples = []error{
 	&rbac.ResolveError{Err: seal.ErrSealed},
 	&rbac.ResolveError{Err: seal.ErrBarrierSealed},
 	&rbac.ResolveError{Err: &tenant.StoreError{Op: "get", Err: context.DeadlineExceeded}},
+}
+
+// keyOutcome is the row for a key provider's outcome: the outermost
+// outcome in err's chain decides, so an outage wrapping a refusal is
+// Unavailable and a refusal wrapping an outage PermissionDenied.
+func keyOutcome() rule {
+	return rule{
+		name: "key provider outcome",
+		classify: func(err error) (Class, bool) {
+			var none Class
+			switch outcome, _ := seal.BarrierKeyOutcomeOf(err); outcome {
+			case seal.BarrierKeyRefused:
+				return PermissionDenied, true
+			case seal.BarrierKeyUnavailable:
+				return Unavailable, true
+			}
+			return none, false
+		},
+		samples: []error{seal.ErrBarrierKeyRefused, seal.ErrBarrierKeyUnavailable},
+	}
+}
+
+// keyOutcomeOverCause answers the class of the outermost key provider outcome
+// in err when r, the first rule to classify err, matched only inside that
+// outcome: the provider wraps its own diagnostic cause, and a cause with a
+// class of its own (an outage wrapping seal.ErrInvalidCredentials) must not
+// answer for the outcome. An error that wraps the outcome from outside
+// (*user.IndexCompensationError) still decides: r does not match the
+// outcome's own chain.
+func keyOutcomeOverCause(err error, r rule) (Class, bool) {
+	k := outermostKeyError(err)
+	if k == nil {
+		return Unclassified, false
+	}
+	if _, inside := r.classify(k); !inside {
+		return Unclassified, false
+	}
+	return keyOutcome().classify(k)
+}
+
+// outermostKeyError is the error in err's chain that seal.BarrierKeyOutcomeOf
+// reads the outcome from, or nil when the chain carries none.
+func outermostKeyError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if is, ok := err.(interface{ Is(error) bool }); ok && (is.Is(seal.ErrBarrierKeyRefused) || is.Is(seal.ErrBarrierKeyUnavailable)) {
+		return err
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if k := outermostKeyError(e); k != nil {
+				return k
+			}
+		}
+		return nil
+	}
+	if next := errors.Unwrap(err); next != nil {
+		return outermostKeyError(next)
+	}
+	// A leaf with no Is method matches a sentinel only by being it.
+	if errors.Is(err, seal.ErrBarrierKeyRefused) || errors.Is(err, seal.ErrBarrierKeyUnavailable) {
+		return err
+	}
+	return nil
 }

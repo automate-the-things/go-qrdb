@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -775,6 +776,46 @@ func TestMapTenantBarrierCeremonyError_AllBranches(t *testing.T) {
 			}
 			if st.Code() != tc.want {
 				t.Errorf("expected %s, got %s", tc.want, st.Code())
+			}
+		})
+	}
+}
+
+// TestTenantBarrier_KeyProviderOutcomes answers an InitComplete or Unseal the
+// key provider refused with PermissionDenied and one it could not answer with
+// Unavailable, not as an internal fault.
+func TestTenantBarrier_KeyProviderOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want codes.Code
+	}{
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "tenant/acme", Reason: "pcr 7 changed on hsm-secret-9"}, codes.PermissionDenied},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: errors.New("dial hsm-secret-9: connection refused")}, codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The raw status text carries the outcome and barrier alone: a
+			// service handing back the provider's own error leaks neither
+			// its reason nor its cause.
+			failure := func(tenantID string) error {
+				return &tenantpkg.BarrierError{TenantID: tenantID, Op: "strategy", Err: tc.err}
+			}
+			svc := newMockTenantService()
+			svc.barrierInitFn = func(_ context.Context, id string, _ []byte, _, _ int) error { return failure(id) }
+			svc.barrierUnsealFn = func(_ context.Context, id string, _ []byte) error { return failure(id) }
+			conn, cleanup := startTenantBarrierTestServer(t, svc)
+			defer cleanup()
+			client := pb.NewTenantBarrierServiceClient(conn)
+
+			_, err := client.InitComplete(context.Background(), &pb.TenantBarrierInitRequest{TenantId: "acme"})
+			requireCode(t, err, tc.want)
+			if msg := status.Convert(err).Message(); strings.Contains(msg, "hsm-secret-9") || !strings.Contains(msg, "tenant/acme") {
+				t.Fatalf("InitComplete message = %q, want the barrier and no provider detail", msg)
+			}
+			_, err = client.Unseal(context.Background(), &pb.TenantBarrierUnsealRequest{TenantId: "acme", Key: []byte("k")})
+			requireCode(t, err, tc.want)
+			if msg := status.Convert(err).Message(); strings.Contains(msg, "hsm-secret-9") {
+				t.Fatalf("Unseal message = %q, want no provider detail", msg)
 			}
 		})
 	}

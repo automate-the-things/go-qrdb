@@ -77,6 +77,31 @@ func BarrierRefusal(err error) (string, bool) {
 	return "", false
 }
 
+// Structured-refusal reasons of a barrier key provider's typed outcomes. A
+// remote client rebuilds *seal.BarrierKeyRefusedError and
+// *seal.BarrierKeyUnavailableError, so errors.Is with
+// seal.ErrBarrierKeyRefused and seal.ErrBarrierKeyUnavailable, and
+// seal.BarrierKeyOutcomeOf, answer on every transport as they do in-process.
+const (
+	// ReasonBarrierKeyRefused names *seal.BarrierKeyRefusedError: the
+	// barrier's key provider decided not to release the key.
+	ReasonBarrierKeyRefused = "BARRIER_KEY_REFUSED"
+	// ReasonBarrierKeyUnavailable names *seal.BarrierKeyUnavailableError:
+	// the barrier's key provider could not answer.
+	ReasonBarrierKeyUnavailable = "BARRIER_KEY_UNAVAILABLE"
+)
+
+// barrierKeyMetadataBarrier is the metadata key naming the barrier whose
+// key a provider outcome is about.
+const barrierKeyMetadataBarrier = "barrier"
+
+// BarrierKeyMetadata is the structured-refusal metadata of a provider outcome
+// for barrier: the barrier's name and nothing else. A refusal's own reason
+// stays in the node's log, as BarrierKeyRefusedError.Error leaves it out.
+func BarrierKeyMetadata(barrier string) map[string]string {
+	return map[string]string{barrierKeyMetadataBarrier: barrier}
+}
+
 // barrierSentinel returns the barrier sentinel reason names, or nil.
 func barrierSentinel(reason string) error {
 	for _, r := range barrierRefusals {
@@ -140,6 +165,12 @@ var refusalErrors = map[string]func(md map[string]string) error{
 		return vlog.ExpireNotAllowedFromMetadata(md)
 	},
 	ReasonEmbeddedOnly: EmbeddedOnlyFromMetadata,
+	ReasonBarrierKeyRefused: func(md map[string]string) error {
+		return &seal.BarrierKeyRefusedError{Barrier: md[barrierKeyMetadataBarrier]}
+	},
+	ReasonBarrierKeyUnavailable: func(md map[string]string) error {
+		return &seal.BarrierKeyUnavailableError{Barrier: md[barrierKeyMetadataBarrier]}
+	},
 }
 
 // RefusalError returns the typed error a structured refusal names, or nil

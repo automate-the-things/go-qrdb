@@ -113,6 +113,25 @@ func TestBarrierKeyProvider_FactoryError(t *testing.T) {
 	require.Nil(t, got.Strategy)
 }
 
+// TestBarrierKeyProvider_DefaultRefusesKeyRef refuses a request that names a
+// key reference with *KeyRefNotHonoredError, a configuration error and not a
+// release decision: the default provider cannot resolve one, and a strategy it
+// picked by name -- even the none strategy -- must never stand in for the key
+// the reference names.
+func TestBarrierKeyProvider_DefaultRefusesKeyRef(t *testing.T) {
+	for _, id := range []StrategyID{StrategyNone, StrategyPassphrase} {
+		got, err := NewBarrierKeyProvider(nil).BarrierStrategy(context.Background(),
+			BarrierKeyRequest{Barrier: "tenant/acme", StrategyID: id, KeyRef: "kms://owner-key"})
+		var notHonored *KeyRefNotHonoredError
+		require.ErrorAs(t, err, &notHonored, id)
+		require.Equal(t, "tenant/acme", notHonored.Barrier)
+		require.Equal(t, id, notHonored.Strategy)
+		_, ok := BarrierKeyOutcomeOf(err)
+		require.False(t, ok, "a key reference the node cannot honor is no provider outcome")
+		require.Nil(t, got.Strategy)
+	}
+}
+
 // unprotectedStrategy hides every method but SealingStrategy's, so the key it
 // unseals passes through ordinary memory.
 type unprotectedStrategy struct{ SealingStrategy }
@@ -155,6 +174,9 @@ func TestBarrierKeyOutcomeOf(t *testing.T) {
 		{"wrapped refused", fmt.Errorf("strategy: %w", &BarrierKeyRefusedError{Barrier: "tenant/a"}), BarrierKeyRefused, true},
 		{"unavailable", &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: errDial}, BarrierKeyUnavailable, true},
 		{"other", errDial, "", false},
+		{"outage wrapping a refusal", &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: &BarrierKeyRefusedError{Barrier: "tenant/a"}}, BarrierKeyUnavailable, true},
+		{"wrapped outage wrapping a refusal", fmt.Errorf("strategy: %w", &BarrierKeyUnavailableError{Err: fmt.Errorf("upstream: %w", ErrBarrierKeyRefused)}), BarrierKeyUnavailable, true},
+		{"joined refusal first", errors.Join(errDial, ErrBarrierKeyRefused, ErrBarrierKeyUnavailable), BarrierKeyRefused, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

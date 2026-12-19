@@ -191,6 +191,9 @@ func Classify(err error) Class {
 	}
 	for _, r := range rules {
 		if c, ok := r.classify(err); ok {
+			if k, under := keyOutcomeOverCause(err, r); under {
+				return k
+			}
 			return c
 		}
 	}
