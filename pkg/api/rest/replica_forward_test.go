@@ -29,6 +29,10 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
@@ -382,6 +386,98 @@ func TestReplicaForwardREST_TheTargetsErrorIsTheAnswer(t *testing.T) {
 	c := newRESTFwdCluster(t, ca, 5*time.Second, b)
 	if resp := c.put(t, "v"); resp.status != http.StatusNotFound {
 		t.Fatalf("answer %d; want the replica's 404", resp.status)
+	}
+}
+
+// TestReplicaForwardREST_AForeignDomainRefusalIsTheAnswer: a module method on
+// the target refusing with another domain's NOT_A_REPLICA or NOT_LEADER
+// answers 503 with that domain, and the reason is that domain's, not
+// qrdb's: the forwarder relays it rather than trying another replica or the
+// leader it names (go-qrdb#2597 finding 3).
+func TestReplicaForwardREST_AForeignDomainRefusalIsTheAnswer(t *testing.T) {
+	for _, reason := range []string{replicaforward.ReasonNotAReplica, replicaforward.ReasonNotLeader} {
+		t.Run(reason, func(t *testing.T) {
+			ca := replicaforwardtest.NewCA(t)
+			b := startRESTTarget(t, ca, "node-1", "raft-b")
+			cc := startRESTTarget(t, ca, "node-2", "raft-c")
+			b.setAnswer(func(w http.ResponseWriter, _ *http.Request) bool {
+				st, err := status.New(codes.Unavailable, "module refused").WithDetails(&errdetails.ErrorInfo{
+					Reason: reason, Domain: "example.com",
+					Metadata: map[string]string{"leader_raft_addr": "raft-c"},
+				})
+				if err != nil {
+					t.Error(err)
+				}
+				writeModuleRPCError(w, st.Err())
+				return true
+			})
+			c := newRESTFwdCluster(t, ca, 5*time.Second, b, cc)
+
+			resp := c.put(t, "v")
+			var body errorResponse
+			if err := json.Unmarshal([]byte(resp.body), &body); err != nil {
+				t.Fatalf("answer %d %q: %v", resp.status, resp.body, err)
+			}
+			if resp.status != http.StatusServiceUnavailable || body.Code != reason || body.Domain != "example.com" {
+				t.Fatalf("answer %d %+v; want the target's 503 %s in domain example.com", resp.status, body, reason)
+			}
+			if b.calls.Load() != 1 || cc.calls.Load() != 0 {
+				t.Fatalf("calls b=%d c=%d; want the refusal relayed from b alone", b.calls.Load(), cc.calls.Load())
+			}
+		})
+	}
+}
+
+// TestReplicaForwardREST_AnExplicitQrdbDomainRefusalIsQrdbs: a NOT_LEADER
+// that names qrdb's own domain is qrdb's refusal, as one that leaves the
+// domain out is: the forwarder retries the leader it names.
+func TestReplicaForwardREST_AnExplicitQrdbDomainRefusalIsQrdbs(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	b := startRESTTarget(t, ca, "node-1", "raft-b")
+	cc := startRESTTarget(t, ca, "node-2", "raft-c")
+	b.setAnswer(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(errorResponse{
+			Error: "not leader", Code: replicaforward.ReasonNotLeader, Domain: replicaforward.ErrorDomain,
+			Metadata: map[string]string{"leader_raft_addr": "raft-c"},
+		})
+		return true
+	})
+	c := newRESTFwdCluster(t, ca, 5*time.Second, b, cc)
+
+	resp := c.put(t, "v")
+	if resp.status != http.StatusOK || resp.header.Get(replicaforward.MetadataForwardedTo) != "2" {
+		t.Fatalf("answer %d (%s); want the named leader, replica 2", resp.status, resp.body)
+	}
+	if b.calls.Load() != 1 || cc.calls.Load() != 1 {
+		t.Fatalf("calls b=%d c=%d; want one each", b.calls.Load(), cc.calls.Load())
+	}
+}
+
+// TestReplicaForwardREST_ARelayedRefusalLargerThanTheHoldIsWhole: a foreign
+// refusal whose body exceeds what the forwarder inspects reaches the caller
+// whole, not cut at maxHeldRefusal.
+func TestReplicaForwardREST_ARelayedRefusalLargerThanTheHoldIsWhole(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	b := startRESTTarget(t, ca, "node-1", "raft-b")
+	var want bytes.Buffer
+	if err := json.NewEncoder(&want).Encode(errorResponse{
+		Error: strings.Repeat("m", 2*maxHeldRefusal), Code: replicaforward.ReasonNotLeader, Domain: "example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.setAnswer(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write(want.Bytes())
+		return true
+	})
+	c := newRESTFwdCluster(t, ca, 5*time.Second, b)
+
+	resp := c.put(t, "v")
+	if resp.status != http.StatusServiceUnavailable || resp.body != want.String() {
+		t.Fatalf("answer %d with %d body bytes; want the target's 503 and all %d bytes", resp.status, len(resp.body), want.Len())
 	}
 }
 

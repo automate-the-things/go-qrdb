@@ -36,6 +36,10 @@ type Signed struct {
 	// IssuedAt is the record's signed issue time, in whole seconds since the
 	// Unix epoch; a certificate is validated at it.
 	IssuedAt int64
+	// At, when set, is the instant the signer is judged at in place of
+	// IssuedAt: a record's acceptance time, kept at full precision, so a
+	// certificate is refused from the first instant after its NotAfter.
+	At time.Time
 	// SPKI is the DER SubjectPublicKeyInfo of the signing key.
 	SPKI []byte
 	// Certificate is the signer's DER certificate; empty for a first admin.
@@ -44,6 +48,15 @@ type Signed struct {
 	Message []byte
 	// Signature is SPKI's signature over Message.
 	Signature []byte
+}
+
+// judgedAt is the instant sg's signer is judged at: At when set, else the
+// record's issue second.
+func (sg Signed) judgedAt() time.Time {
+	if !sg.At.IsZero() {
+		return sg.At
+	}
+	return time.Unix(sg.IssuedAt, 0)
 }
 
 // SignerError is CheckSigner's refusal: the Reason the owner's chain does not
@@ -69,7 +82,7 @@ func (e *SignerError) Unwrap() error { return e.Err }
 // the cluster CA, when a.Platform is set because the owner chose platform
 // custody. A certified epoch 1 is the platform's and verifies only against
 // a.Platform, never the owner's CA, and is refused outright for an owner who
-// keeps custody. A record issued after a.At is refused, with no allowance for
+// keeps custody. A record issued (or judged, sg.At) after a.At is refused, with no allowance for
 // clock skew. Every refusal is a *SignerError; sg's other fields are the
 // caller's to check first.
 func CheckSigner(sg Signed, a Anchors) error {
@@ -77,7 +90,7 @@ func CheckSigner(sg Signed, a Anchors) error {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	issued := time.Unix(sg.IssuedAt, 0)
+	issued := sg.judgedAt()
 	if issued.After(at) {
 		return &SignerError{Reason: ReasonIssuedInFuture}
 	}
@@ -122,8 +135,9 @@ func firstAdminSigned(_ Signed, a Anchors, pub crypto.PublicKey) *SignerError {
 }
 
 // certifiedSigned checks that the signing key is the subject of a client
-// certificate that was valid at the record's issue time and chained then to
-// the owner's CA, or to the cluster CA when the owner chose platform custody.
+// certificate that was valid at the record's issue time (or sg.At) and
+// chained then to the owner's CA, or to the cluster CA when the owner chose
+// platform custody.
 func certifiedSigned(sg Signed, a Anchors, _ crypto.PublicKey) *SignerError {
 	if a.CA == nil && a.Platform == nil {
 		return &SignerError{Reason: ReasonNoAnchor}
@@ -135,7 +149,7 @@ func certifiedSigned(sg Signed, a Anchors, _ crypto.PublicKey) *SignerError {
 	if err != nil {
 		return &SignerError{Reason: ReasonUntrustedCertificate, Err: err}
 	}
-	issued := time.Unix(sg.IssuedAt, 0)
+	issued := sg.judgedAt()
 	if issued.Before(cert.NotBefore) || issued.After(cert.NotAfter) {
 		return &SignerError{Reason: ReasonNotValidAtIssue}
 	}
