@@ -53,6 +53,7 @@ const (
 	gateTestService = gateTestPackage + ".GateService"
 	lateTestPackage = "qrdbtest.sogatelate.v1"
 	lateTestMethod  = "/" + lateTestPackage + ".LateService/Rekey"
+	lateTestStream  = "/" + lateTestPackage + ".LateService/Watch"
 )
 
 // gateTestMethod is the full gRPC name of a GateService method.
@@ -241,10 +242,16 @@ func requirePanicNames(t *testing.T, r any, wants ...string) {
 // option from the descriptor as it now stands, so a public declaration of
 // the gated method fails construction instead of serving it with no SO gate
 // (#2528 finding 1).
-func TestDerivedQUICPermissionSurvivesCachedMiss(t *testing.T) {
+// registerLateTestFile registers LateService's file once, after looking up
+// both its methods, so authmw.LookupGRPCFromDescriptor holds a cached miss
+// for each when construction later reads them.
+func registerLateTestFile(t *testing.T) {
+	t.Helper()
 	lateTestFileOnce.Do(func() {
-		if _, ok := authmw.LookupGRPCFromDescriptor(lateTestMethod); ok {
-			t.Fatalf("%s resolved before its file was registered", lateTestMethod)
+		for _, method := range []string{lateTestMethod, lateTestStream} {
+			if _, ok := authmw.LookupGRPCFromDescriptor(method); ok {
+				t.Fatalf("%s resolved before its file was registered", method)
+			}
 		}
 		q := "." + lateTestPackage + ".RekeyRequest"
 		registerTestFile(t, &descriptorpb.FileDescriptorProto{
@@ -255,11 +262,18 @@ func TestDerivedQUICPermissionSurvivesCachedMiss(t *testing.T) {
 				Field: []*descriptorpb.FieldDescriptorProto{stringField("so_pin", 1)},
 			}},
 			Service: []*descriptorpb.ServiceDescriptorProto{{
-				Name:   proto.String("LateService"),
-				Method: []*descriptorpb.MethodDescriptorProto{soMethodProto("Rekey", q, q, false)},
+				Name: proto.String("LateService"),
+				Method: []*descriptorpb.MethodDescriptorProto{
+					soMethodProto("Rekey", q, q, false),
+					soMethodProto("Watch", q, q, true),
+				},
 			}},
 		})
 	})
+}
+
+func TestDerivedQUICPermissionSurvivesCachedMiss(t *testing.T) {
+	registerLateTestFile(t)
 	if got := descriptorPermission(lateTestMethod); got != permission.SealRekey {
 		t.Fatalf("descriptorPermission(%s) = %q, want %q", lateTestMethod, got, permission.SealRekey)
 	}
@@ -279,6 +293,28 @@ func TestDerivedQUICPermissionSurvivesCachedMiss(t *testing.T) {
 		publicMethods: []string{lateTestMethod},
 	}
 	requirePanicNames(t, newServerPanic(t, module), lateTestMethod, string(permission.SealRekey), "Security Officer")
+}
+
+// TestDerivedQUICStreamPermissionSurvivesCachedMiss is
+// TestDerivedQUICPermissionSurvivesCachedMiss for a stream: the stream
+// registrar also reads the SO option from the descriptor as it now stands,
+// not from the cached miss, so declaring the gated stream public fails
+// construction.
+func TestDerivedQUICStreamPermissionSurvivesCachedMiss(t *testing.T) {
+	registerLateTestFile(t)
+	module := &grpcOnlyModule{
+		descs: []*grpc.ServiceDesc{{
+			ServiceName: lateTestPackage + ".LateService",
+			HandlerType: (*any)(nil),
+			Streams: []grpc.StreamDesc{{
+				StreamName:    "Watch",
+				ServerStreams: true,
+				Handler:       func(any, grpc.ServerStream) error { return nil },
+			}},
+		}},
+		publicMethods: []string{lateTestStream},
+	}
+	requirePanicNames(t, newServerPanic(t, module), lateTestStream, string(permission.SealRekey), "Security Officer")
 }
 
 // TestDerivedQUICInvalidPINCarrierPanics: an SO-gated method whose request
@@ -316,6 +352,7 @@ func TestSOPINFromMessageHonoursOneof(t *testing.T) {
 	desc := gateTestMessage(t, "OneofPinRequest").Descriptor()
 	pin := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), soTestPIN)
 	token := protowire.AppendString(protowire.AppendTag(nil, 2, protowire.BytesType), "t")
+	varintToken := protowire.AppendVarint(protowire.AppendTag(nil, 2, protowire.VarintType), 1)
 	cases := []struct {
 		name    string
 		payload []byte
@@ -324,6 +361,9 @@ func TestSOPINFromMessageHonoursOneof(t *testing.T) {
 		{"pin alone", pin, soTestPIN},
 		{"sibling supersedes pin", append(append([]byte(nil), pin...), token...), ""},
 		{"pin supersedes sibling", append(append([]byte(nil), token...), pin...), soTestPIN},
+		// A sibling of the wrong wire type is an unknown field to
+		// proto.Unmarshal: it does not clear the PIN.
+		{"sibling of another wire type keeps pin", append(append([]byte(nil), pin...), varintToken...), soTestPIN},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

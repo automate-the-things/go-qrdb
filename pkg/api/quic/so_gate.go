@@ -104,8 +104,10 @@ func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byt
 			}
 			b = b[n:]
 			// A later member of so_pin's oneof clears so_pin in the
-			// decoded request, so the PIN is gone here too (#2528).
-			if _, ok := siblings[num]; ok {
+			// decoded request, so the PIN is gone here too (#2528). A
+			// member of another wire type is an unknown field to
+			// proto.Unmarshal, which keeps the PIN, and so does the scan.
+			if want, ok := siblings[num]; ok && want == typ {
 				pin = nil
 			}
 			continue
@@ -126,24 +128,43 @@ func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byt
 }
 
 // oneofSiblings returns the field numbers of the other members of the oneof
-// so_pin belongs to, or nil when it belongs to none. A proto3 optional
-// so_pin sits alone in a synthetic oneof, so it has no siblings.
-func oneofSiblings(fd protoreflect.FieldDescriptor) map[protowire.Number]struct{} {
+// so_pin belongs to, each with the wire type proto.Unmarshal decodes it from,
+// or nil when so_pin belongs to no oneof. A proto3 optional so_pin sits alone
+// in a synthetic oneof, so it has no siblings.
+func oneofSiblings(fd protoreflect.FieldDescriptor) map[protowire.Number]protowire.Type {
 	od := fd.ContainingOneof()
 	if od == nil {
 		return nil
 	}
-	var siblings map[protowire.Number]struct{}
+	var siblings map[protowire.Number]protowire.Type
 	fields := od.Fields()
 	for i := range fields.Len() {
 		if f := fields.Get(i); f.Number() != fd.Number() {
 			if siblings == nil {
-				siblings = make(map[protowire.Number]struct{})
+				siblings = make(map[protowire.Number]protowire.Type)
 			}
-			siblings[f.Number()] = struct{}{}
+			siblings[f.Number()] = wireTypeOf(f.Kind())
 		}
 	}
 	return siblings
+}
+
+// wireTypeOf returns the wire type a singular field of kind k is encoded
+// with. A oneof member is never repeated, so packed encoding cannot apply.
+func wireTypeOf(k protoreflect.Kind) protowire.Type {
+	switch k {
+	case protoreflect.Fixed32Kind, protoreflect.Sfixed32Kind, protoreflect.FloatKind:
+		return protowire.Fixed32Type
+	case protoreflect.Fixed64Kind, protoreflect.Sfixed64Kind, protoreflect.DoubleKind:
+		return protowire.Fixed64Type
+	case protoreflect.StringKind, protoreflect.BytesKind, protoreflect.MessageKind:
+		return protowire.BytesType
+	case protoreflect.GroupKind:
+		return protowire.StartGroupType
+	default:
+		// Bool, enum and the varint integer kinds.
+		return protowire.VarintType
+	}
 }
 
 // enforceSOGate applies the SO dual-factor gate to one request, after
