@@ -20,7 +20,7 @@ import (
 // (go-qrdb#2675, go-qrdb#2676): the result is the conflict refusal, and no
 // index or catalog record is left behind.
 func TestPebbleStateMachine_KeyOrderRecordUniqueCreateRefusesDuplicates(t *testing.T) {
-	create := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+	create := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})
 	puts := func() []sm.Entry {
 		return []sm.Entry{keyOrderPut(t, 1, 0, "a"), keyOrderPut(t, 2, 1, "b"), keyOrderPut(t, 3, 2, "a")}
 	}
@@ -66,7 +66,7 @@ func TestPebbleStateMachine_KeyOrderRecordUniqueRebuildKeepsIndex(t *testing.T) 
 	}
 
 	results := applyExtEntries(t, s, []sm.Entry{
-		keyOrderCreate(5, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true}),
+		keyOrderCreate(5, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true}),
 	})
 	if want := indexdef.UniqueConflict("by_n"); !bytes.Equal(results[0].Data, want) {
 		t.Fatalf("revised create result = %+v, want the conflict refusal %q", results[0], want)
@@ -91,7 +91,7 @@ func TestPebbleStateMachine_KeyOrderRecordUniqueRebuildKeepsIndex(t *testing.T) 
 // catalog record as they were, lastApplied does not move, and a retry once
 // the insert succeeds reaches the state of a replica that never failed.
 func TestPebbleStateMachine_KeyOrderRecordUniqueBackfillViolationFailsUpdate(t *testing.T) {
-	revised := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+	revised := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})
 	for _, tc := range []struct {
 		name    string
 		earlier []sm.Entry

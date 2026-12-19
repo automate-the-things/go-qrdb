@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
@@ -3570,7 +3571,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			return sm.Result{}, nil, err
 		}
 		if opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
-			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope); err != nil {
+			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope, opts.UniqueStrict); err != nil {
 				_ = idx.Close()
 				return sm.Result{}, nil, err
 			}
@@ -3689,7 +3690,10 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 // other entries. Any other create reports false and applies as before.
 func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
 	strict := (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
-	if !strict || !opts.Unique {
+	// A revised create without UniqueStrict applies the rules of the
+	// release before the flag: no refusal, the backfill skips a violating
+	// entry (backfillIndexInBatchStrict).
+	if !strict || !opts.Unique || !opts.UniqueStrict {
 		return sm.Result{}, false, nil
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
@@ -3731,13 +3735,16 @@ func backfillStrictPut(batch storage.Batch, idx interface {
 // backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
 // create of the revised form: a scan failure and an insert failure are
 // returned rather than logged, so the create fails and its batch does not
-// commit. A unique create whose records hold a value twice is refused
-// before it reaches here (revisedUniqueDuplicates), so a unique conflict
-// the backfill still meets is returned as any other insert failure: the
-// index would otherwise commit without an entry for a record in its scope.
+// commit. A unique conflict is returned too when uniqueStrict is set
+// (protocol.IndexCreateOptions.UniqueStrict): that create refused records
+// holding a value twice before it reached here (revisedUniqueDuplicates),
+// so a conflict the backfill still meets means the index would commit
+// without an entry for a record in its scope. Without the flag the
+// conflicting entry is logged and skipped, as the release before the flag
+// does, so every member applies the command alike.
 func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
 	PutBatch(storage.Batch, []byte, []byte) error
-}, fieldName string, scope []byte) error {
+}, fieldName string, scope []byte, uniqueStrict bool) error {
 	kvs, err := scanner()
 	if err != nil {
 		return fmt.Errorf("engine: index backfill scan of field %q: %w", fieldName, err)
@@ -3754,11 +3761,12 @@ func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.
 		if !exists {
 			continue
 		}
-		// A unique violation is returned as any other failure: the create
-		// refused duplicates before staging (handleIndexCreate), so one here
-		// means the index would be built without an entry, and the batch
-		// must not commit it.
 		if err := backfillStrictPut(batch, idx, kv.Key, UnquoteJSON(raw)); err != nil {
+			if !uniqueStrict && qrdberrors.Is(err, qrdberrors.ErrConflict) {
+				slog.Warn("engine: index backfill entry failed; index built without this entry",
+					"field", fieldName, "key", string(kv.Key), "error", err)
+				continue
+			}
 			return fmt.Errorf("engine: index backfill of key %q: %w", kv.Key, err)
 		}
 	}
