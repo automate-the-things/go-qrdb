@@ -702,6 +702,48 @@ func TestCredentialService_TenantLifecycleChecksPrecedeMigration(t *testing.T) {
 	assert.Equal(t, "node-local", retrieveTenantCredential(f.acme, t, f.svc, "db"))
 }
 
+// TestCredentialService_TenantHardDeleteWithMigrationPending proves a hard
+// delete on a tenant whose legacy migration has not run yet migrates first:
+// the barrier's old record is consumed, so no later operation brings the
+// deleted credential back, and the other tenant never sees it.
+func TestCredentialService_TenantHardDeleteWithMigrationPending(t *testing.T) {
+	f := newTenantCredentialFixture(t)
+	tb, err := f.registry.GetTenant("acme")
+	require.NoError(t, err)
+	b := tb.Barrier()
+	require.NoError(t, b.Put(f.system, "credentials/db", []byte("node-local")))
+	kv, err := f.homes.HomeStore(f.system, "acme")
+	require.NoError(t, err)
+	home, err := credentials.NewKVStore(kv)
+	require.NoError(t, err)
+	homeKeys, err := home.List(f.system, "")
+	require.NoError(t, err)
+	require.Empty(t, homeKeys, "the migration is still pending")
+
+	require.NoError(t, f.svc.CredentialDelete(f.acme, "db"))
+
+	legacy, err := b.List(f.system, "credentials/")
+	require.NoError(t, err)
+	assert.NotContains(t, legacy, "credentials/db", "the delete consumed the legacy record")
+	_, err = f.svc.CredentialRetrieveBuffer(f.acme, "db")
+	require.ErrorIs(t, err, credentials.ErrCredentialNotFound)
+	// A later operation that would migrate does not bring the record back.
+	require.NoError(t, f.svc.CredentialStore(f.acme, "other", []byte("v")))
+	names, err := f.svc.CredentialList(f.acme)
+	require.NoError(t, err)
+	assert.NotContains(t, names, "db")
+	assert.Contains(t, names, "other")
+	_, err = f.svc.CredentialRetrieveBuffer(f.acme, "db")
+	require.ErrorIs(t, err, credentials.ErrCredentialNotFound)
+	// The other tenant neither sees nor deletes acme's credential: its
+	// delete of the name reaches only its own store, where it is absent.
+	globexNames, err := f.svc.CredentialList(f.globex)
+	require.NoError(t, err)
+	assert.NotContains(t, globexNames, "other")
+	require.NoError(t, f.svc.CredentialDelete(f.globex, "other"))
+	assert.Equal(t, "v", retrieveTenantCredential(f.acme, t, f.svc, "other"))
+}
+
 // CredentialStrategy reports the tenant store's strategy without running its
 // pending migration: the barrier's old record stays and nothing reaches the
 // home store, until an operation that reads or writes credentials runs.

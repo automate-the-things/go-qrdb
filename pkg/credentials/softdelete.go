@@ -159,7 +159,9 @@ func (s *CredentialService) lifecycleOnly(ctx context.Context, name, op string, 
 			return nil, err
 		}
 	}
-	return s.ensureMigrated(ctx)
+	// The checks above write nothing; barrierOnly then admits and migrates
+	// exactly as DescribeCredential does, so both paths share its guards.
+	return s.barrierOnly(ctx, name)
 }
 
 // mutateMeta applies fn to name's metadata record and writes it, with the
