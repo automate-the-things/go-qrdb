@@ -158,7 +158,7 @@ func TestSoftwareBackend_FreshState(t *testing.T) {
 	if b.GetLockoutStatus() != nil {
 		t.Fatal("software backend must have no lockout state")
 	}
-	if err := b.ResetLockout("any"); err != nil {
+	if err := b.ResetLockout(context.Background(), sealPIN(t, "any")); err != nil {
 		t.Fatalf("ResetLockout software: %v", err)
 	}
 }
@@ -166,7 +166,7 @@ func TestSoftwareBackend_FreshState(t *testing.T) {
 func TestSoftwareBackend_SetSOPIN_FirstTimeAndChange(t *testing.T) {
 	b, _ := newTestBackend(t)
 
-	if err := b.SetSOPIN("", "so-secret-1"); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-secret-1")); err != nil {
 		t.Fatalf("first SetSOPIN: %v", err)
 	}
 	if !b.SOPINSet() || !b.IsInitialized() {
@@ -174,28 +174,28 @@ func TestSoftwareBackend_SetSOPIN_FirstTimeAndChange(t *testing.T) {
 	}
 
 	// Re-setting without a currentSOPIN must error.
-	if err := b.SetSOPIN("", "so-secret-2"); !errors.Is(err, ErrPINAlreadySet) {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-secret-2")); !errors.Is(err, ErrPINAlreadySet) {
 		t.Fatalf("re-set without current: want ErrPINAlreadySet, got %v", err)
 	}
 
 	// Re-setting with the wrong current must error.
-	if err := b.SetSOPIN("wrong-pin", "so-secret-2"); !errors.Is(err, ErrInvalidCurrentPIN) {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, "wrong-pin"), sealPIN(t, "so-secret-2")); !errors.Is(err, ErrInvalidCurrentPIN) {
 		t.Fatalf("re-set with wrong current: want ErrInvalidCurrentPIN, got %v", err)
 	}
 
 	// Re-setting with the correct current must succeed (acts like Change).
-	if err := b.SetSOPIN("so-secret-1", "so-secret-2"); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, "so-secret-1"), sealPIN(t, "so-secret-2")); err != nil {
 		t.Fatalf("re-set with correct current: %v", err)
 	}
 
 	// ChangeSOPIN happy path on the new value.
-	if err := b.ChangeSOPIN("so-secret-2", "so-secret-3"); err != nil {
+	if err := b.ChangeSOPIN(context.Background(), sealPIN(t, "so-secret-2"), sealPIN(t, "so-secret-3")); err != nil {
 		t.Fatalf("ChangeSOPIN: %v", err)
 	}
-	if err := b.VerifySOPIN("so-secret-3"); err != nil {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, "so-secret-3")); err != nil {
 		t.Fatalf("VerifySOPIN after change: %v", err)
 	}
-	if err := b.VerifySOPIN("so-secret-1"); err == nil {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, "so-secret-1")); err == nil {
 		t.Fatal("VerifySOPIN old PIN: want err, got nil")
 	}
 }
@@ -203,48 +203,48 @@ func TestSoftwareBackend_SetSOPIN_FirstTimeAndChange(t *testing.T) {
 func TestSoftwareBackend_SetUserPIN_RequiresSOPIN(t *testing.T) {
 	b, _ := newTestBackend(t)
 
-	if err := b.SetUserPIN("anything", "user-pin"); !errors.Is(err, ErrSOPINRequired) {
+	if err := b.SetUserPIN(context.Background(), sealPIN(t, "anything"), sealPIN(t, "user-pin")); !errors.Is(err, ErrSOPINRequired) {
 		t.Fatalf("SetUserPIN before SO: want ErrSOPINRequired, got %v", err)
 	}
 
-	_ = b.SetSOPIN("", "so-pin-init")
-	if err := b.SetUserPIN("wrong-so", "user-pin"); !errors.Is(err, ErrPINInvalid) {
+	_ = b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-init"))
+	if err := b.SetUserPIN(context.Background(), sealPIN(t, "wrong-so"), sealPIN(t, "user-pin")); !errors.Is(err, ErrPINInvalid) {
 		t.Fatalf("SetUserPIN with wrong SO: want ErrPINInvalid, got %v", err)
 	}
-	if err := b.SetUserPIN("so-pin-init", "user-pin-1"); err != nil {
+	if err := b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-init"), sealPIN(t, "user-pin-1")); err != nil {
 		t.Fatalf("SetUserPIN happy: %v", err)
 	}
-	if err := b.SetUserPIN("so-pin-init", "user-pin-2"); !errors.Is(err, ErrPINAlreadySet) {
+	if err := b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-init"), sealPIN(t, "user-pin-2")); !errors.Is(err, ErrPINAlreadySet) {
 		t.Fatalf("re-SetUserPIN: want ErrPINAlreadySet, got %v", err)
 	}
 }
 
 func TestSoftwareBackend_VerifyAndChangeUserPIN(t *testing.T) {
 	b, _ := newTestBackend(t)
-	_ = b.SetSOPIN("", "so-pin-init")
-	_ = b.SetUserPIN("so-pin-init", "user-pin-1")
+	_ = b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-init"))
+	_ = b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-init"), sealPIN(t, "user-pin-1"))
 
-	if err := b.VerifyUserPIN("user-pin-1"); err != nil {
+	if err := b.VerifyUserPIN(context.Background(), sealPIN(t, "user-pin-1")); err != nil {
 		t.Fatalf("VerifyUserPIN happy: %v", err)
 	}
-	if err := b.VerifyUserPIN("wrong"); err == nil {
+	if err := b.VerifyUserPIN(context.Background(), sealPIN(t, "wrong")); err == nil {
 		t.Fatal("VerifyUserPIN wrong: want err, got nil")
 	}
 
-	if err := b.ChangeUserPIN("user-pin-1", "user-pin-2"); err != nil {
+	if err := b.ChangeUserPIN(context.Background(), sealPIN(t, "user-pin-1"), sealPIN(t, "user-pin-2")); err != nil {
 		t.Fatalf("ChangeUserPIN: %v", err)
 	}
-	if err := b.VerifyUserPIN("user-pin-2"); err != nil {
+	if err := b.VerifyUserPIN(context.Background(), sealPIN(t, "user-pin-2")); err != nil {
 		t.Fatalf("VerifyUserPIN after change: %v", err)
 	}
-	if err := b.VerifyUserPIN("user-pin-1"); err == nil {
+	if err := b.VerifyUserPIN(context.Background(), sealPIN(t, "user-pin-1")); err == nil {
 		t.Fatal("VerifyUserPIN old: want err, got nil")
 	}
 }
 
 func TestSoftwareBackend_TooShortPIN(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.SetSOPIN("", "12345"); !errors.Is(err, ErrPINTooShort) {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "12345")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("short PIN: want ErrPINTooShort, got %v", err)
 	}
 }
@@ -255,8 +255,8 @@ func TestSoftwareBackend_PersistenceAcrossReinit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSoftwareBackend: %v", err)
 	}
-	_ = b1.SetSOPIN("", "so-pin-init")
-	_ = b1.SetUserPIN("so-pin-init", "user-pin-init")
+	_ = b1.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-init"))
+	_ = b1.SetUserPIN(context.Background(), sealPIN(t, "so-pin-init"), sealPIN(t, "user-pin-init"))
 
 	// Reconstruct against the same store; previous state must be visible.
 	b2, err := NewSoftwareBackend(store, fastHashConfig())
@@ -266,20 +266,20 @@ func TestSoftwareBackend_PersistenceAcrossReinit(t *testing.T) {
 	if !b2.SOPINSet() || !b2.UserPINSet() {
 		t.Fatal("reloaded backend must report both PINs as set")
 	}
-	if err := b2.VerifySOPIN("so-pin-init"); err != nil {
+	if err := b2.VerifySOPIN(context.Background(), sealPIN(t, "so-pin-init")); err != nil {
 		t.Fatalf("reloaded VerifySOPIN: %v", err)
 	}
-	if err := b2.VerifyUserPIN("user-pin-init"); err != nil {
+	if err := b2.VerifyUserPIN(context.Background(), sealPIN(t, "user-pin-init")); err != nil {
 		t.Fatalf("reloaded VerifyUserPIN: %v", err)
 	}
 }
 
 func TestSoftwareBackend_FIDO2HashCache(t *testing.T) {
 	b, _ := newTestBackend(t)
-	_ = b.SetSOPIN("", "so-pin-init")
-	_ = b.SetUserPIN("so-pin-init", "user-pin-init")
+	_ = b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-init"))
+	_ = b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-init"), sealPIN(t, "user-pin-init"))
 
-	expected := ComputeFIDO2PINHash("user-pin-init")
+	expected := fido2PINHash(t, "user-pin-init")
 	if !b.VerifyFIDO2Hash(expected) {
 		t.Fatal("VerifyFIDO2Hash with correct hash: want true, got false")
 	}
@@ -309,10 +309,10 @@ func TestNewSoftwareBackend_NoStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSoftwareBackend(nil): %v", err)
 	}
-	if err := b.SetSOPIN("", "so-pin-1"); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
-	if err := b.VerifySOPIN("so-pin-1"); err != nil {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, "so-pin-1")); err != nil {
 		t.Fatalf("VerifySOPIN: %v", err)
 	}
 }
@@ -381,7 +381,7 @@ func TestSetSOPIN_PersistFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSoftwareBackend: %v", err)
 	}
-	err = b.SetSOPIN("", "so-pin-1")
+	err = b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1"))
 	if err == nil {
 		t.Fatal("SetSOPIN: want persist error, got nil")
 	}
@@ -403,7 +403,7 @@ func TestSetUserPIN_PersistFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSoftwareBackend: %v", err)
 	}
-	if err := b.SetSOPIN("", "so-pin-1"); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	// Now trip the next Put on user-pin.
@@ -411,7 +411,7 @@ func TestSetUserPIN_PersistFailure(t *testing.T) {
 	store.putErr = errors.New("disk write failed")
 	store.mu.Unlock()
 
-	err = b.SetUserPIN("so-pin-1", "user-pin-1")
+	err = b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-1"), sealPIN(t, "user-pin-1"))
 	if err == nil {
 		t.Fatal("SetUserPIN: want persist error, got nil")
 	}
@@ -430,47 +430,47 @@ func TestSetUserPIN_PersistFailure(t *testing.T) {
 
 func TestChangeSOPIN_TooShort(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.ChangeSOPIN("cur", "ab"); !errors.Is(err, ErrPINTooShort) {
+	if err := b.ChangeSOPIN(context.Background(), sealPIN(t, "cur"), sealPIN(t, "ab")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("err = %v, want ErrPINTooShort", err)
 	}
 }
 
 func TestChangeSOPIN_NotSet(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.ChangeSOPIN("any", "new-so-pin"); !errors.Is(err, ErrPINNotSet) {
+	if err := b.ChangeSOPIN(context.Background(), sealPIN(t, "any"), sealPIN(t, "new-so-pin")); !errors.Is(err, ErrPINNotSet) {
 		t.Fatalf("err = %v, want ErrPINNotSet", err)
 	}
 }
 
 func TestChangeSOPIN_WrongCurrent(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.SetSOPIN("", "so-pin-1"); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
-	if err := b.ChangeSOPIN("wrong-pin", "new-so-pin"); !errors.Is(err, ErrInvalidCurrentPIN) {
+	if err := b.ChangeSOPIN(context.Background(), sealPIN(t, "wrong-pin"), sealPIN(t, "new-so-pin")); !errors.Is(err, ErrInvalidCurrentPIN) {
 		t.Fatalf("err = %v, want ErrInvalidCurrentPIN", err)
 	}
 }
 
 func TestChangeUserPIN_TooShort(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.ChangeUserPIN("cur", "ab"); !errors.Is(err, ErrPINTooShort) {
+	if err := b.ChangeUserPIN(context.Background(), sealPIN(t, "cur"), sealPIN(t, "ab")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("err = %v, want ErrPINTooShort", err)
 	}
 }
 
 func TestChangeUserPIN_NotSet(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.ChangeUserPIN("any", "new-user-pin"); !errors.Is(err, ErrPINNotSet) {
+	if err := b.ChangeUserPIN(context.Background(), sealPIN(t, "any"), sealPIN(t, "new-user-pin")); !errors.Is(err, ErrPINNotSet) {
 		t.Fatalf("err = %v, want ErrPINNotSet", err)
 	}
 }
 
 func TestChangeUserPIN_WrongCurrent(t *testing.T) {
 	b, _ := newTestBackend(t)
-	_ = b.SetSOPIN("", "so-pin-1")
-	_ = b.SetUserPIN("so-pin-1", "user-pin-1")
-	if err := b.ChangeUserPIN("wrong-pin", "new-user-pin"); !errors.Is(err, ErrInvalidCurrentPIN) {
+	_ = b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1"))
+	_ = b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-1"), sealPIN(t, "user-pin-1"))
+	if err := b.ChangeUserPIN(context.Background(), sealPIN(t, "wrong-pin"), sealPIN(t, "new-user-pin")); !errors.Is(err, ErrInvalidCurrentPIN) {
 		t.Fatalf("err = %v, want ErrInvalidCurrentPIN", err)
 	}
 }
@@ -481,23 +481,23 @@ func TestChangeUserPIN_WrongCurrent(t *testing.T) {
 
 func TestVerifySOPIN_NotSet(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.VerifySOPIN("any"); !errors.Is(err, ErrPINNotSet) {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, "any")); !errors.Is(err, ErrPINNotSet) {
 		t.Fatalf("err = %v, want ErrPINNotSet", err)
 	}
 }
 
 func TestVerifyUserPIN_NotSet(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.VerifyUserPIN("any"); !errors.Is(err, ErrPINNotSet) {
+	if err := b.VerifyUserPIN(context.Background(), sealPIN(t, "any")); !errors.Is(err, ErrPINNotSet) {
 		t.Fatalf("err = %v, want ErrPINNotSet", err)
 	}
 }
 
 func TestVerifyUserPIN_WrongValue(t *testing.T) {
 	b, _ := newTestBackend(t)
-	_ = b.SetSOPIN("", "so-pin-1")
-	_ = b.SetUserPIN("so-pin-1", "user-pin-1")
-	if err := b.VerifyUserPIN("wrong-pin"); !errors.Is(err, ErrPINInvalid) {
+	_ = b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1"))
+	_ = b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-1"), sealPIN(t, "user-pin-1"))
+	if err := b.VerifyUserPIN(context.Background(), sealPIN(t, "wrong-pin")); !errors.Is(err, ErrPINInvalid) {
 		t.Fatalf("err = %v, want ErrPINInvalid", err)
 	}
 }
@@ -509,21 +509,21 @@ func TestVerifyUserPIN_RepopulatesFIDO2HashAfterReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSoftwareBackend: %v", err)
 	}
-	_ = b1.SetSOPIN("", "so-pin-1")
-	_ = b1.SetUserPIN("so-pin-1", "user-pin-1")
+	_ = b1.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1"))
+	_ = b1.SetUserPIN(context.Background(), sealPIN(t, "so-pin-1"), sealPIN(t, "user-pin-1"))
 
 	// Second boot: load from store. FIDO2 cache starts empty.
 	b2, err := NewSoftwareBackend(store, fastHashConfig())
 	if err != nil {
 		t.Fatalf("NewSoftwareBackend (reload): %v", err)
 	}
-	hashBefore := ComputeFIDO2PINHash("user-pin-1")
+	hashBefore := fido2PINHash(t, "user-pin-1")
 	if b2.VerifyFIDO2Hash(hashBefore) {
 		t.Fatal("FIDO2 cache must be empty before any verify on reload")
 	}
 
 	// A successful VerifyUserPIN must repopulate the cache.
-	if err := b2.VerifyUserPIN("user-pin-1"); err != nil {
+	if err := b2.VerifyUserPIN(context.Background(), sealPIN(t, "user-pin-1")); err != nil {
 		t.Fatalf("VerifyUserPIN: %v", err)
 	}
 	if !b2.VerifyFIDO2Hash(hashBefore) {
@@ -561,11 +561,11 @@ func TestVerifyFIDO2Hash_NoCachedValue(t *testing.T) {
 
 func TestClose_Idempotent(t *testing.T) {
 	b, _ := newTestBackend(t)
-	_ = b.SetSOPIN("", "so-pin-1")
-	_ = b.SetUserPIN("so-pin-1", "user-pin-1")
+	_ = b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1"))
+	_ = b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-1"), sealPIN(t, "user-pin-1"))
 	b.Close()
 	b.Close() // second Close must not panic.
-	if b.VerifyFIDO2Hash(ComputeFIDO2PINHash("user-pin-1")) {
+	if b.VerifyFIDO2Hash(fido2PINHash(t, "user-pin-1")) {
 		t.Fatal("VerifyFIDO2Hash after Close: want false")
 	}
 }
@@ -582,7 +582,7 @@ func TestClose_OnFreshBackend(t *testing.T) {
 
 func TestVerifyRecord_NilRecord(t *testing.T) {
 	b, _ := newTestBackend(t)
-	if err := b.verifyRecord("any", nil); !errors.Is(err, ErrPINNotSet) {
+	if err := b.verifyRecord([]byte("any"), nil); !errors.Is(err, ErrPINNotSet) {
 		t.Fatalf("err = %v, want ErrPINNotSet", err)
 	}
 }
@@ -590,7 +590,7 @@ func TestVerifyRecord_NilRecord(t *testing.T) {
 func TestVerifyRecord_UnsupportedAlgorithm(t *testing.T) {
 	b, _ := newTestBackend(t)
 	bogus := &PINRecord{Algorithm: "bcrypt", Hash: []byte{1}, Salt: []byte{2}}
-	if err := b.verifyRecord("any", bogus); !errors.Is(err, ErrPINInvalid) {
+	if err := b.verifyRecord([]byte("any"), bogus); !errors.Is(err, ErrPINInvalid) {
 		t.Fatalf("err = %v, want ErrPINInvalid (verify must collapse hash error)", err)
 	}
 }
@@ -628,10 +628,10 @@ func TestZeroBytes_Empty(t *testing.T) {
 // restart) does not reload the aborted PINs.
 func TestSoftwareBackend_RollbackProvision_ClearsInMemoryAndPersistedState(t *testing.T) {
 	b, store := newTestBackend(t)
-	if err := b.SetSOPIN("", "so-pin-1"); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
-	if err := b.SetUserPIN("so-pin-1", "user-pin-1"); err != nil {
+	if err := b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-1"), sealPIN(t, "user-pin-1")); err != nil {
 		t.Fatalf("SetUserPIN: %v", err)
 	}
 	if !b.SOPINSet() || !b.UserPINSet() {
@@ -669,7 +669,7 @@ func TestSoftwareBackend_RollbackProvision_NilStoreIsANoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSoftwareBackend: %v", err)
 	}
-	if err := b.SetSOPIN("", "so-pin-1"); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	if err := b.RollbackProvision(); err != nil {
@@ -690,10 +690,10 @@ func TestSoftwareBackend_RollbackProvision_JoinsBothDeleteErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSoftwareBackend: %v", err)
 	}
-	if err := b.SetSOPIN("", "so-pin-1"); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
-	if err := b.SetUserPIN("so-pin-1", "user-pin-1"); err != nil {
+	if err := b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-1"), sealPIN(t, "user-pin-1")); err != nil {
 		t.Fatalf("SetUserPIN: %v", err)
 	}
 
@@ -714,21 +714,21 @@ func TestSoftwareBackend_RollbackProvision_JoinsBothDeleteErrors(t *testing.T) {
 
 func TestCacheFIDO2Hash_OverwritesPrevious(t *testing.T) {
 	b, _ := newTestBackend(t)
-	_ = b.SetSOPIN("", "so-pin-1")
-	_ = b.SetUserPIN("so-pin-1", "user-pin-1")
+	_ = b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "so-pin-1"))
+	_ = b.SetUserPIN(context.Background(), sealPIN(t, "so-pin-1"), sealPIN(t, "user-pin-1"))
 
-	first := ComputeFIDO2PINHash("user-pin-1")
+	first := fido2PINHash(t, "user-pin-1")
 	if !b.VerifyFIDO2Hash(first) {
 		t.Fatal("initial VerifyFIDO2Hash must succeed")
 	}
 
-	if err := b.ChangeUserPIN("user-pin-1", "user-pin-2"); err != nil {
+	if err := b.ChangeUserPIN(context.Background(), sealPIN(t, "user-pin-1"), sealPIN(t, "user-pin-2")); err != nil {
 		t.Fatalf("ChangeUserPIN: %v", err)
 	}
 	if b.VerifyFIDO2Hash(first) {
 		t.Fatal("old hash must no longer verify after change")
 	}
-	if !b.VerifyFIDO2Hash(ComputeFIDO2PINHash("user-pin-2")) {
+	if !b.VerifyFIDO2Hash(fido2PINHash(t, "user-pin-2")) {
 		t.Fatal("new hash must verify after change")
 	}
 }

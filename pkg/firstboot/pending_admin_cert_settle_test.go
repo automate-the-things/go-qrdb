@@ -74,7 +74,7 @@ func issuedCeremonyCore(t *testing.T) (*ceremony.CeremonyService, []byte) {
 	ca, _ := ceremonytest.NewCA(t, "test-ca")
 	core.SetPINBackend(pintest.NewBackend(t))
 	_, err := core.Initialize(context.Background(), ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 	certPEM, _ := core.LastIssuedAdminCertPEM()

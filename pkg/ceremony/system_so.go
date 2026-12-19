@@ -27,7 +27,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -92,7 +91,7 @@ func validateSystemSOInputs(ca CeremonyCA, trustDomain string, opts *InitializeO
 		return &SystemSORejectedError{Cause: errors.New("SOUsername needs SOCSRPEM or SOCertPEM")}
 	case len(opts.SOChainPEM) > 0 && len(opts.SOCertPEM) == 0:
 		return &SystemSORejectedError{Cause: errors.New("SOChainPEM applies only to SOCertPEM")}
-	case opts.SOPin == "":
+	case opts.SOPin == nil:
 		return &SystemSORejectedError{Cause: errors.New("the system SO needs SOPin")}
 	}
 	// The SO's SPIFFE ID SAN is built from SOUsername: a name no SAN can be
@@ -222,9 +221,12 @@ func issueSystemSO(ctx context.Context, ca CeremonyCA, trustDomain string, opts 
 		}
 		certPEM = signed
 	}
-	pin := []byte(opts.SOPin)
-	defer secure.Wipe(pin)
-	record, err := auth.HashSOPIN(pin)
+	var record string
+	err := opts.SOPin.WithBytes(ctx, func(pin []byte) error {
+		var herr error
+		record, herr = auth.HashSOPIN(pin)
+		return herr
+	})
 	if err != nil {
 		return nil, &SystemSORejectedError{Cause: err}
 	}

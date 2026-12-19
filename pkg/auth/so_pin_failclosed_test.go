@@ -77,7 +77,7 @@ func newGatedSOAuth(t *testing.T, sink audit.AuditLogger, opts ...auth.SOOption)
 	if err != nil {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
-	if err := a.SetSOPIN(context.Background(), soTestTenant, []byte(soTestPIN)); err != nil {
+	if err := a.SetSOPIN(context.Background(), soTestTenant, auth.SealTestPIN(t, []byte(soTestPIN))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	return a
@@ -106,7 +106,7 @@ func TestVerifySOPIN_RealChainFileFailure_RefusesWithGateError(t *testing.T) {
 		t.Fatalf("close (the injected fault): %v", err)
 	}
 
-	err := a.VerifySOPIN(context.Background(), soTestTenant, []byte(soTestPIN))
+	err := a.VerifySOPIN(context.Background(), soTestTenant, auth.SealTestPIN(t, []byte(soTestPIN)))
 	if err == nil {
 		t.Fatal("an SO factor that could not be recorded must be refused")
 	}
@@ -144,7 +144,7 @@ func TestVerifySOPIN_HealthyChainFileSucceedsAndRecords(t *testing.T) {
 	chain, path := soChain(t)
 	a := newGatedSOAuth(t, chain)
 
-	if err := a.VerifySOPIN(context.Background(), soTestTenant, []byte(soTestPIN)); err != nil {
+	if err := a.VerifySOPIN(context.Background(), soTestTenant, auth.SealTestPIN(t, []byte(soTestPIN))); err != nil {
 		t.Fatalf("a recordable verification must succeed: %v", err)
 	}
 
@@ -172,7 +172,7 @@ func TestVerifySOPIN_DefaultPostureIsFailClosed(t *testing.T) {
 		t.Fatalf("close (the injected fault): %v", err)
 	}
 
-	err := a.VerifySOPIN(context.Background(), soTestTenant, []byte(soTestPIN))
+	err := a.VerifySOPIN(context.Background(), soTestTenant, auth.SealTestPIN(t, []byte(soTestPIN)))
 	var gateErr *audit.GateError
 	if !errors.As(err, &gateErr) {
 		t.Fatalf("the DEFAULT posture must refuse; got %T: %v", err, err)
@@ -189,7 +189,7 @@ func TestVerifySOPIN_FailOpenProceeds(t *testing.T) {
 		t.Fatalf("close (the injected fault): %v", err)
 	}
 
-	if err := a.VerifySOPIN(context.Background(), soTestTenant, []byte(soTestPIN)); err != nil {
+	if err := a.VerifySOPIN(context.Background(), soTestTenant, auth.SealTestPIN(t, []byte(soTestPIN))); err != nil {
 		t.Fatalf("fail-open must let the verification stand, got %v", err)
 	}
 }
@@ -211,7 +211,7 @@ func TestVerifySOPIN_InvalidPINUnrecordable_ReportsTheAuditFailure(t *testing.T)
 		t.Fatalf("close (the injected fault): %v", err)
 	}
 
-	err := a.VerifySOPIN(context.Background(), soTestTenant, []byte(soWrongPIN))
+	err := a.VerifySOPIN(context.Background(), soTestTenant, auth.SealTestPIN(t, []byte(soWrongPIN)))
 	var gateErr *audit.GateError
 	if !errors.As(err, &gateErr) {
 		t.Fatalf("expected *audit.GateError, got %T: %v", err, err)
@@ -224,7 +224,7 @@ func TestVerifySOPIN_InvalidPINRecordable_IsStillErrSOPINInvalid(t *testing.T) {
 	chain, _ := soChain(t)
 	a := newGatedSOAuth(t, chain)
 
-	err := a.VerifySOPIN(context.Background(), soTestTenant, []byte(soWrongPIN))
+	err := a.VerifySOPIN(context.Background(), soTestTenant, auth.SealTestPIN(t, []byte(soWrongPIN)))
 	if !errors.Is(err, auth.ErrSOPINInvalid) {
 		t.Fatalf("a wrong PIN on a healthy node is ErrSOPINInvalid, got %T: %v", err, err)
 	}
@@ -240,7 +240,7 @@ func TestVerifySOPIN_NotSetUnrecordable_ReportsTheAuditFailure(t *testing.T) {
 		t.Fatalf("close (the injected fault): %v", err)
 	}
 
-	verr := a.VerifySOPIN(context.Background(), "never-set", []byte(soTestPIN))
+	verr := a.VerifySOPIN(context.Background(), "never-set", auth.SealTestPIN(t, []byte(soTestPIN)))
 	var gateErr *audit.GateError
 	if !errors.As(verr, &gateErr) {
 		t.Fatalf("expected *audit.GateError, got %T: %v", verr, verr)
@@ -256,7 +256,7 @@ func TestVerifySOPIN_NotSetRecordable_IsStillErrSOPINNotSet(t *testing.T) {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
 
-	verr := a.VerifySOPIN(context.Background(), "never-set", []byte(soTestPIN))
+	verr := a.VerifySOPIN(context.Background(), "never-set", auth.SealTestPIN(t, []byte(soTestPIN)))
 	if !errors.Is(verr, auth.ErrSOPINNotSet) {
 		t.Fatalf("want ErrSOPINNotSet on a healthy node, got %T: %v", verr, verr)
 	}
@@ -278,7 +278,7 @@ func TestRotateSOPIN_InheritsTheVerificationGate(t *testing.T) {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
 	ctx := context.Background()
-	if err := a.SetSOPIN(ctx, soTestTenant, []byte(soTestPIN)); err != nil {
+	if err := a.SetSOPIN(ctx, soTestTenant, auth.SealTestPIN(t, []byte(soTestPIN))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	before, err := store.Get(ctx, "__sys:so-pin-commit/"+soTestTenant)
@@ -329,7 +329,7 @@ func TestSetSOPIN_PostCommitRecordStaysBestEffort(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if err := a.SetSOPIN(ctx, soTestTenant, []byte(soTestPIN)); err != nil {
+	if err := a.SetSOPIN(ctx, soTestTenant, auth.SealTestPIN(t, []byte(soTestPIN))); err != nil {
 		t.Fatalf("a committed PIN must not be reported as failed: %v", err)
 	}
 	record, err := store.Get(ctx, "__sys:so-pin-commit/"+soTestTenant)
@@ -339,7 +339,7 @@ func TestSetSOPIN_PostCommitRecordStaysBestEffort(t *testing.T) {
 
 	// And the operation really did complete, which is why refusing would have
 	// been a lie: a second SetSOPIN is rejected as already set.
-	if err := a.SetSOPIN(ctx, soTestTenant, []byte(soWrongPIN)); !errors.Is(err, auth.ErrSOPINAlreadySet) {
+	if err := a.SetSOPIN(ctx, soTestTenant, auth.SealTestPIN(t, []byte(soWrongPIN))); !errors.Is(err, auth.ErrSOPINAlreadySet) {
 		t.Fatalf("want ErrSOPINAlreadySet, got %v", err)
 	}
 }

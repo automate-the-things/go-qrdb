@@ -40,7 +40,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	tenantpkg "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -107,16 +109,16 @@ func (h *holderBarrierSvc) BarrierQuorumSubmit(_ context.Context, r *service.Quo
 	return h.quorumSubmit(r)
 }
 
-func (h *holderBarrierSvc) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain, th int, p seal.FactorPolicy, soPIN string) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+func (h *holderBarrierSvc) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain, th int, p seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.rekeyStart == nil {
 		return nil, errHolderUnset
 	}
 	return h.rekeyStart(d, th, p)
 }
 
-func (h *holderBarrierSvc) BarrierOfficerRevoke(_ context.Context, d seal.QuorumDomain, u string, th int, soPIN string) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+func (h *holderBarrierSvc) BarrierOfficerRevoke(_ context.Context, d seal.QuorumDomain, u string, th int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.revoke == nil {
 		return nil, errHolderUnset
 	}

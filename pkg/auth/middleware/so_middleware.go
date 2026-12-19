@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 const (
@@ -47,7 +48,9 @@ var SOPermissions = map[permission.Permission]struct{}{
 // It is satisfied by *auth.SOAuthenticator.
 type SOPINVerifier interface {
 	// VerifySOPIN returns nil when the presentedPIN matches the committed hash.
-	VerifySOPIN(ctx context.Context, tenantID string, presentedPIN []byte) error
+	// presentedPIN stays the caller's; the verifier borrows its plaintext
+	// only inside the comparison.
+	VerifySOPIN(ctx context.Context, tenantID string, presentedPIN *secure.Secret) error
 }
 
 // SOMiddleware is the REST face of SOGate, the one SO dual-factor gate every

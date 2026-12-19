@@ -63,23 +63,28 @@ and `FactorConditionExpectedVersion` as aliases, so `errors.Is` and
 type PINBackend interface {
     Strategy() StrategyID
 
-    SetSOPIN(currentSOPIN, newSOPIN string) error
-    SetUserPIN(soPIN, newUserPIN string) error
+    SetSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error
+    SetUserPIN(ctx context.Context, soPIN, newUserPIN *secure.Secret) error
 
-    ChangeSOPIN(currentSOPIN, newSOPIN string) error
-    ChangeUserPIN(currentUserPIN, newUserPIN string) error
+    ChangeSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error
+    ChangeUserPIN(ctx context.Context, currentUserPIN, newUserPIN *secure.Secret) error
 
-    VerifySOPIN(pin string) error
-    VerifyUserPIN(pin string) error
+    VerifySOPIN(ctx context.Context, pin *secure.Secret) error
+    VerifyUserPIN(ctx context.Context, pin *secure.Secret) error
 
     IsInitialized() bool
     SOPINSet() bool
     UserPINSet() bool
 
     GetLockoutStatus() *LockoutStatus
-    ResetLockout(soPIN string) error
+    ResetLockout(ctx context.Context, soPIN *secure.Secret) error
 }
 ```
+
+Every PIN is a sealed `*secure.Secret` the caller owns: a backend opens it
+for the one call (under `ctx`) and never destroys or keeps it. A nil PIN means
+"no PIN" (the first-time `SetSOPIN` passes a nil current PIN), so the refusals
+of a missing PIN are unchanged.
 
 **Twelve methods, no more.** Backends fall into two categories:
 
@@ -98,7 +103,7 @@ func FIPSHashConfig()       HashConfig  // PBKDF2-SHA256, 600 000 iterations, NI
 func AutoDetectHashConfig() HashConfig  // go-quicraft's seal.FIPSEnabled() decides
 
 const FIDO2PINHashSize = 16 // CTAP2 mandate: SHA-256(PIN)[:16]
-func ComputeFIDO2PINHash(pin string) []byte
+func ComputeFIDO2PINHash(ctx context.Context, pin *secure.Secret) ([]byte, error)
 func VerifyFIDO2PINHash(expected, actual []byte) bool
 
 type FIDO2HashVerifier interface{ /* optional PINBackend capability */ }
@@ -127,6 +132,24 @@ Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
   non-FIPS binary and vice versa.
 - **Verification re-derives the hash on every call** and compares in constant
   time (`crypto/subtle`).
+- **The server wipes every PIN it decodes and makes no `string` copy of it.**
+  Every transport (REST, MCP, gRPC, QUIC, Unix through the gRPC service, the
+  embedded SDK) seals the PIN bytes it decoded with `pin.Seal`, which hands
+  them to `secure.NewSecret`; that wipes the decoded buffer on every path,
+  success or refusal, and the handler destroys the `*secure.Secret` when it
+  returns. Tenant onboarding wipes `req.SOPIN` on every return. The hash and
+  verify paths read the Secret's borrow (`WithBytes`) and zero the derived
+  Argon2id / PBKDF2 keys and the FIDO2 digests after use; the CTAP2 cache
+  keeps only its own digest. What is left is the transient copy each wire
+  decoder makes and cannot wipe: the protobuf `string` field of a gRPC or QUIC
+  request, and the text form of an MCP PIN argument (see
+  [barrier-seal/api.md](../barrier-seal/api.md#pin-fields-are-wiped-server-side)).
+- **A PIN never prints.** `transport.Secret` prints `transport.Secret(redacted)`
+  and `*secure.Secret` prints `secure.Secret(redacted)` under every `fmt` verb
+  and flag (`String`, `GoString`, `Format`), nil and empty included, so neither
+  the PIN nor its length shows when a request struct is printed whole.
+  `transport.Secret.MarshalJSON` still emits the PIN: the wire is unchanged.
+  The `*secure.Secret` methods never open the enclave and never report liveness.
 - **`SoftwareBackend.GetLockoutStatus()` returns nil and `ResetLockout()` is a
   no-op.** The backend itself has no attempt counter. Do not read the nil as
   "not locked out" in a security decision.

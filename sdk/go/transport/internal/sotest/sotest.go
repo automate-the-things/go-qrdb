@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -336,7 +337,7 @@ func Run(t *testing.T, startServer func(t *testing.T, f *Fixture) Client) {
 		if got := f.Barrier.ShamirInits(); got != 1 {
 			t.Fatalf("shamir inits = %d, want 1; %s", got, f.reached())
 		}
-		if err := f.PINs.VerifySOPIN(PIN); err != nil {
+		if err := f.PINs.VerifySOPIN(context.Background(), pintest.Seal(t, PIN)); err != nil {
 			t.Fatalf("the barrier SO PIN is not the bound PIN: %s; %s", describe(err), f.reached())
 		}
 	})

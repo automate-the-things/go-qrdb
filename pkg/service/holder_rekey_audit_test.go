@@ -15,6 +15,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -58,11 +60,11 @@ func TestBarrierService_RekeyStartsAreAudited(t *testing.T) {
 	// trail, not that bootstrap gate.
 	_, err := NewBarrierService(e.barrier).BarrierInitializeShamir(ctx, 2, 3, "")
 	require.NoError(t, err)
-	require.NoError(t, e.pins.SetSOPIN("", svcSOPIN))
+	require.NoError(t, e.pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
 
-	_, err = e.svc.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, seal.FactorPolicyAnyEnrolled, svcSOPIN)
+	_, err = e.svc.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, seal.FactorPolicyAnyEnrolled, pintest.Seal(t, svcSOPIN))
 	require.NoError(t, err)
-	_, err = e.svc.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "carol", 0, svcSOPIN)
+	_, err = e.svc.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "carol", 0, pintest.Seal(t, svcSOPIN))
 	require.ErrorIs(t, err, seal.ErrQuorumRoundInProgress)
 
 	starts := rekeyStarts(ring)

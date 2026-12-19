@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // The SO PIN lockout. Several SO-PIN-gated operations are reachable without
@@ -210,29 +211,29 @@ func ForCaller(ctx context.Context, backend PINBackend) PINBackend {
 }
 
 // VerifySOPIN verifies the SO PIN under the lockout.
-func (b *lockoutBackend) VerifySOPIN(pin string) error {
-	return b.check(func() error { return b.PINBackend.VerifySOPIN(pin) })
+func (b *lockoutBackend) VerifySOPIN(ctx context.Context, pin *secure.Secret) error {
+	return b.check(func() error { return b.PINBackend.VerifySOPIN(ctx, pin) })
 }
 
-// SetSOPIN sets the SO PIN. A first-time set (empty currentSOPIN) compares
+// SetSOPIN sets the SO PIN. A first-time set (nil currentSOPIN) compares
 // nothing and passes through; a replacement verifies currentSOPIN under the
 // lockout.
-func (b *lockoutBackend) SetSOPIN(currentSOPIN, newSOPIN string) error {
-	if currentSOPIN == "" {
-		return b.PINBackend.SetSOPIN(currentSOPIN, newSOPIN)
+func (b *lockoutBackend) SetSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error {
+	if currentSOPIN == nil {
+		return b.PINBackend.SetSOPIN(ctx, currentSOPIN, newSOPIN)
 	}
-	return b.check(func() error { return b.PINBackend.SetSOPIN(currentSOPIN, newSOPIN) })
+	return b.check(func() error { return b.PINBackend.SetSOPIN(ctx, currentSOPIN, newSOPIN) })
 }
 
 // SetUserPIN sets the user PIN under SO PIN authorization, verified under the
 // lockout.
-func (b *lockoutBackend) SetUserPIN(soPIN, newUserPIN string) error {
-	return b.check(func() error { return b.PINBackend.SetUserPIN(soPIN, newUserPIN) })
+func (b *lockoutBackend) SetUserPIN(ctx context.Context, soPIN, newUserPIN *secure.Secret) error {
+	return b.check(func() error { return b.PINBackend.SetUserPIN(ctx, soPIN, newUserPIN) })
 }
 
 // ChangeSOPIN changes the SO PIN, verifying currentSOPIN under the lockout.
-func (b *lockoutBackend) ChangeSOPIN(currentSOPIN, newSOPIN string) error {
-	return b.check(func() error { return b.PINBackend.ChangeSOPIN(currentSOPIN, newSOPIN) })
+func (b *lockoutBackend) ChangeSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error {
+	return b.check(func() error { return b.PINBackend.ChangeSOPIN(ctx, currentSOPIN, newSOPIN) })
 }
 
 // ResetLockout clears the decorated backend's native lockout under SO PIN
@@ -241,11 +242,11 @@ func (b *lockoutBackend) ChangeSOPIN(currentSOPIN, newSOPIN string) error {
 // ResetLockout with nil whatever the PIN (the software backend does), and
 // that nil must neither authorize anything nor reset the failure count. It
 // does not clear this lockout beyond what any correct SO PIN does.
-func (b *lockoutBackend) ResetLockout(soPIN string) error {
-	if err := b.VerifySOPIN(soPIN); err != nil {
+func (b *lockoutBackend) ResetLockout(ctx context.Context, soPIN *secure.Secret) error {
+	if err := b.VerifySOPIN(ctx, soPIN); err != nil {
 		return err
 	}
-	return b.PINBackend.ResetLockout(soPIN)
+	return b.PINBackend.ResetLockout(ctx, soPIN)
 }
 
 // GetLockoutStatus reports the decorated backend's native lockout when it has

@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -45,7 +46,7 @@ func soCeremonyCore(t *testing.T) *ceremony.CeremonyService {
 	ca, _ := ceremonytest.NewCA(t, "test-ca")
 	core.SetPINBackend(pintest.NewBackend(t))
 	_, err := core.Initialize(context.Background(), ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: testCSR(t),
 	})
 	require.NoError(t, err)
@@ -178,7 +179,7 @@ func TestClearPendingSystemSOIfEnrolled_KeepsTheRecordAfterAForeignPIN(t *testin
 		RoleIDs: []string{role.SystemRoleID(tenantid.System, role.RoleNameSO)}})
 	require.NoError(t, err)
 	bindPendingSO(t, users, so)
-	require.NoError(t, pins.SetSOPIN(ctx, tenantid.System, []byte("someone-else's-pin")))
+	require.NoError(t, pins.SetSOPIN(ctx, tenantid.System, pintest.Seal(t, "someone-else's-pin")))
 
 	cleared, err := ClearPendingSystemSOIfEnrolled(ctx, store, users, pins)
 	var unverified *SystemSOUnverifiedError
@@ -513,7 +514,7 @@ func TestWriteIssuedSystemSOIfAny_SurvivesACrashAfterInitialize(t *testing.T) {
 	ca, caPEM := ceremonytest.NewCA(t, "test-ca")
 	first.SetPINBackend(pintest.NewBackend(t))
 	_, err := first.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: testCSR(t),
 	})
 	require.NoError(t, err)
@@ -543,7 +544,7 @@ func TestWriteIssuedSystemSOIfAny_SurvivesACrashAfterInitialize(t *testing.T) {
 	h.deps.AdminCertPool = pool
 	_, err = Initialize(ctx, h.deps)
 	require.NoError(t, err)
-	require.NoError(t, pins.VerifySOPIN(ctx, tenantid.System, []byte("test-so-pin")))
+	require.NoError(t, pins.VerifySOPIN(ctx, tenantid.System, pintest.Seal(t, "test-so-pin")))
 
 	// Once consumed, the next start forgets the barrier's copy.
 	require.NoError(t, ClearPendingSystemSO(ctx, store))
@@ -563,7 +564,7 @@ func retainedSOHarness(t *testing.T) (*soHarness, *memPendingAdminCertStore, str
 	ca, caPEM := ceremonytest.NewCA(t, "test-ca")
 	core.SetPINBackend(pintest.NewBackend(t))
 	_, err := core.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: testCSR(t),
 	})
 	require.NoError(t, err)
@@ -722,7 +723,7 @@ func TestEnrollSystemSO_UnfinishedEnrollmentStillBinds(t *testing.T) {
 // recordSetterOnlyPINs commits a PIN record but cannot compare one.
 type recordSetterOnlyPINs struct{}
 
-func (recordSetterOnlyPINs) SetSOPIN(context.Context, string, []byte) error {
+func (recordSetterOnlyPINs) SetSOPIN(context.Context, string, *secure.Secret) error {
 	return errors.New("recordSetterOnlyPINs commits records only")
 }
 
@@ -754,7 +755,7 @@ func TestWriteIssuedSystemSOIfAny_ReplicatedRecordWinsOverAnUndecryptableBarrier
 	ca, _ := ceremonytest.NewCA(t, "test-ca")
 	first.SetPINBackend(pintest.NewBackend(t))
 	_, err := first.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: testCSR(t),
 	})
 	require.NoError(t, err)

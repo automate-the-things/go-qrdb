@@ -310,9 +310,11 @@ services and to the server, which wraps the node's sealed-window probe with
   `sdk/go/transport/mcp.secretArg` are the single documented conversion points
   on each side. The residue is one string per call and goes no further.
 
-  The rule does **not** reach SO/User PINs, which are text strings on every
-  transport. See
-  [api.md](api.md#known-limitation--pin-fields-are-text-strings).
+  SO/User PINs follow the same rule on the server: every transport seals the
+  decoded PIN into a `*secure.Secret` (`pin.Seal`), which wipes the decoded
+  buffer, and destroys it when the handler returns. The gRPC and QUIC
+  protobuf `string` fields are the decoder's copy and cannot be wiped. See
+  [api.md](api.md#pin-fields-are-wiped-server-side).
   Quorum submissions carry the share as bytes and every transport wipes it.
 
 - **The default registry holds exactly two strategies**: `StrategyPassphrase`

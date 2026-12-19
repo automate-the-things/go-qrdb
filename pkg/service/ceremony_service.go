@@ -40,7 +40,7 @@ type CeremonyServicer interface {
 	// CeremonySignCSR issues a system-tenant certificate for a role under SO
 	// PIN authorization: a holder certificate for roles "so" and "custodian",
 	// a login certificate for the others. The CA assigns the identity.
-	CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*CeremonySignCSRResult, error)
+	CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*CeremonySignCSRResult, error)
 
 	// CeremonyStatus returns the current ceremony state and SPKI pin.
 	CeremonyStatus(ctx context.Context) (*CeremonyStatusInfo, error)
@@ -50,8 +50,10 @@ type CeremonyServicer interface {
 // initialization ceremony.
 type CeremonyInitializeOptions struct {
 	// SOPin and UserPin are required.
-	SOPin   string
-	UserPin string
+	// Both are BORROWED: the caller sealed them at its decode point and
+	// destroys them when the call returns.
+	SOPin   *secure.Secret
+	UserPin *secure.Secret
 
 	// CredentialSealStrategy identifies how credentials are sealed at rest.
 	CredentialSealStrategy string
@@ -332,7 +334,7 @@ func ceremonyInitResultFromCore(result *ceremony.InitResult) *CeremonyInitResult
 
 // CeremonySignCSR issues a system-tenant certificate for a role under SO PIN
 // authorization (ceremony.CeremonyService.SignCSRInit).
-func (s *CeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*CeremonySignCSRResult, error) {
+func (s *CeremonyService) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*CeremonySignCSRResult, error) {
 	result, err := s.ceremony.SignCSRInit(ctx, username, soPin, []byte(csrPEM), role)
 	if err != nil {
 		var locked *pin.SOPINLockedError

@@ -19,6 +19,8 @@
 package holderpb
 
 import (
+	"context"
+
 	"bytes"
 	"encoding/json"
 	"time"
@@ -235,7 +237,16 @@ func TenantRegisterToPB(r *ceremony.RegisterOfficerResult) *pb.TenantBarrierOffi
 // FactorsFromPB/FactorParamsError decoding RegisterFromPB uses
 // (go-qrdb#4578 review item 1): CeremonyOfficer is now the same shape as
 // BarrierOfficerRegisterRequest.
-func CeremonyInitFromPB(req *pb.CeremonyInitializeRequest) (*service.CeremonyInitializeOptions, error) {
+// sealOptionalPIN seals a decoded PIN into protected memory, wiping p. An
+// empty PIN is no PIN and yields nil; the caller destroys a non-nil Secret.
+func sealOptionalPIN(ctx context.Context, p []byte) (*secure.Secret, error) {
+	if len(p) == 0 {
+		return nil, nil
+	}
+	return secure.NewSecret(ctx, p)
+}
+
+func CeremonyInitFromPB(ctx context.Context, req *pb.CeremonyInitializeRequest) (*service.CeremonyInitializeOptions, error) {
 	var holders []service.CeremonyOfficerConfig
 	if len(req.GetOfficers()) > 0 {
 		holders = make([]service.CeremonyOfficerConfig, len(req.GetOfficers()))
@@ -263,17 +274,33 @@ func CeremonyInitFromPB(req *pb.CeremonyInitializeRequest) (*service.CeremonyIni
 	// CeremonyInitialize exactly as the field it populates documents; the
 	// caller of CeremonyInitFromPB owns it and must Destroy it once the
 	// ceremony call returns.
+	// The PINs are sealed from a []byte copy of the proto string, which
+	// sealOptionalPIN wipes on every path; the proto string itself is the decoded
+	// frame (out of scope, docs/plans/1809.md). The caller owns the returned
+	// options and defers their Destroy.
+	soPIN, err := sealOptionalPIN(ctx, []byte(req.GetSoPin()))
+	if err != nil {
+		secure.Wipe(req.GetSecret())
+		return nil, err
+	}
+	userPIN, err := sealOptionalPIN(ctx, []byte(req.GetUserPin()))
+	if err != nil {
+		soPIN.Destroy()
+		secure.Wipe(req.GetSecret())
+		return nil, err
+	}
 	var secretBuf *secure.Buffer
 	if len(req.GetSecret()) > 0 {
-		var err error
 		secretBuf, err = secure.NewBufferFromBytes(req.GetSecret())
 		if err != nil {
+			soPIN.Destroy()
+			userPIN.Destroy()
 			return nil, err
 		}
 	}
 	return &service.CeremonyInitializeOptions{
-		SOPin:                  req.GetSoPin(),
-		UserPin:                req.GetUserPin(),
+		SOPin:                  soPIN,
+		UserPin:                userPIN,
 		CredentialSealStrategy: req.GetCredentialSealStrategy(),
 		Threshold:              int(req.GetThreshold()),
 		Policy:                 seal.FactorPolicy(req.GetPolicy()),

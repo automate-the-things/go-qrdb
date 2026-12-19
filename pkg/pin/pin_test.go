@@ -34,25 +34,25 @@ func TestDefaultLockoutConfig_Defaults(t *testing.T) {
 }
 
 func TestValidatePINLength_AcceptsMinimum(t *testing.T) {
-	if err := validatePINLength("123456"); err != nil {
+	if err := validatePINLength([]byte("123456")); err != nil {
 		t.Fatalf("validatePINLength(6): %v", err)
 	}
 }
 
 func TestValidatePINLength_AcceptsLonger(t *testing.T) {
-	if err := validatePINLength("very-long-pin"); err != nil {
+	if err := validatePINLength([]byte("very-long-pin")); err != nil {
 		t.Fatalf("validatePINLength(long): %v", err)
 	}
 }
 
 func TestValidatePINLength_RejectsTooShort(t *testing.T) {
-	if err := validatePINLength("12345"); !errors.Is(err, ErrPINTooShort) {
+	if err := validatePINLength([]byte("12345")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("err = %v, want ErrPINTooShort", err)
 	}
 }
 
 func TestValidatePINLength_RejectsEmpty(t *testing.T) {
-	if err := validatePINLength(""); !errors.Is(err, ErrPINTooShort) {
+	if err := validatePINLength([]byte("")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("err = %v, want ErrPINTooShort", err)
 	}
 }

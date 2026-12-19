@@ -120,7 +120,7 @@ func TestRekeySOPIN_RefusedUntilProvisioned(t *testing.T) {
 // backoff passes.
 func TestRekeySOPIN_GuessesAreLockedOut(t *testing.T) {
 	pins := pintest.NewBackend(t)
-	if err := pins.SetSOPIN("", rekeySOPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, rekeySOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	tr := newRekeyTransport(t, pins)
@@ -140,7 +140,7 @@ func TestRekeySOPIN_GuessesAreLockedOut(t *testing.T) {
 // TestRekeySOPIN_RightPINOpensTheRound is the positive control.
 func TestRekeySOPIN_RightPINOpensTheRound(t *testing.T) {
 	pins := pintest.NewBackend(t)
-	if err := pins.SetSOPIN("", rekeySOPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, rekeySOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	tr := newRekeyTransport(t, pins)
@@ -158,7 +158,7 @@ func TestRekeySOPIN_RightPINOpensTheRound(t *testing.T) {
 // the same lockout as a rekey, so the right PIN is then refused for the rekey.
 func TestRekeySOPIN_RecoveryGuessesLockRekey(t *testing.T) {
 	pins := pintest.NewBackend(t)
-	if err := pins.SetSOPIN("", rekeySOPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, rekeySOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	tr := newRekeyTransport(t, pins)
@@ -179,7 +179,7 @@ func TestRekeySOPIN_RecoveryGuessesLockRekey(t *testing.T) {
 // own SO PIN checks are held to the lockout.
 func TestWithPINBackend_InstallsTheLockout(t *testing.T) {
 	pins := pintest.NewBackend(t)
-	if err := pins.SetSOPIN("", rekeySOPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, rekeySOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithPINBackend(pins), WithBarrierService(&mockBarrierService{}))
@@ -204,7 +204,7 @@ func TestWithPINBackend_InstallsTheLockout(t *testing.T) {
 // neither counts against the lockout.
 func TestInitializeOnInitialized_RefusedBeforePIN(t *testing.T) {
 	pins := pintest.NewBackend(t)
-	if err := pins.SetSOPIN("", rekeySOPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, rekeySOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	tr := newRekeyTransport(t, pins)

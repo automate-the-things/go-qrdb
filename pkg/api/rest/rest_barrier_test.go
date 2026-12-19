@@ -29,7 +29,9 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -256,16 +258,16 @@ func (m *mockBarrierService) BarrierQuorumSubmit(ctx context.Context, req *servi
 	return nil, errMockUnset
 }
 
-func (m *mockBarrierService) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN string) (*service.QuorumRoundInfo, error) {
-	m.soPINs = append(m.soPINs, soPIN)
+func (m *mockBarrierService) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
+	m.soPINs = append(m.soPINs, pintest.String(context.Background(), soPIN))
 	if m.rekeyStartFn != nil {
 		return m.rekeyStartFn(ctx, domain, threshold, policy)
 	}
 	return nil, errMockUnset
 }
 
-func (m *mockBarrierService) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN string) (*service.QuorumRoundInfo, error) {
-	m.soPINs = append(m.soPINs, soPIN)
+func (m *mockBarrierService) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
+	m.soPINs = append(m.soPINs, pintest.String(context.Background(), soPIN))
 	if m.officerRevokeFn != nil {
 		return m.officerRevokeFn(ctx, domain, username, threshold)
 	}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/pinhook"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sotest"
@@ -47,27 +48,28 @@ func newStubPINBackend() *stubPINBackend {
 
 func (b *stubPINBackend) Strategy() pin.StrategyID { return b.strategy }
 
-func (b *stubPINBackend) SetSOPIN(_, newSOPIN string) error {
+func (b *stubPINBackend) SetSOPIN(ctx context.Context, _, newSOPIN *secure.Secret) error {
 	b.setSOPINCalls++
 	if b.setSOPINErr != nil {
 		return b.setSOPINErr
 	}
-	b.storedSOPIN = newSOPIN
+	b.storedSOPIN = pintest.String(ctx, newSOPIN)
 	b.soPINSet = true
 	return nil
 }
 
-func (b *stubPINBackend) SetUserPIN(_, newUserPIN string) error {
+func (b *stubPINBackend) SetUserPIN(ctx context.Context, _, newUserPIN *secure.Secret) error {
 	b.setUserPINCalls++
-	b.storedUserPIN = newUserPIN
+	b.storedUserPIN = pintest.String(ctx, newUserPIN)
 	b.userPINSet = true
 	return nil
 }
 
-func (b *stubPINBackend) ChangeSOPIN(_, _ string) error   { return nil }
-func (b *stubPINBackend) ChangeUserPIN(_, _ string) error { return nil }
+func (b *stubPINBackend) ChangeSOPIN(_ context.Context, _, _ *secure.Secret) error   { return nil }
+func (b *stubPINBackend) ChangeUserPIN(_ context.Context, _, _ *secure.Secret) error { return nil }
 
-func (b *stubPINBackend) VerifySOPIN(p string) error {
+func (b *stubPINBackend) VerifySOPIN(ctx context.Context, sealed *secure.Secret) error {
+	p := pintest.String(ctx, sealed)
 	b.verifyCalls++
 	if b.verifyErr != nil {
 		return b.verifyErr
@@ -78,12 +80,12 @@ func (b *stubPINBackend) VerifySOPIN(p string) error {
 	return nil
 }
 
-func (b *stubPINBackend) VerifyUserPIN(_ string) error         { return nil }
-func (b *stubPINBackend) IsInitialized() bool                  { return b.soPINSet }
-func (b *stubPINBackend) SOPINSet() bool                       { return b.soPINSet }
-func (b *stubPINBackend) UserPINSet() bool                     { return b.userPINSet }
-func (b *stubPINBackend) GetLockoutStatus() *pin.LockoutStatus { return nil }
-func (b *stubPINBackend) ResetLockout(_ string) error          { return nil }
+func (b *stubPINBackend) VerifyUserPIN(_ context.Context, _ *secure.Secret) error { return nil }
+func (b *stubPINBackend) IsInitialized() bool                                     { return b.soPINSet }
+func (b *stubPINBackend) SOPINSet() bool                                          { return b.soPINSet }
+func (b *stubPINBackend) UserPINSet() bool                                        { return b.userPINSet }
+func (b *stubPINBackend) GetLockoutStatus() *pin.LockoutStatus                    { return nil }
+func (b *stubPINBackend) ResetLockout(_ context.Context, _ *secure.Secret) error  { return nil }
 
 var _ pin.PINBackend = (*stubPINBackend)(nil)
 
@@ -132,6 +134,63 @@ func TestEmbedded_BarrierInitialize_PersistsPINs(t *testing.T) {
 	if !backend.UserPINSet() || backend.storedUserPIN != "u-5678" {
 		t.Fatalf("User PIN not persisted: set=%v stored=%q", backend.UserPINSet(), backend.storedUserPIN)
 	}
+}
+
+// TestEmbedded_BarrierInitialize_OverlappingPINsBothProvisioned: SOPin and
+// UserPin may share one buffer. Sealing the SO PIN must not zero the user
+// PIN before it is read: both are provisioned with the shared value, and the
+// shared buffer is zero once the call returns.
+func TestEmbedded_BarrierInitialize_OverlappingPINsBothProvisioned(t *testing.T) {
+	svc := &mockBarrierService{barrierInitializeFn: func(context.Context, []byte) error { return nil }}
+	backend := newStubPINBackend()
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithBarrierService(svc), WithPINBackend(backend))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	shared := transport.Secret("shared-pin-1234")
+	if err := tr.BarrierInitialize(context.Background(), &transport.BarrierInitializeRequest{
+		Secret: []byte("s"), SOPin: shared, UserPin: shared,
+	}); err != nil {
+		t.Fatalf("BarrierInitialize: %v", err)
+	}
+	if !backend.SOPINSet() || backend.storedSOPIN != "shared-pin-1234" {
+		t.Errorf("SO PIN not provisioned from the shared buffer (set=%v)", backend.SOPINSet())
+	}
+	if !backend.UserPINSet() || backend.storedUserPIN != "shared-pin-1234" {
+		t.Errorf("user PIN not provisioned from the shared buffer (set=%v)", backend.UserPINSet())
+	}
+	sotest.RequireZero(t, "shared request PIN buffer", shared)
+}
+
+// TestEmbedded_BarrierInitialize_PassphraseOverlappingPINReachesBarrier: the
+// barrier secret may share its buffer with a request PIN. Provisioning the
+// PINs must not zero that buffer before the barrier reads it: the barrier is
+// initialized with the original bytes, and the PIN buffer is zero once the
+// call returns.
+func TestEmbedded_BarrierInitialize_PassphraseOverlappingPINReachesBarrier(t *testing.T) {
+	var got string
+	svc := &mockBarrierService{barrierInitializeFn: func(_ context.Context, secret []byte) error {
+		got = string(secret)
+		return nil
+	}}
+	backend := newStubPINBackend()
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithBarrierService(svc), WithPINBackend(backend))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	shared := transport.Secret("shared-value-5678")
+	if err := tr.BarrierInitialize(context.Background(), &transport.BarrierInitializeRequest{
+		Secret: []byte(shared), SOPin: shared, UserPin: transport.Secret("u-5678"),
+	}); err != nil {
+		t.Fatalf("BarrierInitialize: %v", err)
+	}
+	if got != "shared-value-5678" {
+		t.Errorf("barrier initialized with %q, want the original shared bytes", got)
+	}
+	if !backend.SOPINSet() || backend.storedSOPIN != "shared-value-5678" {
+		t.Errorf("SO PIN not provisioned from the shared buffer (set=%v)", backend.SOPINSet())
+	}
+	sotest.RequireZero(t, "shared request PIN buffer", shared)
 }
 
 // TestEmbedded_RequestPINs_ZeroedOnRefusal: a call refused before it reaches

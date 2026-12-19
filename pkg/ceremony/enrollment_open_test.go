@@ -44,7 +44,7 @@ func TestEnrollmentOpen_ClosedWhenOperationalAndAfterRestart(t *testing.T) {
 	// barrier cannot be -- it requires InitializeShamir, never a credential.
 	e.barrier = noneStrategyBarrier(t)
 	e.svc = e.newService(e.barrier)
-	_, err := e.svc.Initialize(ctx, e.ca, initOpts(0))
+	_, err := e.svc.Initialize(ctx, e.ca, initOpts(t, 0))
 	require.NoError(t, err)
 	require.Equal(t, StateOperational, e.svc.State())
 	require.False(t, e.svc.EnrollmentOpen(ctx), "an operational ceremony must close enrollment")
@@ -65,7 +65,7 @@ func TestEnrollmentOpen_ClosedWhenTheLastEnvelopeIsClaimed(t *testing.T) {
 	ctx := context.Background()
 	e := newHolderEnv(t, 2, 2)
 	holders := []*testHolder{newHolder(t, "alice", seal.RoleSecurityOfficer), newHolder(t, "bob", seal.RoleCustodian)}
-	res, err := e.svc.Initialize(ctx, e.ca, initOpts(2, holders...))
+	res, err := e.svc.Initialize(ctx, e.ca, initOpts(t, 2, holders...))
 	require.NoError(t, err)
 	for i, h := range holders {
 		h.recordCert(t, res.Holders[i].CertPEM)

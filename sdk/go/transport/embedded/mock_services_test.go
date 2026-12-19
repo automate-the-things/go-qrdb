@@ -27,6 +27,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -198,6 +200,8 @@ var _ service.AuthFactorServicer = (*mockAuthFactorService)(nil)
 type mockCeremonyService struct {
 	initFn       func(ctx context.Context, ca ceremony.CeremonyCA) (*service.CeremonyInitResult, error)
 	lastInitOpts *service.CeremonyInitializeOptions
+	lastSOPIN    string
+	lastUserPIN  string
 	initOptsSeen bool
 	claimShareFn func(ctx context.Context, username string) ([]byte, error)
 	signCSRFn    func(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error)
@@ -206,6 +210,11 @@ type mockCeremonyService struct {
 
 func (m *mockCeremonyService) CeremonyInitialize(ctx context.Context, ca ceremony.CeremonyCA, opts *service.CeremonyInitializeOptions) (*service.CeremonyInitResult, error) {
 	m.lastInitOpts = opts
+	// Read the PINs now: the transport destroys opts once the call returns.
+	if opts != nil {
+		m.lastSOPIN = pintest.String(ctx, opts.SOPin)
+		m.lastUserPIN = pintest.String(ctx, opts.UserPin)
+	}
 	m.initOptsSeen = true
 	if m.initFn != nil {
 		return m.initFn(ctx, ca)
@@ -219,9 +228,9 @@ func (m *mockCeremonyService) CeremonyInitialize(ctx context.Context, ca ceremon
 	}, nil
 }
 
-func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
+func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
 	if m.signCSRFn != nil {
-		return m.signCSRFn(ctx, username, soPin, csrPEM, role)
+		return m.signCSRFn(ctx, username, pintest.String(ctx, soPin), csrPEM, role)
 	}
 	return &service.CeremonySignCSRResult{CertPEM: []byte("CERT")}, nil
 }

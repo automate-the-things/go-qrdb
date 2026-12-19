@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -31,9 +32,9 @@ type countingPINs struct {
 	verifies int
 }
 
-func (c *countingPINs) VerifySOPIN(p string) error {
+func (c *countingPINs) VerifySOPIN(ctx context.Context, p *secure.Secret) error {
 	c.verifies++
-	return c.PINBackend.VerifySOPIN(p)
+	return c.PINBackend.VerifySOPIN(ctx, p)
 }
 
 // A request resent after a call consumed its SO PIN is refused with
@@ -41,7 +42,7 @@ func (c *countingPINs) VerifySOPIN(p string) error {
 // attempt is counted once, never twice.
 func TestEmbedded_ResentConsumedPIN_RefusedBeforeTheServer(t *testing.T) {
 	inner := pintest.NewBackend(t)
-	if err := inner.SetSOPIN("", rekeySOPIN); err != nil {
+	if err := inner.SetSOPIN(context.Background(), nil, pintest.Seal(t, rekeySOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	pins := &countingPINs{PINBackend: inner}

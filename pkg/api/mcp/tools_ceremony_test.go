@@ -62,11 +62,11 @@ func TestMCP_CeremonyInitialize_ForwardsAllFields(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected CeremonyInitialize to be called with non-nil opts")
 	}
-	if got.SOPin != "test-so-pin" {
-		t.Errorf("SOPin = %q, want %q", got.SOPin, "test-so-pin")
+	if svc.capturedSOPIN != "test-so-pin" {
+		t.Errorf("SOPin = %q, want %q", svc.capturedSOPIN, "test-so-pin")
 	}
-	if got.UserPin != "test-user-pin" {
-		t.Errorf("UserPin = %q, want %q", got.UserPin, "test-user-pin")
+	if svc.capturedUserPIN != "test-user-pin" {
+		t.Errorf("UserPin = %q, want %q", svc.capturedUserPIN, "test-user-pin")
 	}
 	if got.CredentialSealStrategy != "shamir" {
 		t.Errorf("CredentialSealStrategy = %q, want %q", got.CredentialSealStrategy, "shamir")

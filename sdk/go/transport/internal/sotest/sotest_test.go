@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -66,7 +67,7 @@ func TestFixtureReached_CountsWhatReachedTheDoubles(t *testing.T) {
 	if err := f.Barrier.BarrierSeal(ctx); err != nil {
 		t.Fatalf("BarrierSeal: %v", err)
 	}
-	if _, err := f.Ceremony.CeremonySignCSR(ctx, "officer", PIN, "csr", "officer"); err != nil {
+	if _, err := f.Ceremony.CeremonySignCSR(ctx, "officer", pintest.Seal(t, PIN), "csr", "officer"); err != nil {
 		t.Fatalf("CeremonySignCSR: %v", err)
 	}
 	want := "service saw rekeys=0 recovery generations=1 recovery deletes=0 seals=1 shamir inits=0 ceremony SO PINs=1"

@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	tenantpkg "github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -151,18 +152,18 @@ type mockPINBackend struct{}
 
 var _ pin.PINBackend = (*mockPINBackend)(nil)
 
-func (m *mockPINBackend) Strategy() pin.StrategyID             { return "software" }
-func (m *mockPINBackend) SetSOPIN(_, _ string) error           { return nil }
-func (m *mockPINBackend) SetUserPIN(_, _ string) error         { return nil }
-func (m *mockPINBackend) ChangeSOPIN(_, _ string) error        { return nil }
-func (m *mockPINBackend) ChangeUserPIN(_, _ string) error      { return nil }
-func (m *mockPINBackend) VerifySOPIN(_ string) error           { return nil }
-func (m *mockPINBackend) VerifyUserPIN(_ string) error         { return nil }
-func (m *mockPINBackend) IsInitialized() bool                  { return true }
-func (m *mockPINBackend) SOPINSet() bool                       { return true }
-func (m *mockPINBackend) UserPINSet() bool                     { return true }
-func (m *mockPINBackend) GetLockoutStatus() *pin.LockoutStatus { return nil }
-func (m *mockPINBackend) ResetLockout(_ string) error          { return nil }
+func (m *mockPINBackend) Strategy() pin.StrategyID                                   { return "software" }
+func (m *mockPINBackend) SetSOPIN(_ context.Context, _, _ *secure.Secret) error      { return nil }
+func (m *mockPINBackend) SetUserPIN(_ context.Context, _, _ *secure.Secret) error    { return nil }
+func (m *mockPINBackend) ChangeSOPIN(_ context.Context, _, _ *secure.Secret) error   { return nil }
+func (m *mockPINBackend) ChangeUserPIN(_ context.Context, _, _ *secure.Secret) error { return nil }
+func (m *mockPINBackend) VerifySOPIN(_ context.Context, _ *secure.Secret) error      { return nil }
+func (m *mockPINBackend) VerifyUserPIN(_ context.Context, _ *secure.Secret) error    { return nil }
+func (m *mockPINBackend) IsInitialized() bool                                        { return true }
+func (m *mockPINBackend) SOPINSet() bool                                             { return true }
+func (m *mockPINBackend) UserPINSet() bool                                           { return true }
+func (m *mockPINBackend) GetLockoutStatus() *pin.LockoutStatus                       { return nil }
+func (m *mockPINBackend) ResetLockout(_ context.Context, _ *secure.Secret) error     { return nil }
 
 // ---------------------------------------------------------------------------
 // Helpers: gRPC server that wires JSON-over-gRPC services directly.

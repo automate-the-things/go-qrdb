@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -41,9 +42,18 @@ type fakeSOPINs struct {
 	err     error
 }
 
-func (f *fakeSOPINs) SetSOPIN(_ context.Context, tenantID string, pin []byte) error {
+func (f *fakeSOPINs) SetSOPIN(ctx context.Context, tenantID string, pin *secure.Secret) error {
 	f.tenants = append(f.tenants, tenantID)
-	f.pins = append(f.pins, bytes.Clone(pin))
+	var got []byte
+	if pin != nil {
+		if err := pin.WithBytes(ctx, func(b []byte) error {
+			got = bytes.Clone(b)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	f.pins = append(f.pins, got)
 	return f.err
 }
 
@@ -320,10 +330,10 @@ func TestProvisionTenant_SO_PINCommittedSoTheSOAuthenticatorAdmitsIt(t *testing.
 	if _, err := provisionWithSO(t, soConfig(t), &fakeCertBindingUsers{}, Dependencies{SOPINs: verifier}); err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
-	if err := verifier.VerifySOPIN(context.Background(), "acme", []byte("so-pin-1234")); err != nil {
+	if err := verifier.VerifySOPIN(context.Background(), "acme", pintest.Seal(t, "so-pin-1234")); err != nil {
 		t.Fatalf("VerifySOPIN(the SO's PIN) = %v, want nil", err)
 	}
-	if err := verifier.VerifySOPIN(context.Background(), "acme", []byte("wrong")); !errors.Is(err, auth.ErrSOPINInvalid) {
+	if err := verifier.VerifySOPIN(context.Background(), "acme", pintest.Seal(t, "wrong")); !errors.Is(err, auth.ErrSOPINInvalid) {
 		t.Fatalf("VerifySOPIN(wrong) = %v, want ErrSOPINInvalid", err)
 	}
 }

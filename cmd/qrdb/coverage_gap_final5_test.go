@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -42,7 +43,7 @@ func (m *mockCeremonyServiceFinal5) CeremonyInitialize(_ context.Context, _ cere
 	return &service.CeremonyInitResult{State: "initialized"}, nil
 }
 
-func (m *mockCeremonyServiceFinal5) CeremonySignCSR(_ context.Context, _, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (m *mockCeremonyServiceFinal5) CeremonySignCSR(_ context.Context, _ string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	return &service.CeremonySignCSRResult{
 		CertPEM: []byte("-----BEGIN CERTIFICATE-----\nsigned\n-----END CERTIFICATE-----"),
 	}, nil
@@ -220,7 +221,7 @@ func TestCeremonySignCSRCmd_JSON_WithMockCeremony(t *testing.T) {
 // failingCeremonyService fails every ceremony call with errCeremonyTest.
 type failingCeremonyService struct{ mockCeremonyServiceFinal5 }
 
-func (failingCeremonyService) CeremonySignCSR(_ context.Context, _, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (failingCeremonyService) CeremonySignCSR(_ context.Context, _ string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	return nil, errCeremonyTest
 }
 

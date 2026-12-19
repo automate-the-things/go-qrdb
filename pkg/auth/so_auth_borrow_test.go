@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // The PIN borrow must be held across the KDF, not merely across the read that
@@ -44,25 +46,25 @@ func TestSOAuthenticator_PINBorrowIsHeldAcrossTheKDF(t *testing.T) {
 		"SetSOPIN": {
 			hookKDF: hookHashPIN,
 			call: func(a *SOAuthenticator) error {
-				return a.SetSOPIN(context.Background(), tenant, []byte("first-pin"))
+				return a.SetSOPIN(context.Background(), tenant, sealTestPIN(t, []byte("first-pin")))
 			},
 		},
 		"VerifySOPIN": {
 			seed: func(t *testing.T, a *SOAuthenticator) {
 				t.Helper()
-				if err := a.SetSOPIN(context.Background(), tenant, []byte("first-pin")); err != nil {
+				if err := a.SetSOPIN(context.Background(), tenant, sealTestPIN(t, []byte("first-pin"))); err != nil {
 					t.Fatalf("seed SetSOPIN: %v", err)
 				}
 			},
 			hookKDF: hookVerifyPIN,
 			call: func(a *SOAuthenticator) error {
-				return a.VerifySOPIN(context.Background(), tenant, []byte("first-pin"))
+				return a.VerifySOPIN(context.Background(), tenant, sealTestPIN(t, []byte("first-pin")))
 			},
 		},
 		"RotateSOPIN": {
 			seed: func(t *testing.T, a *SOAuthenticator) {
 				t.Helper()
-				if err := a.SetSOPIN(context.Background(), tenant, []byte("first-pin")); err != nil {
+				if err := a.SetSOPIN(context.Background(), tenant, sealTestPIN(t, []byte("first-pin"))); err != nil {
 					t.Fatalf("seed SetSOPIN: %v", err)
 				}
 			},
@@ -133,18 +135,19 @@ func (b *observingPINBuffer) insideBorrow() bool { return b.inside.Load() }
 
 // observedBuffers hands back whichever buffer the measured call allocated.
 type observedBuffers struct {
-	mu   sync.Mutex
-	last *observingPINBuffer
+	mu     sync.Mutex
+	last   *observingPINBuffer
+	sealed atomic.Bool
 }
 
 func (o *observedBuffers) insideBorrow() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.last != nil && o.last.insideBorrow()
+	return o.sealed.Load() || (o.last != nil && o.last.insideBorrow())
 }
 
-// installObservingPINBuffer makes the authenticator allocate observing buffers
-// for the rest of the test.
+// installObservingPINBuffer makes the authenticator allocate observing buffers,
+// and observe every sealed-PIN borrow, for the rest of the test.
 func installObservingPINBuffer(t *testing.T) *observedBuffers {
 	t.Helper()
 	orig := newPINBuffer
@@ -161,6 +164,14 @@ func installObservingPINBuffer(t *testing.T) *observedBuffers {
 		seen.last = wrapped
 		seen.mu.Unlock()
 		return wrapped, nil
+	}
+
+	origBorrow := borrowSealedPIN
+	t.Cleanup(func() { borrowSealedPIN = origBorrow })
+	borrowSealedPIN = func(ctx context.Context, pin *secure.Secret, fn func([]byte) error) error {
+		seen.sealed.Store(true)
+		defer seen.sealed.Store(false)
+		return origBorrow(ctx, pin, fn)
 	}
 	return seen
 }

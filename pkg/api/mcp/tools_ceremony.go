@@ -21,6 +21,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ceremonyopts"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -104,39 +105,35 @@ func toolCeremonyInitialize() mcp.Tool {
 // *ceremony.AdminCredentialRequiresCAError the service layer already
 // returns (go-qrdb#560 review item 5).
 // ceremonyInitializeSecretArgs is every argument handleCeremonyInitialize
-// reads through secretArg, in both forms, and so keeps out of its struct
-// decode.
-var ceremonyInitializeSecretArgs = map[string]struct{}{
-	"secret": {}, "secret" + secretB64Suffix: {},
-	"so_pin": {}, "so_pin" + secretB64Suffix: {},
-	"user_pin": {}, "user_pin" + secretB64Suffix: {},
-}
+// reads through secretArg, and so keeps out of its struct decode in both
+// forms and every case.
+var ceremonyInitializeSecretArgs = []string{"secret", "so_pin", "user_pin"}
 
 func handleCeremonyInitialize(svc service.CeremonyServicer, ca ceremony.CeremonyCA) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// "secret", "so_pin" and "user_pin" are decoded separately, through
 		// secretArg, in the text-or-_b64 forms every barrier and ceremony
 		// secret takes -- never through the generic struct decode below,
-		// which knows neither form's sibling. argsWithoutSecrets is a
-		// shallow copy with both forms of each removed.
-		args := req.GetArguments()
-		argsWithoutSecrets := make(map[string]any, len(args))
-		for k, v := range args {
-			if _, isSecret := ceremonyInitializeSecretArgs[k]; isSecret {
-				continue
-			}
-			argsWithoutSecrets[k] = v
-		}
+		// which knows neither form's sibling and matches keys in any case.
+		// decodable is a shallow copy with both forms of each, in every
+		// case, removed.
+		decodable := argsWithoutSecrets(req.GetArguments(), ceremonyInitializeSecretArgs...)
 
 		var in transport.CeremonyInitializeRequest
-		if err := wire.DecodeArgs(argsWithoutSecrets, &in, wire.CeremonyJSONFields...); err != nil {
+		defer func() { wipePIN(in.SOPin); wipePIN(in.UserPin) }()
+		if err := wire.DecodeArgs(decodable, &in, wire.CeremonyJSONFields...); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
-		soPIN, userPIN, err := initializePINArgs(req)
-		if err != nil {
+		// The PINs stay decoded bytes here: CeremonyInitFrom seals each into
+		// a *secure.Secret, wiping the bytes, and the deferred wipePIN covers
+		// every refusal before it.
+		var err error
+		if in.SOPin, err = secretArg(req, "so_pin"); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
-		in.SOPin, in.UserPin = transport.Secret(soPIN), transport.Secret(userPIN)
+		if in.UserPin, err = secretArg(req, "user_pin"); err != nil {
+			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
+		}
 		if in.Secret, err = secretArg(req, "secret"); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
@@ -144,11 +141,11 @@ func handleCeremonyInitialize(svc service.CeremonyServicer, ca ceremony.Ceremony
 		// in.Secret is consumed into a *secure.Buffer by CeremonyInitFrom,
 		// which this handler owns and destroys once the ceremony call below
 		// has finished with it.
-		opts, err := holderwire.CeremonyInitFrom(&in)
+		opts, err := holderwire.CeremonyInitFrom(ctx, &in)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
-		defer opts.Secret.Destroy()
+		defer ceremonyopts.Release(opts)
 
 		result, err := svc.CeremonyInitialize(ctx, ca, opts)
 		if err != nil {
@@ -223,11 +220,12 @@ func handleCeremonySignCSR(svc service.CeremonyServicer) mcpserver.ToolHandlerFu
 			return mcp.NewToolResultError("username is required"), nil
 		}
 
-		soPin, err := pinArg(req, "so_pin")
+		soPin, err := pinArg(ctx, req, "so_pin")
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_sign_csr", Err: err}
 		}
-		if soPin == "" {
+		defer soPin.Destroy()
+		if soPin == nil {
 			return mcp.NewToolResultError("so_pin is required"), nil
 		}
 

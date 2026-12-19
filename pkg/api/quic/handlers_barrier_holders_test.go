@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -100,16 +101,16 @@ func (h *quicHolderSvc) BarrierQuorumSubmit(_ context.Context, r *service.Quorum
 	return &service.QuorumOutcomeInfo{Domain: r.Domain, Op: r.Op, Required: 3, Submitted: 1}, nil
 }
 
-func (h *quicHolderSvc) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain, th int, p seal.FactorPolicy, soPIN string) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+func (h *quicHolderSvc) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain, th int, p seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.err != nil {
 		return nil, h.err
 	}
 	return &service.QuorumRoundInfo{Domain: d, NewThreshold: th, Policy: p}, nil
 }
 
-func (h *quicHolderSvc) BarrierOfficerRevoke(_ context.Context, d seal.QuorumDomain, u string, _ int, soPIN string) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+func (h *quicHolderSvc) BarrierOfficerRevoke(_ context.Context, d seal.QuorumDomain, u string, _ int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.err != nil {
 		return nil, h.err
 	}
@@ -184,7 +185,7 @@ func TestQUICHolders_SystemFrames(t *testing.T) {
 	ctx, thumb := quicPeerContext(t)
 	svc := &quicHolderSvc{}
 	backend := pintest.NewBackend(t)
-	if err := backend.SetSOPIN("", "so-pin-1"); err != nil {
+	if err := backend.SetSOPIN(context.Background(), nil, pintest.Seal(t, "so-pin-1")); err != nil {
 		t.Fatal(err)
 	}
 	s := NewServer(nil, nil, "localhost:0", WithBarrierService(svc), WithPINBackend(backend))

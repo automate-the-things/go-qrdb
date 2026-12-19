@@ -63,14 +63,14 @@ func TestAutoDetectHashConfig_GOFIPS140Off_RoundTrips(t *testing.T) {
 	cfg.Time = 1
 	cfg.Memory = 8 * 1024
 
-	record, err := hashPINWithConfig("auto-detect-pin", cfg)
+	record, err := hashPINWithConfig([]byte("auto-detect-pin"), cfg)
 	if err != nil {
 		t.Fatalf("hashPINWithConfig: %v", err)
 	}
 	if record.Algorithm != string(wantAlgorithm(false)) {
 		t.Fatalf("record.Algorithm = %q, want %q", record.Algorithm, wantAlgorithm(false))
 	}
-	ok, err := verifyPINRecord("auto-detect-pin", record)
+	ok, err := verifyPINRecord([]byte("auto-detect-pin"), record)
 	if err != nil {
 		t.Fatalf("verifyPINRecord: %v", err)
 	}

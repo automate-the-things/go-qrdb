@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -352,7 +353,7 @@ func (s *stubCeremonyServicer) CeremonyStatus(context.Context) (*service.Ceremon
 	return &service.CeremonyStatusInfo{State: "operational", SPKIPin: "pin"}, nil
 }
 
-func (s *stubCeremonyServicer) CeremonySignCSR(_ context.Context, _, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (s *stubCeremonyServicer) CeremonySignCSR(_ context.Context, _ string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	if s.csrErr != nil {
 		return nil, s.csrErr
 	}

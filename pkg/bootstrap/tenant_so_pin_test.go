@@ -31,7 +31,7 @@ type aliveSOPINs struct {
 	aliveInCall bool
 }
 
-func (a *aliveSOPINs) SetSOPIN(ctx context.Context, tenantID string, pin []byte) error {
+func (a *aliveSOPINs) SetSOPIN(ctx context.Context, tenantID string, pin *secure.Secret) error {
 	a.aliveInCall = a.secret.IsAlive()
 	return a.fakeSOPINs.SetSOPIN(ctx, tenantID, pin)
 }

@@ -53,7 +53,7 @@ func TestInitialize_ShamirSystemSOWriteFaultRollsBackTheInitialization(t *testin
 	carol := newHolder(t, "carol", seal.RoleSecurityOfficer)
 	soCSR, _ := generateCSRPEM(t, "ignored-cn")
 	opts := func() *InitializeOptions {
-		o := initOpts(2, alice, bob, carol)
+		o := initOpts(t, 2, alice, bob, carol)
 		o.SOUsername = "secofficer"
 		o.SOCSRPEM = soCSR
 		return o

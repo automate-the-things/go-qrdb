@@ -50,16 +50,16 @@ func TestCommitSOPINRecord_VerifiesTheHashedPIN(t *testing.T) {
 	if err := a.CommitSOPINRecord(ctx, "system", record); err != nil {
 		t.Fatalf("CommitSOPINRecord: %v", err)
 	}
-	if err := a.VerifySOPIN(ctx, "system", []byte("so-pin-1357")); err != nil {
+	if err := a.VerifySOPIN(ctx, "system", auth.SealTestPIN(t, []byte("so-pin-1357"))); err != nil {
 		t.Fatalf("VerifySOPIN(right PIN): %v", err)
 	}
-	if err := a.VerifySOPIN(ctx, "system", []byte("wrong")); err == nil {
+	if err := a.VerifySOPIN(ctx, "system", auth.SealTestPIN(t, []byte("wrong"))); err == nil {
 		t.Fatal("VerifySOPIN(wrong PIN) = nil")
 	}
 	if err := a.CommitSOPINRecord(ctx, "system", record); !errors.Is(err, auth.ErrSOPINAlreadySet) {
 		t.Fatalf("second commit = %v, want ErrSOPINAlreadySet", err)
 	}
-	if err := a.SetSOPIN(ctx, "system", []byte("other")); !errors.Is(err, auth.ErrSOPINAlreadySet) {
+	if err := a.SetSOPIN(ctx, "system", auth.SealTestPIN(t, []byte("other"))); !errors.Is(err, auth.ErrSOPINAlreadySet) {
 		t.Fatalf("SetSOPIN after a record commit = %v, want ErrSOPINAlreadySet", err)
 	}
 }

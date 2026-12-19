@@ -202,16 +202,15 @@ func sealedPIN(t *testing.T, pin string) *secure.Secret {
 	return s
 }
 
-// presentedPIN returns the sealed PIN's plaintext, read the way the gate reads
-// it.
+// presentedPIN returns the sealed PIN's plaintext.
 func presentedPIN(t *testing.T, s *secure.Secret) string {
 	t.Helper()
 	var got string
-	if err := withSOPIN(t.Context(), s, func(pin []byte) error {
+	if err := s.WithBytes(t.Context(), func(pin []byte) error {
 		got = string(pin)
 		return nil
 	}); err != nil {
-		t.Fatalf("withSOPIN: %v", err)
+		t.Fatalf("WithBytes: %v", err)
 	}
 	return got
 }

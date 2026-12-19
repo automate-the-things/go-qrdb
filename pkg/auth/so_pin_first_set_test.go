@@ -51,11 +51,12 @@ func TestSetSOPIN_ConcurrentEnrolmentHasOneWinner(t *testing.T) {
 		results = make([]error, n)
 	)
 	for i := range n {
+		pin := auth.SealTestPIN(t, fmt.Appendf(nil, "pin-%d", i))
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			results[i] = a.SetSOPIN(ctx, "tenant-1", fmt.Appendf(nil, "pin-%d", i))
+			results[i] = a.SetSOPIN(ctx, "tenant-1", pin)
 		}(i)
 	}
 	close(start)
@@ -77,7 +78,7 @@ func TestSetSOPIN_ConcurrentEnrolmentHasOneWinner(t *testing.T) {
 		t.Fatal("no enrolment succeeded")
 	}
 	for i := range n {
-		err := a.VerifySOPIN(ctx, "tenant-1", fmt.Appendf(nil, "pin-%d", i))
+		err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, fmt.Appendf(nil, "pin-%d", i)))
 		if i == winner && err != nil {
 			t.Fatalf("the winner's PIN does not verify: %v", err)
 		}
@@ -133,7 +134,7 @@ func TestCommitSOPINRecord_ConcurrentCommitHasOneWinner(t *testing.T) {
 	if winner < 0 {
 		t.Fatal("no commit succeeded")
 	}
-	if err := a.VerifySOPIN(ctx, "tenant-1", fmt.Appendf(nil, "pin-%d", winner)); err != nil {
+	if err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, fmt.Appendf(nil, "pin-%d", winner))); err != nil {
 		t.Fatalf("the winner's PIN does not verify: %v", err)
 	}
 }
@@ -148,7 +149,7 @@ func TestSetSOPIN_NonAtomicStoreIsRefused(t *testing.T) {
 	inner := kvstore.NewMemoryKVStore()
 	a := newFirstSetSOAuth(t, plainKV{inner})
 
-	err := a.SetSOPIN(ctx, "tenant-1", []byte("pin"))
+	err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("pin")))
 	if !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
 		t.Fatalf("SetSOPIN over a non-atomic store = %v, want ErrAtomicWriteUnsupported", err)
 	}
@@ -181,7 +182,7 @@ func TestRotateSOPIN_ConcurrentChangeIsNotOverwritten(t *testing.T) {
 	ctx := context.Background()
 	store := &interleavingKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
 	a := newFirstSetSOAuth(t, store)
-	if err := a.SetSOPIN(ctx, "tenant-1", []byte("old-pin")); err != nil {
+	if err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("old-pin"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	later, err := auth.HashSOPIN([]byte("later-pin"))
@@ -194,7 +195,7 @@ func TestRotateSOPIN_ConcurrentChangeIsNotOverwritten(t *testing.T) {
 	if !errors.Is(err, auth.ErrSOPINChanged) {
 		t.Fatalf("RotateSOPIN = %v, want ErrSOPINChanged", err)
 	}
-	if err := a.VerifySOPIN(ctx, "tenant-1", []byte("later-pin")); err != nil {
+	if err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("later-pin"))); err != nil {
 		t.Fatalf("the later PIN was overwritten: %v", err)
 	}
 }

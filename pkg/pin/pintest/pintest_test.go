@@ -48,13 +48,13 @@ func TestNewBackend_VerifiesPINs(t *testing.T) {
 	if b.SOPINSet() {
 		t.Fatal("a fresh backend has no SO PIN")
 	}
-	if err := b.SetSOPIN("", "so-pin"); err != nil {
+	if err := b.SetSOPIN(context.Background(), nil, Seal(t, "so-pin")); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.VerifySOPIN("so-pin"); err != nil {
+	if err := b.VerifySOPIN(context.Background(), Seal(t, "so-pin")); err != nil {
 		t.Fatalf("VerifySOPIN(correct): %v", err)
 	}
-	if err := b.VerifySOPIN("wrong"); err == nil {
+	if err := b.VerifySOPIN(context.Background(), Seal(t, "wrong")); err == nil {
 		t.Fatal("VerifySOPIN(wrong) succeeded")
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -150,7 +151,7 @@ func TestSOConfig_ValidateNamesTheMissingPart(t *testing.T) {
 // pinOnly sets a PIN and cannot commit a hashed PIN record.
 type pinOnly struct{}
 
-func (pinOnly) SetSOPIN(context.Context, string, []byte) error { return nil }
+func (pinOnly) SetSOPIN(context.Context, string, *secure.Secret) error { return nil }
 
 func TestCommitSystemSOPIN_RecordNeedsARecordSeam(t *testing.T) {
 	err := commitSystemSOPIN(context.Background(), pinOnly{}, "system", &SOConfig{Username: "officer", PINRecord: "r"})

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -71,7 +72,7 @@ func TestRequest_CeremonyInitialize_PerSourceLockoutDoesNotCrossSources(t *testi
 	// embedded's lockout.
 	otherCtx := auth.WithRemoteAddr(context.Background(), "192.168.1.9:6666")
 	_, otherErr := wrapped.CeremonyInitialize(otherCtx, ca, &service.CeremonyInitializeOptions{
-		SOPin: "wrong-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "wrong-pin"), AdminGenerate: true,
 	})
 	if !errors.Is(otherErr, pin.ErrPINInvalid) {
 		t.Fatalf("other source: got %v, want pin.ErrPINInvalid; embedded's lockout leaked to it", otherErr)
@@ -80,7 +81,7 @@ func TestRequest_CeremonyInitialize_PerSourceLockoutDoesNotCrossSources(t *testi
 	// And the other source can still succeed with the correct PIN while
 	// embedded remains locked.
 	if _, err := wrapped.CeremonyInitialize(otherCtx, ca, &service.CeremonyInitializeOptions{
-		SOPin: "correct-horse-battery", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "correct-horse-battery"), AdminGenerate: true,
 	}); err != nil {
 		t.Fatalf("other source with the correct PIN: unexpected error: %v", err)
 	}

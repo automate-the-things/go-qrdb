@@ -57,7 +57,7 @@ func TestSOPINCommitted_ReportsCommitState(t *testing.T) {
 	if err != nil || got {
 		t.Fatalf("before SetSOPIN: (%v, %v), want (false, nil)", got, err)
 	}
-	if err := a.SetSOPIN(ctx, "t1", []byte("correct horse battery")); err != nil {
+	if err := a.SetSOPIN(ctx, "t1", auth.SealTestPIN(t, []byte("correct horse battery"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	got, err = a.SOPINCommitted(ctx, "t1")

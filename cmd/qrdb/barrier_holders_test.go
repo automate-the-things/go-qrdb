@@ -96,7 +96,7 @@ func newCLIHolderStack(t *testing.T, threshold, total int) *cliHolderStack {
 	core.SetTrustDomain(authtest.ClientTrustDomain)
 	core.SetFactorRegistry(factors)
 	pins := pintest.NewBackend(t)
-	if err := pins.SetSOPIN("", cliSOPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, cliSOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	core.SetPINBackend(pins)

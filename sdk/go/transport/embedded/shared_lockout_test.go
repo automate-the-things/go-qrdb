@@ -59,7 +59,7 @@ func TestLockout_OneRawBackendTwoConsumersShareOneBudget(t *testing.T) {
 	ctx := context.Background()
 	viaCeremony := auth.SOPINFreeFailures / 2
 	for i := 0; i < viaCeremony; i++ {
-		if err := core.AuthorizeSOPIN(ctx, "wrong-pin-0000"); !errors.Is(err, pin.ErrPINInvalid) {
+		if err := core.AuthorizeSOPIN(ctx, pintest.Seal(t, "wrong-pin-0000")); !errors.Is(err, pin.ErrPINInvalid) {
 			t.Fatalf("ceremony wrong PIN %d = %v", i+1, err)
 		}
 	}
@@ -68,7 +68,7 @@ func TestLockout_OneRawBackendTwoConsumersShareOneBudget(t *testing.T) {
 			t.Fatalf("transport wrong PIN %d = %v", i+1, err)
 		}
 	}
-	if err := core.AuthorizeSOPIN(ctx, pintest.ThrottledSOPIN); !errors.Is(err, pin.ErrPINLocked) {
+	if err := core.AuthorizeSOPIN(ctx, pintest.Seal(t, pintest.ThrottledSOPIN)); !errors.Is(err, pin.ErrPINLocked) {
 		t.Fatalf("the right PIN after the free failures split across two consumers = %v, want pin.ErrPINLocked", err)
 	}
 	if pin.NewLockoutBackend(raw) != pin.NewLockoutBackend(raw) {

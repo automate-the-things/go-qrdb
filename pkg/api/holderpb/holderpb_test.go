@@ -15,6 +15,7 @@
 package holderpb
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -93,7 +95,7 @@ func TestQuorumConversions(t *testing.T) {
 
 // TestCeremonyInit pins the protobuf ceremony initialization conversions.
 func TestCeremonyInit(t *testing.T) {
-	opts, err := CeremonyInitFromPB(&pb.CeremonyInitializeRequest{
+	opts, err := CeremonyInitFromPB(context.Background(), &pb.CeremonyInitializeRequest{
 		SoPin: "so", UserPin: "user", CredentialSealStrategy: "shamir", Threshold: 2, Policy: "designated",
 		Officers: []*pb.CeremonyOfficer{{
 			Username: "alice", Role: "so", CsrPem: "a",
@@ -106,7 +108,7 @@ func TestCeremonyInit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CeremonyInitFromPB: %v", err)
 	}
-	if opts.SOPin != "so" || opts.Threshold != 2 || opts.Policy != seal.FactorPolicyDesignated || len(opts.Officers) != 1 ||
+	if pintest.String(context.Background(), opts.SOPin) != "so" || opts.Threshold != 2 || opts.Policy != seal.FactorPolicyDesignated || len(opts.Officers) != 1 ||
 		opts.Officers[0].Role != seal.RoleSecurityOfficer || opts.Officers[0].CSRPEM != "a" || opts.Hostname != "db.example.com" {
 		t.Errorf("CeremonyInitFromPB = %+v", opts)
 	}
@@ -119,14 +121,14 @@ func TestCeremonyInit(t *testing.T) {
 		o.Factors[0].Name != "fido2" || o.Designated != "fido2" {
 		t.Errorf("CeremonyInitFromPB officer enrichment = %+v", o)
 	}
-	empty, err := CeremonyInitFromPB(&pb.CeremonyInitializeRequest{})
+	empty, err := CeremonyInitFromPB(context.Background(), &pb.CeremonyInitializeRequest{})
 	if err != nil {
 		t.Fatalf("CeremonyInitFromPB(empty): %v", err)
 	}
 	if empty.Officers != nil {
 		t.Errorf("no holders must stay nil: %+v", empty.Officers)
 	}
-	if _, err := CeremonyInitFromPB(&pb.CeremonyInitializeRequest{
+	if _, err := CeremonyInitFromPB(context.Background(), &pb.CeremonyInitializeRequest{
 		Officers: []*pb.CeremonyOfficer{{Username: "bob", Factors: []*pb.HolderFactorEnrolment{{Name: "fido2", ParamsJson: []byte("not-json")}}}},
 	}); err == nil {
 		t.Error("malformed factor params_json must be refused, not silently dropped")
@@ -143,7 +145,7 @@ func TestCeremonyInit(t *testing.T) {
 
 // The system SO's fields cross both ways (go-qrdb#1128).
 func TestCeremonyInit_SystemSO(t *testing.T) {
-	opts, err := CeremonyInitFromPB(&pb.CeremonyInitializeRequest{
+	opts, err := CeremonyInitFromPB(context.Background(), &pb.CeremonyInitializeRequest{
 		SoUsername: "secofficer", SoCsrPem: "csr", SoCertPem: "cert", SoChainPem: "chain",
 	})
 	if err != nil {

@@ -28,6 +28,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -44,7 +45,7 @@ func (f *fakeCeremonyServicer) CeremonyInitialize(_ context.Context, _ ceremony.
 	return &service.CeremonyInitResult{SPKIPin: "pin", State: "initialized", CACertPEM: []byte("CA")}, nil
 }
 
-func (f *fakeCeremonyServicer) CeremonySignCSR(_ context.Context, _, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (f *fakeCeremonyServicer) CeremonySignCSR(_ context.Context, _ string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	return &service.CeremonySignCSRResult{CertPEM: []byte("CERT")}, nil
 }
 

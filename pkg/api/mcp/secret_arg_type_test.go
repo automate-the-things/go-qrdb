@@ -131,10 +131,10 @@ func TestPINArg_RefusesNonStringInEitherForm(t *testing.T) {
 		for shape, v := range nonStringArgs {
 			t.Run(arg+"/"+shape, func(t *testing.T) {
 				req := buildCallToolRequest(t, "t", map[string]any{arg: v})
-				pin, err := pinArg(req, "so_pin")
+				pin, err := pinArg(context.Background(), req, "so_pin")
 				assertToolArgumentError(t, err, arg)
-				if pin != "" {
-					t.Fatalf("pinArg returned %q beside its error", pin)
+				if pin != nil {
+					t.Fatalf("pinArg returned a sealed PIN beside its error")
 				}
 			})
 		}
@@ -144,10 +144,10 @@ func TestPINArg_RefusesNonStringInEitherForm(t *testing.T) {
 func TestInitializePINArgs_RefusesNonString(t *testing.T) {
 	for _, arg := range []string{"so_pin", "so_pin_b64", "user_pin", "user_pin_b64"} {
 		req := buildCallToolRequest(t, "t", map[string]any{arg: []any{"1234"}})
-		so, user, err := initializePINArgs(req)
+		so, user, err := initializePINArgs(context.Background(), req)
 		assertToolArgumentError(t, err, arg)
-		if so != "" || user != "" {
-			t.Fatalf("initializePINArgs(%s) = %q, %q beside its error", arg, so, user)
+		if so != nil || user != nil {
+			t.Fatalf("initializePINArgs(%s) returned sealed PINs beside its error", arg)
 		}
 	}
 }

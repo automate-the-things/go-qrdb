@@ -17,6 +17,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -43,7 +44,7 @@ func provisionDesktopSOPIN(t *testing.T, dataDir, soPIN string) {
 	if err != nil {
 		t.Fatalf("NewSealStorePINBackend: %v", err)
 	}
-	if err := backend.SetSOPIN("", soPIN); err != nil {
+	if err := backend.SetSOPIN(context.Background(), nil, pintest.Seal(t, soPIN)); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 }

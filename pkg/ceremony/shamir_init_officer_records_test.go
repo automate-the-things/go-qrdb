@@ -50,7 +50,7 @@ func TestInitialize_ShamirFailureAfterRosterRemovesTheOfficerRecords(t *testing.
 	alice := newHolder(t, "alice", seal.RoleSecurityOfficer)
 	bob := newHolder(t, "bob", seal.RoleSecurityOfficer)
 	carol := newHolder(t, "carol", seal.RoleSecurityOfficer)
-	opts := func() *InitializeOptions { return initOpts(2, alice, bob, carol) }
+	opts := func() *InitializeOptions { return initOpts(t, 2, alice, bob, carol) }
 
 	_, err := e.svc.Initialize(ctx, e.ca, opts())
 	require.ErrorIs(t, err, errWrappedKeyWrite)

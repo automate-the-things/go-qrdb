@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -79,7 +80,7 @@ func newSORealFixture(t *testing.T, opts ...auth.SOOption) *soRealFixture {
 	if err != nil {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
-	if err := verifier.SetSOPIN(ctx, soGateTenant, []byte(soGatePIN)); err != nil {
+	if err := verifier.SetSOPIN(ctx, soGateTenant, pintest.Seal(t, soGatePIN)); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	return &soRealFixture{
