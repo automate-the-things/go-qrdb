@@ -718,13 +718,22 @@ func TestNew_Validates(t *testing.T) {
 var testTaggedFeatures []feature.Feature
 
 func TestSupported(t *testing.T) {
-	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues}, testTaggedFeatures...)
-	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(PrefixMove), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog), string(VerifiableLogAuditOnce), string(EtcdTxn), string(CredentialSealedValues)}
+	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord}, testTaggedFeatures...)
+	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(PrefixMove), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog), string(VerifiableLogAuditOnce), string(EtcdTxn), string(CredentialSealedValues), string(IndexKeyOrder), string(IndexKeyOrderRecord)}
 	for _, f := range testTaggedFeatures {
 		wantNames = append(wantNames, string(f))
 	}
 	assert.Equal(t, want, Supported())
 	assert.Equal(t, wantNames, SupportedNames())
+}
+
+// TestSupported_ServingSetPlacementNotAdvertised pins that this binary does not
+// advertise serving-set-placement while no placement or key path asks the
+// tenant's policy: the gate must not commit it, and so forbid a rollback,
+// before enforcement exists (review findings #2603, #2622).
+func TestSupported_ServingSetPlacementNotAdvertised(t *testing.T) {
+	assert.NotContains(t, Supported(), ServingSetPlacement)
+	assert.NotContains(t, SupportedNames(), string(ServingSetPlacement))
 }
 
 // TestCheckActivated_AdoptsTenantUndoActivation pins that this binary

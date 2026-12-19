@@ -146,37 +146,43 @@ func TestSealedWindow_ComInitDBRefusedWhileSealed(t *testing.T) {
 // under the timeout -- an expiry answers ER_QUERY_TIMEOUT, any other error
 // passes through unchanged -- and the interceptor runs after the gate.
 func TestQueryTimeoutInterceptor_EveryEntryPoint(t *testing.T) {
-	q := queryTimeoutInterceptor{timeout: time.Millisecond}
-	if q.Priority() <= (sealedQueryGate{}).Priority() {
+	// expiring fires its 1ms deadline on the blocked chain; lasting has a
+	// deadline a statement failing on its own cannot reach, so that case
+	// is decided by its own error and not by how loaded the host is.
+	expiring := queryTimeoutInterceptor{timeout: time.Millisecond}
+	lasting := queryTimeoutInterceptor{timeout: time.Minute}
+	if expiring.Priority() <= (sealedQueryGate{}).Priority() {
 		t.Fatal("the timeout must run after the sealed-window gate")
 	}
 	expire := &blockingChain{}
 	var sqlErr *mysql.SQLError
-	entries := map[string]func(server.Chain) error{
-		"query": func(c server.Chain) error {
+	entries := map[string]func(queryTimeoutInterceptor, server.Chain) error{
+		"query": func(q queryTimeoutInterceptor, c server.Chain) error {
 			return q.Query(context.Background(), c, nil, "q", nil)
 		},
-		"parsed": func(c server.Chain) error {
+		"parsed": func(q queryTimeoutInterceptor, c server.Chain) error {
 			return q.ParsedQuery(c, nil, "q", nil, nil)
 		},
-		"multi": func(c server.Chain) error {
+		"multi": func(q queryTimeoutInterceptor, c server.Chain) error {
 			_, err := q.MultiQuery(context.Background(), c, nil, "q", nil)
 			return err
 		},
-		"prepare": func(c server.Chain) error {
+		"prepare": func(q queryTimeoutInterceptor, c server.Chain) error {
 			_, err := q.Prepare(context.Background(), c, nil, "q", nil)
 			return err
 		},
-		"execute": func(c server.Chain) error {
+		"execute": func(q queryTimeoutInterceptor, c server.Chain) error {
 			return q.StmtExecute(context.Background(), c, nil, nil, nil)
 		},
 	}
 	boom := errors.New("boom")
 	for name, call := range entries {
-		if err := call(expire); !errors.As(err, &sqlErr) || sqlErr.Number() != mysql.ERQueryTimeout {
+		if err := call(expiring, expire); !errors.As(err, &sqlErr) || sqlErr.Number() != mysql.ERQueryTimeout {
 			t.Errorf("%s past the timeout: err = %v, want ER_QUERY_TIMEOUT", name, err)
 		}
-		if err := call(&blockingChain{err: boom}); !errors.Is(err, boom) {
+		// The failing statement outlasts expiring's 1ms, as on a loaded
+		// runner, and must still come back as its own error.
+		if err := call(lasting, &blockingChain{err: boom, delay: 5 * time.Millisecond}); !errors.Is(err, boom) {
 			t.Errorf("%s failing on its own: err = %v, want it unchanged", name, err)
 		}
 	}
@@ -186,11 +192,16 @@ func TestQueryTimeoutInterceptor_EveryEntryPoint(t *testing.T) {
 }
 
 // blockingChain blocks every entry point until its context ends and then
-// reports that, or fails at once with err.
-type blockingChain struct{ err error }
+// reports that, or fails with err after delay (a slow statement on a loaded
+// host), whatever its context says.
+type blockingChain struct {
+	err   error
+	delay time.Duration
+}
 
 func (b *blockingChain) wait(ctx context.Context) error {
 	if b.err != nil {
+		time.Sleep(b.delay)
 		return b.err
 	}
 	<-ctx.Done()

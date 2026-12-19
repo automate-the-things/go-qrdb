@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# devcontainer-pins.sh: writes the compose overlay that passes GO_IMAGE and TRIVY_IMAGE to the devcontainer build.
+# devcontainer-pins.sh: writes the compose overlay that passes GO_IMAGE to the devcontainer build.
 
 set -eu
 
@@ -25,10 +25,6 @@ cd "$(dirname "$0")/.."
 
 if [ -z "${GO_IMAGE:-}" ]; then
 	echo "devcontainer-pins: GO_IMAGE is empty in scripts/tool-pins.sh" >&2
-	exit 1
-fi
-if [ -z "${TRIVY_IMAGE:-}" ]; then
-	echo "devcontainer-pins: TRIVY_IMAGE is empty in scripts/tool-pins.sh" >&2
 	exit 1
 fi
 
@@ -44,7 +40,6 @@ services:
     build:
       args:
         GO_IMAGE: "${GO_IMAGE}"
-        TRIVY_IMAGE: "${TRIVY_IMAGE}"
 EOF
 
 chmod 644 "$tmp"
