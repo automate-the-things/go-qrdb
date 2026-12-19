@@ -510,6 +510,12 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
 		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			// A server refused for a method rule its middleware carries serves
+			// no call, however it is reached (MCPServer included): MCP would
+			// admit every call without charging the rule (#2632).
+			if s.methodRuleErr != nil {
+				return authzToolError(s.methodRuleErr), nil
+			}
 			// The awaiting-admin-credential gate (go-qrdb#548 review item 3),
 			// positioned before this middleware in the chain, already
 			// decided this call needs no identity at all -- there is none to
