@@ -702,6 +702,38 @@ func TestCredentialService_TenantLifecycleChecksPrecedeMigration(t *testing.T) {
 	assert.Equal(t, "node-local", retrieveTenantCredential(f.acme, t, f.svc, "db"))
 }
 
+
+// CredentialStrategy reports the tenant store's strategy without running its
+// pending migration: the barrier's old record stays and nothing reaches the
+// home store, until an operation that reads or writes credentials runs.
+func TestCredentialService_TenantStrategyDoesNotMigrate(t *testing.T) {
+	f := newTenantCredentialFixture(t)
+	tb, err := f.registry.GetTenant("acme")
+	require.NoError(t, err)
+	b := tb.Barrier()
+	require.NoError(t, b.Put(f.system, "credentials/db", []byte("node-local")))
+	kv, err := f.homes.HomeStore(f.system, "acme")
+	require.NoError(t, err)
+	home, err := credentials.NewKVStore(kv)
+	require.NoError(t, err)
+
+	strategy, err := f.svc.CredentialStrategy(f.acme)
+	require.NoError(t, err)
+	assert.Equal(t, credentials.StrategyBarrier, strategy)
+	_, err = b.Get(f.system, "credentials/db")
+	require.NoError(t, err, "the old record is not migrated")
+	keys, err := home.List(f.system, "__sys:")
+	require.NoError(t, err)
+	assert.Empty(t, keys, "no migration record reaches the home store")
+
+	assert.Equal(t, "node-local", retrieveTenantCredential(f.acme, t, f.svc, "db"))
+	_, err = b.Get(f.system, "credentials/db")
+	require.Error(t, err, "the next read runs the migration")
+	keys, err = home.List(f.system, "__sys:")
+	require.NoError(t, err)
+	assert.NotEmpty(t, keys, "the migrated record reaches the home store")
+}
+
 func retrieveTenantCredential(ctx context.Context, t *testing.T, svc CredentialServicer, name string) string {
 	t.Helper()
 	buf, err := svc.CredentialRetrieveBuffer(ctx, name)

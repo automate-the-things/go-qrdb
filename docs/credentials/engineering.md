@@ -105,6 +105,11 @@ the strategy, the gate or validation refuses writes no migration record
 either, and a migration that fails returns its own error from the operation
 (`TestCredentialService_TenantLifecycleChecksPrecedeMigration`,
 `TestLifecycle_ActiveGateInvalidInputOnUnmigratedStoreWritesNothing`).
+`CredentialStrategy` is the one exception: it returns the store's
+configured strategy without running `ensureMigrated`, so it succeeds while
+the tenant's migration is still pending; the migration, and its error, come with the next operation that reads
+or writes credentials
+(`TestCredentialService_TenantStrategyDoesNotMigrate`).
 Resolving the store still comes first: a tenant with no dedicated barrier, a
 sealed tenant barrier or unattached home stores is refused with its resolution
 error (`*NoTenantCredentialStoreError`, `*BarrierSealedError`,
