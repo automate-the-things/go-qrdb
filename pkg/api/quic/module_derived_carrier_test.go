@@ -545,6 +545,84 @@ func TestSOPINFromMessageFieldOutsideOneofKeepsPIN(t *testing.T) {
 	}
 }
 
+// requireScanKeepsDecodedPIN fails unless the scan of payload and
+// proto.Unmarshal into desc both yield want as so_pin.
+func requireScanKeepsDecodedPIN(t *testing.T, desc protoreflect.MessageDescriptor, payload []byte, want string) {
+	t.Helper()
+	got := string(soPINFromMessage(desc, payload))
+	decoded := dynamicpb.NewMessage(desc)
+	if err := proto.Unmarshal(payload, decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if inRequest := decoded.Get(desc.Fields().ByName(soPINField)).String(); got != inRequest || got != want {
+		t.Fatalf("scanned PIN %q, decoded request PIN %q, want %q", got, inRequest, want)
+	}
+}
+
+// TestSOPINFromMessageUnregisteredFieldAfterOneofPIN covers Codex P1 at
+// dd21b5cc31 on #2655: a field number the server's descriptor lacks, as a
+// newer client may send, after a oneof so_pin is an unknown field to
+// proto.Unmarshal, which keeps the PIN. The scan looks the number up, finds
+// no field, and must keep the PIN too, at every wire type, without
+// dereferencing the missing field.
+func TestSOPINFromMessageUnregisteredFieldAfterOneofPIN(t *testing.T) {
+	registerGateTestFile(t)
+	const unregistered protowire.Number = 99
+	pin := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), soTestPIN)
+	for _, request := range []string{"OneofPinRequest", "WireOneofPinRequest"} {
+		desc := gateTestMessage(t, request).Descriptor()
+		if desc.Fields().ByName(soPINField).ContainingOneof() == nil || desc.Fields().ByNumber(unregistered) != nil {
+			t.Fatalf("fixture: %s needs a oneof so_pin and no field %d", request, unregistered)
+		}
+		for _, typ := range []protowire.Type{protowire.VarintType, protowire.Fixed32Type, protowire.Fixed64Type, protowire.StartGroupType, protowire.BytesType} {
+			t.Run(fmt.Sprintf("%s/wire type %d", request, typ), func(t *testing.T) {
+				requireScanKeepsDecodedPIN(t, desc, appendWireSibling(append([]byte(nil), pin...), unregistered, typ), soTestPIN)
+			})
+		}
+	}
+}
+
+// TestSOPINFromMessageScanBranches pins the scan's remaining branches
+// against the decoded request: a repeated oneof so_pin (the last wins, also
+// across a sibling that cleared it), an ordinary field after a so_pin in no
+// oneof (only a oneof member clears it), and a carrier with no string
+// so_pin, which yields no PIN however the payload reads.
+func TestSOPINFromMessageScanBranches(t *testing.T) {
+	registerGateTestFile(t)
+	pinOf := func(v string) []byte {
+		return protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), v)
+	}
+	token := protowire.AppendString(protowire.AppendTag(nil, 2, protowire.BytesType), "t")
+	cat := func(parts ...[]byte) []byte {
+		var b []byte
+		for _, p := range parts {
+			b = append(b, p...)
+		}
+		return b
+	}
+	oneof := gateTestMessage(t, "OneofPinRequest").Descriptor()
+	t.Run("repeated oneof pin, the last wins", func(t *testing.T) {
+		requireScanKeepsDecodedPIN(t, oneof, cat(pinOf("old"), pinOf(soTestPIN)), soTestPIN)
+	})
+	t.Run("oneof pin set again after a sibling cleared it", func(t *testing.T) {
+		requireScanKeepsDecodedPIN(t, oneof, cat(pinOf("old"), token, pinOf(soTestPIN)), soTestPIN)
+	})
+	t.Run("ordinary field after a pin in no oneof keeps it", func(t *testing.T) {
+		plain := gateTestMessage(t, "PinRequest").Descriptor()
+		if plain.Fields().ByName(soPINField).ContainingOneof() != nil || plain.Fields().ByNumber(2).ContainingOneof() != nil {
+			t.Fatal("fixture: PinRequest's so_pin and name must be in no oneof")
+		}
+		requireScanKeepsDecodedPIN(t, plain, cat(pinOf(soTestPIN), token), soTestPIN)
+	})
+	for _, request := range []string{"NoPinRequest", "NumberPinRequest"} {
+		t.Run(request+" yields no PIN", func(t *testing.T) {
+			if got := soPINFromMessage(gateTestMessage(t, request).Descriptor(), pinOf(soTestPIN)); got != nil {
+				t.Fatalf("scanned PIN %q from a carrier with no string so_pin", got)
+			}
+		})
+	}
+}
+
 // TestDerivedQUICOneofSiblingSupersedesPIN: over QUIC, an officer whose
 // request sets so_pin and then its oneof sibling presents no PIN in the
 // decoded request, and the gate refuses it before the handler runs (#2528
