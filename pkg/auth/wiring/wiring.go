@@ -433,7 +433,8 @@ func revocationChecker(provider cert.CertProvider, ttl time.Duration) auth.Revoc
 // --auth-enabled=false posture (auth explicitly disabled by the operator).
 // A method rule in cfg.RateLimitPolicies is then refused with
 // *ratelimit.UnauthenticatedMethodRuleError: without the middleware no call
-// would charge it.
+// would charge it. The method rules are frozen either way, so a
+// RegisterMethod on cfg.RateLimitPolicies after it panics.
 // When cfg.Enabled is true, UserService is always REQUIRED, and RoleService
 // is required unless cfg.Authorizer is set: their absence returns a
 // *MissingServiceError so an embedder (e.g. an SDK node whose service graph
@@ -470,9 +471,12 @@ func (d tenantDirectory) TenantExists(ctx context.Context, tenantID string) (boo
 }
 
 // unauthenticatedMethodRuleError returns the refusal of the first method rule,
-// in name order, in policies, and nil when it declares none.
+// in name order, in policies, and nil when it declares none. The rules are
+// frozen as they are read: with authentication disabled no middleware carries
+// policies to the server, whose own start-time freeze never reaches them, so
+// a rule registered on a running node would be charged by nothing (#2632).
 func unauthenticatedMethodRuleError(policies *ratelimit.Registry) error {
-	rules := policies.MethodEntries()
+	rules := policies.FreezeMethods()
 	if len(rules) == 0 {
 		return nil
 	}
