@@ -51,13 +51,14 @@ func (wrapperResolver) Resolve(_ context.Context, raw string) (*secret.SecretVal
 	}
 }
 
-// TestProcess_Outcomes_ResolverErrorsClassifiedByOuterType pins #2670: a
+// TestProcess_Outcomes_ResolverErrorsKeepResolverAttribution pins #2670: a
 // resolver whose error is, or wraps, one of the walker's own error types with
-// its own text yields that walker type carrying only the field's outcome path
-// (a resolved-read cause withheld), with none of the resolver's text; and a
+// its own text still yields a *ResolutionFailedError naming the registry's
+// scheme, as every resolver failure does, never the walker type it returned;
+// its cause is the withheld category, with none of the resolver's text. A
 // missing secret's category names the registry's scheme, not the one in the
 // resolver's error.
-func TestProcess_Outcomes_ResolverErrorsClassifiedByOuterType(t *testing.T) {
+func TestProcess_Outcomes_ResolverErrorsKeepResolverAttribution(t *testing.T) {
 	type config struct {
 		Unresolvable *secret.SecretValue
 		Unwritable   string
@@ -80,21 +81,24 @@ func TestProcess_Outcomes_ResolverErrorsClassifiedByOuterType(t *testing.T) {
 	if len(result.Outcomes) != 4 {
 		t.Fatalf("Outcomes = %+v, want 4", result.Outcomes)
 	}
-	var unresolvable *secret.UnresolvableTargetError
-	if o := result.Outcomes[0]; o.State != secret.ReferenceFailed || !errors.As(o.Err, &unresolvable) || unresolvable.Path != "Unresolvable" {
-		t.Errorf("Outcomes[0] = %#v, want *UnresolvableTargetError carrying only its path", o.Err)
+	for i, o := range result.Outcomes[:3] {
+		var rfe *secret.ResolutionFailedError
+		if o.State != secret.ReferenceFailed || !errors.As(o.Err, &rfe) || rfe.Scheme != "wrapper" || rfe.Raw != "" {
+			t.Errorf("Outcomes[%d] (%s) = %#v, want a wrapper *ResolutionFailedError without reference", i, o.Path, o.Err)
+			continue
+		}
+		var unresolvable *secret.UnresolvableTargetError
+		var unwritable *secret.UnwritableTargetError
+		var readErr *secret.ResolvedReadError
+		if errors.As(o.Err, &unresolvable) || errors.As(o.Err, &unwritable) || errors.As(o.Err, &readErr) {
+			t.Errorf("Outcomes[%d] (%s) = %#v, want the resolver's walker-typed error withheld", i, o.Path, o.Err)
+		}
 	}
-	var unwritable *secret.UnwritableTargetError
-	if o := result.Outcomes[1]; o.State != secret.ReferenceFailed || !errors.As(o.Err, &unwritable) || unwritable.Path != "Unwritable" {
-		t.Errorf("Outcomes[1] = %#v, want *UnwritableTargetError carrying only its path", o.Err)
-	}
-	var readErr *secret.ResolvedReadError
-	if o := result.Outcomes[2]; o.State != secret.ReferenceFailed || !errors.As(o.Err, &readErr) || readErr.Path != "Read" {
-		t.Errorf("Outcomes[2] = %#v, want *ResolvedReadError for Read", o.Err)
-	}
-	var rfe *secret.ResolutionFailedError
-	if o := result.Outcomes[3]; o.State != secret.ReferenceFailed || !errors.As(o.Err, &rfe) || rfe.Scheme != "wrapper" || rfe.Raw != "" {
-		t.Errorf("Outcomes[3] = %#v, want a wrapper *ResolutionFailedError without reference", o.Err)
+	for i, e := range result.Errors[:3] {
+		var rfe *secret.ResolutionFailedError
+		if !errors.As(e, &rfe) || rfe.Scheme != "wrapper" {
+			t.Errorf("Errors[%d] = %v, want the registry's *ResolutionFailedError kept as raised", i, e)
+		}
 	}
 	for i, o := range result.Outcomes {
 		rendered := fmt.Sprintf("%+v %#v %s", o, o.Err, o.Err.Error())
@@ -105,8 +109,9 @@ func TestProcess_Outcomes_ResolverErrorsClassifiedByOuterType(t *testing.T) {
 			t.Errorf("Outcomes[%d] (%s) discloses resolver detail: %s", i, o.Path, rendered)
 		}
 	}
+	var rfe *secret.ResolutionFailedError
 	var missing *secret.SecretNotFoundError
-	if o := result.Outcomes[3]; o.Path != "Missing" || !errors.As(o.Err, &missing) || missing.Scheme != "wrapper" || missing.Name != "" {
+	if o := result.Outcomes[3]; o.Path != "Missing" || !errors.As(o.Err, &rfe) || rfe.Scheme != "wrapper" || !errors.As(o.Err, &missing) || missing.Scheme != "wrapper" || missing.Name != "" {
 		t.Errorf("Outcomes[3] = %+v, want Missing with a SecretNotFoundError naming the registry's scheme", o)
 	}
 }
