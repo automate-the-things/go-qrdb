@@ -258,7 +258,6 @@ func TestPebbleStateMachine_StrictCreateOverNonStrictBuildAfterReopen(t *testing
 	}
 }
 
-
 // TestPebbleStateMachine_StrictCreateWithoutUniqueChecksUniqueBuild proves
 // the first strict create over a unique index a create without UniqueStrict
 // built decides from the retained definition, not the command's Unique: a
