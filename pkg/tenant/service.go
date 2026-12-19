@@ -2511,7 +2511,7 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// this init's terms: an init the registry would refuse below writes no
 	// marker and claims no first statement binding the barrier to a key it
 	// was never keyed with.
-	if err := s.requireUninitialized(tenantID); err != nil {
+	if err := s.requireUninitialized(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	if err := s.claimInit(ctx, info, initOpts.statement, strategyID, initOpts.keyRef); err != nil {
@@ -3097,12 +3097,32 @@ func (s *TenantService) failedOwnerAnswer(ctx context.Context, tenantID string, 
 
 // requireUninitialized refuses an owner init of tenantID once this node's
 // registered barrier for it is initialized, with the
-// seal.ErrAlreadyInitialized the registry answers such an init. A barrier
-// not registered here has no key on this node to contradict.
-func (s *TenantService) requireUninitialized(tenantID string) error {
+// seal.ErrAlreadyInitialized the registry answers such an init. The
+// barrier's own root key record decides, not its initialization metadata: a
+// cold barrier whose metadata is missing or unreadable reports no
+// initialization time, but its root key still refuses the init, and this
+// check refuses it before a marker or a statement names the init's terms. A
+// failure to read the record refuses the init. A barrier not registered here
+// has no key on this node to contradict. The caller holds tenantID's init
+// lock.
+func (s *TenantService) requireUninitialized(ctx context.Context, tenantID string) error {
+	refused := &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
 	st, err := s.registry.TenantStatus(tenantID)
+	if errors.Is(err, seal.ErrTenantNotFound) {
+		return nil
+	}
 	if err == nil && !st.InitializedAt.IsZero() {
-		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
+		return refused
+	}
+	persisted, err := s.registry.TenantRootKeyPersisted(ctx, tenantID)
+	if errors.Is(err, seal.ErrTenantNotFound) {
+		return nil
+	}
+	if err != nil {
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+	}
+	if persisted {
+		return refused
 	}
 	return nil
 }
