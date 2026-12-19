@@ -139,6 +139,17 @@ type PebbleStateMachine struct {
 	// index takes the mark from its catalog record.
 	indexKeyOrderRecord map[string]bool
 
+	// indexUniqueStrict marks, by index name, each unique value-ordered text
+	// index the last create carrying protocol.IndexCreateOptions.UniqueStrict
+	// built: that create refused duplicates, so the index holds an entry for
+	// every record in its scope. A revised create without the flag skips a
+	// duplicate its backfill meets, so the first strict create over an
+	// unmarked index of its definition and encoding checks the records and
+	// rebuilds it, refusing on a duplicate, rather than adopting it. Any other
+	// rebuild clears the mark. A restored index takes the mark from its
+	// catalog record.
+	indexUniqueStrict map[string]bool
+
 	// batchBound holds, by index name, the indexes a create bound to the
 	// running Update's apply batch (indexbatch.Bind), with the store-bound
 	// instance each is returned to when the Update commits; a failed Update
@@ -189,6 +200,7 @@ func NewPebbleStateMachine(opts *pebble.Options) *PebbleStateMachine {
 		indexConfigs:    make(map[string]index.IndexConfig),
 
 		indexKeyOrderRecord: make(map[string]bool),
+		indexUniqueStrict:   make(map[string]bool),
 	}
 	s.updateHandlers = s.buildUpdateHandlers()
 	return s
@@ -2720,7 +2732,15 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		// marked; a revised create over a marked index of its definition and
 		// encoding changes nothing.
 		adopt := revised && defined && opts.KeyOrder && !opts.Numeric && !s.indexKeyOrderRecord[name]
-		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
+		// The first strict create over a unique index a create without
+		// UniqueStrict built -- whose backfill skipped any duplicate it met,
+		// before the feature activated or before a restart -- does not adopt
+		// it: it rebuilds it as an upgrade does, so the duplicate check below
+		// reads the records and refuses on a duplicate, leaving the index as
+		// it was, and a rebuild records and marks the index strict.
+		tighten := revised && defined && opts.KeyOrder && !opts.Numeric && opts.Unique && opts.UniqueStrict &&
+			(definition.Unique || definition.Type == index.IndexTypeUnique) && !s.indexUniqueStrict[name]
+		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
 			return sm.Result{Value: 1}, nil, nil
 		}
 		if sameDefinition {
@@ -2845,6 +2865,11 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		s.indexKeyOrderRecord[name] = true
 	} else {
 		delete(s.indexKeyOrderRecord, name)
+	}
+	if ordered && opts.Unique && opts.UniqueStrict {
+		s.indexUniqueStrict[name] = true
+	} else {
+		delete(s.indexUniqueStrict, name)
 	}
 
 	// A value-ordered text create of the revised form (opts.KeyOrder with
@@ -3000,6 +3025,7 @@ type priorIndex struct {
 	valueType      index.IndexValueType
 	cfg            index.IndexConfig
 	keyOrderRecord bool
+	uniqueStrict   bool
 }
 
 // forgetIndex removes the index named name and its per-name state from
@@ -3012,6 +3038,7 @@ func (s *PebbleStateMachine) forgetIndex(name string) {
 	delete(s.indexValueTypes, name)
 	delete(s.indexConfigs, name)
 	delete(s.indexKeyOrderRecord, name)
+	delete(s.indexUniqueStrict, name)
 }
 
 // bindIndex records that the index named name is served, for the rest of
@@ -3034,6 +3061,7 @@ func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index, e
 			valueType:      s.indexValueTypes[name],
 			cfg:            s.indexConfigs[name],
 			keyOrderRecord: s.indexKeyOrderRecord[name],
+			uniqueStrict:   s.indexUniqueStrict[name],
 		}
 	}
 	s.batchBound[name] = b
@@ -3169,6 +3197,9 @@ func (s *PebbleStateMachine) restorePriorIndex(name string, prior *priorIndex) {
 	if prior.keyOrderRecord {
 		s.indexKeyOrderRecord[name] = true
 	}
+	if prior.uniqueStrict {
+		s.indexUniqueStrict[name] = true
+	}
 }
 
 // deleteCatalogRecord removes the index-catalog record of the index named
@@ -3261,6 +3292,13 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 			s.indexKeyOrderRecord[d.name] = true
 		} else {
 			delete(s.indexKeyOrderRecord, d.name)
+		}
+		// A strict create recorded the flag with its definition
+		// (pebbleHandleIndexCreate).
+		if d.opts.KeyOrderRecord && d.opts.KeyOrder && d.opts.Unique && d.opts.UniqueStrict && valueType != index.IndexValueTypeNumeric {
+			s.indexUniqueStrict[d.name] = true
+		} else {
+			delete(s.indexUniqueStrict, d.name)
 		}
 	}
 	return nil
