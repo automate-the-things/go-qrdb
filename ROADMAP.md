@@ -215,6 +215,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [#2722](../../issues/2722), [docs/pq-cluster-pki/](docs/pq-cluster-pki/) — open
 - **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723), [docs/at-rest-algorithm-parameters/](docs/at-rest-algorithm-parameters/) — open
 - **tenant-dao-opener** — one go-qrdb call opens a DAO in a tenant's own store, resolved on every open, with its indexes registered once; consumers go-xkms and go-quicbaas — [#2732](../../issues/2732), [docs/secondary-indexes/](docs/secondary-indexes/) — open
+- **dao-entity-expiry** — a record saved through the DAO may carry an expiry time; go-qrdb hides and removes it once that time has passed — [#2742](../../issues/2742), [docs/leases/](docs/leases/) — open
 - **tenant-login-routing** — a tenant's login domains and hosts as one tenant attribute, each name owned by one tenant, resolved before authentication; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 
 ## Future
