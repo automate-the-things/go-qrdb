@@ -90,9 +90,9 @@ type barrierInitClaims struct {
 	// initDelivery brings this node's barrier up to its latest claimed
 	// statement on demand; see SetBarrierInitDelivery.
 	initDelivery atomic.Pointer[initDeliveryBox]
-	// initLocks holds one *sync.Mutex per tenant, serializing this node's
-	// inits of that tenant's barrier: the owner's call and the watcher's.
-	initLocks sync.Map
+	// initLocks serializes this node's inits of a tenant's barrier: the
+	// owner's call and the watcher's.
+	initLocks keyedLock
 	// signedInits holds the statements TenantBarrierInitBegin issued and
 	// TenantBarrierInitComplete has not yet redeemed.
 	signedInits signedInitBook
@@ -100,10 +100,46 @@ type barrierInitClaims struct {
 
 // lockInit takes tenantID's init lock and returns its release.
 func (c *barrierInitClaims) lockInit(tenantID string) func() {
-	v, _ := c.initLocks.LoadOrStore(tenantID, new(sync.Mutex))
-	mu := v.(*sync.Mutex) //nolint:errcheck // the map only ever holds *sync.Mutex
-	mu.Lock()
-	return mu.Unlock
+	return c.initLocks.lock(tenantID)
+}
+
+// keyedLock is one mutex per key, held in its map only while a holder or a
+// waiter needs it, so the keys it has seen (every retired tenant a
+// reconciliation inspects, say) cost nothing once released. The zero value
+// is ready to use.
+type keyedLock struct {
+	mu      sync.Mutex
+	entries map[string]*keyedLockEntry
+}
+
+type keyedLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes key's mutex and returns its release, which must be called once.
+func (k *keyedLock) lock(key string) func() {
+	k.mu.Lock()
+	if k.entries == nil {
+		k.entries = make(map[string]*keyedLockEntry)
+	}
+	e, ok := k.entries[key]
+	if !ok {
+		e = &keyedLockEntry{}
+		k.entries[key] = e
+	}
+	e.refs++
+	k.mu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		k.mu.Lock()
+		if e.refs--; e.refs == 0 {
+			delete(k.entries, key)
+		}
+		k.mu.Unlock()
+	}
 }
 
 // WithBarrierInitBook makes tenant barrier initialization claim the owner's
