@@ -300,10 +300,10 @@ func sanitizedKeyOutcome(err error) error {
 // class, and nil (nothing to encode) when an outer error decides the class.
 // Any other error is itself.
 func keyOutcomeEncoded(err error) error {
-	sanitized := sanitizedKeyOutcome(err)
-	if sanitized == err {
+	if outermostKeyError(err) == nil {
 		return err
 	}
+	sanitized := sanitizedKeyOutcome(err)
 	if Classify(err) != Classify(sanitized) {
 		return nil
 	}
