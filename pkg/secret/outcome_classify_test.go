@@ -127,9 +127,13 @@ func TestProcess_Outcomes_NaNMapKeyDoesNotPanic(t *testing.T) {
 	ref := vaultScheme + "nan"
 	cfg := &config{M: map[float64]string{math.NaN(): ref, 1: "plain"}}
 
-	result, err := secret.NewConfigProcessor(newVaultRegistry()).Process(context.Background(), cfg)
+	reg, rec := newRecordingVaultRegistry()
+	result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("Process: %v", err)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("Resolve calls = %v, want none: the NaN entry's reference is never fetched", rec.calls)
 	}
 	if len(result.Outcomes) != 1 {
 		t.Fatalf("Outcomes = %+v, want the NaN entry only", result.Outcomes)

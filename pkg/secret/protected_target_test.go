@@ -1121,9 +1121,13 @@ func TestProcess_UnwritableMapEntryDestroysResolvedSecret(t *testing.T) {
 				t.Fatalf("before Process: plaintext = %q, want %q", got, vaultPlaintext)
 			}
 
-			result, err := secret.NewConfigProcessor(newVaultRegistry()).Process(context.Background(), build(*resolved))
+			reg, rec := newRecordingVaultRegistry()
+			result, err := secret.NewConfigProcessor(reg).Process(context.Background(), build(*resolved))
 			if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
 				t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+			}
+			if len(rec.calls) != 0 {
+				t.Errorf("Resolve calls = %v, want none under the unwritable key", rec.calls)
 			}
 			var unwritable *secret.UnwritableTargetError
 			if len(result.Errors) != 1 || !errors.As(result.Errors[0], &unwritable) {
