@@ -2934,18 +2934,32 @@ func (s *TenantService) providerFailure(tenantID, barrier string, err error) err
 // the record holds a release for config itself, the request's own
 // configuration (nil when the statement it was made for is no longer
 // current), which is what the same call repeated on a barrier that release
-// opened or initialized answers; otherwise an unavailable provider, to be
-// asked again. None names more than the barrier. The init lock is held.
+// opened or initialized answers, while the barrier is still so; otherwise an
+// unavailable provider, to be asked again. None names more than the barrier. The init lock is held.
 func (s *TenantService) supersededAnswer(tenantID string, config *barrierKeyConfig, repeated error) error {
 	barrier := string(clusterseal.TenantBarrier(tenantID))
 	rec, ok := s.keyAttempts.record(tenantID)
 	switch {
 	case ok && rec.status.Outcome == string(seal.BarrierKeyRefused):
 		return &BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.BarrierKeyRefusedError{Barrier: barrier}}
-	case ok && rec.status.Outcome == string(seal.BarrierKeyReleased) && config != nil && rec.config == *config:
+	case ok && rec.status.Outcome == string(seal.BarrierKeyReleased) && config != nil && rec.config == *config &&
+		s.repeatedHolds(tenantID, repeated):
 		return repeated
 	}
 	return &BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: barrier}}
+}
+
+// repeatedHolds reports whether tenantID's barrier is in the state a
+// repeated request answering repeated finds: open for ErrAlreadyUnsealed,
+// initialized otherwise. A release is no proof the newer request finished:
+// it may have failed after it, or found the barrier initialized and left it
+// sealed, so the request whose work is still undone is asked again.
+func (s *TenantService) repeatedHolds(tenantID string, repeated error) bool {
+	st, err := s.registry.TenantStatus(tenantID)
+	if err != nil || st.InitializedAt.IsZero() {
+		return false
+	}
+	return !errors.Is(repeated, seal.ErrAlreadyUnsealed) || !st.Sealed
 }
 
 // keyUseFailure is what a request answers when the strategy its provider
