@@ -19,8 +19,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"maps"
 	"sort"
+	"strings"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
@@ -1780,6 +1783,24 @@ type pagingIndex interface {
 
 var _ pagingIndex = (*index.StoragePebbleIndex)(nil)
 
+// pageOverlapError refuses a page of the index name when another index in
+// indexes has entries in its key range: one name extends the other past a
+// colon. Index entries are stored under "idx:<name>:<term>:<key>", so the
+// entries of "a:b" lie in the range of "a", and an entry of "a" with the
+// value "b:x" has the very key of an entry of "a:b" with the value "x": no
+// page can tell them apart, so it refuses rather than return another index's
+// entries. It returns nil when no other index overlaps name.
+func pageOverlapError(name string, indexes ...iter.Seq[string]) error {
+	for _, names := range indexes {
+		for other := range names {
+			if other != name && (strings.HasPrefix(other, name+":") || strings.HasPrefix(name, other+":")) {
+				return &index.PageUnsupportedError{IndexName: name, Reason: fmt.Sprintf("its entries share a key range with index %q", other)}
+			}
+		}
+	}
+	return nil
+}
+
 // lookupIndexPage reads one page of an index: at most q.Limit+1 entries.
 func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error) {
 	if err := index.ValidatePageLimit(q.Limit); err != nil {
@@ -1797,6 +1818,9 @@ func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error
 	pager, ok := idx.(pagingIndex)
 	if !ok {
 		return nil, &index.PageUnsupportedError{IndexName: q.IndexName}
+	}
+	if err := pageOverlapError(q.IndexName, maps.Keys(e.indexes), maps.Keys(e.compoundIndexes)); err != nil {
+		return nil, err
 	}
 	return pager.Page(q.Start, q.End, q.After, q.Limit, IsSystemKey)
 }
