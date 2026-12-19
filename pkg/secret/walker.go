@@ -171,14 +171,10 @@ func (w walkPath) entry(key reflect.Value, ord int) walkPath {
 }
 
 // mapEntry is one key and its value, taken together from a map iteration, so a
-// value is never looked up again by a key that may not equal itself. tied
-// reports that the entry's key compares equal to another entry's key (see
-// sortedMapEntries), so its position rests on its value and it is never
-// written back.
+// value is never looked up again by a key that may not equal itself.
 type mapEntry struct {
-	key  reflect.Value
-	val  reflect.Value
-	tied bool
+	key reflect.Value
+	val reflect.Value
 }
 
 // sortedMapEntries returns the entries of map v in a deterministic order of
@@ -186,12 +182,6 @@ type mapEntry struct {
 // outcome path, is the same on every walk of the same map. Each value is the
 // one iterated with its key, so an entry whose key does not equal itself (a
 // NaN) keeps its value.
-//
-// Entries whose keys compare equal are marked tied: NaN keys with the same
-// bits, and distinct keys that differ only below the comparison's depth bound
-// (see compareShallow). Their order among themselves comes from their values,
-// so processMap never writes a tied entry back: its value, and with it its
-// position, stays what it was, and a reference in it fails as unwritable.
 func sortedMapEntries(v reflect.Value) []mapEntry {
 	entries := make([]mapEntry, 0, v.Len())
 	iter := v.MapRange()
@@ -199,30 +189,24 @@ func sortedMapEntries(v reflect.Value) []mapEntry {
 		entries = append(entries, mapEntry{key: iter.Key(), val: iter.Value()})
 	}
 	slices.SortStableFunc(entries, compareMapEntries)
-	for i := 1; i < len(entries); i++ {
-		if compareMapKeys(entries[i-1].key, entries[i].key) == 0 {
-			entries[i-1].tied = true
-			entries[i].tied = true
-		}
-	}
 	return entries
 }
 
 // compareMapEntries orders two entries of one map by their keys. Keys that
 // compare equal are NaNs with the same bits, which a map holds as distinct
-// entries, or distinct keys that differ only below the comparison's depth
-// bound; those entries are ordered by their values, compared the same shallow
-// way as keys (see compareShallow). Such an entry is tied and never written
-// back (see sortedMapEntries), and the shallow
-// comparison never follows a pointer, a slice, a map or any other reference
-// into what resolution fills in, so the order it gives is the same before and
-// after a walk. It never formats a value either, so a value that reaches
-// itself (a map holding itself) cannot recurse past the walk's depth guard.
+// entries; no two distinct reflexive keys compare equal (see compareMapKeys).
+// Entries under NaN keys are ordered by their values, compared the same
+// shallow way as keys (see compareShallow). Such an entry is never written
+// back (its key cannot find it again), and the shallow comparison never
+// follows a pointer, a slice, a map or any other reference into what
+// resolution fills in, so the order it gives is the same before and after a
+// walk. It never formats a value either, so a value that reaches itself (a
+// map holding itself) is compared by address and never recursed into.
 func compareMapEntries(a, b mapEntry) int {
 	if c := compareMapKeys(a.key, b.key); c != 0 {
 		return c
 	}
-	return compareShallow(a.val, b.val, 0)
+	return compareShallow(a.val, b.val)
 }
 
 // mapKeyIsReflexive reports whether map key k equals itself, so the entry can
@@ -256,22 +240,25 @@ func mapKeyIsReflexive(k reflect.Value) bool {
 // compareMapKeys orders two keys of one map: first by the key's dynamic type
 // (see compareTypes), then by compareSameTypeKeys. It never formats a key, so
 // two distinct keys that format alike (the int 1 and the string "1" of a
-// map[any], or two pointers to equal structs) still compare unequal. Only NaNs
-// with the same bits, and keys that differ only below the depth bound of
-// compareShallow, compare equal (see sortedMapEntries).
+// map[any], or two pointers to equal structs) still compare unequal, and it
+// compares the whole key, however deep, so two distinct keys that equal
+// themselves never compare equal. Only NaNs with the same bits do (see
+// compareMapEntries).
+//
+// The comparison terminates without a depth bound. A map key's type is
+// comparable, so it holds no map, slice or function, and the only kinds
+// through which a key can reach itself are pointers, channels and unsafe
+// pointers, which compareSameTypeKeys compares by address and never follows.
+// Structs, arrays and interfaces hold their contents by value, so recursing
+// through them descends a finite tree.
 func compareMapKeys(a, b reflect.Value) int {
-	return compareShallow(a, b, 0)
+	return compareShallow(a, b)
 }
 
 // compareShallow orders two values of one static type by their dynamic type
-// and then by compareSameTypeKeys. depth counts the interfaces descended
-// through; past maxWalkDepth the values are left equal, which truncates the
-// comparison without making it inconsistent. Map entries whose keys it leaves
-// equal are tied and never written back (see sortedMapEntries).
-func compareShallow(a, b reflect.Value, depth int) int {
-	if depth > maxWalkDepth {
-		return 0
-	}
+// and then by compareSameTypeKeys. It never follows a reference, so it
+// terminates on any value (see compareMapKeys).
+func compareShallow(a, b reflect.Value) int {
 	a, b = dynamicMapKey(a), dynamicMapKey(b)
 	if c := compareTypes(a, b); c != 0 {
 		return c
@@ -279,7 +266,7 @@ func compareShallow(a, b reflect.Value, depth int) int {
 	if !a.IsValid() {
 		return 0 // both are the nil interface
 	}
-	return compareSameTypeKeys(a, b, depth)
+	return compareSameTypeKeys(a, b)
 }
 
 // compareTypes orders the dynamic types of a and b: by package path and name
@@ -333,7 +320,7 @@ func mapKeyTypeName(k reflect.Value) string {
 // they hold, slices by their data address, length and capacity, interfaces by
 // compareShallow, and structs and arrays field by field and element by
 // element, unexported fields included. Key kinds are a subset of these.
-func compareSameTypeKeys(a, b reflect.Value, depth int) int {
+func compareSameTypeKeys(a, b reflect.Value) int {
 	switch a.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return cmp.Compare(a.Int(), b.Int())
@@ -367,16 +354,16 @@ func compareSameTypeKeys(a, b reflect.Value, depth int) int {
 		}
 		return cmp.Compare(a.Cap(), b.Cap())
 	case reflect.Interface:
-		return compareShallow(a, b, depth+1)
+		return compareShallow(a, b)
 	case reflect.Struct:
 		for i := 0; i < a.NumField(); i++ {
-			if c := compareSameTypeKeys(a.Field(i), b.Field(i), depth); c != 0 {
+			if c := compareSameTypeKeys(a.Field(i), b.Field(i)); c != 0 {
 				return c
 			}
 		}
 	case reflect.Array:
 		for i := 0; i < a.Len(); i++ {
-			if c := compareSameTypeKeys(a.Index(i), b.Index(i), depth); c != 0 {
+			if c := compareSameTypeKeys(a.Index(i), b.Index(i)); c != 0 {
 				return c
 			}
 		}
@@ -744,10 +731,7 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 	for ord, e := range sortedMapEntries(v) {
 		key, val := e.key, e.val
 		keyPath := path.entry(key, ord)
-		// A tied entry is ordered by its value, so writing that value back
-		// could move it on the next walk; it is left as it is, like an
-		// entry whose key cannot find it again.
-		writable := !e.tied && mapKeyIsReflexive(key)
+		writable := mapKeyIsReflexive(key)
 
 		switch val.Kind() {
 		case reflect.String:
