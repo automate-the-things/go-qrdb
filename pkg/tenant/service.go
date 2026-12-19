@@ -2460,7 +2460,7 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	resolved, attempt, err := s.resolveStrategy(ctx, tenantID, strategyID, initOpts.keyRef, 1)
 	defer s.keyAttempts.abandon(attempt)
 	if err != nil {
-		return nil, err
+		return nil, s.failedOwnerAnswer(ctx, tenantID, attempt, err)
 	}
 	strategy := resolved.Strategy
 
@@ -2506,6 +2506,13 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	if !s.keyAttempts.current(attempt) {
 		return nil, s.supersededAnswer(tenantID, attempt, &ownerConfig,
 			&BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized})
+	}
+	// A barrier this node already keyed is refused before anything names
+	// this init's terms: an init the registry would refuse below writes no
+	// marker and claims no first statement binding the barrier to a key it
+	// was never keyed with.
+	if err := s.requireUninitialized(tenantID); err != nil {
+		return nil, err
 	}
 	if err := s.claimInit(ctx, info, initOpts.statement, strategyID, initOpts.keyRef); err != nil {
 		return nil, err
@@ -3002,11 +3009,12 @@ func (s *TenantService) supersededAnswer(tenantID string, att *keyAttempt, state
 // statement that names no key reference, another one, or a later epoch not
 // yet asked about -- or no statement at all -- has no recorded outcome, so
 // none is reported (docs/SPEC.md, barrier-key-provider): a record kept from
-// an earlier configuration describes nothing the barrier runs. A
-// composition with no init book, or a book that cannot be read, leaves the
-// record as it is.
+// an earlier configuration describes nothing the barrier runs. Nor is one
+// reported while the statement cannot be read or verified: a record is
+// reported only once its strategy, reference and epoch verify. A
+// composition with no init book leaves the record as it is.
 func (s *TenantService) keyProviderStatus(ctx context.Context, tenantID string) *BarrierKeyProviderStatus {
-	if marked := s.keyRefMarkerStatus(ctx, tenantID); marked != nil {
+	if marked, decided := s.keyRefMarkerStatus(ctx, tenantID); decided {
 		return marked
 	}
 	rec, ok := s.keyAttempts.record(tenantID)
@@ -3014,8 +3022,10 @@ func (s *TenantService) keyProviderStatus(ctx context.Context, tenantID string) 
 		return nil
 	}
 	if s.initBook != nil {
+		// A statement that cannot be read or verified confirms nothing: the
+		// record is not reported until its configuration verifies again.
 		terms, found, err := s.initBook.TenantInit(ctx, tenantID)
-		if err == nil && (!found || rec.config != (barrierKeyConfig{strategy: terms.StrategyID, keyRef: terms.KeyRef, epoch: terms.Epoch})) {
+		if err != nil || !found || rec.config != (barrierKeyConfig{strategy: terms.StrategyID, keyRef: terms.KeyRef, epoch: terms.Epoch}) {
 			return nil
 		}
 	}
@@ -3064,6 +3074,35 @@ func (s *TenantService) liveTenant(ctx context.Context, tenantID string) error {
 			s.keyAttempts.forget(tenantID)
 		}
 		return err
+	}
+	return nil
+}
+
+// failedOwnerAnswer is what an owner init answers when resolving its
+// strategy failed with err. A provider that was asked (att is its attempt)
+// may have answered after the tenant was retired: under the init lock, where
+// retirement clears the provider record, a tenant found gone answers as
+// retired whatever the provider said -- a refusal or an outage included
+// (docs/plans/2697.md, R8). Otherwise err is the answer.
+func (s *TenantService) failedOwnerAnswer(ctx context.Context, tenantID string, att *keyAttempt, err error) error {
+	if att == nil {
+		return err
+	}
+	defer s.lockInit(tenantID)()
+	if liveErr := s.liveTenant(ctx, tenantID); liveErr != nil {
+		return liveErr
+	}
+	return err
+}
+
+// requireUninitialized refuses an owner init of tenantID once this node's
+// registered barrier for it is initialized, with the
+// seal.ErrAlreadyInitialized the registry answers such an init. A barrier
+// not registered here has no key on this node to contradict.
+func (s *TenantService) requireUninitialized(tenantID string) error {
+	st, err := s.registry.TenantStatus(tenantID)
+	if err == nil && !st.InitializedAt.IsZero() {
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
 	}
 	return nil
 }
