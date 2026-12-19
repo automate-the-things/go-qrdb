@@ -73,6 +73,21 @@ func rateLimitKey(identity *auth.Identity, perm permission.Permission) string {
 //
 // Callers must have already established that identity is non-nil; authorize
 // -- the only caller -- does so before invoking this method.
+// rateLimitIdentity returns identity with its tenant normalized, as every
+// rate-limit bucket is keyed: authorize charges the buckets and audits a
+// refusal with it, so the refusal and its audit record name one tenant, and
+// an empty tenant is the system tenant in both (#2632). identity is copied,
+// never modified, and returned as is when its tenant is already normalized.
+func rateLimitIdentity(identity *auth.Identity) *auth.Identity {
+	tenantID := tenantid.Normalize(identity.TenantID)
+	if tenantID == identity.TenantID {
+		return identity
+	}
+	normalized := *identity
+	normalized.TenantID = tenantID
+	return &normalized
+}
+
 func (m *AuthMiddleware) checkRateLimit(identity *auth.Identity, perm permission.Permission) error {
 	if m.limiter == nil || m.limits == nil {
 		return nil
@@ -85,7 +100,7 @@ func (m *AuthMiddleware) checkRateLimit(identity *auth.Identity, perm permission
 		return &RateLimitedError{
 			Permission: perm,
 			Subject:    identity.Subject,
-			TenantID:   identity.TenantID,
+			TenantID:   tenantid.Normalize(identity.TenantID),
 			RetryAfter: retryAfter,
 		}
 	}

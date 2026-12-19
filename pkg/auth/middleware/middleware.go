@@ -1102,8 +1102,11 @@ func (m *AuthMiddleware) authorize(ctx context.Context, identity *auth.Identity,
 			}
 			return err
 		}
-		if err := m.checkRateLimits(ctx, identity, perm); err != nil {
-			if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
+		// The buckets are charged, and a refusal audited, under the
+		// normalized tenant the refusal names.
+		limited := rateLimitIdentity(identity)
+		if err := m.checkRateLimits(ctx, limited, perm); err != nil {
+			if auditErr := m.auditDecision(ctx, limited, perm, err); auditErr != nil {
 				return auditErr
 			}
 			return err
