@@ -203,10 +203,48 @@ func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, stateme
 		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
 	}
 	// The key-reference marker is written before the statement is claimed,
-	// and one an unclaimed init left binds this init to its terms.
-	if err := s.markKeyRef(ctx, info.ID, strategyID, keyRef); err != nil {
+	// and one an unclaimed init left binds this init to its terms. A
+	// statement the book already holds for other terms refuses the init
+	// before the marker is written, and a marker this init wrote is removed
+	// again when the claim refuses the statement (malformed, untrusted or
+	// in conflict): a rejected init binds the tenant to nothing, while a
+	// crash between the write and the claim still leaves its terms bound.
+	if keyRef != "" {
+		if err := s.requireNoOtherTerms(ctx, info.ID, strategyID, keyRef); err != nil {
+			return err
+		}
+	}
+	wrote, err := s.markKeyRef(ctx, info.ID, strategyID, keyRef)
+	if err != nil {
 		return err
 	}
+	if err := s.claimStatement(ctx, info, statement, strategyID, keyRef); err != nil {
+		if wrote {
+			return s.unmarkRejected(ctx, info.ID, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// requireNoOtherTerms refuses an init of tenantID when the book already holds
+// a statement naming other terms than an epoch-1 strategyID and keyRef, or
+// cannot be read; no statement passes.
+func (s *TenantService) requireNoOtherTerms(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error {
+	if err := s.requireFirstInitTerms(ctx, tenantID, strategyID, keyRef); err != nil {
+		var missing *InitStatementMissingError
+		if errors.As(err, &missing) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// claimStatement is claimInit's claim, once the marker is settled: statement
+// is claimed as info's epoch-1 statement for strategyID and keyRef; with no
+// statement, a non-Raft tenant whose book holds none needs none.
+func (s *TenantService) claimStatement(ctx context.Context, info *TenantInfo, statement []byte, strategyID seal.StrategyID, keyRef string) error {
 	if len(statement) == 0 {
 		if info.IsolationType == IsolationRaft {
 			return &InitStatementRequiredError{TenantID: info.ID}
@@ -266,6 +304,24 @@ func (s *TenantService) requireDurableKeyRef(tenantID string, statement []byte, 
 		return nil
 	}
 	return &InitStatementRequiredError{TenantID: tenantID}
+}
+
+// requireStatedKeyRef refuses a referenced self-init of tenantID unless the
+// book holds a verified statement this node can read: no book is
+// *InitStatementRequiredError, no statement *InitStatementMissingError, and a
+// book that cannot be read refuses it as well.
+func (s *TenantService) requireStatedKeyRef(ctx context.Context, tenantID string) error {
+	if s.initBook == nil {
+		return &InitStatementRequiredError{TenantID: tenantID}
+	}
+	_, found, err := s.initBook.TenantInit(ctx, tenantID)
+	switch {
+	case err != nil:
+		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
+	case !found:
+		return &InitStatementMissingError{TenantID: tenantID}
+	}
+	return nil
 }
 
 // PlatformInitSigner signs, with this node's own key and certificate, the
@@ -445,6 +501,14 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	if strategyID == seal.StrategyShamir {
 		return nil
 	}
+	// A key reference is keyed only from a statement this node can read
+	// again: without one the next unseal could never resolve the barrier,
+	// so the provider is not asked (as claimInit refuses an owner init).
+	if keyRef != "" {
+		if err := s.requireStatedKeyRef(ctx, tenantID); err != nil {
+			return err
+		}
+	}
 	info, err := s.GetTenant(ctx, tenantID)
 	if err != nil {
 		return err
@@ -458,6 +522,13 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	// barrier's init lock, and one a newer attempt has superseded initializes
 	// nothing.
 	defer s.lockInit(tenantID)()
+	// Retirement clears the provider record under this lock: a tenant
+	// retired while its provider was asked is answered as retired, before
+	// any superseded answer, and registered nothing.
+	if liveErr := s.liveTenant(ctx, tenantID); liveErr != nil {
+		s.keyAttempts.abandon(attempt)
+		return liveErr
+	}
 	config := barrierKeyConfig{strategy: strategyID, keyRef: keyRef, epoch: epoch}
 	stated, names, readErr := s.statementNames(ctx, tenantID, config, attempt)
 	switch {
@@ -481,15 +552,10 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	if resolved.Credential != seal.CredentialNone {
 		return nil
 	}
-	// Retirement clears the provider record under this lock: a tenant
-	// retired while its provider was asked is registered nothing.
-	if err := s.liveTenant(ctx, tenantID); err != nil {
-		return err
-	}
 	// This node applies the claimed statement: its key-reference marker is
 	// written before the key is made, under the lock retirement removes it
 	// under, and a failed write keys nothing.
-	if err := s.markKeyRef(ctx, tenantID, strategyID, keyRef); err != nil {
+	if _, err := s.markKeyRef(ctx, tenantID, strategyID, keyRef); err != nil {
 		return err
 	}
 
@@ -535,6 +601,11 @@ func (s *TenantService) TenantBarrierArmShamir(ctx context.Context, tenantID str
 		return err
 	}
 	defer s.lockInit(tenantID)()
+	// A barrier marked for a key reference is never armed for holder
+	// shares, and a marker that cannot be read arms nothing.
+	if err := s.matchKeyRefMarker(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
+		return err
+	}
 	if err := s.registry.ArmTenantShamir(ctx, tenantID, roster, check); err != nil {
 		return &BarrierError{TenantID: tenantID, Op: "arm", Err: err}
 	}
@@ -597,13 +668,25 @@ func (s *TenantService) RegisterTenantShell(ctx context.Context, tenantID string
 func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, creds seal.Credentials) error {
 	// A barrier keyed under a reference whose statement is lost or differs
 	// stays sealed on every branch below, never opens as a statementless one.
-	if err := s.requireMarkedStatement(ctx, info.ID); err != nil {
+	// The statement the marker is checked against is the one dispatched on:
+	// it is read once.
+	marker, marked, err := s.keyRefMarker(ctx, info.ID)
+	if err != nil {
 		return err
 	}
-	if s.initBook == nil {
+	var terms BarrierInitTerms
+	var found bool
+	switch {
+	case marked:
+		terms, found, err = s.markedStatement(ctx, info.ID, marker)
+		if err != nil {
+			return err
+		}
+	case s.initBook == nil:
 		return s.unsealRegistered(ctx, info.ID, creds)
+	default:
+		terms, found, err = s.initBook.TenantInit(ctx, info.ID)
 	}
-	terms, found, err := s.initBook.TenantInit(ctx, info.ID)
 	if err == nil && found {
 		// A stored statement naming a built-in strategy with a key reference
 		// is refused before any strategy is tried: no built-in honors one.
@@ -614,6 +697,9 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
 	case !found && info.IsolationType == IsolationRaft:
 		return &InitStatementMissingError{TenantID: info.ID}
+	case marked:
+		// A marked barrier opens only through its provider, with the terms
+		// its marker validated: no registered-strategy fallback below.
 	case !found, terms.StrategyID == seal.StrategyShamir, s.migratedOffNone(info.ID, terms.StrategyID):
 		return s.unsealRegistered(ctx, info.ID, creds)
 	case terms.StrategyID == seal.StrategySystemBarrier:

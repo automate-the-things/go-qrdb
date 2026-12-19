@@ -28,9 +28,9 @@ import (
 )
 
 // markerFaultStore answers getErr, putErr or deleteErr for every
-// key-reference marker key, and passes every other key to the memory store.
+// key-reference marker key, and passes every other key to the node's store.
 type markerFaultStore struct {
-	*seal.MemoryBackend
+	seal.StorageBackend
 	getErr, putErr, deleteErr error
 }
 
@@ -38,32 +38,31 @@ func (s *markerFaultStore) Get(ctx context.Context, key string) ([]byte, error) 
 	if strings.HasPrefix(key, barrierKeyRefMarkerPrefix) && s.getErr != nil {
 		return nil, s.getErr
 	}
-	return s.MemoryBackend.Get(ctx, key)
+	return s.StorageBackend.Get(ctx, key)
 }
 
 func (s *markerFaultStore) Put(ctx context.Context, key string, data []byte) error {
 	if strings.HasPrefix(key, barrierKeyRefMarkerPrefix) && s.putErr != nil {
 		return s.putErr
 	}
-	return s.MemoryBackend.Put(ctx, key, data)
+	return s.StorageBackend.Put(ctx, key, data)
 }
 
 func (s *markerFaultStore) Delete(ctx context.Context, key string) error {
 	if strings.HasPrefix(key, barrierKeyRefMarkerPrefix) && s.deleteErr != nil {
 		return s.deleteErr
 	}
-	return s.MemoryBackend.Delete(ctx, key)
+	return s.StorageBackend.Delete(ctx, key)
 }
 
 var errMarkerStore = errors.New("marker store down")
 
-// faultMarkerStore puts a markerFaultStore in front of svc's memory store.
+// faultMarkerStore puts a markerFaultStore in front of the node-local store
+// svc keeps its markers in.
 func faultMarkerStore(t *testing.T, svc *TenantService) *markerFaultStore {
 	t.Helper()
-	mem, ok := svc.store.(*seal.MemoryBackend)
-	require.True(t, ok, "the service's store is %T", svc.store)
-	store := &markerFaultStore{MemoryBackend: mem}
-	svc.store = store
+	store := &markerFaultStore{StorageBackend: svc.keyRefMarkers}
+	svc.keyRefMarkers = store
 	return store
 }
 
@@ -92,7 +91,7 @@ func putMarker(t *testing.T, svc *TenantService, tenantID string, marker barrier
 	t.Helper()
 	data, err := json.Marshal(marker)
 	require.NoError(t, err)
-	require.NoError(t, svc.store.Put(context.Background(), barrierKeyRefMarkerKey(tenantID), data))
+	require.NoError(t, svc.keyRefMarkers.Put(context.Background(), barrierKeyRefMarkerKey(tenantID), data))
 }
 
 func markerStatus(t *testing.T, svc *TenantService) *BarrierKeyProviderStatus {
@@ -110,15 +109,19 @@ func providerRequests(p *recordingKeyProvider) int {
 
 // TestTenantBarrierInit_KeyRefMarkerWritten: an init with a key reference
 // leaves its marker, holding the strategy and the reference as JSON, under a
-// prefix ListTenants never scans.
+// prefix ListTenants never scans, in the node's own system store (the
+// registry's system barrier) and never in the tenant metadata store, which a
+// cluster replicates.
 func TestTenantBarrierInit_KeyRefMarkerWritten(t *testing.T) {
 	svc, book, _ := newMarkerService(t)
 	require.NoError(t, initWithKeyRef(svc, providerUnsealKeyRef))
 	require.Len(t, book.claimed(), 1)
 
-	data, err := svc.store.Get(context.Background(), "__sys:tenants-barrier-key-ref/acme")
+	data, err := svc.registry.SystemBarrier().Get(context.Background(), "__sys:tenants-barrier-key-ref/acme")
 	require.NoError(t, err)
 	require.JSONEq(t, `{"strategy_id":"test-kms","key_ref":"kms://owner-key"}`, string(data))
+	_, err = svc.store.Get(context.Background(), "__sys:tenants-barrier-key-ref/acme")
+	require.ErrorIs(t, err, seal.ErrSecretNotFound, "the marker is not in replicated tenant metadata")
 
 	tenants, err := svc.ListTenants(context.Background())
 	require.NoError(t, err)
@@ -228,7 +231,7 @@ func TestTenantBarrierUnseal_KeyRefMarkerUnreadableStaysSealed(t *testing.T) {
 	for name, fault := range map[string]func(t *testing.T, svc *TenantService){
 		"read-fails": func(t *testing.T, svc *TenantService) { faultMarkerStore(t, svc).getErr = errMarkerStore },
 		"undecodable": func(t *testing.T, svc *TenantService) {
-			require.NoError(t, svc.store.Put(context.Background(), barrierKeyRefMarkerKey("acme"), []byte("{")))
+			require.NoError(t, svc.keyRefMarkers.Put(context.Background(), barrierKeyRefMarkerKey("acme"), []byte("{")))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
