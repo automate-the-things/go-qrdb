@@ -1570,8 +1570,10 @@ var ceremonyRules = []rule{
 	// request may succeed. The outermost outcome in the chain is the answer,
 	// as seal.BarrierKeyOutcomeOf reads it: an outage wrapping a refusal is
 	// an outage. A cause the outcome wraps never answers for it, whatever
-	// row the cause matches first (keyOutcomeOverCause): an outage wrapping
-	// seal.ErrInvalidCredentials is an outage, not PermissionDenied.
+	// row the cause matches first (Classify passes over such a row): an
+	// outage wrapping seal.ErrInvalidCredentials is an outage, not
+	// PermissionDenied, and an index compensation failure whose cause is an
+	// outage wrapping seal.ErrSealed is DataLoss.
 	keyOutcome(),
 	// A key reference nothing on this node can honor (a built-in strategy,
 	// the default provider, a strategy that takes a credential): the request
@@ -1971,12 +1973,16 @@ var authSamples = []error{
 	&rbac.ResolveError{Err: &tenant.StoreError{Op: "get", Err: context.DeadlineExceeded}},
 }
 
+// keyOutcomeRow names the key provider outcome row; Classify never passes
+// over it for matching inside the outcome.
+const keyOutcomeRow = "key provider outcome"
+
 // keyOutcome is the row for a key provider's outcome: the outermost
 // outcome in err's chain decides, so an outage wrapping a refusal is
 // Unavailable and a refusal wrapping an outage PermissionDenied.
 func keyOutcome() rule {
 	return rule{
-		name: "key provider outcome",
+		name: keyOutcomeRow,
 		classify: func(err error) (Class, bool) {
 			var none Class
 			switch outcome, _ := seal.BarrierKeyOutcomeOf(err); outcome {
@@ -1991,31 +1997,13 @@ func keyOutcome() rule {
 	}
 }
 
-// keyOutcomeOverCause answers the class of the outermost key provider outcome
-// in err when r, the first rule to classify err, matched only inside that
-// outcome: the provider wraps its own diagnostic cause, and a cause with a
-// class of its own (an outage wrapping seal.ErrInvalidCredentials) must not
-// answer for the outcome. An error that wraps the outcome from outside
-// (*user.IndexCompensationError) still decides: r does not match the
-// outcome's own chain.
-func keyOutcomeOverCause(err error, r rule) (Class, bool) {
-	k := outermostKeyError(err)
-	if k == nil {
-		return Unclassified, false
-	}
-	if _, inside := r.classify(k); !inside {
-		return Unclassified, false
-	}
-	return keyOutcome().classify(k)
-}
-
 // outermostKeyError is the error in err's chain that seal.BarrierKeyOutcomeOf
 // reads the outcome from, or nil when the chain carries none.
 func outermostKeyError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if is, ok := err.(interface{ Is(error) bool }); ok && (is.Is(seal.ErrBarrierKeyRefused) || is.Is(seal.ErrBarrierKeyUnavailable)) {
+	if keyErrorAt(err) {
 		return err
 	}
 	if u, ok := err.(interface{ Unwrap() []error }); ok {
@@ -2026,12 +2014,39 @@ func outermostKeyError(err error) error {
 		}
 		return nil
 	}
-	if next := errors.Unwrap(err); next != nil {
-		return outermostKeyError(next)
+	return outermostKeyError(errors.Unwrap(err))
+}
+
+// keyErrorAt reports whether err carries a key provider outcome at its own
+// level of a chain, as seal.BarrierKeyOutcomeOf reads it: a typed outcome, a
+// sentinel, or an error whose own Is method reports a sentinel that nothing it
+// wraps carries. A wrapper whose Is delegates to its cause (a
+// *errors.QRDBError around an outage that wraps a refusal) matches only
+// through the cause, so the walk goes on to the cause.
+func keyErrorAt(err error) bool {
+	switch err.(type) {
+	case *seal.BarrierKeyRefusedError, *seal.BarrierKeyUnavailableError:
+		return true
 	}
-	// A leaf with no Is method matches a sentinel only by being it.
-	if errors.Is(err, seal.ErrBarrierKeyRefused) || errors.Is(err, seal.ErrBarrierKeyUnavailable) {
-		return err
+	for _, sentinel := range []error{seal.ErrBarrierKeyUnavailable, seal.ErrBarrierKeyRefused} {
+		if errors.Is(err, sentinel) && !wrapsKeySentinel(err, sentinel) {
+			return true
+		}
 	}
-	return nil
+	return false
+}
+
+// wrapsKeySentinel reports whether something err wraps carries sentinel.
+func wrapsKeySentinel(err, sentinel error) bool {
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		return errors.Is(u.Unwrap(), sentinel)
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			if errors.Is(e, sentinel) {
+				return true
+			}
+		}
+	}
+	return false
 }

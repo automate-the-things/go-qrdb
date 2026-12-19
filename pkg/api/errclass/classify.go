@@ -189,13 +189,23 @@ func Classify(err error) Class {
 	if err == nil {
 		return Unclassified
 	}
+	// A key provider's outcome wraps its own diagnostic cause, and that cause
+	// never answers for the outcome: a row that matches err only because it
+	// matches the outcome (an outage wrapping seal.ErrSealed) is passed over,
+	// so the next row that matches -- an error that wraps the outcome from
+	// outside, or the key provider outcome row itself -- decides.
+	k := outermostKeyError(err)
 	for _, r := range rules {
-		if c, ok := r.classify(err); ok {
-			if k, under := keyOutcomeOverCause(err, r); under {
-				return k
-			}
-			return c
+		c, ok := r.classify(err)
+		if !ok {
+			continue
 		}
+		if k != nil && r.name != keyOutcomeRow {
+			if _, inside := r.classify(k); inside {
+				continue
+			}
+		}
+		return c
 	}
 	return Unclassified
 }
