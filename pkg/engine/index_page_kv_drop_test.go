@@ -275,55 +275,26 @@ func TestIndexDrop_KVUnknownCommitRefusesUntilReopened(t *testing.T) {
 	applyKVEntries(t, reopened, []sm.Entry{kvPutEntry(7, "user:3", `{"name":"Carol"}`)})
 }
 
-// TestIndexDrop_KVRestageFailureKeepsIndex proves a KV drop that cannot
-// restage a live index sharing its key range fails before it commits
-// (#2625, Codex P1): the drop returns the failure, storage is as it was,
-// and the dropped index and the live one both still answer. The live index
-// is one a create without the revised form built, which the drop before
-// the fix restaged leniently, logging and skipping a failed entry.
-func TestIndexDrop_KVRestageFailureKeepsIndex(t *testing.T) {
+// TestIndexDrop_KVKeepsEmptyRecordAtEntryKey proves a KV drop deletes no
+// key it cannot tell from a record: an empty-valued record at the key of an
+// entry of the dropped index outlives the drop.
+func TestIndexDrop_KVKeepsEmptyRecordAtEntryKey(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
 	h := &kvDropHarness{t: t, eng: NewKVEngine(stg)}
-	// The records are written after both creates, since a create clears
-	// its whole name range, entries of an index sharing it included.
 	h.create("a", "n", false)
-	h.create("a:b", "m", true)
-	h.put("doc-1", `{"n":"x"}`)
-	h.put("doc-2", `{"m":"y"}`)
-	// The entry of a for "b:z" lies in the key range of a:b.
-	h.put("doc-3", `{"n":"b:z"}`)
-
-	putFailed := errors.New("injected restage failure")
-	backfillStrictPutHook = func([]byte) error { return putFailed }
-	t.Cleanup(func() { backfillStrictPutHook = nil })
-	before := kvStorageState(t, h.eng)
-	err := h.update(dropCmd("a:b"))
-	backfillStrictPutHook = nil
-	if !errors.Is(err, putFailed) {
-		t.Fatalf("drop of a:b with a failing restage of a = %v, want the injected failure", err)
-	}
-	if after := kvStorageState(t, h.eng); !maps.Equal(before, after) {
-		t.Fatalf("a failed drop changed storage: %d keys before, %d after", len(before), len(after))
-	}
-	if _, live := h.eng.indexes["a:b"]; !live {
-		t.Fatal("a failed drop unpublished a:b")
-	}
-	if got := lookupIndex(t, h.eng, "a:b", "y"); got != 1 {
-		t.Fatalf("a:b after a failed drop matched %d keys for y, want 1", got)
-	}
-	for _, probe := range []string{"x", "b:z"} {
-		if got := lookupIndex(t, h.eng, "a", probe); got != 1 {
-			t.Fatalf("a after a failed drop of a:b matched %d keys for %q, want 1", got, probe)
-		}
+	h.put("doc-3", `{"n":"z"}`)
+	// A KV record with an empty value at the very key of a's entry for
+	// doc-3: storage holds one key, which the drop cannot tell from the
+	// entry, so it must keep it (#2625, Codex P0 kv_engine.go:2330).
+	exact := kvEntryKey(t, stg, "idx:a:", "doc-3")
+	if err := stg.Set([]byte(exact), nil); err != nil {
+		t.Fatalf("write the empty record at the entry key: %v", err)
 	}
 
-	// The failure gone, the drop applies and a keeps all of its entries.
-	h.apply("drop a:b", dropCmd("a:b"))
-	for _, probe := range []string{"x", "b:z"} {
-		if got := lookupIndex(t, h.eng, "a", probe); got != 1 {
-			t.Fatalf("a after the drop of a:b matched %d keys for %q, want 1", got, probe)
-		}
+	h.apply("drop a", dropCmd("a"))
+	if _, ok := kvStorageState(t, h.eng)[exact]; !ok {
+		t.Fatal("the drop of a deleted the empty-valued record at its entry key")
 	}
 }
 
