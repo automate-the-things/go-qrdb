@@ -302,10 +302,10 @@ func outermostKeyOutcome(err error) (BarrierKeyOutcome, bool) {
 // its wrapped chain also carries is left for the walk to find where it is.
 // pkg/api/errclass reads a chain's outermost outcome the same way.
 func keyOutcomeAt(err error) (BarrierKeyOutcome, bool) {
-	switch err.(type) {
-	case *BarrierKeyRefusedError:
+	switch {
+	case isLeafOf[*BarrierKeyRefusedError](err):
 		return BarrierKeyRefused, true
-	case *BarrierKeyUnavailableError:
+	case isLeafOf[*BarrierKeyUnavailableError](err):
 		return BarrierKeyUnavailable, true
 	}
 	// errors.Is matches err itself (the sentinel, or err's own Is method)
@@ -323,10 +323,10 @@ func keyOutcomeAt(err error) (BarrierKeyOutcome, bool) {
 // wrapsSentinel reports whether an error err wraps (not err itself) is, or
 // wraps, sentinel.
 func wrapsSentinel(err, sentinel error) bool {
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
+	if u, ok := err.(interface{ Unwrap() error }); ok {
 		return errors.Is(u.Unwrap(), sentinel)
-	case interface{ Unwrap() []error }:
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, e := range u.Unwrap() {
 			if errors.Is(e, sentinel) {
 				return true
@@ -334,6 +334,14 @@ func wrapsSentinel(err, sentinel error) bool {
 		}
 	}
 	return false
+}
+
+// isLeafOf reports whether err is itself a T, not merely something that wraps
+// one: errors.As returns the first T in err's chain, which is err only when
+// err is a T.
+func isLeafOf[T error](err error) bool {
+	var leaf T
+	return errors.As(err, &leaf) && any(leaf) == any(err)
 }
 
 // ErrUnprotectedStrategy is what errors.Is finds in an

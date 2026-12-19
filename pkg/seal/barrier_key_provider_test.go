@@ -180,9 +180,9 @@ func TestBarrierKeyOutcomeOf(t *testing.T) {
 		// A wrapper whose Is delegates to its cause (as *errors.QRDBError's
 		// does) is no outcome by itself: the outage it wraps decides, not the
 		// refusal that outage's diagnostic cause is.
-		{"delegating wrapper of an outage wrapping a refusal", &delegatingWrapper{err: &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: ErrBarrierKeyRefused}}, BarrierKeyUnavailable, true},
-		{"delegating wrapper of a refusal wrapping an outage", &delegatingWrapper{err: &selfRefusal{cause: ErrBarrierKeyUnavailable}}, BarrierKeyRefused, true},
-		{"own Is with an outage cause", &selfRefusal{cause: &BarrierKeyUnavailableError{Barrier: "tenant/a"}}, BarrierKeyRefused, true},
+		{"delegating wrapper of an outage wrapping a refusal", &delegatingError{err: &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: ErrBarrierKeyRefused}}, BarrierKeyUnavailable, true},
+		{"delegating wrapper of a refusal wrapping an outage", &delegatingError{err: &selfRefusalError{cause: ErrBarrierKeyUnavailable}}, BarrierKeyRefused, true},
+		{"own Is with an outage cause", &selfRefusalError{cause: &BarrierKeyUnavailableError{Barrier: "tenant/a"}}, BarrierKeyRefused, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -193,21 +193,21 @@ func TestBarrierKeyOutcomeOf(t *testing.T) {
 	}
 }
 
-// delegatingWrapper wraps err and, like *errors.QRDBError, answers Is with
+// delegatingError wraps err and, like *errors.QRDBError, answers Is with
 // errors.Is on what it wraps.
-type delegatingWrapper struct{ err error }
+type delegatingError struct{ err error }
 
-func (w *delegatingWrapper) Error() string        { return "wrapped: " + w.err.Error() }
-func (w *delegatingWrapper) Unwrap() error        { return w.err }
-func (w *delegatingWrapper) Is(target error) bool { return errors.Is(w.err, target) }
+func (w *delegatingError) Error() string        { return "wrapped: " + w.err.Error() }
+func (w *delegatingError) Unwrap() error        { return w.err }
+func (w *delegatingError) Is(target error) bool { return errors.Is(w.err, target) }
 
-// selfRefusal is a provider's own refusal type: its Is names
+// selfRefusalError is a provider's own refusal type: its Is names
 // ErrBarrierKeyRefused, and it wraps a diagnostic cause.
-type selfRefusal struct{ cause error }
+type selfRefusalError struct{ cause error }
 
-func (e *selfRefusal) Error() string        { return "policy refused" }
-func (e *selfRefusal) Unwrap() error        { return e.cause }
-func (e *selfRefusal) Is(target error) bool { return target == ErrBarrierKeyRefused }
+func (e *selfRefusalError) Error() string        { return "policy refused" }
+func (e *selfRefusalError) Unwrap() error        { return e.cause }
+func (e *selfRefusalError) Is(target error) bool { return target == ErrBarrierKeyRefused }
 
 // TestBarrierKeyErrors_Text keeps a provider's refusal reason, and the
 // failure behind an outage, out of the error text (docs/plans/2697.md, R3);
