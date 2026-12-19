@@ -108,7 +108,6 @@ func TestMethodRule_PublicRefusalNamesSystemTenant(t *testing.T) {
 	}
 }
 
-
 // TestRateLimit_EmptyTenantRefusalAuditsSystemTenant: an authenticated caller
 // whose identity carries an empty tenant, refused by a method rule or by a
 // permission rule, is told the system tenant refused it, and the audit
