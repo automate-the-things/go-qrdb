@@ -2748,11 +2748,18 @@ func (s *TenantService) completeTenantShamir(ctx context.Context, info *TenantIn
 			if err := s.initBook.ClaimTenantShamirInit(ctx, tenantID, prepared, initOpts.statement); err != nil {
 				return nil, err
 			}
+			if err := s.requireFirstInitTerms(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
+				return nil, err
+			}
 			s.logger.Info("tenant barrier init statement claimed",
 				slog.String("tenant_id", tenantID),
 				slog.String("strategy", string(seal.StrategyShamir)))
 		case info.IsolationType == IsolationRaft:
 			return nil, &InitStatementRequiredError{TenantID: tenantID}
+		default:
+			if err := s.requireNoInitStatement(ctx, tenantID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := tb.Barrier().CompleteShamir(ctx, prepared.Roster, prepared.UnsealKeyCheck); err != nil {

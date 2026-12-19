@@ -153,3 +153,41 @@ func TestTenantBarrierUnseal_RegisteredStrategyRefusalSanitized(t *testing.T) {
 	require.Empty(t, refused.Reason, "the provider's reason stays on the node")
 	require.False(t, strings.Contains(err.Error(), reason))
 }
+
+// TestTenantBarrierInit_ShamirCompletionKeepsTheCurrentStatement: a prepared
+// split never keys a barrier whose book names another configuration, whether
+// the echo carries no statement or replays the first Shamir statement after a
+// later epoch was signed.
+func TestTenantBarrierInit_ShamirCompletionKeepsTheCurrentStatement(t *testing.T) {
+	referenced := BarrierInitTerms{StrategyID: keyStatusStrategy, KeyRef: providerUnsealKeyRef, Epoch: 1}
+	for name, c := range map[string]struct {
+		current   BarrierInitTerms
+		statement bool
+		check     func(t *testing.T, err error)
+	}{
+		"no statement under a referenced statement": {referenced, false, func(t *testing.T, err error) {
+			var required *InitStatementRequiredError
+			require.ErrorAs(t, err, &required)
+		}},
+		"replayed statement under a later epoch": {BarrierInitTerms{StrategyID: keyStatusStrategy, KeyRef: providerUnsealKeyRef, Epoch: 2}, true, func(t *testing.T, err error) {
+			require.ErrorIs(t, err, seal.ErrAlreadyInitialized)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			book := &bookDouble{}
+			svc, ctx := newShamirClaimService(t, book, "acme")
+			p := prepareShamir(t, svc, ctx, "acme")
+			book.mu.Lock()
+			book.recorded = map[string]BarrierInitTerms{"acme": c.current}
+			book.mu.Unlock()
+
+			opts := []TenantBarrierInitOption{WithPreparedShamir(p.Roster, p.UnsealKeyCheck)}
+			if c.statement {
+				opts = append(opts, WithInitStatement(shamirStatement(p)))
+			}
+			_, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 2, 2, seal.StrategyShamir, nil, opts...)
+			c.check(t, err)
+			require.False(t, initialized(t, svc, "acme"), "the split keyed a barrier another statement governs")
+		})
+	}
+}

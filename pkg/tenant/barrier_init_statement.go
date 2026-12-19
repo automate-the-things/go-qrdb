@@ -170,37 +170,48 @@ func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, stateme
 		if info.IsolationType == IsolationRaft {
 			return &InitStatementRequiredError{TenantID: info.ID}
 		}
-		// A legacy statementless init is allowed only while the book
-		// confirms the barrier has no statement: one a statement governs is
-		// initialized by that statement's terms alone (docs/SPEC.md,
-		// barrier-key-provider).
-		_, found, err := s.initBook.TenantInit(ctx, info.ID)
-		if err != nil {
-			return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
-		}
-		if found {
-			return &InitStatementRequiredError{TenantID: info.ID}
-		}
-		return nil
+		return s.requireNoInitStatement(ctx, info.ID)
 	}
 	if err := s.initBook.ClaimTenantInit(ctx, info.ID, strategyID, keyRef, statement); err != nil {
 		return err
 	}
-	// The book accepts a replay of the barrier's first statement even once a
-	// later epoch is signed: the current terms are read again, and an init
-	// whose terms they no longer are initializes nothing.
-	terms, found, err := s.initBook.TenantInit(ctx, info.ID)
-	switch {
-	case err != nil:
-		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
-	case !found:
-		return &InitStatementMissingError{TenantID: info.ID}
-	case terms.Epoch != 1 || terms.StrategyID != strategyID || terms.KeyRef != keyRef:
-		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: seal.ErrAlreadyInitialized}
+	if err := s.requireFirstInitTerms(ctx, info.ID, strategyID, keyRef); err != nil {
+		return err
 	}
 	s.logger.Info("tenant barrier init statement claimed",
 		slog.String("tenant_id", info.ID),
 		slog.String("strategy", string(strategyID)))
+	return nil
+}
+
+// requireNoInitStatement allows a legacy statementless init only while the
+// book confirms the barrier has no statement: one a statement governs is
+// initialized by that statement's terms alone (docs/SPEC.md,
+// barrier-key-provider).
+func (s *TenantService) requireNoInitStatement(ctx context.Context, tenantID string) error {
+	_, found, err := s.initBook.TenantInit(ctx, tenantID)
+	if err != nil {
+		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
+	}
+	if found {
+		return &InitStatementRequiredError{TenantID: tenantID}
+	}
+	return nil
+}
+
+// requireFirstInitTerms reads the current terms again after a claim. The book
+// accepts a replay of the barrier's first statement even once a later epoch
+// is signed, and an init whose terms they no longer are initializes nothing.
+func (s *TenantService) requireFirstInitTerms(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error {
+	terms, found, err := s.initBook.TenantInit(ctx, tenantID)
+	switch {
+	case err != nil:
+		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
+	case !found:
+		return &InitStatementMissingError{TenantID: tenantID}
+	case terms.Epoch != 1 || terms.StrategyID != strategyID || terms.KeyRef != keyRef:
+		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: seal.ErrAlreadyInitialized}
+	}
 	return nil
 }
 
