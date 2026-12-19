@@ -499,7 +499,11 @@ type TenantBarrierStatus struct {
 // that goes to the node's log only.
 type BarrierKeyProviderStatus struct {
 	// Outcome is a seal.BarrierKeyOutcome: "released", "refused" or
-	// "unavailable".
+	// "unavailable". Two more say the barrier's key-reference marker keeps
+	// it sealed without the provider being asked: "statement-missing" (the
+	// stored init statement is gone or names other terms) and
+	// "marker-unreadable" (the marker cannot be read); AttemptedAt is then
+	// when the status read it.
 	Outcome string `json:"outcome"`
 
 	// Custody is who can release the key (seal.Custody) as the provider
@@ -2745,6 +2749,9 @@ func (s *TenantService) completeTenantShamir(ctx context.Context, info *TenantIn
 	if s.initBook != nil {
 		switch {
 		case len(initOpts.statement) > 0:
+			if err := s.markKeyRef(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
+				return nil, err
+			}
 			if err := s.initBook.ClaimTenantShamirInit(ctx, tenantID, prepared, initOpts.statement); err != nil {
 				return nil, err
 			}
@@ -2822,6 +2829,11 @@ func (s *TenantService) resolveStrategy(ctx context.Context, tenantID string, id
 		StrategyID: id,
 		KeyRef:     keyRef,
 		Epoch:      epoch,
+	}
+	// A key-reference marker that names other terms, or cannot be read,
+	// refuses the request before any provider is asked.
+	if err := s.matchKeyRefMarker(ctx, tenantID, id, keyRef); err != nil {
+		return seal.BarrierKeyStrategy{}, nil, err
 	}
 	// A built-in strategy is bound to no key reference: one named with a
 	// reference is refused before any provider is asked.
@@ -2956,6 +2968,9 @@ func (s *TenantService) supersededAnswer(tenantID string, config *barrierKeyConf
 // referenced configuration describes nothing the barrier runs. A book that
 // cannot be read leaves the record as it is.
 func (s *TenantService) keyProviderStatus(ctx context.Context, tenantID string) *BarrierKeyProviderStatus {
+	if marked := s.keyRefMarkerStatus(ctx, tenantID); marked != nil {
+		return marked
+	}
 	st := s.keyAttempts.status(tenantID)
 	if st == nil || s.initBook == nil {
 		return st

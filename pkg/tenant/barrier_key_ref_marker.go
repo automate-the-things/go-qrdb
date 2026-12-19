@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package tenant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+)
+
+// ---------------------------------------------------------------------------
+// The key-reference marker (plan 2574 slice 1).
+//
+// A barrier's key reference lives only in its init statement, so a barrier
+// whose statement is lost would, after a restart, read as a statementless
+// barrier with no reference and fall back to the statementless path. The
+// marker records, outside the statement, that the barrier was keyed under a
+// reference: it is written in this node's system store before the owner's
+// statement is claimed (claimInit) and before this node keys a barrier from
+// a claimed statement (TenantBarrierSelfInit), and only the tenant's
+// retirement (reconcileRetired) removes it. Every resolve of the barrier
+// reads it first, and a marker the stored statement does not match keeps the
+// barrier sealed.
+// ---------------------------------------------------------------------------
+
+// barrierKeyRefMarkerPrefix is the key prefix of the key-reference markers.
+// Like tombstonePrefix it is a SIBLING of metadataPrefix, so ListTenants'
+// "__sys:tenants/" scan never returns a marker, and it lives under "__sys:"
+// so user-facing KV list and scan never see one.
+const barrierKeyRefMarkerPrefix = "__sys:tenants-barrier-key-ref/"
+
+// The status outcomes a key-reference marker reports in place of a provider
+// outcome (BarrierKeyProviderStatus.Outcome): the barrier stays sealed
+// without the provider being asked.
+const (
+	// keyRefStatementMissing: the marker names a reference the stored init
+	// statement does not (or there is no stored statement).
+	keyRefStatementMissing = "statement-missing"
+	// keyRefMarkerUnreadable: the marker cannot be read or decoded.
+	keyRefMarkerUnreadable = "marker-unreadable"
+)
+
+// errKeyRefMarkerUndecodable is a marker record that is present but does not
+// decode to a strategy and a reference.
+var errKeyRefMarkerUndecodable = errors.New("tenant: barrier key-reference marker cannot be decoded")
+
+// barrierKeyRefMarker is the marker's record: the strategy and the key
+// reference the barrier was keyed under.
+type barrierKeyRefMarker struct {
+	StrategyID seal.StrategyID `json:"strategy_id"`
+	KeyRef     string          `json:"key_ref"`
+}
+
+func barrierKeyRefMarkerKey(tenantID string) string {
+	return barrierKeyRefMarkerPrefix + tenantID
+}
+
+// keyRefMarker reads tenantID's marker. found is false when there is none. A
+// record that cannot be read or decoded is an error: the caller keeps the
+// barrier sealed.
+func (s *TenantService) keyRefMarker(ctx context.Context, tenantID string) (marker barrierKeyRefMarker, found bool, err error) {
+	data, err := s.store.Get(ctx, barrierKeyRefMarkerKey(tenantID))
+	switch {
+	case isAbsent(err):
+		return barrierKeyRefMarker{}, false, nil
+	case err != nil:
+		return barrierKeyRefMarker{}, false,
+			&BarrierError{TenantID: tenantID, Op: "key-ref marker", Err: newStoreError("key-ref-marker-get", err)}
+	}
+	if err := json.Unmarshal(data, &marker); err != nil || marker.StrategyID == "" || marker.KeyRef == "" {
+		return barrierKeyRefMarker{}, false,
+			&BarrierError{TenantID: tenantID, Op: "key-ref marker", Err: errKeyRefMarkerUndecodable}
+	}
+	return marker, true, nil
+}
+
+// markKeyRef is an init's marker step, taken before anything is claimed or
+// keyed. A marker already present must name strategyID and keyRef: one left
+// by an init that never claimed its statement binds every later init of the
+// tenant to the same terms, and any other is refused as a statement with
+// other terms is. With no marker, a nonempty keyRef is written; a failed
+// write refuses the init.
+func (s *TenantService) markKeyRef(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error {
+	marker, found, err := s.keyRefMarker(ctx, tenantID)
+	switch {
+	case err != nil:
+		return err
+	case found && (marker.StrategyID != strategyID || marker.KeyRef != keyRef):
+		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: seal.ErrAlreadyInitialized}
+	case found, keyRef == "":
+		return nil
+	}
+	data, err := json.Marshal(barrierKeyRefMarker{StrategyID: strategyID, KeyRef: keyRef})
+	if err != nil {
+		return &BarrierError{TenantID: tenantID, Op: "key-ref marker", Err: err}
+	}
+	if err := s.store.Put(ctx, barrierKeyRefMarkerKey(tenantID), data); err != nil {
+		return &BarrierError{TenantID: tenantID, Op: "key-ref marker", Err: newStoreError("key-ref-marker-put", err)}
+	}
+	return nil
+}
+
+// matchKeyRefMarker is resolveStrategy's check: a request whose strategy or
+// reference differs from tenantID's marker is *InitStatementMissingError,
+// and a marker that cannot be read refuses it too. No marker passes.
+func (s *TenantService) matchKeyRefMarker(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error {
+	marker, found, err := s.keyRefMarker(ctx, tenantID)
+	switch {
+	case err != nil:
+		return err
+	case found && (marker.StrategyID != strategyID || marker.KeyRef != keyRef):
+		return &InitStatementMissingError{TenantID: tenantID}
+	}
+	return nil
+}
+
+// requireMarkedStatement is the check of every resolve of a keyed barrier
+// (unsealBarrier, TenantBarrierSelfInit): with a marker, the stored init
+// statement must exist and name the marker's strategy and reference, or the
+// barrier stays sealed with *InitStatementMissingError. A marker that cannot
+// be read keeps it sealed as well. No marker passes.
+func (s *TenantService) requireMarkedStatement(ctx context.Context, tenantID string) error {
+	marker, found, err := s.keyRefMarker(ctx, tenantID)
+	if err != nil || !found {
+		return err
+	}
+	if s.initBook == nil {
+		return &InitStatementMissingError{TenantID: tenantID}
+	}
+	terms, stored, err := s.initBook.TenantInit(ctx, tenantID)
+	switch {
+	case err != nil:
+		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
+	case !stored || terms.StrategyID != marker.StrategyID || terms.KeyRef != marker.KeyRef:
+		return &InitStatementMissingError{TenantID: tenantID}
+	}
+	return nil
+}
+
+// removeKeyRefMarker deletes tenantID's marker; an absent marker is removed.
+func (s *TenantService) removeKeyRefMarker(ctx context.Context, tenantID string) error {
+	if err := s.store.Delete(ctx, barrierKeyRefMarkerKey(tenantID)); err != nil && !isAbsent(err) {
+		return newStoreError("key-ref-marker-delete", err)
+	}
+	return nil
+}
+
+// keyRefMarkerStatus is what status reports for a barrier its marker keeps
+// sealed: keyRefMarkerUnreadable, or keyRefStatementMissing when the stored
+// statement does not match the marker. Nil when the marker keeps nothing
+// sealed (or the statement cannot be read, which the resolve reports).
+func (s *TenantService) keyRefMarkerStatus(ctx context.Context, tenantID string) *BarrierKeyProviderStatus {
+	err := s.requireMarkedStatement(ctx, tenantID)
+	var missing *InitStatementMissingError
+	var berr *BarrierError
+	switch {
+	case errors.As(err, &missing):
+		return &BarrierKeyProviderStatus{Outcome: keyRefStatementMissing, AttemptedAt: time.Now().UTC().Truncate(time.Second)}
+	case errors.As(err, &berr) && berr.Op == "key-ref marker":
+		return &BarrierKeyProviderStatus{Outcome: keyRefMarkerUnreadable, AttemptedAt: time.Now().UTC().Truncate(time.Second)}
+	}
+	return nil
+}

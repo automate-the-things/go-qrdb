@@ -447,6 +447,12 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 	// neither a directory nor a registry entry yet -- is invalidated before
 	// any return, so its late answer records and registers nothing.
 	s.keyAttempts.forget(id)
+	// Its key-reference marker goes with it, under the lock a self-init
+	// writes one under, before anything lets the id be reused.
+	if err := s.removeKeyRefMarker(ctx, id); err != nil {
+		unlockInit()
+		return fail("key-ref-marker", "", err), nil
+	}
 	unlockInit()
 
 	candidates, err := s.dataRootCandidates(ctx, id)
