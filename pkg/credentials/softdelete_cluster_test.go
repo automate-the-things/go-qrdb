@@ -103,7 +103,6 @@ func TestReplicatedCluster_SecretLifecycle(t *testing.T) {
 	}
 }
 
-
 // raftTenantHomes serves one node's replica of the tenant home shard as
 // every tenant's home store.
 type raftTenantHomes struct{ kv kvstore.KVStore }
