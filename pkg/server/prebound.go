@@ -18,10 +18,14 @@ import (
 	"errors"
 	"io"
 	"net"
+	"reflect"
 	"sync"
 	"time"
 
 	"golang.org/x/net/ipv4"
+
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 )
 
 // Pre-bound sockets (WithRESTListener, WithRESTPacketConn, WithGRPCListener,
@@ -313,10 +317,169 @@ func (o *serverOptions) preboundSockets() []io.Closer {
 
 // closePreboundSockets really closes every pre-bound socket. Start calls it
 // when it refuses to serve, so a socket the caller handed over is not leaked.
+// A later Start on this Server refuses rather than serve them
+// (refuseClosedPreboundSockets).
 func (s *Server) closePreboundSockets() {
-	for _, c := range s.opts.preboundSockets() {
+	sockets := s.opts.preboundSockets()
+	if len(sockets) > 0 {
+		s.preboundClosed.Store(true)
+	}
+	for _, c := range sockets {
 		_ = c.Close()
 	}
+}
+
+// refuseClosedPreboundSockets refuses a Start once a failed Start on this
+// Server closed its pre-bound sockets (closePreboundSockets): serving them
+// again would report success on a socket nothing can reach, as a listener
+// that accepts in the background (MCP) never sees the closed socket's error
+// at start (#2632). The refusal names the first such socket in start order.
+func (s *Server) refuseClosedPreboundSockets() error {
+	if !s.preboundClosed.Load() {
+		return nil
+	}
+	protocol := "mcp"
+	switch {
+	case s.opts.restListener != nil:
+		protocol = "rest"
+	case s.opts.restPacketConn != nil:
+		protocol = "http3"
+	case s.opts.grpcListener != nil:
+		protocol = "grpc"
+	case s.opts.quicPacketConn != nil:
+		protocol = "quic"
+	}
+	return &PreboundSocketError{Protocol: protocol, Reason: "an earlier Start that failed closed it"}
+}
+
+// closedListener boxes the listener noteClosedMCPListener records, so it can
+// be published atomically.
+type closedListener struct {
+	ln net.Listener
+}
+
+// noteClosedMCPListener records the listener srv, an MCP server this Server
+// just stopped, refused before it started or failed to start, was handed
+// through mcpapi.WithListener. The MCP server owns that listener from its
+// Start on and closed it in Stop, in its method-rule refusal or in its failed
+// Start: when the embedder
+// supplied it through WithMCPServerOptions, every later Start on this Server
+// would hand the same closed listener to its MCP server, which accepts in the
+// background and so would report success on it (#2632). A listener this
+// Server wrapped itself (WithMCPListener) is a new wrapper on every Start,
+// so recording it refuses nothing; closePreboundSockets guards that socket.
+func (s *Server) noteClosedMCPListener(srv *mcpapi.Server) {
+	if ln := mcpstart.PreboundListener(srv); ln != nil {
+		s.mcpClosedListener.Store(&closedListener{ln: ln})
+	}
+}
+
+// refuseClosedMCPListener refuses srv, an MCP server buildMCP built and has
+// not started, when the listener it was handed is one an MCP server this
+// Server stopped has closed (noteClosedMCPListener), the way
+// refuseClosedPreboundSockets refuses a closed top-level socket.
+func (s *Server) refuseClosedMCPListener(srv *mcpapi.Server) error {
+	closed := s.mcpClosedListener.Load()
+	if closed == nil {
+		return nil
+	}
+	if ln := mcpstart.PreboundListener(srv); ln != nil && sameListener(ln, closed.ln) {
+		return &PreboundSocketError{Protocol: "mcp", Reason: "an MCP server this server stopped closed it"}
+	}
+	return nil
+}
+
+// maxListenerUnwrap bounds how many wrappers listenerIdentity looks through,
+// so a wrapper that holds itself cannot loop it.
+const maxListenerUnwrap = 32
+
+// listenerType is the type of net.Listener.
+var listenerType = reflect.TypeFor[net.Listener]()
+
+// listenerID identifies the socket a listener holds: the dynamic type and
+// address of the innermost pointer-shaped listener listenerIdentity reached.
+type listenerID struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
+// sameListener reports whether a and b may be the same listener, so that a
+// Start refuses b when a is a listener an MCP server of this Server closed
+// (#2640 review). It never compares them with == (interface equality panics
+// on a dynamic type that is not comparable, and WithListener accepts any
+// net.Listener) nor with reflect.DeepEqual (which tells two copies of one
+// value wrapper apart when the wrapper holds a func). It compares them at
+// the ownership boundary instead: the socket each one wraps
+// (listenerIdentity), so a value wrapper matches every copy of itself and
+// the listener it wraps, and nothing around another socket. When the socket
+// of either cannot be established, two listeners of the same dynamic type
+// are conservatively taken to be the same one.
+func sameListener(a, b net.Listener) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ia, okA := listenerIdentity(a)
+	ib, okB := listenerIdentity(b)
+	if okA && okB {
+		return ia == ib
+	}
+	return reflect.TypeOf(a) == reflect.TypeOf(b)
+}
+
+// listenerIdentity returns the identity of the socket ln holds: the innermost
+// pointer-shaped listener reached by looking through every wrapper that
+// holds exactly one listener (a struct, or a pointer to one, with a single
+// field whose type is a net.Listener, an embedded net.Listener among them).
+// ok is false when ln holds no pointer-shaped listener it can reach.
+func listenerIdentity(ln net.Listener) (id listenerID, ok bool) {
+	v := reflect.ValueOf(ln)
+	for range maxListenerUnwrap {
+		switch v.Kind() {
+		case reflect.Interface:
+			if v.IsNil() {
+				return id, ok
+			}
+			v = v.Elem()
+		case reflect.Pointer:
+			if v.IsNil() {
+				return id, ok
+			}
+			id, ok = listenerID{typ: v.Type(), ptr: v.Pointer()}, true
+			if v.Elem().Kind() != reflect.Struct {
+				return id, ok
+			}
+			v = v.Elem()
+		case reflect.Chan, reflect.Map, reflect.UnsafePointer:
+			if v.IsNil() {
+				return id, ok
+			}
+			return listenerID{typ: v.Type(), ptr: v.Pointer()}, true
+		case reflect.Struct:
+			inner, found := soleListenerField(v)
+			if !found {
+				return id, ok
+			}
+			v = inner
+		default:
+			return id, ok
+		}
+	}
+	return id, ok
+}
+
+// soleListenerField returns the one field of the struct v whose type is a
+// net.Listener, and false when v has none or more than one: a wrapper of
+// several listeners has no single socket to stand for.
+func soleListenerField(v reflect.Value) (reflect.Value, bool) {
+	var field reflect.Value
+	found := 0
+	for i := range v.NumField() {
+		if v.Type().Field(i).Type.Implements(listenerType) {
+			field = v.Field(i)
+			found++
+		}
+	}
+	return field, found == 1
 }
 
 // checkPreboundSockets refuses a pre-bound socket for a protocol this Server
