@@ -197,6 +197,13 @@ type Server struct {
 	// atomically: MCPAddr reads it from any goroutine, during Stop or a
 	// failed Start's rollback included (#2632).
 	mcpSrv atomic.Pointer[mcpapi.Server]
+	// mcpMu reserves the MCP lifecycle: startMCP binds and publishes mcpSrv
+	// under it only while none is published, and stopMCP and rollbackMCP
+	// clear and stop it under it. So one Server serves one MCP server at a
+	// time -- a second Start on port 0 cannot bind a second one that Stop
+	// would never reach -- and no Start binds a server a running Stop
+	// misses (#2640 review).
+	mcpMu sync.Mutex
 	// mcpClosedListeners is every listener an MCP server this Server stopped
 	// was handed through WithMCPServerOptions(mcpapi.WithListener(ln)): that
 	// server owned it and closed it in Stop, in its method-rule refusal
@@ -2049,9 +2056,13 @@ func (s *Server) Start() error {
 	if err := s.start(); err != nil {
 		// A server that refuses to serve does not hand its pre-bound
 		// sockets back half-used: they are closed, as a caller that gave
-		// them up would otherwise leak them.
-		s.closePreboundSockets()
-		s.closeClientLimiter()
+		// them up would otherwise leak them. Not when the refusal is that
+		// an earlier Start's MCP server still serves: it serves on them,
+		// and admits through the client limiter (#2640 review).
+		if !errors.Is(err, errMCPServing) {
+			s.closePreboundSockets()
+			s.closeClientLimiter()
+		}
 		return err
 	}
 	return nil
@@ -2169,7 +2180,7 @@ func (s *Server) start() error {
 	// unauthenticated surface.
 	if s.config.Protocols.MySQL && startMySQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startMySQLFn(s); err != nil {
-			s.stopMCP()
+			s.rollbackMCP(mcpBuilt)
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2181,7 +2192,7 @@ func (s *Server) start() error {
 	if s.config.Protocols.PostgreSQL && startPgSQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startPgSQLFn(s); err != nil {
 			s.stopMySQL()
-			s.stopMCP()
+			s.rollbackMCP(mcpBuilt)
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2197,7 +2208,7 @@ func (s *Server) start() error {
 		s.stopModules()
 		s.stopPgSQL()
 		s.stopMySQL()
-		s.stopMCP()
+		s.rollbackMCP(mcpBuilt)
 		s.stopUnix()
 		s.stopQUIC()
 		s.stopGRPC()
@@ -3618,6 +3629,15 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 // once its listener is bound, publishes it as mcpSrv: MCPAddr reports the
 // bound address from then on, never the configured one before it.
 func (s *Server) startMCP(srv *mcpapi.Server) error {
+	// The lifecycle is reserved before the listener binds: while an earlier
+	// Start's MCP server is published this one is refused before it binds,
+	// and the listener it was handed -- that server's, when they share it --
+	// stays open. A Stop reaches the one server that serves (#2640 review).
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if s.mcpSrv.Load() != nil {
+		return &mcpapi.StartError{Addr: srv.Addr(), Err: errMCPServing}
+	}
 	if err := srv.Start(); err != nil {
 		// Every Start failure of an MCP server handed a listener closes it
 		// (a weak WithTLS, a bad public tool, no TLS): one supplied through
@@ -3662,11 +3682,33 @@ func (s *Server) stopUnix() {
 	}
 }
 
+// errMCPServing is why startMCP refuses a Start while an MCP server an
+// earlier Start of this Server bound still serves (#2640 review).
+var errMCPServing = errors.New("an MCP server an earlier Start of this server bound is still serving")
+
 // stopMCP stops the MCP server if it was started.
 func (s *Server) stopMCP() {
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
 	// The stopped server is no longer published: MCPAddr reports no address
-	// once its listener is closed, after a rollback as after Stop (#2632).
+	// once its listener is closed (#2632).
 	if srv := s.mcpSrv.Swap(nil); srv != nil {
+		srv.Stop()
+		s.noteClosedMCPListener(srv)
+	}
+}
+
+// rollbackMCP stops srv, the MCP server one Start bound, when a later step of
+// that Start fails; MCPAddr then reports no address (#2632). srv is nil when
+// that Start enabled no MCP, and no longer published when a Stop already
+// stopped it; either way there is nothing to stop.
+func (s *Server) rollbackMCP(srv *mcpapi.Server) {
+	if srv == nil {
+		return
+	}
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if s.mcpSrv.CompareAndSwap(srv, nil) {
 		srv.Stop()
 		s.noteClosedMCPListener(srv)
 	}

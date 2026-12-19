@@ -117,3 +117,107 @@ func TestStart_RetryRefusesEveryClosedMCPOptionListener(t *testing.T) {
 		t.Fatalf("MCPAddr after the refused third Start = %q, want \"\"", addr)
 	}
 }
+
+// requireRefused fails the test while anything still accepts on addr.
+func requireRefused(t *testing.T, what, addr string) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatalf("%s %s still accepts after Stop: its MCP server leaked", what, addr)
+	}
+}
+
+// TestStart_SecondStartRefusedWhileMCPServes: a second Start on an MCP-only
+// server whose first Start serves MCP -- on port 0, where a second bind would
+// succeed, or on a WithMCPListener socket -- one after the other or racing,
+// fails at the MCP step with *mcp.StartError before it binds, as a second
+// Start on a fixed MCP port does. The first Start's MCP server keeps serving
+// and its socket stays open, and Stop then closes the one listener that was
+// bound: no second MCP server is left that Stop never reaches (#2640 review).
+func TestStart_SecondStartRefusedWhileMCPServes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prebound bool
+	}{{"port 0", false}, {"WithMCPListener", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+			cfg.MCP.Port = 0
+			opts := []ServerOption{WithCeremonyCA(testServerCA)}
+			var mcpLn net.Listener
+			if tc.prebound {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatalf("listen: %v", err)
+				}
+				t.Cleanup(func() { _ = ln.Close() })
+				mcpLn = ln
+				opts = append(opts, WithMCPListener(ln))
+			}
+			srv := New(cfg, newMockKVService(), &mockAdminService{}, opts...)
+			if err := srv.Start(); err != nil {
+				t.Fatalf("first Start: %v", err)
+			}
+			addr := srv.MCPAddr()
+
+			err := srv.Start()
+			var se *mcpapi.StartError
+			if !errors.As(err, &se) || !errors.Is(err, errMCPServing) {
+				second := srv.MCPAddr()
+				stopWithin(t, srv, 30*time.Second)
+				t.Fatalf("second Start while MCP serves = %T(%v) (MCPAddr %q), want *mcp.StartError: an MCP server is serving", err, err, second)
+			}
+			if got := srv.MCPAddr(); got != addr {
+				stopWithin(t, srv, 30*time.Second)
+				t.Fatalf("MCPAddr after the refused second Start = %q, want the first Start's %q", got, addr)
+			}
+			conn, err := mcpHandshake(t, addr, 10*time.Second)
+			if err != nil {
+				stopWithin(t, srv, 30*time.Second)
+				t.Fatalf("the first Start's MCP server after the refused second Start: handshake: %v", err)
+			}
+			_ = conn.Close()
+			stopWithin(t, srv, 30*time.Second)
+			if tc.prebound {
+				requireAccepts(t, mcpLn)
+				return
+			}
+			requireRefused(t, "the first Start's MCP listener", addr)
+		})
+	}
+	t.Run("concurrent", func(t *testing.T) {
+		cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+		cfg.MCP.Port = 0
+		srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+		for round := 0; round < 10; round++ {
+			errs := make(chan error, 2)
+			start := make(chan struct{})
+			for i := 0; i < cap(errs); i++ {
+				go func() {
+					<-start
+					errs <- startRecovering(srv)
+				}()
+			}
+			close(start)
+			started := 0
+			for i := 0; i < cap(errs); i++ {
+				err := <-errs
+				if err == nil {
+					started++
+					continue
+				}
+				var se *mcpapi.StartError
+				if !errors.As(err, &se) || !errors.Is(err, errMCPServing) {
+					stopWithin(t, srv, 30*time.Second)
+					t.Fatalf("round %d: concurrent Start = %T(%v), want nil or *mcp.StartError: an MCP server is serving", round, err, err)
+				}
+			}
+			addr := srv.MCPAddr()
+			stopWithin(t, srv, 30*time.Second)
+			if started != 1 {
+				t.Fatalf("round %d: %d of two racing Starts bound an MCP server, want exactly one", round, started)
+			}
+			requireRefused(t, "the started MCP listener", addr)
+		}
+	})
+}
