@@ -64,3 +64,23 @@ func TestStart_RefusesMethodRuleOnItsMiddleware(t *testing.T) {
 	}()
 	policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 }
+
+// TestStart_FreezesEmptyMethodRules: a server that starts on a middleware
+// whose registry declares no method rule freezes that registry's method
+// rules, so a rule registered on it while the server runs panics instead of
+// joining rules MCP never charges (#2632).
+func TestStart_FreezesEmptyMethodRules(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+	srv := NewServer(nil, nil, "127.0.0.1:0", WithTLS(testTLSConfig(t)), WithAuthMiddleware(mw))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start with no method rule: %v", err)
+	}
+	defer srv.Stop()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("RegisterMethod on the running server's registry did not panic: the rules were not frozen")
+		}
+	}()
+	policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+}
