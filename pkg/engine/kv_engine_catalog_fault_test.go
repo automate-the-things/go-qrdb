@@ -163,6 +163,7 @@ func TestKVEngine_RestoreFailureRefusesIndexReads(t *testing.T) {
 	reads := map[string]any{
 		"IndexQueryRequest":         index.IndexQueryRequest{IndexName: "by_name", Value: []byte("Alice")},
 		"IndexScanRequest":          index.IndexScanRequest{IndexName: "by_name", Start: []byte("A"), End: []byte("z")},
+		"IndexPageRequest":          index.IndexPageRequest{IndexName: "by_name", Limit: 10},
 		"IndexListRequest":          index.IndexListRequest{},
 		"CompoundIndexQueryRequest": index.CompoundIndexQueryRequest{IndexName: "by_name", Values: [][]byte{[]byte("Alice")}},
 		"CompoundIndexScanRequest":  index.CompoundIndexScanRequest{IndexName: "by_name", PrefixValues: [][]byte{[]byte("Alice")}},
@@ -248,6 +249,7 @@ func TestKVEngine_IndexCreate_KeyOrderRecordUnknownCommitRefuses(t *testing.T) {
 	for name, query := range map[string]any{
 		"IndexQueryRequest": index.IndexQueryRequest{IndexName: "by_name", Value: []byte("alice")},
 		"IndexScanRequest":  index.IndexScanRequest{IndexName: "by_name", Start: []byte("a"), End: []byte("z")},
+		"IndexPageRequest":  index.IndexPageRequest{IndexName: "by_name", Limit: 10},
 		"IndexListRequest":  index.IndexListRequest{},
 	} {
 		if got, err := eng.Lookup(context.Background(), query); err == nil {

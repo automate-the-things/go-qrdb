@@ -19,13 +19,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"maps"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	qkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
@@ -74,6 +79,14 @@ type KVEngine struct {
 	// OpIndexCreate was built with (see IndexCreateValueType). An absent entry
 	// is a string index.
 	indexValueTypes map[string]index.IndexValueType
+	// indexMu guards the index maps (indexes, compoundIndexes and the
+	// definitions beside them) and restoreErr against the index reads of
+	// Lookup, which a caller such as LocalBackend.SyncRead runs beside the
+	// apply path: an index create, drop or registration holds it for
+	// writing, an index query, scan, page or list for reading, so no read
+	// iterates a map a lifecycle change is writing, or decides a page over
+	// an index set half changed (#2625).
+	indexMu sync.RWMutex
 	// indexKeyOrderRecord marks, by name, each text index a create of the
 	// revised form (protocol.IndexCreateOptions.KeyOrderRecord) built and
 	// recorded in the index catalog: a later rebuild keeps the form and
@@ -85,8 +98,8 @@ type KVEngine struct {
 	// failed with an unknown outcome (revisedCommitError). Update,
 	// PutWithIndexes, DeleteWithIndexes and RegisterEntityType refuse with it
 	// while it is set, so no write applies over an index set storage does not
-	// hold, and Lookup refuses every index query, scan and list with it, so
-	// none answers from an index set storage does not hold. Only an engine
+	// hold, and Lookup refuses every index query, scan, page and list with it,
+	// so none answers from an index set storage does not hold. Only an engine
 	// opened again over the storage (NewKVEngine) clears it.
 	restoreErr    error
 	entityIndexes map[string][]EntityIndex
@@ -305,15 +318,20 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 //   - *statemachine.PrefixQuery: scans keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
+//   - index.IndexPageRequest: one bounded page of an index (*index.Page)
 //   - index.IndexListRequest: list all index names
 //
 // All other types return InvalidQueryError. While the engine's index set is
-// not known to match storage (restoreErr), every index query, scan and list
-// is refused with that error rather than answered from it.
+// not known to match storage (restoreErr), every index query, scan, page and
+// list is refused with that error rather than answered from it.
 func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	switch query.(type) {
-	case index.IndexQueryRequest, index.IndexScanRequest, index.IndexListRequest,
+	case index.IndexQueryRequest, index.IndexScanRequest, index.IndexPageRequest, index.IndexListRequest,
 		index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
+		// An index create, drop or registration changes the index maps
+		// under indexMu: an index read holds it for reading to its end.
+		e.indexMu.RLock()
+		defer e.indexMu.RUnlock()
 		if e.restoreErr != nil {
 			return nil, e.restoreErr
 		}
@@ -339,6 +357,9 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 
 	case index.IndexScanRequest:
 		return e.lookupIndexScan(q)
+
+	case index.IndexPageRequest:
+		return e.lookupIndexPage(q)
 
 	case index.IndexListRequest:
 		return e.lookupIndexList()
@@ -1062,6 +1083,8 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	if err != nil {
 		return sm.Result{Value: 1}, err
 	}
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
 
 	// Do not recreate an existing index, and do not let a different owner
 	// adopt it either: a create naming an index another owner holds is
@@ -1468,6 +1491,8 @@ func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
 		return sm.Result{Value: 1}, err
 	}
 
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
 	idx, exists := e.indexes[name]
 	if !exists {
 		return sm.Result{}, nil
@@ -1477,12 +1502,12 @@ func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil
 	}
 
-	// The catalog record a create of the revised form wrote goes with the
-	// index, so a later create of the name never meets a stale definition.
-	if e.indexKeyOrderRecord[name] {
-		if err := e.stg.Delete(index.CatalogKey(name)); err != nil {
-			return sm.Result{Value: 1}, err
-		}
+	// The entries go in one storage batch with the catalog record a create
+	// of the revised form wrote, so a later create of the name never meets a
+	// stale definition, and a failure keeps the index, its record and its
+	// entries.
+	if err := e.dropIndexEntries(name, idx); err != nil {
+		return sm.Result{Value: 1}, err
 	}
 	_ = idx.Close()
 	delete(e.indexes, name)
@@ -1673,6 +1698,9 @@ func (e *KVEngine) applyBatchOps(ops []protocol.DecodedOp) (sm.Result, error) {
 // error is returned. A retry after the cause is removed builds the indexes
 // again. Indexes registered by an earlier call are kept.
 func (e *KVEngine) RegisterEntityType(entityType string, indexes []EntityIndex) (retErr error) {
+	// Held to the end, past the rollback deferred below.
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
 	if e.restoreErr != nil {
 		return e.restoreErr
 	}
@@ -2102,6 +2130,193 @@ func (e *KVEngine) lookupIndexScan(q index.IndexScanRequest) (interface{}, error
 		return nil, err
 	}
 	return dropSystemEntries(entries), nil
+}
+
+// pagingIndex is an index that reads one bounded page (SPEC row
+// index-paging). An index without it is refused, never scanned whole.
+type pagingIndex interface {
+	Page(start, end, after []byte, limit int, skip func(key []byte) bool) (*index.Page, error)
+}
+
+var _ pagingIndex = (*index.StoragePebbleIndex)(nil)
+
+// pageOverlapError refuses a page of the index name when another index has
+// entries in its key range (indexNamesOverlap). Index entries are stored
+// under "idx:<name>:<term>:<key>", whatever the index's kind, so a compound
+// index and a single-field index of one name store theirs in one range, the
+// entries of "a:b" lie in the range of "a", and an entry of "a" with the
+// value "b:x" has the very key of an entry of "a:b" with the value "x": no
+// page can tell them apart, so it refuses rather than return another index's
+// entries. others yields the name of every other index: name itself is left
+// out of the map that holds it (namesExcept), and not of the other kind's.
+// It returns nil when no other index shares the range.
+func pageOverlapError(name string, others ...iter.Seq[string]) error {
+	for _, names := range others {
+		for other := range names {
+			if indexNamesOverlap(name, other) {
+				return &index.PageUnsupportedError{IndexName: name, Reason: fmt.Sprintf("its entries share a key range with index %q", other)}
+			}
+		}
+	}
+	return nil
+}
+
+// indexNamesOverlap reports whether the key ranges of two indexes named a and
+// b intersect: the names are equal (a single-field and a compound index), or
+// one extends the other past a colon (pageOverlapError).
+func indexNamesOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+":") || strings.HasPrefix(b, a+":")
+}
+
+// namesExcept yields the keys of m other than name.
+func namesExcept[V any](m map[string]V, name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for n := range m {
+			if n != name && !yield(n) {
+				return
+			}
+		}
+	}
+}
+
+// dropIndexEntries removes the entries of the dropped index name, and the
+// catalog record a create of the revised form wrote for it, in one storage
+// batch, so that no page, query or scan of an index created later reads
+// them as its own (#2625 F2). The entries lie in the key range
+// "idx:<name>:", where every live index of either kind sharing it
+// (indexNamesOverlap) holds entries too: clearing the range erases theirs,
+// so each of them is rebuilt from the stored records in the same batch, as
+// its create or registration built it. Once the batch commits storage holds
+// none of the dropped index's entries and every live index holds its own,
+// across a reopen as well, so no page is refused for the drop. A failure is
+// returned before the commit, or is the commit's, and leaves the index, its
+// record and every entry in place.
+func (e *KVEngine) dropIndexEntries(name string, idx index.Index) error {
+	clearer, ok := idx.(batchClearableIndex)
+	if !ok {
+		return fmt.Errorf("engine: drop of index %q: it cannot clear its entries in a batch", name)
+	}
+	var shared, sharedCompound []string
+	for other := range namesExcept(e.indexes, name) {
+		if indexNamesOverlap(name, other) {
+			shared = append(shared, other)
+		}
+	}
+	for other := range e.compoundIndexes {
+		if indexNamesOverlap(name, other) {
+			sharedCompound = append(sharedCompound, other)
+		}
+	}
+	// Every replica stages the rebuilds in one order.
+	sort.Strings(shared)
+	sort.Strings(sharedCompound)
+
+	batch := e.stg.Batch()
+	defer func() { _ = batch.Close() }()
+	if err := clearer.ClearBatch(batch); err != nil {
+		return fmt.Errorf("engine: drop of index %q: %w", name, err)
+	}
+	if e.indexKeyOrderRecord[name] {
+		if err := batch.Delete(index.CatalogKey(name)); err != nil {
+			return fmt.Errorf("engine: drop of index %q: %w", name, err)
+		}
+	}
+	if len(shared)+len(sharedCompound) > 0 {
+		// A scan failure is returned: a rebuild that read no records would
+		// commit the live indexes without their entries.
+		kvs, err := e.scanAllKVs()
+		if err != nil {
+			return fmt.Errorf("engine: drop of index %q: rebuild scan: %w", name, err)
+		}
+		for _, other := range shared {
+			if err := e.rebuildIndexInBatch(batch, other, kvs); err != nil {
+				return fmt.Errorf("engine: drop of index %q: rebuild index %q: %w", name, other, err)
+			}
+		}
+		for _, other := range sharedCompound {
+			if err := e.rebuildCompoundIndexInBatch(batch, other, kvs); err != nil {
+				return fmt.Errorf("engine: drop of index %q: rebuild compound index %q: %w", name, other, err)
+			}
+		}
+	}
+	return batch.Commit()
+}
+
+// rebuildIndexInBatch stages into batch every entry of the live single-field
+// index name over the records kvs, as its create backfilled it: strictly for
+// one the revised form recorded (backfillIndexInBatchStrict), otherwise as
+// BackfillIndexInBatch does.
+func (e *KVEngine) rebuildIndexInBatch(batch storage.Batch, name string, kvs []*service.KeyValue) error {
+	idx, ok := e.indexes[name].(interface {
+		PutBatch(storage.Batch, []byte, []byte) error
+	})
+	if !ok {
+		return errors.New("it cannot stage its entries in a batch")
+	}
+	scanned := func() ([]*service.KeyValue, error) { return kvs, nil }
+	if e.indexKeyOrderRecord[name] {
+		return backfillIndexInBatchStrict(batch, scanned, idx, e.indexFields[name], e.indexScopes[name])
+	}
+	BackfillIndexInBatch(batch, scanned, idx, e.indexFields[name], e.indexScopes[name])
+	return nil
+}
+
+// rebuildCompoundIndexInBatch stages into batch every entry of the live
+// compound index name over the records kvs in its scope, read through the
+// batch for its unique check (PutCompoundBatchOrdered), so the range the
+// batch cleared counts as cleared. A unique conflict is logged and the entry
+// skipped, as the strict backfill does; any other failure is returned.
+func (e *KVEngine) rebuildCompoundIndexInBatch(batch storage.Batch, name string, kvs []*service.KeyValue) error {
+	idx := e.compoundIndexes[name]
+	scope := e.compoundIndexScopes[name]
+	fieldNames := e.compoundIndexFields[name]
+	for _, kv := range kvs {
+		if len(kv.Value) == 0 || IsSystemKey(kv.Key) || !KeyInScope(scope, kv.Key) {
+			continue
+		}
+		fields := parseIndexFields(kv.Value)
+		if fields == nil {
+			continue
+		}
+		values := extractCompoundFieldValues(fields, fieldNames)
+		if values == nil {
+			continue
+		}
+		if err := idx.PutCompoundBatchOrdered(batch, kv.Key, values); err != nil {
+			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
+				slog.Warn("engine: compound index rebuild entry failed; index rebuilt without this entry",
+					"index", name, "key", string(kv.Key), "error", err)
+				continue
+			}
+			return fmt.Errorf("key %q: %w", kv.Key, err)
+		}
+	}
+	return nil
+}
+
+// lookupIndexPage reads one page of an index: at most q.Limit+1 entries.
+// The caller (Lookup) holds indexMu for reading.
+func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error) {
+	if err := index.ValidatePageLimit(q.Limit); err != nil {
+		return nil, err
+	}
+	idx, exists := e.indexes[q.IndexName]
+	if !exists {
+		// A registered compound index exists (IndexList names it) but
+		// reads no page: refuse it as such, not as missing.
+		if _, compound := e.compoundIndexes[q.IndexName]; compound {
+			return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: "it is a compound index"}
+		}
+		return nil, &index.NotFoundError{Name: q.IndexName}
+	}
+	pager, ok := idx.(pagingIndex)
+	if !ok {
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName}
+	}
+	if err := pageOverlapError(q.IndexName, namesExcept(e.indexes, q.IndexName), maps.Keys(e.compoundIndexes)); err != nil {
+		return nil, err
+	}
+	return pager.Page(q.Start, q.End, q.After, q.Limit, IsSystemKey)
 }
 
 // lookupIndexList returns the names of all registered indexes.
