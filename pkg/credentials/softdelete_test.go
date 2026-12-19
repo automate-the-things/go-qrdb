@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -277,35 +278,76 @@ func TestLifecycle_ManualStrategyUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrStrategyNotSupported)
 }
 
-// TestLifecycle_InvalidMetadataPrecedesGateAndStrategy proves the documented
-// error precedence of SetCredentialMetadata: metadata is validated before the
-// strategy and the lifecycle gate are consulted, so invalid metadata returns
-// ErrInvalidMetadata under the manual strategy and while the gate is inactive,
-// and writes nothing.
-func TestLifecycle_InvalidMetadataPrecedesGateAndStrategy(t *testing.T) {
+// TestLifecycle_InvalidMetadataWritesNothing: SetCredentialMetadata with
+// invalid metadata fails and writes nothing, under the manual strategy and
+// while the lifecycle gate is inactive. Which error such a call returns, invalid
+// metadata or the strategy or gate refusal, is not pinned here: the code
+// validates metadata first, which differs from the credentials row (#2758).
+func TestLifecycle_InvalidMetadataWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	invalid := map[string]string{"": "v"}
 
 	manual, err := NewCredentialService(&Config{Strategy: StrategyManual}, nil, testLogger())
 	require.NoError(t, err)
-	err = manual.SetCredentialMetadata(ctx, "db", invalid)
-	require.ErrorIs(t, err, ErrInvalidMetadata)
-	require.NotErrorIs(t, err, ErrStrategyNotSupported)
+	require.Error(t, manual.SetCredentialMetadata(ctx, "db", invalid))
 
 	svc := newBarrierService(t)
 	rotateTwiceWithGrace(t, svc, "db")
 	before, err := svc.getOptional(ctx, metaKey("db"))
 	require.NoError(t, err)
 	svc.SetSealedFormatGate(func() bool { return false })
-	err = svc.SetCredentialMetadata(ctx, "db", invalid)
-	require.ErrorIs(t, err, ErrInvalidMetadata)
-	require.NotErrorIs(t, err, ErrLifecycleInactive)
+	require.Error(t, svc.SetCredentialMetadata(ctx, "db", invalid))
 	after, err := svc.getOptional(ctx, metaKey("db"))
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "a refused metadata change writes nothing")
 
 	err = svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"})
 	require.ErrorIs(t, err, ErrLifecycleInactive, "valid metadata reaches the gate")
+}
+
+// TestLifecycle_InvalidMetadataOnUnmigratedStoreWritesNothing: on a store
+// whose migration has not run (the bind found the shard without a leader),
+// invalid metadata sent while the gate is inactive leaves the legacy records
+// and the destination store byte-for-byte as they were: no migration runs
+// and no destination record is created.
+func TestLifecycle_InvalidMetadataOnUnmigratedStoreWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	legacy := seal.NewMemoryBackend()
+	writeLegacy(t, legacy, "db", "v2", "v1", nil)
+	shared := &leaderlessStore{Store: seal.NewMemoryBackend()}
+	shared.down.Store(true)
+	svc := newMigratingService(t, legacy)
+	require.NoError(t, svc.BindStore(ctx, shared), "a migration that cannot finish does not fail the bind")
+	shared.down.Store(false)
+	svc.SetSealedFormatGate(func() bool { return false })
+
+	legacyBefore := storeContents(t, legacy)
+	sharedBefore := storeContents(t, shared.Store)
+	require.NotEmpty(t, legacyBefore)
+
+	require.Error(t, svc.SetCredentialMetadata(ctx, "db", map[string]string{"": "v"}))
+
+	assert.Equal(t, legacyBefore, storeContents(t, legacy), "the legacy records are unchanged")
+	sharedAfter := storeContents(t, shared.Store)
+	assert.Equal(t, sharedBefore, sharedAfter, "the destination store is unchanged")
+	for _, key := range []string{credentialPrefix + "db", metaKey("db")} {
+		assert.NotContains(t, sharedAfter, key, "no destination record is created")
+	}
+}
+
+// storeContents reads every key of st and its value.
+func storeContents(t *testing.T, st Store) map[string]string {
+	t.Helper()
+	ctx := context.Background()
+	keys, err := st.List(ctx, "")
+	require.NoError(t, err)
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		v, err := st.Get(ctx, k)
+		require.NoError(t, err)
+		out[k] = string(v)
+	}
+	return out
 }
 
 // A write that raced the record's read retries against the new record
