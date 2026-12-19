@@ -278,39 +278,56 @@ func TestLifecycle_ManualStrategyUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrStrategyNotSupported)
 }
 
-// TestLifecycle_InvalidMetadataWritesNothing: SetCredentialMetadata with
-// invalid metadata fails and writes nothing, under the manual strategy and
-// while the lifecycle gate is inactive. Which error such a call returns, invalid
-// metadata or the strategy or gate refusal, is not pinned here: the code
-// validates metadata first, which differs from the credentials row (#2758).
-func TestLifecycle_InvalidMetadataWritesNothing(t *testing.T) {
+// TestLifecycle_InvalidMetadataRefusedByStrategyAndGateFirst: invalid
+// metadata does not jump the strategy check or the gate. Under manual the
+// call returns ErrStrategyNotSupported, while the gate is inactive it
+// returns ErrLifecycleInactive and writes nothing, and only with the gate
+// active is the metadata itself refused, with ErrInvalidMetadata.
+func TestLifecycle_InvalidMetadataRefusedByStrategyAndGateFirst(t *testing.T) {
 	ctx := context.Background()
 	invalid := map[string]string{"": "v"}
 
 	manual, err := NewCredentialService(&Config{Strategy: StrategyManual}, nil, testLogger())
 	require.NoError(t, err)
-	require.Error(t, manual.SetCredentialMetadata(ctx, "db", invalid))
+	err = manual.SetCredentialMetadata(ctx, "db", invalid)
+	require.ErrorIs(t, err, ErrStrategyNotSupported)
+	require.NotErrorIs(t, err, ErrInvalidMetadata)
 
 	svc := newBarrierService(t)
 	rotateTwiceWithGrace(t, svc, "db")
-	before, err := svc.getOptional(ctx, metaKey("db"))
-	require.NoError(t, err)
+	records := func() map[string][]byte {
+		out := map[string][]byte{}
+		for _, key := range []string{metaKey("db"), credentialPrefix + "db"} {
+			v, err := svc.getOptional(ctx, key)
+			require.NoError(t, err)
+			out[key] = v
+		}
+		return out
+	}
+	before := records()
+	require.NotNil(t, before[metaKey("db")])
 	svc.SetSealedFormatGate(func() bool { return false })
-	require.Error(t, svc.SetCredentialMetadata(ctx, "db", invalid))
-	after, err := svc.getOptional(ctx, metaKey("db"))
-	require.NoError(t, err)
-	assert.Equal(t, before, after, "a refused metadata change writes nothing")
+	err = svc.SetCredentialMetadata(ctx, "db", invalid)
+	require.ErrorIs(t, err, ErrLifecycleInactive)
+	require.NotErrorIs(t, err, ErrInvalidMetadata)
+	var inactive *LifecycleInactiveError
+	require.ErrorAs(t, err, &inactive)
+	assert.Equal(t, "set credential metadata", inactive.Op)
+	assert.Equal(t, before, records(), "a refused metadata change writes nothing")
 
-	err = svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"})
-	require.ErrorIs(t, err, ErrLifecycleInactive, "valid metadata reaches the gate")
+	svc.SetSealedFormatGate(func() bool { return true })
+	require.ErrorIs(t, svc.SetCredentialMetadata(ctx, "db", invalid), ErrInvalidMetadata)
+	assert.Equal(t, before, records(), "invalid metadata writes nothing")
 }
 
-// TestLifecycle_InvalidMetadataOnUnmigratedStoreWritesNothing: on a store
+// TestLifecycle_GateInactiveOnUnmigratedStoreWritesNothing: on a store
 // whose migration has not run (the bind found the shard without a leader),
-// invalid metadata sent while the gate is inactive leaves the legacy records
-// and the destination store byte-for-byte as they were: no migration runs
-// and no destination record is created.
-func TestLifecycle_InvalidMetadataOnUnmigratedStoreWritesNothing(t *testing.T) {
+// every lifecycle mutation sent while the gate is inactive, with valid
+// arguments, returns ErrLifecycleInactive and leaves the legacy records and
+// the destination store byte-for-byte as they were: the gate is consulted
+// before the migration, so no migration runs and no destination record is
+// created. Once the gate is active the same call migrates and applies.
+func TestLifecycle_GateInactiveOnUnmigratedStoreWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	legacy := seal.NewMemoryBackend()
 	writeLegacy(t, legacy, "db", "v2", "v1", nil)
@@ -325,14 +342,36 @@ func TestLifecycle_InvalidMetadataOnUnmigratedStoreWritesNothing(t *testing.T) {
 	sharedBefore := storeContents(t, shared.Store)
 	require.NotEmpty(t, legacyBefore)
 
-	require.Error(t, svc.SetCredentialMetadata(ctx, "db", map[string]string{"": "v"}))
-
-	assert.Equal(t, legacyBefore, storeContents(t, legacy), "the legacy records are unchanged")
-	sharedAfter := storeContents(t, shared.Store)
-	assert.Equal(t, sharedBefore, sharedAfter, "the destination store is unchanged")
-	for _, key := range []string{credentialPrefix + "db", metaKey("db")} {
-		assert.NotContains(t, sharedAfter, key, "no destination record is created")
+	calls := map[string]func() error{
+		"soft delete credential":      func() error { return svc.SoftDeleteCredential(ctx, "db") },
+		"undelete credential":         func() error { return svc.UndeleteCredential(ctx, "db") },
+		"destroy credential versions": func() error { return svc.DestroyCredentialVersions(ctx, "db") },
+		"set credential metadata": func() error {
+			return svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"})
+		},
+		"set invalid credential metadata": func() error {
+			return svc.SetCredentialMetadata(ctx, "db", map[string]string{"": "v"})
+		},
 	}
+	for name, call := range calls {
+		err := call()
+		require.ErrorIs(t, err, ErrLifecycleInactive, name)
+		var inactive *LifecycleInactiveError
+		require.ErrorAs(t, err, &inactive, name)
+		assert.Equal(t, legacyBefore, storeContents(t, legacy), "%s: the legacy records are unchanged", name)
+		sharedAfter := storeContents(t, shared.Store)
+		assert.Equal(t, sharedBefore, sharedAfter, "%s: the destination store is unchanged", name)
+		for _, key := range []string{credentialPrefix + "db", metaKey("db")} {
+			assert.NotContains(t, sharedAfter, key, "%s: no destination record is created", name)
+		}
+	}
+
+	svc.SetSealedFormatGate(func() bool { return true })
+	require.NoError(t, svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"}))
+	info, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"k": "v"}, info.Metadata)
+	assert.Contains(t, storeContents(t, shared.Store), credentialPrefix+"db", "the active gate lets the migration run")
 }
 
 // storeContents reads every key of st and its value.
