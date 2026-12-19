@@ -28,7 +28,7 @@
 #
 # HERMETIC BY CONSTRUCTION. Each case builds a throwaway repository and a LOCAL
 # BARE repository standing in for the `dev` remote, and points AGENT_GIT at a
-# fake wrapper with the same CLI shape as the real one. Nothing reaches Gitea,
+# fake wrapper with the same CLI shape as the real one. Nothing reaches the forge,
 # the network, the real `dev` remote, or the caller's git identity and signing
 # key, so this runs identically on a developer box and on a CI runner with no
 # credentials. That is deliberate: a test that can only pass on one host is a
@@ -485,73 +485,61 @@ refuse "a RELEASE_REMOTE that does not exist is refused" "${WORK}/no-remote" \
 	"no git remote named nosuch" \
 	VERSION=v0.2.0-alpha RELEASE_REMOTE=nosuch
 
-# A release tag is permanent and public the instant it lands, and AGENTS.md
-# requires explicit approval before any push to github.com. The refusal is
-# asserted for both URL spellings, and it deliberately comes BEFORE the
-# duplicate-tag check -- so this case never touches the network, which is also
-# what keeps it hermetic.
+# dev is the GitHub forge, so a remote that points at github.com is a release
+# remote like any other (#2691). Each case configures its remote at a
+# github.com URL and lets url.<base>.insteadOf send that URL to the fixture's
+# own bare repository: the recipe runs to the end and publishes for real, and
+# nothing reaches the network. The configured URL is what the removed guard
+# matched on, so these cases fail if any github.com refusal comes back.
+#
+# accept_github NAME DIR [make variables...] -- the release must succeed and
+# publish exactly the root and sdk/go tags to the fixture's bare remote.
+accept_github() {
+	NAME="$1"
+	DIR="$2"
+	shift 2
+	run "${DIR}" VERSION=v0.2.0-alpha "$@"
+	if [ "${STATUS}" -ne 0 ]; then
+		bad "${NAME}" "the release failed: exit ${STATUS}"
+		echo "${OUTPUT}" | sed 's/^/        /'
+	elif [ "$(git ls-remote --tags "${DIR}.git" | grep -c -v '\^{}$')" -ne 2 ]; then
+		bad "${NAME}" "the release was not published to the github.com remote"
+	else
+		ok "${NAME}"
+	fi
+}
+
 fixture github-ssh-remote
 git -C "${WORK}/github-ssh-remote" remote add github "git@github.com:jeremyhahn/go-qrdb.git"
-refuse "an ssh github.com remote is refused" "${WORK}/github-ssh-remote" \
-	"points at github.com" VERSION=v0.2.0-alpha RELEASE_REMOTE=github
+git -C "${WORK}/github-ssh-remote" config \
+	"url.${WORK}/github-ssh-remote.git.insteadOf" "git@github.com:jeremyhahn/go-qrdb.git"
+accept_github "an ssh github.com remote publishes the release" \
+	"${WORK}/github-ssh-remote" RELEASE_REMOTE=github
 
 fixture github-https-remote
 git -C "${WORK}/github-https-remote" remote add github "https://github.com/jeremyhahn/go-qrdb.git"
-refuse "an https github.com remote is refused" "${WORK}/github-https-remote" \
-	"points at github.com" VERSION=v0.2.0-alpha RELEASE_REMOTE=github
+git -C "${WORK}/github-https-remote" config \
+	"url.${WORK}/github-https-remote.git.insteadOf" "https://github.com/jeremyhahn/go-qrdb.git"
+accept_github "an https github.com remote publishes the release" \
+	"${WORK}/github-https-remote" RELEASE_REMOTE=github
 
-# DNS host names are case-insensitive, so this is the same host. A
-# case-sensitive substring match waved it through.
-fixture github-mixedcase-remote
-git -C "${WORK}/github-mixedcase-remote" remote add github "git@GitHub.com:jeremyhahn/go-qrdb.git"
-refuse "a mixed-case github.com remote is refused" "${WORK}/github-mixedcase-remote" \
-	"points at github.com" VERSION=v0.2.0-alpha RELEASE_REMOTE=github
+# The default RELEASE_REMOTE, dev, configured at GitHub: the forge as it is.
+fixture github-dev-remote
+git -C "${WORK}/github-dev-remote" remote set-url dev "https://github.com/jeremyhahn/go-qrdb.git"
+git -C "${WORK}/github-dev-remote" config \
+	"url.${WORK}/github-dev-remote.git.insteadOf" "https://github.com/jeremyhahn/go-qrdb.git"
+accept_github "dev configured at github.com publishes the release" \
+	"${WORK}/github-dev-remote"
 
-# The bypass: an innocuous fetch URL and a github.com PUSHURL. `git remote
-# get-url` reads the fetch URL; `git push` uses the pushurl. A fetch-only check
-# passed this and published to GitHub anyway.
+# A github.com PUSHURL on a remote that fetches from somewhere else is still a
+# split remote, and the split guard below refuses it for its own reason.
 fixture github-pushurl-remote
 git -C "${WORK}/github-pushurl-remote" remote set-url --push dev "git@github.com:jeremyhahn/go-qrdb.git"
-refuse "a remote whose PUSHURL is github.com is refused" "${WORK}/github-pushurl-remote" \
-	"points at github.com" VERSION=v0.2.0-alpha
+refuse "a remote whose PUSHURL alone is github.com is refused as a split remote" \
+	"${WORK}/github-pushurl-remote" "fetches from" VERSION=v0.2.0-alpha
 
-# Hostname case, on the PUSHURL specifically. The lowercase pushurl form is
-# covered above; this is the combination -- a pushurl that is both the thing git
-# actually publishes to and spelled in mixed case.
-fixture github-mixedcase-pushurl
-git -C "${WORK}/github-mixedcase-pushurl" remote set-url --push dev "git@GitHub.COM:jeremyhahn/go-qrdb.git"
-refuse "a mixed-case github.com PUSHURL is refused" "${WORK}/github-mixedcase-pushurl" \
-	"points at github.com" VERSION=v0.2.0-alpha
-
-# THE CI FAILURE. `git remote get-url` applies url.<base>.insteadOf rewriting,
-# and this fleet rewrites https://github.com/jeremyhahn/ to the internal Gitea
-# host so Go can resolve private modules. Under that config the guard saw a
-# Gitea URL for a remote configured as https://github.com/... and ACCEPTED it.
-# It passed locally and failed on CI for exactly that reason, and the ssh form
-# kept refusing because an https-scoped rewrite does not touch it -- which is
-# the pass/fail split that gave the cause away.
-fixture github-rewritten-away
-git -C "${WORK}/github-rewritten-away" remote add github "https://github.com/jeremyhahn/go-qrdb.git"
-git -C "${WORK}/github-rewritten-away" config \
-	"url.http://x:tok@gitea.invalid/jeremyhahn/.insteadOf" "https://github.com/jeremyhahn/"
-refuse "a github.com remote rewritten away by insteadOf is still refused" \
-	"${WORK}/github-rewritten-away" "points at github.com" \
-	VERSION=v0.2.0-alpha RELEASE_REMOTE=github
-
-# And the other direction, which is why BOTH views are checked rather than just
-# the configured one: a remote configured at a benign host that insteadOf
-# rewrites INTO github.com would really publish there.
-fixture github-rewritten-into
-git -C "${WORK}/github-rewritten-into" remote add elsewhere "https://internal.invalid/jeremyhahn/go-qrdb.git"
-git -C "${WORK}/github-rewritten-into" config \
-	"url.https://github.com/jeremyhahn/.insteadOf" "https://internal.invalid/jeremyhahn/"
-refuse "a benign remote rewritten INTO github.com is refused" \
-	"${WORK}/github-rewritten-into" "points at github.com" \
-	VERSION=v0.2.0-alpha RELEASE_REMOTE=elsewhere
-
-# A remote that fetches from one place and pushes to another. Neither URL is
-# GitHub, so the publication guard has nothing to say -- but when a push cannot
-# be confirmed the recipe asks the remote what it holds, and that query reads
+# A remote that fetches from one place and pushes to another. When a push
+# cannot be confirmed the recipe asks the remote what it holds, and that query reads
 # the FETCH url. On a split remote it would interrogate one server about what
 # it wrote to another and could report "nothing was published" about a live
 # release. Found by pairing each guard with the operation it guards, not by a
