@@ -21,7 +21,11 @@ import (
 	"testing"
 	"time"
 
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
 
 // TestStart_StartStopStartServesWithMCPListener: an MCP-only server handed
@@ -116,6 +120,65 @@ func TestStart_RetryRefusesEveryClosedMCPOptionListener(t *testing.T) {
 	if addr := srv.MCPAddr(); addr != "" {
 		t.Fatalf("MCPAddr after the refused third Start = %q, want \"\"", addr)
 	}
+}
+
+// TestStart_RefusedSecondStartKeepsServedMCPOptionListener: an MCP-only
+// server whose WithMCPServerOptions option hands every Start the same
+// listener, and on the second Start middleware with a method rule. The first
+// Start serves on that listener. The second Start, which the method rule
+// would refuse -- closing the listener it was handed -- is refused first as
+// a Start while an MCP server serves, and the listener stays open: the first
+// Start's MCP server keeps serving on it, at the address MCPAddr still
+// reports (#2640 review).
+func TestStart_RefusedSecondStartKeepsServedMCPOptionListener(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(healthpb.Health_Check_FullMethodName, methodRulePolicy)
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	ruled := authmw.New(allowAll{}, authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
+	plain := authmw.New(allowAll{})
+
+	mcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpLn.Close() })
+	builds := 0
+	middleware := mcpapi.ServerOption(func(m *mcpapi.Server) {
+		builds++
+		mw := plain
+		if builds == 2 {
+			mw = ruled
+		}
+		mcpapi.WithAuthMiddleware(mw)(m)
+	})
+	srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA),
+		WithAuthMiddleware(authmw.New(allowAll{})),
+		WithModule(healthModule{}),
+		WithMCPServerOptions(mcpapi.WithListener(mcpLn), middleware))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	t.Cleanup(func() { stopWithin(t, srv, 30*time.Second) })
+	addr := srv.MCPAddr()
+
+	err = srv.Start()
+	var se *mcpapi.StartError
+	if !errors.As(err, &se) || !errors.Is(err, errMCPServing) {
+		t.Fatalf("second Start while MCP serves on the option listener = %T(%v), want *mcp.StartError: an MCP server is serving", err, err)
+	}
+	if builds != 2 {
+		t.Fatalf("the MCP option was applied %d times, want twice: the second Start never built its MCP server", builds)
+	}
+	if got := srv.MCPAddr(); got != addr {
+		t.Fatalf("MCPAddr after the refused second Start = %q, want the first Start's %q", got, addr)
+	}
+	conn, err := mcpHandshake(t, addr, 10*time.Second)
+	if err != nil {
+		t.Fatalf("the first Start's MCP server after the refused second Start: handshake: %v (the refusal closed its listener)", err)
+	}
+	_ = conn.Close()
 }
 
 // requireRefused fails the test while anything still accepts on addr.

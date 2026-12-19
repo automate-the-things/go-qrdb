@@ -386,6 +386,23 @@ func (s *Server) noteClosedMCPListener(srv *mcpapi.Server) {
 	s.mcpClosedListeners = append(s.mcpClosedListeners, ln)
 }
 
+// refuseServedMCPListener refuses srv, an MCP server buildMCP built and has
+// not started, when the listener it was handed is the one the MCP server an
+// earlier Start of this Server bound is serving on. Every refusal of srv
+// closes that listener, so the check runs before them, and the refusal is
+// the one startMCP gives a Start while an MCP server serves (errMCPServing),
+// which keeps the sockets that server uses open. The caller holds mcpMu.
+func (s *Server) refuseServedMCPListener(srv *mcpapi.Server) error {
+	serving := s.mcpSrv.Load()
+	if serving == nil {
+		return nil
+	}
+	if ln := mcpstart.PreboundListener(srv); ln != nil && sameListener(ln, mcpstart.PreboundListener(serving)) {
+		return &mcpapi.StartError{Addr: srv.Addr(), Err: errMCPServing}
+	}
+	return nil
+}
+
 // refuseClosedMCPListener refuses srv, an MCP server buildMCP built and has
 // not started, when the listener it was handed is any an MCP server this
 // Server stopped has closed (noteClosedMCPListener), the way

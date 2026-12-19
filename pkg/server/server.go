@@ -3610,6 +3610,17 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 	} else {
 		srv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
 	}
+	// The refusals below close the listener srv was handed. An MCP server
+	// an earlier Start bound may be serving on that same listener (an
+	// option supplies one listener to every Start), so srv is refused
+	// first, without closing it, while that server serves. mcpMu is held
+	// across the refusals, so no server binds or stops between the check
+	// and them (#2640 review).
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if err := s.refuseServedMCPListener(srv); err != nil {
+		return nil, err
+	}
 	if err := s.refuseClosedMCPListener(srv); err != nil {
 		return nil, err
 	}
