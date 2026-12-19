@@ -277,6 +277,37 @@ func TestLifecycle_ManualStrategyUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrStrategyNotSupported)
 }
 
+// TestLifecycle_InvalidMetadataPrecedesGateAndStrategy proves the documented
+// error precedence of SetCredentialMetadata: metadata is validated before the
+// strategy and the lifecycle gate are consulted, so invalid metadata returns
+// ErrInvalidMetadata under the manual strategy and while the gate is inactive,
+// and writes nothing.
+func TestLifecycle_InvalidMetadataPrecedesGateAndStrategy(t *testing.T) {
+	ctx := context.Background()
+	invalid := map[string]string{"": "v"}
+
+	manual, err := NewCredentialService(&Config{Strategy: StrategyManual}, nil, testLogger())
+	require.NoError(t, err)
+	err = manual.SetCredentialMetadata(ctx, "db", invalid)
+	require.ErrorIs(t, err, ErrInvalidMetadata)
+	require.NotErrorIs(t, err, ErrStrategyNotSupported)
+
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+	before, err := svc.getOptional(ctx, metaKey("db"))
+	require.NoError(t, err)
+	svc.SetSealedFormatGate(func() bool { return false })
+	err = svc.SetCredentialMetadata(ctx, "db", invalid)
+	require.ErrorIs(t, err, ErrInvalidMetadata)
+	require.NotErrorIs(t, err, ErrLifecycleInactive)
+	after, err := svc.getOptional(ctx, metaKey("db"))
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a refused metadata change writes nothing")
+
+	err = svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"})
+	require.ErrorIs(t, err, ErrLifecycleInactive, "valid metadata reaches the gate")
+}
+
 // A write that raced the record's read retries against the new record
 // instead of overwriting it.
 func TestLifecycle_ConcurrentMetaWritesAllLand(t *testing.T) {
