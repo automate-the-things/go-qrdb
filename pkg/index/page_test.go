@@ -830,6 +830,34 @@ func TestPageFrom_ReaderRefusals(t *testing.T) {
 	}
 }
 
+
+// TestPage_RefusalNamesRecordedEncoding: a text index whose definition
+// records an encoding other than TextEncodingVersion is refused with a
+// *PageUnsupportedError naming the index and the encoding version it
+// records (SPEC row index-paging), and the encoding is checked before the
+// reader, so an unbounded reader does not hide it.
+func TestPage_RefusalNamesRecordedEncoding(t *testing.T) {
+	for _, version := range []int{0, TextEncodingVersion + 1} {
+		t.Run(fmt.Sprintf("version-%d", version), func(t *testing.T) {
+			name := fmt.Sprintf("text-v%d", version)
+			cfg := normalConfig(name)
+			cfg.TextEncoding = version
+			idx := newTestStoragePebbleIndex(t, cfg)
+			putAll(t, idx, "k1", "a")
+			for reader, r := range map[string]storage.Reader{"bounded": idx.storage, "unbounded": unboundedReader{idx.storage}} {
+				_, err := idx.PageFrom(r, nil, nil, nil, 5, nil)
+				var ue *PageUnsupportedError
+				if !errors.As(err, &ue) || ue.IndexName != name {
+					t.Fatalf("%s reader: err = %v, want *PageUnsupportedError for %q", reader, err, name)
+				}
+				if want := fmt.Sprintf("encoding version %d,", version); !strings.Contains(ue.Reason, want) {
+					t.Fatalf("%s reader: reason %q does not name the recorded %q", reader, ue.Reason, want)
+				}
+			}
+		})
+	}
+}
+
 // TestPageFrom_ClosedMemorySnapshot: a page read from a memory snapshot that
 // is already closed fails with the closure, never an empty final page.
 func TestPageFrom_ClosedMemorySnapshot(t *testing.T) {
