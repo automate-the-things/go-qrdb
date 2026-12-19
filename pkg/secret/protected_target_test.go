@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -1085,6 +1086,55 @@ func TestProcess_FailedRefreshDoesNotLeaveStaleSecretUsable(t *testing.T) {
 	}
 	if len(result.ProtectedUnresolved) != 1 || result.ProtectedUnresolved[0] != "Password" {
 		t.Errorf("ProtectedUnresolved = %v, want [Password]", result.ProtectedUnresolved)
+	}
+}
+
+type unwritableSecretHolder struct {
+	P secret.SecretValue
+}
+
+// TestProcess_UnwritableMapEntryDestroysResolvedSecret pins that a resolved
+// protected value under a map key the walk cannot write back to (a NaN) has its
+// enclave destroyed when the walk reports it unwritable, boxed in an interface
+// or as a field of a struct value alike. The map holds a copy that shares the
+// enclave with the original, so the original must read empty afterwards: a
+// failed refresh never leaves the previous secret usable.
+func TestProcess_UnwritableMapEntryDestroysResolvedSecret(t *testing.T) {
+	cases := map[string]func(sv secret.SecretValue) any{
+		"interface value": func(sv secret.SecretValue) any {
+			return &struct{ M map[float64]any }{M: map[float64]any{math.NaN(): sv}}
+		},
+		"struct field": func(sv secret.SecretValue) any {
+			return &struct {
+				M map[float64]unwritableSecretHolder
+			}{M: map[float64]unwritableSecretHolder{math.NaN(): {P: sv}}}
+		},
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			resolved, err := secret.NewSecretValue(t.Context(), vaultScheme+"db-key", []byte(vaultPlaintext), secret.StrategyCredential)
+			if err != nil {
+				t.Fatalf("NewSecretValue: %v", err)
+			}
+			defer resolved.Clear()
+			if got := plaintextOf(t, resolved); got != vaultPlaintext {
+				t.Fatalf("before Process: plaintext = %q, want %q", got, vaultPlaintext)
+			}
+
+			result, err := secret.NewConfigProcessor(newVaultRegistry()).Process(context.Background(), build(*resolved))
+			if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+				t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+			}
+			var unwritable *secret.UnwritableTargetError
+			if len(result.Errors) != 1 || !errors.As(result.Errors[0], &unwritable) {
+				t.Fatalf("Errors = %v, want one UnwritableTargetError", result.Errors)
+			}
+			buf, err := resolved.Open(t.Context())
+			if err == nil && buf != nil {
+				defer buf.Destroy()
+				t.Errorf("the secret under the unwritable key is still readable: Open yields %d bytes", buf.Size())
+			}
+		})
 	}
 }
 
