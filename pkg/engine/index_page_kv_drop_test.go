@@ -15,6 +15,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -90,12 +91,17 @@ func TestIndexDrop_KVKeepsRecordsInDroppedRange(t *testing.T) {
 	// are written after the create, which clears its range.
 	h.put("idx:a:note", `{"note":"kept"}`)
 	h.put("idx:a:x:doc-9", `{"n":"y"}`)
+	// A record at exactly the key of doc-1's entry in a: the drop deletes
+	// the entry of doc-1, and must not delete the record that replaced it.
+	exact := kvEntryKey(t, stg, "idx:a:", "doc-1")
+	h.put(exact, `{"note":"collides"}`)
 
 	h.apply("drop a", dropCmd("a"))
 	for key, want := range map[string]string{
 		"doc-1":         `{"n":"x"}`,
 		"idx:a:note":    `{"note":"kept"}`,
 		"idx:a:x:doc-9": `{"n":"y"}`,
+		exact:           `{"note":"collides"}`,
 	} {
 		got, err := stg.Get([]byte(key))
 		if err != nil {
@@ -107,6 +113,100 @@ func TestIndexDrop_KVKeepsRecordsInDroppedRange(t *testing.T) {
 	}
 	if _, live := h.eng.indexes["a"]; live {
 		t.Fatal("the drop left index a published")
+	}
+}
+
+// kvEntryKey returns the one key under prefix in stg naming the record key
+// (an entry key is the term, the record key and its length), failing the
+// test unless exactly one does.
+func kvEntryKey(t *testing.T, stg storage.Storage, prefix, record string) string {
+	t.Helper()
+	it := stg.NewIterator(&storage.IteratorOptions{LowerBound: []byte(prefix), UpperBound: append([]byte(prefix), 0xff)})
+	defer func() { _ = it.Close() }()
+	var found []string
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		if bytes.Contains(it.Key(), []byte(":"+record)) {
+			found = append(found, string(it.Key()))
+		}
+	}
+	if err := it.Error(); err != nil {
+		t.Fatalf("scan %q: %v", prefix, err)
+	}
+	if len(found) != 1 {
+		t.Fatalf("entries of %s under %q = %q, want one", record, prefix, found)
+	}
+	return found[0]
+}
+
+// TestIndexDrop_KVRestageKeepsRecordAtEntryKey proves the restage of a live
+// index sharing the dropped index's key range writes no entry over a stored
+// record (#2625, Codex P0 kv_engine.go:2261): a record whose key is exactly
+// that of the survivor's entry outlives the drop, unchanged.
+func TestIndexDrop_KVRestageKeepsRecordAtEntryKey(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	h := &kvDropHarness{t: t, eng: NewKVEngine(stg)}
+	// The records follow the creates, as a create clears its own range.
+	h.create("a", "n", false)
+	h.create("a:b", "m", true)
+	// The entry of a for "b:z" lies in the key range of a:b.
+	h.put("doc-3", `{"n":"b:z"}`)
+	exact := kvEntryKey(t, stg, "idx:a:b:", "doc-3")
+	h.put(exact, `{"note":"collides"}`)
+
+	h.apply("drop a:b", dropCmd("a:b"))
+	got, err := stg.Get([]byte(exact))
+	if err != nil {
+		t.Fatalf("get the record at the entry key: %v", err)
+	}
+	if string(got) != `{"note":"collides"}` {
+		t.Fatalf("record at the entry key after the drop of a:b = %q, want it unchanged", got)
+	}
+}
+
+// snapshotCountingStorage reports the iteration capability bounded asks for
+// and counts the snapshots taken of it.
+type snapshotCountingStorage struct {
+	storage.Storage
+	bounded   bool
+	snapshots *int
+}
+
+func (s snapshotCountingStorage) IteratesBounded() bool { return s.bounded }
+
+func (s snapshotCountingStorage) Snapshot() (storage.Snapshot, error) {
+	*s.snapshots++
+	return s.Storage.Snapshot()
+}
+
+// TestIndexPage_KVUnboundedStoreTakesNoSnapshot proves a KV page over a
+// store that cannot read a bounded range is refused before a snapshot of
+// the store is taken (#2625, Codex P1 kv_engine.go:2394), while a bounded
+// store pages through one.
+func TestIndexPage_KVUnboundedStoreTakesNoSnapshot(t *testing.T) {
+	for _, bounded := range []bool{false, true} {
+		mem := memory.NewStorage()
+		t.Cleanup(func() { _ = mem.Close() })
+		snapshots := 0
+		h := &kvDropHarness{t: t, eng: NewKVEngine(snapshotCountingStorage{Storage: mem, bounded: bounded, snapshots: &snapshots})}
+		h.create("a", "n", true)
+		h.put("doc-1", `{"n":"x"}`)
+		snapshots = 0
+
+		keys, err := h.pageKeys("a")
+		if bounded {
+			if err != nil || !slices.Equal(keys, []string{"doc-1"}) || snapshots != 1 {
+				t.Fatalf("page over a bounded store = %q, %v after %d snapshots; want [doc-1] after one", keys, err, snapshots)
+			}
+			continue
+		}
+		var unsupported *index.PageUnsupportedError
+		if !errors.As(err, &unsupported) {
+			t.Fatalf("page over an unbounded store = %q, %v; want *index.PageUnsupportedError", keys, err)
+		}
+		if snapshots != 0 {
+			t.Fatalf("page over an unbounded store took %d snapshots, want none", snapshots)
+		}
 	}
 }
 

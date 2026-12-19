@@ -2250,8 +2250,13 @@ func (e *KVEngine) dropIndexEntries(name string, idx index.Index) (applied bool,
 		return false, fmt.Errorf("engine: drop of index %q: scan the records: %w", name, err)
 	}
 
-	batch := e.stg.Batch()
-	defer func() { _ = batch.Close() }()
+	stgBatch := e.stg.Batch()
+	defer func() { _ = stgBatch.Close() }()
+	// Every delete and restage goes through entryOnlyBatch, so a key that
+	// holds a stored record -- even one whose key is exactly that of an
+	// entry -- is neither deleted nor overwritten (#2625, Codex P0
+	// kv_engine.go:2261).
+	batch := entryOnlyBatch{stgBatch}
 	field, scope := e.indexFields[name], e.indexScopes[name]
 	for _, kv := range kvs {
 		value, ok := indexedFieldValue(kv.Key, kv.Value, field, scope)
@@ -2263,7 +2268,7 @@ func (e *KVEngine) dropIndexEntries(name string, idx index.Index) (applied bool,
 		}
 	}
 	if recorded {
-		if err := batch.Delete(index.CatalogKey(name)); err != nil {
+		if err := stgBatch.Delete(index.CatalogKey(name)); err != nil {
 			return false, fmt.Errorf("engine: drop of index %q: delete its catalog record: %w", name, err)
 		}
 	}
@@ -2277,7 +2282,7 @@ func (e *KVEngine) dropIndexEntries(name string, idx index.Index) (applied bool,
 			return false, fmt.Errorf("engine: drop of index %q: restage compound index %q: %w", name, other, err)
 		}
 	}
-	if err := batch.Commit(); err != nil {
+	if err := stgBatch.Commit(); err != nil {
 		applied, err := e.revisedCommitOutcome(name, nil, prior, err)
 		var unknown *revisedCommitError
 		if errors.As(err, &unknown) {
@@ -2305,6 +2310,47 @@ func indexedFieldValue(key, value []byte, field string, scope []byte) ([]byte, b
 		return nil, false
 	}
 	return UnquoteJSON(raw), true
+}
+
+// entryOnlyBatch is the batch of a KV index drop (dropIndexEntries): it
+// deletes and writes index entries only. An index entry holds an empty
+// value (StoragePebbleIndex.PutBatch); a key whose value, read through the
+// batch, is not empty holds a stored record, which a KV record of any key
+// can be, one at the very key of an entry included. Delete leaves such a
+// key alone, as the entry it would delete is not the index's; Set leaves it
+// alone too, so a restage never overwrites a record with an entry. A range
+// delete is refused: it cannot tell entries from records.
+type entryOnlyBatch struct{ storage.Batch }
+
+func (b entryOnlyBatch) holdsRecord(key []byte) (bool, error) {
+	value, err := b.Get(key)
+	if err != nil {
+		return false, fmt.Errorf("read key %q to tell an entry from a record: %w", key, err)
+	}
+	return len(value) != 0, nil
+}
+
+// Delete removes key unless it holds a stored record.
+func (b entryOnlyBatch) Delete(key []byte) error {
+	record, err := b.holdsRecord(key)
+	if err != nil || record {
+		return err
+	}
+	return b.Batch.Delete(key)
+}
+
+// Set writes key unless it holds a stored record.
+func (b entryOnlyBatch) Set(key, value []byte) error {
+	record, err := b.holdsRecord(key)
+	if err != nil || record {
+		return err
+	}
+	return b.Batch.Set(key, value)
+}
+
+// DeleteRange is refused: a range can hold records as well as entries.
+func (b entryOnlyBatch) DeleteRange(start, _ []byte) error {
+	return fmt.Errorf("engine: an index drop deletes entries one by one, never the range from %q", start)
 }
 
 // rebuildIndexInBatch stages into batch every entry of the live single-field
@@ -2390,6 +2436,12 @@ func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error
 	}
 	if err := pageOverlapError(q.IndexName, namesExcept(e.indexes, q.IndexName), maps.Keys(e.compoundIndexes)); err != nil {
 		return nil, err
+	}
+	// A store that cannot read a bounded range is refused before a snapshot
+	// of it is taken: a snapshot can copy the store whole, which is the read
+	// a page promises not to make (#2625, Codex P1 kv_engine.go:2394).
+	if !storage.IteratesBounded(e.stg) {
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: "its storage cannot read a bounded range"}
 	}
 	snap, err := e.stg.Snapshot()
 	if err != nil {
