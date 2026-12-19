@@ -117,7 +117,8 @@ func TestTenantBarrierInit_DefaultProviderRefusesKeyRef(t *testing.T) {
 
 	_, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, keyStatusStrategy, nil,
 		WithInitStatement([]byte("signed")), WithBarrierKeyRef("kms://owner-key"))
-	require.ErrorIs(t, err, seal.ErrBarrierKeyRefused)
+	require.ErrorIs(t, err, seal.ErrKeyRefNotHonored)
+	require.NotErrorIs(t, err, seal.ErrBarrierKeyRefused, "a node that cannot honor a reference is not a release decision")
 	var barrierErr *BarrierError
 	require.ErrorAs(t, err, &barrierErr)
 	require.Equal(t, "strategy", barrierErr.Op)
@@ -125,6 +126,7 @@ func TestTenantBarrierInit_DefaultProviderRefusesKeyRef(t *testing.T) {
 	st, err := svc.TenantBarrierStatus(ctx, tenantID)
 	require.NoError(t, err)
 	require.False(t, st.Initialized)
+	require.Nil(t, st.KeyProvider, "a configuration error records no provider outcome")
 
 	_, err = svc.TenantBarrierInitWithStrategy(ctx, tenantID, nil, 0, 0, seal.StrategyNone, nil)
 	require.NoError(t, err, "the same init without a key reference is a strategy chosen by name")

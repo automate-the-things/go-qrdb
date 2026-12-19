@@ -156,3 +156,13 @@ func TestRetryAfter_KeyOutcomeUnderAnotherClassNamesNoDelay(t *testing.T) {
 		t.Fatalf("RetryAfter = %v, true; want none", d)
 	}
 }
+
+// TestClassify_KeyRefNotHonoredIsInvalidArgument answers a key reference the
+// node cannot honor as InvalidArgument (plan 2574 slice 1): a configuration
+// the request names, not a provider's release decision.
+func TestClassify_KeyRefNotHonoredIsInvalidArgument(t *testing.T) {
+	err := fmt.Errorf("init: %w", &seal.KeyRefNotHonoredError{Barrier: "tenant/t", Strategy: "device"})
+	if got := errclass.Classify(err); got != errclass.InvalidArgument {
+		t.Fatalf("Classify = %v, want InvalidArgument", got)
+	}
+}
