@@ -74,8 +74,9 @@ after activation. A service `ForTenant` derives shares its parent's gate.
 The same gate activates the credential lifecycle (`pkg/credentials/softdelete.go`):
 until it reports true, `SoftDeleteCredential`, `UndeleteCredential`,
 `DestroyCredentialVersions` and `SetCredentialMetadata` return
-`*LifecycleInactiveError` (matched by `ErrLifecycleInactive`) and write
-nothing, as the `credentials` row of [SPEC.md](../SPEC.md) requires, because a
+`*LifecycleInactiveError` (matched by `ErrLifecycleInactive`, which every
+transport answers as `FailedPrecondition`, `pkg/api/errclass/table.go`) and
+write nothing, as the `credentials` row of [SPEC.md](../SPEC.md) requires, because a
 member that does not read the sealed format does not read lifecycle metadata
 either.
 
@@ -93,22 +94,29 @@ pending: no layout move or legacy entry is written
 `TestLifecycle_StrategyCheckedBeforeGate`). Once the checks pass, a
 migration that fails returns its own error, an `*OperationError` with
 `Op: "migrate"`. These operations, and `DescribeCredential`, require the
-`barrier` strategy; under `manual` they return `ErrStrategyNotSupported`.
+`barrier` strategy; under any other strategy they return
+`ErrStrategyNotSupported`. After its checks a lifecycle operation runs the
+same preamble as `DescribeCredential` (`barrierOnly`), so both take the
+same admission lock and migration.
 
 On the service layer every call first resolves the tenant's credential
 service (`store`, `pkg/service/credential_service.go`, through `TenantStore`,
 `pkg/credentials/tenant_store.go`). `TenantStore` builds it as `ForTenant`
-(`pkg/credentials/service.go`) does but does not run `MigrateLegacy` on the
-way: the derived service migrates the tenant barrier's old records before its
-first operation, through the same `ensureMigrated`, so a tenant lifecycle call
-the strategy, the gate or validation refuses writes no migration record
-either, and a migration that fails returns its own error from the operation
+(`pkg/credentials/service.go`) does, but without running `MigrateLegacy`.
+The derived service migrates the tenant barrier's old records on its first
+operation, through `ensureMigrated`, which every method that reads or writes
+credentials runs. A tenant lifecycle call refused by the strategy, the gate
+or validation therefore writes no migration record, and a failed migration
+returns its error from the operation
 (`TestCredentialService_TenantLifecycleChecksPrecedeMigration`,
-`TestLifecycle_ActiveGateInvalidInputOnUnmigratedStoreWritesNothing`).
-`CredentialStrategy` is the one exception: it returns the store's
-configured strategy without running `ensureMigrated`, so it succeeds while
-the tenant's migration is still pending; the migration, and its error, come with the next operation that reads
-or writes credentials
+`TestLifecycle_ActiveGateInvalidInputOnUnmigratedStoreWritesNothing`). A
+hard delete on a tenant whose migration is pending migrates first, so the
+deleted record does not come back
+(`TestCredentialService_TenantHardDeleteWithMigrationPending`).
+`CredentialStrategy` is the one exception: it returns the configured
+strategy without running `ensureMigrated`, so it succeeds while the
+migration is pending; the migration, and its error, come with the next
+operation that reads or writes credentials
 (`TestCredentialService_TenantStrategyDoesNotMigrate`).
 Resolving the store still comes first: a tenant with no dedicated barrier, a
 sealed tenant barrier or unattached home stores is refused with its resolution
