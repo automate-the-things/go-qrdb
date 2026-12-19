@@ -2024,8 +2024,7 @@ func outermostKeyError(err error) error {
 // *errors.QRDBError around an outage that wraps a refusal) matches only
 // through the cause, so the walk goes on to the cause.
 func keyErrorAt(err error) bool {
-	switch err.(type) {
-	case *seal.BarrierKeyRefusedError, *seal.BarrierKeyUnavailableError:
+	if isLeafOf[*seal.BarrierKeyRefusedError](err) || isLeafOf[*seal.BarrierKeyUnavailableError](err) {
 		return true
 	}
 	for _, sentinel := range []error{seal.ErrBarrierKeyUnavailable, seal.ErrBarrierKeyRefused} {
@@ -2038,10 +2037,10 @@ func keyErrorAt(err error) bool {
 
 // wrapsKeySentinel reports whether something err wraps carries sentinel.
 func wrapsKeySentinel(err, sentinel error) bool {
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
+	if u, ok := err.(interface{ Unwrap() error }); ok {
 		return errors.Is(u.Unwrap(), sentinel)
-	case interface{ Unwrap() []error }:
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, e := range u.Unwrap() {
 			if errors.Is(e, sentinel) {
 				return true
@@ -2049,4 +2048,12 @@ func wrapsKeySentinel(err, sentinel error) bool {
 		}
 	}
 	return false
+}
+
+// isLeafOf reports whether err is itself a T, not merely something that wraps
+// one: errors.As returns the first T in err's chain, which is err only when
+// err is a T.
+func isLeafOf[T error](err error) bool {
+	var leaf T
+	return errors.As(err, &leaf) && any(leaf) == any(err)
 }
