@@ -301,3 +301,95 @@ func TestNewStandaloneNode_AuthDisabledBuildsNoLimiter(t *testing.T) {
 	t.Cleanup(func() { _ = n.Close() })
 	require.Nil(t, n.ownedRateLimiter, "the auth-disabled node built a limiter nothing charges")
 }
+
+// waitLimiterReapers waits until limiterReapers is want, failing with what
+// after five seconds. A closed limiter's reaper has returned when Close does;
+// the wait covers only the goroutine leaving the scheduler after that.
+func waitLimiterReapers(t *testing.T, want int, what string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := limiterReapers()
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d limiter reap goroutines %s, want %d", got, what, want)
+		}
+		runtime.Gosched()
+	}
+}
+
+// authenticatedLimiterConfig is an auth-enabled standalone config with no
+// listener, so the node builds its own limiter when no WithRateLimiter is
+// supplied.
+func authenticatedLimiterConfig(t *testing.T) *qrdbconfig.Config {
+	t.Helper()
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+	return cfg
+}
+
+// TestNewStandaloneNode_OwnedLimiterClosedOnTeardownAndClose: the limiter an
+// authenticated node builds itself is closed when its data plane is torn
+// down, a rebuild builds one in its place, and Close closes that one, so no
+// reap goroutine outlives the graph it served (#2636).
+func TestNewStandaloneNode_OwnedLimiterClosedOnTeardownAndClose(t *testing.T) {
+	before := limiterReapers()
+	n, err := NewStandaloneNode(context.Background(), authenticatedLimiterConfig(t), nil,
+		WithRateLimitPolicies(ratelimit.NewRegistry()))
+	require.NoError(t, err)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = n.Close()
+		}
+	})
+	require.NotNil(t, n.ownedRateLimiter, "the authenticated node built no limiter; the test no longer covers the owned one")
+	// The node's own limiter is one of the reapers the boot started; the
+	// data plane owns every one of them.
+	booted := limiterReapers()
+	require.Greater(t, booted, before, "the boot started no limiter reaper")
+
+	pending := n.retainedStandalone
+	require.NotNil(t, pending, "the booted node retained no boot to rebuild from")
+	n.teardownDataPlane()
+	waitLimiterReapers(t, before, "after the data plane was torn down")
+
+	require.NoError(t, n.completeStandaloneBoot(context.Background(), pending))
+	require.NotNil(t, n.ownedRateLimiter, "the rebuild built no limiter")
+	waitLimiterReapers(t, booted, "after the data plane was rebuilt")
+
+	closed = true
+	require.NoError(t, n.Close())
+	waitLimiterReapers(t, before, "after Close")
+}
+
+// TestNewStandaloneNode_CallerLimiterOutlivesClose: a limiter the caller
+// supplies through WithRateLimiter is the caller's: Close leaves its reap
+// goroutine running (#2636).
+func TestNewStandaloneNode_CallerLimiterOutlivesClose(t *testing.T) {
+	before := limiterReapers()
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	n, err := NewStandaloneNode(context.Background(), authenticatedLimiterConfig(t), nil,
+		WithRateLimiter(limiter), WithRateLimitPolicies(ratelimit.NewRegistry()))
+	require.NoError(t, err)
+	require.Nil(t, n.ownedRateLimiter, "the node built a limiter of its own beside the caller's")
+	require.NoError(t, n.Close())
+
+	// Close returns only once a limiter it closes has stopped reaping; give
+	// the goroutine the same time to leave the scheduler as above.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if got := limiterReapers(); got != before+1 {
+			t.Fatalf("%d limiter reap goroutines after Close, want %d: Close stopped the caller's limiter", got, before+1)
+		}
+		runtime.Gosched()
+	}
+	require.NoError(t, limiter.Close())
+	waitLimiterReapers(t, before, "after the caller closed its limiter")
+}
