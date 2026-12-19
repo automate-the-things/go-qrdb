@@ -71,7 +71,7 @@ func TestMVCCEngine_RevisedUniqueCreateRefusesDuplicates(t *testing.T) {
 			stg := memory.NewStorage()
 			t.Cleanup(func() { _ = stg.Close() })
 			eng := openCatalogEngine(t, stg)
-			create := catalogCreate(t, 10, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+			create := catalogCreate(t, 10, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})
 			entries := []sm.Entry{create}
 			if grouping == "separate" {
 				if err := eng.Update(context.Background(), puts(), make([]sm.Result, 3)); err != nil {
@@ -119,7 +119,7 @@ func TestMVCCEngine_RevisedBackfillConflictFailsCreate(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 
-	create := catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+	create := catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})
 	backfillStrictPutHook = func(key []byte) error {
 		if string(key) == "user/2" {
 			return qrdberrors.Newf(qrdberrors.ErrConflict, "index.StoragePebbleIndex.checkUniqueConstraint",
@@ -150,6 +150,89 @@ func TestMVCCEngine_RevisedBackfillConflictFailsCreate(t *testing.T) {
 	}
 	if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr != nil || record == nil {
 		t.Fatalf("the retried create recorded no catalog definition (%v)", gerr)
+	}
+}
+
+// TestMVCCEngine_RevisedUniqueCreateWithoutStrictApplies: a revised-form
+// unique create without UniqueStrict -- the command a release before the
+// flag proposes and applies -- is not refused over records holding a value
+// twice, in either batch grouping: the index is built and served with its
+// catalog record, as that release builds it.
+func TestMVCCEngine_RevisedUniqueCreateWithoutStrictApplies(t *testing.T) {
+	for _, grouping := range []string{"separate", "shared"} {
+		t.Run(grouping, func(t *testing.T) {
+			stg := memory.NewStorage()
+			t.Cleanup(func() { _ = stg.Close() })
+			eng := openCatalogEngine(t, stg)
+			puts := []sm.Entry{
+				mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+				mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
+				mvccPutEntry(3, []byte("user/3"), []byte(`{"email":"a@example.com"}`), 0),
+			}
+			create := catalogCreate(t, 10, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+			entries := []sm.Entry{create}
+			if grouping == "separate" {
+				if err := eng.Update(context.Background(), puts, make([]sm.Result, 3)); err != nil {
+					t.Fatalf("puts: %v", err)
+				}
+			} else {
+				entries = append(puts, create)
+			}
+			results := make([]sm.Result, len(entries))
+			if err := eng.Update(context.Background(), entries, results); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if got := results[len(results)-1]; got.Value != 1 || len(got.Data) != 0 {
+				t.Fatalf("create result = %+v, want success without the strict flag", got)
+			}
+			if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr != nil || record == nil {
+				t.Fatalf("the create committed no catalog record (%v)", gerr)
+			}
+			eng.indexMu.RLock()
+			_, served := eng.indexes[catalogIdx]
+			eng.indexMu.RUnlock()
+			if !served {
+				t.Fatal("the create left no index served")
+			}
+		})
+	}
+}
+
+// TestMVCCEngine_RevisedBackfillConflictWithoutStrictSkipped: a unique
+// conflict the backfill of a revised-form create without UniqueStrict meets
+// is logged and the entry skipped, as the release before the flag does: the
+// Update succeeds and the index commits with its catalog record.
+func TestMVCCEngine_RevisedBackfillConflictWithoutStrictSkipped(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := openCatalogEngine(t, stg)
+	if err := eng.Update(context.Background(), []sm.Entry{
+		mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+		mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
+	}, make([]sm.Result, 2)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	calls := 0
+	backfillStrictPutHook = func(key []byte) error {
+		calls++
+		if string(key) == "user/2" {
+			return qrdberrors.Newf(qrdberrors.ErrConflict, "index.StoragePebbleIndex.checkUniqueConstraint",
+				"unique constraint violation: field value already exists")
+		}
+		return nil
+	}
+	t.Cleanup(func() { backfillStrictPutHook = nil })
+	create := catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+	err := eng.Update(context.Background(), []sm.Entry{create}, make([]sm.Result, 1))
+	backfillStrictPutHook = nil
+	if err != nil {
+		t.Fatalf("Update with a backfill conflict and no strict flag: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("backfill inserts = %d, want 2", calls)
+	}
+	if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr != nil || record == nil {
+		t.Fatalf("the create committed no catalog record (%v)", gerr)
 	}
 }
 

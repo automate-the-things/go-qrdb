@@ -390,7 +390,7 @@ func TestKVEngine_IndexCreate_KeyOrderRecordUniqueDuplicatesRefused(t *testing.T
 	applyKVEntries(t, eng, []sm.Entry{kvPutEntry(3, "user:3", `{"name":"bob"}`)})
 	before := kvStorageState(t, eng)
 
-	res := applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(4, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, Unique: true})})
+	res := applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(4, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})})
 	if !bytes.HasPrefix(res[0].Data, protocol.EncodeAppError(protocol.AppErrorConflict, "")) {
 		t.Fatalf("unique revised create over duplicates: result = %q, want a conflict refusal", res[0].Data)
 	}
@@ -399,5 +399,22 @@ func TestKVEngine_IndexCreate_KeyOrderRecordUniqueDuplicatesRefused(t *testing.T
 	}
 	if after := kvStorageState(t, eng); !maps.Equal(before, after) {
 		t.Fatal("a refused revised create changed storage")
+	}
+}
+
+// TestKVEngine_IndexCreate_KeyOrderRecordUniqueWithoutStrictApplies proves
+// the same create without UniqueStrict -- the command a release before the
+// flag proposes and applies -- is not refused: the index is built, skipping
+// the later duplicate, as that release builds it.
+func TestKVEngine_IndexCreate_KeyOrderRecordUniqueWithoutStrictApplies(t *testing.T) {
+	eng := newKVKeyOrderRecordEngine(t)
+	applyKVEntries(t, eng, []sm.Entry{kvPutEntry(3, "user:3", `{"name":"bob"}`)})
+
+	res := applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(4, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, Unique: true})})
+	if len(res[0].Data) != 0 {
+		t.Fatalf("unique revised create without the strict flag: result = %q, want success", res[0].Data)
+	}
+	if _, built := eng.indexes["by_name"]; !built {
+		t.Fatal("the create published no index")
 	}
 }
