@@ -17,6 +17,7 @@ package tenant
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,18 +26,26 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 )
 
-// existsFaultStore answers existsErr for every Exists and passes everything
+// rootKeyFaultStore answers readErr for every read of a root key record --
+// an Exists or a Get of a key ending in /root-key -- and passes everything
 // else to the memory backend it wraps.
-type existsFaultStore struct {
+type rootKeyFaultStore struct {
 	*seal.MemoryBackend
-	existsErr error
+	readErr error
 }
 
-func (s *existsFaultStore) Exists(ctx context.Context, key string) (bool, error) {
-	if s.existsErr != nil {
-		return false, s.existsErr
+func (s *rootKeyFaultStore) Exists(ctx context.Context, key string) (bool, error) {
+	if s.readErr != nil && strings.HasSuffix(key, "/root-key") {
+		return false, s.readErr
 	}
 	return s.MemoryBackend.Exists(ctx, key)
+}
+
+func (s *rootKeyFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.readErr != nil && strings.HasSuffix(key, "/root-key") {
+		return nil, s.readErr
+	}
+	return s.MemoryBackend.Get(ctx, key)
 }
 
 // registerColdBarrier registers tenantID's barrier over base, as a restart
@@ -88,9 +97,9 @@ func TestTenantBarrierInit_ColdBarrierWithRootKeyClaimsNothing(t *testing.T) {
 func TestTenantBarrierInit_RootKeyReadFailureClaimsNothing(t *testing.T) {
 	svc, book, _ := newMarkerService(t)
 	readErr := errors.New("root key store down")
-	base := &existsFaultStore{MemoryBackend: seal.NewMemoryBackend()}
+	base := &rootKeyFaultStore{MemoryBackend: seal.NewMemoryBackend()}
 	registerColdBarrier(t, svc, "acme", base)
-	base.existsErr = readErr
+	base.readErr = readErr
 
 	err := initWithKeyRef(svc, providerUnsealKeyRef)
 	require.ErrorIs(t, err, readErr)
