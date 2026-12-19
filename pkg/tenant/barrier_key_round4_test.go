@@ -219,6 +219,41 @@ func (b *readHookBook) ClaimTenantInit(ctx context.Context, tenantID string, str
 	return err
 }
 
+// TestTenantBarrierUnseal_UnmarkedBarrierMarkedOnProviderFailure: a barrier
+// keyed under a reference before markers existed is marked by its first
+// unseal even when the provider refuses or is down, so a statement lost
+// afterward keeps it sealed instead of sending it to its registered
+// strategies.
+func TestTenantBarrierUnseal_UnmarkedBarrierMarkedOnProviderFailure(t *testing.T) {
+	for name, failure := range map[string]error{
+		"refused":     &seal.BarrierKeyRefusedError{Barrier: "tenant/acme", Reason: "revoked"},
+		"unavailable": &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: errors.New("kms down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device, err := sealtest.NewDeviceStrategy(keyStatusStrategy)
+			require.NoError(t, err)
+			f := newProviderUnsealFixture(t, device)
+			require.NoError(t, f.svc.removeKeyRefMarker(context.Background(), "acme"))
+			f.provider.mu.Lock()
+			f.provider.err = failure
+			f.provider.mu.Unlock()
+
+			require.Error(t, f.unseal())
+			require.True(t, f.barrier(t).IsSealed())
+			requireMarker(t, f.svc, true)
+
+			f.provider.mu.Lock()
+			f.provider.err = nil
+			f.provider.mu.Unlock()
+			f.restart(t)
+			f.setStatement(nil)
+			var missing *InitStatementMissingError
+			require.ErrorAs(t, f.unseal(), &missing)
+			require.True(t, f.barrier(t).IsSealed())
+		})
+	}
+}
+
 // TestTenantBarrierInit_ColdBarrierWithoutRootKeyInitializes: the check
 // refuses only a barrier holding a key; an empty registered shell is keyed.
 func TestTenantBarrierInit_ColdBarrierWithoutRootKeyInitializes(t *testing.T) {
