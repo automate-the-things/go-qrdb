@@ -17,6 +17,9 @@ package secret_test
 import (
 	"context"
 	"errors"
+	"math"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
@@ -243,5 +246,116 @@ func TestConfigProcessor_PointerToNonStruct(t *testing.T) {
 	var pie *secret.ProcessorInputError
 	if !errors.As(err, &pie) {
 		t.Errorf("expected ProcessorInputError for pointer-to-non-struct, got %T: %v", err, err)
+	}
+}
+
+// ---------- Process: struct values under a map key that cannot be written back ----------
+
+// unwritableEntry is a map value walked under a NaN key: its fields can be
+// read but never stored back into the map.
+type unwritableEntry struct {
+	Token string
+	Ptr   *string
+}
+
+type unwritableEntryConfig struct {
+	M map[float64]unwritableEntry
+}
+
+// TestConfigProcessor_WithFailClosed_RefusesUnwritableMapStructField pins
+// #2670 review finding 1: a reference in a string field of a struct held under
+// a NaN key is not fetched, fails as an *UnwritableTargetError and lands in
+// Unresolved and Errors, so WithFailClosed refuses the config. A pointer field
+// of the same struct reaches shared storage and still resolves.
+func TestConfigProcessor_WithFailClosed_RefusesUnwritableMapStructField(t *testing.T) {
+	ptrRef := vaultScheme + "via-pointer"
+	cfg := &unwritableEntryConfig{M: map[float64]unwritableEntry{
+		math.NaN(): {Token: vaultScheme + "token", Ptr: &ptrRef},
+	}}
+
+	result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+	}
+	if !slices.Equal(result.Unresolved, []string{"M[NaN].Token"}) {
+		t.Errorf("Unresolved = %v, want [M[NaN].Token]", result.Unresolved)
+	}
+	var unwritable *secret.UnwritableTargetError
+	if len(result.Errors) != 1 || !errors.As(result.Errors[0], &unwritable) || unwritable.Path != "M[NaN].Token" {
+		t.Errorf("Errors = %v, want one *UnwritableTargetError at M[NaN].Token", result.Errors)
+	}
+	if len(result.PlaintextSkipped) != 0 {
+		t.Errorf("PlaintextSkipped = %v, want none without WithNoPlaintextStrings", result.PlaintextSkipped)
+	}
+	if result.Resolved != 1 || ptrRef != vaultPlaintext {
+		t.Errorf("Resolved = %d, *Ptr = %q, want the pointer field resolved", result.Resolved, ptrRef)
+	}
+	var tokenOutcome *secret.ReferenceOutcome
+	for i := range result.Outcomes {
+		if result.Outcomes[i].Path == "M[#0].Token" {
+			tokenOutcome = &result.Outcomes[i]
+		}
+	}
+	if tokenOutcome == nil || tokenOutcome.State != secret.ReferenceFailed || !errors.As(tokenOutcome.Err, &unwritable) {
+		t.Errorf("Outcomes = %+v, want M[#0].Token failed with *UnwritableTargetError", result.Outcomes)
+	}
+	for k, v := range cfg.M {
+		if math.IsNaN(k) && v.Token != vaultScheme+"token" {
+			t.Errorf("Token = %q, want the reference left in place", v.Token)
+		}
+	}
+}
+
+// TestConfigProcessor_NoPlaintextStrings_ReportsUnwritableMapStructField pins
+// #2670 review finding 1 under WithNoPlaintextStrings: the field is recorded in
+// PlaintextSkipped and Unresolved, as a string value under the same key is.
+func TestConfigProcessor_NoPlaintextStrings_ReportsUnwritableMapStructField(t *testing.T) {
+	cfg := &unwritableEntryConfig{M: map[float64]unwritableEntry{
+		math.NaN(): {Token: vaultScheme + "token"},
+	}}
+
+	result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithNoPlaintextStrings(), secret.WithFailClosed()).Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+	}
+	if !slices.Equal(result.PlaintextSkipped, []string{"M[NaN].Token"}) || !slices.Equal(result.Unresolved, []string{"M[NaN].Token"}) {
+		t.Errorf("PlaintextSkipped = %v, Unresolved = %v, want [M[NaN].Token] in both", result.PlaintextSkipped, result.Unresolved)
+	}
+	if len(result.Errors) != 0 || result.Resolved != 0 {
+		t.Errorf("Errors = %v, Resolved = %d, want none", result.Errors, result.Resolved)
+	}
+	if len(result.Outcomes) != 1 || result.Outcomes[0].Path != "M[#0].Token" || result.Outcomes[0].State != secret.ReferenceSkipped {
+		t.Errorf("Outcomes = %+v, want M[#0].Token skipped", result.Outcomes)
+	}
+}
+
+// ---------- Process: map entry positions ----------
+
+type equalPointerKey struct{ A string }
+
+// TestConfigProcessor_PointerKeysToEqualStructsKeepPositions pins #2670 review
+// finding 2: two distinct pointer keys to equal structs format alike, and
+// still take positions by their identity, so the entry holding the reference
+// is at the same position on every walk of a fresh map, whatever order the
+// map iterates in.
+func TestConfigProcessor_PointerKeysToEqualStructsKeepPositions(t *testing.T) {
+	type config struct {
+		M map[*equalPointerKey]string
+	}
+	k1, k2 := &equalPointerKey{A: "x"}, &equalPointerKey{A: "x"}
+	want := "M[#0]"
+	if reflect.ValueOf(k1).Pointer() > reflect.ValueOf(k2).Pointer() {
+		want = "M[#1]"
+	}
+	proc := secret.NewConfigProcessor(newVaultRegistry(), secret.WithNoPlaintextStrings())
+	for i := 0; i < 200; i++ {
+		cfg := &config{M: map[*equalPointerKey]string{k1: vaultScheme + "k1", k2: "plain"}}
+		result, err := proc.Process(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		if len(result.Outcomes) != 1 || result.Outcomes[0].Path != want {
+			t.Fatalf("walk %d: Outcomes = %+v, want the k1 entry at %s", i, result.Outcomes, want)
+		}
 	}
 }
