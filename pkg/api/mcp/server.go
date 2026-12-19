@@ -1047,6 +1047,12 @@ func (s *Server) Start() error {
 		s.closePrebound()
 		return s.publicToolsErr
 	}
+	// A method rate-limit rule on the effective middleware is refused before
+	// the listener binds: MCP would never charge it (#2632).
+	if err := unenforcedMethodRuleError(s.authMW); err != nil {
+		s.closePrebound()
+		return err
+	}
 	// TLS-only: fail closed rather than bind a plaintext listener. The
 	// orchestrator always supplies a config (operator-provided or
 	// auto-provisioned from the node CA); a nil here means a direct caller

@@ -17,12 +17,20 @@ package server
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"google.golang.org/grpc"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
+	_ "google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -234,4 +242,99 @@ func TestStart_BuiltinMethodRuleNamesPermission(t *testing.T) {
 		t.Fatalf("refusal names method %q, permission %q; want %q, %q", e.Method, e.Permission, pb.QRDBService_Put_FullMethodName, want)
 	}
 	requireNoListener(t, srv)
+}
+
+// grpcModule registers desc through RegisterGRPC.
+type grpcModule struct {
+	apimodule.BaseModule
+	desc *grpc.ServiceDesc
+}
+
+func (grpcModule) Name() string { return "grpc-module" }
+
+func (m grpcModule) RegisterGRPC(reg grpc.ServiceRegistrar) { reg.RegisterService(m.desc, nil) }
+
+// sameProtoPackageService is a module-owned service the module declares in
+// the built-ins' protobuf package, in a file of its own.
+var sameProtoPackageService = string(builtinProtoFile.Package()) + ".ModuleWidgetService"
+
+var sameProtoPackageOnce sync.Once
+
+// registerSameProtoPackageDescriptor registers, once per process, the file
+// declaring sameProtoPackageService in the global protobuf registry, as a
+// module's generated code would.
+func registerSameProtoPackageDescriptor(t *testing.T) {
+	t.Helper()
+	sameProtoPackageOnce.Do(func() {
+		fd, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
+			Name:       proto.String("testmodule/qrdbv1/module_widgets_test.proto"),
+			Package:    proto.String(string(builtinProtoFile.Package())),
+			Syntax:     proto.String("proto3"),
+			Dependency: []string{"google/protobuf/empty.proto"},
+			Service: []*descriptorpb.ServiceDescriptorProto{{
+				Name: proto.String("ModuleWidgetService"),
+				Method: []*descriptorpb.MethodDescriptorProto{{
+					Name:       proto.String("GetWidget"),
+					InputType:  proto.String(".google.protobuf.Empty"),
+					OutputType: proto.String(".google.protobuf.Empty"),
+				}},
+			}},
+		}, protoregistry.GlobalFiles)
+		if err == nil {
+			err = protoregistry.GlobalFiles.RegisterFile(fd)
+		}
+		if err != nil {
+			t.Fatalf("register %s: %v", sameProtoPackageService, err)
+		}
+	})
+}
+
+// TestStart_ModuleServiceInBuiltinProtoPackageAccepted: a module may declare
+// its own service in the built-ins' protobuf package; a rule on its method is
+// a module rule, not a built-in refusal, while a rule on a built-in's method
+// is still refused (#2632).
+func TestStart_ModuleServiceInBuiltinProtoPackageAccepted(t *testing.T) {
+	registerSameProtoPackageDescriptor(t)
+	method := "/" + sameProtoPackageService + "/GetWidget"
+	if _, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(sameProtoPackageService + ".GetWidget")); err != nil {
+		t.Fatalf("the module's method descriptor is not in the global registry: %v", err)
+	}
+	mod := grpcModule{desc: &grpc.ServiceDesc{
+		ServiceName: sameProtoPackageService,
+		Methods:     []grpc.MethodDesc{{MethodName: "GetWidget"}},
+	}}
+	if _, _, err := startMethodRuleNode(t, noListenerConfig(t), method, mod); err != nil {
+		t.Fatalf("Start with a rule on the module method %s: %v", method, err)
+	}
+	_, _, err := startMethodRuleNode(t, noListenerConfig(t), pb.QRDBService_Get_FullMethodName, mod)
+	var e *ratelimit.BuiltinMethodRuleError
+	if !errors.As(err, &e) || e.Method != pb.QRDBService_Get_FullMethodName {
+		t.Fatalf("Start = %T(%v), want *ratelimit.BuiltinMethodRuleError naming %s", err, err, pb.QRDBService_Get_FullMethodName)
+	}
+}
+
+// TestStart_MCPOptionMiddlewareMethodRuleRefused: a middleware an embedder
+// installs on the MCP listener through WithMCPServerOptions is checked too: a
+// method rule on it stops the node, naming the MCP listener, though the
+// node's own middleware declares none (#2632).
+func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(healthpb.Health_Check_FullMethodName, methodRulePolicy)
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	mcpMW := authmw.New(allowAll{}, authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
+
+	srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA),
+		WithAuthMiddleware(authmw.New(allowAll{})),
+		WithModule(healthModule{}),
+		WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW)))
+	err := srv.Start()
+	if err == nil {
+		srv.Stop()
+	}
+	var e *ratelimit.UnenforcedMethodRuleError
+	if !errors.As(err, &e) || e.Method != healthpb.Health_Check_FullMethodName || e.Transport != string(authmw.TransportMCP) {
+		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s on mcp", err, err, healthpb.Health_Check_FullMethodName)
+	}
 }

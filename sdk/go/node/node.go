@@ -246,7 +246,8 @@ func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
 // method no module serves (*UnknownMethodError) or a built-in operation
 // (*BuiltinMethodRuleError, which names the permission to rule on instead),
 // and on a method rule while an enabled listener does not yet enforce method
-// rules (*UnenforcedMethodRuleError). The method rules are fixed when the
+// rules (*UnenforcedMethodRuleError) or request authentication is disabled
+// (*UnauthenticatedMethodRuleError). The method rules are fixed when the
 // node starts: a RegisterMethod on policies after Start panics.
 func WithRateLimitPolicies(policies *ratelimit.Registry) NodeOption {
 	return func(o *nodeOptions) { o.rateLimitPolicies = policies }
@@ -265,6 +266,11 @@ type BuiltinMethodRuleError = ratelimit.BuiltinMethodRuleError
 // rule naming a method while an enabled listener does not enforce method
 // rules; it names the listener (WithRateLimitPolicies).
 type UnenforcedMethodRuleError = ratelimit.UnenforcedMethodRuleError
+
+// UnauthenticatedMethodRuleError is the node's refusal to start on a
+// rate-limit rule naming a method while request authentication is disabled:
+// no call would charge it (WithRateLimitPolicies).
+type UnauthenticatedMethodRuleError = ratelimit.UnauthenticatedMethodRuleError
 
 // WithRateLimiter overrides the enforcement engine WithRateLimitPolicies
 // runs against. Nil, with WithRateLimitPolicies set, constructs the built-in
@@ -4835,9 +4841,22 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// node's identity recorded as admitted whenever it holds a cluster CA
 	// key (its own Key A, or a WithClusterCAKeyProvider provider), and, with
 	// cluster_join.enabled, the join listener and the join-token verb bound
-	// to one store. Started once for the node's life.
+	// to one store. Started once for the node's life. A join this call
+	// starts is stopped when the boot fails after it (a refused method rule
+	// at srv.Start, say), so its listener does not keep its port for the
+	// life of the process (#2632).
+	joinBefore := n.clusterJoin
 	if err := n.startClusterJoin(ctx, svcNode, cfg, standalone); err != nil {
 		return err
+	}
+	wired := false
+	if cj := n.clusterJoin; cj != nil && cj != joinBefore {
+		defer func() {
+			if !wired {
+				cj.Stop()
+				n.clusterJoin = joinBefore
+			}
+		}()
 	}
 
 	// The node's long-lived watchers (Key B cache eviction, undone tenant
@@ -4901,7 +4920,6 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// below stops it before its caller closes that storage.
 	n.startTrustPoolRefresh(pool)
 	n.trustPool.Store(pool)
-	wired := false
 	defer func() {
 		if !wired {
 			n.stopTrustPool()

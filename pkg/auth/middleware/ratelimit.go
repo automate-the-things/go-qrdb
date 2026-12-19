@@ -112,7 +112,9 @@ func methodRateLimitKey(tenantID, subject, fullMethod string) string {
 
 // checkMethodRateLimit enforces the rule declared for fullMethod, if any,
 // against the bucket of (tenantID, subject). It is a no-op whenever rate
-// limiting is not wired, fullMethod is empty or no rule names it.
+// limiting is not wired, fullMethod is empty or no rule names it. A refusal
+// names the normalized tenant its bucket is keyed by, so an empty tenantID is
+// reported as the system tenant, as its audit record is (#2632).
 func (m *AuthMiddleware) checkMethodRateLimit(tenantID, subject, fullMethod string, perm permission.Permission) error {
 	if m.limiter == nil || m.limits == nil || fullMethod == "" {
 		return nil
@@ -121,6 +123,7 @@ func (m *AuthMiddleware) checkMethodRateLimit(tenantID, subject, fullMethod stri
 	if !ok {
 		return nil
 	}
+	tenantID = tenantid.Normalize(tenantID)
 	if allowed, retryAfter := m.limiter.Allow(methodRateLimitKey(tenantID, subject, fullMethod), policy); !allowed {
 		return &RateLimitedError{
 			Permission: perm,
