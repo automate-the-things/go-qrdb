@@ -77,11 +77,6 @@ var dominantRules = []rule{
 	// A transport's own refusal declares its class beside its type.
 	classedRule,
 
-	// A key provider's outcome is read before any cause it wraps: the
-	// outermost outcome decides, whatever the provider's diagnostic cause
-	// would classify as on its own (keyOutcome).
-	keyOutcome(),
-
 	// Authentication and authorization refusals, through the one classifier
 	// that owns them. First, because *audit.GateError wraps the audit sink's
 	// own failure, which this package does not control: any row below could
@@ -1574,9 +1569,10 @@ var ceremonyRules = []rule{
 	// Or the key provider could not answer; nothing was decided and a later
 	// request may succeed. The outermost outcome in the chain is the answer,
 	// as seal.BarrierKeyOutcomeOf reads it: an outage wrapping a refusal is
-	// an outage. The row is in dominantRules, ahead of every row a cause
-	// could match (an outage wrapping seal.ErrInvalidCredentials is an
-	// outage, not PermissionDenied).
+	// an outage. A cause the outcome wraps never answers for it, whatever
+	// row the cause matches first (keyOutcomeOverCause): an outage wrapping
+	// seal.ErrInvalidCredentials is an outage, not PermissionDenied.
+	keyOutcome(),
 	// A key reference paired with a built-in strategy, which is bound to
 	// none: the barrier's configuration, not the caller's retry, must change.
 	is(seal.ErrKeyRefNotHonored, FailedPrecondition),
@@ -1995,4 +1991,45 @@ func keyOutcome() rule {
 		},
 		samples: []error{seal.ErrBarrierKeyRefused, seal.ErrBarrierKeyUnavailable},
 	}
+}
+
+// keyOutcomeOverCause answers the class of the outermost key provider outcome
+// in err when r, the first rule to classify err, matched only inside that
+// outcome: the provider wraps its own diagnostic cause, and a cause with a
+// class of its own (an outage wrapping seal.ErrInvalidCredentials) must not
+// answer for the outcome. An error that wraps the outcome from outside
+// (*user.IndexCompensationError) still decides: r does not match the
+// outcome's own chain.
+func keyOutcomeOverCause(err error, r rule) (Class, bool) {
+	k := outermostKeyError(err)
+	if k == nil {
+		return Unclassified, false
+	}
+	if _, inside := r.classify(k); !inside {
+		return Unclassified, false
+	}
+	return keyOutcome().classify(k)
+}
+
+// outermostKeyError is the error in err's chain that seal.BarrierKeyOutcomeOf
+// reads the outcome from, or nil when the chain carries none.
+func outermostKeyError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if is, ok := err.(interface{ Is(error) bool }); ok && (is.Is(seal.ErrBarrierKeyRefused) || is.Is(seal.ErrBarrierKeyUnavailable)) {
+		return err
+	}
+	if errors.Is(seal.ErrBarrierKeyRefused, err) || errors.Is(seal.ErrBarrierKeyUnavailable, err) {
+		return err
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if k := outermostKeyError(e); k != nil {
+				return k
+			}
+		}
+		return nil
+	}
+	return outermostKeyError(errors.Unwrap(err))
 }
