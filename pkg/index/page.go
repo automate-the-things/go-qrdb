@@ -18,7 +18,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -54,8 +56,8 @@ type PageEntry struct {
 // order the index stores the record keys of one value (see PageFrom).
 // Position is where the next page continues, to pass as After: the position
 // of the last entry the page returns or, when the last entries the page read
-// are not shown to the caller and more follow, a point just past them (see
-// PageFrom). It is nil when the page returns nothing and has no point to
+// are not shown to the caller and more follow, the sealed key of the next
+// entry (see PageFrom). It is nil when the page returns nothing and has no point to
 // continue from. More reports whether the page stopped at its limit with at
 // least one further entry to read in the requested range.
 type Page struct {
@@ -116,7 +118,7 @@ func ValidatePageLimit(limit int) error {
 const pagePositionVersion = 1
 
 // pageSeekPositionVersion is the layout of a page position that names a
-// point between two stored entries rather than an entry (encodeSeekPosition).
+// stored entry, sealed, to continue at rather than after (encodeSeekPosition).
 const pageSeekPositionVersion = 2
 
 // positionEncoding names how idx stores its terms: numeric (1) or text (0),
@@ -142,22 +144,44 @@ func (idx *StoragePebbleIndex) encodePosition(fieldValue, entityKey []byte) []by
 	return buf
 }
 
-// encodeSeekPosition returns the page position of a point just past the
-// stored entry key last and at or before the stored entry key next, both
-// keys of idx with last < next: the shortest such key, which is next cut
-// just past the first byte where it differs from last. A page that read the
-// entry last and stops before next continues there, so its next page starts
-// at next without the position naming either entry: it holds only the bytes
-// last and next share and one byte of next.
-func (idx *StoragePebbleIndex) encodeSeekPosition(last, next []byte) []byte {
-	n := 0
-	for n < len(last) && n < len(next) && last[n] == next[n] {
-		n++
+// pageSeekKey seals the seek positions this process returns
+// (encodeSeekPosition). It is drawn at random the first time a seek position
+// is sealed or opened and is never stored or sent: a seek position names a
+// stored entry the caller may not see, so it carries that entry's key only
+// sealed. A seek position sealed by another process, or by this one before
+// it restarted, fails to open and is refused with *InvalidPagePositionError.
+var pageSeekKey = sync.OnceValues(aesgcm.GenerateKey)
+
+// seekPointPad is the multiple of bytes the sealed body of a seek position is
+// padded to, so that its length tells little of the length of the key it
+// names.
+const seekPointPad = 64
+
+// encodeSeekPosition returns the page position of the stored entry key next
+// of idx, the first entry a page did not read, for a page whose last entries
+// read were hidden from the caller. The next page starts at next, past every
+// entry this page read. The key is sealed with AES-256-GCM under pageSeekKey,
+// the header (layout, index name and encoding) bound as associated data, and
+// padded to a multiple of seekPointPad: the position holds no byte of next,
+// nor of the hidden entries before it, in the clear.
+func (idx *StoragePebbleIndex) encodeSeekPosition(next []byte) ([]byte, error) {
+	key, err := pageSeekKey()
+	if err != nil {
+		return nil, err
 	}
-	point := next[len(idx.buildIndexPrefix()) : n+1]
-	buf := make([]byte, 0, 1+2*binary.MaxVarintLen64+len(idx.config.Name)+1+len(point))
-	buf = idx.appendPositionHeader(buf, pageSeekPositionVersion)
-	return append(buf, point...)
+	point := next[len(idx.buildIndexPrefix()):]
+	plain := make([]byte, 0, binary.MaxVarintLen64+len(point)+seekPointPad)
+	plain = binary.AppendUvarint(plain, uint64(len(point)))
+	plain = append(plain, point...)
+	if r := len(plain) % seekPointPad; r != 0 {
+		plain = append(plain, make([]byte, seekPointPad-r)...)
+	}
+	header := idx.appendPositionHeader(nil, pageSeekPositionVersion)
+	sealed, err := aesgcm.EncryptWithAAD(key, plain, header)
+	if err != nil {
+		return nil, err
+	}
+	return append(header, sealed...), nil
 }
 
 // appendPositionHeader appends the header every page position of idx starts
@@ -202,7 +226,7 @@ func (idx *StoragePebbleIndex) positionBody(pos []byte) (layout byte, body []byt
 
 // positionLowerBound returns the smallest stored key a page continuing from
 // pos may read: just past the entry an entry position names, which need not
-// exist any more, or the point a seek position names. ok is false unless pos
+// exist any more, or the entry a seek position names. ok is false unless pos
 // is a position of this index (decodePosition, decodeSeekPosition).
 func (idx *StoragePebbleIndex) positionLowerBound(pos []byte) ([]byte, bool) {
 	if term, key, ok := idx.decodePosition(pos); ok {
@@ -213,14 +237,38 @@ func (idx *StoragePebbleIndex) positionLowerBound(pos []byte) ([]byte, bool) {
 
 // decodeSeekPosition reverses encodeSeekPosition: it returns the stored key
 // the position names. ok is false unless pos is a seek position of this
-// index, by name, in its current encoding, naming a key past the index's
-// prefix.
+// index, by name, in its current encoding, sealed by this process, whose
+// body is canonical: a key length, that many bytes and nothing but zero
+// padding to a multiple of seekPointPad, naming a key past the index's
+// prefix that parses as an entry with a canonical term.
 func (idx *StoragePebbleIndex) decodeSeekPosition(pos []byte) ([]byte, bool) {
-	layout, point, ok := idx.positionBody(pos)
-	if !ok || layout != pageSeekPositionVersion || len(point) == 0 {
+	layout, sealed, ok := idx.positionBody(pos)
+	if !ok || layout != pageSeekPositionVersion {
 		return nil, false
 	}
-	return append(idx.buildIndexPrefix(), point...), true
+	key, err := pageSeekKey()
+	if err != nil {
+		return nil, false
+	}
+	header := pos[:len(pos)-len(sealed)]
+	plain, err := aesgcm.DecryptWithAAD(key, sealed, header)
+	if err != nil || len(plain) == 0 || len(plain)%seekPointPad != 0 {
+		return nil, false
+	}
+	n, w := binary.Uvarint(plain)
+	if w <= 0 || n == 0 || n > uint64(len(plain)-w) {
+		return nil, false
+	}
+	point, pad := plain[w:w+int(n)], plain[w+int(n):]
+	if len(pad) >= seekPointPad || len(bytes.Trim(pad, "\x00")) != 0 {
+		return nil, false
+	}
+	stored := append(idx.buildIndexPrefix(), point...)
+	term, _, err := idx.parseKey(stored)
+	if err != nil || !idx.canonicalTerm(term) {
+		return nil, false
+	}
+	return stored, true
 }
 
 // decodePosition reverses encodePosition. ok is false unless pos is a
@@ -275,9 +323,10 @@ func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip fu
 // skip, when not nil, names record keys the caller never shows (system keys);
 // such an entry is read and counted against the limit, but no position names
 // it. When the last entry the page reads within its limit is hidden and more
-// follow, the position is a point just past it and at or before the next
-// entry (encodeSeekPosition), so the next page starts after every entry this
-// page read, and a walk progresses past any run of hidden entries, however
+// follow, the position is a seek position: the next entry, sealed so that it
+// carries no byte of that entry or of the hidden ones before it in the clear
+// (encodeSeekPosition). The next page starts at that entry, after every entry
+// this page read, and a walk progresses past any run of hidden entries, however
 // long, in pages of at most limit+1 reads. A page may therefore hold fewer
 // than limit entries, or none, while More is true.
 //
@@ -295,9 +344,10 @@ func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip fu
 // returns a position its own decoder refuses; an entry that is not fails the
 // page with a storage error.
 //
-// The position names its index and that index's encoding beside the entry or
-// point (encodePosition, encodeSeekPosition); an after that is not a position of this index, in its
-// current encoding, with a canonical term, is refused with
+// The position names its index and that index's encoding beside the entry
+// (encodePosition, encodeSeekPosition); an after that is not a position of
+// this index, in its current encoding, with a canonical term, or a seek
+// position this process did not seal, is refused with
 // *InvalidPagePositionError.
 func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after []byte, limit int, skip func(key []byte) bool) (*Page, error) {
 	if err := ValidatePageLimit(limit); err != nil {
@@ -359,8 +409,8 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 	defer func() { _ = iter.Close() }()
 
 	read := 0
-	// The stored key of the last entry read, while that entry is hidden.
-	var hiddenKey []byte
+	// Whether the last entry read is hidden from the caller.
+	lastHidden := false
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
 		key := iter.Key()
 		fieldValue, entityKey, err := idx.parseKey(key)
@@ -373,18 +423,24 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 		}
 		if read == limit {
 			page.More = true
-			if hiddenKey != nil {
-				// Past the hidden entries just read, never naming one.
-				page.Position = idx.encodeSeekPosition(hiddenKey, key)
+			if lastHidden {
+				// Past the hidden entries just read, naming none of
+				// them, nor this one, in the clear.
+				pos, err := idx.encodeSeekPosition(key)
+				if err != nil {
+					idx.metrics.errors.Inc()
+					return nil, errors.Wrapf(err, errors.ErrInternal, "index.StoragePebbleIndex.PageFrom", "cannot seal the page position of index %q", idx.config.Name)
+				}
+				page.Position = pos
 			}
 			break
 		}
 		read++
 		if skip != nil && skip(entityKey) {
-			hiddenKey = append(hiddenKey[:0], key...)
+			lastHidden = true
 			continue
 		}
-		hiddenKey = nil
+		lastHidden = false
 		page.Position = idx.encodePosition(fieldValue, entityKey)
 		page.Entries = append(page.Entries, PageEntry{Value: idx.entryValue(fieldValue), Key: entityKey})
 	}
