@@ -41,6 +41,29 @@ func (c countingStorage) NewIterator(opts *storage.IteratorOptions) storage.Iter
 	return &countingIterator{Iterator: c.Storage.NewIterator(opts), reads: c.reads}
 }
 
+// Snapshot counts the index entries the snapshot's iterators position on:
+// a KV page reads its index through a snapshot of the storage.
+func (c countingStorage) Snapshot() (storage.Snapshot, error) {
+	snap, err := c.Storage.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return countingSnapshot{Snapshot: snap, reads: c.reads}, nil
+}
+
+// countingSnapshot counts the index entries its iterators position on.
+type countingSnapshot struct {
+	storage.Snapshot
+	reads *int
+}
+
+// IteratesBounded forwards the wrapped snapshot's capability.
+func (c countingSnapshot) IteratesBounded() bool { return storage.IteratesBounded(c.Snapshot) }
+
+func (c countingSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return &countingIterator{Iterator: c.Snapshot.NewIterator(opts), reads: c.reads}
+}
+
 type countingIterator struct {
 	storage.Iterator
 	reads *int
@@ -90,16 +113,16 @@ func TestIndexPage_ReadsAtMostLimitPlusOne(t *testing.T) {
 	if len(page.Entries) != 10 || !page.More {
 		t.Fatalf("page: %d entries, more=%v; want 10 entries and more", len(page.Entries), page.More)
 	}
-	if reads > 11 {
-		t.Fatalf("a page of 10 read %d index entries, want at most 11", reads)
+	if reads == 0 || reads > 11 {
+		t.Fatalf("a page of 10 read %d index entries, want 1 to 11", reads)
 	}
 
 	reads = 0
 	if _, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", After: page.Position, Limit: 10}); err != nil {
 		t.Fatalf("second page: %v", err)
 	}
-	if reads > 11 {
-		t.Fatalf("the second page of 10 read %d index entries, want at most 11", reads)
+	if reads == 0 || reads > 11 {
+		t.Fatalf("the second page of 10 read %d index entries, want 1 to 11", reads)
 	}
 }
 
