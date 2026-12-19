@@ -138,7 +138,6 @@ func (s *CredentialService) barrierOnly(ctx context.Context, name string) (func(
 	return release, nil
 }
 
-
 // lifecycleOnly runs the preamble of a lifecycle mutation (op names it in
 // a *LifecycleInactiveError): the strategy check, the activation gate, name
 // validation and validate, when given, and only then the migration, so a
