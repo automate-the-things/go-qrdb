@@ -105,7 +105,12 @@ func vlogRefusal(err error) (string, map[string]string, bool) {
 // metadata, in replicaforward.ErrorDomain -- for a transport to put on the
 // wire beside the message, so a forwarding node or a client rebuilds the
 // typed error without parsing text. An error that carries none is not one.
+// A key provider's outcome is encoded from the outcome alone
+// (keyOutcomeEncoded): no reason or metadata comes from a cause it wraps.
 func Refusal(err error) (reason string, md map[string]string, ok bool) {
+	if err = keyOutcomeEncoded(err); err == nil {
+		return "", nil, false
+	}
 	for _, encode := range refusals {
 		if reason, md, ok = encode(err); ok {
 			return reason, md, true
@@ -261,16 +266,48 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 // error anywhere in the chain is redacted all the same. Any other error is
 // sent as err.Error().
 func Message(err error) string {
-	refused, isRefused := errors.AsType[*seal.BarrierKeyRefusedError](err)
-	down, isDown := errors.AsType[*seal.BarrierKeyUnavailableError](err)
-	outcome, _ := seal.BarrierKeyOutcomeOf(err)
-	switch {
-	case isRefused && (outcome == seal.BarrierKeyRefused || !isDown):
-		return (&seal.BarrierKeyRefusedError{Barrier: refused.Barrier}).Error()
-	case isDown:
-		return (&seal.BarrierKeyUnavailableError{Barrier: down.Barrier}).Error()
+	return sanitizedKeyOutcome(err).Error()
+}
+
+// sanitizedKeyOutcome returns, for an error whose outermost key provider outcome is a
+// refusal or an outage, that outcome alone: a fresh typed error naming only
+// its barrier, with no reason and no cause, so no field a transport builds
+// from it (message, reason, metadata, retry detail) can come from what the
+// provider wrapped. An outcome found only as its sentinel is that sentinel.
+// Any other error, nil included, is returned unchanged.
+func sanitizedKeyOutcome(err error) error {
+	k := outermostKeyError(err)
+	if k == nil {
+		return err
 	}
-	return err.Error()
+	outcome, _ := seal.BarrierKeyOutcomeOf(k)
+	refused, isRefused := errors.AsType[*seal.BarrierKeyRefusedError](k)
+	down, isDown := errors.AsType[*seal.BarrierKeyUnavailableError](k)
+	switch {
+	case outcome == seal.BarrierKeyRefused && isRefused:
+		return &seal.BarrierKeyRefusedError{Barrier: refused.Barrier}
+	case outcome == seal.BarrierKeyRefused:
+		return seal.ErrBarrierKeyRefused
+	case isDown:
+		return &seal.BarrierKeyUnavailableError{Barrier: down.Barrier}
+	}
+	return seal.ErrBarrierKeyUnavailable
+}
+
+// keyOutcomeEncoded is what a transport encodes the structured fields of err
+// (reason, metadata, retry detail) from: for an error that carries a key
+// provider's outcome, the sanitized outcome when that outcome answers err's
+// class, and nil (nothing to encode) when an outer error decides the class.
+// Any other error is itself.
+func keyOutcomeEncoded(err error) error {
+	sanitized := sanitizedKeyOutcome(err)
+	if sanitized == err {
+		return err
+	}
+	if Classify(err) != Classify(sanitized) {
+		return nil
+	}
+	return sanitized
 }
 
 // adminCredentialRequiresCARefusal encodes a *ceremony.AdminCredentialRequiresCAError,

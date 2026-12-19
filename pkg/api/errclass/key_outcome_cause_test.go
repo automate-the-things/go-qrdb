@@ -3,11 +3,17 @@ package errclass_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
+	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // TestClassify_OutageBeforeAClassifiedCause answers an outage whose cause
@@ -93,5 +99,60 @@ func TestClassify_JoinedCauseWithoutAnOutcomeKeepsItsClass(t *testing.T) {
 		if got := errclass.Classify(err); got != want {
 			t.Fatalf("Classify(%v) = %v, want %v", err, got, want)
 		}
+	}
+}
+
+// TestRefusal_KeyOutcomeEncodesNothingOfItsCause sends, for an outage whose
+// cause is a not-leader answer and a throttle, the outage's own reason and
+// barrier metadata and no retry delay: neither the leader address nor the
+// cause's reason or delay leaves the node.
+func TestRefusal_KeyOutcomeEncodesNothingOfItsCause(t *testing.T) {
+	const leader = "10.0.0.9:7000"
+	err := fmt.Errorf("unseal: %w", &seal.BarrierKeyUnavailableError{
+		Barrier: "tenant/t",
+		Err: errors.Join(
+			&service.NotLeaderError{ShardID: 7, LeaderID: 2, LeaderAddress: leader},
+			&ceremony.QuorumRateLimitedError{RetryAfter: 3 * time.Second}),
+	})
+	reason, md, ok := errclass.Refusal(err)
+	if !ok || reason != transport.ReasonBarrierKeyUnavailable {
+		t.Fatalf("Refusal reason = %q, %v; want %q", reason, ok, transport.ReasonBarrierKeyUnavailable)
+	}
+	if want := transport.BarrierKeyMetadata("tenant/t"); !reflect.DeepEqual(md, want) {
+		t.Fatalf("Refusal metadata = %v, want %v", md, want)
+	}
+	if d, ok := errclass.RetryAfter(err); ok {
+		t.Fatalf("RetryAfter = %v, true; want none from the outage's cause", d)
+	}
+	if msg := errclass.Message(err); strings.Contains(msg, leader) {
+		t.Fatalf("Message = %q carries the cause's leader address", msg)
+	}
+}
+
+// TestRefusal_KeyOutcomeFoundOnlyAsItsSentinel encodes an outcome found only
+// as its sentinel as that sentinel: no reason, and nothing of a cause.
+func TestRefusal_KeyOutcomeFoundOnlyAsItsSentinel(t *testing.T) {
+	const leader = "10.0.0.9:7000"
+	for _, sentinel := range []error{seal.ErrBarrierKeyRefused, seal.ErrBarrierKeyUnavailable} {
+		err := errors.Join(sentinel, &service.NotLeaderError{ShardID: 7, LeaderID: 2, LeaderAddress: leader})
+		if reason, md, ok := errclass.Refusal(err); ok {
+			t.Fatalf("Refusal(%v) = %q, %v; want none", err, reason, md)
+		}
+		if msg := errclass.Message(err); msg != sentinel.Error() {
+			t.Fatalf("Message = %q, want %q", msg, sentinel.Error())
+		}
+	}
+}
+
+// TestRetryAfter_KeyOutcomeUnderAnotherClassNamesNoDelay names no delay for
+// an outage wrapped by an error of another class: the outer class decides,
+// and the throttle inside the outage stays on the node.
+func TestRetryAfter_KeyOutcomeUnderAnotherClassNamesNoDelay(t *testing.T) {
+	err := &user.IndexCompensationError{Op: "update", Cause: &seal.BarrierKeyUnavailableError{
+		Barrier: "tenant/t",
+		Err:     &ceremony.QuorumRateLimitedError{RetryAfter: 3 * time.Second},
+	}}
+	if d, ok := errclass.RetryAfter(err); ok {
+		t.Fatalf("RetryAfter = %v, true; want none", d)
 	}
 }
