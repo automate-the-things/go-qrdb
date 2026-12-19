@@ -348,6 +348,35 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
 	}
 }
 
+// TestStart_MCPMethodRuleRefusedOnAnOccupiedPort: a method rule MCP refuses
+// is refused before the node binds the MCP port, so a start on an occupied
+// port still returns the typed refusal, never the bind failure (#2636).
+func TestStart_MCPMethodRuleRefusedOnAnOccupiedPort(t *testing.T) {
+	occupied := mustListen(t)
+	defer func() { _ = occupied.Close() }()
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(healthpb.Health_Check_FullMethodName, methodRulePolicy)
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	mcpMW := authmw.New(allowAll{}, authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
+
+	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+	cfg.MCP.Port = listenerPort(t, occupied)
+	srv := New(cfg, newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA),
+		WithAuthMiddleware(authmw.New(allowAll{})),
+		WithModule(healthModule{}),
+		WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW)))
+	err := srv.Start()
+	if err == nil {
+		srv.Stop()
+	}
+	var e *ratelimit.UnenforcedMethodRuleError
+	if !errors.As(err, &e) || e.Method != healthpb.Health_Check_FullMethodName || e.Transport != string(authmw.TransportMCP) {
+		t.Fatalf("Start on an occupied MCP port = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s on mcp", err, err, healthpb.Health_Check_FullMethodName)
+	}
+}
+
 // TestGatedListener_HoldsAcceptUntilOpen: a gated listener accepts no
 // connection until it is opened, and Close releases an Accept it holds.
 func TestGatedListener_HoldsAcceptUntilOpen(t *testing.T) {
