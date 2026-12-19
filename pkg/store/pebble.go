@@ -2737,8 +2737,12 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		// before the feature activated or before a restart -- does not adopt
 		// it: it rebuilds it as an upgrade does, so the duplicate check below
 		// reads the records and refuses on a duplicate, leaving the index as
-		// it was, and a rebuild records and marks the index strict.
-		tighten := revised && defined && opts.KeyOrder && !opts.Numeric && opts.Unique && opts.UniqueStrict &&
+		// it was, and a rebuild records and marks the index strict. The
+		// uniqueness is the retained definition's, not the command's: a
+		// same-definition re-create keeps the original's uniqueness
+		// (indexdef.RebuildOptions), so one asking for none -- the API
+		// default -- rebuilds a unique index as unique, and must check it.
+		tighten := revised && defined && opts.KeyOrder && !opts.Numeric && opts.UniqueStrict &&
 			(definition.Unique || definition.Type == index.IndexTypeUnique) && !s.indexUniqueStrict[name]
 		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
 			return sm.Result{Value: 1}, nil, nil
