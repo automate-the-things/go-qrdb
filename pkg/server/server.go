@@ -204,7 +204,8 @@ type Server struct {
 	// would never reach -- and no Start binds a server a running Stop
 	// misses (#2640 review).
 	mcpMu sync.Mutex
-	// mcpClosedListeners is every listener an MCP server this Server stopped
+	// mcpClosedListeners identifies, by weak pointer (listenerID), every
+	// listener an MCP server this Server stopped
 	// was handed through WithMCPServerOptions(mcpapi.WithListener(ln)): that
 	// server owned it and closed it in Stop, in its method-rule refusal
 	// (buildMCP) or in a Start that failed (startMCP). A later Start refuses
@@ -213,14 +214,18 @@ type Server struct {
 	// each Start, and a closed one handed back later is still closed (#2640
 	// review). mcpClosedMu guards it.
 	mcpClosedMu        sync.Mutex
-	mcpClosedListeners []net.Listener
+	mcpClosedListeners []listenerID
 	// preboundClosed is set once a failed Start closed the pre-bound
 	// sockets (closePreboundSockets): a later Start refuses rather than
 	// serve them (refuseClosedPreboundSockets, #2632).
 	preboundClosed atomic.Bool
-	mysqlSrv       SQLProtocolServer
-	pgsqlSrv       SQLProtocolServer
-	etcdServers    sync.Map // etcdServerKey -> EtcdProtocolServer
+	// startOwner is set while a Start owns the pre-bound sockets and the
+	// client limiter: from the Start that claimed them until it fails or
+	// Stop ends it. Only the owner's failure releases them (#2640 review).
+	startOwner  atomic.Bool
+	mysqlSrv    SQLProtocolServer
+	pgsqlSrv    SQLProtocolServer
+	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
 	// etcdMu orders applyEtcdConfig against stopAllEtcd: once etcdStopped
 	// is set under it, a notification that was already on its way (the
 	// manager loaded the observer before Stop unregistered it) starts no
@@ -2053,15 +2058,20 @@ func (s *Server) Start() error {
 	if err := s.refuseClosedPreboundSockets(); err != nil {
 		return err
 	}
+	// The pre-bound sockets and the client limiter belong to the Start that
+	// claims them, the first since New or the last Stop, and keep belonging
+	// to it while it serves. A later or concurrent Start that fails releases
+	// only what it acquired: it never closes the sockets or the limiter the
+	// serving Start uses (#2640 review).
+	owner := s.startOwner.CompareAndSwap(false, true)
 	if err := s.start(); err != nil {
 		// A server that refuses to serve does not hand its pre-bound
 		// sockets back half-used: they are closed, as a caller that gave
-		// them up would otherwise leak them. Not when the refusal is that
-		// an earlier Start's MCP server still serves: it serves on them,
-		// and admits through the client limiter (#2640 review).
-		if !errors.Is(err, errMCPServing) {
+		// them up would otherwise leak them.
+		if owner {
 			s.closePreboundSockets()
 			s.closeClientLimiter()
+			s.startOwner.Store(false)
 		}
 		return err
 	}
@@ -2440,6 +2450,7 @@ func (s *Server) Stop() {
 	s.stopReplicaForwarder()
 	s.closeClientLimiter()
 	s.wg.Wait()
+	s.startOwner.Store(false)
 	s.logger.Info("server orchestrator stopped")
 }
 
@@ -3648,6 +3659,14 @@ func (s *Server) startMCP(srv *mcpapi.Server) error {
 	defer s.mcpMu.Unlock()
 	if s.mcpSrv.Load() != nil {
 		return &mcpapi.StartError{Addr: srv.Addr(), Err: errMCPServing}
+	}
+	// The listener srv was handed is checked again here, under mcpMu: a
+	// concurrent Start may have closed it since buildMCP checked it (a
+	// refusal or a failed Start of its own MCP server on the same option
+	// listener), and MCP accepts in the background, so srv.Start would
+	// report success on it (#2640 review).
+	if err := s.refuseClosedMCPListener(srv); err != nil {
+		return err
 	}
 	if err := srv.Start(); err != nil {
 		// Every Start failure of an MCP server handed a listener closes it

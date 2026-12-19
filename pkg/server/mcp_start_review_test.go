@@ -181,8 +181,8 @@ func TestStart_RetryRefusesClosedValueWrapperMCPListener(t *testing.T) {
 // TestSameListener: listeners are told apart without == and without
 // reflect.DeepEqual, by the socket they wrap: a value wrapper matches every
 // copy of itself and the listener it wraps, and nothing around another
-// socket; a listener whose socket cannot be established is taken to be the
-// same as any other of its type.
+// socket; a listener whose socket cannot be established is the same as no
+// other listener, not even one of its type (#2640 review).
 func TestSameListener(t *testing.T) {
 	a, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -211,7 +211,8 @@ func TestSameListener(t *testing.T) {
 		{"same callback wrapper", fa, fa, true},
 		{"callback wrappers on two sockets", fa, fb, false},
 		{"pointer wrapper and its socket", &funcListener{Listener: a}, a, true},
-		{"opaque listeners of one type", opaqueListener{ports: []int{1}}, opaqueListener{ports: []int{2}}, true},
+		{"opaque listeners of one type", opaqueListener{ports: []int{1}}, opaqueListener{ports: []int{2}}, false},
+		{"one opaque listener", opaqueListener{ports: []int{1}}, opaqueListener{ports: []int{1}}, false},
 		{"opaque listener and a socket", opaqueListener{}, a, false},
 		{"nil", nil, a, false},
 	} {

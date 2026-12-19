@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"sync"
 	"time"
+	"weak"
 
 	"golang.org/x/net/ipv4"
 
@@ -376,19 +377,24 @@ func (s *Server) noteClosedMCPListener(srv *mcpapi.Server) {
 	if _, wrapped := ln.(*lifetimeListener); wrapped {
 		return
 	}
+	// A listener whose socket cannot be established is not recorded: a
+	// later Start refuses only a listener positively known to be one this
+	// Server closed, never every listener of its type (#2640 review).
+	id, ok := listenerIdentity(ln)
+	if !ok {
+		return
+	}
 	s.mcpClosedMu.Lock()
 	defer s.mcpClosedMu.Unlock()
-	for _, closed := range s.mcpClosedListeners {
-		if sameListener(ln, closed) {
-			return
-		}
+	if s.mcpListenerClosedLocked(id) {
+		return
 	}
-	s.mcpClosedListeners = append(s.mcpClosedListeners, ln)
+	s.mcpClosedListeners = append(s.mcpClosedListeners, id)
 }
 
 // refuseServedMCPListener refuses srv, an MCP server buildMCP built and has
-// not started, when the listener it was handed is the one the MCP server an
-// earlier Start of this Server bound is serving on. Every refusal of srv
+// not started, when the listener it was handed may be the one the MCP server
+// an earlier Start of this Server bound is serving on (mayShareListener). Every refusal of srv
 // closes that listener, so the check runs before them, and the refusal is
 // the one startMCP gives a Start while an MCP server serves (errMCPServing),
 // which keeps the sockets that server uses open. The caller holds mcpMu.
@@ -397,10 +403,28 @@ func (s *Server) refuseServedMCPListener(srv *mcpapi.Server) error {
 	if serving == nil {
 		return nil
 	}
-	if ln := mcpstart.PreboundListener(srv); ln != nil && sameListener(ln, mcpstart.PreboundListener(serving)) {
+	if mayShareListener(mcpstart.PreboundListener(srv), mcpstart.PreboundListener(serving)) {
 		return &mcpapi.StartError{Addr: srv.Addr(), Err: errMCPServing}
 	}
 	return nil
+}
+
+// mayShareListener reports whether a and b, the listeners two MCP servers
+// were handed, cannot be told apart: the same socket (sameListener), or a
+// listener whose socket cannot be established. Unlike sameListener it errs
+// towards sharing: it only keeps a Start that an MCP server's serving
+// refuses anyway (startMCP) from closing that server's listener first
+// (#2640 review).
+func mayShareListener(a, b net.Listener) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ia, okA := listenerIdentity(a)
+	ib, okB := listenerIdentity(b)
+	if okA && okB {
+		return ia == ib
+	}
+	return true
 }
 
 // refuseClosedMCPListener refuses srv, an MCP server buildMCP built and has
@@ -412,14 +436,38 @@ func (s *Server) refuseClosedMCPListener(srv *mcpapi.Server) error {
 	if ln == nil {
 		return nil
 	}
+	id, ok := listenerIdentity(ln)
+	if !ok {
+		return nil
+	}
 	s.mcpClosedMu.Lock()
 	defer s.mcpClosedMu.Unlock()
-	for _, closed := range s.mcpClosedListeners {
-		if sameListener(ln, closed) {
-			return &PreboundSocketError{Protocol: "mcp", Reason: "an MCP server this server stopped closed it"}
-		}
+	if s.mcpListenerClosedLocked(id) {
+		return &PreboundSocketError{Protocol: "mcp", Reason: "an MCP server this server stopped closed it"}
 	}
 	return nil
+}
+
+// mcpListenerClosedLocked reports whether id is the socket of a listener an
+// MCP server of this Server closed, and drops from the record every listener
+// the collector has reclaimed: nothing can hand one of those to a Start
+// again, so the record holds only closed listeners something still
+// references (#2640 review). The caller holds mcpClosedMu.
+func (s *Server) mcpListenerClosedLocked(id listenerID) bool {
+	found := false
+	kept := s.mcpClosedListeners[:0]
+	for _, closed := range s.mcpClosedListeners {
+		if closed.ptr.Value() == nil {
+			continue
+		}
+		if closed == id {
+			found = true
+		}
+		kept = append(kept, closed)
+	}
+	clear(s.mcpClosedListeners[len(kept):])
+	s.mcpClosedListeners = kept
+	return found
 }
 
 // maxListenerUnwrap bounds how many wrappers listenerIdentity looks through,
@@ -433,7 +481,12 @@ var listenerType = reflect.TypeFor[net.Listener]()
 // address of the innermost pointer-shaped listener listenerIdentity reached.
 type listenerID struct {
 	typ reflect.Type
-	ptr uintptr
+	// ptr is a weak pointer: the record of closed listeners
+	// (mcpClosedListeners) keeps none of them reachable, and two weak
+	// pointers compare equal only when made from one live object, so a
+	// fresh listener the allocator places where a reclaimed one was is not
+	// taken for it.
+	ptr weak.Pointer[byte]
 }
 
 // sameListener reports whether a and b may be the same listener, so that a
@@ -445,18 +498,16 @@ type listenerID struct {
 // the ownership boundary instead: the socket each one wraps
 // (listenerIdentity), so a value wrapper matches every copy of itself and
 // the listener it wraps, and nothing around another socket. When the socket
-// of either cannot be established, two listeners of the same dynamic type
-// are conservatively taken to be the same one.
+// of either cannot be established they are not the same: a Start is refused
+// only on positive evidence that its listener is one already closed, never
+// for every listener of a type (#2640 review).
 func sameListener(a, b net.Listener) bool {
 	if a == nil || b == nil {
 		return false
 	}
 	ia, okA := listenerIdentity(a)
 	ib, okB := listenerIdentity(b)
-	if okA && okB {
-		return ia == ib
-	}
-	return reflect.TypeOf(a) == reflect.TypeOf(b)
+	return okA && okB && ia == ib
 }
 
 // listenerIdentity returns the identity of the socket ln holds: the innermost
@@ -477,16 +528,21 @@ func listenerIdentity(ln net.Listener) (id listenerID, ok bool) {
 			if v.IsNil() {
 				return id, ok
 			}
-			id, ok = listenerID{typ: v.Type(), ptr: v.Pointer()}, true
+			// Every pointer to a zero-size value may share one address, so
+			// such a pointer identifies nothing.
+			if v.Elem().Type().Size() == 0 {
+				return id, ok
+			}
+			id, ok = pointerID(v), true
 			if v.Elem().Kind() != reflect.Struct {
 				return id, ok
 			}
 			v = v.Elem()
-		case reflect.Chan, reflect.Map, reflect.UnsafePointer:
+		case reflect.Chan, reflect.Map:
 			if v.IsNil() {
 				return id, ok
 			}
-			return listenerID{typ: v.Type(), ptr: v.Pointer()}, true
+			return pointerID(v), true
 		case reflect.Struct:
 			inner, found := soleListenerField(v)
 			if !found {
@@ -498,6 +554,13 @@ func listenerIdentity(ln net.Listener) (id listenerID, ok bool) {
 		}
 	}
 	return id, ok
+}
+
+// pointerID is the identity of the object the pointer, channel or map v
+// refers to. The address is viewed as a *byte only to key a weak pointer to
+// that object; it is never dereferenced.
+func pointerID(v reflect.Value) listenerID {
+	return listenerID{typ: v.Type(), ptr: weak.Make((*byte)(v.UnsafePointer()))}
 }
 
 // soleListenerField returns the one field of the struct v whose type is a
