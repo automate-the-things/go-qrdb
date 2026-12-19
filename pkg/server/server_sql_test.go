@@ -638,7 +638,7 @@ func TestStop_AllSevenProtocols(t *testing.T) {
 	if srv.unixSrv == nil {
 		t.Fatal("expected unixSrv to be created")
 	}
-	if srv.mcpSrv == nil {
+	if srv.mcpSrv.Load() == nil {
 		t.Fatal("expected mcpSrv to be created")
 	}
 	if srv.mysqlSrv == nil {

@@ -259,7 +259,7 @@ func (m grpcModule) RegisterGRPC(reg grpc.ServiceRegistrar) { reg.RegisterServic
 
 // sameProtoPackageService is a module-owned service the module declares in
 // the built-ins' protobuf package, in a file of its own.
-var sameProtoPackageService = string(builtinProtoFile.Package()) + ".ModuleWidgetService"
+var sameProtoPackageService = string(pb.File_pkg_api_grpc_proto_qrdbv1_qrdb_proto.Package()) + ".ModuleWidgetService"
 
 var sameProtoPackageOnce sync.Once
 
@@ -271,7 +271,7 @@ func registerSameProtoPackageDescriptor(t *testing.T) {
 	sameProtoPackageOnce.Do(func() {
 		fd, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
 			Name:       proto.String("testmodule/qrdbv1/module_widgets_test.proto"),
-			Package:    proto.String(string(builtinProtoFile.Package())),
+			Package:    proto.String(string(pb.File_pkg_api_grpc_proto_qrdbv1_qrdb_proto.Package())),
 			Syntax:     proto.String("proto3"),
 			Dependency: []string{"google/protobuf/empty.proto"},
 			Service: []*descriptorpb.ServiceDescriptorProto{{

@@ -137,69 +137,6 @@ func TestMCPAddr_EmptyUntilListenerBound(t *testing.T) {
 	_ = conn.Close()
 }
 
-// TestStart_SecondStartKeepsServingMCP: a second Start on a running server
-// whose MCP listener was handed over (WithMCPListener), with REST on the port
-// the first Start holds, returns before it builds or opens anything: MCPAddr
-// is unchanged, and the handed-over MCP listener still accepts -- the
-// failed-start cleanup, which closes every pre-bound socket, never ran
-// (#2632).
-func TestStart_SecondStartKeepsServingMCP(t *testing.T) {
-	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
-	mcpLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = mcpLn.Close() })
-
-	srv := New(cfg, newMockKVService(), &mockAdminService{},
-		WithCeremonyCA(testServerCA), WithMCPListener(mcpLn))
-	if err := srv.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { stopWithin(t, srv, 30*time.Second) })
-	addr := srv.MCPAddr()
-
-	if err := srv.Start(); err != nil {
-		t.Fatalf("second Start on a server whose MCP server serves = %v, want nil", err)
-	}
-	if addrAfter := srv.MCPAddr(); addrAfter != addr {
-		t.Fatalf("MCPAddr after the second Start = %q, want %q", addrAfter, addr)
-	}
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
-	if err != nil {
-		t.Fatalf("dial the handed-over MCP listener after the second Start: %v", err)
-	}
-	_ = conn.Close()
-}
-
-// TestStart_TwiceThenStopReturns: two Starts on an MCP-only server on a
-// fixed port, then Stop, which returns: the second Start launched no
-// background work (modules, schedulers) beyond Stop's reach, and Stop
-// releases the MCP port (#2632).
-func TestStart_TwiceThenStopReturns(t *testing.T) {
-	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
-	free := takePort(t, cfg.Server.Host, 0)
-	cfg.MCP.Port = free.Addr().(*net.TCPAddr).Port
-	_ = free.Close()
-
-	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
-	if err := srv.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	if err := srv.Start(); err != nil {
-		srv.Stop()
-		t.Fatalf("second Start = %v, want nil", err)
-	}
-	stopWithin(t, srv, 30*time.Second)
-
-	addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.MCP.Port))
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatalf("Stop left the MCP listener on %s open: %v", addr, err)
-	}
-	_ = ln.Close()
-}
-
 // stopWithin fails the test unless srv.Stop returns within d.
 func stopWithin(t *testing.T, srv *Server, d time.Duration) {
 	t.Helper()
@@ -253,59 +190,121 @@ func TestStart_LateRollbackAdvertisesNoMCPAddress(t *testing.T) {
 	}
 }
 
-// TestStart_OverlappingStartWaitsForTheFirstStartsResult: a Start that
-// overlaps one whose module Start blocks with the MCP listener bound, and
-// then fails, does not report success while that first Start can still fail:
-// it waits for it, and after its rollback runs and reports a start of its own
-// -- here one that fails at the same module (#2632).
-func TestStart_OverlappingStartWaitsForTheFirstStartsResult(t *testing.T) {
+// TestStart_SecondStartIsTheSameWithOrWithoutMCP: a second Start on a
+// running server with REST on the port the first Start holds fails the same
+// way whether MCP is enabled or not: enabling MCP does not turn it into a
+// no-op. The failed second Start leaves the first Start's MCP server
+// published and accepting (#2640 review).
+func TestStart_SecondStartIsTheSameWithOrWithoutMCP(t *testing.T) {
+	for _, mcp := range []bool{false, true} {
+		t.Run("mcp="+strconv.FormatBool(mcp), func(t *testing.T) {
+			cfg := testConfigFull(t, protocolFlags{rest: true, mcp: mcp}, "")
+			srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+			if err := srv.Start(); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			t.Cleanup(func() { stopWithin(t, srv, 30*time.Second) })
+			addr := srv.MCPAddr()
+
+			if err := srv.Start(); err == nil {
+				t.Fatal("second Start with REST on the port the first Start holds = nil, want the bind error")
+			}
+			if got := srv.MCPAddr(); got != addr {
+				t.Fatalf("MCPAddr after the failed second Start = %q, want %q", got, addr)
+			}
+			if mcp {
+				conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+				if err != nil {
+					t.Fatalf("dial the first Start's MCP server after the second Start: %v", err)
+				}
+				_ = conn.Close()
+			}
+		})
+	}
+}
+
+// TestStart_RetryAfterRollbackRefusesClosedMCPListener: on an MCP-only server
+// given a pre-bound listener (WithMCPListener), a Start whose module fails
+// closes that listener in its cleanup. A retried Start -- whose module would
+// now start -- refuses with *PreboundSocketError rather than report success
+// on the closed socket: the MCP server accepts in the background, so nothing
+// else would surface the closed socket, and MCPAddr would advertise an
+// address nothing listens on (#2640 review).
+func TestStart_RetryAfterRollbackRefusesClosedMCPListener(t *testing.T) {
 	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
-	cfg.MCP.Port = 0
+	mcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpLn.Close() })
 	errModule := errors.New("module start failed")
-	entered := make(chan struct{})
-	release := make(chan struct{})
 	calls := 0
 	mod := &startHookModule{start: func() error {
 		calls++
 		if calls == 1 {
-			close(entered)
-			<-release
+			return errModule
 		}
-		return errModule
+		return nil
 	}}
-	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA), WithModule(mod))
+	srv := New(cfg, newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA), WithMCPListener(mcpLn), WithModule(mod))
 
-	first := make(chan error, 1)
-	go func() { first <- srv.Start() }()
-	select {
-	case <-entered:
-	case <-time.After(30 * time.Second):
-		close(release)
-		t.Fatal("the first Start never reached the module's Start")
+	if err := srv.Start(); !errors.Is(err, errModule) {
+		srv.Stop()
+		t.Fatalf("first Start = %v, want the module's start error", err)
 	}
-
-	second := make(chan error, 1)
-	go func() { second <- srv.Start() }()
-	select {
-	case err := <-second:
-		close(release)
-		<-first
-		t.Fatalf("second Start returned %v while the first Start was still starting", err)
-	case <-time.After(200 * time.Millisecond):
+	err = srv.Start()
+	if err == nil {
+		addr := srv.MCPAddr()
+		stopWithin(t, srv, 30*time.Second)
+		t.Fatalf("retried Start on the MCP listener the first Start closed = nil (MCPAddr %q), want *PreboundSocketError", addr)
 	}
-	close(release)
-
-	for name, ch := range map[string]chan error{"first": first, "second": second} {
-		select {
-		case err := <-ch:
-			if !errors.Is(err, errModule) {
-				t.Errorf("%s Start = %v, want the module's start error", name, err)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatalf("%s Start did not return", name)
-		}
+	var e *PreboundSocketError
+	if !errors.As(err, &e) || e.Protocol != "mcp" {
+		t.Fatalf("retried Start = %T(%v), want *PreboundSocketError for mcp", err, err)
 	}
 	if addr := srv.MCPAddr(); addr != "" {
-		t.Fatalf("MCPAddr after both Starts failed = %q, want \"\"", addr)
+		t.Fatalf("MCPAddr after the refused retry = %q, want \"\"", addr)
+	}
+}
+
+// TestMCPAddr_ConcurrentWithStop: MCPAddr read from other goroutines while
+// Stop clears the MCP server neither races (go test -race) nor dereferences
+// a cleared pointer, and reports no address once Stop returned (#2640
+// review).
+func TestMCPAddr_ConcurrentWithStop(t *testing.T) {
+	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+	cfg.MCP.Port = 0
+	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if srv.MCPAddr() == "" {
+		stopWithin(t, srv, 30*time.Second)
+		t.Fatal("MCPAddr is empty on a started MCP server")
+	}
+
+	done := make(chan struct{})
+	readers := make(chan struct{}, 4)
+	for i := 0; i < cap(readers); i++ {
+		go func() {
+			defer func() { readers <- struct{}{} }()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = srv.MCPAddr()
+				}
+			}
+		}()
+	}
+	stopWithin(t, srv, 30*time.Second)
+	close(done)
+	for i := 0; i < cap(readers); i++ {
+		<-readers
+	}
+	if addr := srv.MCPAddr(); addr != "" {
+		t.Fatalf("MCPAddr after Stop = %q, want \"\"", addr)
 	}
 }

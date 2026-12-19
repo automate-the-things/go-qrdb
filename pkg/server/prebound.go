@@ -313,10 +313,39 @@ func (o *serverOptions) preboundSockets() []io.Closer {
 
 // closePreboundSockets really closes every pre-bound socket. Start calls it
 // when it refuses to serve, so a socket the caller handed over is not leaked.
+// A later Start on this Server refuses rather than serve them
+// (refuseClosedPreboundSockets).
 func (s *Server) closePreboundSockets() {
-	for _, c := range s.opts.preboundSockets() {
+	sockets := s.opts.preboundSockets()
+	if len(sockets) > 0 {
+		s.preboundClosed.Store(true)
+	}
+	for _, c := range sockets {
 		_ = c.Close()
 	}
+}
+
+// refuseClosedPreboundSockets refuses a Start once a failed Start on this
+// Server closed its pre-bound sockets (closePreboundSockets): serving them
+// again would report success on a socket nothing can reach, as a listener
+// that accepts in the background (MCP) never sees the closed socket's error
+// at start (#2632). The refusal names the first such socket in start order.
+func (s *Server) refuseClosedPreboundSockets() error {
+	if !s.preboundClosed.Load() {
+		return nil
+	}
+	protocol := "mcp"
+	switch {
+	case s.opts.restListener != nil:
+		protocol = "rest"
+	case s.opts.restPacketConn != nil:
+		protocol = "http3"
+	case s.opts.grpcListener != nil:
+		protocol = "grpc"
+	case s.opts.quicPacketConn != nil:
+		protocol = "quic"
+	}
+	return &PreboundSocketError{Protocol: protocol, Reason: "an earlier Start that failed closed it"}
 }
 
 // checkPreboundSockets refuses a pre-bound socket for a protocol this Server

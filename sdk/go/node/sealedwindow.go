@@ -19,6 +19,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/internal/builtinrule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
@@ -81,12 +82,14 @@ func ServeSealedWindow(ctx context.Context, n *Node, extraOpts ...server.ServerO
 // sealed-window listener binds. With authentication disabled it is
 // refuseUnauthenticatedMethodRules. With it enabled the listener still
 // charges no rule: it is built without the node's policy registry and admits
-// no call through the node's rate limiter, so a rule -- one on a seal
-// operation the window serves, such as BarrierStatus, included -- would go
-// unchecked while the window is open. The first rule, in name order, is
-// refused with *ratelimit.UnenforcedMethodRuleError naming the first listener
-// the window opens, in the server's start order; a window that opens none is
-// let through. The rules are fixed either way (#2632).
+// no call through the node's rate limiter, so a rule would go unchecked while
+// the window is open. A rule on a built-in operation -- a seal operation the
+// window serves, such as BarrierStatus, included -- is refused first, in name
+// order, with *ratelimit.BuiltinMethodRuleError, as the server's start refuses
+// it. Otherwise the first rule, in name order, is refused with
+// *ratelimit.UnenforcedMethodRuleError naming the first listener the window
+// opens, in the server's start order; a window that opens none is let
+// through. The rules are fixed either way (#2632).
 func (n *Node) refuseSealedWindowMethodRules(cfg *qrdbconfig.Config) error {
 	if !cfg.Auth.IsEnabled() {
 		return n.refuseUnauthenticatedMethodRules(cfg)
@@ -95,11 +98,21 @@ func (n *Node) refuseSealedWindowMethodRules(cfg *qrdbconfig.Config) error {
 	if len(rules) == 0 {
 		return nil
 	}
+	methods := slices.Sorted(maps.Keys(rules))
+	// A rule on a built-in operation is refused as the server's start
+	// refuses it, whatever listener the window opens: no listener makes it
+	// valid, and the refusal names the permission or service throttle that
+	// applies instead (plan 2357).
+	for _, method := range methods {
+		if err := builtinrule.Refusal(method); err != nil {
+			return err
+		}
+	}
 	transport, ok := sealedWindowFirstListener(cfg)
 	if !ok {
 		return nil
 	}
-	return &ratelimit.UnenforcedMethodRuleError{Method: slices.Sorted(maps.Keys(rules))[0], Transport: string(transport)}
+	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(transport)}
 }
 
 // sealedWindowFirstListener names the first listener, in the server's start
