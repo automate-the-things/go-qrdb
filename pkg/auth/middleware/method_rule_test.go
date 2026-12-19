@@ -34,12 +34,13 @@ const otherTestMethod = "/acme.widgets.v1.WidgetService/ListWidgets"
 var oneCall = ratelimit.Policy{RatePerSecond: 0.001, Burst: 1}
 
 // methodLimited is a middleware with a token-bucket limiter and the given
-// rules, whose authorizer grants everything.
-func methodLimited(t *testing.T, policies *ratelimit.Registry) *AuthMiddleware {
+// rules, whose authorizer grants everything, built with any further options
+// (a recording audit logger, say).
+func methodLimited(t *testing.T, policies *ratelimit.Registry, opts ...Option) *AuthMiddleware {
 	t.Helper()
 	limiter := ratelimit.NewTokenBucketLimiter()
 	t.Cleanup(func() { _ = limiter.Close() })
-	return newTestMiddleware(&mockAuthorizer{}, WithRateLimiter(limiter), WithRateLimitPolicies(policies))
+	return newTestMiddleware(&mockAuthorizer{}, append([]Option{WithRateLimiter(limiter), WithRateLimitPolicies(policies)}, opts...)...)
 }
 
 func requireMethodRateLimited(t *testing.T, err error, method string) {
@@ -86,12 +87,14 @@ func TestMethodRule_OwnBucketPerMethod(t *testing.T) {
 }
 
 // TestMethodRule_PublicRefusalNamesSystemTenant: a public call refused by a
-// method rule names the system tenant its bucket is keyed by, as its audit
-// record does, not an empty tenant (#2632).
+// method rule names the system tenant its bucket is keyed by, and the
+// refusal writes exactly one denial, under that tenant, for the call's source
+// host; the admitted call writes none (#2632).
 func TestMethodRule_PublicRefusalNamesSystemTenant(t *testing.T) {
 	policies := ratelimit.NewRegistry()
 	policies.RegisterMethod(admitTestMethod, oneCall)
-	m := methodLimited(t, policies)
+	logger := &mockAuditLogger{}
+	m := methodLimited(t, policies, WithAuditLogger(logger))
 	public := Call{Method: admitTestMethod, Transport: TransportQUIC, Public: true, Source: "192.0.2.9:1000"}
 	if err := m.Admit(context.Background(), public); err != nil {
 		t.Fatalf("first public call refused: %v", err)
@@ -105,6 +108,14 @@ func TestMethodRule_PublicRefusalNamesSystemTenant(t *testing.T) {
 	}
 	if !strings.Contains(rl.Error(), tenantid.System) {
 		t.Fatalf("refusal %q does not name the %s tenant", rl.Error(), tenantid.System)
+	}
+	if len(logger.entries) != 1 {
+		t.Fatalf("audit entries = %d, want exactly 1: the refusal's denial", len(logger.entries))
+	}
+	denial := logger.entries[0]
+	if denial.Result != audit.ResultDenied || denial.TenantID != tenantid.System || denial.Subject != "192.0.2.9" {
+		t.Fatalf("refusal audited as %s in tenant %q for %q, want %s in tenant %q for %q",
+			denial.Result, denial.TenantID, denial.Subject, audit.ResultDenied, tenantid.System, "192.0.2.9")
 	}
 }
 
