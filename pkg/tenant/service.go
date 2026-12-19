@@ -502,16 +502,17 @@ type BarrierKeyProviderStatus struct {
 	// "unavailable". Two more say the barrier's key-reference marker keeps
 	// it sealed without the provider being asked: "statement-missing" (the
 	// stored init statement is gone or names other terms) and
-	// "marker-unreadable" (the marker cannot be read); AttemptedAt is then
-	// when the status read it.
+	// "marker-unreadable" (the marker cannot be read); Custody and
+	// AttemptedAt then stay those of the last provider attempt, if any.
 	Outcome string `json:"outcome"`
 
 	// Custody is who can release the key (seal.Custody) as the provider
 	// declared at its last release. Empty until a release.
 	Custody string `json:"custody,omitempty"`
 
-	// AttemptedAt is when the request was made, in UTC, to the second.
-	AttemptedAt time.Time `json:"attempted_at"`
+	// AttemptedAt is when the last provider request was made, in UTC, to
+	// the second; zero, and omitted, when no request was made.
+	AttemptedAt time.Time `json:"attempted_at,omitzero"`
 }
 
 // TenantBarrierInitResult reports the outcome of a per-tenant barrier
@@ -588,6 +589,11 @@ type TenantService struct {
 	// keyProvider resolves the strategy that seals this node's key for a
 	// tenant barrier; see WithBarrierKeyProvider. Never nil.
 	keyProvider seal.BarrierKeyProvider
+	// keyRefMarkers is this node's own system store, the registry's system
+	// barrier (node-local, never replicated), which holds the key-reference
+	// markers (barrier_key_ref_marker.go). store is replicated tenant
+	// metadata in a cluster and must never hold one.
+	keyRefMarkers seal.StorageBackend
 	// nodeID names this node to keyProvider; see WithNodeID.
 	nodeID string
 	// keyAttempts holds the outcome of the last provider request per tenant
@@ -966,6 +972,7 @@ func NewTenantService(
 	svc := &TenantService{
 		store:            store,
 		registry:         registry,
+		keyRefMarkers:    registry.SystemBarrier(),
 		tenantCeremonies: ceremony.NewScopedCeremonyRegistry(),
 		removeAll:        registry.RemoveDataRoot,
 		logger:           logger,
@@ -2487,6 +2494,15 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// (a watcher's refusal, say) superseded while the provider was asked
 	// claims, registers and initializes nothing.
 	ownerConfig := barrierKeyConfig{strategy: strategyID, keyRef: initOpts.keyRef, epoch: 1}
+	// A tenant retired while its provider was asked is answered as retired,
+	// before any superseded answer (retirement clears the provider record
+	// under this lock).
+	if attempt != nil {
+		if liveErr := s.liveTenant(ctx, tenantID); liveErr != nil {
+			s.keyAttempts.abandon(attempt)
+			return nil, liveErr
+		}
+	}
 	if !s.keyAttempts.current(attempt) {
 		return nil, s.supersededAnswer(tenantID, attempt, &ownerConfig,
 			&BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized})
@@ -2544,7 +2560,10 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	} else if !s.keyAttempts.commit(attempt) {
 		// Only a clearing (the tenant's teardown) can land between the check
 		// above and here: the release is not published, and the caller is
-		// told so.
+		// told so -- as retired when the tenant is gone.
+		if liveErr := s.liveTenant(ctx, tenantID); liveErr != nil {
+			return nil, liveErr
+		}
 		return nil, s.supersededAnswer(tenantID, attempt, nil, nil)
 	}
 
@@ -2746,12 +2765,16 @@ func (s *TenantService) completeTenantShamir(ctx context.Context, info *TenantIn
 			return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 		}
 	}
+	// A key-reference marker binds every completion, with a statement or
+	// without one and with or without a book: a barrier marked for a
+	// reference is never keyed under the holder roster, and a marker that
+	// cannot be read keys nothing.
+	if _, err := s.markKeyRef(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
+		return nil, err
+	}
 	if s.initBook != nil {
 		switch {
 		case len(initOpts.statement) > 0:
-			if err := s.markKeyRef(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
-				return nil, err
-			}
 			if err := s.initBook.ClaimTenantShamirInit(ctx, tenantID, prepared, initOpts.statement); err != nil {
 				return nil, err
 			}

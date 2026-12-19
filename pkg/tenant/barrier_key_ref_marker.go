@@ -18,7 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -30,12 +30,15 @@ import (
 // whose statement is lost would, after a restart, read as a statementless
 // barrier with no reference and fall back to the statementless path. The
 // marker records, outside the statement, that the barrier was keyed under a
-// reference: it is written in this node's system store before the owner's
+// reference: it is written in this node's own system store (the registry's
+// system barrier, node-local and never replicated, docs/plans/2574.md slice
+// 1), only once the book holds no statement with other terms, before the owner's
 // statement is claimed (claimInit) and before this node keys a barrier from
 // a claimed statement (TenantBarrierSelfInit), and only the tenant's
 // retirement (reconcileRetired) removes it. Every resolve of the barrier
 // reads it first, and a marker the stored statement does not match keeps the
-// barrier sealed.
+// barrier sealed. A marker an init wrote for a statement the claim then
+// refused is removed again, so a rejected init binds the tenant to nothing.
 // ---------------------------------------------------------------------------
 
 // barrierKeyRefMarkerPrefix is the key prefix of the key-reference markers.
@@ -74,7 +77,7 @@ func barrierKeyRefMarkerKey(tenantID string) string {
 // record that cannot be read or decoded is an error: the caller keeps the
 // barrier sealed.
 func (s *TenantService) keyRefMarker(ctx context.Context, tenantID string) (marker barrierKeyRefMarker, found bool, err error) {
-	data, err := s.store.Get(ctx, barrierKeyRefMarkerKey(tenantID))
+	data, err := s.keyRefMarkers.Get(ctx, barrierKeyRefMarkerKey(tenantID))
 	switch {
 	case isAbsent(err):
 		return barrierKeyRefMarker{}, false, nil
@@ -94,25 +97,25 @@ func (s *TenantService) keyRefMarker(ctx context.Context, tenantID string) (mark
 // by an init that never claimed its statement binds every later init of the
 // tenant to the same terms, and any other is refused as a statement with
 // other terms is. With no marker, a nonempty keyRef is written; a failed
-// write refuses the init.
-func (s *TenantService) markKeyRef(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error {
+// write refuses the init. wrote reports whether this call wrote the marker.
+func (s *TenantService) markKeyRef(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) (wrote bool, err error) {
 	marker, found, err := s.keyRefMarker(ctx, tenantID)
 	switch {
 	case err != nil:
-		return err
+		return false, err
 	case found && (marker.StrategyID != strategyID || marker.KeyRef != keyRef):
-		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: seal.ErrAlreadyInitialized}
+		return false, &BarrierError{TenantID: tenantID, Op: "init statement", Err: seal.ErrAlreadyInitialized}
 	case found, keyRef == "":
-		return nil
+		return false, nil
 	}
 	data, err := json.Marshal(barrierKeyRefMarker{StrategyID: strategyID, KeyRef: keyRef})
 	if err != nil {
-		return &BarrierError{TenantID: tenantID, Op: "key-ref marker", Err: err}
+		return false, &BarrierError{TenantID: tenantID, Op: "key-ref marker", Err: err}
 	}
-	if err := s.store.Put(ctx, barrierKeyRefMarkerKey(tenantID), data); err != nil {
-		return &BarrierError{TenantID: tenantID, Op: "key-ref marker", Err: newStoreError("key-ref-marker-put", err)}
+	if err := s.keyRefMarkers.Put(ctx, barrierKeyRefMarkerKey(tenantID), data); err != nil {
+		return false, &BarrierError{TenantID: tenantID, Op: "key-ref marker", Err: newStoreError("key-ref-marker-put", err)}
 	}
-	return nil
+	return true, nil
 }
 
 // matchKeyRefMarker is resolveStrategy's check: a request whose strategy or
@@ -139,22 +142,44 @@ func (s *TenantService) requireMarkedStatement(ctx context.Context, tenantID str
 	if err != nil || !found {
 		return err
 	}
+	_, _, err = s.markedStatement(ctx, tenantID, marker)
+	return err
+}
+
+// markedStatement reads tenantID's stored statement once, for a caller that
+// has read its marker: terms and stored are that one read, and the error is
+// *InitStatementMissingError when the statement is missing or names other
+// terms than marker. A caller that dispatches on the statement dispatches on
+// these terms, never on a second read the marker did not validate.
+func (s *TenantService) markedStatement(ctx context.Context, tenantID string, marker barrierKeyRefMarker) (terms BarrierInitTerms, stored bool, err error) {
 	if s.initBook == nil {
-		return &InitStatementMissingError{TenantID: tenantID}
+		return BarrierInitTerms{}, false, &InitStatementMissingError{TenantID: tenantID}
 	}
-	terms, stored, err := s.initBook.TenantInit(ctx, tenantID)
+	terms, stored, err = s.initBook.TenantInit(ctx, tenantID)
 	switch {
 	case err != nil:
-		return &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
+		return BarrierInitTerms{}, false, &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
 	case !stored || terms.StrategyID != marker.StrategyID || terms.KeyRef != marker.KeyRef:
-		return &InitStatementMissingError{TenantID: tenantID}
+		return terms, stored, &InitStatementMissingError{TenantID: tenantID}
 	}
-	return nil
+	return terms, stored, nil
+}
+
+// unmarkRejected removes the marker an init wrote for a statement the claim
+// then refused, and returns the refusal: a rejected init binds the tenant to
+// nothing. A removal that fails is logged; the marker then binds the next init
+// of the tenant to the same terms, as one a crash left does.
+func (s *TenantService) unmarkRejected(ctx context.Context, tenantID string, refusal error) error {
+	if err := s.removeKeyRefMarker(ctx, tenantID); err != nil {
+		s.logger.Warn("tenant barrier key-reference marker of a rejected init not removed",
+			slog.String("tenant_id", tenantID), slog.Any("error", err))
+	}
+	return refusal
 }
 
 // removeKeyRefMarker deletes tenantID's marker; an absent marker is removed.
 func (s *TenantService) removeKeyRefMarker(ctx context.Context, tenantID string) error {
-	if err := s.store.Delete(ctx, barrierKeyRefMarkerKey(tenantID)); err != nil && !isAbsent(err) {
+	if err := s.keyRefMarkers.Delete(ctx, barrierKeyRefMarkerKey(tenantID)); err != nil && !isAbsent(err) {
 		return newStoreError("key-ref-marker-delete", err)
 	}
 	return nil
@@ -162,17 +187,27 @@ func (s *TenantService) removeKeyRefMarker(ctx context.Context, tenantID string)
 
 // keyRefMarkerStatus is what status reports for a barrier its marker keeps
 // sealed: keyRefMarkerUnreadable, or keyRefStatementMissing when the stored
-// statement does not match the marker. Nil when the marker keeps nothing
+// statement does not match the marker, with the custody and time of the last
+// provider attempt if one is recorded. Nil when the marker keeps nothing
 // sealed (or the statement cannot be read, which the resolve reports).
 func (s *TenantService) keyRefMarkerStatus(ctx context.Context, tenantID string) *BarrierKeyProviderStatus {
 	err := s.requireMarkedStatement(ctx, tenantID)
 	var missing *InitStatementMissingError
 	var berr *BarrierError
+	var outcome string
 	switch {
 	case errors.As(err, &missing):
-		return &BarrierKeyProviderStatus{Outcome: keyRefStatementMissing, AttemptedAt: time.Now().UTC().Truncate(time.Second)}
+		outcome = keyRefStatementMissing
 	case errors.As(err, &berr) && berr.Op == "key-ref marker":
-		return &BarrierKeyProviderStatus{Outcome: keyRefMarkerUnreadable, AttemptedAt: time.Now().UTC().Truncate(time.Second)}
+		outcome = keyRefMarkerUnreadable
+	default:
+		return nil
 	}
-	return nil
+	// Reading the marker asks no provider: the last attempt's time and
+	// custody are reported as recorded, and none when there was none.
+	st := BarrierKeyProviderStatus{Outcome: outcome}
+	if rec, ok := s.keyAttempts.record(tenantID); ok {
+		st.Custody, st.AttemptedAt = rec.status.Custody, rec.status.AttemptedAt
+	}
+	return &st
 }

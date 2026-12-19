@@ -319,8 +319,8 @@ func TestReconcileDeletedTenants_DelayedFirstSelfInit(t *testing.T) {
 		t.Fatalf("reclaimed %+v, want the fully-reclaimed path", report.Reclaimed)
 	}
 	close(release)
-	if err := <-selfInit; err == nil {
-		t.Fatal("a self-init outliving its tenant's retirement succeeded")
+	if err := <-selfInit; !errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("a self-init outliving its tenant's retirement = %v, want ErrTenantNotFound", err)
 	}
 	requireUnregistered(t, svc, "late")
 	if n := keyAttemptEntries(svc); n != 0 {
