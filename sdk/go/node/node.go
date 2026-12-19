@@ -3519,6 +3519,24 @@ func closePreboundOnError(errp *error, serverOpts []server.ServerOption) {
 	}
 }
 
+// checkAuthDisabledMethodRules refuses a method rule on a node whose request
+// authentication is disabled, and freezes the method rules of policies,
+// before the constructor builds anything. wireClientAndServer refuses the
+// same rule, but it runs only once the barrier is unsealed: a constructor
+// that returns a node pending operator unseal would otherwise accept it, and
+// ServeSealedWindow could start that node's listeners first (#2636). It
+// returns nil when authentication is enabled, where the server's start-time
+// checks decide each rule.
+func checkAuthDisabledMethodRules(cfg *qrdbconfig.Config, policies *ratelimit.Registry) error {
+	if cfg.Auth.IsEnabled() {
+		return nil
+	}
+	if _, err := wiring.BuildAuthMiddleware(wiring.AuthMiddlewareConfig{RateLimitPolicies: policies}); err != nil {
+		return &AuthMiddlewareWiringError{Err: err}
+	}
+	return nil
+}
+
 // NewStandaloneNode builds a fully initialised standalone QRDB node backed
 // by a LocalBackend (engine-direct, no Raft state machine). The storage
 // backend is selected from cfg.Storage.Backend (pebble when empty; see
@@ -3548,24 +3566,6 @@ func closePreboundOnError(errp *error, serverOpts []server.ServerOption) {
 //
 // nodeOpts configure node-level behaviour such as the seal passphrase and
 // logger.
-// checkAuthDisabledMethodRules refuses a method rule on a node whose request
-// authentication is disabled, and freezes the method rules of policies,
-// before the constructor builds anything. wireClientAndServer refuses the
-// same rule, but it runs only once the barrier is unsealed: a constructor
-// that returns a node pending operator unseal would otherwise accept it, and
-// ServeSealedWindow could start that node's listeners first (#2636). It
-// returns nil when authentication is enabled, where the server's start-time
-// checks decide each rule.
-func checkAuthDisabledMethodRules(cfg *qrdbconfig.Config, policies *ratelimit.Registry) error {
-	if cfg.Auth.IsEnabled() {
-		return nil
-	}
-	if _, err := wiring.BuildAuthMiddleware(wiring.AuthMiddlewareConfig{RateLimitPolicies: policies}); err != nil {
-		return &AuthMiddlewareWiringError{Err: err}
-	}
-	return nil
-}
-
 func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts []server.ServerOption, nodeOpts ...NodeOption) (_ *Node, err error) {
 	// A constructor that fails owns the sockets its caller handed over and
 	// closes them: the caller gave them up, and no Node exists to close them.
