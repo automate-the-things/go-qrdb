@@ -621,6 +621,87 @@ func TestCredentialService_TenantMigrationConflictResolves(t *testing.T) {
 	assert.Empty(t, conflicts)
 }
 
+// TestCredentialService_TenantLifecycleChecksPrecedeMigration: a tenant
+// lifecycle call through the service resolves the tenant's store without
+// migrating it, so on a tenant whose barrier still holds an old
+// credentials/ record a call the inactive gate refuses returns
+// ErrLifecycleInactive, and a call with invalid input under an active gate
+// returns its validation error, each writing no migration record: the
+// barrier's record stays and the tenant's home store stays empty. A valid
+// call with the gate active then migrates and applies.
+func TestCredentialService_TenantLifecycleChecksPrecedeMigration(t *testing.T) {
+	f := newTenantCredentialFixture(t)
+	inner := f.svc.(*CredentialService).creds
+	tb, err := f.registry.GetTenant("acme")
+	require.NoError(t, err)
+	b := tb.Barrier()
+	require.NoError(t, b.Put(f.system, "credentials/db", []byte("node-local")))
+	kv, err := f.homes.HomeStore(f.system, "acme")
+	require.NoError(t, err)
+	home, err := credentials.NewKVStore(kv)
+	require.NoError(t, err)
+	// The barrier also keeps its own key records; its credentials live
+	// under credentials/.
+	contents := func(st credentials.Store, prefix string) map[string]string {
+		keys, err := st.List(f.system, prefix)
+		require.NoError(t, err)
+		out := make(map[string]string, len(keys))
+		for _, k := range keys {
+			v, err := st.Get(f.system, k)
+			require.NoError(t, err)
+			out[k] = string(v)
+		}
+		return out
+	}
+	barrierBefore := contents(b, "credentials/")
+	require.Contains(t, barrierBefore, "credentials/db")
+	require.Empty(t, contents(home, ""))
+	lc, err := CredentialLifecycle(f.svc)
+	require.NoError(t, err)
+	unchanged := func(name string) {
+		t.Helper()
+		assert.Equal(t, barrierBefore, contents(b, "credentials/"), "%s: the barrier's old record is not migrated", name)
+		assert.Empty(t, contents(home, ""), "%s: no migration record reaches the home store", name)
+	}
+
+	inner.SetSealedFormatGate(func() bool { return false })
+	for name, call := range map[string]func() error{
+		"soft delete": func() error { return lc.CredentialSoftDelete(f.acme, "db") },
+		"undelete":    func() error { return lc.CredentialUndelete(f.acme, "db") },
+		"destroy":     func() error { return lc.CredentialDestroyVersions(f.acme, "db") },
+		"metadata":    func() error { return lc.CredentialSetMetadata(f.acme, "db", map[string]string{"k": "v"}) },
+	} {
+		err := call()
+		require.ErrorIs(t, err, credentials.ErrLifecycleInactive, name)
+		var inactive *credentials.LifecycleInactiveError
+		require.ErrorAs(t, err, &inactive, name)
+		unchanged(name)
+	}
+
+	inner.SetSealedFormatGate(func() bool { return true })
+	for name, tc := range map[string]struct {
+		call func() error
+		want error
+	}{
+		"soft delete, empty name": {func() error { return lc.CredentialSoftDelete(f.acme, "") }, credentials.ErrEmptyCredentialName},
+		"undelete, empty name":    {func() error { return lc.CredentialUndelete(f.acme, "") }, credentials.ErrEmptyCredentialName},
+		"destroy, empty name":     {func() error { return lc.CredentialDestroyVersions(f.acme, "", 1) }, credentials.ErrEmptyCredentialName},
+		"metadata, empty key": {func() error {
+			return lc.CredentialSetMetadata(f.acme, "db", map[string]string{"": "v"})
+		}, credentials.ErrInvalidMetadata},
+	} {
+		require.ErrorIs(t, tc.call(), tc.want, name)
+		unchanged(name)
+	}
+
+	require.NoError(t, lc.CredentialSetMetadata(f.acme, "db", map[string]string{"k": "v"}))
+	assert.NotContains(t, contents(b, "credentials/"), "credentials/db", "the active gate lets the migration run")
+	info, err := lc.CredentialDescribe(f.acme, "db")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"k": "v"}, info.Metadata)
+	assert.Equal(t, "node-local", retrieveTenantCredential(f.acme, t, f.svc, "db"))
+}
+
 func retrieveTenantCredential(ctx context.Context, t *testing.T, svc CredentialServicer, name string) string {
 	t.Helper()
 	buf, err := svc.CredentialRetrieveBuffer(ctx, name)

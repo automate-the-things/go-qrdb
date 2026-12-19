@@ -63,9 +63,14 @@ type TenantBarriers interface {
 //     the tenant has none), unsealed (ErrTenantBarrierSealed);
 //   - its store lives in its own home store from homes
 //     (ErrTenantHomesUnbound, *TenantHomeStoreError), under its own barrier,
-//     through system.ForTenant.
+//     built as system.ForTenant builds it.
 //
-// A tenant never falls back to the system store.
+// Unlike ForTenant, it does not migrate the tenant barrier's old
+// credentials/ records on the way: the store migrates before its first
+// operation, after that operation's strategy, lifecycle-gate and input
+// checks, so a call those checks refuse writes nothing (the migration's
+// error, if any, is that operation's, an *OperationError with Op
+// "migrate"). A tenant never falls back to the system store.
 func TenantStore(
 	ctx context.Context,
 	barriers TenantBarriers,
@@ -103,7 +108,7 @@ func TenantStore(
 	if err != nil {
 		return nil, &TenantHomeStoreError{TenantID: tenantID, Err: err}
 	}
-	return system.ForTenant(ctx, tenantID, home, tb.Barrier())
+	return system.deriveTenant(tenantID, home, tb.Barrier())
 }
 
 // barriersUnbound reports whether barriers is nil, including a nil
