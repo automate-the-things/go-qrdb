@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
@@ -96,6 +97,39 @@ func TestStart_FreezesMethodRulesWhenItServes(t *testing.T) {
 		}
 	}()
 	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+}
+
+// TestStart_BuiltinMethodRuleNamesItsThrottle: a standalone MCP server -- no
+// pkg/server linked, as here -- refuses a method rule on
+// /qrdb.v1.QRDBService/RedeemInvitation in its middleware as a rule on a
+// built-in, saying that its service throttles it, rather than with the
+// transport error whose remedy, a permission rule, does not exist for
+// invitation redemption; it says so even when a module method's rule sorts
+// first, and releases its listener (plan 2357, #2640 review).
+func TestStart_BuiltinMethodRuleNamesItsThrottle(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	policies.RegisterMethod(pb.QRDBService_RedeemInvitation_FullMethodName, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	srv := NewServer(nil, nil, ln.Addr().String(), WithListener(ln), WithAuthMiddleware(mw))
+	err = srv.Start()
+	if err == nil {
+		srv.Stop()
+	}
+	var e *ratelimit.BuiltinMethodRuleError
+	if !errors.As(err, &e) || e.Method != pb.QRDBService_RedeemInvitation_FullMethodName || !e.ServiceThrottled || e.Permission != "" {
+		t.Fatalf("Start = %T(%+v), want *ratelimit.BuiltinMethodRuleError for %s saying its service throttles it", err, err, pb.QRDBService_RedeemInvitation_FullMethodName)
+	}
+	rebound, rebindErr := net.Listen("tcp", ln.Addr().String())
+	if rebindErr != nil {
+		t.Fatalf("the refusal left the listener on %s open: %v", ln.Addr(), rebindErr)
+	}
+	_ = rebound.Close()
 }
 
 // TestMethodRuleRefusal_ReleasesTheServersListener: the refusal the node runs

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"reflect"
 	"sync"
 	"time"
 
@@ -358,8 +359,9 @@ type closedListener struct {
 }
 
 // noteClosedMCPListener records the listener srv, an MCP server this Server
-// just stopped, was handed through mcpapi.WithListener. The MCP server owns
-// that listener from its Start on and closed it in Stop: when the embedder
+// just stopped or refused before it started, was handed through
+// mcpapi.WithListener. The MCP server owns that listener from its Start on
+// and closed it in Stop, or in its method-rule refusal: when the embedder
 // supplied it through WithMCPServerOptions, every later Start on this Server
 // would hand the same closed listener to its MCP server, which accepts in the
 // background and so would report success on it (#2632). A listener this
@@ -380,10 +382,34 @@ func (s *Server) refuseClosedMCPListener(srv *mcpapi.Server) error {
 	if closed == nil {
 		return nil
 	}
-	if ln := mcpstart.PreboundListener(srv); ln != nil && ln == closed.ln {
+	if ln := mcpstart.PreboundListener(srv); ln != nil && sameListener(ln, closed.ln) {
 		return &PreboundSocketError{Protocol: "mcp", Reason: "an MCP server this server stopped closed it"}
 	}
 	return nil
+}
+
+// sameListener reports whether a and b are the same listener. It never
+// compares them with ==: interface equality panics when both hold the same
+// dynamic type and that type is not comparable, and WithListener accepts any
+// net.Listener, a value wrapper holding a slice among them (#2640 review). A
+// pointer-shaped listener is the same one at the same address; any other
+// value is the same one when it is deeply equal, which compares the pointers
+// it holds by address first, so a value wrapper around one socket matches
+// itself and nothing else.
+func sameListener(a, b net.Listener) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Type() != vb.Type() {
+		return false
+	}
+	switch va.Kind() {
+	case reflect.Pointer, reflect.Chan, reflect.Map, reflect.UnsafePointer:
+		return va.Pointer() == vb.Pointer()
+	default:
+		return reflect.DeepEqual(a, b)
+	}
 }
 
 // checkPreboundSockets refuses a pre-bound socket for a protocol this Server

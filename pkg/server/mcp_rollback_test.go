@@ -210,9 +210,10 @@ func requirePortsFree(t *testing.T, host string, port int) {
 }
 
 // TestStart_SecondStartIsTheSameWithOrWithoutMCP: a second Start on a
-// running server with REST on the port the first Start holds fails the same
-// way whether MCP is enabled or not: enabling MCP does not turn it into a
-// no-op. The failed second Start leaves the first Start's REST server in
+// running server with REST on the port the first Start holds fails whether
+// MCP is enabled or not: enabling MCP does not turn it into a no-op (with MCP
+// it is refused before it binds, TestStart_SecondStartWhileMCPServes...;
+// without, REST fails to bind). The failed second Start leaves the first Start's REST server in
 // place, so Stop stops it and its TCP and HTTP/3 ports bind again, and
 // leaves the first Start's MCP server published and accepting (#2640
 // review).
@@ -322,7 +323,8 @@ func TestStart_RetryAfterRollbackRefusesClosedMCPListener(t *testing.T) {
 // MCP-only server each start the MCP server they built themselves: neither
 // clears or reuses the other's (go test -race reports a shared one), so
 // neither calls Start on a nil server. The MCP port is taken, so each fails
-// at the MCP step with the bind error and nothing is left serving (#2640
+// with *mcp.StartError -- at the MCP step with the bind error, or refused
+// while the other holds the MCP claim -- and nothing is left serving (#2640
 // review).
 func TestStart_ConcurrentStartsKeepTheirOwnMCPServer(t *testing.T) {
 	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
