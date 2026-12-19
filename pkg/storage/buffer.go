@@ -190,18 +190,16 @@ func (b *BufferedBatch) Len() int {
 	return len(b.ops)
 }
 
-// IteratesBounded implements BoundedReader: the batch merges its own pending
-// writes with a lazy iterator of its base, so it reads lazily when the base
-// does.
-func (b *BufferedBatch) IteratesBounded() bool { return IteratesBounded(b.base) }
-
 // NewIterator returns an iterator over the batch's pending writes layered on
 // the base reader's committed contents. A pending delete hides the committed
 // value; a pending write shadows it; a pending range delete hides every
 // committed key it covers and every key written before it in the batch.
 //
 // The pending writes are captured when the iterator is created; the base is
-// read lazily through its own iterator (see overlayIterator).
+// read lazily through its own iterator (see overlayIterator). Capturing them
+// visits and sorts every pending write in the range before the first step,
+// so the batch does not implement BoundedReader (IteratesBounded is false
+// for it).
 func (b *BufferedBatch) NewIterator(opts *IteratorOptions) Iterator {
 	if b.closed.Load() {
 		return &sliceIterator{err: &BatchError{Op: "iterate", Err: &ClosedError{}}}

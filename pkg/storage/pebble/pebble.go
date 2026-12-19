@@ -26,8 +26,13 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/internal/boundediter"
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch"
 )
+
+// boundedIteration marks PebbleStorage's iterators as lazy under an
+// unexported field name, so the mark adds nothing to its public API.
+type boundedIteration = boundediter.Marker
 
 // Compile-time interface assertion.
 var (
@@ -63,6 +68,10 @@ var (
 // and it already carries the drain-on-close wait, so hand-rolling it with
 // atomics would reproduce sync.RWMutex with more code and no fast path.
 type PebbleStorage struct {
+	// Its iterators step through the key space lazily
+	// (storage.IteratesBounded).
+	boundedIteration
+
 	*pebbleCore
 	// adm, set on a view Admitted made, is the admitted operation the
 	// view's reads are made for: they pass its seal check rather than the
@@ -783,10 +792,6 @@ func (s *PebbleStorage) NewIterator(opts *storage.IteratorOptions) storage.Itera
 	}
 	return newIterator(s.db, opts, s)
 }
-
-// IteratesBounded implements storage.BoundedReader: its iterators step
-// through the key space lazily.
-func (s *PebbleStorage) IteratesBounded() bool { return true }
 
 // Snapshot creates a point-in-time snapshot for consistent reads.
 func (s *PebbleStorage) Snapshot() (storage.Snapshot, error) {

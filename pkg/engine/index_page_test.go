@@ -103,6 +103,86 @@ func TestIndexPage_ReadsAtMostLimitPlusOne(t *testing.T) {
 	}
 }
 
+// countingReader counts the index entries its iterators position on, over
+// any reader.
+type countingReader struct {
+	storage.Reader
+	reads *int
+}
+
+// IteratesBounded forwards the wrapped reader's capability.
+func (c countingReader) IteratesBounded() bool { return storage.IteratesBounded(c.Reader) }
+
+func (c countingReader) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return &countingIterator{Iterator: c.Reader.NewIterator(opts), reads: c.reads}
+}
+
+// TestIndexPage_MVCCPublishedSnapshot: an MVCC page read through LookupAt
+// answers from the snapshot it is given, as a published KV revision does:
+// records written or deleted after the snapshot neither appear nor go
+// missing, and the page reads at most limit+1 index entries of it.
+func TestIndexPage_MVCCPublishedSnapshot(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	applyIndexCreate(t, eng, 1, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
+
+	var entries []sm.Entry
+	for i := 0; i < 50; i++ {
+		entries = append(entries, mvccPutEntry(uint64(i+2), []byte(fmt.Sprintf("doc-%02d", i)), []byte(`{"n":"m"}`), 0))
+	}
+	if err := eng.Update(context.Background(), entries, make([]sm.Result, len(entries))); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	rev := eng.Store().CommittedRevision()
+	snap, err := stg.Snapshot()
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	t.Cleanup(func() { _ = snap.Close() })
+
+	// After the snapshot: a record that sorts first, and doc-00 deleted.
+	if err := eng.Update(context.Background(), []sm.Entry{
+		mvccPutEntry(100, []byte("doc-new"), []byte(`{"n":"a"}`), 0),
+		mvccDeleteEntry(101, []byte("doc-00")),
+	}, make([]sm.Result, 2)); err != nil {
+		t.Fatalf("write after the snapshot: %v", err)
+	}
+
+	reads := 0
+	got, err := eng.LookupAt(context.Background(), countingReader{Reader: snap, reads: &reads}, rev,
+		index.IndexPageRequest{IndexName: "by_n", Limit: 5})
+	if err != nil {
+		t.Fatalf("page of the snapshot: %v", err)
+	}
+	page := got.(*index.Page)
+	if len(page.Entries) != 5 || !page.More {
+		t.Fatalf("page: %d entries, more=%v; want 5 and more", len(page.Entries), page.More)
+	}
+	for i, e := range page.Entries {
+		if want := fmt.Sprintf("doc-%02d", i); string(e.Key) != want || e.Value != "m" {
+			t.Fatalf("entry %d = (%s, %s), want (m, %s): the page did not read the snapshot", i, e.Value, e.Key, want)
+		}
+	}
+	if reads > 6 {
+		t.Fatalf("a page of 5 read %d index entries of the snapshot, want at most 6", reads)
+	}
+
+	// Live storage shows the later writes: the snapshot was what was read.
+	got, err = eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", Limit: 2})
+	if err != nil {
+		t.Fatalf("live page: %v", err)
+	}
+	live := got.(*index.Page)
+	if len(live.Entries) != 2 || string(live.Entries[0].Key) != "doc-new" || string(live.Entries[1].Key) != "doc-01" {
+		t.Fatalf("live page = %+v, want doc-new then doc-01", live.Entries)
+	}
+}
+
 // TestIndexPage_WalkEachEntryOnce walks an index page by page while other
 // records are written between pages, and checks every record that exists
 // throughout the walk comes back exactly once, in value then key order.

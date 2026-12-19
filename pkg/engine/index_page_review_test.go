@@ -73,8 +73,9 @@ func TestIndexPage_RefusesUnboundedStorage(t *testing.T) {
 	}
 }
 
-// TestIteratesBounded_Backends: the lazy backends and a batch over one report
-// bounded iterators; a reader without the capability does not (#2629).
+// TestIteratesBounded_Backends: the lazy backends and their snapshots report
+// bounded iterators; a memory batch, which sorts its pending writes before
+// the first step, and a reader without the capability do not (#2629).
 func TestIteratesBounded_Backends(t *testing.T) {
 	mem := memory.NewStorage()
 	t.Cleanup(func() { _ = mem.Close() })
@@ -83,8 +84,8 @@ func TestIteratesBounded_Backends(t *testing.T) {
 	}
 	b := mem.Batch()
 	t.Cleanup(func() { _ = b.Close() })
-	if !storage.IteratesBounded(b) {
-		t.Error("memory batch: not bounded")
+	if storage.IteratesBounded(b) {
+		t.Error("memory batch: bounded")
 	}
 	snap, err := mem.Snapshot()
 	if err != nil {
