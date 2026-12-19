@@ -34,11 +34,13 @@ import (
 // system barrier, node-local and never replicated, docs/plans/2574.md slice
 // 1), only once the book holds no statement with other terms, before the owner's
 // statement is claimed (claimInit) and before this node keys a barrier from
-// a claimed statement (TenantBarrierSelfInit), and only the tenant's
-// retirement (reconcileRetired) removes it. Every resolve of the barrier
-// reads it first, and a marker the stored statement does not match keeps the
-// barrier sealed. A marker an init wrote for a statement the claim then
-// refused is removed again, so a rejected init binds the tenant to nothing.
+// a claimed statement (TenantBarrierSelfInit); a barrier keyed before
+// markers existed is marked by its first unseal through a provider
+// (unsealBarrier). Only the tenant's retirement (reconcileRetired) removes
+// it. Every resolve of the barrier reads it first, and a marker the stored
+// statement does not match keeps the barrier sealed. A marker an init wrote
+// is removed again only once the book shows its claim rejected, so a
+// rejected init binds the tenant to nothing.
 // ---------------------------------------------------------------------------
 
 // barrierKeyRefMarkerPrefix is the key prefix of the key-reference markers.
