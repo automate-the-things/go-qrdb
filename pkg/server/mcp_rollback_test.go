@@ -15,12 +15,15 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net"
 	"strconv"
 	"testing"
 	"time"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 )
 
 // takePort holds host:port on TCP for the rest of the test, so the
@@ -209,5 +212,100 @@ func stopWithin(t *testing.T, srv *Server, d time.Duration) {
 	case <-done:
 	case <-time.After(d):
 		t.Fatalf("Stop did not return within %v", d)
+	}
+}
+
+// startHookModule is a module whose Start hook is start.
+type startHookModule struct {
+	apimodule.BaseModule
+	start func() error
+}
+
+func (m *startHookModule) Name() string { return "start-hook" }
+
+func (m *startHookModule) Start(context.Context) error { return m.start() }
+
+// TestStart_LateRollbackAdvertisesNoMCPAddress: a Start whose module Start
+// fails after the MCP listener bound rolls MCP back, and MCPAddr then
+// reports no address: the stopped server is no longer published (#2632).
+func TestStart_LateRollbackAdvertisesNoMCPAddress(t *testing.T) {
+	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+	cfg.MCP.Port = 0
+	errModule := errors.New("module start failed")
+	var srv *Server
+	var addrDuringModuleStart string
+	mod := &startHookModule{start: func() error {
+		addrDuringModuleStart = srv.MCPAddr()
+		return errModule
+	}}
+	srv = New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA), WithModule(mod))
+
+	err := srv.Start()
+	if !errors.Is(err, errModule) {
+		srv.Stop()
+		t.Fatalf("Start = %v, want the module's start error", err)
+	}
+	if addrDuringModuleStart == "" {
+		t.Fatal("MCPAddr was empty while the module started: the MCP listener had not bound, so the rollback under test never ran")
+	}
+	if addr := srv.MCPAddr(); addr != "" {
+		t.Fatalf("MCPAddr after a rollback past the MCP step = %q, want \"\"", addr)
+	}
+}
+
+// TestStart_OverlappingStartWaitsForTheFirstStartsResult: a Start that
+// overlaps one whose module Start blocks with the MCP listener bound, and
+// then fails, does not report success while that first Start can still fail:
+// it waits for it, and after its rollback runs and reports a start of its own
+// -- here one that fails at the same module (#2632).
+func TestStart_OverlappingStartWaitsForTheFirstStartsResult(t *testing.T) {
+	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+	cfg.MCP.Port = 0
+	errModule := errors.New("module start failed")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	calls := 0
+	mod := &startHookModule{start: func() error {
+		calls++
+		if calls == 1 {
+			close(entered)
+			<-release
+		}
+		return errModule
+	}}
+	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA), WithModule(mod))
+
+	first := make(chan error, 1)
+	go func() { first <- srv.Start() }()
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		close(release)
+		t.Fatal("the first Start never reached the module's Start")
+	}
+
+	second := make(chan error, 1)
+	go func() { second <- srv.Start() }()
+	select {
+	case err := <-second:
+		close(release)
+		<-first
+		t.Fatalf("second Start returned %v while the first Start was still starting", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+
+	for name, ch := range map[string]chan error{"first": first, "second": second} {
+		select {
+		case err := <-ch:
+			if !errors.Is(err, errModule) {
+				t.Errorf("%s Start = %v, want the module's start error", name, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s Start did not return", name)
+		}
+	}
+	if addr := srv.MCPAddr(); addr != "" {
+		t.Fatalf("MCPAddr after both Starts failed = %q, want \"\"", addr)
 	}
 }
