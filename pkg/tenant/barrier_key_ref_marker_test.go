@@ -323,3 +323,21 @@ func TestReconcileDeletedTenants_RemovesKeyRefMarker(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, found, "retirement removes the marker")
 }
+
+// TestTenantBarrierInit_ShamirKeyRefMarkerRefusesTheClaim: a marker a
+// referenced init left also binds a Shamir completion, which claims no
+// statement and keys no barrier under it.
+func TestTenantBarrierInit_ShamirKeyRefMarkerRefusesTheClaim(t *testing.T) {
+	book := &bookDouble{}
+	svc, ctx := newShamirClaimService(t, book, "acme")
+	first, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 2, 2, seal.StrategyShamir, shamirClaimRoster(t))
+	require.NoError(t, err)
+	putMarker(t, svc, "acme", barrierKeyRefMarker{StrategyID: keyStatusStrategy, KeyRef: providerUnsealKeyRef})
+
+	statement := shamirStatement(&seal.ShamirInitParams{Threshold: 2, Roster: first.Roster, UnsealKeyCheck: first.UnsealKeyCheck})
+	_, err = svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 2, 2, seal.StrategyShamir, nil,
+		WithInitStatement(statement))
+	require.ErrorIs(t, err, seal.ErrAlreadyInitialized)
+	require.Empty(t, book.claimed(), "no statement is claimed")
+	require.False(t, initialized(t, svc, "acme"))
+}
