@@ -1146,7 +1146,7 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			revised = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
-			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
 			conflict, err := check.ScanConflict(e.scanAllKVs)
 			if err != nil {
 				return sm.Result{Value: 1}, err
@@ -1255,7 +1255,7 @@ func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte,
 	if !opts.Unique {
 		return sm.Result{}, false, nil
 	}
-	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+	check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
 	conflict, err := check.ScanConflict(e.scanAllKVs)
 	if err != nil {
 		return sm.Result{Value: 1}, false, err
@@ -1263,7 +1263,7 @@ func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte,
 	if !conflict {
 		return sm.Result{}, false, nil
 	}
-	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
+	return sm.Result{Data: indexdef.UniqueConflict(name)}, true, nil
 }
 
 // openIndex builds the secondary index a create command defines over this
@@ -1272,37 +1272,11 @@ func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte,
 // build through it, so an index restored on open is configured exactly as
 // the create configured it.
 func (e *KVEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*index.StoragePebbleIndex, error) {
-	cfg := index.IndexConfig{
-		Name: name,
-		Type: index.IndexTypeNormal,
-		// Derived from the command instead of hardcoded true. A DAO field
-		// tagged index:"case_insensitive" used to reach here as a
-		// case-SENSITIVE index, so a lookup for "Alpha" over a stored "alpha"
-		// returned empty with a nil error (go-qrdb#34).
-		CaseSensitive: !opts.CaseInsensitive,
-		// Sparse is recorded on the config for fidelity with the command;
-		// no Index implementation reads it -- skipping absent fields happens
-		// in the backfill/maintenance callers.
-		Sparse: opts.Sparse,
-		// The key scope the creator declared, relative to the namespace the
-		// name carries (go-qrdb#410).
-		KeyPrefix: opts.KeyPrefix,
-		Owner:     opts.Owner,
-		ValueType: IndexCreateValueType(opts),
-		// A create builds the index now, so its terms are written at the
-		// current encoding; the create's clear removes any written earlier,
-		// and a restored index was built by such a create.
-		EncodingVersion: index.NumericEncodingVersion,
-		// Text entries are written in the encoding the command asks for,
-		// which it asks for only once every replica can
-		// (featuregate.IndexKeyOrder), or that the index it rebuilds already
-		// records. A restored index takes it from its catalog record.
-		TextEncoding: IndexCreateTextEncoding(opts),
-	}
-	if opts.Unique {
-		cfg.Type = index.IndexTypeUnique
-		cfg.Unique = true
-	}
+	// The configuration MVCCEngine opens the index with too; the duplicate
+	// checks ahead of a backfill read the records through it
+	// (indexConfigFor), so they compare values as the index's unique
+	// constraint does.
+	cfg := indexConfigFor(name, opts)
 	log := e.logger
 	if log == nil {
 		log = defaultLogger()

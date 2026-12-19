@@ -3509,7 +3509,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// apply view now; readers keep it, over its committed terms, until the
 		// batch carrying the rebuild commits, and it is closed then.
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
-			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
 			start, end := backfillRange(scope)
 			conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
 				kvs, _, _, err := store.RangeInBatch(batch, start, end)
@@ -3594,7 +3594,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
-		if opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+		if revisedStrictBackfill(opts, valueType) {
 			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope, opts.UniqueStrict); err != nil {
 				_ = idx.Close()
 				return sm.Result{}, nil, err
@@ -3652,6 +3652,28 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 // and the restore path (restoreIndexes) both build through it, so an index
 // restored on open is configured exactly as the create configured it.
 func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*index.StoragePebbleIndex, []byte, error) {
+	cfg := indexConfigFor(name, opts)
+	log := e.logger
+	if log == nil {
+		log = defaultLogger()
+	}
+	idx, err := index.NewStoragePebbleIndex(e.stg, cfg, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The key prefix every key this index may hold must carry: the namespace
+	// read back off the name plus the prefix the creator declared. It bounds
+	// both the create's backfill and every subsequent maintenance call
+	// (go-qrdb#410).
+	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
+}
+
+// indexConfigFor is the configuration of the index a create applied with
+// opts opens (openIndex). The duplicate checks a create runs ahead of its
+// backfill (revisedUniqueDuplicates, the rescope check) read the records
+// through this same configuration, so they compare values exactly as the
+// index's own unique constraint does.
+func indexConfigFor(name string, opts protocol.IndexCreateOptions) index.IndexConfig {
 	// Sparse is carried on the config for fidelity with the command, but no
 	// Index implementation reads it: skipping absent fields happens in the
 	// backfill/maintenance callers (see indexing.go), not in the index.
@@ -3686,20 +3708,7 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 	if opts.Unique {
 		cfg.Type = index.IndexTypeUnique
 	}
-
-	log := e.logger
-	if log == nil {
-		log = defaultLogger()
-	}
-	idx, err := index.NewStoragePebbleIndex(e.stg, cfg, log)
-	if err != nil {
-		return nil, nil, err
-	}
-	// The key prefix every key this index may hold must carry: the namespace
-	// read back off the name plus the prefix the creator declared. It bounds
-	// both the create's backfill and every subsequent maintenance call
-	// (go-qrdb#410).
-	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
+	return cfg
 }
 
 // revisedUniqueDuplicates refuses a unique value-ordered text create of the
@@ -3713,7 +3722,10 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 // neither index entries nor a catalog record and the Update commits the
 // other entries. Any other create reports false and applies as before.
 func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
-	strict := (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
+	// The check runs for exactly the creates the strict backfill builds
+	// (revisedStrictBackfill), so a unique create that reaches that backfill
+	// has always had its records checked first.
+	strict := revisedStrictBackfill(opts, valueType)
 	// The refusal does not depend on UniqueStrict: a revised create without
 	// it is refused as the release before the flag refuses it, so every
 	// member, and a replay of a historical log, applies it alike; only its
@@ -3722,7 +3734,7 @@ func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, field
 		return sm.Result{}, false, nil
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
-	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+	check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
 	start, end := backfillRange(scope)
 	conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
 		kvs, _, _, err := store.RangeInBatch(batch, start, end)
@@ -3734,7 +3746,18 @@ func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, field
 	if !conflict {
 		return sm.Result{}, false, nil
 	}
-	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
+	return sm.Result{Data: indexdef.UniqueConflict(name)}, true, nil
+}
+
+// revisedStrictBackfill reports whether a create applied with opts, of
+// value type valueType, backfills through backfillIndexInBatchStrict: a
+// value-ordered text create of the revised form that clears and backfills
+// in the apply batch. revisedUniqueDuplicates checks the records of every
+// unique create this reports true for, and handleIndexCreate sends exactly
+// these creates to the strict backfill, so no unique create reaches it
+// unchecked.
+func revisedStrictBackfill(opts protocol.IndexCreateOptions, valueType index.IndexValueType) bool {
+	return (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
 }
 
 // backfillStrictPutHook, when set, answers each insert of
