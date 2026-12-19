@@ -8,6 +8,7 @@ import (
 
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -98,6 +99,58 @@ func TestMVCCEngine_RevisedUniqueCreateRefusesDuplicates(t *testing.T) {
 				t.Errorf("the refused create left an index (%v) or the revised-form mark (%v)", served, marked)
 			}
 		})
+	}
+}
+
+
+// TestMVCCEngine_RevisedBackfillConflictFailsCreate: a unique conflict the
+// strict backfill of a revised-form unique create meets past the duplicate
+// refusal -- an ErrConflict from the index insert itself -- fails the Update
+// like any other insert failure, rather than build the index without the
+// entry: no catalog record, no served index, no revised-form mark, and a
+// retry once the insert succeeds builds the index whole.
+func TestMVCCEngine_RevisedBackfillConflictFailsCreate(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := openCatalogEngine(t, stg)
+	if err := eng.Update(context.Background(), []sm.Entry{
+		mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+		mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
+	}, make([]sm.Result, 2)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+
+	create := catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+	backfillStrictPutHook = func(key []byte) error {
+		if string(key) == "user/2" {
+			return qrdberrors.Newf(qrdberrors.ErrConflict, "index.StoragePebbleIndex.checkUniqueConstraint",
+				"unique constraint violation: field value already exists")
+		}
+		return nil
+	}
+	t.Cleanup(func() { backfillStrictPutHook = nil })
+	err := eng.Update(context.Background(), []sm.Entry{create}, make([]sm.Result, 1))
+	backfillStrictPutHook = nil
+	if !qrdberrors.Is(err, qrdberrors.ErrConflict) {
+		t.Fatalf("Update = %v, want the backfill's unique conflict", err)
+	}
+
+	if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr == nil && record != nil {
+		t.Errorf("the failed create committed a catalog record")
+	}
+	eng.indexMu.RLock()
+	_, served := eng.indexes[catalogIdx]
+	marked := eng.indexKeyOrderRecord[catalogIdx]
+	eng.indexMu.RUnlock()
+	if served || marked {
+		t.Fatalf("the failed create left an index (%v) or the revised-form mark (%v)", served, marked)
+	}
+
+	if err := eng.Update(context.Background(), []sm.Entry{create}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("create retried: %v", err)
+	}
+	if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr != nil || record == nil {
+		t.Fatalf("the retried create recorded no catalog definition (%v)", gerr)
 	}
 }
 
