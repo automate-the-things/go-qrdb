@@ -22,8 +22,23 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealretire"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 )
+
+// TestKeyRefMarkers_StagedByEnableEncryption: the keyspace an
+// enable-encryption migration stages, verifies and commits includes the
+// key-reference markers, under a staging prefix of their own.
+func TestKeyRefMarkers_StagedByEnableEncryption(t *testing.T) {
+	staging := map[string]bool{}
+	var found bool
+	for _, rec := range sealretire.StagedRecords() {
+		require.False(t, staging[rec.StagingPrefix], "staging prefix %q shared", rec.StagingPrefix)
+		staging[rec.StagingPrefix] = true
+		found = found || rec.Prefix == barrierKeyRefMarkerPrefix
+	}
+	require.True(t, found, "enable-encryption stages %q", barrierKeyRefMarkerPrefix)
+}
 
 // requireMarker asserts whether acme has a key-reference marker.
 func requireMarker(t *testing.T, svc *TenantService, want bool) {
