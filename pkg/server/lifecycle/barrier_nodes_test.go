@@ -67,11 +67,11 @@ func (scanFailingKV) Scan(context.Context, string, func(string, []byte) error) e
 
 func TestBarrierNodes_ListsEveryNodeHoldingAReplicaWithItsEndpoints(t *testing.T) {
 	placements := placementTable(t,
-		&placement.Placement{TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
+		&placement.Placement{TenantID: "acme", DatabaseID: "orders", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
 			Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "n2:1", RaftAddr: "n2:1"}, {ReplicaID: 2, NodeID: "n1:1", RaftAddr: "n1:1"}}},
-		&placement.Placement{TenantID: "acme", Database: "users", ShardID: 1002, RF: 2, LeaderReplicaID: 1,
+		&placement.Placement{TenantID: "acme", DatabaseID: "users", Database: "users", ShardID: 1002, RF: 2, LeaderReplicaID: 1,
 			Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "n1:1", RaftAddr: "n1:1"}, {ReplicaID: 2, NodeID: "n3:1", RaftAddr: "n3:1"}}},
-		&placement.Placement{TenantID: "other", Database: "orders", ShardID: 2001, RF: 1, LeaderReplicaID: 1,
+		&placement.Placement{TenantID: "other", DatabaseID: "orders", Database: "orders", ShardID: 2001, RF: 1, LeaderReplicaID: 1,
 			Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "n5:1", RaftAddr: "n5:1"}}},
 	)
 	members := memberRecords(t,
@@ -80,13 +80,14 @@ func TestBarrierNodes_ListsEveryNodeHoldingAReplicaWithItsEndpoints(t *testing.T
 		cluster.Member{NodeID: 2, Address: "n2:1", APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolQUIC: "n2:4"}},
 	)
 
-	got, err := barrierNodes{placements: placements, members: members}.BarrierNodes(context.Background(), "acme")
+	// This node is n2:1: its replica alone is reported Local.
+	got, err := barrierNodes{placements: placements, members: members, self: "n2:1"}.BarrierNodes(context.Background(), "acme")
 	if err != nil {
 		t.Fatalf("BarrierNodes: %v", err)
 	}
 	want := []tenant.BarrierNode{
 		{Node: "n1:1", Endpoints: map[string]string{"rest": "n1:2", "grpc": "n1:3"}},
-		{Node: "n2:1", Endpoints: map[string]string{"quic": "n2:4"}},
+		{Node: "n2:1", Endpoints: map[string]string{"quic": "n2:4"}, Local: true},
 		{Node: "n3:1"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -114,7 +115,7 @@ func TestBarrierNodes_ReadErrors(t *testing.T) {
 		t.Fatal("BarrierNodes listed nodes from an unreadable placement table")
 	}
 
-	placements := placementTable(t, &placement.Placement{TenantID: "acme", Database: "orders", ShardID: 1001, RF: 1, LeaderReplicaID: 1,
+	placements := placementTable(t, &placement.Placement{TenantID: "acme", DatabaseID: "orders", Database: "orders", ShardID: 1001, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "n1:1", RaftAddr: "n1:1"}}})
 	down := errors.New("members unreadable")
 	members := &mockKVServicer{scanFn: func(context.Context, string) (map[string][]byte, error) { return nil, down }}
@@ -134,16 +135,20 @@ func (w *nodeSourceWiring) SetBarrierNodeSource(s tenant.BarrierNodeSource) { w.
 func TestWireBarrierNodes(t *testing.T) {
 	placements := placementTable(t)
 	wiring := &nodeSourceWiring{}
-	wireBarrierNodes(&Node{Tenant: wiring, KV: &mockKVServicer{}})
+	wireBarrierNodes(&Node{Tenant: wiring, KV: &mockKVServicer{}}, "n1:1")
 	if wiring.source != nil {
 		t.Fatal("wired a node source without a placement table")
 	}
-	wireBarrierNodes(&Node{Tenant: wiring, PlacementStore: placements})
+	wireBarrierNodes(&Node{Tenant: wiring, PlacementStore: placements}, "n1:1")
 	if wiring.source != nil {
 		t.Fatal("wired a node source without the member records")
 	}
-	wireBarrierNodes(&Node{Tenant: wiring, PlacementStore: placements, KV: &mockKVServicer{}})
-	if _, ok := wiring.source.(barrierNodes); !ok {
+	wireBarrierNodes(&Node{Tenant: wiring, PlacementStore: placements, KV: &mockKVServicer{}}, "n1:1")
+	source, ok := wiring.source.(barrierNodes)
+	if !ok {
 		t.Fatalf("wired %T, want barrierNodes", wiring.source)
+	}
+	if source.self != "n1:1" {
+		t.Fatalf("wired self %q, want this node's Raft address n1:1", source.self)
 	}
 }

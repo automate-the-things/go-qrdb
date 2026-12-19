@@ -59,6 +59,32 @@ func TestClassify_DatabaseBarrierRequestRefusals(t *testing.T) {
 	}
 }
 
+// TestClassify_StrictTenantDedicatedWALRequired: a strict tenant's database
+// created without a dedicated WAL (phase 5 G1) is refused by the tenant's
+// policy, wrapped or not, on every transport as FailedPrecondition.
+func TestClassify_StrictTenantDedicatedWALRequired(t *testing.T) {
+	for _, err := range []error{
+		&database.StrictTenantDedicatedWALRequiredError{Name: "orders", Tenant: "acme"},
+		&database.StrictTenantDedicatedWALRequiredError{Name: "orders", Tenant: "acme", Backend: "pebble"},
+		fmt.Errorf("create: %w", &database.StrictTenantDedicatedWALRequiredError{Name: "orders", Tenant: "acme"}),
+	} {
+		if got := Classify(err); got != FailedPrecondition {
+			t.Errorf("Classify(%v) = %v, want FailedPrecondition", err, got)
+		}
+	}
+}
+
+func TestClassify_StrictTenantSharedStore(t *testing.T) {
+	for _, err := range []error{
+		&service.StrictTenantSharedStoreError{TenantID: "acme", Database: ""},
+		fmt.Errorf("resolve: %w", &service.StrictTenantSharedStoreError{TenantID: "acme", Database: "default"}),
+	} {
+		if got := Classify(err); got != FailedPrecondition {
+			t.Errorf("Classify(%v) = %v, want FailedPrecondition", err, got)
+		}
+	}
+}
+
 // TestClassify_BarrierStoreUnavailable pins that a verifiable-log call whose
 // barrier tenant's sealed store is not reachable on the node is Unavailable on
 // every transport.

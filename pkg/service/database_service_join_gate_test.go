@@ -20,14 +20,15 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // TestCreateForTenant_JoinGateRefusesMultiReplica verifies that with a
 // join-attestation gate set a dedicated-raft create of more than one replica
-// is refused before any placement is written or any key is distributed, so
-// no reconciler finds a placement to found a group from, while a
-// one-replica create still succeeds.
+// is refused before any quota reservation or placement is written, so no
+// reconciler finds a placement to found a group from, while a one-replica
+// create still succeeds.
 func TestCreateForTenant_JoinGateRefusesMultiReplica(t *testing.T) {
 	t.Parallel()
 
@@ -35,11 +36,8 @@ func TestCreateForTenant_JoinGateRefusesMultiReplica(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewJoinAttestationGate: %v", err)
 	}
-	dist := &captureDistributor{}
-	lookup := &fakeTenantBarrierLookup{tb: newTestTenantBarrier(t, "rt")}
-	raftInfo := &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationRaft}
-	svc, store := newDistributorDatabaseService(t, raftInfo, dist, lookup, "node1:63001",
-		healthyNodes("node1", "node2", "node3"))
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("node1", "node2", "node3"))
 	ds, ok := svc.(*DatabaseService)
 	if !ok {
 		t.Fatalf("service is %T, want *DatabaseService", svc)
@@ -54,8 +52,8 @@ func TestCreateForTenant_JoinGateRefusesMultiReplica(t *testing.T) {
 	if !errors.As(err, &jerr) || jerr.Reason != cluster.JoinAttestationMissing {
 		t.Fatalf("3-replica create = %v, want *cluster.JoinAttestationError (missing)", err)
 	}
-	if len(dist.calls) != 0 {
-		t.Errorf("DistributeTenantKey called %d times on a refused create, want 0", len(dist.calls))
+	if f.incRaft != 0 || f.incTotal != 0 {
+		t.Errorf("refused create reserved quota (raft %d, replicas %d), want none", f.incRaft, f.incTotal)
 	}
 	placed, err := store.List(context.Background())
 	if err != nil {

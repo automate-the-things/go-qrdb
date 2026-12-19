@@ -27,6 +27,10 @@ import (
 func TestNode_MoveAfterStandaloneEncryptionMigration(t *testing.T) {
 	ctx := context.Background()
 	cfg := newTenantIsolationConfig(t)
+	// A FIPS build applies a strict cluster floor, and a node with
+	// authentication disabled refuses at boot a tenant that inherits it.
+	authEnabled := true
+	cfg.Auth.Enabled = &authEnabled
 	cfg.Storage.VolumePools = append(cfg.Storage.VolumePools,
 		qrdbconfig.VolumePoolConfig{Name: "bulk", Path: t.TempDir()})
 	ents := volumeEntitlements()

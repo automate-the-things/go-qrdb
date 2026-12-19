@@ -131,7 +131,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
-	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -663,10 +662,6 @@ type nodeOptions struct {
 	// Ignored for single-node clusters that use WithoutTransport.
 	raftMTLS *quicraftconfig.MTLSConfig
 
-	// keyDecrypter opens the tenant keys peers deliver to this node. See
-	// WithKeyDeliveryDecrypter.
-	keyDecrypter keydelivery.Decrypter
-
 	// noSyncWrites disables fsync on PebbleDB batch commits in the MVCC
 	// state machine. When true, Update() does not wait for OS-level write
 	// synchronisation. Use only in testing environments where overlay2/Docker
@@ -821,31 +816,16 @@ func WithLogger(log *slog.Logger) NodeOption {
 type RaftMTLSConfig = quicraftconfig.MTLSConfig
 
 // WithRaftMTLS injects the node's cluster mTLS identity: the Raft transport
-// and the cluster key plane both present it. It is only consulted for
+// presents it. It is only consulted for
 // multi-node clustered nodes (len(members) > 1); single-node clusters use
 // WithoutTransport and require no TLS material. CACert is always required.
 // The identity is either the Cert/Key PEM pair, loaded by the caller from
 // the operator-supplied certificate files, or Certificate, whose PrivateKey
 // may be a crypto.Signer whose key is held on a TPM or HSM -- the seam a
 // composer uses so the node key never enters the process; Certificate takes
-// precedence. A device-held key that cannot also agree keys
-// (ecdh.KeyExchanger) needs WithKeyDeliveryDecrypter for the key plane.
+// precedence.
 func WithRaftMTLS(mtls *RaftMTLSConfig) NodeOption {
 	return func(o *nodeOptions) { o.raftMTLS = mtls }
-}
-
-// WithKeyDeliveryDecrypter injects the decrypter a clustered node opens the
-// tenant keys its peers deliver with. Peers seal each delivery to the public
-// key of the node's Raft certificate (DHKEM-P-256), so dec must be that key.
-// It is the seam a composer (go-xkms) uses when that key is held on a TPM,
-// HSM or other device: build dec with keydelivery.NewDecrypter over an
-// ecdh.KeyExchanger that sends the key agreement to the device, and the
-// private key is never in this process. Without it the node derives the
-// software decrypter from its WithRaftMTLS key. A decrypter for any other key
-// leaves the cluster key plane off, with a warning. Ignored on a standalone
-// node, which has no key plane.
-func WithKeyDeliveryDecrypter(dec keydelivery.Decrypter) NodeOption {
-	return func(o *nodeOptions) { o.keyDecrypter = dec }
 }
 
 // WithClusterCAKeyProvider injects a cakey.Provider that replaces the
@@ -1205,7 +1185,29 @@ func (n *Node) buildServices(ctx context.Context, infra lifecycle.Infra, cfg *qr
 	if err != nil {
 		return nil, err
 	}
+	if infra.SharedDatabaseNames == nil {
+		infra.SharedDatabaseNames = n.sharedDatabaseNames(cfg)
+	}
+	infra.AuthEnabled = cfg != nil && cfg.Auth.IsEnabled()
 	return lifecycle.BuildServices(ctx, infra)
+}
+
+// sharedDatabaseNames is the Infra.SharedDatabaseNames source of an SDK
+// node: the configured SQL default database and the databases of the
+// shared registry wireClientAndServer builds after the services (none
+// before it exists), read each time the node-key log probe runs
+// (go-qrdb#1565).
+func (n *Node) sharedDatabaseNames(cfg *qrdbconfig.Config) func() []string {
+	var sqlDefault string
+	if cfg != nil {
+		sqlDefault = cfg.SQL.DefaultDatabase
+	}
+	return lifecycle.SharedNames(sqlDefault, func() []string {
+		if r := n.sharedRegistry.Load(); r != nil {
+			return r.List()
+		}
+		return nil
+	})
 }
 
 // buildSealServices builds the sealed window's service graph over infra with
@@ -1223,6 +1225,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra lifecycle.Infra, cfg
 		configured = cfg.Auth.SeparationOfDuties
 	}
 	infra.SeparationOfDuties = infra.SeparationOfDuties || wiring.ResolveStrictSeparation(configured)
+	infra.AuthEnabled = cfg != nil && cfg.Auth.IsEnabled()
 	return lifecycle.BuildSealServicesOnly(ctx, infra)
 }
 
@@ -1406,6 +1409,9 @@ type Node struct {
 	// requests, as cmd/qrdbd keeps it.
 	featureClient atomic.Pointer[sdk.Client]
 	svcNode       atomic.Pointer[lifecycle.Node]
+	// sharedRegistry is the shared database service registry the server
+	// serves; the node-key log probe lists its databases (go-qrdb#1565).
+	sharedRegistry atomic.Pointer[server.DatabaseServiceRegistry]
 
 	// carriedCeremony is the ceremony service a data-plane teardown carried
 	// out of the stopped service graph, for the rebuild to reuse. See
@@ -1561,10 +1567,6 @@ type Node struct {
 	// generated the cluster CA key into, removed from there once Key A is
 	// established (removeClusterCAKeyCache); empty when no key was cached.
 	clusterCAKeyCacheDir string
-
-	// keyDecrypter opens the tenant keys peers deliver to this node
-	// (WithKeyDeliveryDecrypter); nil derives it from clusterIdentity's key.
-	keyDecrypter keydelivery.Decrypter
 
 	// peerAttestation carries WithPeerAttestationGate from the node
 	// constructor to wireClientAndServer.
@@ -3056,6 +3058,10 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			n.bgCancel = nil
 		}
 		n.bgWG.Wait()
+		// wireClientAndServer started the feature gate and member record
+		// before the isolation floor; the cancel above ends their loops.
+		_ = n.stopFeatureGate()
+		_ = n.stopMemberRecord()
 		n.stopTenantMoveWorker()
 		n.stopVolumeReporter()
 		_ = svcNode.Stop(context.Background())
@@ -3086,8 +3092,6 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		}
 		return err
 	}
-	n.startFeatureGate(host, svcNode.KV)
-	n.startMemberRecord(host, pending.cfg)
 	return nil
 }
 
@@ -3786,6 +3790,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, err
 	}
 
+	infra.AuthEnabled = cfg != nil && cfg.Auth.IsEnabled()
 	svcNode, err := lifecycle.BuildServices(ctx, infra)
 	if err != nil {
 		_ = localHost.Close()
@@ -3912,7 +3917,6 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return nil, err
 	}
 	n.clusterIdentity = nOpts.raftMTLS
-	n.keyDecrypter = nOpts.keyDecrypter
 
 	dataDir := cfg.Raft.DataDir
 	if dataDir == "" {
@@ -4068,6 +4072,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return nil, err
 	}
 
+	infra.AuthEnabled = cfg != nil && cfg.Auth.IsEnabled()
 	svcNode, err := lifecycle.BuildServices(ctx, infra)
 	if err != nil {
 		_ = host.Close()
@@ -4093,13 +4098,15 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 			n.bgCancel = nil
 		}
 		n.bgWG.Wait()
+		// wireClientAndServer started the feature gate and member record
+		// before the isolation floor; the cancel above ends their loops.
+		_ = n.stopFeatureGate()
+		_ = n.stopMemberRecord()
 		_ = svcNode.Stop(context.Background())
 		_ = host.Close()
 		n.closeDatabaseManager()
 		return nil, err
 	}
-	n.startFeatureGate(host, svcNode.KV)
-	n.startMemberRecord(host, cfg)
 
 	return n, nil
 }
@@ -4972,6 +4979,11 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// (auth disabled) leaves the built-in tokens.
 	n.authMethods.Bind(authMW)
 	n.authMiddleware.Store(authMW)
+	// An operator's access to a tenant's identity records is recorded in
+	// that tenant's own replicated trail and, as on the daemon, in the
+	// node-local trail: a tenant without the replicated-audit entitlement
+	// reads only the node-local trail, so OperatorAccessTrail joins both.
+	authMW.BindOperatorAccessTenantTrail(svcNode.OperatorAccessTrail)
 
 	// featureClient (built below) is node machinery, not a caller surface --
 	// its own field doc says as much, and it is already exempted from the
@@ -5025,6 +5037,27 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		return err
 	}
 	n.featureClient.Store(featureClient)
+
+	// A clustered node starts its feature gate and publishes its member
+	// record (the features it supports) before the isolation floor, as
+	// cmd/qrdbd starts its gate first: the FIPS-140 floor waits for the
+	// strict-isolation and guarded-writes features, which activate only
+	// once every member advertises them, so a floor applied first would
+	// wait on an advertisement that starts only after it returns. A
+	// standalone node has every feature active at once.
+	if host, ok := n.host.(leaderReporter); ok && !standalone {
+		n.startFeatureGate(host, svcNode.KV)
+		n.startMemberRecord(host, cfg)
+	}
+	// The cluster isolation floor, applied as cmd/qrdbd applies it and
+	// before anything serves: every boot path reaches here after its
+	// tenants' home stores are attached (the tightening's node-key log
+	// probe resolves each isolated tenant's catalog through its home), so
+	// a FIPS-140 node whose floor is not confirmed strict refuses to boot.
+	if err := n.applyIsolationFloor(ctx, svcNode, cfg); err != nil {
+		n.closeFeatureClient()
+		return err
+	}
 
 	// The caller's client refuses what the node's network listeners refuse:
 	// every request outside the sealed-window allowlist while the node
@@ -5090,7 +5123,9 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// appended after the caller's options so it is the one the server keeps;
 	// applyClusterSeal wraps it with the cluster seal afterwards.
 	listenerProbe := n.listenerSealProbe(barrier, server.ResolveSealedWindowProbe(callerOpts...))
-	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager, callerOpts, standalone)
+	dbRegistry := newNodeDatabaseRegistry(svcNode, standalone)
+	n.sharedRegistry.Store(dbRegistry)
+	allOpts := buildServerOptsOn(dbRegistry, svcNode, ceremonySvc, n.dbManager, callerOpts, standalone)
 	allOpts = append(allOpts, server.WithSealedWindowProbe(listenerProbe))
 	fwdOpt, fwdErr := n.replicaForwardingOption(cfg, standalone, placementChangesOf(svcNode), featureClient)
 	if fwdErr != nil {
@@ -5109,7 +5144,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	if authMW != nil {
 		allOpts = append(allOpts, server.WithAuthMiddleware(authMW))
 	}
-	allOpts = append(allOpts, n.raftTenantClusterOptions(svcNode, cfg, authMW, standalone)...)
+	n.composeRaftTenantCluster(svcNode, cfg, standalone)
 	allOpts = append(allOpts, n.clusterJoin.ServerOptions()...)
 	if awaitingAdminCredentialProbe != nil {
 		allOpts = append(allOpts, server.WithAwaitingAdminCredentialProbe(awaitingAdminCredentialProbe))
@@ -5229,6 +5264,45 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	wired = true
 	return nil
 }
+
+// applyIsolationFloor applies the cluster isolation floor to svcNode's
+// tenant service exactly as cmd/qrdbd does (lifecycle.ApplyFIPSIsolationFloor,
+// then lifecycle.ApplyIsolationFloor with tenant.isolation_policy): a
+// FIPS-140 build tightens the floor to strict and refuses to boot unless it
+// reads strict back; the configured floor is then raised, retrying in the
+// background for the node's life when the store is not yet writable. A node
+// built without a tenant service has no floor to apply.
+func (n *Node) applyIsolationFloor(ctx context.Context, svcNode *lifecycle.Node, cfg *qrdbconfig.Config) error {
+	if svcNode == nil {
+		return nil
+	}
+	if err := lifecycle.RefuseStrictTenantsWithoutAuth(ctx, svcNode.Tenant); err != nil {
+		return &IsolationFloorError{Err: err}
+	}
+	if err := lifecycle.ApplyFIPSIsolationFloor(ctx, fipsEnabled(), svcNode.Tenant); err != nil {
+		return &IsolationFloorError{Err: err}
+	}
+	if cfg != nil && svcNode.Tenant != nil {
+		lifecycle.ApplyIsolationFloor(n.background(), svcNode.Tenant, cfg.Tenant.IsolationPolicy)
+	}
+	return nil
+}
+
+// IsolationFloorError is returned when a node could not confirm the cluster
+// isolation floor its build requires: a FIPS-140 node whose floor does not
+// read strict back (lifecycle.ErrFIPSFloorNotStrict) refuses to boot rather
+// than serve tenants under a weaker floor than cmd/qrdbd would.
+type IsolationFloorError struct {
+	Err error
+}
+
+// Error returns a human-readable description.
+func (e *IsolationFloorError) Error() string {
+	return "node: cluster isolation floor not applied: " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *IsolationFloorError) Unwrap() error { return e.Err }
 
 // buildEmbeddedOpts constructs the embedded transport options from the
 // lifecycle.Node's services. When the node carries a User service it also
@@ -5585,12 +5659,26 @@ func principalRoles(u *user.User) []string {
 // database-scoped client was refused outright and RAG, which is bound to the
 // registry, refused every call.
 func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServicer, dbManager *database.Manager, callerOpts []server.ServerOption, standalone bool) []server.ServerOption {
+	return buildServerOptsOn(newNodeDatabaseRegistry(svcNode, standalone), svcNode, ceremonySvc, dbManager, callerOpts, standalone)
+}
+
+// newNodeDatabaseRegistry returns the node's shared database service
+// registry with its default entry, the node's own service graph
+// (lifecycle.SystemDatabase).
+func newNodeDatabaseRegistry(svcNode *lifecycle.Node, standalone bool) *server.DatabaseServiceRegistry {
 	var shardID uint64
 	if !standalone {
 		shardID = shard.ShardKV
 	}
 	dbRegistry := server.NewDatabaseServiceRegistry(lifecycle.SystemDatabase)
 	dbRegistry.Register(lifecycle.SystemDatabase, svcNode.DatabaseServices(lifecycle.SystemDatabase, shardID))
+	return dbRegistry
+}
+
+// buildServerOptsOn is buildServerOpts over a registry the caller built, so
+// the caller can hand the same registry to the node-key log probe
+// (go-qrdb#1565).
+func buildServerOptsOn(dbRegistry *server.DatabaseServiceRegistry, svcNode *lifecycle.Node, ceremonySvc service.CeremonyServicer, dbManager *database.Manager, callerOpts []server.ServerOption, standalone bool) []server.ServerOption {
 	opts := []server.ServerOption{
 		server.WithDatabaseServiceRegistry(dbRegistry),
 		server.WithBatch(svcNode.Batch),

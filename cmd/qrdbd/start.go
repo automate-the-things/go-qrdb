@@ -2223,6 +2223,11 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			// The shared database registry is built after the services; the
+			// node-key log probe reads its names, and the SQL default
+			// database's, each time it runs (go-qrdb#1565).
+			var sharedRegistry atomic.Pointer[server.DatabaseServiceRegistry]
+			sharedDatabaseNames := lifecycle.SharedNames(f.sqlDatabase, registryNames(&sharedRegistry))
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := buildNodeServices(sigCtx, lifecycle.Infra{
 				// The replica id seeds BuildServices' user stores' id
@@ -2230,6 +2235,8 @@ func runStart(f *startFlags) (err error) {
 				// above is. Left zero, it resolved to replica 1, so on any
 				// other replica the two stores' ids could collide (#2628).
 				ReplicaID:            f.replicaID,
+				AuthEnabled:          f.authEnabled,
+				SharedDatabaseNames:  sharedDatabaseNames,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
@@ -2773,12 +2780,34 @@ func runStart(f *startFlags) (err error) {
 			// they fail closed. The served IAM services and the auth middleware
 			// resolve through mgmtResult's resolver, so it gets the same home
 			// stores.
-			homesAttached := false
-			switch {
-			case standalone && barrierRegistry != nil:
-				homesAttached = lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, tenantHostReg, mgmtResult.storeResolver)
-			case raftBackendReg != nil:
-				homesAttached = lifecycle.AttachTenantHomes(svcNode, raftBackendReg, mgmtResult.storeResolver)
+			//
+			// FIPS-140 always tightens the cluster-wide isolation-policy
+			// floor to strict (pkg/tenant/isolation_policy.go); an operator
+			// may also raise it explicitly via the isolation-policy verb.
+			// The write may lose to a peer that already moved the floor, so
+			// the floor is read back: a FIPS node whose floor is not strict
+			// refuses to serve (lifecycle.ApplyFIPSIsolationFloor). The tightening's
+			// node-key log probe resolves each isolated tenant's catalog
+			// through its home store, so the floor is applied once the home
+			// stores are attached and before the node serves.
+			if err := lifecycle.RefuseStrictTenantsWithoutAuth(sigCtx, svcNode.Tenant); err != nil {
+				// A node with authentication disabled binds every caller
+				// to the tenant it names; it never serves a strict tenant.
+				_ = shutdownNode(nodeCloser)
+				return err
+			}
+			homesAttached, err := lifecycle.AttachTenantHomesThenApplyFIPSFloor(sigCtx, fips140.Enabled(), func() bool {
+				switch {
+				case standalone && barrierRegistry != nil:
+					return lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, tenantHostReg, mgmtResult.storeResolver)
+				case raftBackendReg != nil:
+					return lifecycle.AttachTenantHomes(svcNode, raftBackendReg, mgmtResult.storeResolver)
+				}
+				return false
+			}, svcNode.Tenant)
+			if err != nil {
+				_ = shutdownNode(nodeCloser)
+				return err
 			}
 			if !homesAttached && barrierRegistry != nil {
 				slog.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
@@ -2905,42 +2934,33 @@ func runStart(f *startFlags) (err error) {
 				Logger:        slog.Default(),
 			})
 
-			// The multi-node half of raft tenant isolation -- the cluster key
-			// plane, the key distributor, the rebalance dependencies and the
+			// The multi-node half of raft tenant isolation -- the
+			// platform-init signer, the rebalance dependencies and the
 			// replica host -- composed exactly as an embedded clustered node
-			// composes it. The key plane reuses the auth middleware's
-			// revocation checker, so auth.revocation_cache_ttl is one window
-			// for this node rather than one per plane; nil with auth off,
-			// which leaves the key plane as unenforced as every other plane.
-			var ckRevocation auth.RevocationChecker
-			if authResult != nil {
-				ckRevocation = authResult.authMW.RevocationChecker()
-			}
+			// composes it. No barrier key travels between nodes (SPEC row
+			// barrier-key-provider).
+			//
 			// The node's software key from its TLS bundle, through the one
 			// derivation an embedded clustered node's identity goes through
 			// too; a pair that does not parse leaves Identity nil, and the
-			// key plane and the platform-init signer off with a warning, as
-			// every other missing piece does.
+			// platform-init signer off with a warning, as every other
+			// missing piece does.
 			nodeIdentity, err := lifecycle.NodeIdentity(&quicraftconfig.MTLSConfig{
 				CACert: bundle.CACertPEM,
 				Cert:   bundle.CertPEM,
 				Key:    bundle.KeyPEM,
 			})
 			if err != nil {
-				slog.Warn("clusterkeys: no usable node identity", slog.Any("error", err))
+				slog.Warn("raft tenants: no usable node identity", slog.Any("error", err))
 			}
-			raftTenants := lifecycle.ComposeRaftTenantCluster(lifecycle.RaftTenantClusterConfig{
+			lifecycle.ComposeRaftTenantCluster(lifecycle.RaftTenantClusterConfig{
 				Services:      svcNode,
 				Host:          host,
 				FeatureGate:   featureGate,
-				Barriers:      barrierRegistry,
 				DedicatedRaft: raftBackendReg != nil,
 				RaftAddr:      f.raftAddress,
-				PeerAdmin:     registry,
-				TrustDomain:   f.clusterTrustDomain,
 				CACertPool:    bundle.CACertPool,
 				Identity:      nodeIdentity,
-				Revocation:    ckRevocation,
 				Logger:        slog.Default(),
 			})
 
@@ -3169,6 +3189,12 @@ func runStart(f *startFlags) (err error) {
 				serverOpts = append(serverOpts,
 					server.WithAuthMiddleware(authResult.authMW),
 				)
+				// An operator's access to a tenant's identity records is
+				// recorded in that tenant's own replicated trail and its
+				// node-local trail (where the tenant's ordinary audit query
+				// reads it), beside the platform decision log the middleware
+				// was built with.
+				authResult.authMW.BindOperatorAccessTenantTrail(svcNode.OperatorAccessTrail)
 				if authResult.soAuthenticator != nil {
 					serverOpts = append(serverOpts, server.WithSOAuthenticator(authResult.soAuthenticator))
 					// Tenant create commits a named SO's PIN through the
@@ -3309,7 +3335,6 @@ func runStart(f *startFlags) (err error) {
 			if quotaAccountant != nil {
 				serverOpts = append(serverOpts, server.WithQuotaAccountant(quotaAccountant))
 			}
-			serverOpts = append(serverOpts, raftTenants.ServerOptions()...)
 			if tenantSvcInst != nil {
 				serverOpts = append(serverOpts, server.WithTenantService(tenantSvcInst))
 				// The structurally-privileged system tenant is created earlier in
@@ -3363,6 +3388,7 @@ func runStart(f *startFlags) (err error) {
 			dbRegistry := server.NewDatabaseServiceRegistry(lifecycle.SystemDatabase)
 			dbRegistry.Register(lifecycle.SystemDatabase, svcNode.DatabaseServices(lifecycle.SystemDatabase, shard.ShardKV))
 			serverOpts = append(serverOpts, server.WithDatabaseServiceRegistry(dbRegistry))
+			sharedRegistry.Store(dbRegistry)
 
 			// The sockets the sealed-window listener served on, if it ran;
 			// bound here otherwise.
@@ -3455,6 +3481,10 @@ func runStart(f *startFlags) (err error) {
 			}
 			switch {
 			case f.dynamicMembership && !standalone:
+				// Tenant homes follow roster changes through the node
+				// home roster watch (lifecycle.StartTenantHomeWatch, started
+				// by ComposeRaftTenantCluster once the raft host is set),
+				// with or without dynamic membership.
 				membershipMgr, mErr := startDynamicMembership(bootCtx, f, kvSvc, adminSvc, mvccSvc, leaseSvc, watchSvc, rnode, nodeSeal)
 				if mErr != nil {
 					srv.Stop()
@@ -3598,6 +3628,19 @@ func runStart(f *startFlags) (err error) {
 			return nil
 		}
 		slog.Info("re-initializing data plane in-process after system encryption migration")
+	}
+}
+
+// registryNames returns a function that lists the databases of the
+// registry p holds when it is called, or nil before one is stored. The
+// shared-name probe is built before the database registry exists, so it
+// must read p on every call rather than capture a registry (go-qrdb#1565).
+func registryNames(p *atomic.Pointer[server.DatabaseServiceRegistry]) func() []string {
+	return func() []string {
+		if r := p.Load(); r != nil {
+			return r.List()
+		}
+		return nil
 	}
 }
 
@@ -4005,6 +4048,7 @@ func startDynamicMembership(
 	watchSvc service.WatchServicer,
 	leaders server.LeaderSource,
 	nodeSeal cluster.SealProbe,
+	opts ...cluster.MembershipOption,
 ) (*cluster.MembershipManager, error) {
 	client, err := newEmbeddedClient(kvSvc, adminSvc, mvccSvc, leaseSvc, watchSvc)
 	if err != nil {
@@ -4027,7 +4071,7 @@ func startDynamicMembership(
 		cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()},
 		f.shardID,
 		cluster.MembershipConfig{MinQuorum: cluster.QuorumSize(minPeers)},
-		cluster.WithMembershipSealProbe(nodeSeal),
+		append([]cluster.MembershipOption{cluster.WithMembershipSealProbe(nodeSeal)}, opts...)...,
 	)
 	if err != nil {
 		return nil, err

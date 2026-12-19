@@ -78,6 +78,7 @@ func TestPropose_MixedGroupNeverReceivesOpGuarded(t *testing.T) {
 // are proposed guarded.
 func TestPropose_EnabledGroupReceivesOpGuarded(t *testing.T) {
 	inner, cmds := recordingHost(sm.Result{})
+	inner.syncReadFn = guardsHold(t, mustDropFenceGuard(t, "acme", "orders"))
 	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
 	svc := NewKVService(host, 1)
 	ctx := WithWriteGuard(context.Background(), mustDropFenceGuard(t, "acme", "orders"))

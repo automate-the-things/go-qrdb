@@ -65,7 +65,7 @@ func sealInfo(meta Meta, releaseVersion string, nonce []byte, issuedAt time.Time
 	b = appendLP(b, []byte(infoDomain))
 	b = appendLP(b, []byte(releaseVersion))
 	b = appendLP(b, []byte(meta.TenantID))
-	b = appendLP(b, []byte(meta.Database))
+	b = appendLP(b, []byte(meta.DatabaseID))
 	b = appendU64(b, meta.ShardID)
 	b = appendU64(b, meta.ReplicaID)
 	b = appendLP(b, []byte(meta.TargetNodeID))

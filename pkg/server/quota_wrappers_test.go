@@ -568,7 +568,7 @@ func TestQuotaBatchService_Import_PropagatesError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Server option setters — WithClusterKeyReceiver, WithBackupService,
+// Server option setters — WithBackupService,
 //                         WithRebalanceService, WithTenantHostRegistry,
 //                         WithRaftBackendFactory, WithQuotaAccountant
 // ---------------------------------------------------------------------------

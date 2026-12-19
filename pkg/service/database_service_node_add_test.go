@@ -225,7 +225,7 @@ func TestInviteReplicas_RefusedWithJoinAttestationGate(t *testing.T) {
 	svc := NewDatabaseService(nil, WithRaftHost(host), WithLocalNodeID("node-a"),
 		WithDatabaseLogger(slog.New(slog.NewTextHandler(&logs, nil))),
 		WithDatabaseJoinAttestation(gate)).(*DatabaseService)
-	svc.inviteReplicas(context.Background(), "t", "db", plan, true)
+	svc.inviteReplicas(context.Background(), "t", "db", plan)
 	if len(host.calls) != 0 || len(host.observerCalls) != 0 {
 		t.Fatalf("gated invite added followers %v %v; want none", host.calls, host.observerCalls)
 	}
@@ -235,7 +235,7 @@ func TestInviteReplicas_RefusedWithJoinAttestationGate(t *testing.T) {
 
 	open := &fakeRaftHost{}
 	ungated := NewDatabaseService(nil, WithRaftHost(open), WithLocalNodeID("node-a")).(*DatabaseService)
-	ungated.inviteReplicas(context.Background(), "t", "db", plan, true)
+	ungated.inviteReplicas(context.Background(), "t", "db", plan)
 	if len(open.calls) != 2 {
 		t.Fatalf("ungated invite added %v; want both followers", open.calls)
 	}
@@ -471,10 +471,11 @@ func TestCreateForTenant_AddFollowerNodePassesCorrectReplicaIDs(t *testing.T) {
 	// Retrieve the persisted placement by placing the same request the service
 	// would have computed to verify the call arguments.
 	plan, planErr := scheduler.Place(context.Background(), placement.PlaceRequest{
-		TenantID: "nodeadd-tenant",
-		Database: "replicacheck",
-		ShardID:  info.ShardID,
-		RF:       3,
+		TenantID:   "nodeadd-tenant",
+		DatabaseID: "replicacheck",
+		Database:   "replicacheck",
+		ShardID:    info.ShardID,
+		RF:         3,
 	})
 	if planErr != nil {
 		t.Fatalf("reference Place: %v", planErr)

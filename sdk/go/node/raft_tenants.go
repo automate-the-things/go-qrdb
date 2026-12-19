@@ -21,58 +21,43 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
-	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 )
 
-// raftTenantClusterOptions composes the multi-node half of raft tenant
-// isolation on a clustered node -- the cluster key plane, the key
-// distributor, the rebalance dependencies and the replica host -- through
-// the same lifecycle.ComposeRaftTenantCluster qrdbd composes it with, and
-// returns the server options it needs. The node's identity to its peers is
-// its WithRaftMTLS material; peers' admin URLs come from auth.peer_admin_urls
-// and, for the rest, the node's own admin port. A standalone node composes
-// nothing.
-func (n *Node) raftTenantClusterOptions(svcNode *lifecycle.Node, cfg *qrdbconfig.Config, authMW *middleware.AuthMiddleware, standalone bool) []server.ServerOption {
+// composeRaftTenantCluster composes the multi-node half of raft tenant
+// isolation on a clustered node -- the platform-init signer, the rebalance
+// dependencies and the replica host -- through the same
+// lifecycle.ComposeRaftTenantCluster qrdbd composes it with, and reports
+// whether it composed. The node's identity to its peers is its WithRaftMTLS
+// material. A standalone node composes nothing. No barrier key travels
+// between nodes (SPEC row barrier-key-provider), so the composition adds no
+// server route.
+func (n *Node) composeRaftTenantCluster(svcNode *lifecycle.Node, cfg *qrdbconfig.Config, standalone bool) bool {
 	host, ok := n.host.(*quicraft.Host)
 	if standalone || !ok || host == nil || cfg == nil {
-		return nil
+		return false
 	}
 	c := lifecycle.RaftTenantClusterConfig{
 		Services:      svcNode,
 		Host:          host,
 		FeatureGate:   n.featureGate,
-		Barriers:      n.barrierRegistry.Load(),
 		DedicatedRaft: n.raftBackend != nil,
 		RaftAddr:      cfg.Raft.RaftAddress,
-		PeerAdmin: lifecycle.NewPeerAdminRegistry(lifecycle.PeerAdminConfig{
-			RaftAddr:      cfg.Raft.RaftAddress,
-			AdvertiseHost: cfg.Server.AdvertiseHost,
-			AdminPort:     cfg.Server.AdminPort,
-			Peers:         lifecycle.PeerAdminURLMap(cfg.Auth.PeerAdminURLs),
-			Logger:        n.logger,
-		}),
-		TrustDomain: cfg.Auth.EffectiveClusterTrustDomain(),
-		Decrypter:   n.keyDecrypter,
-		Logger:      n.logger,
-		Clock:       n.clock,
+		Logger:        n.logger,
 	}
 	if id := n.clusterIdentity; id != nil {
 		identity, err := lifecycle.NodeIdentity(id)
 		if err != nil {
-			n.logger.Warn("clusterkeys: no usable node identity", "error", err)
+			n.logger.Warn("raft tenants: no usable node identity", "error", err)
 		}
 		c.Identity = identity
 		if pool := x509.NewCertPool(); pool.AppendCertsFromPEM(id.CACert) {
 			c.CACertPool = pool
 		}
 	}
-	if authMW != nil {
-		c.Revocation = authMW.RevocationChecker()
-	}
-	return lifecycle.ComposeRaftTenantCluster(c).ServerOptions()
+	lifecycle.ComposeRaftTenantCluster(c)
+	return true
 }
 
 // byoTLS reports whether this node runs on operator-supplied cluster TLS: a

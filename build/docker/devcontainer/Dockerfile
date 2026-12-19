@@ -138,7 +138,7 @@ RUN --mount=type=bind,target=/src \
     list=$(mktemp); \
     itdeps() { set_dir=$1; shift; go list -deps -json "$@" > "$list"; go run ./scripts/itdeps "/itdeps/$set_dir" < "$list"; }; \
     itdeps it -test -tags "${IT_TAGS}" ./test/integration; \
-    itdeps harness -tags "${IT_HARNESS_TAGS}" ./cmd/qrdbd ./cmd/qrdb ./test/integration/internal/keydeliverypeer; \
+    itdeps harness -tags "${IT_HARNESS_TAGS}" ./cmd/qrdbd ./cmd/qrdb; \
     itdeps etcd -tags "${IT_HARNESS_TAGS} qrdb_etcd" ./cmd/qrdbd; \
     itdeps sealtest -tags "${IT_HARNESS_TAGS} qrdb_sealtest" ./cmd/qrdbd; \
     itdeps upgradeprobe -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./cmd/qrdbd; \
@@ -212,8 +212,8 @@ COPY --chown=root:root . ./
 # IT_TAGS (`go test -c` also fills the vet cache `go test` reads), and qrdbd and
 # qrdb exactly as qrdbdharness.BuildBinary builds them (`go build -buildvcs=false
 # -tags <DefaultBuildTags>` from /src), with the other harness builds the
-# suites ask for: keydeliverypeer, and qrdbd under the etcd, sealtest,
-# upgrade-probe and awss3 tags. The build cache they fill in /gocache seeds each run's
+# suites ask for: qrdbd under the etcd, sealtest, upgrade-probe and awss3
+# tags. The build cache they fill in /gocache seeds each run's
 # gocache volume (compose.yaml), so a feature run finds every compile in the
 # cache instead of rebuilding it. test/buildgates/integration_image_warm_test.go
 # holds this list to the BuildBinary calls of test/integration. The packages
@@ -228,7 +228,6 @@ RUN set -eu; \
     go test -c -tags "${IT_TAGS}" -o "$out/integration.test" ./test/integration; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdbd" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdb" ./cmd/qrdb; \
-    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/keydeliverypeer" ./test/integration/internal/keydeliverypeer; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_etcd" -o "$out/qrdbd-etcd" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_sealtest" -o "$out/qrdbd-sealtest" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" -o "$out/qrdbd-next" ./cmd/qrdbd; \

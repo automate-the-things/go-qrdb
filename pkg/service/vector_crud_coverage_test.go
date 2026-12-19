@@ -19,20 +19,21 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
-	"strings"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-	dto "github.com/prometheus/client_model/go"
+	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
-	pkgmetrics "github.com/jeremyhahn/go-qrdb/pkg/util/metrics"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
 )
 
@@ -1709,199 +1710,225 @@ func TestVecBatchUpsert_IVFRefusesWrongDimensionBeforeWriting(t *testing.T) {
 	assert.Equal(t, uint64(2), found.Results[0].ID)
 }
 
-// Copyright 2026 Jeremy Hahn
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-// http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// applyingRaftNode is a RaftNode double that commits each proposal by
+// applying it, one entry at a time and in proposal order, through the real
+// vector consensus state machine over the storage the service reads, and
+// answers with the state machine's Result -- as a Raft log does, so a
+// concurrent proposal never sees another half applied.
+type applyingRaftNode struct {
+	mu    sync.Mutex
+	fsm   sm.StateMachine
+	index uint64
+}
 
-// isolatedRegistry installs a fresh Prometheus registry for the duration of
-// the calling test, then restores the previous one. This prevents metric
-// registration conflicts across tests and ensures each test sees only the
-// gauges it creates.
-func isolatedRegistry(t *testing.T) *prometheus.Registry {
+func newApplyingRaftNode(t *testing.T, storage *mockVectorStorage) *applyingRaftNode {
 	t.Helper()
-	reg := prometheus.NewRegistry()
-	pkgmetrics.SetRegistry(reg)
-	t.Cleanup(func() {
-		pkgmetrics.SetRegistry(prometheus.NewRegistry())
-	})
-	return reg
+	fsm := statemachine.NewVectorConsensusFSMWithStorage(VectorShardID, 1, storage, nil)
+	t.Cleanup(func() { require.NoError(t, fsm.Close(context.Background())) })
+	return &applyingRaftNode{fsm: fsm}
 }
 
-// gatherGaugeVec gathers all metric families from reg and returns the
-// MetricFamily for the given fully-qualified metric name, or nil if absent.
-func gatherGaugeVec(t *testing.T, reg *prometheus.Registry, name string) *dto.MetricFamily {
+func (n *applyingRaftNode) SyncPropose(ctx context.Context, _ uint64, data []byte) (interface{}, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.index++
+	results := make([]sm.Result, 1)
+	if err := n.fsm.Update(ctx, []sm.Entry{{Index: n.index, Cmd: data}}, results); err != nil {
+		return nil, err
+	}
+	return results[0], nil
+}
+
+// vectorCountServices returns, per write path, a service over a fresh
+// storage with namespace "conc" created for tenant-c: "local" writes the
+// storage itself, "raft" commits every write through applyingRaftNode.
+func vectorCountServices(t *testing.T) map[string]func(t *testing.T) (VectorService, *mockVectorStorage) {
 	t.Helper()
-	mfs, err := reg.Gather()
-	require.NoError(t, err)
-	for _, mf := range mfs {
-		if mf.GetName() == name {
-			return mf
+	build := func(withRaft bool) func(t *testing.T) (VectorService, *mockVectorStorage) {
+		return func(t *testing.T) (VectorService, *mockVectorStorage) {
+			t.Helper()
+			storage := newMockVectorStorage()
+			var opts []VectorServiceOption
+			if withRaft {
+				opts = append(opts, WithRaftNode(newApplyingRaftNode(t, storage)))
+			}
+			svc, err := NewVectorService(storage, newMockLogger(), opts...)
+			require.NoError(t, err)
+			attachPrefixHomes(t, svc)
+			_, err = svc.CreateNamespace(concurrencyCtx(), &CreateNamespaceRequest{Namespace: "conc", Dimension: 2})
+			require.NoError(t, err)
+			return svc, storage
 		}
 	}
-	return nil
-}
-
-// labelValue returns the value of a named label from a dto.Metric, or "" if absent.
-func labelValue(m *dto.Metric, name string) string {
-	for _, lp := range m.GetLabel() {
-		if lp.GetName() == name {
-			return lp.GetValue()
-		}
+	return map[string]func(t *testing.T) (VectorService, *mockVectorStorage){
+		"local": build(false),
+		"raft":  build(true),
 	}
-	return ""
 }
 
-// containsControlBytes returns true when s contains any byte below 0x20.
-func containsControlBytes(s string) bool {
-	for _, b := range []byte(s) {
-		if b < 0x20 {
-			return true
-		}
+func concurrencyCtx() context.Context {
+	return tenant.WithTenantID(context.Background(), "tenant-c")
+}
+
+// storedVectors is the number of vectors storage holds in namespace "conc".
+func storedVectors(t *testing.T, storage *mockVectorStorage) float64 {
+	t.Helper()
+	storage.mu.RLock()
+	defer storage.mu.RUnlock()
+	return float64(len(storage.vectors[scopedFromContext(concurrencyCtx(), "conc")]))
+}
+
+// runTogether starts n calls of fn at once, released together by one
+// channel close, and waits for all of them; no call sleeps.
+func runTogether(t *testing.T, n int, fn func(i int) error) {
+	t.Helper()
+	start := make(chan struct{})
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs <- fn(i)
+		}(i)
 	}
-	return false
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
 }
 
-// TestVectorCountMetric_LabelsAreLogicalAndTenantOnCreate verifies that after
-// CreateNamespace the qrdb_vector_vector_count gauge is emitted with
-// {namespace=<logical>, tenant=<tenantID>} and contains no control bytes.
-func TestVectorCountMetric_LabelsAreLogicalAndTenantOnCreate(t *testing.T) {
+const concurrentWriters = 64
+
+// TestVectorCountMetric_ConcurrentUpsertsOfOneNewIDCountItOnce pins the
+// gauge to storage when many writers upsert the same new id at once: the
+// id is stored once, so the gauge rises by one, not by one per writer that
+// read it absent before any of them wrote.
+func TestVectorCountMetric_ConcurrentUpsertsOfOneNewIDCountItOnce(t *testing.T) {
+	for name, newService := range vectorCountServices(t) {
+		t.Run(name, func(t *testing.T) {
+			reg := isolatedRegistry(t)
+			svc, storage := newService(t)
+
+			runTogether(t, concurrentWriters, func(i int) error {
+				_, err := svc.UpsertVector(concurrencyCtx(), &UpsertVectorRequest{Namespace: "conc", ID: 7, Vector: []float32{1, float32(i)}})
+				return err
+			})
+
+			require.Equal(t, float64(1), storedVectors(t, storage))
+			assert.Equal(t, storedVectors(t, storage), tenantGauge(t, reg, "qrdb_vector_vector_count", "tenant-c"))
+		})
+	}
+}
+
+// TestVectorCountMetric_ConcurrentDeletesOfOneStoredIDRemoveItOnce pins
+// the gauge to storage when many writers delete the same stored id at
+// once: one vector goes, so the gauge falls by one, not by one per writer
+// that read it present.
+func TestVectorCountMetric_ConcurrentDeletesOfOneStoredIDRemoveItOnce(t *testing.T) {
+	for name, newService := range vectorCountServices(t) {
+		t.Run(name, func(t *testing.T) {
+			reg := isolatedRegistry(t)
+			svc, storage := newService(t)
+			for _, id := range []uint64{1, 2} {
+				_, err := svc.UpsertVector(concurrencyCtx(), &UpsertVectorRequest{Namespace: "conc", ID: id, Vector: []float32{1, 1}})
+				require.NoError(t, err)
+			}
+
+			runTogether(t, concurrentWriters, func(int) error {
+				// A delete that loses the race finds the id gone; the
+				// storage may refuse it, which is not what is under test.
+				_, _ = svc.DeleteVector(concurrencyCtx(), &DeleteVectorRequest{Namespace: "conc", ID: 1})
+				return nil
+			})
+
+			require.Equal(t, float64(1), storedVectors(t, storage))
+			assert.Equal(t, storedVectors(t, storage), tenantGauge(t, reg, "qrdb_vector_vector_count", "tenant-c"))
+		})
+	}
+}
+
+// TestVectorCountMetric_ConcurrentOverlappingBatchesCountEachIDOnce pins
+// the gauge to storage when batches sharing ids are upserted at once: each
+// distinct id counts once however many batches carry it.
+func TestVectorCountMetric_ConcurrentOverlappingBatchesCountEachIDOnce(t *testing.T) {
+	for name, newService := range vectorCountServices(t) {
+		t.Run(name, func(t *testing.T) {
+			reg := isolatedRegistry(t)
+			svc, storage := newService(t)
+
+			// Batch i carries ids i%8 and (i+1)%8, so every id is in
+			// several batches and eight distinct ids are stored in all.
+			runTogether(t, concurrentWriters, func(i int) error {
+				a, b := uint64(i%8), uint64((i+1)%8)
+				_, err := svc.BatchUpsert(concurrencyCtx(), &BatchUpsertRequest{Namespace: "conc", Vectors: []*VectorData{
+					{ID: a, Vector: []float32{1, float32(i)}},
+					{ID: b, Vector: []float32{2, float32(i)}},
+				}})
+				if err != nil {
+					return fmt.Errorf("batch %d: %w", i, err)
+				}
+				return nil
+			})
+
+			require.Equal(t, float64(8), storedVectors(t, storage))
+			assert.Equal(t, storedVectors(t, storage), tenantGauge(t, reg, "qrdb_vector_vector_count", "tenant-c"))
+		})
+	}
+}
+
+// TestVectorCountMetric_LocalSingleIDWritesCountOnceUnderAWideRace widens the
+// window between a local write's stored read and its storage write: the read
+// yields the processor several times before it returns. Without the
+// per-namespace write lock, writers of one id would all read it as absent (or
+// present) and each move the gauge; with it, each id moves the gauge once.
+func TestVectorCountMetric_LocalSingleIDWritesCountOnceUnderAWideRace(t *testing.T) {
 	reg := isolatedRegistry(t)
-
 	storage := newMockVectorStorage()
-	logger := newMockLogger()
-
-	svc, err := NewVectorService(storage, logger)
-	require.NoError(t, err)
-
-	ctx := tenant.WithTenantID(context.Background(), "acme")
-	_, err = svc.CreateNamespace(ctx, &CreateNamespaceRequest{
-		Namespace: "embeddings",
-		Dimension: 4,
-	})
-	require.NoError(t, err)
-
-	mf := gatherGaugeVec(t, reg, "qrdb_vector_vector_count")
-	require.NotNil(t, mf, "qrdb_vector_vector_count metric family must be present")
-	require.NotEmpty(t, mf.GetMetric())
-
-	m := mf.GetMetric()[0]
-	ns := labelValue(m, "namespace")
-	ten := labelValue(m, "tenant")
-
-	assert.Equal(t, "embeddings", ns, "namespace label must be the logical name")
-	assert.Equal(t, "acme", ten, "tenant label must be the tenant ID")
-	assert.False(t, containsControlBytes(ns), "namespace label must not contain control bytes")
-	assert.False(t, containsControlBytes(ten), "tenant label must not contain control bytes")
-	assert.False(t, strings.ContainsRune(ns, '\x1f'), "namespace label must not contain the scoping separator")
-}
-
-// TestVectorCountMetric_LabelsAreLogicalAndTenantOnUpsert verifies that after
-// UpsertVector the counter is incremented and carries the correct two-label set.
-func TestVectorCountMetric_LabelsAreLogicalAndTenantOnUpsert(t *testing.T) {
-	reg := isolatedRegistry(t)
-
-	storage := newMockVectorStorage()
-	logger := newMockLogger()
-
-	svc, err := NewVectorService(storage, logger)
-	require.NoError(t, err)
-
-	ctx := tenant.WithTenantID(context.Background(), "tenant-x")
-	_, err = svc.CreateNamespace(ctx, &CreateNamespaceRequest{
-		Namespace: "vecs",
-		Dimension: 2,
-	})
-	require.NoError(t, err)
-
-	_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{
-		Namespace: "vecs",
-		ID:        42,
-		Vector:    []float32{1.0, 2.0},
-	})
-	require.NoError(t, err)
-
-	mf := gatherGaugeVec(t, reg, "qrdb_vector_vector_count")
-	require.NotNil(t, mf)
-
-	found := false
-	for _, m := range mf.GetMetric() {
-		ns := labelValue(m, "namespace")
-		ten := labelValue(m, "tenant")
-		if ns == "vecs" && ten == "tenant-x" {
-			found = true
-			assert.False(t, containsControlBytes(ns), "namespace label must not contain control bytes")
-			assert.False(t, containsControlBytes(ten), "tenant label must not contain control bytes")
+	storage.getVectorFn = func(_ context.Context, namespace string, id uint64) (*vector.VectorValue, error) {
+		storage.mu.RLock()
+		_, nsExists := storage.namespaces[namespace]
+		vec, exists := storage.vectors[namespace][id]
+		storage.mu.RUnlock()
+		for i := 0; i < 8; i++ {
+			runtime.Gosched()
 		}
+		if !nsExists {
+			return nil, vector.ErrNamespaceNotFound
+		}
+		if !exists {
+			return nil, vector.ErrVectorNotFound
+		}
+		return vec, nil
 	}
-	assert.True(t, found, "expected metric with {namespace=vecs, tenant=tenant-x}")
-}
-
-// TestVectorCountMetric_SystemTenantLabel verifies that namespaces created
-// without an explicit tenant (pooling into system) carry tenant="system" in
-// the gauge label — not an empty string or \x1f.
-func TestVectorCountMetric_SystemTenantLabel(t *testing.T) {
-	reg := isolatedRegistry(t)
-
-	storage := newMockVectorStorage()
-	logger := newMockLogger()
-
-	svc, err := NewVectorService(storage, logger)
+	svc, err := NewVectorService(storage, newMockLogger())
+	require.NoError(t, err)
+	attachPrefixHomes(t, svc)
+	_, err = svc.CreateNamespace(concurrencyCtx(), &CreateNamespaceRequest{Namespace: "conc", Dimension: 2})
 	require.NoError(t, err)
 
-	// context.Background() has no tenant — resolves to system.
-	_, err = svc.CreateNamespace(context.Background(), &CreateNamespaceRequest{
-		Namespace: "global",
-		Dimension: 3,
-	})
-	require.NoError(t, err)
-
-	mf := gatherGaugeVec(t, reg, "qrdb_vector_vector_count")
-	require.NotNil(t, mf)
-	require.NotEmpty(t, mf.GetMetric())
-
-	m := mf.GetMetric()[0]
-	ns := labelValue(m, "namespace")
-	ten := labelValue(m, "tenant")
-
-	assert.Equal(t, "global", ns)
-	assert.Equal(t, tenantid.System, ten, "system tenant must appear as its canonical ID, not empty string")
-	assert.False(t, containsControlBytes(ns))
-	assert.False(t, containsControlBytes(ten))
-}
-
-// TestNamespaceMetricLabels_NoControlBytes verifies that namespaceMetricLabels
-// never returns label values containing control characters regardless of input.
-func TestNamespaceMetricLabels_NoControlBytes(t *testing.T) {
-	cases := []struct {
-		physical      string
-		wantNamespace string
-		wantTenant    string
-	}{
-		{"alice\x1fembeddings", "embeddings", "alice"},
-		{"\x1fglobal", "global", tenantid.System},
-		{"tenant-b\x1fmy-vecs", "my-vecs", "tenant-b"},
-		// Legacy unscoped name (no separator) falls through to system.
-		{"legacy-ns", "legacy-ns", tenantid.System},
+	const rounds = 20
+	for i := 0; i < rounds; i++ {
+		id := uint64(1000 + i)
+		runTogether(t, concurrentWriters, func(int) error {
+			_, err := svc.UpsertVector(concurrencyCtx(), &UpsertVectorRequest{Namespace: "conc", ID: id, Vector: []float32{1, 1}})
+			return err
+		})
+		require.Equal(t, float64(i+1), storedVectors(t, storage))
+		require.Equal(t, storedVectors(t, storage), tenantGauge(t, reg, "qrdb_vector_vector_count", "tenant-c"), "upsert round %d", i)
 	}
-
-	for _, tc := range cases {
-		labels := namespaceMetricLabels(tc.physical)
-		ns := labels["namespace"]
-		ten := labels["tenant"]
-
-		assert.Equal(t, tc.wantNamespace, ns, "physical=%q", tc.physical)
-		assert.Equal(t, tc.wantTenant, ten, "physical=%q", tc.physical)
-		assert.False(t, containsControlBytes(ns), "namespace must be control-byte-free for physical=%q", tc.physical)
-		assert.False(t, containsControlBytes(ten), "tenant must be control-byte-free for physical=%q", tc.physical)
+	for i := 0; i < rounds; i++ {
+		id := uint64(1000 + i)
+		runTogether(t, concurrentWriters, func(int) error {
+			// A delete that loses the race finds the id gone; the
+			// storage may refuse it, which is not what is under test.
+			_, _ = svc.DeleteVector(concurrencyCtx(), &DeleteVectorRequest{Namespace: "conc", ID: id})
+			return nil
+		})
+		require.Equal(t, float64(rounds-i-1), storedVectors(t, storage))
+		require.Equal(t, storedVectors(t, storage), tenantGauge(t, reg, "qrdb_vector_vector_count", "tenant-c"), "delete round %d", i)
 	}
 }

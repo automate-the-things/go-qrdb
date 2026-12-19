@@ -23,10 +23,8 @@ package integration_test
 //     IsolationRaft creates a Placement record in the replicated system KV
 //     listing 3 replicas on 3 distinct nodes.
 //
-//   - Phase 4c-1c: secure cluster key delivery — the leader sends the
-//     tenant barrier's root key to each follower node via HPKE-sealed HTTP
-//     POST /v1/cluster/keydelivery, verifying the recipient certificate's
-//     SPIFFE URI SAN (spiffe://<trustDomain>/node/<raftAddr>).
+//   - Per-node keys: no barrier key travels between nodes (SPEC row
+//     barrier-key-provider); every replica node makes its own tenant key.
 //
 //   - Phase 4c-1d: reconciler-driven follower start — on each node the
 //     TenantShardReconciler watches the placement table and calls
@@ -39,7 +37,7 @@ package integration_test
 //
 // The test uses real qrdbd daemon processes started with SPIFFE-SAN node
 // certificates, per-node volume pools for barrier storage, and entitlement
-// config that permits IsolationRaft tenant databases. No Raft or key delivery
+// config that permits IsolationRaft tenant databases. No Raft or barrier key
 // is faked.
 
 import (
@@ -129,8 +127,8 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 
 	// Generate SPIFFE-SAN node certificates — one per node, reused across
 	// restarts. The SPIFFE URI SAN (spiffe://<trustDomain>/node/<raftAddr>)
-	// is mandatory for Phase 4c-1c key delivery: the sender's fetchNodeKey
-	// verifies it and rejects the transfer if absent (ErrRecipientUntrusted).
+	// is how the nodes authenticate each other's mTLS peers. No barrier key
+	// travels between nodes: each replica keys itself.
 	c.nodeCertPaths = make([]string, 3)
 	c.nodeKeyPaths = make([]string, 3)
 	for i := range 3 {
@@ -288,13 +286,13 @@ func TestIsolationRaft_EndToEnd(t *testing.T) {
 	tenantClient := mtlsHTTPClientFromFiles(t, ca, tenantCertPath, tenantKeyPath, 15*time.Second)
 
 	t.Logf("creating database %q as tenant %q (IsolationRaft, RF=3)", iraftDBName, iraftTenantID)
-	dbBody, dbStatus := iraftAPIPost(t, tenantClient,
+	dbBody, dbStatus := iraftCreateDatabase(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
 			"name":     iraftDBName,
 			"backend":  "pebble",
 			"replicas": 3,
-		},
+		}, time.Minute,
 	)
 	if dbStatus != http.StatusCreated && dbStatus != http.StatusOK {
 		t.Fatalf("create database: status %d, body: %s", dbStatus, dbBody)

@@ -28,7 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -60,7 +60,7 @@ type floorSet struct {
 
 func newRecordingTenant(t *testing.T, gate *featuregate.Gate) *recordingTenant {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
+	svc, err := tenant.NewKVTenantService(kvstoretest.NewGuardedMemoryStore(), slog.Default())
 	require.NoError(t, err)
 	ft, ok := svc.(floorTenant)
 	require.True(t, ok, "the KV tenant service sets the cluster floor")

@@ -40,6 +40,15 @@ func newTestSnapshotProvider() *testSnapshotProvider {
 	}
 }
 
+// noStrictShards is a service.StrictShardResolver for a composition with no
+// strict tenant: it names no shard. A BackupService without a resolver
+// refuses every platform backup, so the backup service here wires this one.
+type noStrictShards struct{}
+
+func (noStrictShards) StrictTenantShards(context.Context) (map[uint64]string, error) {
+	return map[uint64]string{}, nil
+}
+
 func (p *testSnapshotProvider) AvailableShards(_ context.Context) ([]uint64, error) {
 	ids := make([]uint64, 0, len(p.shards))
 	for id := range p.shards {
@@ -66,7 +75,7 @@ func newBackupTransport(t *testing.T) *Transport {
 	kvSvc := newMockKVService()
 	adminSvc := &mockAdminService{}
 	provider := newTestSnapshotProvider()
-	backupSvc, err := service.NewBackupService(provider)
+	backupSvc, err := service.NewBackupService(provider, service.WithStrictShardResolver(noStrictShards{}))
 	if err != nil {
 		t.Fatalf("NewBackupService: %v", err)
 	}

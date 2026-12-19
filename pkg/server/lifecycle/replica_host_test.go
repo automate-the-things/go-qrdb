@@ -94,6 +94,68 @@ func TestReplicaHost_AddsCommitTheHostIdentity(t *testing.T) {
 	}
 }
 
+// TestReplicaHost_ShardVotersExcludeObservers pins ShardVoters to the
+// committed voting membership: a replica still joining as an observer is a
+// member (ShardMembers) but not a voter, so a home shed that counts voters
+// never treats a catching-up replacement as part of the quorum.
+func TestReplicaHost_ShardVotersExcludeObservers(t *testing.T) {
+	c := raftharness.NewCluster(t, 3)
+	if err := c.Hosts[0].StartShard(map[uint64]string{1: c.Addrs[0]}, false, c.CreateFn(), quicraftconfig.Config{
+		ShardID: dedicatedAdderShard, ReplicaID: 1, MemberIdentities: map[uint64]string{1: c.Identities[1]},
+	}); err != nil {
+		t.Fatalf("StartShard(founder): %v", err)
+	}
+	c.WaitReadable(t, dedicatedAdderShard, c.Hosts[0])
+	adder := &replicaHost{host: c.Hosts[0]}
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+
+	if err := adder.AddFollowerNode(ctx, dedicatedAdderShard, 2, c.Addrs[1]); err != nil {
+		t.Fatalf("AddFollowerNode(2): %v", err)
+	}
+	if err := c.Hosts[1].StartShard(nil, true, c.CreateFn(), quicraftconfig.Config{
+		ShardID: dedicatedAdderShard, ReplicaID: 2,
+		MemberIdentities: map[uint64]string{1: c.Identities[1]},
+	}); err != nil {
+		t.Fatalf("StartShard(voter 2): %v", err)
+	}
+	if err := adder.AddObserver(ctx, dedicatedAdderShard, 3, c.Addrs[2]); err != nil {
+		t.Fatalf("AddObserver(3): %v", err)
+	}
+	if err := c.Hosts[2].StartShard(nil, true, c.CreateFn(), quicraftconfig.Config{
+		ShardID: dedicatedAdderShard, ReplicaID: 3, IsObserver: true,
+		MemberIdentities: map[uint64]string{1: c.Identities[1]},
+	}); err != nil {
+		t.Fatalf("StartShard(observer 3): %v", err)
+	}
+
+	var voters, members map[uint64]string
+	for {
+		var err error
+		voters, err = adder.ShardVoters(ctx, dedicatedAdderShard)
+		if err == nil {
+			members, err = adder.ShardMembers(ctx, dedicatedAdderShard)
+		}
+		if err == nil && len(members) == 3 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("committed membership never listed 3 members: voters %v, members %v, err %v", voters, members, err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if len(voters) != 2 || voters[1] != c.Addrs[0] || voters[2] != c.Addrs[1] {
+		t.Fatalf("ShardVoters = %v, want replicas 1 and 2 only", voters)
+	}
+	if _, observer := voters[3]; observer {
+		t.Fatalf("ShardVoters lists observer replica 3: %v", voters)
+	}
+	if members[3] != c.Addrs[2] {
+		t.Fatalf("ShardMembers = %v, want observer replica 3 listed", members)
+	}
+}
+
 // TestReplicaHost_RefusesAnUnknownHost pins the refusal branch of both
 // add paths: an address no committed membership names has no identity the
 // cluster can vouch for, so nothing is proposed.

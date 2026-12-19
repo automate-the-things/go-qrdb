@@ -1536,21 +1536,18 @@ func TestRESTMiddleware_CABootstrapPublic(t *testing.T) {
 	}
 }
 
-// TestRESTMiddleware_ClusterPathsPublic verifies that /v1/cluster/ paths bypass
-// user authentication entirely. The cluster peer key-transport plane is
-// authorized inside the handler by node identity (SPIFFE SAN) and placement
-// table, not by user RBAC. Authenticators must NOT be called for these paths.
-func TestRESTMiddleware_ClusterPathsPublic(t *testing.T) {
-	// Only the two EXACT cluster key-transport routes are pre-auth-exempt
-	// (they self-authorize via node cert + placement). A deep/unknown path
-	// under /v1/cluster/ is NOT exempt and must require authentication, so a
-	// future handler mounted there is never silently unauthenticated.
+// TestRESTMiddleware_ClusterPathsRequireAuth verifies that no /v1/cluster/
+// path bypasses authentication. The cluster key-transport routes that once
+// did are gone: no barrier key travels between nodes (SPEC row
+// barrier-key-provider), so their old paths, and any path a future handler
+// mounts under /v1/cluster/, must run the authenticators.
+func TestRESTMiddleware_ClusterPathsRequireAuth(t *testing.T) {
 	cases := []struct {
 		path       string
 		wantExempt bool
 	}{
-		{"/v1/cluster/keydelivery", true},
-		{"/v1/cluster/nodekey", true},
+		{"/v1/cluster/keydelivery", false},
+		{"/v1/cluster/nodekey", false},
 		{"/v1/cluster/anything/deep", false},
 	}
 

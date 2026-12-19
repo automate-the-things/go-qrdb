@@ -1417,7 +1417,7 @@ IT_LEGS_clustering := roll-forward upgrade membership
 IT_LEG_clustering_roll_forward := TestRollingUpgrade_RollForward_CLI
 # 105.0 + 74.0 + 58.3 + 41.6 = 278.9 s
 IT_LEG_clustering_upgrade      := TestRollingUpgrade_MixedCluster_CLI TestRollingUpgrade_RollBackBeforeActivation_CLI \
-                                  TestRollingUpgrade_EnrolmentAcrossVersions_CLI TestRollingUpgrade_KeyDeliveryAcrossVersions_CLI
+                                  TestRollingUpgrade_EnrolmentAcrossVersions_CLI TestRollingUpgrade_PerNodeKeysAcrossVersions_CLI
 # 68.5 + 55.9 + 51.6 + 40.3 + 22.0 + 19.0 = 257.3 s
 IT_LEG_clustering_membership   := TestLeaderTransfer_PerProtocol TestJoin_BootstrapSuites TestT9_PreActivationGating \
                                   TestAdminCluster_CLI_PerProtocol TestRollingUpgrade_EnrolmentWithoutLeases_CLI \

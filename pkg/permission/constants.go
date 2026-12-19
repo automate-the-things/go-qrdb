@@ -1357,6 +1357,7 @@ var categories = []Category{
 			TenantsSetRegistration,
 			TenantsListCross, TenantsCreateCross, TenantsApprove,
 			TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
+			UsersReadTenant, UsersWriteTenant, RolesReadTenant, RolesWriteTenant,
 			TenantsSetRegistrationCross,
 			TenantsListDeleted, TenantsReconcileDeleted,
 			TenantBarrierInit, TenantBarrierUnseal, TenantBarrierSeal, TenantBarrierStatus,

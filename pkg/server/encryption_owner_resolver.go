@@ -100,9 +100,24 @@ func (r *clusterOwnerResolver) Owners(ctx context.Context, tenantID, database st
 		owners, oerr := r.tenantOwners(ctx, tenantID)
 		return 0, owners, oerr
 	}
-	p, err := r.placements.Get(ctx, tenantID, database)
+	p, err := r.placements.GetByName(ctx, tenantID, database)
 	if err != nil {
-		// No placement entry → meta-managed single-node database. Migrate locally.
+		// No placement entry → meta-managed single-node database. Migrate
+		// locally -- but only when the miss is genuine: an entry whose name
+		// the catalog could not resolve (sealed, or a cold name cache) may
+		// be this database's, replicated on peers, and GetByName reports
+		// placement.ErrPlacementNameUnresolved for it. Fail closed rather
+		// than migrate this node alone and let the coordinator report the
+		// cluster done.
+		if errors.Is(err, placement.ErrPlacementNameUnresolved) {
+			return 0, nil, &OwnerResolveError{TenantID: tenantID, Database: database, Err: err}
+		}
+		// A database being dropped is neither live nor a meta-managed
+		// local one: its fenced entry's replicas are not owners to migrate
+		// (GetByName never returns it as live). Fail closed.
+		if errors.Is(err, placement.ErrPlacementDropping) {
+			return 0, nil, &OwnerResolveError{TenantID: tenantID, Database: database, Err: err}
+		}
 		if errors.Is(err, placement.ErrPlacementNotFound) {
 			return 0, r.localOnly(), nil
 		}

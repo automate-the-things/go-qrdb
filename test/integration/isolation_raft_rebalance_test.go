@@ -453,13 +453,13 @@ func runIsolationRaftRebalanceMove(t *testing.T, submitFromNonMember bool) {
 	// doc comment for why RF=2 (not RF=1) is used.
 	// ---------------------------------------------------------------------
 	t.Logf("creating database %q as tenant %q (IsolationRaft, RF=2)", rebalMoveDBName, rebalMoveTenantID)
-	dbBody, dbStatus := iraftAPIPost(t, tenantClient,
+	dbBody, dbStatus := iraftCreateDatabase(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
 			"name":     rebalMoveDBName,
 			"backend":  "pebble",
 			"replicas": 2,
-		},
+		}, time.Minute,
 	)
 	if dbStatus != http.StatusCreated && dbStatus != http.StatusOK {
 		t.Fatalf("create database: status %d, body: %s", dbStatus, dbBody)

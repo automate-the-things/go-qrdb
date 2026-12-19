@@ -319,6 +319,14 @@ type TenantServicer interface {
 	// delete tenant data first.
 	UpdateTenant(ctx context.Context, tenantID string, patch TenantPatch) (*TenantInfo, error)
 
+	// ClusterIsolationPolicyReader resolves the cluster-wide isolation
+	// floor; an unset floor reads as ClusterIsolationPolicyOperatorAccess.
+	ClusterIsolationPolicyReader
+
+	// SetClusterIsolationPolicy sets the cluster-wide isolation floor.
+	// Tighten-only: a loosening is refused with *IsolationPolicyChangeError.
+	SetClusterIsolationPolicy(ctx context.Context, next ClusterIsolationPolicy) error
+
 	// UpdateQuotas updates the resource quotas for a tenant and
 	// persists the change to the metadata store.
 	UpdateQuotas(ctx context.Context, tenantID string, quotas *quota.Quotas) (*TenantInfo, error)
@@ -487,6 +495,11 @@ type TenantBarrierStatus struct {
 	// node cannot list them, or serves the barrier alone.
 	Nodes []BarrierNode `json:"nodes,omitempty"`
 
+	// NodesUnreadable is true when the node has a serving-node source but
+	// could not read it, so an empty Nodes does not mean a standalone
+	// barrier: the serving set is unknown and a client must not fall back
+	// to one node.
+	NodesUnreadable bool `json:"nodes_unreadable,omitempty"`
 	// KeyProvider is the outcome of this node's last request to the barrier
 	// key provider for a barrier whose owner named a key reference. Nil for
 	// any other barrier, and until this node has asked since it started.
@@ -622,6 +635,12 @@ type TenantService struct {
 	// perNodeBarrierKeysGate refuses an isolated tenant until every node
 	// initialises its own barrier key; see WithPerNodeBarrierKeysGate.
 	perNodeBarrierKeysGate
+	// strictIsolationGate refuses the isolation-policy verbs until
+	// strict-isolation is active; see WithStrictIsolationGate.
+	strictIsolationGate
+	// authPosture refuses an explicit strict policy on a node with
+	// authentication disabled; see WithAuthenticationDisabled.
+	authPosture
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see WithTenantUndoGate.
 	tenantUndoGate
@@ -1017,6 +1036,9 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// home store. Checked before any side effect.
 	if cfg.isolationPolicy != "" && !cfg.isolationPolicy.Valid() {
 		return nil, &InvalidIsolationPolicyError{Value: string(cfg.isolationPolicy)}
+	}
+	if err := s.refuseStrictPolicyWithoutAuth(ctx, "create", id, cfg.isolationPolicy, s.ClusterIsolationPolicy); err != nil {
+		return nil, err
 	}
 	if err := s.admitIsolated(isolationType); err != nil {
 		return nil, err
@@ -1494,13 +1516,26 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch
 	if err := validateDescriptive(patch); err != nil {
 		return nil, err
 	}
+	// Before any tightening probe: a node with authentication disabled holds
+	// no strict tenant (see StrictIsolationAuthDisabledError).
+	if err := s.refuseStrictPolicyWithoutAuth(ctx, "update", tenantID, patch.IsolationPolicy, s.ClusterIsolationPolicy); err != nil {
+		return nil, err
+	}
 	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
 		return nil, err
 	}
 
-	swapper, _ := s.store.(tenantRecordSwapper)
-	info, err := updateTenantRecord(ctx, s, swapper, tenantID, patch)
+	_, current, err := s.readTenantRecord(ctx, tenantID)
 	if err != nil {
+		return nil, err
+	}
+	swapper, _ := s.store.(tenantRecordSwapper)
+	var info *TenantInfo
+	if err := s.guardedUpdate(ctx, s.store, current, patch, func(ctx context.Context) error {
+		var uerr error
+		info, uerr = updateTenantRecord(ctx, s, swapper, tenantID, patch)
+		return uerr
+	}); err != nil {
 		return nil, err
 	}
 
@@ -1769,13 +1804,17 @@ func (s *TenantService) checkLocalResolution(ctx context.Context, info *TenantIn
 // record. That is strictly less work than DROP DATABASE already performs
 // synchronously on the same key-at-a-time path.
 func (s *TenantService) DeleteTenant(ctx context.Context, tenantID string) error {
-	return s.deleteTenant(ctx, tenantID, newTombstone)
+	return s.deleteTenant(ctx, tenantID, newTombstone, false)
 }
 
 // deleteTenant is DeleteTenant with the tombstone its fence writes built by
 // mint: newTombstone for a deletion, newUndoneTombstone for an undone create
 // (see UndoCreateTenant). Every other step is the same for both.
-func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter) error {
+//
+// undoingCreate is true when the teardown undoes a create that failed
+// part-way (UndoCreateTenant). Such a tenant's sealed barrier does not hold
+// the teardown up at step 1; see the comment there.
+func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter, undoingCreate bool) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
@@ -1812,8 +1851,19 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 	// bottom-up refusal below too.
 	tomb := mint(info, time.Now().UTC())
 
-	// 1. Bottom-up refusal.
-	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil && !undoWithoutHome(s.logger, info, tomb, err) {
+	// 1. Bottom-up refusal. An undone create of a barrier tenant whose
+	//    barrier is still sealed is not refused on the sealed catalog: a
+	//    database's catalog lives in the tenant's barrier store, so no
+	//    database can have been created in a tenant whose barrier was never
+	//    unsealed -- a strict tenant's barrier is initialized by its pending
+	//    admin, after the create -- and the teardown reclaims that store
+	//    with the rest of the tenant. Nothing is read from inside it. A
+	//    DeleteTenant of a sealed tenant is still refused: there, "could not
+	//    find out" is not "none". An undone create whose home store never
+	//    came up is passed over too (undoWithoutHome).
+	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil &&
+		(!undoingCreate || !errors.Is(err, ErrTenantSealed)) &&
+		!undoWithoutHome(s.logger, info, tomb, err) {
 		return err
 	}
 	// A tenant whose volume move is running is refused (decision Q10),

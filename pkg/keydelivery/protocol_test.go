@@ -25,13 +25,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"testing"
 	"time"
 )
 
-// negotiatedServer starts a TLS server that serves the key-delivery
-// protocols through ServeProtocols.
+// testProto is an ALPN identifier of a node-to-node channel framed as
+// HTTP/1.1, for the tests alone.
+const testProto = "qrdb-test/1"
+
+// negotiatedServer starts a TLS server that serves testProto through
+// ServeHTTP1Protocols.
 func negotiatedServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -39,15 +42,15 @@ func negotiatedServer(t *testing.T) *httptest.Server {
 	}))
 	srv.TLS = &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		NextProtos: append([]string{"h2", "http/1.1"}, Protocols...),
+		NextProtos: []string{"h2", "http/1.1", testProto},
 	}
-	ServeProtocols(srv.Config)
+	ServeHTTP1Protocols(srv.Config, testProto)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv
 }
 
-// dialNegotiated opens a connection that negotiates ProtocolV1 and completes
+// dialNegotiated opens a connection that negotiates testProto and completes
 // one keep-alive request on it, leaving it idle.
 func dialNegotiated(t *testing.T, srv *httptest.Server) (*tls.Conn, *bufio.Reader) {
 	t.Helper()
@@ -56,14 +59,14 @@ func dialNegotiated(t *testing.T, srv *httptest.Server) (*tls.Conn, *bufio.Reade
 	conn, err := tls.Dial("tcp", srv.Listener.Addr().String(), &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		RootCAs:    roots,
-		NextProtos: []string{ProtocolV1},
+		NextProtos: []string{testProto},
 	})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if got := conn.ConnectionState().NegotiatedProtocol; got != ProtocolV1 {
-		t.Fatalf("negotiated %q, want %q", got, ProtocolV1)
+	if got := conn.ConnectionState().NegotiatedProtocol; got != testProto {
+		t.Fatalf("negotiated %q, want %q", got, testProto)
 	}
 	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: node\r\n\r\n"); err != nil {
 		t.Fatalf("write request: %v", err)
@@ -81,10 +84,10 @@ func dialNegotiated(t *testing.T, srv *httptest.Server) (*tls.Conn, *bufio.Reade
 	return conn, br
 }
 
-// A connection that negotiated a key-delivery protocol and is kept alive must
+// A connection that negotiated a registered protocol and is kept alive must
 // not outlive the server's Shutdown: Shutdown drains it and returns, and the
 // connection is closed, so no request is served against a stopped node.
-func TestServeProtocols_ShutdownClosesANegotiatedIdleConnection(t *testing.T) {
+func TestServeHTTP1Protocols_ShutdownClosesANegotiatedIdleConnection(t *testing.T) {
 	srv := negotiatedServer(t)
 	conn, br := dialNegotiated(t, srv)
 
@@ -105,18 +108,7 @@ func TestServeProtocols_ShutdownClosesANegotiatedIdleConnection(t *testing.T) {
 	}
 }
 
-func TestNegotiated(t *testing.T) {
-	if !Negotiated(ProtocolV1) {
-		t.Fatalf("Negotiated(%q) = false, want true", ProtocolV1)
-	}
-	for _, p := range []string{"", "h2", "http/1.1"} {
-		if Negotiated(p) {
-			t.Fatalf("Negotiated(%q) = true, want false", p)
-		}
-	}
-}
-
-// A connection that negotiated the key-delivery protocol after the outer
+// A connection that negotiated a registered protocol after the outer
 // server's shutdown began is not served: the tracker refuses the inner server.
 func TestServeHTTP1_RefusedAfterShutdown(t *testing.T) {
 	i := &innerServers{live: map[*http.Server]struct{}{}}
@@ -168,45 +160,6 @@ func TestOneConnListener_HandsTheConnectionOnce(t *testing.T) {
 	}
 }
 
-// TestHeaderValue: a sender of this build names exactly Protocols, current
-// first, and its own value passes the receiver's check.
-func TestHeaderValue(t *testing.T) {
-	if got, want := HeaderValue(), ProtocolV1; got != want {
-		t.Fatalf("HeaderValue() = %q, want %q", got, want)
-	}
-	offered, ok := SpeaksHeader(HeaderValue())
-	if !ok || !slices.Equal(offered, Protocols) {
-		t.Fatalf("SpeaksHeader(HeaderValue()) = (%q, %v), want (%q, true)", offered, ok, Protocols)
-	}
-}
-
-// TestSpeaksHeader: the header is a comma-separated list with optional
-// whitespace; empty entries are dropped, every offered version is reported,
-// and the receiver speaks it when any one of them is in Protocols.
-func TestSpeaksHeader(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		value   string
-		offered []string
-		ok      bool
-	}{
-		{"absent", "", nil, false},
-		{"only separators", " , ,, ", nil, false},
-		{"current", ProtocolV1, []string{ProtocolV1}, true},
-		{"padded", "  " + ProtocolV1 + "\t", []string{ProtocolV1}, true},
-		{"unknown only", "qrdb-keydelivery/9, h2", []string{"qrdb-keydelivery/9", "h2"}, false},
-		{"newer first then current", "qrdb-keydelivery/9 ," + ProtocolV1 + ",", []string{"qrdb-keydelivery/9", ProtocolV1}, true},
-		{"current then unknown", ProtocolV1 + ",http/1.1", []string{ProtocolV1, "http/1.1"}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			offered, ok := SpeaksHeader(tc.value)
-			if ok != tc.ok || !slices.Equal(offered, tc.offered) {
-				t.Fatalf("SpeaksHeader(%q) = (%q, %v), want (%q, %v)", tc.value, offered, ok, tc.offered, tc.ok)
-			}
-		})
-	}
-}
-
 // TestServeHTTP1Protocols_KeepsAConfiguredServer: a server whose Protocols
 // or TLSNextProto the caller already set keeps them; only a server with
 // neither gets HTTP/1 and HTTP/2 back explicitly. Every proto is registered.
@@ -215,11 +168,11 @@ func TestServeHTTP1Protocols_KeepsAConfiguredServer(t *testing.T) {
 
 	t.Run("unconfigured", func(t *testing.T) {
 		srv := &http.Server{}
-		ServeHTTP1Protocols(srv, ProtocolV1, enrol)
+		ServeHTTP1Protocols(srv, testProto, enrol)
 		if srv.Protocols == nil || !srv.Protocols.HTTP1() || !srv.Protocols.HTTP2() {
 			t.Fatalf("Protocols = %v, want HTTP1 and HTTP2", srv.Protocols)
 		}
-		for _, p := range []string{ProtocolV1, enrol} {
+		for _, p := range []string{testProto, enrol} {
 			if srv.TLSNextProto[p] == nil {
 				t.Fatalf("TLSNextProto[%q] not registered", p)
 			}
@@ -230,24 +183,24 @@ func TestServeHTTP1Protocols_KeepsAConfiguredServer(t *testing.T) {
 		var only http.Protocols
 		only.SetHTTP1(true)
 		srv := &http.Server{Protocols: &only}
-		ServeHTTP1Protocols(srv, ProtocolV1)
+		ServeHTTP1Protocols(srv, testProto)
 		if srv.Protocols != &only || srv.Protocols.HTTP2() {
 			t.Fatalf("Protocols replaced or widened: %v", srv.Protocols)
 		}
-		if srv.TLSNextProto[ProtocolV1] == nil {
-			t.Fatalf("TLSNextProto[%q] not registered", ProtocolV1)
+		if srv.TLSNextProto[testProto] == nil {
+			t.Fatalf("TLSNextProto[%q] not registered", testProto)
 		}
 	})
 
 	t.Run("tlsnextproto set", func(t *testing.T) {
 		existing := func(*http.Server, *tls.Conn, http.Handler) {}
 		srv := &http.Server{TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){"other/1": existing}}
-		ServeHTTP1Protocols(srv, ProtocolV1)
+		ServeHTTP1Protocols(srv, testProto)
 		if srv.Protocols != nil {
 			t.Fatalf("Protocols = %v, want left nil", srv.Protocols)
 		}
-		if srv.TLSNextProto["other/1"] == nil || srv.TLSNextProto[ProtocolV1] == nil {
-			t.Fatalf("TLSNextProto = %v, want the existing entry kept and %q added", srv.TLSNextProto, ProtocolV1)
+		if srv.TLSNextProto["other/1"] == nil || srv.TLSNextProto[testProto] == nil {
+			t.Fatalf("TLSNextProto = %v, want the existing entry kept and %q added", srv.TLSNextProto, testProto)
 		}
 	})
 }

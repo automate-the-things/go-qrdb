@@ -215,6 +215,48 @@ func (e *TenantUnsealInputError) Error() string {
 	return "qrdb: tenant barrier-unseal: provide --key (a shamir tenant barrier is unsealed by its holders with 'tenant barrier-quorum submit')"
 }
 
+// TenantServingNodesUnknownError is returned by tenant barrier-init and
+// barrier-unseal when the server reports that it could not read the nodes
+// serving the tenant's barrier: each serving node holds its own key, so
+// acting on --server's node alone could leave the others sealed or
+// uninitialized while the command reports success.
+type TenantServingNodesUnknownError struct {
+	// Command is the subcommand refusing, e.g. "barrier-unseal".
+	Command string
+	// TenantID is the tenant whose serving set is unknown.
+	TenantID string
+}
+
+// Error returns a human-readable description.
+func (e *TenantServingNodesUnknownError) Error() string {
+	return "qrdb: tenant " + e.Command + ": tenant " + strconv.Quote(e.TenantID) +
+		": the nodes serving its barrier could not be listed, so the serving set is unknown; retry when the server can read its placements"
+}
+
+// TenantUnsealPartialExitCode is the exit status of a barrier-unseal that
+// unsealed --server's node but could not reach the barrier's other serving
+// nodes, if any: neither a failure (a node was unsealed) nor a success (the
+// barrier may still be sealed elsewhere).
+const TenantUnsealPartialExitCode = 3
+
+// TenantUnsealPartialError is returned by tenant barrier-unseal when the
+// caller may unseal the tenant's barrier but not read its status
+// (tenant_barrier:status): --server's node was unsealed, and the serving set,
+// so whether any other node still holds the barrier sealed, is unknown. It
+// exits with TenantUnsealPartialExitCode, so a script does not read it as a
+// complete unseal.
+type TenantUnsealPartialError struct {
+	// TenantID is the tenant whose barrier was unsealed on --server's node.
+	TenantID string
+}
+
+func (e *TenantUnsealPartialError) Error() string {
+	return "qrdb: " + unsealWithoutStatusNotice(e.TenantID)
+}
+
+// ExitCode is TenantUnsealPartialExitCode.
+func (e *TenantUnsealPartialError) ExitCode() int { return TenantUnsealPartialExitCode }
+
 // Base64DecodeError is returned when a base64-encoded flag value cannot
 // be decoded.
 type Base64DecodeError struct {

@@ -2697,9 +2697,9 @@ func httpVectorListNS(t *testing.T, ca *testCA, port int) []string {
 
 // generateNodeCertWithSPIFFE creates a leaf certificate signed by this CA
 // with a SPIFFE URI SAN of the form spiffe://<trustDomain>/node/<raftAddr>.
-// This is required for Phase 4c-1c cluster key delivery: the sender's
-// fetchNodeKey verifies the recipient certificate carries the SPIFFE SAN and
-// rejects the transfer when it is absent (ErrRecipientUntrusted).
+// Cluster nodes authenticate each other's mTLS peers by that SPIFFE SAN. No
+// barrier key travels between nodes: each replica keys itself from the
+// barrier owner's signed init statement.
 func (ca *testCA) generateNodeCertWithSPIFFE(t *testing.T, raftAddr, trustDomain string) (certPath, keyPath string) {
 	t.Helper()
 	ca.useClusterTrustDomain(t, trustDomain)
@@ -3183,6 +3183,25 @@ func iraftAPIPost(t *testing.T, client *http.Client, rawURL string, body interfa
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
 	return respBody, resp.StatusCode
+}
+
+// iraftCreateDatabase posts a database create and posts it again while the
+// cluster answers 503 FEATURE_NOT_ACTIVE, until timeout. A fresh cluster
+// activates its features one at a time after it reports healthy, and an
+// IsolationRaft tenant's database waits for strict-isolation, which comes
+// late in that order. The refusal happens before anything is created, so
+// posting again is safe; any other answer is returned at once.
+func iraftCreateDatabase(t *testing.T, client *http.Client, rawURL string, body interface{}, timeout time.Duration) ([]byte, int) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		respBody, status := iraftAPIPost(t, client, rawURL, body)
+		notActive := status == http.StatusServiceUnavailable && bytes.Contains(respBody, []byte(`"FEATURE_NOT_ACTIVE"`))
+		if !notActive || time.Now().After(deadline) {
+			return respBody, status
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 // createRaftTenant creates an IsolationRaft tenant with barrier_auto_unseal

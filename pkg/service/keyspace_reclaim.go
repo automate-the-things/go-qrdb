@@ -1132,22 +1132,55 @@ func reclaimVectorNamespaces(ctx context.Context, vec ReclaimVector, ns string, 
 			return err
 		}
 	}
-	resp, err := vec.ListNamespaces(ctx, &ListNamespacesRequest{})
+	names, err := listVectorNamespaces(ctx, vec, ns)
 	if err != nil {
-		return &ReclaimVectorError{Op: "list", Err: err}
+		return err
 	}
-	if resp == nil {
-		return nil
-	}
-	for _, info := range resp.Namespaces {
-		if !strings.HasPrefix(info.Namespace, ns) {
-			continue
+	for _, name := range names {
+		if _, err := vec.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: name}); err != nil {
+			return &ReclaimVectorError{Namespace: name, Op: "delete", Err: err}
 		}
-		if _, err := vec.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: info.Namespace}); err != nil {
-			return &ReclaimVectorError{Namespace: info.Namespace, Op: "delete", Err: err}
+	}
+	// A namespace an earlier pass retired but did not finish sweeping is
+	// no longer listed: its leftover vectors are finished here, so a
+	// retried DROP succeeds only once they are gone.
+	if sw, ok := vec.(RetiredVectorSweeper); ok {
+		if err := sw.SweepRetiredNamespaces(ctx, ns); err != nil {
+			return &ReclaimVectorError{Namespace: ns, Op: "sweep", Err: err}
 		}
 	}
 	return nil
+}
+
+// reclaimVectorListPage is the page size listVectorNamespaces asks for: the
+// vector service's largest.
+const reclaimVectorListPage = 1000
+
+// listVectorNamespaces returns every namespace under ns, reading the listing
+// page by page until its total is reached. One page is not the listing: a
+// drop that deleted only the first page would leave the rest of the
+// database's namespaces to reappear in a same-name successor. The whole set
+// is read before any delete, so the offsets walk an unchanged listing.
+func listVectorNamespaces(ctx context.Context, vec ReclaimVector, ns string) ([]string, error) {
+	var names []string
+	for offset := 0; ; {
+		resp, err := vec.ListNamespaces(ctx, &ListNamespacesRequest{Prefix: ns, Limit: reclaimVectorListPage, Offset: offset})
+		if err != nil {
+			return nil, &ReclaimVectorError{Op: "list", Err: err}
+		}
+		if resp == nil || len(resp.Namespaces) == 0 {
+			return names, nil
+		}
+		for _, info := range resp.Namespaces {
+			if strings.HasPrefix(info.Namespace, ns) {
+				names = append(names, info.Namespace)
+			}
+		}
+		offset += len(resp.Namespaces)
+		if offset >= resp.TotalCount {
+			return names, nil
+		}
+	}
 }
 
 // hasAnyPrefix reports whether s begins with any of the given prefixes.

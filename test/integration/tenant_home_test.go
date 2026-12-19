@@ -97,8 +97,10 @@ type homeNodeMode struct {
 func TestTenantHome_RecordsLiveOnlyInTheHomeStore(t *testing.T) {
 	modes := []homeNodeMode{
 		{
-			name:   "standalone",
-			config: homeNodeConfig,
+			name: "standalone",
+			// Authentication is on: the strict floor this suite ends under is
+			// refused at boot on a node with authentication disabled.
+			config: authedHomeNodeConfig,
 			open: func(ctx context.Context, cfg *qrdbconfig.Config) (*qrdbnode.Node, error) {
 				return qrdbnode.NewStandaloneNode(ctx, cfg, nil, homeNodeOptions()...)
 			},
@@ -108,7 +110,7 @@ func TestTenantHome_RecordsLiveOnlyInTheHomeStore(t *testing.T) {
 			raft:       true,
 			passphrase: "tenant-home-integration-secret",
 			config: func(t *testing.T) *qrdbconfig.Config {
-				cfg := homeNodeConfig(t)
+				cfg := authedHomeNodeConfig(t)
 				// A home group's WAL is under the tenant's key, which only
 				// a host whose system barrier encrypts can give it.
 				cfg.Seal.Strategy = string(seal.StrategyPassphrase)
