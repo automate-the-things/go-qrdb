@@ -16,9 +16,11 @@ package server
 
 import (
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -316,7 +318,8 @@ func TestStart_ModuleServiceInBuiltinProtoPackageAccepted(t *testing.T) {
 // TestStart_MCPOptionMiddlewareMethodRuleRefused: a middleware an embedder
 // installs on the MCP listener through WithMCPServerOptions is checked too: a
 // method rule on it stops the node, naming the MCP listener, though the
-// node's own middleware declares none (#2632).
+// node's own middleware declares none -- before the REST listener, which
+// starts ahead of MCP's slot, opens (#2632).
 func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
 	policies := ratelimit.NewRegistry()
 	policies.RegisterMethod(healthpb.Health_Check_FullMethodName, methodRulePolicy)
@@ -324,7 +327,7 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
 	t.Cleanup(func() { _ = limiter.Close() })
 	mcpMW := authmw.New(allowAll{}, authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
 
-	srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+	srv := New(testConfigFull(t, protocolFlags{rest: true, mcp: true}, ""), newMockKVService(), &mockAdminService{},
 		WithCeremonyCA(testServerCA),
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
@@ -337,4 +340,67 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
 	if !errors.As(err, &e) || e.Method != healthpb.Health_Check_FullMethodName || e.Transport != string(authmw.TransportMCP) {
 		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s on mcp", err, err, healthpb.Health_Check_FullMethodName)
 	}
+	requireNoListener(t, srv)
+	// A REST server started and then rolled back has served in between:
+	// the refusal must come before REST is even built.
+	if srv.restSrv != nil {
+		t.Fatal("REST was started before MCP's method-rule check refused the boot")
+	}
+}
+
+// TestGatedListener_HoldsAcceptUntilOpen: a gated listener accepts no
+// connection until it is opened, and Close releases an Accept it holds.
+func TestGatedListener_HoldsAcceptUntilOpen(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	g := newGatedListener(inner)
+	accepted := make(chan error, 1)
+	go func() {
+		c, err := g.Accept()
+		if c != nil {
+			_ = c.Close()
+		}
+		accepted <- err
+	}()
+	client, err := net.Dial("tcp", inner.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	select {
+	case err := <-accepted:
+		t.Fatalf("Accept returned (%v) before the listener was opened", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	g.open()
+	if err := <-accepted; err != nil {
+		t.Fatalf("Accept after open: %v", err)
+	}
+
+	held := newGatedListener(mustListen(t))
+	released := make(chan error, 1)
+	go func() {
+		_, err := held.Accept()
+		released <- err
+	}()
+	if err := held.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := <-released; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("held Accept after Close = %v, want net.ErrClosed", err)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func mustListen(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	return ln
 }

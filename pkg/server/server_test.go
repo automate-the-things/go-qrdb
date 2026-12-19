@@ -928,16 +928,43 @@ func TestStart_MCPFail_Rollback(t *testing.T) {
 		t.Fatal("expected MCP start to fail on occupied port")
 	}
 
-	// All three earlier servers should have been created before MCP failed.
-	if srv.restSrv == nil {
-		t.Fatal("expected restSrv to have been created before rollback")
+	// MCP starts ahead of every other transport, so its failure leaves
+	// none of them created, let alone serving (#2632).
+	if srv.restSrv != nil || srv.grpcSrv != nil || srv.unixSrv != nil {
+		t.Fatalf("a transport was created before MCP failed (REST %v, gRPC %v, Unix %v)",
+			srv.restSrv != nil, srv.grpcSrv != nil, srv.unixSrv != nil)
 	}
-	if srv.grpcSrv == nil {
-		t.Fatal("expected grpcSrv to have been created before rollback")
+}
+
+// TestStart_RESTFail_StopsMCP: MCP, started ahead of REST on a listener that
+// accepts nothing yet, is stopped and its port released when REST then fails
+// to bind (#2632).
+func TestStart_RESTFail_StopsMCP(t *testing.T) {
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to create blocker listener: %v", err)
 	}
-	if srv.unixSrv == nil {
-		t.Fatal("expected unixSrv to have been created before rollback")
+	defer func() { _ = blocker.Close() }()
+	_, portStr, _ := net.SplitHostPort(blocker.Addr().String())
+	blockedPort, _ := strconv.Atoi(portStr)
+
+	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
+	cfg.Server.AdminPort = blockedPort
+
+	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+	if err := srv.Start(); err == nil {
+		srv.Stop()
+		t.Fatal("expected REST start to fail on occupied port")
 	}
+	mcpAddr := srv.MCPAddr()
+	if mcpAddr == "" {
+		t.Fatal("MCP was not started ahead of REST")
+	}
+	ln, err := net.Listen("tcp", mcpAddr)
+	if err != nil {
+		t.Fatalf("MCP listener %s not released after REST failed: %v", mcpAddr, err)
+	}
+	_ = ln.Close()
 }
 
 // ---------------------------------------------------------------------------
@@ -1725,18 +1752,11 @@ func TestStart_MCPFail_AllRollback(t *testing.T) {
 		t.Fatal("expected MCP start to fail on occupied port")
 	}
 
-	// All four earlier servers should have been created before MCP failed.
-	if srv.restSrv == nil {
-		t.Fatal("expected restSrv to have been created before rollback")
-	}
-	if srv.grpcSrv == nil {
-		t.Fatal("expected grpcSrv to have been created before rollback")
-	}
-	if srv.quicSrv == nil {
-		t.Fatal("expected quicSrv to have been created before rollback")
-	}
-	if srv.unixSrv == nil {
-		t.Fatal("expected unixSrv to have been created before rollback")
+	// MCP starts ahead of every other transport, so its failure leaves
+	// none of them created, let alone serving (#2632).
+	if srv.restSrv != nil || srv.grpcSrv != nil || srv.quicSrv != nil || srv.unixSrv != nil {
+		t.Fatalf("a transport was created before MCP failed (REST %v, gRPC %v, QUIC %v, Unix %v)",
+			srv.restSrv != nil, srv.grpcSrv != nil, srv.quicSrv != nil, srv.unixSrv != nil)
 	}
 }
 
