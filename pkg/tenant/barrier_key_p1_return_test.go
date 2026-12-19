@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/stretchr/testify/require"
@@ -230,4 +232,49 @@ func TestTenantBarrierStatus_UnreferencedStatementReportsNoProvider(t *testing.T
 	book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: keyStatusStrategy, Epoch: 2}}
 	book.mu.Unlock()
 	require.Nil(t, f.status(t).KeyProvider)
+}
+
+// size is the number of keys held or waited on.
+func (k *keyedLock) size() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.entries)
+}
+
+// TestLockInit_ReleasesItsEntry: an init lock keeps no entry once every
+// holder and waiter is gone, so tenants a node only inspected cost nothing,
+// and it still excludes a second holder of the same tenant.
+func TestLockInit_ReleasesItsEntry(t *testing.T) {
+	svc := newKeyProviderService(t, "acme", sealtest.NewKeyProvider())
+	for _, id := range []string{"retired-1", "retired-2", "retired-3"} {
+		svc.lockInit(id)()
+	}
+	require.Zero(t, svc.initLocks.size())
+
+	unlock := svc.lockInit("acme")
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		entered bool
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer svc.lockInit("acme")()
+		mu.Lock()
+		entered = true
+		mu.Unlock()
+	}()
+	require.Eventually(t, func() bool {
+		svc.initLocks.mu.Lock()
+		defer svc.initLocks.mu.Unlock()
+		return svc.initLocks.entries["acme"].refs == 2
+	}, time.Second, time.Millisecond, "the second holder waits on the same entry")
+	mu.Lock()
+	require.False(t, entered, "a second holder entered a held init lock")
+	mu.Unlock()
+	unlock()
+	wg.Wait()
+	require.True(t, entered)
+	require.Zero(t, svc.initLocks.size())
 }
