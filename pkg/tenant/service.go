@@ -2844,6 +2844,13 @@ func (s *TenantService) resolveStrategy(ctx context.Context, tenantID string, id
 	if err == nil && keyRef != "" {
 		err = checkResolvedStrategy(req.Barrier, id, resolved.Strategy.ID(), keyRef)
 	}
+	if err == nil && keyRef != "" && resolved.Credential != seal.CredentialNone {
+		// A referenced strategy takes no credential from a caller: one that
+		// asks for a passphrase or shares would seal under what the caller
+		// sends, not under the key the reference names (plan 2574 slice 1).
+		// Refused before anything is claimed, keyed or recorded.
+		err = &seal.KeyRefNotHonoredError{Barrier: req.Barrier, Strategy: id}
+	}
 	if err != nil {
 		// None of the outcomes: nothing is recorded for this attempt.
 		s.keyAttempts.abandon(attempt)
