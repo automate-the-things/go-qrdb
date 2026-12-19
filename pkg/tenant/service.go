@@ -3119,17 +3119,24 @@ func (s *TenantService) requireUninitialized(ctx context.Context, tenantID strin
 	if err == nil && !st.InitializedAt.IsZero() {
 		return refused
 	}
-	persisted, err := s.registry.TenantRootKeyPersisted(ctx, tenantID)
+	tb, err := s.registry.GetTenant(tenantID)
 	if errors.Is(err, seal.ErrTenantNotFound) {
 		return nil
 	}
 	if err != nil {
 		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 	}
-	if persisted {
-		return refused
+	// ExportSealedBlob reads the root key record from the barrier's store,
+	// sealed or not: ErrNotInitialized is its absence, any other error a
+	// read failure that refuses the init.
+	_, err = tb.Barrier().ExportSealedBlob(ctx)
+	if errors.Is(err, seal.ErrNotInitialized) {
+		return nil
 	}
-	return nil
+	if err != nil {
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+	}
+	return refused
 }
 
 // keyAttemptOrder is when a provider was asked: its place among every
