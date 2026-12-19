@@ -2,10 +2,13 @@ package store
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
@@ -76,5 +79,89 @@ func TestPebbleStateMachine_KeyOrderRecordUniqueRebuildKeepsIndex(t *testing.T) 
 	}
 	if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
 		t.Fatalf("answers after the refusal = %v, want %v", got, wantAnswers)
+	}
+}
+
+
+// TestPebbleStateMachine_KeyOrderRecordUniqueBackfillViolationFailsUpdate
+// proves a unique violation the strict backfill of a revised unique create
+// meets past the duplicate refusal -- a UniqueViolationError from the index
+// insert itself -- fails the Update like any other insert failure, rather
+// than commit the index without the entry: a fresh create leaves no index
+// and no catalog record, a rebuild leaves the index, its answers and its
+// catalog record as they were, lastApplied does not move, and a retry once
+// the insert succeeds reaches the state of a replica that never failed.
+func TestPebbleStateMachine_KeyOrderRecordUniqueBackfillViolationFailsUpdate(t *testing.T) {
+	revised := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+	for _, tc := range []struct {
+		name    string
+		earlier []sm.Entry
+	}{
+		{name: "create"},
+		{name: "rebuild", earlier: []sm.Entry{keyOrderCreate(9, "n", protocol.IndexCreateOptions{KeyOrder: true, Unique: true})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := append(keyOrderPuts(t, 1), tc.earlier...)
+			s := openExtendedStore(t)
+			applyExtEntries(t, s, before)
+			wantRecord := catalogRecord(t, s)
+			_, wantServed := s.indexes["by_n"]
+			var wantAnswers map[string]map[string][]string
+			if wantServed {
+				wantAnswers = storeAnswers(t, s)
+			}
+			wantApplied, err := s.readLastApplied()
+			if err != nil {
+				t.Fatalf("readLastApplied: %v", err)
+			}
+
+			violation := &index.UniqueViolationError{IndexName: "by_n", FieldValue: []byte("a1"), ExistingKey: []byte("doc/0"), NewKey: []byte("doc/1")}
+			orig := backfillPutHook
+			backfillPutHook = func(key []byte) error {
+				if string(key) == "doc/1" {
+					return violation
+				}
+				return nil
+			}
+			err = s.Update(context.Background(), []sm.Entry{revised}, make([]sm.Result, 1))
+			backfillPutHook = orig
+			var dup *index.UniqueViolationError
+			if !errors.As(err, &dup) {
+				t.Fatalf("Update with a backfill unique violation: err = %v, want the violation", err)
+			}
+
+			if got := catalogRecord(t, s); !bytes.Equal(got, wantRecord) {
+				t.Fatalf("catalog record after the failed Update = %q, want %q", got, wantRecord)
+			}
+			if s.indexKeyOrderRecord["by_n"] {
+				t.Fatal("the failed create marked the index as built by the revised form")
+			}
+			if _, served := s.indexes["by_n"]; served != wantServed {
+				t.Fatalf("index served after the failed Update = %v, want %v", served, wantServed)
+			}
+			if wantServed {
+				if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
+					t.Fatalf("answers after the failed Update = %v, want %v", got, wantAnswers)
+				}
+			}
+			if applied, err := s.readLastApplied(); err != nil || applied != wantApplied {
+				t.Fatalf("lastApplied after the failed Update = %d (%v), want %d", applied, err, wantApplied)
+			}
+
+			if err := s.Update(context.Background(), []sm.Entry{revised}, make([]sm.Result, 1)); err != nil {
+				t.Fatalf("Update retried: %v", err)
+			}
+			healthy := openExtendedStore(t)
+			applyExtEntries(t, healthy, append(append(keyOrderPuts(t, 1), tc.earlier...), revised))
+			if catalogRecord(t, healthy) == nil {
+				t.Fatal("the healthy create recorded no catalog definition; the test proves nothing")
+			}
+			if got, want := catalogRecord(t, s), catalogRecord(t, healthy); !bytes.Equal(got, want) {
+				t.Fatalf("catalog record after the retry = %q, want the healthy replica's %q", got, want)
+			}
+			if got, want := storeAnswers(t, s), storeAnswers(t, healthy); !sameKeyOrderAnswers(got, want) {
+				t.Fatalf("answers after the retry = %v, want the healthy replica's %v", got, want)
+			}
+		})
 	}
 }
