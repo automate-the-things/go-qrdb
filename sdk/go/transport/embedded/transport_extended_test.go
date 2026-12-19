@@ -2274,3 +2274,50 @@ func (m *mockTenantService) CheckBarrierMode(_ context.Context, _ string, _ seal
 }
 
 func spIdx(s string) *string { return &s }
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, as the service reports each and as the transport must return it.
+var keyProviderOutcomes = []struct {
+	status tenant.BarrierKeyProviderStatus
+	want   transport.TenantBarrierKeyProvider
+}{
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		want:   transport.TenantBarrierKeyProvider{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+	},
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		want:   transport.TenantBarrierKeyProvider{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+	},
+}
+
+// checkKeyProvider fails unless got reads as want.
+func checkKeyProvider(t *testing.T, got *transport.TenantBarrierKeyProvider, want transport.TenantBarrierKeyProvider) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("KeyProvider = nil, want %+v", want)
+	}
+	if got.Outcome != want.Outcome || got.Custody != want.Custody || !got.AttemptedAt.Equal(want.AttemptedAt) {
+		t.Fatalf("KeyProvider = %+v, want %+v", *got, want)
+	}
+}
+
+// TestEmbeddedTenant_BarrierStatus_KeyProvider pins that both outcomes of the
+// key provider's last attempt read the same in process as on every other
+// transport.
+func TestEmbeddedTenant_BarrierStatus_KeyProvider(t *testing.T) {
+	for _, tc := range keyProviderOutcomes {
+		status := tc.status
+		svc := &mockTenantService{
+			barrierStatusFn: func(_ context.Context, id string) (*tenant.TenantBarrierStatus, error) {
+				return &tenant.TenantBarrierStatus{TenantID: id, Sealed: true, Initialized: true, KeyProvider: &status}, nil
+			},
+		}
+		tr := newExtTransport(t, WithTenantService(svc))
+		resp, err := tr.TenantBarrierStatus(context.Background(), &transport.TenantBarrierStatusRequest{TenantID: "acme"})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.want.Outcome, err)
+		}
+		checkKeyProvider(t, resp.KeyProvider, tc.want)
+	}
+}

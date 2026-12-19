@@ -160,6 +160,10 @@ type AuthMiddleware struct {
 	limiter ratelimit.Limiter
 	limits  *ratelimit.Registry
 
+	// zones resolves the IPv6 zone of a public call's source to the
+	// interface index its bucket is keyed by (see admitPublic).
+	zones zoneTable
+
 	// publicGRPCMethods holds the gRPC full method names ("/package.Service/
 	// Method") that bypass both authentication and authorization, declared by
 	// ServiceModules that implement apimodule.GRPCPublicMethodLister via
@@ -975,7 +979,9 @@ func (k userKey) get(ctx context.Context, users user.UserServicer, tenantID stri
 // issued its certificate answers (go-qrdb#1851). When this lookup finds no
 // account, or one without a binding, for that certificate, the pending record
 // is completed here and the account read once more: the second read is of
-// the write this request just made, not a retry (completePendingAdmin).
+// the write this request just made, not a retry (completePendingAdmin). A
+// record already gone when it is read is read once more too: a completion
+// that consumed it after this lookup wrote the account first (go-qrdb#2425).
 func (m *AuthMiddleware) lookupUser(ctx context.Context, tenantID string, key userKey) (*user.User, error) {
 	lookup := func() (*user.User, error) {
 		return service.SettleLeadership(ctx, m.lookupSettle, func(attemptCtx context.Context) (*user.User, error) {

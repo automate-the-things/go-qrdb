@@ -149,12 +149,13 @@ The cluster engine and database system for every project in the stack: embedded,
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [#2204](../../issues/2204), [docs/firstboot-seed/](docs/firstboot-seed/) — done
 - **feature-withdraw** — an operator withdraws a prepared, not yet activated cluster feature — [#2123](../../issues/2123), [#2124](../../issues/2124) — done
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559), [docs/credentials/](docs/credentials/) — done
+- **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — done
 
 ## Now
 
 - **etcd-compatibility** — per-database etcd v3 endpoints; ships with etcd-txn — [docs/etcd-compatibility/](docs/etcd-compatibility/) — in progress
 - **replica-forwarding** — forward to the replica leader on every transport; for an isolated tenant only inside its serving set — [docs/replica-forwarding/](docs/replica-forwarding/) — in progress
-- **strict-tenant-isolation** — a home store per strict tenant; per-node tenant barrier init; every group confined to the serving set with a dedicated WAL; layer-4 passthrough from nodes outside it — [#683](../../issues/683), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **strict-tenant-isolation** — a home store per strict tenant; per-node tenant barrier init; every group confined to the serving set with a dedicated WAL; a tighten-only floor; only the first Admin's public data on the platform before setup — [#683](../../issues/683), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-isolated-by-default** — every tenant, the system tenant included, in its own isolated store; the prefix type removed — [#1729](../../issues/1729), [docs/multi-tenancy/](docs/multi-tenancy/), [docs/plans/1729.md](docs/plans/1729.md) — open
 - **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
@@ -164,6 +165,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance`; it never gates a release — [#1708](../../issues/1708) — in progress
 - **auth-factors** — the `Factor` framework, PIN custody — [#1809](../../issues/1809), [docs/auth-factors/](docs/auth-factors/) — in progress
+- **credential-store-backends** — the credential store keeps values through a registered backend that names its custody class, with one exported conformance suite (registry, custody record and suite landed in PR #2246; custody on every transport read remains); consumers go-xkms and go-quicbaas — [#2227](../../issues/2227), [docs/credentials/](docs/credentials/) — in progress
 
 ## Next
 
@@ -192,18 +194,33 @@ The cluster engine and database system for every project in the stack: embedded,
 - **idp-role-mapping** — tenant identity provider claim mappings set a federated user's roles through one bind call; groups and per-user role bindings are removed — [#2404](../../issues/2404), [docs/identity-rbac/](docs/identity-rbac/) — open
 - **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — open
 - **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452) — open
-- **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — open
 - **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
 - **dek-named-lifecycle** — a tenant keeps named data-encryption keys beside its default keyring, on every transport, with a guarded rewrap; consumer go-xkms — [#2560](../../issues/2560) — open
+- **dao-guarded-unit-of-work** — a DAO unit of work carries guarded create, swap and delete — [#2568](../../issues/2568), [docs/transactions/](docs/transactions/) — open
+- **index-key-order** — text index entries are stored in value order — [#2569](../../issues/2569), [docs/secondary-indexes/](docs/secondary-indexes/) — open
+- **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **barrier-key-provider** — a tenant or database barrier with a key reference opens only on the injected provider's key, a refusal and an unreachable provider are typed outcomes in status, and no sealed key leaves a node; consumer go-xkms — [#2574](../../issues/2574) — open
-- **credential-store-backends** — the credential store keeps values through a registered backend that names its custody class, with one exported conformance suite; consumers go-xkms and go-quicbaas — [#2227](../../issues/2227), [docs/credentials/](docs/credentials/) — open
 - **credential-expected-version** — a credential is written only at the version the caller expects — [#2577](../../issues/2577), [docs/credentials/](docs/credentials/) — open
 - **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — open
+- **unified-login-ceremony** — one unauthenticated sign-in ceremony and one sign-up ceremony run by go-qrdb with no caller identity: the ceremony owns the pre-login read, the session issuer returns and renews a refresh credential, an invitation is redeemed with a first factor, and sign-up is a two-step registration ceremony; consumers go-xkms and go-quicbaas — [#2705](../../issues/2705), [#2706](../../issues/2706), [#2707](../../issues/2707), [#2708](../../issues/2708) — open
+- **tenant-home-catalog** — a strict tenant's database catalog replicated in its home store; placement by opaque database id — [#2725](../../issues/2725), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **tenant-only-backups** — a strict tenant's groups backed up only under its own permission and key — [#2730](../../issues/2730), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **per-replica-tenant-keys** — every serving node holds its own tenant key; no tenant key leaves a node — [#2726](../../issues/2726), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **tenant-wal-key-rotation** — a dedicated WAL's key epochs rotate with a purge floor per barrier — [#2731](../../issues/2731), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **tenant-records-home** — the remaining tenant records leave the system shard; the residue test passes — [#2727](../../issues/2727), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **tenant-l4-passthrough** — a node outside the serving set relays a strict tenant's connection unterminated, by SNI — [#2728](../../issues/2728), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **tenant-audit-home** — each isolated tenant's audit trail in its home group; no tenant name in platform trail or metrics — [#2729](../../issues/2729), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **store-protection-report** — how each store and pool is protected, as data — [#2720](../../issues/2720), [docs/store-protection-report/](docs/store-protection-report/) — open
+- **pq-key-delivery** — node and tenant key delivery over ML-KEM and hybrid HPKE suites from the stack's one suite registry — [#2721](../../issues/2721), [docs/pq-key-delivery/](docs/pq-key-delivery/) — open
+- **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [#2722](../../issues/2722), [docs/pq-cluster-pki/](docs/pq-cluster-pki/) — open
+- **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723), [docs/at-rest-algorithm-parameters/](docs/at-rest-algorithm-parameters/) — open
+- **tenant-dao-opener** — one go-qrdb call opens a DAO in a tenant's own store, resolved on every open, with its indexes registered once; consumers go-xkms and go-quicbaas — [#2732](../../issues/2732), [docs/secondary-indexes/](docs/secondary-indexes/) — open
+- **tenant-login-routing** — a tenant's login domains and hosts as one tenant attribute, each name owned by one tenant, resolved before authentication; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 
 ## Future
 
 - **multi-model-databases** — a database as a multi-model container over one storage choice — [docs/databases/](docs/databases/) — open
-- **object-storage-lsm** — the object-storage LSM segment layout — [docs/storage-engines/](docs/storage-engines/) — blocked: pending decision
+- **object-storage-lsm** — the object-storage LSM segment layout over Pebble's remote storage — [#1864](../../issues/1864), [docs/storage-engines/](docs/storage-engines/) — open
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
 
 ## Dependencies
