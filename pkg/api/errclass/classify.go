@@ -194,14 +194,18 @@ func Classify(err error) Class {
 	// matches the outcome (an outage wrapping seal.ErrSealed) is passed over,
 	// so the next row that matches -- an error that wraps the outcome from
 	// outside, or the key provider outcome row itself -- decides.
-	k := outermostKeyError(err)
+	keyed := outermostKeyError(err) != nil
 	for _, r := range rules {
 		c, ok := r.classify(err)
 		if !ok {
 			continue
 		}
-		if k != nil && r.name != keyOutcomeRow {
-			if _, inside := r.classify(k); inside {
+		if keyed && r.name != keyOutcomeRow {
+			// Tried again with every outcome in the chain a leaf: a row
+			// that matches only inside an outcome is passed over, and one
+			// that matches an error wrapping it from outside decides,
+			// whatever the outcome's cause also matches.
+			if c, ok = classifyOutsideKey(r, err); !ok {
 				continue
 			}
 		}
