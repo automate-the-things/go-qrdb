@@ -173,6 +173,19 @@ var wireOneofSiblings = []struct {
 	{"nested", 7, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, protowire.BytesType},
 }
 
+// wireOutsideOneofFields are WireOneofPinRequest's string fields outside
+// so_pin's oneof: an ordinary field (oneof -1) and a member of another
+// oneof. Each shares so_pin's wire type, so only the oneof comparison in
+// clearsSOPIN tells them from a sibling: neither clears the PIN.
+var wireOutsideOneofFields = []struct {
+	name   string
+	number protowire.Number
+	oneof  int32
+}{
+	{"label", 8, -1},
+	{"alt", 9, 1},
+}
+
 // wireOneofTestFile is a proto2 file, since a group field needs proto2,
 // holding WireOneofPinRequest: so_pin in a oneof with a member of every
 // wire type, listed by wireOneofSiblings.
@@ -193,6 +206,13 @@ func wireOneofTestFile() *descriptorpb.FileDescriptorProto {
 		}
 		fields = append(fields, f)
 	}
+	for _, o := range wireOutsideOneofFields {
+		f := stringField(o.name, int32(o.number))
+		if o.oneof >= 0 {
+			f.OneofIndex = proto.Int32(o.oneof)
+		}
+		fields = append(fields, f)
+	}
 	return &descriptorpb.FileDescriptorProto{
 		Name:    proto.String("qrdbtest/sogate/v1/wire.proto"),
 		Package: proto.String(gateTestPackage),
@@ -200,7 +220,7 @@ func wireOneofTestFile() *descriptorpb.FileDescriptorProto {
 		MessageType: []*descriptorpb.DescriptorProto{{
 			Name:       proto.String(msgName),
 			Field:      fields,
-			OneofDecl:  []*descriptorpb.OneofDescriptorProto{{Name: proto.String("factor")}},
+			OneofDecl:  []*descriptorpb.OneofDescriptorProto{{Name: proto.String("factor")}, {Name: proto.String("other")}},
 			NestedType: []*descriptorpb.DescriptorProto{{Name: proto.String("Grp")}, {Name: proto.String("Nested")}},
 		}},
 	}
@@ -494,6 +514,34 @@ func TestSOPINFromMessageOneofSiblingOfEveryWireType(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestSOPINFromMessageFieldOutsideOneofKeepsPIN pins that a field after
+// so_pin keeps the PIN unless it is a member of so_pin's own oneof: an
+// ordinary field and a member of another oneof leave so_pin set in the
+// decoded request, so the scan keeps it too (#2528).
+func TestSOPINFromMessageFieldOutsideOneofKeepsPIN(t *testing.T) {
+	registerGateTestFile(t)
+	desc := gateTestMessage(t, "WireOneofPinRequest").Descriptor()
+	pinOneof := desc.Fields().ByName(soPINField).ContainingOneof()
+	pin := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), soTestPIN)
+	for _, o := range wireOutsideOneofFields {
+		f := desc.Fields().ByNumber(o.number)
+		if f == nil || f.ContainingOneof() == pinOneof || (o.oneof >= 0) != (f.ContainingOneof() != nil) {
+			t.Fatalf("fixture: %s is not outside so_pin's oneof as declared", o.name)
+		}
+		t.Run(o.name+"/follows pin", func(t *testing.T) {
+			payload := protowire.AppendString(protowire.AppendTag(append([]byte(nil), pin...), o.number, protowire.BytesType), "x")
+			got := string(soPINFromMessage(desc, payload))
+			decoded := dynamicpb.NewMessage(desc)
+			if err := proto.Unmarshal(payload, decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if inRequest := decoded.Get(desc.Fields().ByName(soPINField)).String(); got != inRequest || got != soTestPIN {
+				t.Fatalf("scanned PIN %q, decoded request PIN %q, want %q", got, inRequest, soTestPIN)
+			}
+		})
 	}
 }
 
