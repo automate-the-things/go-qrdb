@@ -395,31 +395,41 @@ func compareFloats(a, b float64) int {
 // The scheme is the one the registry recorded for the resolver it called, never
 // a field of the resolver's own error.
 //
-// A walker error type found anywhere in err's chain, even inside a resolver's
-// error, is reduced to the path-only form the walker raises: the path is
+// err is classified by its outermost type first. The registry wraps every
+// resolver failure in a *ResolutionFailedError, so a resolver whose own error
+// is, or wraps, one of the walker's error types still yields a
+// *ResolutionFailedError naming its scheme, and that walker type is only its
+// cause, reduced to the withheld category like any other. An error the walker
+// raises itself (an *UnresolvableTargetError, *UnwritableTargetError or
+// *ResolvedReadError) keeps its type and its read cause, with its path
 // rewritten to outcomePath, the field's outcome path, so a map key never
-// reaches an outcome, and nothing else of the error travels with it. A
-// *ResolvedReadError keeps its read cause only when it is the walker's own;
-// one that came out of a resolver failure carries a withheld cause instead.
-// Any other resolver failure is reduced to its scheme and category as above.
+// reaches an outcome. Any other error is classified by the first of those
+// types its chain holds, a *ResolutionFailedError before the walker's own, and
+// a walker type found that way carries only the path (a read cause withheld).
 func outcomeError(err error, outcomePath string) error {
+	switch e := err.(type) {
+	case *ResolutionFailedError:
+		return &ResolutionFailedError{Scheme: e.Scheme, Err: resolverFailureCategory(e.Scheme, e.Err)}
+	case *UnresolvableTargetError:
+		return &UnresolvableTargetError{Path: outcomePath}
+	case *UnwritableTargetError:
+		return &UnwritableTargetError{Path: outcomePath}
+	case *ResolvedReadError:
+		return &ResolvedReadError{Path: outcomePath, Err: e.Err}
+	}
+	var rfe *ResolutionFailedError
 	var unresolvable *UnresolvableTargetError
 	var unwritable *UnwritableTargetError
 	var readErr *ResolvedReadError
-	var rfe *ResolutionFailedError
-	fromResolver := errors.As(err, &rfe)
 	switch {
+	case errors.As(err, &rfe):
+		return &ResolutionFailedError{Scheme: rfe.Scheme, Err: resolverFailureCategory(rfe.Scheme, rfe.Err)}
 	case errors.As(err, &unresolvable):
 		return &UnresolvableTargetError{Path: outcomePath}
 	case errors.As(err, &unwritable):
 		return &UnwritableTargetError{Path: outcomePath}
 	case errors.As(err, &readErr):
-		if fromResolver {
-			return &ResolvedReadError{Path: outcomePath, Err: errResolverDetailWithheld}
-		}
-		return &ResolvedReadError{Path: outcomePath, Err: readErr.Err}
-	case fromResolver:
-		return &ResolutionFailedError{Scheme: rfe.Scheme, Err: resolverFailureCategory(rfe.Scheme, rfe.Err)}
+		return &ResolvedReadError{Path: outcomePath, Err: errResolverDetailWithheld}
 	}
 	return err
 }
