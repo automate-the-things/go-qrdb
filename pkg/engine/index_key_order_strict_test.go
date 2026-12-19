@@ -31,6 +31,7 @@ func TestMVCCEngine_RevisedBackfillErrorFailsCreate(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 
+	before := storageState(t, stg)
 	putFailed := errors.New("injected backfill insert failure")
 	backfillStrictPutHook = func([]byte) error { return putFailed }
 	t.Cleanup(func() { backfillStrictPutHook = nil })
@@ -42,6 +43,9 @@ func TestMVCCEngine_RevisedBackfillErrorFailsCreate(t *testing.T) {
 		t.Fatalf("Update = %v, want the injected backfill error", err)
 	}
 	backfillStrictPutHook = nil
+	if after := storageState(t, stg); !maps.Equal(before, after) {
+		t.Fatalf("the failed create changed storage: %d keys before, %d after", len(before), len(after))
+	}
 
 	if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr == nil && record != nil {
 		t.Errorf("the failed create committed a catalog record")
@@ -75,10 +79,12 @@ func TestMVCCEngine_RevisedUniqueCreateRefusesDuplicates(t *testing.T) {
 			eng := openCatalogEngine(t, stg)
 			create := catalogCreate(t, 10, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})
 			entries := []sm.Entry{create}
+			var before map[string]string
 			if grouping == "separate" {
 				if err := eng.Update(context.Background(), puts(), make([]sm.Result, 3)); err != nil {
 					t.Fatalf("puts: %v", err)
 				}
+				before = storageState(t, stg)
 			} else {
 				entries = append(puts(), create)
 			}
@@ -89,6 +95,9 @@ func TestMVCCEngine_RevisedUniqueCreateRefusesDuplicates(t *testing.T) {
 			got := results[len(results)-1]
 			if want := indexdef.UniqueConflict(catalogIdx); !bytes.Equal(got.Data, want) {
 				t.Fatalf("create result = %+v, want the conflict refusal %q", got, want)
+			}
+			if after := storageState(t, stg); before != nil && !maps.Equal(before, after) {
+				t.Fatalf("the refused create changed storage: %d keys before, %d after", len(before), len(after))
 			}
 			if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr == nil && record != nil {
 				t.Errorf("the refused create committed a catalog record")
@@ -294,10 +303,12 @@ func TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused(t *testing.T) {
 			}
 			create := catalogCreate(t, 10, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
 			entries := []sm.Entry{create}
+			var before map[string]string
 			if grouping == "separate" {
 				if err := eng.Update(context.Background(), puts, make([]sm.Result, 3)); err != nil {
 					t.Fatalf("puts: %v", err)
 				}
+				before = storageState(t, stg)
 			} else {
 				entries = append(puts, create)
 			}
@@ -308,6 +319,9 @@ func TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused(t *testing.T) {
 			got := results[len(results)-1]
 			if want := indexdef.UniqueConflict(catalogIdx); !bytes.Equal(got.Data, want) {
 				t.Fatalf("create result = %+v, want the conflict refusal %q without the strict flag", got, want)
+			}
+			if after := storageState(t, stg); before != nil && !maps.Equal(before, after) {
+				t.Fatalf("the refused create changed storage: %d keys before, %d after", len(before), len(after))
 			}
 			if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr == nil && record != nil {
 				t.Errorf("the refused create committed a catalog record")
@@ -357,6 +371,14 @@ func TestMVCCEngine_RevisedBackfillConflictWithoutStrictSkipped(t *testing.T) {
 	}
 	if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr != nil || record == nil {
 		t.Fatalf("the create committed no catalog record (%v)", gerr)
+	}
+	wantEmailKeys(t, eng, "a@example.com", "user/1")
+	wantEmailKeys(t, eng, "b@example.com")
+	eng.indexMu.RLock()
+	strict := eng.indexUniqueStrict[catalogIdx]
+	eng.indexMu.RUnlock()
+	if strict {
+		t.Error("a create without UniqueStrict marked the index strict")
 	}
 }
 
