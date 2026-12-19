@@ -290,7 +290,13 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   `protocol.IndexCreateFlagUniqueStrict` (0x08), which a decoder that does not
   know it refuses: that create is refused by every engine, and its backfill
   fails rather than skip an entry. A refusal stages nothing, so the existing
-  index, its entries and its catalog record stay as they were. The index
+  index, its entries and its catalog record stay as they were. The first
+  `UniqueStrict` create of the definition of a unique index no such create
+  built (its catalog record lacks the flag, so its backfill may have skipped
+  an entry) is no no-op on any engine: it checks the records and rebuilds the
+  index, its uniqueness taken from the existing definition, so a re-create
+  with the API default `Unique=false` checks it too, and the rebuild records
+  the flag. The index
   service sets `UniqueStrict`, with `KeyOrderRecord`, only once the cluster
   feature `index-unique-strict` (`featuregate.IndexUniqueStrict`) is enabled
   for the group. Both forms share
