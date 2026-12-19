@@ -149,3 +149,70 @@ func TestNewStandaloneNode_CloseStopsRateLimiter(t *testing.T) {
 	require.Eventually(t, func() bool { return tokenBucketReapers() <= before }, 5*time.Second, 50*time.Millisecond,
 		"Close left the token bucket reaper running: %d before, %d after", before, tokenBucketReapers())
 }
+
+// chargeThenFailModule charges the node's auth middleware -- the one the
+// server hands it through SetTenantTargetAuthorizer -- from its Start hook,
+// which runs after every transport serves, and then fails that Start: a
+// boot refused after a request charged the node's token bucket.
+type chargeThenFailModule struct {
+	apimodule.BaseModule
+	mw            *authmw.AuthMiddleware
+	before        int
+	reaperStarted bool
+	chargeErr     error
+}
+
+var errLateBoot = errors.New("late boot failure after a charge")
+
+func (*chargeThenFailModule) Name() string { return "charge-then-fail" }
+
+func (m *chargeThenFailModule) SetTenantTargetAuthorizer(a apimodule.TenantTargetAuthorizer) {
+	m.mw, _ = a.(*authmw.AuthMiddleware)
+}
+
+func (m *chargeThenFailModule) Start(ctx context.Context) error {
+	if m.mw == nil {
+		m.chargeErr = errors.New("the module was handed no *middleware.AuthMiddleware")
+		return errLateBoot
+	}
+	m.chargeErr = m.mw.CheckLoginRateLimit(ctx, tenantid.System, "af2640d-late-boot", permission.AdminStatus)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if tokenBucketReapers() > m.before {
+			m.reaperStarted = true
+			break
+		}
+	}
+	return errLateBoot
+}
+
+// TestNewStandaloneNode_LateBootFailureStopsChargedRateLimiter: a node with
+// authentication on, rate-limit rules and no WithRateLimiter whose boot fails
+// late -- a module's Start, after every transport serves -- once a request
+// charged the token bucket the node built, so that bucket runs its reaper.
+// The failed boot stops that bucket: no reaper outlives the refused node
+// (#2632, #2640 review).
+func TestNewStandaloneNode_LateBootFailureStopsChargedRateLimiter(t *testing.T) {
+	cfg := newTenantIsolationConfig(t)
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
+	cfg.Protocols.MCP = false
+	cfg.Server.Host = "127.0.0.1"
+
+	policies := ratelimit.NewRegistry()
+	policies.Register(permission.AdminStatus, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	before := tokenBucketReapers()
+	mod := &chargeThenFailModule{before: before}
+	n, err := NewStandaloneNode(context.Background(), cfg,
+		[]server.ServerOption{server.WithModule(mod)},
+		WithRateLimitPolicies(policies))
+	if n != nil {
+		t.Cleanup(func() { _ = n.Close() })
+	}
+	require.ErrorIs(t, err, errLateBoot, "NewStandaloneNode = %T(%v), want the module's late start error", err, err)
+	require.Nil(t, n)
+	require.NoError(t, mod.chargeErr, "the module's request was not charged through the node's middleware")
+	require.True(t, mod.reaperStarted, "the charged token bucket started no reaper, so the rollback under test stops nothing")
+
+	require.Eventually(t, func() bool { return tokenBucketReapers() <= before }, 5*time.Second, 50*time.Millisecond,
+		"the failed boot left the charged token bucket reaper running: %d before, %d after", before, tokenBucketReapers())
+}
