@@ -179,3 +179,73 @@ func TestProcess_Outcomes_KeysFormattingAlikeKeepPositions(t *testing.T) {
 		}
 	}
 }
+
+// tokenScheme is claimed by tokenResolver, which fails every reference. It
+// sorts between vaultPlaintext and vaultScheme, so a value that resolves from
+// a vault reference to vaultPlaintext moves past a token reference.
+const tokenScheme = "token://"
+
+type tokenResolver struct{}
+
+func (tokenResolver) Scheme() string { return "token" }
+
+func (tokenResolver) CanResolve(raw string) bool { return strings.HasPrefix(raw, tokenScheme) }
+
+func (tokenResolver) Resolve(context.Context, string) (*secret.SecretValue, error) {
+	return nil, errors.New("token backend unavailable")
+}
+
+// deepKey nests a key below a chain of interfaces.
+type deepKey struct {
+	Next any
+}
+
+// newDeepKey returns a deepKey whose leaf, below levels interfaces, is leaf.
+func newDeepKey(leaf, levels int) deepKey {
+	var next any = leaf
+	for i := 1; i < levels; i++ {
+		next = deepKey{Next: next}
+	}
+	return deepKey{Next: next}
+}
+
+// TestProcess_Outcomes_DeepKeysTiedKeepPositions pins #2670: two distinct
+// keys that differ only below the key comparison's depth bound (64 nested
+// interfaces) compare equal and are ordered by their values, so neither is
+// written back: each reference fails as unwritable, the map keeps its values,
+// and a second walk of the same map gives every entry the position the first
+// gave it.
+func TestProcess_Outcomes_DeepKeysTiedKeepPositions(t *testing.T) {
+	type config struct {
+		M map[deepKey]string
+	}
+	vaultKey, tokenKey := newDeepKey(1, 80), newDeepKey(2, 80)
+	cfg := &config{M: map[deepKey]string{vaultKey: vaultScheme + "a", tokenKey: tokenScheme + "b"}}
+	reg := newVaultRegistry()
+	reg.Register(tokenResolver{})
+	proc := secret.NewConfigProcessor(reg)
+
+	var walks [2][]secret.ReferenceOutcome
+	for i := range walks {
+		result, err := proc.Process(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("walk %d: Process: %v", i, err)
+		}
+		walks[i] = result.Outcomes
+	}
+	for i, outcomes := range walks {
+		if len(outcomes) != 2 {
+			t.Fatalf("walk %d: Outcomes = %+v, want both deep entries", i, outcomes)
+		}
+		// Ordered by value: "token://b" before "vault://a".
+		for j, o := range outcomes {
+			var unwritable *secret.UnwritableTargetError
+			if want := fmt.Sprintf("M[#%d]", j); o.Path != want || o.State != secret.ReferenceFailed || !errors.As(o.Err, &unwritable) {
+				t.Errorf("walk %d: Outcomes[%d] = %+v, want %s failed with *UnwritableTargetError", i, j, o, want)
+			}
+		}
+	}
+	if cfg.M[vaultKey] != vaultScheme+"a" || cfg.M[tokenKey] != tokenScheme+"b" {
+		t.Errorf("M = %v, want both references left in place", cfg.M)
+	}
+}

@@ -171,10 +171,14 @@ func (w walkPath) entry(key reflect.Value, ord int) walkPath {
 }
 
 // mapEntry is one key and its value, taken together from a map iteration, so a
-// value is never looked up again by a key that may not equal itself.
+// value is never looked up again by a key that may not equal itself. tied
+// reports that the entry's key compares equal to another entry's key (see
+// sortedMapEntries), so its position rests on its value and it is never
+// written back.
 type mapEntry struct {
-	key reflect.Value
-	val reflect.Value
+	key  reflect.Value
+	val  reflect.Value
+	tied bool
 }
 
 // sortedMapEntries returns the entries of map v in a deterministic order of
@@ -182,6 +186,12 @@ type mapEntry struct {
 // outcome path, is the same on every walk of the same map. Each value is the
 // one iterated with its key, so an entry whose key does not equal itself (a
 // NaN) keeps its value.
+//
+// Entries whose keys compare equal are marked tied: NaN keys with the same
+// bits, and distinct keys that differ only below the comparison's depth bound
+// (see compareShallow). Their order among themselves comes from their values,
+// so processMap never writes a tied entry back: its value, and with it its
+// position, stays what it was, and a reference in it fails as unwritable.
 func sortedMapEntries(v reflect.Value) []mapEntry {
 	entries := make([]mapEntry, 0, v.Len())
 	iter := v.MapRange()
@@ -189,14 +199,21 @@ func sortedMapEntries(v reflect.Value) []mapEntry {
 		entries = append(entries, mapEntry{key: iter.Key(), val: iter.Value()})
 	}
 	slices.SortStableFunc(entries, compareMapEntries)
+	for i := 1; i < len(entries); i++ {
+		if compareMapKeys(entries[i-1].key, entries[i].key) == 0 {
+			entries[i-1].tied = true
+			entries[i].tied = true
+		}
+	}
 	return entries
 }
 
 // compareMapEntries orders two entries of one map by their keys. Keys that
-// compare equal are ones no comparison can tell apart, NaNs with the same bits,
-// which a map holds as distinct entries; those entries are ordered by their
-// values, compared the same shallow way as keys (see compareShallow). Such an
-// entry is never written back (its key cannot find it again), and the shallow
+// compare equal are NaNs with the same bits, which a map holds as distinct
+// entries, or distinct keys that differ only below the comparison's depth
+// bound; those entries are ordered by their values, compared the same shallow
+// way as keys (see compareShallow). Such an entry is tied and never written
+// back (see sortedMapEntries), and the shallow
 // comparison never follows a pointer, a slice, a map or any other reference
 // into what resolution fills in, so the order it gives is the same before and
 // after a walk. It never formats a value either, so a value that reaches
@@ -239,9 +256,9 @@ func mapKeyIsReflexive(k reflect.Value) bool {
 // compareMapKeys orders two keys of one map: first by the key's dynamic type
 // (see compareTypes), then by compareSameTypeKeys. It never formats a key, so
 // two distinct keys that format alike (the int 1 and the string "1" of a
-// map[any], or two pointers to equal structs) still compare unequal. Only keys
-// no comparison can tell apart compare equal: NaNs with the same bits (see
-// sortedMapEntries).
+// map[any], or two pointers to equal structs) still compare unequal. Only NaNs
+// with the same bits, and keys that differ only below the depth bound of
+// compareShallow, compare equal (see sortedMapEntries).
 func compareMapKeys(a, b reflect.Value) int {
 	return compareShallow(a, b, 0)
 }
@@ -249,7 +266,8 @@ func compareMapKeys(a, b reflect.Value) int {
 // compareShallow orders two values of one static type by their dynamic type
 // and then by compareSameTypeKeys. depth counts the interfaces descended
 // through; past maxWalkDepth the values are left equal, which truncates the
-// comparison without making it inconsistent.
+// comparison without making it inconsistent. Map entries whose keys it leaves
+// equal are tied and never written back (see sortedMapEntries).
 func compareShallow(a, b reflect.Value, depth int) int {
 	if depth > maxWalkDepth {
 		return 0
@@ -738,7 +756,10 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 	for ord, e := range sortedMapEntries(v) {
 		key, val := e.key, e.val
 		keyPath := path.entry(key, ord)
-		writable := mapKeyIsReflexive(key)
+		// A tied entry is ordered by its value, so writing that value back
+		// could move it on the next walk; it is left as it is, like an
+		// entry whose key cannot find it again.
+		writable := !e.tied && mapKeyIsReflexive(key)
 
 		switch val.Kind() {
 		case reflect.String:
