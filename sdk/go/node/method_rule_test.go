@@ -268,11 +268,51 @@ func TestServeSealedWindow_RefusalReleasesListeners(t *testing.T) {
 
 // TestServeSealedWindow_AuthenticatedRefusesMethodRuleBeforeListening pins
 // the refusal with authentication enabled: the sealed-window listener is
-// built without the node's policy registry, so a rule on a seal operation it
-// serves would go unchecked while the window is open. The rule is refused,
-// naming the REST listener, before that listener's socket is taken, and the
-// socket is released (#2632).
+// built without the node's policy registry, so a rule would go unchecked
+// while the window is open. A rule on a module method is refused, naming the
+// REST listener, before that listener's socket is taken, and the socket is
+// released (#2632).
 func TestServeSealedWindow_AuthenticatedRefusesMethodRuleBeforeListening(t *testing.T) {
+	const widget = "/acme.widgets.v1.WidgetService/GetWidget"
+	policies := ratelimit.NewRegistry()
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
+	cfg.Protocols.REST = true
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	require.True(t, n.IsSealed())
+	t.Cleanup(func() { _ = n.Close() })
+
+	policies.RegisterMethod(widget, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	restLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = restLn.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // a listener that started would return SealedWindowCanceledError
+	err = ServeSealedWindow(ctx, n, server.WithRESTListener(restLn), server.WithTLS(selfSignedTLSConfig(t)))
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "ServeSealedWindow = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
+	require.Equal(t, widget, e.Method)
+	require.Equal(t, "rest", e.Transport)
+	require.True(t, n.IsSealed())
+
+	ln, err := net.Listen("tcp", restLn.Addr().String())
+	require.NoError(t, err, "the refused sealed window left the REST socket on %s bound", restLn.Addr())
+	_ = ln.Close()
+}
+
+// TestServeSealedWindow_AuthenticatedRefusesBuiltinMethodRule: with
+// authentication enabled a rule on a built-in seal operation the window
+// serves (BarrierStatus) is refused as the server's start refuses it, with
+// *ratelimit.BuiltinMethodRuleError naming the permission that applies
+// instead -- not with a transport refusal whose remedy, disabling a
+// listener, cannot make a built-in rule valid. It is refused before any
+// listener binds, ahead of a module rule that sorts first, and the socket the
+// caller handed over is released (plan 2357, #2632).
+func TestServeSealedWindow_AuthenticatedRefusesBuiltinMethodRule(t *testing.T) {
 	const barrierStatus = "/qrdb.v1.QRDBService/BarrierStatus"
 	policies := ratelimit.NewRegistry()
 	cfg := sealedStandaloneConfig(t, t.TempDir())
@@ -284,6 +324,7 @@ func TestServeSealedWindow_AuthenticatedRefusesMethodRuleBeforeListening(t *test
 	require.True(t, n.IsSealed())
 	t.Cleanup(func() { _ = n.Close() })
 
+	policies.RegisterMethod("/acme.widgets.v1.WidgetService/GetWidget", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	policies.RegisterMethod(barrierStatus, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 
 	restLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -293,10 +334,10 @@ func TestServeSealedWindow_AuthenticatedRefusesMethodRuleBeforeListening(t *test
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // a listener that started would return SealedWindowCanceledError
 	err = ServeSealedWindow(ctx, n, server.WithRESTListener(restLn), server.WithTLS(selfSignedTLSConfig(t)))
-	var e *ratelimit.UnenforcedMethodRuleError
-	require.True(t, errors.As(err, &e), "ServeSealedWindow = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
+	var e *ratelimit.BuiltinMethodRuleError
+	require.True(t, errors.As(err, &e), "ServeSealedWindow = %T(%v), want *ratelimit.BuiltinMethodRuleError", err, err)
 	require.Equal(t, barrierStatus, e.Method)
-	require.Equal(t, "rest", e.Transport)
+	require.True(t, e.Permission != "" || e.ServiceThrottled, "the refusal names neither the permission nor the service throttle that applies: %+v", e)
 	require.True(t, n.IsSealed())
 
 	ln, err := net.Listen("tcp", restLn.Addr().String())
