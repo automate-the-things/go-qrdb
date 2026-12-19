@@ -1573,9 +1573,10 @@ var ceremonyRules = []rule{
 	// row the cause matches first (keyOutcomeOverCause): an outage wrapping
 	// seal.ErrInvalidCredentials is an outage, not PermissionDenied.
 	keyOutcome(),
-	// A key reference paired with a built-in strategy, which is bound to
-	// none: the barrier's configuration, not the caller's retry, must change.
-	is(seal.ErrKeyRefNotHonored, FailedPrecondition),
+	// A key reference nothing on this node can honor (a built-in strategy,
+	// the default provider, a strategy that takes a credential): the request
+	// names a configuration this node refuses (plan 2574 slice 1).
+	is(seal.ErrKeyRefNotHonored, InvalidArgument),
 	is(ceremony.ErrCertThumbprintMismatch, PermissionDenied),
 	// An anonymous officer registration after enrollment closed: retrying
 	// will not help; register through an authenticated listener.

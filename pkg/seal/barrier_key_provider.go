@@ -145,10 +145,6 @@ var builtinStrategyTerms = map[StrategyID]strategyTerms{
 // under a key the owner controls injects its own provider to say so.
 var registryTerms = strategyTerms{CredentialNone, CustodyPlatform}
 
-// errKeyRefUnresolved is the default provider's reason for refusing a request
-// that names a key reference.
-const errKeyRefUnresolved = "the default key provider resolves no key reference"
-
 // registryBarrierKeyProvider is the default BarrierKeyProvider: it resolves a
 // strategy by name from a StrategyRegistry.
 type registryBarrierKeyProvider struct {
@@ -159,8 +155,10 @@ type registryBarrierKeyProvider struct {
 // resolves req.StrategyID from reg and ignores NodeID and Epoch: a strategy
 // built by a parameterless factory has nothing to bind them to. It resolves no
 // key reference, so a request that names one is refused with
-// *BarrierKeyRefusedError: a barrier whose owner named a key opens only on the
-// key a composer's provider releases, never on a strategy chosen by name. A nil
+// *KeyRefNotHonoredError: a node composed without WithBarrierKeyProvider
+// cannot honor a reference, which is its configuration, not a provider's
+// release decision. A barrier whose owner named a key opens only on the key a
+// composer's provider releases, never on a strategy chosen by name. A nil
 // reg is NewDefaultStrategyRegistry. An unregistered strategy is refused with
 // *StrategyNotRegisteredError.
 func NewBarrierKeyProvider(reg StrategyRegistry) BarrierKeyProvider {
@@ -173,7 +171,7 @@ func NewBarrierKeyProvider(reg StrategyRegistry) BarrierKeyProvider {
 // BarrierStrategy implements BarrierKeyProvider.
 func (p *registryBarrierKeyProvider) BarrierStrategy(_ context.Context, req BarrierKeyRequest) (BarrierKeyStrategy, error) {
 	if req.KeyRef != "" {
-		return BarrierKeyStrategy{}, &BarrierKeyRefusedError{Barrier: req.Barrier, Reason: errKeyRefUnresolved}
+		return BarrierKeyStrategy{}, &KeyRefNotHonoredError{Barrier: req.Barrier, Strategy: req.StrategyID}
 	}
 	factory, err := p.registry.LookupFactory(req.StrategyID)
 	if err != nil {
@@ -349,10 +347,14 @@ func (s BarrierKeyStrategy) CheckProtected(req BarrierKeyRequest) error {
 // ErrKeyRefNotHonored is what errors.Is finds in a *KeyRefNotHonoredError.
 var ErrKeyRefNotHonored = errors.New("seal: a built-in strategy is bound to no key reference")
 
-// KeyRefNotHonoredError refuses a key reference paired with a strategy that
-// go-qrdb builds itself (passphrase, Shamir, the system barrier, none): none
-// of them is bound to a reference, so the barrier would open without the key
-// the owner named. Nothing is registered or claimed when it is returned.
+// KeyRefNotHonoredError refuses a key reference where nothing can honor it:
+// paired with a strategy that go-qrdb builds itself (passphrase, Shamir, the
+// system barrier, none), none of which is bound to a reference; asked of the
+// default provider (NewBarrierKeyProvider), which resolves none; or resolved
+// to a strategy that takes a credential from a caller. The barrier would
+// otherwise open without the key the owner named. It is a configuration
+// error, not a provider outcome: nothing is registered or claimed, and a
+// barrier's status keeps its last provider outcome.
 type KeyRefNotHonoredError struct {
 	Barrier  string
 	Strategy StrategyID
