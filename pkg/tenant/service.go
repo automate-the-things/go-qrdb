@@ -2949,6 +2949,23 @@ func (s *TenantService) supersededAnswer(tenantID string, config *barrierKeyConf
 	return &BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: barrier}}
 }
 
+// keyProviderStatus is the key provider outcome tenantID's status reports:
+// the last one recorded, unless the barrier's current statement names no key
+// reference, in which case no provider is asked and none is reported
+// (docs/SPEC.md, barrier-key-provider). A record kept from an earlier
+// referenced configuration describes nothing the barrier runs. A book that
+// cannot be read leaves the record as it is.
+func (s *TenantService) keyProviderStatus(ctx context.Context, tenantID string) *BarrierKeyProviderStatus {
+	st := s.keyAttempts.status(tenantID)
+	if st == nil || s.initBook == nil {
+		return st
+	}
+	if terms, found, err := s.initBook.TenantInit(ctx, tenantID); err == nil && found && terms.KeyRef == "" {
+		return nil
+	}
+	return st
+}
+
 // repeatedHolds reports whether tenantID's barrier is in the state a
 // repeated request answering repeated finds: open for ErrAlreadyUnsealed,
 // initialized otherwise. A release is no proof the newer request finished:
@@ -3350,7 +3367,7 @@ func (s *TenantService) TenantBarrierStatus(ctx context.Context, tenantID string
 			Sealed:      true,
 			Initialized: false,
 			ClusterSeal: clusterseal.ReportOf(s.sealer, clusterseal.TenantBarrier(tenantID)),
-			KeyProvider: s.keyAttempts.status(tenantID),
+			KeyProvider: s.keyProviderStatus(ctx, tenantID),
 		}
 		s.reportServingNodes(ctx, status)
 		return status, nil
@@ -3370,7 +3387,7 @@ func (s *TenantService) TenantBarrierStatus(ctx context.Context, tenantID string
 		ShamirThreshold: st.ShamirThreshold,
 		ShamirTotal:     st.ShamirTotal,
 		ClusterSeal:     clusterseal.ReportOf(s.sealer, clusterseal.TenantBarrier(tenantID)),
-		KeyProvider:     s.keyAttempts.status(tenantID),
+		KeyProvider:     s.keyProviderStatus(ctx, tenantID),
 	}
 	if status.Initialized && !status.Sealed {
 		s.notifyBarrierReady(ctx, tenantID)
