@@ -231,6 +231,10 @@ func TestTenantBarrierStatus_UnreferencedStatementReportsNoProvider(t *testing.T
 	book.mu.Lock()
 	book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: keyStatusStrategy, Epoch: 2}}
 	book.mu.Unlock()
+	// The marker names the reference the statement lost: status says so.
+	require.Equal(t, keyRefStatementMissing, f.status(t).KeyProvider.Outcome)
+	// A barrier with no marker (keyed before markers) reports no provider.
+	require.NoError(t, f.svc.removeKeyRefMarker(f.ctx, "acme"))
 	require.Nil(t, f.status(t).KeyProvider)
 }
 
