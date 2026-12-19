@@ -102,8 +102,9 @@ func TestNewStandaloneNode_MCPMethodRuleRefusalStopsRateLimiter(t *testing.T) {
 
 // TestNewStandaloneNode_CloseStopsRateLimiter: a node with authentication on,
 // rate-limit rules and no WithRateLimiter builds its own token bucket; once
-// the node started, Close stops that bucket, so its reaper goroutine does
-// not outlive the node (#2632).
+// the node started and the bucket charged a request (the reaper starts at
+// the first Allow, so a limiter that never charged runs none), Close stops
+// that bucket, so its reaper goroutine does not outlive the node (#2632).
 func TestNewStandaloneNode_CloseStopsRateLimiter(t *testing.T) {
 	cfg := newTenantIsolationConfig(t)
 	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
@@ -124,7 +125,14 @@ func TestNewStandaloneNode_CloseStopsRateLimiter(t *testing.T) {
 		}
 	})
 	require.NotNil(t, n.ownedRateLimiter, "the node built no token bucket of its own for its rules")
-	require.Greater(t, tokenBucketReapers(), before, "the started node's token bucket runs no reaper")
+	require.LessOrEqual(t, tokenBucketReapers(), before, "the node's token bucket runs a reaper before it charged any request")
+
+	charged := tokenBucketReapers()
+	policy := ratelimit.Policy{RatePerSecond: 1, Burst: 1}
+	allowed, _ := n.ownedRateLimiter.Allow("rf2640f-close-test", policy)
+	require.True(t, allowed, "the node's token bucket refused its first request")
+	require.Eventually(t, func() bool { return tokenBucketReapers() > charged }, 5*time.Second, 10*time.Millisecond,
+		"the started node's token bucket runs no reaper after it charged a request")
 
 	require.NoError(t, n.Close())
 	closed = true
