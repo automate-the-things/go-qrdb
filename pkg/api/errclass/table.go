@@ -1978,9 +1978,6 @@ func keyOutcome() rule {
 		name: "key provider outcome",
 		classify: func(err error) (Class, bool) {
 			var none Class
-			if err == nil {
-				return none, false
-			}
 			switch outcome, _ := seal.BarrierKeyOutcomeOf(err); outcome {
 			case seal.BarrierKeyRefused:
 				return PermissionDenied, true
