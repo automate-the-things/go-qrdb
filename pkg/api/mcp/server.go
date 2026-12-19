@@ -131,6 +131,13 @@ type Server struct {
 	// surface it refused.
 	publicToolsErr error
 
+	// methodRuleErr is the refusal of a method rate-limit rule on authMW,
+	// decided as the options are applied, before any tool handler exists: Start
+	// returns it and every tool call is refused with it, so neither this
+	// server's listener nor an embedder serving MCPServer on its own
+	// dispatches through rules MCP never charges (#2632).
+	methodRuleErr error
+
 	// toolMiddlewares is the tool handler middleware chain, outermost first,
 	// installed on mcpSrv and applied by SealedWindowTools to the tools it
 	// exports.
@@ -765,6 +772,9 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	for _, opt := range opts {
 		opt(s)
 	}
+	// The middleware's method rules are checked, and frozen, before a tool
+	// handler exists to dispatch through it (#2632).
+	s.methodRuleErr = unenforcedMethodRuleError(s.authMW)
 	if s.sealedWindowDispatch != nil {
 		s.sealedPath = NewSealedWindowServer(s.addr, s.barrierSvc, s.ceremonySvc, s.credentialSvc, s.sealedWindowDispatch, func(sealed *Server) {
 			// What the sealed tools themselves read, as this server's
@@ -1049,9 +1059,9 @@ func (s *Server) Start() error {
 	}
 	// A method rate-limit rule on the effective middleware is refused before
 	// the listener binds: MCP would never charge it (#2632).
-	if err := unenforcedMethodRuleError(s.authMW); err != nil {
+	if s.methodRuleErr != nil {
 		s.closePrebound()
-		return err
+		return s.methodRuleErr
 	}
 	// TLS-only: fail closed rather than bind a plaintext listener. The
 	// orchestrator always supplies a config (operator-provided or
@@ -1244,7 +1254,9 @@ func (s *Server) Addr() string {
 }
 
 // MCPServer returns the underlying mcp-go MCPServer. This is useful for
-// testing tool registration and for advanced integrations.
+// testing tool registration and for advanced integrations. A server whose
+// middleware carries a method rate-limit rule refuses every tool call on it
+// with *ratelimit.UnenforcedMethodRuleError, as Start refuses to serve.
 func (s *Server) MCPServer() *mcpserver.MCPServer {
 	return s.mcpSrv
 }

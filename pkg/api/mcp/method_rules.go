@@ -29,7 +29,8 @@ import (
 // ignored on every call. The listener checks the middleware it was actually
 // given -- by the node, by WithAuthMiddleware in a WithMCPServerOptions
 // option, or by an embedder starting the server on its own -- so no rule
-// escapes the check. The rules are frozen as they are read
+// escapes the check. NewServer runs it as the options are applied, before
+// any tool handler exists. The rules are frozen as they are read
 // (ratelimit.Registry.FreezeMethods), so none joins after it (#2632).
 func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 	rules := mw.RateLimitPolicies().FreezeMethods()

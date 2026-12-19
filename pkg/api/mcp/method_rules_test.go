@@ -17,8 +17,10 @@ package mcp
 import (
 	"errors"
 	"net"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
@@ -83,4 +85,35 @@ func TestStart_FreezesEmptyMethodRules(t *testing.T) {
 		}
 	}()
 	policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+}
+
+// TestNewServer_MethodRuleRefusesDispatchWithoutStart: a server whose
+// middleware carries a method rule decides the refusal as it is built, not at
+// Start: its rules are frozen at once, and a tool call dispatched through
+// MCPServer -- as an embedder mounting it on its own listener would, never
+// calling Start -- is refused with the method-rule refusal before any handler
+// runs (#2632).
+func TestNewServer_MethodRuleRefusesDispatchWithoutStart(t *testing.T) {
+	const method = "/acme.v1.Widgets/Get"
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+	mod := &erroringToolModule{errs: map[string]error{"mod_tool": errors.New("the tool handler ran")}}
+	srv := NewServer(newMockKVService(), newMockAdminService(), ":0",
+		WithAuthMiddleware(mw), WithServiceModules([]apimodule.ServiceModule{mod}))
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("RegisterMethod after NewServer did not panic: the rules were not frozen as the server was built")
+			}
+		}()
+		policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	}()
+
+	res := callToolThroughServer(t, srv, "mod_tool")
+	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
+	if !res.IsError || !strings.Contains(resultText(t, res), want) {
+		t.Fatalf("tools/call through MCPServer = %+v, want the refusal %q", res, want)
+	}
 }
