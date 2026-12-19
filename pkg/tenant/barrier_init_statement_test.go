@@ -441,7 +441,9 @@ func TestClaimInit_NoBookClaimsNothing(t *testing.T) {
 }
 
 func TestTenantBarrierSelfInit_InitializesAKeylessStrategy(t *testing.T) {
-	svc, hook := newClaimService(t, &bookDouble{}, "acme")
+	// A self-init runs for the statement the book holds.
+	book := &bookDouble{recorded: map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategyNone, Epoch: 1}}}
+	svc, hook := newClaimService(t, book, "acme")
 	ctx := context.Background()
 	if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategyNone, "", 1); err != nil {
 		t.Fatalf("TenantBarrierSelfInit: %v", err)
@@ -490,7 +492,8 @@ func TestTenantBarrierSelfInit_AfterTheOwnersInitIsDone(t *testing.T) {
 func TestTenantBarrierSelfInit_LeavesCredentialStrategiesToTheOwner(t *testing.T) {
 	for _, strategy := range []seal.StrategyID{seal.StrategyPassphrase, seal.StrategyShamir} {
 		t.Run(string(strategy), func(t *testing.T) {
-			svc, hook := newClaimService(t, &bookDouble{}, "acme")
+			book := &bookDouble{recorded: map[string]BarrierInitTerms{"acme": {StrategyID: strategy, Epoch: 1}}}
+			svc, hook := newClaimService(t, book, "acme")
 			if err := svc.TenantBarrierSelfInit(context.Background(), "acme", strategy, "", 1); err != nil {
 				t.Fatalf("TenantBarrierSelfInit: %v", err)
 			}
