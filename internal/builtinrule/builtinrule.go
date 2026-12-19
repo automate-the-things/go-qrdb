@@ -20,8 +20,8 @@
 // throttle that applies instead (plan 2357, #2632), without making the
 // classification part of either package's public API.
 //
-// The classification itself lives in pkg/server, which installs it from its
-// init: it reads the built-in protobuf descriptor and the public-verb table
+// The classification itself lives in internal/builtinmethod, which pkg/server
+// installs from its init (pkg/api/mcp calls it directly): it reads the built-in protobuf descriptor and the public-verb table
 // beneath pkg/api, which a lean standalone embedder must not import
 // (test/buildgates TestLeanStandaloneImportGraph). sdk/go/node links
 // pkg/server, so the classification is installed before any node code runs.
