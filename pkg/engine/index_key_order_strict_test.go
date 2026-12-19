@@ -102,7 +102,6 @@ func TestMVCCEngine_RevisedUniqueCreateRefusesDuplicates(t *testing.T) {
 	}
 }
 
-
 // TestMVCCEngine_RevisedBackfillConflictFailsCreate: a unique conflict the
 // strict backfill of a revised-form unique create meets past the duplicate
 // refusal -- an ErrConflict from the index insert itself -- fails the Update
