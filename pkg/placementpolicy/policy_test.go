@@ -22,6 +22,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 )
 
@@ -54,7 +55,7 @@ func TestVerify_FirstAdminSignsEpochOne(t *testing.T) {
 	if err := book.Claim(ctx, signed(t, other, unsigned(1, "node-evil")), tr); err == nil {
 		t.Fatal("Claim by another key succeeded")
 	}
-	if _, found, err := book.Current(ctx, "acme"); err != nil || found {
+	if _, found, err := book.Current(ctx, "acme", tr); err != nil || found {
 		t.Fatalf("Current after refused claim = found %v, %v; want none", found, err)
 	}
 	if err := book.Claim(ctx, p, tr); err != nil {
@@ -68,7 +69,7 @@ func TestVerify_FirstAdminSignsEpochOne(t *testing.T) {
 	if err := book.Claim(ctx, signed(t, admin, unsigned(1, "node-z")), tr); !errors.As(err, &exists) {
 		t.Fatalf("second Claim = %v, want *PolicyExistsError", err)
 	}
-	got, found, err := book.Current(ctx, "acme")
+	got, found, err := book.Current(ctx, "acme", tr)
 	if err != nil || !found || !bytes.Equal(got.Message(), p.Message()) {
 		t.Fatalf("Current = %+v, %v, %v; want the claimed policy", got, found, err)
 	}
@@ -101,13 +102,13 @@ func TestVerify_LaterEpochNeedsTenantCA(t *testing.T) {
 	if err := book.Advance(ctx, certified(t, holder, otherCA.issue(t, holder.Public()), unsigned(2, "node-evil")), tr); err == nil {
 		t.Fatal("Advance under another CA succeeded")
 	}
-	if cur, _, _ := book.Current(ctx, "acme"); cur.Epoch != 1 {
+	if cur, _, _ := book.Current(ctx, "acme", tr); cur.Epoch != 1 {
 		t.Fatalf("Current epoch after refused advance = %d, want 1", cur.Epoch)
 	}
 	if err := book.Advance(ctx, next, tr); err != nil {
 		t.Fatalf("Advance: %v", err)
 	}
-	if cur, _, _ := book.Current(ctx, "acme"); cur.Epoch != 2 || cur.Nodes[0] != "node-d" {
+	if cur, _, _ := book.Current(ctx, "acme", tr); cur.Epoch != 2 || cur.Nodes[0] != "node-d" {
 		t.Fatalf("Current = %+v, want epoch 2", cur)
 	}
 }
@@ -228,5 +229,73 @@ func TestVerify_AlgorithmChangedAfterSigningRefused(t *testing.T) {
 	pending.Algorithm = "ecdsa-sha384"
 	if _, err := Attach(pending, p.Signature); err == nil {
 		t.Fatal("Attach to a relabelled policy succeeded")
+	}
+}
+
+// TestPolicy_SignedRecordRoundTrips pins that the record the Book stores is
+// exactly what was signed: Parse of a signed policy's Marshal gives the same
+// signed message, verifies, and re-encodes to the same bytes, for a named set
+// and for a selector with spread keys (#2622).
+func TestPolicy_SignedRecordRoundTrips(t *testing.T) {
+	admin := newKey(t)
+	tr := trust(thumbprint(t, admin.Public()), nil, nil)
+	selector := unsigned(1)
+	selector.Nodes = nil
+	selector.Selector = map[string]string{"region": "eu <west> & \u00e9", "tier": "gold"}
+	selector.Spread = []string{"zone", "rack"}
+	selector.RequireAttestation = true
+
+	for _, p := range []Policy{signed(t, admin, unsigned(1, "node-ä", "node-b")), signed(t, admin, selector)} {
+		raw, err := p.Marshal()
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		got, err := Parse(raw)
+		if err != nil {
+			t.Fatalf("Parse(Marshal): %v", err)
+		}
+		if !bytes.Equal(got.Message(), p.Message()) || !bytes.Equal(got.Signature, p.Signature) {
+			t.Fatalf("Parse(Marshal(p)) = %+v, want %+v", got, p)
+		}
+		if err := Verify(got, tr); err != nil {
+			t.Fatalf("Verify(parsed record): %v", err)
+		}
+		again, err := got.Marshal()
+		if err != nil || !bytes.Equal(again, raw) {
+			t.Fatalf("re-Marshal = %q, %v; want %q", again, err, raw)
+		}
+	}
+}
+
+// TestPolicy_InvalidUTF8RefusedBeforeStore pins that a string field holding invalid UTF-8
+// -- which the JSON record would replace with U+FFFD, changing the signed
+// message on disk -- is refused before signing and before verifying (#2622).
+func TestPolicy_InvalidUTF8RefusedBeforeStore(t *testing.T) {
+	admin := newKey(t)
+	tr := trust(thumbprint(t, admin.Public()), nil, nil)
+	bad := "node-\xff"
+	cases := map[string]func(*Policy){
+		"node":           func(p *Policy) { p.Nodes = []string{bad} },
+		"tenant":         func(p *Policy) { p.Tenant = bad },
+		"selector key":   func(p *Policy) { p.Nodes, p.Selector = nil, map[string]string{bad: "eu"} },
+		"selector value": func(p *Policy) { p.Nodes, p.Selector = nil, map[string]string{"region": bad} },
+		"spread":         func(p *Policy) { p.Nodes, p.Selector, p.Spread = nil, map[string]string{"region": "eu"}, []string{bad} },
+	}
+	for name, mutate := range cases {
+		p := unsigned(1)
+		mutate(&p)
+		if _, err := Sign(admin, p); err == nil {
+			t.Fatalf("%s: Sign of invalid UTF-8 succeeded", name)
+		} else {
+			requireReason(t, err, barrierinit.ReasonMalformed)
+		}
+		// A signature made over the raw bytes elsewhere is refused too.
+		p.Algorithm, p.SignerSPKI = AlgorithmECDSASHA256, signed(t, admin, unsigned(1)).SignerSPKI
+		sig, err := mtls.SignNonce(admin, p.Message())
+		if err != nil {
+			t.Fatalf("SignNonce: %v", err)
+		}
+		p.Signature = sig
+		requireReason(t, Verify(p, tr), barrierinit.ReasonMalformed)
 	}
 }
