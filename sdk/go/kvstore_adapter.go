@@ -220,9 +220,16 @@ func (a *kvStoreAdapter) PutAllIfUnchanged(ctx context.Context, guardKey string,
 // can remove one key and write others in the same atomic step a move/rename
 // needs. See PutIfAbsent for why the capability type-assertion cannot fail
 // in practice and what it reports when it does.
+//
+// The capability is HasGuardedBatch's, checked before anything is sent: an
+// embedded transport built without a transaction service has
+// ExecuteTransaction but not the batch, and is refused here with
+// kvstore.ErrAtomicWriteUnsupported (which pkg/dao reports as
+// *AtomicBatchUnsupportedError) instead of with the transport's own
+// missing-service error.
 func (a *kvStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	tx, ok := a.kv.(transport.TransactionClient)
-	if !ok {
+	if !ok || !a.HasGuardedBatch() {
 		return false, kvstore.ErrAtomicWriteUnsupported
 	}
 
