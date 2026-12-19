@@ -196,7 +196,7 @@ type Server struct {
 	unixSrv     *unixapi.Server
 	mcpSrv      *mcpapi.Server
 	// mcpGate is the listener mcpSrv serves on, held shut until openMCP
-	// (startMCP); nil when MCP is off or an option replaced the listener.
+	// (startMCP), whichever listener it holds; nil when MCP is off.
 	mcpGate     *gatedListener
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
@@ -3431,10 +3431,11 @@ func (s *Server) startMCP() error {
 		mcpapi.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		mcpapi.WithClientLimiter(s.clientLimit),
 	)
-	gate, err := s.mcpGatedListener(addr)
-	if err != nil {
-		return err
-	}
+	// The gate binds nothing yet: a WithMCPServerOptions option applied
+	// below may supply the listener (mcpapi.WithListener hands it to the
+	// gate), and the node's own is bound only when none was, after every
+	// check below that can refuse the start (bindMCP).
+	gate := newGatedListener(nil)
 	mcpOpts = append(mcpOpts, mcpapi.WithListener(gate))
 	if s.opts.authMW != nil {
 		// Authenticate the mTLS peer and authorize every tool call
@@ -3595,36 +3596,34 @@ func (s *Server) startMCP() error {
 		s.mcpSrv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
 	}
 
-	if err := s.mcpSrv.Start(); err != nil {
+	if err := gate.bind(func() (net.Listener, error) { return s.bindMCP(addr) }); err != nil {
 		_ = gate.Close()
 		return err
 	}
-	if s.mcpSrv.Addr() != gate.Addr().String() {
-		// A listener a WithMCPServerOptions option supplied replaced the
-		// node's: the node's is released, not left bound and unused.
+	if err := s.mcpSrv.Start(); err != nil {
 		_ = gate.Close()
-		return nil
+		return err
 	}
 	s.mcpGate = gate
 	return nil
 }
 
-// mcpGatedListener returns the MCP listener startMCP hands the server, held
-// shut until openMCP: the node's pre-bound socket when it has one, else one
-// bound on addr here.
-func (s *Server) mcpGatedListener(addr string) (*gatedListener, error) {
+// bindMCP returns the node's own MCP listener, which startMCP's gate holds
+// shut until openMCP when no WithMCPServerOptions option supplied one: the
+// node's pre-bound socket when it has one, else one bound on addr here.
+func (s *Server) bindMCP(addr string) (net.Listener, error) {
 	if s.opts.mcpListener != nil {
 		ln, err := newLifetimeListener("mcp", s.opts.mcpListener)
 		if err != nil {
 			return nil, err
 		}
-		return newGatedListener(ln), nil
+		return ln, nil
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, &mcpapi.StartError{Addr: addr, Err: err}
 	}
-	return newGatedListener(ln), nil
+	return ln, nil
 }
 
 // openMCP lets the MCP server startMCP started accept calls, once every
@@ -3664,7 +3663,10 @@ func (s *Server) stopUnix() {
 	}
 }
 
-// stopMCP stops the MCP server if it was started.
+// stopMCP stops the MCP server if it was started, and closes the listener
+// startMCP gated before it returns: the server's Shutdown releases only a
+// listener its serve goroutine has already taken, so a rollback right after
+// startMCP would otherwise leave the port bound until that goroutine runs.
 func (s *Server) stopMCP() {
 	if s.mcpSrv != nil {
 		s.mcpSrv.Stop()
