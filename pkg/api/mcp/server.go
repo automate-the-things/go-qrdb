@@ -238,28 +238,8 @@ type ServerOption func(*Server)
 // the regular server (go-qrdb#693). ln must be a plain TCP listener: Start
 // wraps it in TLS. The server owns ln from Start on and closes it in Stop, or
 // in Start when it refuses to serve.
-//
-// When the listener already handed over holds listeners (pkg/server's start
-// gate, which holds every Accept until the node's other transports serve), a
-// later WithListener hands ln to it rather than replacing it, so that gate
-// covers whichever listener Start serves on.
 func WithListener(ln net.Listener) ServerOption {
-	return func(s *Server) {
-		if h, ok := s.preboundListener.(listenerHolder); ok {
-			h.HoldListener(ln)
-			return
-		}
-		s.preboundListener = ln
-	}
-}
-
-// listenerHolder is a listener handed over through WithListener that takes a
-// listener a later WithListener supplies in place of the one it holds, rather
-// than being replaced by it. HoldListener owns ln from then on; a nil ln
-// changes nothing.
-type listenerHolder interface {
-	net.Listener
-	HoldListener(ln net.Listener)
+	return func(s *Server) { s.preboundListener = ln }
 }
 
 // WithMaxBodyBytes bounds every authenticated request body this server
@@ -1086,9 +1066,8 @@ func (s *Server) Start() error {
 	}
 	// A method rate-limit rule on the effective middleware is refused before
 	// the listener binds: MCP would never charge it (#2632).
-	if s.methodRuleErr != nil {
-		s.closePrebound()
-		return s.methodRuleErr
+	if err := s.methodRuleRefusal(); err != nil {
+		return err
 	}
 	// TLS-only: fail closed rather than bind a plaintext listener. The
 	// orchestrator always supplies a config (operator-provided or
@@ -1248,7 +1227,9 @@ func (s *Server) endpointHandler() http.Handler {
 	return mcpHandler
 }
 
-// Stop gracefully shuts down the MCP server.
+// Stop gracefully shuts down the MCP server. A server never started does
+// nothing: the listener it was handed (WithListener) is the server's only
+// from Start on, so until then it stays with the caller, open (#2632).
 func (s *Server) Stop() {
 	if s.httpSrv == nil {
 		return

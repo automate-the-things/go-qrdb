@@ -588,7 +588,10 @@ func (n *Node) teardownDataPlane() {
 	if srv := n.srv.Swap(nil); srv != nil {
 		srv.Stop()
 	}
-	n.closeOwnedRateLimiter()
+	// The token bucket the node built for the stopped server: nothing
+	// charges it now, so its reaper stops here rather than at the rebuild,
+	// which may never come.
+	n.adoptRateLimiter(nil)
 	// Retract the service handles that belong to the graph being stopped, so
 	// the recycle window cannot hand out a live-looking factor service or ABAC
 	// reloader onto stopped backing services. wireClientAndServer republishes

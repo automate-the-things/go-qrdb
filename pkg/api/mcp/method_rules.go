@@ -16,8 +16,11 @@ package mcp
 
 import (
 	"maps"
+	"net"
 	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/internal/builtinmethod"
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
@@ -38,5 +41,54 @@ func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 		return nil
 	}
 	methods := slices.Sorted(maps.Keys(rules))
+	// A rule on a built-in operation is refused naming the permission or
+	// service throttle that applies to it instead (plan 2357): a built-in has
+	// no method rule on any transport, so the transport's own remedy -- a
+	// permission rule -- would be the wrong one for a public built-in its
+	// service throttles. This holds for every middleware the listener is
+	// given, the node's, an option's or a standalone embedder's (#2632).
+	for _, method := range methods {
+		if err := builtinmethod.RuleRefusal(method); err != nil {
+			return err
+		}
+	}
 	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(authmw.TransportMCP)}
+}
+
+// methodRuleRefusal refuses a method rate-limit rule on the middleware s
+// admits through -- NewServer's verdict, methodRuleErr -- and, on that
+// refusal, releases the listener s was handed, so s starts nothing. Start
+// runs it before it binds; the node runs it, through internal/mcpstart, on
+// the server it built, before any of its listeners opens (#2632).
+func (s *Server) methodRuleRefusal() error {
+	if s.methodRuleErr != nil {
+		s.closePrebound()
+		return s.methodRuleErr
+	}
+	return nil
+}
+
+// notAServerError is the refusal internal/mcpstart reports when the node
+// hands it a value that is not a *Server, so a wiring mistake stops the node
+// rather than skipping the check.
+type notAServerError struct{}
+
+func (notAServerError) Error() string {
+	return "mcp: the method-rule check was given a value that is not an MCP server"
+}
+
+func init() {
+	mcpstart.SetMethodRuleRefusal(func(srv any) error {
+		s, ok := srv.(*Server)
+		if !ok || s == nil {
+			return notAServerError{}
+		}
+		return s.methodRuleRefusal()
+	})
+	mcpstart.SetPreboundListener(func(srv any) net.Listener {
+		if s, ok := srv.(*Server); ok && s != nil {
+			return s.preboundListener
+		}
+		return nil
+	})
 }

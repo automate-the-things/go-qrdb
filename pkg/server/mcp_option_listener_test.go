@@ -97,34 +97,6 @@ func TestStart_MCPOptionListenerOnTheConfiguredPort(t *testing.T) {
 	}
 }
 
-// TestStartMCP_OptionListenerHeldUntilOpen: a listener a WithMCPServerOptions
-// option supplies on another address is held shut like the node's own until
-// MCP's startup slot (openMCP), so no MCP call is served while a later
-// transport can still fail the boot (#2636).
-func TestStartMCP_OptionListenerHeldUntilOpen(t *testing.T) {
-	ln := mustListen(t)
-	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
-	srv := New(cfg, newMockKVService(), &mockAdminService{},
-		WithCeremonyCA(testServerCA),
-		WithMCPServerOptions(mcpapi.WithListener(ln)))
-	if err := srv.startMCP(); err != nil {
-		_ = ln.Close()
-		t.Fatalf("startMCP: %v", err)
-	}
-	defer srv.stopMCP()
-	addr := ln.Addr().String()
-	if got := srv.MCPAddr(); got != addr {
-		t.Fatalf("MCP serves on %s, want the supplied %s", got, addr)
-	}
-	if servesWithin(t, addr, 300*time.Millisecond) {
-		t.Fatal("the supplied MCP listener served a request before openMCP")
-	}
-	srv.openMCP()
-	if !servesWithin(t, addr, 5*time.Second) {
-		t.Fatal("the supplied MCP listener serves nothing after openMCP")
-	}
-}
-
 // TestStart_MCPSOGateRefusalReleasesThePort: a start MCP's SO gate refuses (an
 // unrecognised audit failure policy) leaves the MCP port unbound (#2636).
 func TestStart_MCPSOGateRefusalReleasesThePort(t *testing.T) {
@@ -147,22 +119,6 @@ func TestStart_MCPSOGateRefusalReleasesThePort(t *testing.T) {
 		t.Fatal("Start with an unrecognised audit failure policy succeeded")
 	}
 	requirePortFree(t, addr, "MCP after its SO gate refused the start")
-}
-
-// TestStopMCP_ReleasesThePortAtOnce: stopMCP, the rollback of a boot a later
-// transport fails, releases the MCP port before it returns, even when the
-// server's serve goroutine has not yet taken the listener (#2636).
-func TestStopMCP_ReleasesThePortAtOnce(t *testing.T) {
-	for i := 0; i < 50; i++ {
-		srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
-			WithCeremonyCA(testServerCA))
-		if err := srv.startMCP(); err != nil {
-			t.Fatalf("startMCP: %v", err)
-		}
-		addr := srv.MCPAddr()
-		srv.stopMCP()
-		requirePortFree(t, addr, "MCP after stopMCP (iteration "+strconv.Itoa(i)+")")
-	}
 }
 
 // TestStart_MCPOptionListenerSuppliedTwiceServes: the same listener supplied

@@ -31,19 +31,17 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
-	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/jeremyhahn/go-qrdb/internal/builtinrule"
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
-	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
-	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
 	quicapi "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
@@ -194,10 +192,37 @@ type Server struct {
 	clientLimit *clientlimit.Limiter // shared by every transport (go-qrdb#1197); nil when unset
 	quicSrv     *quicapi.Server
 	unixSrv     *unixapi.Server
-	mcpSrv      *mcpapi.Server
-	// mcpGate is the listener mcpSrv serves on, held shut until openMCP
-	// (startMCP), whichever listener it holds; nil when MCP is off.
-	mcpGate     *gatedListener
+	// mcpSrv is the MCP server that serves, published by startMCP once its
+	// listener is bound and cleared by stopMCP. It is published and cleared
+	// atomically: MCPAddr reads it from any goroutine, during Stop or a
+	// failed Start's rollback included (#2632).
+	mcpSrv atomic.Pointer[mcpapi.Server]
+	// mcpMu reserves the MCP lifecycle: startMCP binds and publishes mcpSrv
+	// under it only while none is published, and stopMCP and rollbackMCP
+	// clear and stop it under it. So one Server serves one MCP server at a
+	// time -- a second Start on port 0 cannot bind a second one that Stop
+	// would never reach -- and no Start binds a server a running Stop
+	// misses (#2640 review).
+	mcpMu sync.Mutex
+	// mcpClosedListeners identifies, by weak pointer (listenerID), every
+	// listener an MCP server this Server stopped
+	// was handed through WithMCPServerOptions(mcpapi.WithListener(ln)): that
+	// server owned it and closed it in Stop, in its method-rule refusal
+	// (buildMCP) or in a Start that failed (startMCP). A later Start refuses
+	// rather than serve any of them (refuseClosedMCPListener, #2632). Each is
+	// kept, not only the last: an option may hand a different listener to
+	// each Start, and a closed one handed back later is still closed (#2640
+	// review). mcpClosedMu guards it.
+	mcpClosedMu        sync.Mutex
+	mcpClosedListeners []listenerID
+	// preboundClosed is set once a failed Start closed the pre-bound
+	// sockets (closePreboundSockets): a later Start refuses rather than
+	// serve them (refuseClosedPreboundSockets, #2632).
+	preboundClosed atomic.Bool
+	// startOwner is set while a Start owns the pre-bound sockets and the
+	// client limiter: from the Start that claimed them until it fails or
+	// Stop ends it. Only the owner's failure releases them (#2640 review).
+	startOwner  atomic.Bool
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
@@ -2025,25 +2050,29 @@ func (s *Server) ensureUserAuthFactorService() error {
 // fails to start, all previously started servers are rolled back and the
 // error is returned.
 func (s *Server) Start() error {
-	// A panic while the transports start -- rest.NewServer's documented
-	// *rest.RouteCollisionError among them -- releases what an error return
-	// does before it propagates: MCP owns its socket and a serve goroutine
-	// by then, and a process that recovers the panic must be able to start
-	// again on the same ports (#2636).
-	defer func() {
-		if r := recover(); r != nil {
-			s.stopTransports()
-			s.closePreboundSockets()
-			s.closeClientLimiter()
-			panic(r)
-		}
-	}()
+	// A Start retried after a failed one would hand its listeners the
+	// pre-bound sockets that failure closed. Some listeners (MCP among them)
+	// accept in the background, so the closed socket's error would never
+	// reach this call: it would report success on a socket nothing can
+	// reach, with that socket's address advertised (#2632).
+	if err := s.refuseClosedPreboundSockets(); err != nil {
+		return err
+	}
+	// The pre-bound sockets and the client limiter belong to the Start that
+	// claims them, the first since New or the last Stop, and keep belonging
+	// to it while it serves. A later or concurrent Start that fails releases
+	// only what it acquired: it never closes the sockets or the limiter the
+	// serving Start uses (#2640 review).
+	owner := s.startOwner.CompareAndSwap(false, true)
 	if err := s.start(); err != nil {
 		// A server that refuses to serve does not hand its pre-bound
 		// sockets back half-used: they are closed, as a caller that gave
 		// them up would otherwise leak them.
-		s.closePreboundSockets()
-		s.closeClientLimiter()
+		if owner {
+			s.closePreboundSockets()
+			s.closeClientLimiter()
+			s.startOwner.Store(false)
+		}
 		return err
 	}
 	return nil
@@ -2102,21 +2131,21 @@ func (s *Server) start() error {
 	if err := s.checkGRPCWeb(); err != nil {
 		return err
 	}
-	// The MCP server is built and started first, on a listener that accepts
-	// nothing until openMCP below: its start-time checks -- a method rule on
-	// the middleware it actually admits through, which a WithMCPServerOptions
-	// option may supply, among them -- refuse the boot before any other
-	// listener opens, so no transport completes a call on a boot that fails
-	// (#2632).
+	// The MCP server is built, and its method rules checked, before any
+	// listener opens; startMCP below starts this same server (#2632). Until
+	// its listener is bound it is local to this Start, apart from mcpSrv, so
+	// MCPAddr advertises no MCP address before then, a failure before it
+	// serves drops it, and a concurrent Start can neither see nor clear it.
+	var mcpBuilt *mcpapi.Server
 	if s.config.Protocols.MCP {
-		if err := s.startMCP(); err != nil {
+		built, err := s.buildMCP()
+		if err != nil {
 			return err
 		}
+		mcpBuilt = built
 	}
-
 	if s.config.Protocols.REST {
 		if err := s.startREST(); err != nil {
-			s.stopMCP()
 			return err
 		}
 	}
@@ -2124,7 +2153,6 @@ func (s *Server) start() error {
 	if s.config.Protocols.GRPC {
 		if err := s.startGRPC(); err != nil {
 			s.stopREST()
-			s.stopMCP()
 			return err
 		}
 	}
@@ -2133,7 +2161,6 @@ func (s *Server) start() error {
 		if err := s.startQUIC(); err != nil {
 			s.stopGRPC()
 			s.stopREST()
-			s.stopMCP()
 			return err
 		}
 	}
@@ -2143,13 +2170,18 @@ func (s *Server) start() error {
 			s.stopQUIC()
 			s.stopGRPC()
 			s.stopREST()
-			s.stopMCP()
 			return err
 		}
 	}
 
 	if s.config.Protocols.MCP {
-		s.openMCP()
+		if err := s.startMCP(mcpBuilt); err != nil {
+			s.stopUnix()
+			s.stopQUIC()
+			s.stopGRPC()
+			s.stopREST()
+			return err
+		}
 	}
 
 	// The SQL wire protocols carry no sealed-window verb, so the boot-time
@@ -2158,7 +2190,7 @@ func (s *Server) start() error {
 	// unauthenticated surface.
 	if s.config.Protocols.MySQL && startMySQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startMySQLFn(s); err != nil {
-			s.stopMCP()
+			s.rollbackMCP(mcpBuilt)
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2170,7 +2202,7 @@ func (s *Server) start() error {
 	if s.config.Protocols.PostgreSQL && startPgSQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startPgSQLFn(s); err != nil {
 			s.stopMySQL()
-			s.stopMCP()
+			s.rollbackMCP(mcpBuilt)
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2186,7 +2218,7 @@ func (s *Server) start() error {
 		s.stopModules()
 		s.stopPgSQL()
 		s.stopMySQL()
-		s.stopMCP()
+		s.rollbackMCP(mcpBuilt)
 		s.stopUnix()
 		s.stopQUIC()
 		s.stopGRPC()
@@ -2237,7 +2269,9 @@ func (s *Server) start() error {
 // a listener that does not yet admit through AuthMiddleware.Admit is refused
 // with *ratelimit.UnenforcedMethodRuleError. The rules are frozen as they are
 // checked (ratelimit.Registry.FreezeMethods). With authentication disabled
-// there are no rules to check.
+// there are no rules to check. A method rule on the middleware the MCP
+// listener admits through is refused when the MCP server is built
+// (buildMCP), also before any listener opens.
 func (s *Server) checkMethodRateLimitRules() error {
 	// The rules are frozen as they are read: admission reads the registry
 	// itself, so a rule added after this check would never be validated.
@@ -2260,7 +2294,7 @@ func (s *Server) checkMethodRateLimitRules() error {
 	for _, method := range methods {
 		// A built-in is refused first: a module that registers a built-in's
 		// name does not make a rule on it a module rule.
-		if err := builtinMethodRuleError(method); err != nil {
+		if err := builtinrule.Refusal(method); err != nil {
 			return err
 		}
 		if _, ok := capture.methods[method]; !ok {
@@ -2299,46 +2333,6 @@ func (s *Server) methodRuleUnenforcedTransport() (authmw.Transport, bool) {
 		}
 	}
 	return "", false
-}
-
-// builtinProtoFile declares the node's built-in services; a method of a
-// service it declares is a built-in operation. A module may declare its own
-// service in the same protobuf package in a file of its own: that service is
-// not a built-in (#2632).
-var builtinProtoFile = pb.File_pkg_api_grpc_proto_qrdbv1_qrdb_proto
-
-// isBuiltinMethod reports whether method ("/package.Service/Method") names a
-// method of a service the built-in protobuf file declares.
-func isBuiltinMethod(method string) bool {
-	service, name, ok := strings.Cut(strings.TrimPrefix(method, "/"), "/")
-	if !ok {
-		return false
-	}
-	svcName := protoreflect.FullName(service)
-	if svcName.Parent() != builtinProtoFile.Package() {
-		return false
-	}
-	sd := builtinProtoFile.Services().ByName(svcName.Name())
-	return sd != nil && sd.Methods().ByName(protoreflect.Name(name)) != nil
-}
-
-// builtinMethodRuleError returns the refusal of a method rule on method when
-// method is a method of a built-in service descriptor, and nil otherwise. A
-// public built-in names the permission its transports charge by source
-// address (publicverbs.Table), not its identity:public option, or says its
-// own service throttles it when the table names no permission.
-func builtinMethodRuleError(method string) error {
-	if !isBuiltinMethod(method) {
-		return nil
-	}
-	for _, v := range publicverbs.Verbs {
-		names := publicverbs.Table[v]
-		if method == "/"+pb.QRDBService_ServiceDesc.ServiceName+"/"+names.GRPC {
-			return &ratelimit.BuiltinMethodRuleError{Method: method, Permission: names.RateLimit, ServiceThrottled: names.RateLimit == ""}
-		}
-	}
-	perm, _ := authmw.LookupGRPCFromDescriptor(method)
-	return &ratelimit.BuiltinMethodRuleError{Method: method, Permission: perm}
 }
 
 // moduleMethodCapture is the grpc.ServiceRegistrar checkMethodRateLimitRules
@@ -2456,6 +2450,7 @@ func (s *Server) Stop() {
 	s.stopReplicaForwarder()
 	s.closeClientLimiter()
 	s.wg.Wait()
+	s.startOwner.Store(false)
 	s.logger.Info("server orchestrator stopped")
 }
 
@@ -2498,8 +2493,10 @@ func (s *Server) UnixAddr() string {
 // MCPAddr returns the MCP server's listener address, or empty string
 // if MCP is not running.
 func (s *Server) MCPAddr() string {
-	if s.mcpSrv != nil {
-		return s.mcpSrv.Addr()
+	// One load: Stop or a failed Start's rollback may clear the pointer
+	// between a check and a dereference (#2632).
+	if srv := s.mcpSrv.Load(); srv != nil {
+		return srv.Addr()
 	}
 	return ""
 }
@@ -2766,19 +2763,24 @@ func (s *Server) startREST() error {
 		restOpts = append(restOpts, rest.WithCORS(cors))
 	}
 
+	var srv *rest.Server
 	if s.opts.sealedWindowListener {
 		// One sealed REST surface: the listener serves exactly what a host
 		// mounts through rest.NewSealedWindowHandler.
-		s.restSrv = rest.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), restOpts...)
+		srv = rest.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), restOpts...)
 	} else {
-		s.restSrv = rest.NewServer(s.kvSvc, s.adminSvc, addr, restOpts...)
+		srv = rest.NewServer(s.kvSvc, s.adminSvc, addr, restOpts...)
 	}
 
-	if err := s.restSrv.Start(); err != nil {
+	// The server becomes restSrv only once it serves: a Start that fails to
+	// bind leaves a REST server an earlier Start runs in place, so Stop
+	// still stops it (#2640 review).
+	if err := srv.Start(); err != nil {
 		return err
 	}
+	s.restSrv = srv
 
-	s.logger.Info("REST server started", "addr", s.restSrv.Addr())
+	s.logger.Info("REST server started", "addr", srv.Addr())
 	return nil
 }
 
@@ -3425,15 +3427,24 @@ func (s *Server) startUnix() error {
 	return nil
 }
 
-// startMCP creates and starts the MCP server with configured options.
-func (s *Server) startMCP() error {
+// buildMCP builds the MCP server with its configured options, the embedder's
+// (WithMCPServerOptions) last, once per Start and before any listener opens,
+// and refuses a method rate-limit rule on the middleware it will admit
+// through: MCP never charges one. On that refusal the server releases the
+// listener it was handed and the node starts nothing (#2632). It also refuses
+// a listener handed through WithMCPServerOptions that an MCP server this
+// Server stopped has closed (refuseClosedMCPListener). startMCP starts the
+// returned server; until it has, the server is the caller's alone, not
+// mcpSrv, so MCPAddr reports no address for it and a concurrent Start never
+// sees it.
+func (s *Server) buildMCP() (*mcpapi.Server, error) {
 	addr := net.JoinHostPort(s.config.Server.Host, strconv.Itoa(s.config.MCP.Port))
 
 	var mcpOpts []mcpapi.ServerOption
 
 	tlsCfg, err := s.resolveTransportTLS("MCP", s.config.Server.Host)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mcpOpts = append(mcpOpts, mcpapi.WithTLS(tlsCfg))
 	if s.opts.mcpMaxConnections != 0 {
@@ -3444,20 +3455,13 @@ func (s *Server) startMCP() error {
 		mcpapi.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		mcpapi.WithClientLimiter(s.clientLimit),
 	)
-	// The gate binds nothing yet: a WithMCPServerOptions option applied
-	// below may supply the listener (mcpapi.WithListener hands it to the
-	// gate), and the node's own is bound only when none was, after every
-	// check below that can refuse the start (bindMCP). Until the start
-	// commits, the gate owns what it was handed: a refusal, or a panic such
-	// as NewServer's on a colliding module tool, closes it.
-	gate := newGatedListener(nil)
-	committed := false
-	defer func() {
-		if !committed {
-			_ = gate.Close()
+	if s.opts.mcpListener != nil {
+		ln, err := newLifetimeListener("mcp", s.opts.mcpListener)
+		if err != nil {
+			return nil, err
 		}
-	}()
-	mcpOpts = append(mcpOpts, mcpapi.WithListener(gate))
+		mcpOpts = append(mcpOpts, mcpapi.WithListener(ln))
+	}
 	if s.opts.authMW != nil {
 		// Authenticate the mTLS peer and authorize every tool call
 		// (default-deny). Parity with REST/gRPC/QUIC.
@@ -3476,10 +3480,10 @@ func (s *Server) startMCP() error {
 	if s.opts.groupSvc != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithGroupService(s.opts.groupSvc))
 	}
-	if so, err := s.soGate(); err != nil {
-		return err
-	} else if so != nil {
-		mcpOpts = append(mcpOpts, mcpapi.WithSOGate(so))
+	if gate, err := s.soGate(); err != nil {
+		return nil, err
+	} else if gate != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithSOGate(gate))
 	}
 	if s.opts.certProv != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithCertProvider(s.opts.certProv))
@@ -3609,60 +3613,75 @@ func (s *Server) startMCP() error {
 	}
 	mcpOpts = append(mcpOpts, s.opts.mcpServerOpts...)
 
+	var srv *mcpapi.Server
 	if s.opts.sealedWindowListener {
 		// One sealed MCP surface: the listener serves exactly the tools a
 		// host adds through mcpapi.SealedWindowTools.
-		s.mcpSrv = mcpapi.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), mcpOpts...)
+		srv = mcpapi.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), mcpOpts...)
 	} else {
-		s.mcpSrv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
+		srv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
 	}
+	// The refusals below close the listener srv was handed. An MCP server
+	// an earlier Start bound may be serving on that same listener (an
+	// option supplies one listener to every Start), so srv is refused
+	// first, without closing it, while that server serves. mcpMu is held
+	// across the refusals, so no server binds or stops between the check
+	// and them (#2640 review).
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if err := s.refuseServedMCPListener(srv); err != nil {
+		return nil, err
+	}
+	if err := s.refuseClosedMCPListener(srv); err != nil {
+		return nil, err
+	}
+	if err := mcpstart.MethodRuleRefusal(srv); err != nil {
+		// The refusal closed the listener srv was handed. One supplied
+		// through WithMCPServerOptions comes back on every later Start, and
+		// MCP accepts in the background, so a retry whose option now passes
+		// the check would report success on it: record it, so that retry is
+		// refused (#2640 review).
+		s.noteClosedMCPListener(srv)
+		return nil, err
+	}
+	return srv, nil
+}
 
-	// Every option is applied: the last listener one handed over is the one
-	// MCP serves on, and any other is closed now, once.
-	gate.resolve()
-	// Start runs the checks of the configuration the server was actually
-	// built with -- a method rule on the middleware an option supplied among
-	// them -- before the node's own listener is bound below: a refused start
-	// returns its typed refusal, never a bind failure ahead of it, and never
-	// opens the port. Its serve goroutine waits on the gate, which accepts
-	// nothing until openMCP (#2636).
-	if err := s.mcpSrv.Start(); err != nil {
+// startMCP starts srv, the MCP server buildMCP built for this Start, and,
+// once its listener is bound, publishes it as mcpSrv: MCPAddr reports the
+// bound address from then on, never the configured one before it.
+func (s *Server) startMCP(srv *mcpapi.Server) error {
+	// The lifecycle is reserved before the listener binds: while an earlier
+	// Start's MCP server is published this one is refused before it binds,
+	// and the listener it was handed -- that server's, when they share it --
+	// stays open. A Stop reaches the one server that serves (#2640 review).
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if s.mcpSrv.Load() != nil {
+		return &mcpapi.StartError{Addr: srv.Addr(), Err: errMCPServing}
+	}
+	// The listener srv was handed is checked again here, under mcpMu: a
+	// concurrent Start may have closed it since buildMCP checked it (a
+	// refusal or a failed Start of its own MCP server on the same option
+	// listener), and MCP accepts in the background, so srv.Start would
+	// report success on it (#2640 review).
+	if err := s.refuseClosedMCPListener(srv); err != nil {
 		return err
 	}
-	if err := gate.bind(func() (net.Listener, error) { return s.bindMCP(addr) }); err != nil {
-		s.mcpSrv.Stop()
+	if err := srv.Start(); err != nil {
+		// Every Start failure of an MCP server handed a listener closes it
+		// (a weak WithTLS, a bad public tool, no TLS): one supplied through
+		// WithMCPServerOptions comes back on every later Start, and MCP
+		// accepts in the background, so a retry whose option now passes
+		// would report success on it. Record it, so that retry is refused
+		// (#2640 review).
+		s.noteClosedMCPListener(srv)
 		return err
 	}
-	s.mcpGate = gate
-	committed = true
+	s.mcpSrv.Store(srv)
+
+	s.logger.Info("MCP server started", "addr", srv.Addr())
 	return nil
-}
-
-// bindMCP returns the node's own MCP listener, which startMCP's gate holds
-// shut until openMCP when no WithMCPServerOptions option supplied one: the
-// node's pre-bound socket when it has one, else one bound on addr here.
-func (s *Server) bindMCP(addr string) (net.Listener, error) {
-	if s.opts.mcpListener != nil {
-		ln, err := newLifetimeListener("mcp", s.opts.mcpListener)
-		if err != nil {
-			return nil, err
-		}
-		return ln, nil
-	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, &mcpapi.StartError{Addr: addr, Err: err}
-	}
-	return ln, nil
-}
-
-// openMCP lets the MCP server startMCP started accept calls, once every
-// transport started before it in Server.start is serving.
-func (s *Server) openMCP() {
-	if s.mcpGate != nil {
-		s.mcpGate.open()
-	}
-	s.logger.Info("MCP server started", "addr", s.mcpSrv.Addr())
 }
 
 // stopREST stops the REST server if it was started.
@@ -3693,29 +3712,36 @@ func (s *Server) stopUnix() {
 	}
 }
 
-// stopMCP stops the MCP server if it was started, and closes the listener
-// startMCP gated before it returns: the server's Shutdown releases only a
-// listener its serve goroutine has already taken, so a rollback right after
-// startMCP would otherwise leave the port bound until that goroutine runs.
+// errMCPServing is why startMCP refuses a Start while an MCP server an
+// earlier Start of this Server bound still serves (#2640 review).
+var errMCPServing = errors.New("an MCP server an earlier Start of this server bound is still serving")
+
+// stopMCP stops the MCP server if it was started.
 func (s *Server) stopMCP() {
-	if s.mcpSrv != nil {
-		s.mcpSrv.Stop()
-	}
-	if s.mcpGate != nil {
-		_ = s.mcpGate.Close()
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	// The stopped server is no longer published: MCPAddr reports no address
+	// once its listener is closed (#2632).
+	if srv := s.mcpSrv.Swap(nil); srv != nil {
+		srv.Stop()
+		s.noteClosedMCPListener(srv)
 	}
 }
 
-// stopTransports stops every transport Server.start may have started, in the
-// reverse of their start order: the rollback of a start a panic interrupts.
-func (s *Server) stopTransports() {
-	s.stopPgSQL()
-	s.stopMySQL()
-	s.stopMCP()
-	s.stopUnix()
-	s.stopQUIC()
-	s.stopGRPC()
-	s.stopREST()
+// rollbackMCP stops srv, the MCP server one Start bound, when a later step of
+// that Start fails; MCPAddr then reports no address (#2632). srv is nil when
+// that Start enabled no MCP, and no longer published when a Stop already
+// stopped it; either way there is nothing to stop.
+func (s *Server) rollbackMCP(srv *mcpapi.Server) {
+	if srv == nil {
+		return
+	}
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if s.mcpSrv.CompareAndSwap(srv, nil) {
+		srv.Stop()
+		s.noteClosedMCPListener(srv)
+	}
 }
 
 // MySQLAddr returns the MySQL server's listener address, or empty string
