@@ -21,12 +21,12 @@ import (
 	"strings"
 	"testing"
 
+	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
-
-	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // TestIndexPage_MVCCSurvivorOfOverlappingDropAfterRestart: the mark that
