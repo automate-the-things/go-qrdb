@@ -144,3 +144,19 @@ func TestStart_MCPSOGateRefusalReleasesThePort(t *testing.T) {
 	}
 	requirePortFree(t, addr, "MCP after its SO gate refused the start")
 }
+
+// TestStopMCP_ReleasesThePortAtOnce: stopMCP, the rollback of a boot a later
+// transport fails, releases the MCP port before it returns, even when the
+// server's serve goroutine has not yet taken the listener (#2636).
+func TestStopMCP_ReleasesThePortAtOnce(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+			WithCeremonyCA(testServerCA))
+		if err := srv.startMCP(); err != nil {
+			t.Fatalf("startMCP: %v", err)
+		}
+		addr := srv.MCPAddr()
+		srv.stopMCP()
+		requirePortFree(t, addr, "MCP after stopMCP (iteration "+strconv.Itoa(i)+")")
+	}
+}

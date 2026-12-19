@@ -3671,6 +3671,9 @@ func (s *Server) stopMCP() {
 	if s.mcpSrv != nil {
 		s.mcpSrv.Stop()
 	}
+	if s.mcpGate != nil {
+		_ = s.mcpGate.Close()
+	}
 }
 
 // MySQLAddr returns the MySQL server's listener address, or empty string
