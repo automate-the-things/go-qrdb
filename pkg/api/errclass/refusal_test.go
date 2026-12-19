@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -330,7 +331,7 @@ func TestRefusal_barrierKeyOutcomes(t *testing.T) {
 			if !ok || reason != tc.reason {
 				t.Fatalf("Refusal() = %q, %v; want %q, true", reason, ok, tc.reason)
 			}
-			if want := transport.BarrierKeyMetadata("b1"); !reflect.DeepEqual(md, want) {
+			if want := barrierkeywire.Metadata("b1"); !reflect.DeepEqual(md, want) {
 				t.Fatalf("metadata = %v, want %v (the barrier alone)", md, want)
 			}
 			rebuilt := transport.RefusalError(reason, md)

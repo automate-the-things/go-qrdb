@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -118,7 +119,7 @@ func TestRefusal_KeyOutcomeEncodesNothingOfItsCause(t *testing.T) {
 	if !ok || reason != transport.ReasonBarrierKeyUnavailable {
 		t.Fatalf("Refusal reason = %q, %v; want %q", reason, ok, transport.ReasonBarrierKeyUnavailable)
 	}
-	if want := transport.BarrierKeyMetadata("tenant/t"); !reflect.DeepEqual(md, want) {
+	if want := barrierkeywire.Metadata("tenant/t"); !reflect.DeepEqual(md, want) {
 		t.Fatalf("Refusal metadata = %v, want %v", md, want)
 	}
 	if d, ok := errclass.RetryAfter(err); ok {

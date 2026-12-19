@@ -17,6 +17,7 @@ package errclass
 import (
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -248,11 +249,11 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 	switch Classify(err) {
 	case PermissionDenied:
 		if e, ok := errors.AsType[*seal.BarrierKeyRefusedError](err); ok {
-			return transport.ReasonBarrierKeyRefused, transport.BarrierKeyMetadata(e.Barrier), true
+			return transport.ReasonBarrierKeyRefused, barrierkeywire.Metadata(e.Barrier), true
 		}
 	case Unavailable:
 		if e, ok := errors.AsType[*seal.BarrierKeyUnavailableError](err); ok {
-			return transport.ReasonBarrierKeyUnavailable, transport.BarrierKeyMetadata(e.Barrier), true
+			return transport.ReasonBarrierKeyUnavailable, barrierkeywire.Metadata(e.Barrier), true
 		}
 	}
 	return "", nil, false
