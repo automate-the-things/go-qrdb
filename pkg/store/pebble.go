@@ -20,7 +20,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -2772,9 +2771,9 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// records earlier entries of the same Update staged count as they do on
 	// a member that applied them in their own Update -- already hold two
 	// equal values in its scope. The check runs before anything is staged
-	// or closed, so the refusal leaves the existing index's definition and
-	// catalog record as they were (go-qrdb#2675, go-qrdb#2676). A revised
-	// create without the flag applies the rules of the release before it:
+	// or closed, and stages nothing itself, so the refusal leaves the
+	// existing index's definition, entries and catalog record as they were
+	// (go-qrdb#2675, go-qrdb#2676). A revised create without the flag applies the rules of the release before it:
 	// no refusal, and its backfill skips a violating entry.
 	ordered := revised && pebbleOrderedCreate(batch, opts)
 	if ordered && opts.Unique && opts.UniqueStrict {
@@ -2783,11 +2782,6 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			return sm.Result{}, nil, err
 		}
 		if conflict {
-			if exists {
-				if err := s.rebuildRefusedPrior(batch, name, existing); err != nil {
-					return sm.Result{}, nil, err
-				}
-			}
 			return sm.Result{Data: indexdef.UniqueConflict(name)}, nil, nil
 		}
 	}
@@ -3175,41 +3169,6 @@ func (s *PebbleStateMachine) restorePriorIndex(name string, prior *priorIndex) {
 	if prior.keyOrderRecord {
 		s.indexKeyOrderRecord[name] = true
 	}
-}
-
-// rebuildRefusedPrior rebuilds, from the apply batch, the entries of the
-// index existing that a refused strict unique create (UniqueStrict) leaves
-// under name, when it stores its text entries at an older encoding than
-// index.TextEncodingVersion, under its own definition. Such an index was
-// built by a create that read committed storage, so its entries depend on
-// how the log was grouped into Updates: a raw create in the Update that
-// staged the records misses them, one in a later Update indexes them. The
-// revised rebuild the refusal replaces cleared and backfilled it from the
-// batch, so every replica held the same entries; the refusal does the same
-// under the index's own definition, so replicas that grouped the log
-// differently still agree (docs/SPEC.md index-key-order). The rebuild is
-// staged in the batch: the index is bound to it, so a failed Update leaves
-// committed storage as it was (unbindIndexes). An ordered index -- built
-// from the batch by a key-order create -- is left as it is.
-func (s *PebbleStateMachine) rebuildRefusedPrior(batch *pebble.Batch, name string, existing index.Index) error {
-	if batch == nil || index.TextEncodingOf(existing) == index.TextEncodingVersion {
-		return nil
-	}
-	live := existing
-	if _, bound := s.batchBound[name]; !bound {
-		b, ok := indexbatch.Bind(existing, batch)
-		if !ok {
-			return &indexBindError{Name: name}
-		}
-		s.bindIndex(name, b, existing, false)
-		s.indexes[name] = b
-		live = b
-	}
-	if err := live.Clear(); err != nil {
-		return fmt.Errorf("pebble: clear index %q for a refused unique create: %w", name, err)
-	}
-	s.backfillIndex(batch, live, s.indexFields[name], s.indexScopes[name])
-	return nil
 }
 
 // deleteCatalogRecord removes the index-catalog record of the index named
