@@ -78,53 +78,31 @@ nothing, as the `credentials` row of [SPEC.md](../SPEC.md) requires, because a
 member that does not read the sealed format does not read lifecycle metadata
 either.
 
-Known gap against that requirement, tracked in #2756: the code checks the
-gate only in `mutateMeta` (`pkg/credentials/softdelete.go:152`), and three
-paths reach the store's one-time migration before it, so a refused call can
-write, or fail with another error, before the gate is consulted:
+Each of the four runs `lifecycleOnly` (`pkg/credentials/softdelete.go`)
+first, which checks, in this order, the strategy (`ErrStrategyNotSupported`
+under any strategy but `barrier`), the gate (`*LifecycleInactiveError`), the
+name, and for `SetCredentialMetadata` the metadata (`ErrInvalidMetadata`:
+too many entries, an empty or over-long key, an over-long value), and only
+then the store's one-time migration (`ensureMigrated`,
+`pkg/credentials/migrate.go`). A call any of these checks refuses returns
+that check's error and writes nothing, also on a store whose migration is
+pending: no layout move or legacy entry is written
+(`TestLifecycle_GateInactiveOnUnmigratedStoreWritesNothing`,
+`TestLifecycle_InvalidMetadataRefusedByStrategyAndGateFirst`,
+`TestLifecycle_StrategyCheckedBeforeGate`). Once the checks pass, a
+migration that fails returns its own error, an `*OperationError` with
+`Op: "migrate"`. These operations, and `DescribeCredential`, require the
+`barrier` strategy; under `manual` they return `ErrStrategyNotSupported`.
 
-- `barrierOnly` (`pkg/credentials/softdelete.go:126`), the preamble of all four
-  operations, calls `ensureMigrated` (`pkg/credentials/migrate.go:305`), which
-  runs a pending layout move (`ensureLayoutMoved`, `migrate.go:324`) and, under
-  the `barrier` strategy, the move of legacy entries (`migrateLocked`,
-  `migrate.go:344`). On a store whose migration is pending, a refused call
-  writes the migration's records before it returns `ErrLifecycleInactive`.
-- Tenant resolution: every call on the service layer first resolves the
-  tenant's credential service (`store`, `pkg/service/credential_service.go:220`,
-  through `TenantStore`, `pkg/credentials/tenant_store.go:106`), and
-  `ForTenant` (`pkg/credentials/service.go:294`) runs `MigrateLegacy`
-  (`service.go:319`, `migrate.go:265`) on a barrier not yet migrated, before
-  the derived service has served any operation. A tenant call refused by the
-  gate therefore writes that tenant's migration first.
-- A migration that fails returns its own error, not `ErrLifecycleInactive`:
-  `ensureMigrated` returns an `*OperationError` with `Op: "migrate"`
-  (`migrate.go:309`, `migrate.go:333`,
-  `migrate.go:348`) or the layout move's error
-  (`migrate.go:325`), and `ForTenant` returns `MigrateLegacy`'s error
-  (`service.go:320`), for example `seal.ErrSealed` on a sealed tenant barrier.
-  `barrierOnly` likewise returns a name-validation error or
-  `ErrStrategyNotSupported` (`softdelete.go:130`, `softdelete.go:134`) before
-  the gate.
-
-These are defects against the `credentials` row of SPEC.md,
-not intended behaviour. `TestLifecycle_GateInactiveRefusesEveryMutation`
-(`pkg/credentials/softdelete_test.go:373`) migrates the store before it turns
-the gate off, so it covers only an already migrated store.
-These operations, and `DescribeCredential`, also require the `barrier` strategy;
-under `manual` they return `ErrStrategyNotSupported`.
-
-A further defect against the same row, tracked in #2758: the current code
-validates the metadata of `SetCredentialMetadata` (`validateMetadata`,
-`softdelete.go:328`) before it consults the strategy or the gate, so invalid
-metadata (too many entries, an empty or over-long key, an over-long value)
-returns `ErrInvalidMetadata` under `manual` and while the gate is inactive,
-where the row requires `ErrStrategyNotSupported` and `ErrLifecycleInactive`.
-Such a call writes nothing in the credential service, also on a store whose
-migration is pending (`TestLifecycle_InvalidMetadataWritesNothing`,
-`TestLifecycle_InvalidMetadataOnUnmigratedStoreWritesNothing`). On the service
-layer, tenant store resolution runs before that validation (above): an
-unknown tenant fails first, with `*NoTenantCredentialStoreError`, and a tenant
-whose barrier is not yet migrated has its migration written first.
+Known gap, tracked in #2756: on the service layer every call first resolves
+the tenant's credential service (`store`, `pkg/service/credential_service.go`,
+through `TenantStore`, `pkg/credentials/tenant_store.go`), and `ForTenant`
+(`pkg/credentials/service.go`) runs `MigrateLegacy` on a tenant barrier not
+yet migrated before the derived service serves any operation. A tenant call
+the gate refuses therefore writes that tenant's migration first, an unknown
+tenant fails first with `*NoTenantCredentialStoreError`, and a migration
+that fails there returns its own error (for example `seal.ErrSealed` on a
+sealed tenant barrier) before the gate is consulted.
 
 Its
 `CredentialRotateDue(ctx, now)` carries out every due policy in the system
