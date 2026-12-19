@@ -130,10 +130,12 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -220,15 +222,49 @@ func WithPeerAttestationGate(gate *middleware.PeerAttestationGate) NodeOption {
 	return func(o *nodeOptions) { o.peerAttestation = gate }
 }
 
+// WithJoinAttestation makes the node's feature gate admit a replica to any
+// of its Raft groups only on a node with fresh, passing attestation (SPEC row
+// ephemeral-replica-join): every path that adds a replica asks the gate
+// first, and a refusal (joinattest.ErrRefused) adds nothing. qrdb owns only
+// this seam; the verifier is go-xkms's. Build the gate with joinattest.New
+// (sdk.NewJoinAttestationGate). A node with no Raft transport adds no
+// replica of another node and asks nothing.
+func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
+	return func(o *nodeOptions) { o.joinAttestation = gate }
+}
+
 // WithRateLimitPolicies installs the single-source per-permission request
 // throttling policies (go-qrdb#398) onto the node's auth middleware,
 // enforced on every network transport's authorize path
 // (middleware.AuthMiddleware.authorize). Nil -- the default -- declares no
 // policies, and the middleware enforces nothing. See WithRateLimiter for the
 // enforcement engine a non-nil Registry runs against.
+//
+// A rule may also name one module method (Registry.RegisterMethod), in a
+// bucket of its own; a call must then pass both the method's rule and its
+// permission's. The node refuses to start on a method rule that names a
+// method no module serves (*UnknownMethodError) or a built-in operation
+// (*BuiltinMethodRuleError, which names the permission to rule on instead),
+// and on a method rule while an enabled listener does not yet enforce method
+// rules (*UnenforcedMethodRuleError). The method rules are fixed when the
+// node starts: a RegisterMethod on policies after Start panics.
 func WithRateLimitPolicies(policies *ratelimit.Registry) NodeOption {
 	return func(o *nodeOptions) { o.rateLimitPolicies = policies }
 }
+
+// UnknownMethodError is the node's refusal to start on a rate-limit rule
+// that names a method no module serves (WithRateLimitPolicies).
+type UnknownMethodError = ratelimit.UnknownMethodError
+
+// BuiltinMethodRuleError is the node's refusal to start on a rate-limit rule
+// that names a built-in operation's method; it names the permission a rule
+// for that operation takes (WithRateLimitPolicies).
+type BuiltinMethodRuleError = ratelimit.BuiltinMethodRuleError
+
+// UnenforcedMethodRuleError is the node's refusal to start on a rate-limit
+// rule naming a method while an enabled listener does not enforce method
+// rules; it names the listener (WithRateLimitPolicies).
+type UnenforcedMethodRuleError = ratelimit.UnenforcedMethodRuleError
 
 // WithRateLimiter overrides the enforcement engine WithRateLimitPolicies
 // runs against. Nil, with WithRateLimitPolicies set, constructs the built-in
@@ -405,6 +441,33 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 	return func(o *nodeOptions) { o.holderActLimiter = l }
 }
 
+// WithNodeAttributeSource installs the composer's source of attested node
+// attributes (go-xkms), which a tenant's selector placement policy matches
+// and its spread keys name (row serving-set-placement). Equivalent to
+// server.WithNodeAttributeSource. Without it every node is refused for a
+// tenant whose policy has a selector: go-qrdb appraises nothing.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
+	return func(o *nodeOptions) { o.nodeAttributeSource = src }
+}
+
+// WithNodeAdmission installs the composer's per-tenant node appraisal
+// (go-xkms): when set it answers for every tenant group, and a tenant whose
+// placement policy requires attestation is served by no node without it.
+// Equivalent to server.WithNodeAdmission.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
+	return func(o *nodeOptions) { o.nodeAdmission = a }
+}
+
 // mergeSeamOptions folds the node-level composition seams into the server
 // options, so the one funnel that reads them (server.ResolveCryptoOptions)
 // sees a single source of truth. Server options the caller passed explicitly
@@ -419,6 +482,8 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
 		server.WithRegistrationGate(n.registrationGate),
 		server.WithHolderActLimiter(n.holderActLimiter),
+		server.WithNodeAttributeSource(n.nodeAttributeSource),
+		server.WithNodeAdmission(n.nodeAdmission),
 		server.WithCertKeyProviderFactory(n.certKeyProviderFactory),
 	}
 	// The cert provider only when the composer set one. These options reach
@@ -583,6 +648,8 @@ type nodeOptions struct {
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	nodeAttributeSource     placementpolicy.NodeAttributeSource
+	nodeAdmission           placementpolicy.NodeAdmission
 	certKeyProviderFactory  cakey.ProviderFactory
 	certProvider            cert.CertProvider
 
@@ -638,6 +705,10 @@ type nodeOptions struct {
 	// peerAttestation is the attested-caller gate installed on every network
 	// transport's auth middleware. See WithPeerAttestationGate.
 	peerAttestation *middleware.PeerAttestationGate
+
+	// joinAttestation is the fresh-attestation check the feature gate runs
+	// before admitting a replica. See WithJoinAttestation.
+	joinAttestation *joinattest.Gate
 
 	// rateLimitPolicies and rateLimiter carry the embedder's request-
 	// throttling configuration into wiring.AuthMiddlewareConfig. See
@@ -1498,6 +1569,10 @@ type Node struct {
 	// peerAttestation carries WithPeerAttestationGate from the node
 	// constructor to wireClientAndServer.
 	peerAttestation *middleware.PeerAttestationGate
+
+	// joinAttestation carries WithJoinAttestation from the node constructor
+	// to the feature gate (raftbackend.NewFeatureGate).
+	joinAttestation *joinattest.Gate
 
 	// trustPool is the dynamic client-auth trust pool (pkg/clienttrust)
 	// wireClientAndServer builds, exactly once, and wires onto BOTH the
@@ -2698,7 +2773,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir)
+	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir, n.joinAttestation)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -3556,6 +3631,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		extraAuthenticators:       nOpts.extraAuthenticators,
 		authorizerWrapper:         nOpts.authorizerWrapper,
 		peerAttestation:           nOpts.peerAttestation,
+		joinAttestation:           nOpts.joinAttestation,
 		rateLimitPolicies:         nOpts.rateLimitPolicies,
 		rateLimiter:               nOpts.rateLimiter,
 		clusterCAKeyProvider:      nOpts.clusterCAKeyProvider,
@@ -3820,6 +3896,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		extraAuthenticators:       nOpts.extraAuthenticators,
 		authorizerWrapper:         nOpts.authorizerWrapper,
 		peerAttestation:           nOpts.peerAttestation,
+		joinAttestation:           nOpts.joinAttestation,
 		rateLimitPolicies:         nOpts.rateLimitPolicies,
 		rateLimiter:               nOpts.rateLimiter,
 		clusterCAKeyProvider:      nOpts.clusterCAKeyProvider,
@@ -3930,7 +4007,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir)
+	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir, n.joinAttestation)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}

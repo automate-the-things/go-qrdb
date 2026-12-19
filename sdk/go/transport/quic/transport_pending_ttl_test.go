@@ -124,26 +124,70 @@ func TestE2E_CreateUser_DroppedPendingTTLUndone(t *testing.T) {
 	}
 }
 
-// TestE2E_CreateUser_CapabilityReadDeniedSends covers a caller holding
-// users:create but not admin:capabilities: the permission-denied status on
-// the report does not refuse the create; it is sent, and the post-response
-// check still undoes an account left without an expiry.
-func TestE2E_CreateUser_CapabilityReadDeniedSends(t *testing.T) {
+// TestE2E_CreateUser_ZeroPendingTTLOmitted: a TTL that parses to zero is no
+// expiry, like an omitted one, so the user.Create payload carries no
+// pendingTTL field at all (clause (5): an older server would drop it) and the
+// capability report is never read.
+func TestE2E_CreateUser_ZeroPendingTTLOmitted(t *testing.T) {
+	srv, tr := startE2EServer(t)
+	var mu sync.Mutex
+	var payloads []map[string]any
+	srv.SetResponder("user.Create", func(payload []byte) (uint16, []byte) {
+		var body map[string]any
+		_ = json.Unmarshal(payload, &body)
+		mu.Lock()
+		payloads = append(payloads, body)
+		mu.Unlock()
+		return wire.StatusOK, userJSON(&userWireResponse{ID: 1, Username: "zero", Lifecycle: "pending"})
+	})
+	srv.SetResponder("admin.Capabilities", func(_ []byte) (uint16, []byte) {
+		t.Error("the capability report was read for a zero TTL")
+		return wire.StatusError, nil
+	})
+
+	for _, ttl := range []string{"0s", "0h", "0"} {
+		if _, err := tr.CreateUser(context.Background(), &transport.CreateUserRequest{
+			WithoutEmailLoginKey: true, Username: "zero", Pending: true, PendingTTL: ttl,
+		}); err != nil {
+			t.Fatalf("CreateUser(pending_ttl=%q): %v", ttl, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(payloads) != 3 {
+		t.Fatalf("%d create(s) arrived; want 3", len(payloads))
+	}
+	for i, body := range payloads {
+		if v, ok := body["pendingTTL"]; ok {
+			t.Fatalf("create %d carried pendingTTL=%v on the wire; want the field absent", i, v)
+		}
+		if body["pending"] != true {
+			t.Fatalf("create %d lost pending: %v", i, body)
+		}
+	}
+}
+
+// TestE2E_CreateUser_CapabilityReadDeniedRefuses covers a caller refused the
+// report on its permissions (a server that predates the users:create grant
+// of admin:capabilities): the TTL is not confirmed, so the create is refused
+// with *CapabilityUnsupportedError before it is sent; no account is left
+// that a caller without users:delete could not undo.
+func TestE2E_CreateUser_CapabilityReadDeniedRefuses(t *testing.T) {
 	srv, tr := startE2EServer(t)
 	counts := droppingUsers(srv)
 	srv.SetResponder("admin.Capabilities", func(_ []byte) (uint16, []byte) {
 		return wire.StatusPermissionDenied, []byte("permission denied")
 	})
 
-	_, err := tr.CreateUser(context.Background(), &transport.CreateUserRequest{
+	u, err := tr.CreateUser(context.Background(), &transport.CreateUserRequest{
 		WithoutEmailLoginKey: true, Username: "ttl", Pending: true, PendingTTL: "24h",
 	})
 	var unsupported *transport.CapabilityUnsupportedError
-	if !errors.As(err, &unsupported) {
-		t.Fatalf("CreateUser(pending_ttl=24h) with the report denied = %v; want the post-response CapabilityUnsupportedError", err)
+	if !errors.As(err, &unsupported) || u != nil {
+		t.Fatalf("CreateUser(pending_ttl=24h) with the report denied = %+v, %v; want CapabilityUnsupportedError", u, err)
 	}
-	if creates, live := counts(); creates != 1 || live != 0 {
-		t.Fatalf("creates=%d live=%d; want the create sent and undone", creates, live)
+	if creates, _ := counts(); creates != 0 {
+		t.Fatalf("%d create(s) sent; want 0: an unconfirmed TTL must not be sent", creates)
 	}
 }
 

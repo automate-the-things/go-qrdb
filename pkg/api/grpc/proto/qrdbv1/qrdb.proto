@@ -6771,6 +6771,22 @@ message TenantBarrierStatusResponse {
     // nodes are the nodes serving the barrier, each with its own key, for a
     // client fanning a barrier init out to every one.
     repeated TenantBarrierNode nodes = 10;
+    // key_provider is the outcome of the answering node's last request to the
+    // barrier key provider, for a barrier whose owner named a key reference.
+    // Absent for any other barrier, and until the node has asked.
+    TenantBarrierKeyProvider key_provider = 11;
+}
+
+// TenantBarrierKeyProvider is how a node's last request to the barrier key
+// provider ended. It never carries the reason a provider gives for a refusal.
+message TenantBarrierKeyProvider {
+    // outcome is "released", "refused" or "unavailable".
+    string outcome      = 1;
+    // custody is who can release the key ("owner", "platform") as the
+    // provider declared at its last release; empty until a release.
+    string custody      = 2;
+    // attempted_at is when the request was made, RFC3339 in UTC.
+    string attempted_at = 3;
 }
 
 // TenantBarrierNode is one node serving a tenant barrier: its Raft address
