@@ -123,7 +123,7 @@ func TestCompareSameTypeKeys(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := compareSameTypeKeys(reflect.ValueOf(tc.a), reflect.ValueOf(tc.b)); got != tc.want {
+			if got := compareSameTypeKeys(reflect.ValueOf(tc.a), reflect.ValueOf(tc.b), 0); got != tc.want {
 				t.Fatalf("compareSameTypeKeys(%v, %v) = %d, want %d", tc.a, tc.b, got, tc.want)
 			}
 		})
@@ -153,7 +153,7 @@ func TestCompareSameTypeKeys_IdentityKinds(t *testing.T) {
 		t.Fatalf("compareMapKeys(p1, p1) = %d, want 0", got)
 	}
 	c1, c2 := make(chan int), make(chan int)
-	if got := compareSameTypeKeys(reflect.ValueOf(c1), reflect.ValueOf(c2)); got == 0 {
+	if got := compareSameTypeKeys(reflect.ValueOf(c1), reflect.ValueOf(c2), 0); got == 0 {
 		t.Fatal("two distinct channels compare equal")
 	}
 }
@@ -181,12 +181,55 @@ func TestCompareMapEntries_IndistinguishableKeysOrderByValue(t *testing.T) {
 }
 
 // TestCompareMapKeys_SameNameDistinctTypes pins that keys of two distinct types
-// sharing a package path and name compare equal rather than panic.
+// sharing a package path and name are told apart by type identity: they never
+// compare equal, and the order between them is consistent both ways.
 func TestCompareMapKeys_SameNameDistinctTypes(t *testing.T) {
 	a := func() any { type local struct{ A int }; return local{1} }()
 	b := func() any { type local struct{ B string }; return local{"x"} }()
-	if got := compareMapKeys(ifaceValue(a), ifaceValue(b)); got != 0 {
-		t.Fatalf("compareMapKeys = %d, want 0", got)
+	ab := compareMapKeys(ifaceValue(a), ifaceValue(b))
+	if ab == 0 {
+		t.Fatal("compareMapKeys = 0, want the distinct types told apart")
+	}
+	if ba := compareMapKeys(ifaceValue(b), ifaceValue(a)); ba != -ab {
+		t.Fatalf("compareMapKeys(b, a) = %d, want %d", ba, -ab)
+	}
+	if got := compareMapKeys(ifaceValue(a), ifaceValue(a)); got != 0 {
+		t.Fatalf("compareMapKeys(a, a) = %d, want 0", got)
+	}
+}
+
+// TestCompareMapEntries_SameNameDistinctKeyTypesIgnoreValues pins that entries
+// whose keys are of distinct same-named types are ordered by the key types
+// alone: swapping their values does not move them.
+func TestCompareMapEntries_SameNameDistinctKeyTypesIgnoreValues(t *testing.T) {
+	ka := ifaceValue(func() any { type local struct{ A int }; return local{1} }())
+	kb := ifaceValue(func() any { type local struct{ B string }; return local{"x"} }())
+	before := compareMapEntries(mapEntry{key: ka, val: reflect.ValueOf("z")}, mapEntry{key: kb, val: reflect.ValueOf("a")})
+	after := compareMapEntries(mapEntry{key: ka, val: reflect.ValueOf("a")}, mapEntry{key: kb, val: reflect.ValueOf("z")})
+	if before == 0 || before != after {
+		t.Fatalf("order = %d with one pair of values and %d with them swapped, want one nonzero order", before, after)
+	}
+}
+
+type tiedHolder struct{ S string }
+
+// TestCompareMapEntries_TiedKeysIgnoreWhatResolutionChanges pins that entries
+// under indistinguishable keys are ordered by what the entries themselves
+// hold, not by what their values point at: resolution fills pointees in, so
+// rewriting them must not reorder the entries.
+func TestCompareMapEntries_TiedKeysIgnoreWhatResolutionChanges(t *testing.T) {
+	nan := reflect.ValueOf(math.NaN())
+	pa, pb := &tiedHolder{S: "z"}, &tiedHolder{S: "a"}
+	a := mapEntry{key: nan, val: reflect.ValueOf(pa)}
+	b := mapEntry{key: nan, val: reflect.ValueOf(pb)}
+	before := compareMapEntries(a, b)
+	pa.S, pb.S = "a", "z"
+	after := compareMapEntries(a, b)
+	if before == 0 || before != after {
+		t.Fatalf("order = %d before the pointees changed and %d after, want one nonzero order", before, after)
+	}
+	if got := compareMapEntries(b, a); got != -after {
+		t.Fatalf("compareMapEntries(b, a) = %d, want %d", got, -after)
 	}
 }
 

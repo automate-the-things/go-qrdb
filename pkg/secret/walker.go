@@ -193,19 +193,19 @@ func sortedMapEntries(v reflect.Value) []mapEntry {
 }
 
 // compareMapEntries orders two entries of one map by their keys. Keys that
-// compare equal are ones no comparison can tell apart, such as two NaNs with
-// the same bits, which a map holds as distinct entries; those entries are
-// ordered by their values' "%#v" form instead, so entries whose values differ
-// keep their positions from walk to walk, and entries left equal hold values
-// that read alike and so report alike in either order.
+// compare equal are ones no comparison can tell apart, NaNs with the same bits,
+// which a map holds as distinct entries; those entries are ordered by their
+// values, compared the same shallow way as keys (see compareShallow). Such an
+// entry is never written back (its key cannot find it again), and the shallow
+// comparison never follows a pointer, a slice, a map or any other reference
+// into what resolution fills in, so the order it gives is the same before and
+// after a walk. It never formats a value either, so a value that reaches
+// itself (a map holding itself) cannot recurse past the walk's depth guard.
 func compareMapEntries(a, b mapEntry) int {
 	if c := compareMapKeys(a.key, b.key); c != 0 {
 		return c
 	}
-	if !a.val.CanInterface() || !b.val.CanInterface() {
-		return 0
-	}
-	return strings.Compare(fmt.Sprintf("%#v", a.val.Interface()), fmt.Sprintf("%#v", b.val.Interface()))
+	return compareShallow(a.val, b.val, 0)
 }
 
 // mapKeyIsReflexive reports whether map key k equals itself, so the entry can
@@ -237,21 +237,55 @@ func mapKeyIsReflexive(k reflect.Value) bool {
 }
 
 // compareMapKeys orders two keys of one map: first by the key's dynamic type
-// (its package path and name), then by compareSameTypeKeys. It never formats a
-// key, so two distinct keys that format alike (the int 1 and the string "1" of
-// a map[any], or two pointers to equal structs) still compare unequal. Only
-// keys no comparison can tell apart compare equal: NaNs with the same bits
-// (see sortedMapEntries), and keys of two distinct types that share a package
-// path and name, such as types declared inside two functions.
+// (see compareTypes), then by compareSameTypeKeys. It never formats a key, so
+// two distinct keys that format alike (the int 1 and the string "1" of a
+// map[any], or two pointers to equal structs) still compare unequal. Only keys
+// no comparison can tell apart compare equal: NaNs with the same bits (see
+// sortedMapEntries).
 func compareMapKeys(a, b reflect.Value) int {
+	return compareShallow(a, b, 0)
+}
+
+// compareShallow orders two values of one static type by their dynamic type
+// and then by compareSameTypeKeys. depth counts the interfaces descended
+// through; past maxWalkDepth the values are left equal, which truncates the
+// comparison without making it inconsistent.
+func compareShallow(a, b reflect.Value, depth int) int {
+	if depth > maxWalkDepth {
+		return 0
+	}
 	a, b = dynamicMapKey(a), dynamicMapKey(b)
+	if c := compareTypes(a, b); c != 0 {
+		return c
+	}
+	if !a.IsValid() {
+		return 0 // both are the nil interface
+	}
+	return compareSameTypeKeys(a, b, depth)
+}
+
+// compareTypes orders the dynamic types of a and b: by package path and name
+// first, then, for two distinct types that share both (types declared inside
+// two functions), by the address of their type descriptors. A descriptor never
+// moves, so that is one total order on type identity for the life of the
+// process, and every comparison of values below it is between values of one
+// type.
+func compareTypes(a, b reflect.Value) int {
 	if c := strings.Compare(mapKeyTypeName(a), mapKeyTypeName(b)); c != 0 {
 		return c
 	}
-	if !a.IsValid() || a.Type() != b.Type() {
-		return 0 // both are the nil interface, or the types cannot be told apart
+	if !a.IsValid() || !b.IsValid() {
+		return 0
 	}
-	return compareSameTypeKeys(a, b)
+	return cmp.Compare(typeIdentity(a.Type()), typeIdentity(b.Type()))
+}
+
+// typeIdentity returns the address of t's type descriptor.
+func typeIdentity(t reflect.Type) uintptr {
+	if rv := reflect.ValueOf(t); rv.Kind() == reflect.Pointer {
+		return rv.Pointer()
+	}
+	return 0
 }
 
 // dynamicMapKey returns the value an interface-typed key holds, or the invalid
@@ -275,13 +309,13 @@ func mapKeyTypeName(k reflect.Value) string {
 	return k.Type().PkgPath() + " " + k.Type().String()
 }
 
-// compareSameTypeKeys compares two keys of the same dynamic type by value.
-// compareSameTypeKeys compares two keys of the same type by value: numbers
-// numerically, strings and booleans by value, pointers, channels and unsafe
-// pointers by the address they hold, interfaces by compareMapKeys, and structs
-// and arrays field by field and element by element, unexported fields
-// included. Those are all the kinds a map key can have.
-func compareSameTypeKeys(a, b reflect.Value) int {
+// compareSameTypeKeys compares two values of the same type by their own bits,
+// never by what they refer to: numbers numerically, strings and booleans by
+// value, pointers, channels, unsafe pointers, maps and functions by the address
+// they hold, slices by their data address, length and capacity, interfaces by
+// compareShallow, and structs and arrays field by field and element by
+// element, unexported fields included. Key kinds are a subset of these.
+func compareSameTypeKeys(a, b reflect.Value, depth int) int {
 	switch a.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return cmp.Compare(a.Int(), b.Int())
@@ -304,19 +338,27 @@ func compareSameTypeKeys(a, b reflect.Value) int {
 			return -1
 		}
 		return 1
-	case reflect.Pointer, reflect.Chan, reflect.UnsafePointer:
+	case reflect.Pointer, reflect.Chan, reflect.UnsafePointer, reflect.Map, reflect.Func:
 		return cmp.Compare(a.Pointer(), b.Pointer())
+	case reflect.Slice:
+		if c := cmp.Compare(a.Pointer(), b.Pointer()); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Len(), b.Len()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Cap(), b.Cap())
 	case reflect.Interface:
-		return compareMapKeys(a, b)
+		return compareShallow(a, b, depth+1)
 	case reflect.Struct:
 		for i := 0; i < a.NumField(); i++ {
-			if c := compareSameTypeKeys(a.Field(i), b.Field(i)); c != 0 {
+			if c := compareSameTypeKeys(a.Field(i), b.Field(i), depth); c != 0 {
 				return c
 			}
 		}
 	case reflect.Array:
 		for i := 0; i < a.Len(); i++ {
-			if c := compareSameTypeKeys(a.Index(i), b.Index(i)); c != 0 {
+			if c := compareSameTypeKeys(a.Index(i), b.Index(i), depth); c != 0 {
 				return c
 			}
 		}
@@ -626,6 +668,12 @@ func (p *ConfigProcessor) holdsReference(raw string) bool {
 // recordUnwritableTarget reports a protected target the walk can reach but
 // cannot write to, so a fail-closed boot sees it instead of silently accepting
 // a config whose secret was never resolved.
+//
+// The target's existing enclave is destroyed first, as processSecretValue
+// does before it refills a target: the copy shares the enclave with the value
+// the walk cannot replace, so destroying it through the copy leaves nothing a
+// previous walk resolved usable there. A refresh that cannot write a target
+// fails, and a failed refresh never leaves the previous secret usable.
 func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path walkPath, result *ProcessResult) {
 	if !v.CanInterface() {
 		return
@@ -634,6 +682,7 @@ func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path walkPath,
 	if !ok {
 		return
 	}
+	sv.Clear()
 	err := &UnwritableTargetError{Path: path.full}
 	if !p.holdsReference(sv.Raw) {
 		recordProtectedAggregates(path, err, result)
