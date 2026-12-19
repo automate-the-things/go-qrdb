@@ -238,8 +238,28 @@ type ServerOption func(*Server)
 // the regular server (go-qrdb#693). ln must be a plain TCP listener: Start
 // wraps it in TLS. The server owns ln from Start on and closes it in Stop, or
 // in Start when it refuses to serve.
+//
+// When the listener already handed over holds listeners (pkg/server's start
+// gate, which holds every Accept until the node's other transports serve), a
+// later WithListener hands ln to it rather than replacing it, so that gate
+// covers whichever listener Start serves on.
 func WithListener(ln net.Listener) ServerOption {
-	return func(s *Server) { s.preboundListener = ln }
+	return func(s *Server) {
+		if h, ok := s.preboundListener.(listenerHolder); ok {
+			h.HoldListener(ln)
+			return
+		}
+		s.preboundListener = ln
+	}
+}
+
+// listenerHolder is a listener handed over through WithListener that takes a
+// listener a later WithListener supplies in place of the one it holds, rather
+// than being replaced by it. HoldListener owns ln from then on; a nil ln
+// changes nothing.
+type listenerHolder interface {
+	net.Listener
+	HoldListener(ln net.Listener)
 }
 
 // WithMaxBodyBytes bounds every authenticated request body this server
