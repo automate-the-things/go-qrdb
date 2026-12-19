@@ -262,3 +262,65 @@ type BackupClient interface {
 	// and comparing checksums.
 	VerifyBackup(ctx context.Context, id string) (*VerifyResult, error)
 }
+
+// TenantExportRequest names the tenant to export and the key that wraps
+// the bundle's data key. KeyRef is required: a tenant bundle is never
+// plaintext. KeyProviderID defaults to the software provider, where KeyRef
+// is a bare key file name inside the server's key directory.
+type TenantExportRequest struct {
+	TenantID      string `json:"tenant_id"`
+	KeyProviderID string `json:"key_provider_id,omitempty"`
+	KeyRef        string `json:"key_ref"`
+}
+
+// TenantExportResult carries the sealed bundle, signed by the exporting
+// deployment's tenant bundle signing key.
+type TenantExportResult struct {
+	BundleID  string   `json:"bundle_id"`
+	Databases []string `json:"databases"`
+	Bundle    []byte   `json:"bundle"`
+}
+
+// TenantImportRequest carries a bundle and the isolation rung ("prefix",
+// "barrier", "volume" or "raft") its tenant is created on.
+// DecryptionKeyRef overrides the key reference the bundle records.
+//
+// The imported tenant gets its first admin as a created one does: the
+// admin fields are CreateTenantRequest's, with the same meaning and the
+// same checks. AdminUsername is required. Nothing about the admin comes
+// from the bundle.
+type TenantImportRequest struct {
+	Bundle           []byte `json:"bundle"`
+	Isolation        string `json:"isolation"`
+	DecryptionKeyRef string `json:"decryption_key_ref,omitempty"`
+
+	// BarrierAutoUnseal and VolumePool are CreateTenantRequest's.
+	BarrierAutoUnseal bool   `json:"barrier_auto_unseal,omitempty"`
+	VolumePool        string `json:"volume_pool,omitempty"`
+	// AdminUsername, exactly one of AdminCSRPEM and AdminCertPEM,
+	// AdminChainPEM and TrustAnchorsPEM are CreateTenantRequest's.
+	AdminUsername   string `json:"admin_username"`
+	AdminCSRPEM     string `json:"admin_csr_pem,omitempty"`
+	AdminCertPEM    string `json:"admin_cert_pem,omitempty"`
+	AdminChainPEM   string `json:"admin_chain_pem,omitempty"`
+	TrustAnchorsPEM string `json:"trust_anchors_pem,omitempty"`
+}
+
+// TenantImportResult reports the imported tenant and its first admin, as
+// CreateTenantResponse reports a created one's.
+type TenantImportResult struct {
+	BundleID  string                 `json:"bundle_id"`
+	TenantID  string                 `json:"tenant_id"`
+	Isolation string                 `json:"isolation"`
+	Databases []string               `json:"databases"`
+	Admin     *TenantAdminCredential `json:"admin,omitempty"`
+}
+
+// TenantTransferClient moves a tenant between deployments: export seals
+// every database of one tenant into a signed bundle, import creates the
+// tenant on the chosen isolation rung of another deployment that trusts
+// the signer. A refused import leaves nothing behind.
+type TenantTransferClient interface {
+	ExportTenant(ctx context.Context, req *TenantExportRequest) (*TenantExportResult, error)
+	ImportTenant(ctx context.Context, req *TenantImportRequest) (*TenantImportResult, error)
+}

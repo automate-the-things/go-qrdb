@@ -119,6 +119,11 @@ type restServiceRegistry struct {
 	// event. nil when the server runs no auth middleware.
 	streamAdmitter service.StreamAdmitter
 
+	// logSvc is the node's verifiable-log service, which addresses a log
+	// by tenant and database in each request. nil when the node serves no
+	// verifiable logs.
+	logSvc service.LogService
+
 	// sqliteAdm gates the write that creates a SQLite VFS database and
 	// counts it in the tenant's sqlite_databases usage (row #926, o1; see
 	// withSQLiteAdmission). nil when the tenant service checks no
@@ -143,6 +148,12 @@ func withNodeRefusal(refusal func() error) RESTRegistryOption {
 // registry resolves re-runs before each event it forwards.
 func withStreamAdmitter(a service.StreamAdmitter) RESTRegistryOption {
 	return func(r *restServiceRegistry) { r.streamAdmitter = a }
+}
+
+// withLogService installs the node's verifiable-log service, which
+// LogService answers for every (tenant, database) scope.
+func withLogService(svc service.LogService) RESTRegistryOption {
+	return func(r *restServiceRegistry) { r.logSvc = svc }
 }
 
 // NewRESTServiceRegistry creates a rest.ServiceRegistry that resolves
@@ -1289,6 +1300,18 @@ func (r *restServiceRegistry) VectorService(tenantID, db string) (service.Vector
 		return nil, notImplemented("vector", "")
 	}
 	return svcs.Vector, nil
+}
+
+// LogService returns the verifiable-log service that holds the logs of
+// the given (tenant, db) scope: the node's one log service, which takes
+// the tenant and database in each request. A tenant export reads it to
+// refuse a database that holds logs. A node that serves no verifiable
+// logs answers not implemented.
+func (r *restServiceRegistry) LogService(_, _ string) (service.LogService, error) {
+	if r.logSvc == nil {
+		return nil, notImplemented("verifiable logs", "")
+	}
+	return r.logSvc, nil
 }
 
 // TransactionService returns the TransactionServicer for the given (tenant, db) scope.

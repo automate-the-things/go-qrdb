@@ -519,6 +519,19 @@ type Infra struct {
 	// KeyDir at all.
 	KeyDir string
 
+	// TenantBundleSigningKey names the key file, a bare file name inside
+	// KeyDir, holding this deployment's tenant bundle signing key
+	// (service.LoadTenantBundleSigning): every tenant export is signed
+	// with it. Empty refuses every tenant export
+	// (TenantExportSigningKeyRequiredError). The key never leaves this
+	// deployment; bundles carry only its public key.
+	TenantBundleSigningKey string
+
+	// TenantBundleTrust names the key files, bare file names inside
+	// KeyDir, holding the tenant bundle signers' public keys this
+	// deployment imports from. Empty refuses every tenant import.
+	TenantBundleTrust []string
+
 	// DEKKeyDir is KeyDir's counterpart for the tenant DEK keyring's own
 	// "software" provider instance (dek.WithKeyDir) -- a distinct
 	// directory from KeyDir because the keyring's key references default
@@ -1085,6 +1098,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		service.WithAuditLogger(infra.AuditLogger),
 		service.WithAuditFailurePolicy(infra.AuditFailurePolicy),
 	)
+	bundleSigner, bundleTrust, err := service.LoadTenantBundleSigning(infra.KeyDir, infra.TenantBundleSigningKey, infra.TenantBundleTrust)
+	if err != nil {
+		return nil, &BackupServiceError{Err: err}
+	}
+	backupOpts = append(backupOpts, service.WithTenantBundleSigning(bundleSigner, bundleTrust))
 	backupSvc, err := service.NewBackupService(service.NewHostShardSnapshotProvider(infra.Host), backupOpts...)
 	if err != nil {
 		return nil, &BackupServiceError{Err: err}
@@ -1785,6 +1803,27 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			log.Warn("barrier init: watcher not started; this node initializes no tenant barrier from its owner's statement",
 				slog.Any("error", err))
 		}
+	}
+
+	// Tenant export and import (BackupService.ExportTenantBundle /
+	// ImportTenantBundle) read and write through the node's database
+	// manager and tenant service; a node without a tenant service serves
+	// neither (TenantTransferNotConfiguredError). An import creates its
+	// tenant through the tenant-create service, read at each import, so the
+	// imported tenant gets its first admin as a created one does, and its
+	// databases through the database service, as created ones are. Each
+	// database is read and written through its data-plane view, which
+	// qrdbd installs once the server is built (service.SetTenantTransferViews).
+	if n.Tenant != nil {
+		store := service.NewTenantTransferStore(dbManager, n.Tenant,
+			service.WithTenantImportOnboarding(func() service.TenantOnboardingServicer { return n.TenantOnboarding }),
+			service.WithTenantDatabaseProvisioner(func() service.TenantDatabaseProvisioner {
+				if n.Database == nil {
+					return nil
+				}
+				return n.Database
+			}))
+		service.SetTenantTransferStore(n.Backup, store, store)
 	}
 
 	return n, nil

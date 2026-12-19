@@ -27,7 +27,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -435,6 +437,21 @@ type BackupService struct {
 	softwareProviderMu  sync.Mutex
 	softwareProvider    *keywrap.SoftwareProvider
 	softwareProviderErr error
+
+	// bundleSigner signs every tenant bundle ExportTenant writes, and
+	// bundleTrust holds the public keys ImportTenant accepts a bundle
+	// from (WithTenantBundleSigning).
+	bundleSigner *TenantBundleSigner
+	bundleTrust  [][]byte
+	// transfer is the tenant store ExportTenantBundle and
+	// ImportTenantBundle use (SetTenantTransferStore).
+	transfer tenantTransfer
+	// sessions are the chunked tenant transfers open on this node
+	// (tenant_transfer_session.go); transferMaxBytes overrides
+	// TenantTransferMaxBundleBytes and transferNow the clock (tests).
+	sessions         tenantTransferSessions
+	transferMaxBytes int64
+	transferNow      func() time.Time
 }
 
 // Compile-time interface assertion.
@@ -829,6 +846,30 @@ func writeLenPrefixed(buf *bytes.Buffer, data []byte) {
 	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(data)))
 	buf.Write(lenBuf[:])
 	buf.Write(data)
+}
+
+// maxLenPrefixedField is the largest field a 4-byte length prefix can
+// frame. A variable so a test can check the refusal without allocating
+// 4 GiB.
+var maxLenPrefixedField uint64 = math.MaxUint32
+
+// LenPrefixedFieldTooLargeError refuses a field a 4-byte length prefix
+// cannot frame.
+type LenPrefixedFieldTooLargeError struct {
+	Field string
+	Size  uint64
+}
+
+func (e *LenPrefixedFieldTooLargeError) Error() string {
+	return "service: " + e.Field + " is " + strconv.FormatUint(e.Size, 10) + " bytes, over the " + strconv.FormatUint(maxLenPrefixedField, 10) + "-byte field limit"
+}
+
+// lenPrefixedFits refuses data that writeLenPrefixed cannot frame.
+func lenPrefixedFits(field string, data []byte) error {
+	if n := uint64(len(data)); n > maxLenPrefixedField {
+		return &LenPrefixedFieldTooLargeError{Field: field, Size: n}
+	}
+	return nil
 }
 
 // newShardGCM constructs an AES-256-GCM cipher.AEAD over dek.
