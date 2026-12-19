@@ -17,8 +17,10 @@ package tenant
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-enclave"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -82,4 +84,72 @@ func TestTenantBarrierUnseal_KeyRefStrategyNeedsCredentialRefused(t *testing.T) 
 		t.Fatalf("unseal with a strategy that takes a credential = %v, want seal.ErrKeyRefNotHonored", err)
 	}
 	require.True(t, f.barrier(t).IsSealed())
+}
+
+// TestTenantBarrierSelfInit_OutageWrappingAlreadyInitializedIsAnOutage: a
+// released strategy whose init answers an outage wrapping
+// seal.ErrAlreadyInitialized is an outage, recorded as one, and the barrier
+// is not acknowledged as initialized.
+// sealFaultStrategy is a sealtest device strategy whose seal answers err.
+type sealFaultStrategy struct {
+	*sealtest.DeviceStrategy
+	err error
+}
+
+func (s *sealFaultStrategy) SealRootKey(context.Context, []byte, seal.Credentials) (*seal.SealedRootKey, error) {
+	return nil, s.err
+}
+
+func (s *sealFaultStrategy) SealRootKeyProtected(context.Context, enclave.ByteAccess, seal.Credentials) (*seal.SealedRootKey, error) {
+	return nil, s.err
+}
+
+func TestTenantBarrierSelfInit_OutageWrappingAlreadyInitializedIsAnOutage(t *testing.T) {
+	device, err := sealtest.NewDeviceStrategy(keyStatusStrategy)
+	require.NoError(t, err)
+	strategy := &sealFaultStrategy{DeviceStrategy: device,
+		err: &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: seal.ErrAlreadyInitialized}}
+	provider := &recordingKeyProvider{result: &seal.BarrierKeyStrategy{
+		Strategy: strategy, Credential: seal.CredentialNone, Custody: seal.CustodyOwner,
+	}}
+	book := &bookDouble{recorded: map[string]BarrierInitTerms{
+		"acme": {StrategyID: keyStatusStrategy, KeyRef: providerUnsealKeyRef, Epoch: 1},
+	}}
+	svc := newKeyProviderService(t, "acme", provider, WithNodeID("node-a"), WithBarrierInitBook(book))
+
+	err = svc.TenantBarrierSelfInit(context.Background(), "acme", keyStatusStrategy, providerUnsealKeyRef, 1)
+	require.ErrorIs(t, err, seal.ErrBarrierKeyUnavailable)
+	require.NotErrorIs(t, err, seal.ErrAlreadyInitialized, "the outage's cause stays on the node")
+	st, err := svc.TenantBarrierStatus(WithTenantID(context.Background(), "acme"), "acme")
+	require.NoError(t, err)
+	require.False(t, st.Initialized)
+	require.NotNil(t, st.KeyProvider)
+	require.Equal(t, string(seal.BarrierKeyUnavailable), st.KeyProvider.Outcome)
+}
+
+// TestTenantBarrierUnseal_RegisteredStrategyRefusalSanitized: a standalone
+// tenant initialized with an injected strategy, no statement and no key
+// reference unseals through its registered strategy; a refusal that strategy
+// answers reaches the caller without the provider's reason.
+func TestTenantBarrierUnseal_RegisteredStrategyRefusalSanitized(t *testing.T) {
+	device, err := sealtest.NewDeviceStrategy(keyStatusStrategy)
+	require.NoError(t, err)
+	provider := &recordingKeyProvider{result: &seal.BarrierKeyStrategy{
+		Strategy: device, Credential: seal.CredentialNone, Custody: seal.CustodyOwner,
+	}}
+	svc := newKeyProviderService(t, "acme", provider)
+	entitleKeyStrategy(t, svc, "acme")
+	ctx := WithTenantID(context.Background(), "acme")
+	_, err = svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 0, 0, keyStatusStrategy, nil)
+	require.NoError(t, err)
+	require.NoError(t, svc.registry.SealTenant("acme"))
+
+	const reason = "pcr 7 mismatch on node-a"
+	device.InjectFault(&seal.BarrierKeyRefusedError{Barrier: "tenant/acme", Reason: reason})
+	err = svc.TenantBarrierUnseal(ctx, "acme", []byte("unused"))
+	require.ErrorIs(t, err, seal.ErrBarrierKeyRefused)
+	var refused *seal.BarrierKeyRefusedError
+	require.ErrorAs(t, err, &refused)
+	require.Empty(t, refused.Reason, "the provider's reason stays on the node")
+	require.False(t, strings.Contains(err.Error(), reason))
 }

@@ -436,7 +436,13 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 		}
 	}
 	err = s.registry.InitializeTenantWithStrategy(ctx, tenantID, resolved.Strategy, seal.Credentials{})
+	_, isOutcome := seal.BarrierKeyOutcomeOf(err)
 	switch {
+	case err != nil && isOutcome:
+		// A typed outcome the released strategy answers is read before any
+		// sentinel it wraps: an outage wrapping ErrAlreadyInitialized is an
+		// outage, recorded as one and retried, never an initialized barrier.
+		return s.keyUseFailure(tenantID, "initialize", attempt, err)
 	case errors.Is(err, seal.ErrAlreadyInitialized):
 		return nil
 	case err != nil:
@@ -611,7 +617,9 @@ func (s *TenantService) migratedOffNone(tenantID string, stated seal.StrategyID)
 // under its persisted root key's strategy ID.
 func (s *TenantService) unsealRegistered(ctx context.Context, tenantID string, creds seal.Credentials) error {
 	if err := s.registry.UnsealTenant(ctx, tenantID, creds); err != nil {
-		return &BarrierError{TenantID: tenantID, Op: "unseal", Err: err}
+		// A registered strategy can be a provider's: its typed outcome is
+		// sanitized as on every other path, with no attempt to record.
+		return s.keyUseFailure(tenantID, "unseal", nil, err)
 	}
 	return nil
 }
