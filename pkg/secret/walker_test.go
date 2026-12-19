@@ -329,6 +329,75 @@ func TestConfigProcessor_NoPlaintextStrings_ReportsUnwritableMapStructField(t *t
 	}
 }
 
+// unwritableAnyEntry is a map value walked under a NaN key whose reference
+// sits behind an `any` field.
+type unwritableAnyEntry struct {
+	V any
+}
+
+type unwritableAnyInner struct {
+	Token string
+}
+
+type unwritableAnyEntryConfig struct {
+	M map[float64]unwritableAnyEntry
+}
+
+// TestConfigProcessor_WithFailClosed_RefusesUnwritableMapEntryInterface pins
+// #2670 review round 6: an interface's non-pointer dynamic value inside a
+// struct held under a NaN key stays in that entry's storage, so a reference in
+// it, directly or in a struct it holds, fails as an *UnwritableTargetError and
+// WithFailClosed refuses the config. A pointer in the same field reaches
+// shared storage and still resolves.
+func TestConfigProcessor_WithFailClosed_RefusesUnwritableMapEntryInterface(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		v    any
+		path string
+	}{
+		{"string reference in an any field", vaultScheme + "token", "M[NaN].V"},
+		{"struct holding a reference in an any field", unwritableAnyInner{Token: vaultScheme + "token"}, "M[NaN].V.Token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &unwritableAnyEntryConfig{M: map[float64]unwritableAnyEntry{math.NaN(): {V: tc.v}}}
+
+			result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+			if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+				t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+			}
+			if !slices.Equal(result.Unresolved, []string{tc.path}) {
+				t.Errorf("Unresolved = %v, want [%s]", result.Unresolved, tc.path)
+			}
+			var unwritable *secret.UnwritableTargetError
+			if len(result.Errors) != 1 || !errors.As(result.Errors[0], &unwritable) || unwritable.Path != tc.path {
+				t.Errorf("Errors = %v, want one *UnwritableTargetError at %s", result.Errors, tc.path)
+			}
+			if result.Resolved != 0 {
+				t.Errorf("Resolved = %d, want 0", result.Resolved)
+			}
+			if len(result.Outcomes) != 1 || result.Outcomes[0].State != secret.ReferenceFailed || !errors.As(result.Outcomes[0].Err, &unwritable) {
+				t.Errorf("Outcomes = %+v, want one failed with *UnwritableTargetError", result.Outcomes)
+			}
+		})
+	}
+
+	t.Run("pointer in an any field", func(t *testing.T) {
+		ref := vaultScheme + "via-pointer"
+		cfg := &unwritableAnyEntryConfig{M: map[float64]unwritableAnyEntry{math.NaN(): {V: &ref}}}
+
+		result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("Process err = %v, want nil", err)
+		}
+		if result.Resolved != 1 || ref != vaultPlaintext {
+			t.Errorf("Resolved = %d, *V = %q, want the pointer's target resolved", result.Resolved, ref)
+		}
+		if len(result.Errors) != 0 || len(result.Unresolved) != 0 {
+			t.Errorf("Errors = %v, Unresolved = %v, want none", result.Errors, result.Unresolved)
+		}
+	})
+}
+
 // ---------- Process: map entry positions ----------
 
 type equalPointerKey struct{ A string }
