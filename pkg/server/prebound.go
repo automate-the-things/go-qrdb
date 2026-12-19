@@ -22,6 +22,9 @@ import (
 	"time"
 
 	"golang.org/x/net/ipv4"
+
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 )
 
 // Pre-bound sockets (WithRESTListener, WithRESTPacketConn, WithGRPCListener,
@@ -346,6 +349,41 @@ func (s *Server) refuseClosedPreboundSockets() error {
 		protocol = "quic"
 	}
 	return &PreboundSocketError{Protocol: protocol, Reason: "an earlier Start that failed closed it"}
+}
+
+// closedListener boxes the listener noteClosedMCPListener records, so it can
+// be published atomically.
+type closedListener struct {
+	ln net.Listener
+}
+
+// noteClosedMCPListener records the listener srv, an MCP server this Server
+// just stopped, was handed through mcpapi.WithListener. The MCP server owns
+// that listener from its Start on and closed it in Stop: when the embedder
+// supplied it through WithMCPServerOptions, every later Start on this Server
+// would hand the same closed listener to its MCP server, which accepts in the
+// background and so would report success on it (#2632). A listener this
+// Server wrapped itself (WithMCPListener) is a new wrapper on every Start,
+// so recording it refuses nothing; closePreboundSockets guards that socket.
+func (s *Server) noteClosedMCPListener(srv *mcpapi.Server) {
+	if ln := mcpstart.PreboundListener(srv); ln != nil {
+		s.mcpClosedListener.Store(&closedListener{ln: ln})
+	}
+}
+
+// refuseClosedMCPListener refuses srv, an MCP server buildMCP built and has
+// not started, when the listener it was handed is one an MCP server this
+// Server stopped has closed (noteClosedMCPListener), the way
+// refuseClosedPreboundSockets refuses a closed top-level socket.
+func (s *Server) refuseClosedMCPListener(srv *mcpapi.Server) error {
+	closed := s.mcpClosedListener.Load()
+	if closed == nil {
+		return nil
+	}
+	if ln := mcpstart.PreboundListener(srv); ln != nil && ln == closed.ln {
+		return &PreboundSocketError{Protocol: "mcp", Reason: "an MCP server this server stopped closed it"}
+	}
+	return nil
 }
 
 // checkPreboundSockets refuses a pre-bound socket for a protocol this Server

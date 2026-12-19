@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"testing"
@@ -115,13 +116,14 @@ func TestMCPAddr_EmptyUntilListenerBound(t *testing.T) {
 	cfg.MCP.Port = 0
 
 	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
-	if err := srv.buildMCP(); err != nil {
+	built, err := srv.buildMCP()
+	if err != nil {
 		t.Fatalf("buildMCP: %v", err)
 	}
 	if addr := srv.MCPAddr(); addr != "" {
 		t.Fatalf("MCPAddr before the MCP listener bound = %q, want \"\"", addr)
 	}
-	if err := srv.startMCP(); err != nil {
+	if err := srv.startMCP(built); err != nil {
 		t.Fatalf("startMCP: %v", err)
 	}
 	t.Cleanup(srv.stopMCP)
@@ -190,11 +192,30 @@ func TestStart_LateRollbackAdvertisesNoMCPAddress(t *testing.T) {
 	}
 }
 
+// requirePortsFree fails the test unless host:port binds again on TCP (REST)
+// and on UDP (its HTTP/3 sibling): nothing still serves on either.
+func requirePortsFree(t *testing.T, host string, port int) {
+	t.Helper()
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("REST TCP port %s still held after Stop: %v", addr, err)
+	}
+	_ = ln.Close()
+	pc, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		t.Fatalf("REST HTTP/3 UDP port %s still held after Stop: %v", addr, err)
+	}
+	_ = pc.Close()
+}
+
 // TestStart_SecondStartIsTheSameWithOrWithoutMCP: a second Start on a
 // running server with REST on the port the first Start holds fails the same
 // way whether MCP is enabled or not: enabling MCP does not turn it into a
-// no-op. The failed second Start leaves the first Start's MCP server
-// published and accepting (#2640 review).
+// no-op. The failed second Start leaves the first Start's REST server in
+// place, so Stop stops it and its TCP and HTTP/3 ports bind again, and
+// leaves the first Start's MCP server published and accepting (#2640
+// review).
 func TestStart_SecondStartIsTheSameWithOrWithoutMCP(t *testing.T) {
 	for _, mcp := range []bool{false, true} {
 		t.Run("mcp="+strconv.FormatBool(mcp), func(t *testing.T) {
@@ -203,8 +224,14 @@ func TestStart_SecondStartIsTheSameWithOrWithoutMCP(t *testing.T) {
 			if err := srv.Start(); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
-			t.Cleanup(func() { stopWithin(t, srv, 30*time.Second) })
+			stopped := false
+			t.Cleanup(func() {
+				if !stopped {
+					stopWithin(t, srv, 30*time.Second)
+				}
+			})
 			addr := srv.MCPAddr()
+			restAddr := srv.RESTAddr()
 
 			if err := srv.Start(); err == nil {
 				t.Fatal("second Start with REST on the port the first Start holds = nil, want the bind error")
@@ -219,52 +246,115 @@ func TestStart_SecondStartIsTheSameWithOrWithoutMCP(t *testing.T) {
 				}
 				_ = conn.Close()
 			}
+			if got := srv.RESTAddr(); got != restAddr {
+				t.Fatalf("RESTAddr after the failed second Start = %q, want the first Start's %q", got, restAddr)
+			}
+
+			stopped = true
+			stopWithin(t, srv, 30*time.Second)
+			requirePortsFree(t, cfg.Server.Host, cfg.Server.AdminPort)
 		})
 	}
 }
 
 // TestStart_RetryAfterRollbackRefusesClosedMCPListener: on an MCP-only server
-// given a pre-bound listener (WithMCPListener), a Start whose module fails
-// closes that listener in its cleanup. A retried Start -- whose module would
-// now start -- refuses with *PreboundSocketError rather than report success
-// on the closed socket: the MCP server accepts in the background, so nothing
-// else would surface the closed socket, and MCPAddr would advertise an
-// address nothing listens on (#2640 review).
+// given a pre-bound listener, either as the top-level WithMCPListener socket
+// or through WithMCPServerOptions(mcpapi.WithListener(ln)), a Start whose
+// module fails closes that listener in its cleanup or rollback. A retried
+// Start -- whose module would now start -- refuses with *PreboundSocketError
+// rather than report success on the closed socket: the MCP server accepts in
+// the background, so nothing else would surface the closed socket, and
+// MCPAddr would advertise an address nothing listens on (#2640 review).
 func TestStart_RetryAfterRollbackRefusesClosedMCPListener(t *testing.T) {
-	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
-	mcpLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = mcpLn.Close() })
-	errModule := errors.New("module start failed")
-	calls := 0
-	mod := &startHookModule{start: func() error {
-		calls++
-		if calls == 1 {
-			return errModule
-		}
-		return nil
-	}}
-	srv := New(cfg, newMockKVService(), &mockAdminService{},
-		WithCeremonyCA(testServerCA), WithMCPListener(mcpLn), WithModule(mod))
+	for _, tc := range []struct {
+		name string
+		opt  func(net.Listener) ServerOption
+	}{
+		{"WithMCPListener", WithMCPListener},
+		{"WithMCPServerOptions", func(ln net.Listener) ServerOption {
+			return WithMCPServerOptions(mcpapi.WithListener(ln))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+			mcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			t.Cleanup(func() { _ = mcpLn.Close() })
+			errModule := errors.New("module start failed")
+			calls := 0
+			mod := &startHookModule{start: func() error {
+				calls++
+				if calls == 1 {
+					return errModule
+				}
+				return nil
+			}}
+			srv := New(cfg, newMockKVService(), &mockAdminService{},
+				WithCeremonyCA(testServerCA), tc.opt(mcpLn), WithModule(mod))
 
-	if err := srv.Start(); !errors.Is(err, errModule) {
-		srv.Stop()
-		t.Fatalf("first Start = %v, want the module's start error", err)
+			if err := srv.Start(); !errors.Is(err, errModule) {
+				srv.Stop()
+				t.Fatalf("first Start = %v, want the module's start error", err)
+			}
+			err = srv.Start()
+			if err == nil {
+				addr := srv.MCPAddr()
+				stopWithin(t, srv, 30*time.Second)
+				t.Fatalf("retried Start on the MCP listener the first Start closed = nil (MCPAddr %q), want *PreboundSocketError", addr)
+			}
+			var e *PreboundSocketError
+			if !errors.As(err, &e) || e.Protocol != "mcp" {
+				t.Fatalf("retried Start = %T(%v), want *PreboundSocketError for mcp", err, err)
+			}
+			if calls != 1 {
+				t.Fatalf("the module started %d times, want once: the retry was not refused before it served", calls)
+			}
+			if addr := srv.MCPAddr(); addr != "" {
+				t.Fatalf("MCPAddr after the refused retry = %q, want \"\"", addr)
+			}
+		})
 	}
-	err = srv.Start()
-	if err == nil {
-		addr := srv.MCPAddr()
-		stopWithin(t, srv, 30*time.Second)
-		t.Fatalf("retried Start on the MCP listener the first Start closed = nil (MCPAddr %q), want *PreboundSocketError", addr)
-	}
-	var e *PreboundSocketError
-	if !errors.As(err, &e) || e.Protocol != "mcp" {
-		t.Fatalf("retried Start = %T(%v), want *PreboundSocketError for mcp", err, err)
-	}
-	if addr := srv.MCPAddr(); addr != "" {
-		t.Fatalf("MCPAddr after the refused retry = %q, want \"\"", addr)
+}
+
+// TestStart_ConcurrentStartsKeepTheirOwnMCPServer: two Starts racing on one
+// MCP-only server each start the MCP server they built themselves: neither
+// clears or reuses the other's (go test -race reports a shared one), so
+// neither calls Start on a nil server. The MCP port is taken, so each fails
+// at the MCP step with the bind error and nothing is left serving (#2640
+// review).
+func TestStart_ConcurrentStartsKeepTheirOwnMCPServer(t *testing.T) {
+	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
+	taken := takePort(t, cfg.Server.Host, 0)
+	cfg.MCP.Port = taken.Addr().(*net.TCPAddr).Port
+	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+
+	for round := 0; round < 20; round++ {
+		errs := make(chan error, 2)
+		start := make(chan struct{})
+		for i := 0; i < cap(errs); i++ {
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						errs <- fmt.Errorf("Start panicked: %v", r)
+					}
+				}()
+				<-start
+				errs <- srv.Start()
+			}()
+		}
+		close(start)
+		for i := 0; i < cap(errs); i++ {
+			err := <-errs
+			var se *mcpapi.StartError
+			if !errors.As(err, &se) {
+				t.Fatalf("round %d: concurrent Start = %T(%v), want *mcp.StartError for the taken MCP port", round, err, err)
+			}
+		}
+		if addr := srv.MCPAddr(); addr != "" {
+			t.Fatalf("round %d: MCPAddr after two failed Starts = %q, want \"\"", round, addr)
+		}
 	}
 }
 
