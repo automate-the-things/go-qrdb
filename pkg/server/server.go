@@ -197,12 +197,16 @@ type Server struct {
 	// atomically: MCPAddr reads it from any goroutine, during Stop or a
 	// failed Start's rollback included (#2632).
 	mcpSrv atomic.Pointer[mcpapi.Server]
-	// mcpClosedListener is the listener an MCP server this Server stopped
+	// mcpClosedListeners is every listener an MCP server this Server stopped
 	// was handed through WithMCPServerOptions(mcpapi.WithListener(ln)): that
 	// server owned it and closed it in Stop, in its method-rule refusal
 	// (buildMCP) or in a Start that failed (startMCP). A later Start refuses
-	// rather than serve it (refuseClosedMCPListener, #2632).
-	mcpClosedListener atomic.Pointer[closedListener]
+	// rather than serve any of them (refuseClosedMCPListener, #2632). Each is
+	// kept, not only the last: an option may hand a different listener to
+	// each Start, and a closed one handed back later is still closed (#2640
+	// review). mcpClosedMu guards it.
+	mcpClosedMu        sync.Mutex
+	mcpClosedListeners []net.Listener
 	// preboundClosed is set once a failed Start closed the pre-bound
 	// sockets (closePreboundSockets): a later Start refuses rather than
 	// serve them (refuseClosedPreboundSockets, #2632).

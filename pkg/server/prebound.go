@@ -352,12 +352,6 @@ func (s *Server) refuseClosedPreboundSockets() error {
 	return &PreboundSocketError{Protocol: protocol, Reason: "an earlier Start that failed closed it"}
 }
 
-// closedListener boxes the listener noteClosedMCPListener records, so it can
-// be published atomically.
-type closedListener struct {
-	ln net.Listener
-}
-
 // noteClosedMCPListener records the listener srv, an MCP server this Server
 // just stopped, refused before it started or failed to start, was handed
 // through mcpapi.WithListener. The MCP server owns that listener from its
@@ -382,20 +376,31 @@ func (s *Server) noteClosedMCPListener(srv *mcpapi.Server) {
 	if _, wrapped := ln.(*lifetimeListener); wrapped {
 		return
 	}
-	s.mcpClosedListener.Store(&closedListener{ln: ln})
+	s.mcpClosedMu.Lock()
+	defer s.mcpClosedMu.Unlock()
+	for _, closed := range s.mcpClosedListeners {
+		if sameListener(ln, closed) {
+			return
+		}
+	}
+	s.mcpClosedListeners = append(s.mcpClosedListeners, ln)
 }
 
 // refuseClosedMCPListener refuses srv, an MCP server buildMCP built and has
-// not started, when the listener it was handed is one an MCP server this
+// not started, when the listener it was handed is any an MCP server this
 // Server stopped has closed (noteClosedMCPListener), the way
 // refuseClosedPreboundSockets refuses a closed top-level socket.
 func (s *Server) refuseClosedMCPListener(srv *mcpapi.Server) error {
-	closed := s.mcpClosedListener.Load()
-	if closed == nil {
+	ln := mcpstart.PreboundListener(srv)
+	if ln == nil {
 		return nil
 	}
-	if ln := mcpstart.PreboundListener(srv); ln != nil && sameListener(ln, closed.ln) {
-		return &PreboundSocketError{Protocol: "mcp", Reason: "an MCP server this server stopped closed it"}
+	s.mcpClosedMu.Lock()
+	defer s.mcpClosedMu.Unlock()
+	for _, closed := range s.mcpClosedListeners {
+		if sameListener(ln, closed) {
+			return &PreboundSocketError{Protocol: "mcp", Reason: "an MCP server this server stopped closed it"}
+		}
 	}
 	return nil
 }
