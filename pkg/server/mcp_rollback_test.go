@@ -24,6 +24,7 @@ import (
 	"time"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 )
 
@@ -210,10 +211,11 @@ func requirePortsFree(t *testing.T, host string, port int) {
 }
 
 // TestStart_SecondStartIsTheSameWithOrWithoutMCP: a second Start on a
-// running server with REST on the port the first Start holds fails whether
-// MCP is enabled or not: enabling MCP does not turn it into a no-op (with MCP
-// it is refused before it binds, TestStart_SecondStartWhileMCPServes...;
-// without, REST fails to bind). The failed second Start leaves the first Start's REST server in
+// running server without method rules, with REST on the port the first Start
+// holds, fails with the REST bind error whether MCP is enabled or not, as it
+// does on a server that predates method rules: enabling MCP neither turns it
+// into a no-op nor into an MCP-specific error before REST binds (#2640
+// review). The failed second Start leaves the first Start's REST server in
 // place, so Stop stops it and its TCP and HTTP/3 ports bind again, and
 // leaves the first Start's MCP server published and accepting (#2640
 // review).
@@ -234,8 +236,13 @@ func TestStart_SecondStartIsTheSameWithOrWithoutMCP(t *testing.T) {
 			addr := srv.MCPAddr()
 			restAddr := srv.RESTAddr()
 
-			if err := srv.Start(); err == nil {
+			err := srv.Start()
+			if err == nil {
 				t.Fatal("second Start with REST on the port the first Start holds = nil, want the bind error")
+			}
+			var restErr *rest.StartError
+			if !errors.As(err, &restErr) {
+				t.Fatalf("second Start = %T(%v), want the REST bind failure *rest.StartError", err, err)
 			}
 			if got := srv.MCPAddr(); got != addr {
 				t.Fatalf("MCPAddr after the failed second Start = %q, want %q", got, addr)
@@ -323,9 +330,8 @@ func TestStart_RetryAfterRollbackRefusesClosedMCPListener(t *testing.T) {
 // MCP-only server each start the MCP server they built themselves: neither
 // clears or reuses the other's (go test -race reports a shared one), so
 // neither calls Start on a nil server. The MCP port is taken, so each fails
-// with *mcp.StartError -- at the MCP step with the bind error, or refused
-// while the other holds the MCP claim -- and nothing is left serving (#2640
-// review).
+// with *mcp.StartError at the MCP step with the bind error, and nothing is
+// left serving (#2640 review).
 func TestStart_ConcurrentStartsKeepTheirOwnMCPServer(t *testing.T) {
 	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
 	taken := takePort(t, cfg.Server.Host, 0)
