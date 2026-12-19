@@ -206,9 +206,10 @@ func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, stateme
 	// and one an unclaimed init left binds this init to its terms. A
 	// statement the book already holds for other terms refuses the init
 	// before the marker is written, and a marker this init wrote is removed
-	// again when the claim refuses the statement (malformed, untrusted or
-	// in conflict): a rejected init binds the tenant to nothing, while a
-	// crash between the write and the claim still leaves its terms bound.
+	// again only once the book shows the claim rejected (see claimRejected):
+	// a rejected init binds the tenant to nothing, while a claim that may
+	// have committed, or a crash between the write and the claim, still
+	// leaves its terms bound.
 	if keyRef != "" {
 		if err := s.requireNoOtherTerms(ctx, info.ID, strategyID, keyRef); err != nil {
 			return err
@@ -218,13 +219,25 @@ func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, stateme
 	if err != nil {
 		return err
 	}
-	if err := s.claimStatement(ctx, info, statement, strategyID, keyRef); err != nil {
-		if wrote {
+	claimed, err := s.claimStatement(ctx, info, statement, strategyID, keyRef)
+	if err != nil {
+		if wrote && !claimed && s.claimRejected(ctx, info.ID, strategyID, keyRef) {
 			return s.unmarkRejected(ctx, info.ID, err)
 		}
 		return err
 	}
 	return nil
+}
+
+// claimRejected reports whether a claim that failed is established as
+// rejected: the book, read again, holds no statement for tenantID or one
+// naming other terms. A claim the book accepted, a read that fails, or a
+// statement with this init's terms leave the claim committed or unknown, and
+// its marker then stays.
+func (s *TenantService) claimRejected(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) bool {
+	err := s.requireFirstInitTerms(ctx, tenantID, strategyID, keyRef)
+	var missing *InitStatementMissingError
+	return errors.As(err, &missing) || errors.Is(err, seal.ErrAlreadyInitialized)
 }
 
 // requireNoOtherTerms refuses an init of tenantID when the book already holds
@@ -243,24 +256,26 @@ func (s *TenantService) requireNoOtherTerms(ctx context.Context, tenantID string
 
 // claimStatement is claimInit's claim, once the marker is settled: statement
 // is claimed as info's epoch-1 statement for strategyID and keyRef; with no
-// statement, a non-Raft tenant whose book holds none needs none.
-func (s *TenantService) claimStatement(ctx context.Context, info *TenantInfo, statement []byte, strategyID seal.StrategyID, keyRef string) error {
+// statement, a non-Raft tenant whose book holds none needs none. claimed
+// reports that the book accepted the claim, even when the readback of its
+// terms then fails.
+func (s *TenantService) claimStatement(ctx context.Context, info *TenantInfo, statement []byte, strategyID seal.StrategyID, keyRef string) (claimed bool, err error) {
 	if len(statement) == 0 {
 		if info.IsolationType == IsolationRaft {
-			return &InitStatementRequiredError{TenantID: info.ID}
+			return false, &InitStatementRequiredError{TenantID: info.ID}
 		}
-		return s.requireNoInitStatement(ctx, info.ID)
+		return false, s.requireNoInitStatement(ctx, info.ID)
 	}
 	if err := s.initBook.ClaimTenantInit(ctx, info.ID, strategyID, keyRef, statement); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.requireFirstInitTerms(ctx, info.ID, strategyID, keyRef); err != nil {
-		return err
+		return true, err
 	}
 	s.logger.Info("tenant barrier init statement claimed",
 		slog.String("tenant_id", info.ID),
 		slog.String("strategy", string(strategyID)))
-	return nil
+	return true, nil
 }
 
 // requireNoInitStatement allows a legacy statementless init only while the
@@ -732,6 +747,16 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		return err
 	case !names:
 		return s.supersededAnswer(info.ID, attempt, stated, nil)
+	}
+	if err == nil && !marked {
+		// A barrier keyed under a reference before markers existed has a
+		// valid statement and no marker: its terms, just revalidated, are
+		// marked before the release is used, so a statement lost later
+		// keeps the barrier sealed.
+		if _, markErr := s.markKeyRef(ctx, info.ID, terms.StrategyID, terms.KeyRef); markErr != nil {
+			s.keyAttempts.abandon(attempt)
+			return markErr
+		}
 	}
 	current := s.keyAttempts.commit(attempt)
 	if err != nil {
