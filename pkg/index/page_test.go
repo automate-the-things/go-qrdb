@@ -15,8 +15,10 @@
 package index
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -196,64 +198,93 @@ func walkKeys(t *testing.T, idx *StoragePebbleIndex, limit int) ([]string, error
 	return nil, nil
 }
 
-// TestPage_NeverOutOfKeyOrder: entries with one value are stored by record
-// key and its length, which puts "a\x00" before "a". Pages never return such
-// a key: the page that reads one refuses, before returning anything out of
-// key order. Keys without a zero byte are stored, and walk, in key order
-// (#2629).
-func TestPage_NeverOutOfKeyOrder(t *testing.T) {
+// TestPage_WalksZeroByteKeys: entries with one value are stored by record
+// key and its length, which puts "a\x00" before "a". A walk returns them in
+// that stored order, every entry exactly once, and runs to completion at
+// every limit: a key with a zero byte, past the limit or in a position, never
+// stops it. Keys without a zero byte walk in key order.
+func TestPage_WalksZeroByteKeys(t *testing.T) {
 	for _, limit := range []int{1, 2, 10} {
 		for _, set := range [][]string{
 			{"a", "a\x00"},
-			// Stored X, Y, a with X before Y in key order: a check of
-			// adjacent entries passes X and Y and returns X before a.
-			{"a", "a\x00\x00\x00\x00", "a\x00\x00\x00\x00\x01"},
+			{"a", "a\x00\x00\x00\x00", "a\x00\x00\x00\x00\x01", "\x00", "b\x00c", "b"},
+			{"b", "a\x01", "a", "\x01\x02", "\x01"},
 		} {
-			idx := newTestStoragePebbleIndex(t, pagedTextConfig("order"))
+			idx := newTestStoragePebbleIndex(t, pagedTextConfig("zero"))
 			for _, k := range set {
 				putAll(t, idx, k, "v")
 			}
 			keys, err := walkKeys(t, idx, limit)
-			if !errors.As(err, new(*PageUnsupportedError)) {
-				t.Fatalf("limit %d, keys %q: walked %q err = %v, want *PageUnsupportedError", limit, set, keys, err)
+			if err != nil {
+				t.Fatalf("limit %d, keys %q: walked %q, err = %v", limit, set, keys, err)
 			}
-			if len(keys) != 0 {
-				t.Fatalf("limit %d, keys %q: returned %q before refusing", limit, set, keys)
+			want := storedKeyOrder(t, idx, "v", set)
+			if !slices.ContainsFunc(set, func(k string) bool { return strings.IndexByte(k, 0) >= 0 }) {
+				if sorted := slices.Sorted(slices.Values(set)); !slices.Equal(want, sorted) {
+					t.Fatalf("keys %q: stored order %q, want key order %q", set, want, sorted)
+				}
+			}
+			if !slices.Equal(keys, want) {
+				t.Fatalf("limit %d: walked %q, want each of %q once in stored order %q", limit, keys, set, want)
 			}
 		}
+	}
 
-		ok := newTestStoragePebbleIndex(t, pagedTextConfig("ok"))
-		putAll(t, ok, "b", "v", "a\x01", "v", "a", "v", "\x01\x02", "v", "\x01", "v")
-		keys, err := walkKeys(t, ok, limit)
+	// A key written mid-walk: every entry that exists throughout is
+	// returned exactly once.
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("live"))
+	putAll(t, idx, "a", "v", "a\x00", "v", "b", "v")
+	page, err := idx.Page(nil, nil, nil, 1, nil)
+	if err != nil || len(page.Entries) != 1 || string(page.Entries[0].Key) != "a\x00" || !page.More {
+		t.Fatalf("first page = %+v, err = %v, want a\\x00 and more", page, err)
+	}
+	putAll(t, idx, "a\x00\x00", "v", "\x00", "v")
+	seen := map[string]int{"a\x00": 1}
+	for after := page.Position; after != nil; {
+		page, err = idx.Page(nil, nil, after, 1, nil)
 		if err != nil {
-			t.Fatalf("limit %d: %v", limit, err)
+			t.Fatalf("mid-walk page: %v", err)
 		}
-		want := []string{"\x01", "\x01\x02", "a", "a\x01", "b"}
-		if len(keys) != len(want) {
-			t.Fatalf("limit %d: keys %q, want %q", limit, keys, want)
+		for _, e := range page.Entries {
+			seen[string(e.Key)]++
 		}
-		for i := range want {
-			if keys[i] != want[i] {
-				t.Fatalf("limit %d: keys %q, want %q", limit, keys, want)
-			}
+		after = nil
+		if page.More {
+			after = page.Position
+		}
+	}
+	for _, k := range []string{"a", "a\x00", "b"} {
+		if seen[k] != 1 {
+			t.Fatalf("mid-walk: %q returned %d times (%v), want once", k, seen[k], seen)
+		}
+	}
+	for k, n := range seen {
+		if n != 1 {
+			t.Fatalf("mid-walk: %q returned %d times", k, n)
 		}
 	}
 
-	// A key past the limit is refused too, after a page of keys stored in
-	// key order.
-	tail := newTestStoragePebbleIndex(t, pagedTextConfig("tail"))
-	putAll(t, tail, "a", "v", "b\x00", "v")
-	if _, err := tail.Page(nil, nil, nil, 1, nil); !errors.As(err, new(*PageUnsupportedError)) {
-		t.Fatalf("key past the limit: err = %v, want *PageUnsupportedError", err)
-	}
-
-	// A position naming a key no page returns is not a position of the index.
-	idx := newTestStoragePebbleIndex(t, pagedTextConfig("resume"))
-	putAll(t, idx, "a", "v")
+	// A position naming a key with a zero byte resumes just past it.
 	termV, _ := idx.resolveScanBound([]byte("v"), "test")
-	if _, err := idx.Page(nil, nil, idx.encodePosition(termV, []byte("a\x00")), 1, nil); !errors.As(err, new(*InvalidPagePositionError)) {
-		t.Fatalf("resume after a zero-byte key: err = %v, want *InvalidPagePositionError", err)
+	page, err = idx.Page(nil, nil, idx.encodePosition(termV, []byte("a\x00\x00")), 1, nil)
+	if err != nil || len(page.Entries) != 1 || string(page.Entries[0].Key) != "a\x00" {
+		t.Fatalf("resume after a\\x00\\x00 = %+v, err = %v, want a\\x00, stored next", page, err)
 	}
+}
+
+// storedKeyOrder returns keys in the order idx stores their entries with
+// value.
+func storedKeyOrder(t *testing.T, idx *StoragePebbleIndex, value string, keys []string) []string {
+	t.Helper()
+	term, err := idx.resolveScanBound([]byte(value), "test")
+	if err != nil {
+		t.Fatalf("term of %q: %v", value, err)
+	}
+	out := slices.Clone(keys)
+	slices.SortFunc(out, func(a, b string) int {
+		return bytes.Compare(idx.buildKey(term, []byte(a)), idx.buildKey(term, []byte(b)))
+	})
+	return out
 }
 
 // TestPage_ErrorMessages: each page refusal names its index and says why.
@@ -484,8 +515,9 @@ func TestPage_EmptyRange(t *testing.T) {
 }
 
 // TestPage_UnreadableEntry: an entry under the index prefix that is not an
-// index key fails the page with a storage error naming the index, never a
-// page that drops it.
+// index key, or whose term the index never writes, fails the page with a
+// storage error naming the index, never a page that drops it or returns a
+// position the next page refuses.
 func TestPage_UnreadableEntry(t *testing.T) {
 	for name, tail := range map[string][]byte{
 		"too short":                 []byte("x"),
@@ -499,6 +531,51 @@ func TestPage_UnreadableEntry(t *testing.T) {
 		_, err := idx.Page(nil, nil, nil, 5, nil)
 		if err == nil || !strings.Contains(err.Error(), "unreadable entry") {
 			t.Errorf("%s: err = %v, want an unreadable-entry error", name, err)
+		}
+	}
+
+	// Structurally valid keys whose term this index never writes: the page
+	// fails before it returns a position its own decoder refuses.
+	text := pagedTextConfig("badterm")
+	text.CaseSensitive = false
+	termV, err := newTestStoragePebbleIndex(t, text).resolveScanBound([]byte("v"), "test")
+	if err != nil {
+		t.Fatalf("term of v: %v", err)
+	}
+	term3, err := numericPageIndex(t, "badnum").resolveScanBound([]byte("3"), "test")
+	if err != nil {
+		t.Fatalf("term of 3: %v", err)
+	}
+	for name, c := range map[string]struct {
+		numeric bool
+		term    []byte
+	}{
+		"text unencoded":      {false, []byte("v")},
+		"text unterminated":   {false, termV[:len(termV)-1]},
+		"text trailing bytes": {false, append(append([]byte(nil), termV...), 'x')},
+		"text empty":          {false, []byte{}},
+		"text case folded":    {false, EncodeTextValue([]byte("V"))},
+		"numeric as text":     {true, []byte("3")},
+		"numeric truncated":   {true, term3[:len(term3)-1]},
+		"numeric trailing":    {true, append(append([]byte(nil), term3...), 0x01)},
+		"numeric unknown tag": {true, []byte{0x09}},
+		"numeric empty":       {true, []byte{}},
+	} {
+		idx := newTestStoragePebbleIndex(t, text)
+		if c.numeric {
+			idx = numericPageIndex(t, "badnum")
+		}
+		if err := idx.storage.Set(idx.buildKey(c.term, []byte("k1")), nil); err != nil {
+			t.Fatalf("%s: set: %v", name, err)
+		}
+		if _, _, err := idx.parseKey(idx.buildKey(c.term, []byte("k1"))); err != nil {
+			t.Fatalf("%s: key is not structurally valid: %v", name, err)
+		}
+		for _, limit := range []int{1, 5} {
+			page, err := idx.Page(nil, nil, nil, limit, nil)
+			if err == nil || !strings.Contains(err.Error(), "unreadable entry") {
+				t.Errorf("%s, limit %d: page = %+v, err = %v, want an unreadable-entry error", name, limit, page, err)
+			}
 		}
 	}
 }
