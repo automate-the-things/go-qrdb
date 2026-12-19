@@ -17,6 +17,7 @@ package errclass
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
@@ -371,8 +372,10 @@ func TestRefusal_barrierKeyOutcomeUnderAnotherClassCarriesNone(t *testing.T) {
 		if reason, md, ok := Refusal(err); ok || reason != "" || md != nil {
 			t.Fatalf("Refusal(%T) = %q, %v, %v; want none", cause, reason, md, ok)
 		}
-		if msg := Message(err); msg != err.Error() {
-			t.Fatalf("Message(%T) = %q, want the error's own text", cause, msg)
+		// The provider's reason stays on the node whatever class the outer
+		// error answers (SPEC barrier-key-provider).
+		if msg := Message(err); strings.Contains(msg, "pcr 7 mismatch") {
+			t.Fatalf("Message(%T) = %q carries the provider's reason", cause, msg)
 		}
 	}
 }
