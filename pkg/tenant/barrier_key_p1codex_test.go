@@ -114,7 +114,7 @@ func TestTenantBarrierInit_MarkerKeptUnlessClaimRejected(t *testing.T) {
 		"readback-fails": {func(b *bookDouble) BarrierInitBook { return readbackFailBook{b} }, true},
 		"commit-unknown": {func(b *bookDouble) BarrierInitBook { return lateCommitBook{b} }, true},
 		"claim-rejected": {func(b *bookDouble) BarrierInitBook {
-			b.err = errors.New("statement refused")
+			b.err = refusedClaimError{}
 			return b
 		}, false},
 	} {
