@@ -154,7 +154,14 @@ func TestBuildServices_DEKIsWrappedByTheTenantsBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if raw, err := tb.Get(ctx, tenant.HomeName+"/"+keyringRecordKey); err != nil || len(raw) == 0 {
+	if raw, err := tb.Get(ctx, tenant.HomeName+"/"+keyringRecordKey); err == nil && len(raw) > 0 {
+		t.Fatal("the keyring record is in the tenant's barrier store, not its home")
+	}
+	home, err := lifecycle.LocalTenantHomesOf(node).Open(ctx, tb)
+	if err != nil {
+		t.Fatalf("open the tenant's home: %v", err)
+	}
+	if raw, err := home.Store().Get(ctx, keyringRecordKey); err != nil || len(raw) == 0 {
 		t.Fatalf("keyring record not in the tenant's home store: %v", err)
 	}
 

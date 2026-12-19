@@ -146,6 +146,10 @@ type Infra struct {
 	// EXPLICIT database.BackendMemory opts into the in-memory vector path;
 	// leaving DataDir empty is not, on its own, a declaration of intent.
 	Backend database.BackendType
+	// Storage is the node's storage section (cache size, open files, the
+	// objstore provider): each isolated tenant's standalone home is opened
+	// with it (AttachLocalTenantHomes).
+	Storage qrdbconfig.StorageConfig
 	// StoreBackendUnproven is set when the data plane is a composer's
 	// storage-factory store whose backend nothing proves (a wrapper the
 	// node cannot name, nodestore.BackendOf): Backend is then only what
@@ -613,6 +617,15 @@ type Node struct {
 	// becomes readable here, so its pass finds that tenant's records (see
 	// StartCatalogWatch); nil without a barrier registry.
 	tenantUnsealed tenantUnsealNotifier
+	// homeBackend, homeDataDir and homeStorage are the node's storage
+	// backend, data directory and storage section, with which
+	// AttachLocalTenantHomes opens each isolated tenant's standalone home;
+	// set by BuildServices.
+	homeBackend database.BackendType
+	homeDataDir string
+	homeStorage qrdbconfig.StorageConfig
+	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
+	localHomes *LocalTenantHomes
 
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
@@ -1184,6 +1197,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 	n.dbManager = dbManager
+	n.homeBackend, n.homeDataDir, n.homeStorage = infra.Backend, infra.DataDir, infra.Storage
 	// An isolated tenant's catalog records live in its home, which the
 	// system catalog does not list: the catalog pass asks every tenant with
 	// a barrier here for its records, and re-runs when one unseals.

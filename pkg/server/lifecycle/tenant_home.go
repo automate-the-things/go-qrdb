@@ -183,22 +183,62 @@ func AttachTenantHomes(n *Node, services TenantHomeServices, served ...tenant.St
 // drains the home store it re-encrypts. A nil gate admits every operation,
 // for a node that runs no migration.
 func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant.HomeAdmission, served ...tenant.StoreResolver) bool {
-	var opts []tenant.LocalHomesOption
+	if n == nil || registry == nil {
+		return false
+	}
+	backendType := n.homeBackend
+	if backendType == "" {
+		backendType = database.BackendPebble
+	}
+	if n.homeDataDir == "" && backendType != database.BackendMemory {
+		return false
+	}
+	opener, err := NewLocalTenantHomes(LocalTenantHomesConfig{
+		Backend:  backendType,
+		DataDir:  n.homeDataDir,
+		Storage:  n.homeStorage,
+		Registry: registry,
+	})
+	if err != nil {
+		return false
+	}
+	opts := []tenant.LocalHomesOption{tenant.WithHomeIndexCheck(opener.checkHomeIndexes)}
 	if gate != nil {
 		opts = append(opts, tenant.WithHomeAdmission(gate))
 	}
-	homes, err := tenant.NewLocalHomes(registry, opts...)
+	homes, err := tenant.NewLocalHomes(registry, opener, opts...)
 	if err != nil {
 		return false
 	}
 	if !attachHomeSource(n, homes, served) {
 		return false
 	}
+	n.addCloser(opener.Close)
+	n.localHomes = opener
+	registry.OnTenantUnsealed(opener.openOnUnseal)
+	// An encryption migration holds a tenant's home closed while it
+	// re-encrypts the home's files.
+	if c, ok := gate.(localHomeHolderSetter); ok {
+		c.SetLocalHomeHolder(opener)
+	}
 	// The same barriers serve each isolated tenant's verifiable logs, in
 	// their own keyspace (service.BarrierLogKeyspace).
 	n.logGroups.attachLocal(registry, gate)
 	return true
 }
+
+// localHomeHolderSetter is the gate of AttachLocalTenantHomes that also
+// runs an encryption migration (server.TenantHostRegistry): it is told how
+// to hold a tenant's home closed.
+type localHomeHolderSetter interface {
+	SetLocalHomeHolder(h server.LocalHomeHolder)
+}
+
+// Compile-time interface checks.
+var (
+	_ localHomeHolderSetter  = (*server.TenantHostRegistry)(nil)
+	_ server.LocalHomeHolder = (*LocalTenantHomes)(nil)
+)
 
 // attachHomeSource attaches source to n's store resolver and to every served
 // resolver -- one a composer built beside n's to back the services it serves
