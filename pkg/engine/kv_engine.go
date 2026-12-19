@@ -1222,9 +1222,11 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 // a record in its scope, with its catalog record. The refusal is an
 // application conflict, answered before anything is cleared or written, so
 // the create leaves the index set and the catalog as they were. Any other
-// create reports false.
+// create reports false, a revised one without
+// protocol.IndexCreateOptions.UniqueStrict included: it applies the rules of
+// the release before the flag, and its backfill skips a violating entry.
 func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
-	if !opts.Unique {
+	if !opts.Unique || !opts.UniqueStrict {
 		return sm.Result{}, false, nil
 	}
 	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
@@ -1358,7 +1360,7 @@ func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldN
 	if err := idx.ClearBatch(batch); err != nil {
 		return false, err
 	}
-	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope); err != nil {
+	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope, opts.UniqueStrict); err != nil {
 		return false, err
 	}
 	if err := batch.Set(index.CatalogKey(name), record); err != nil {

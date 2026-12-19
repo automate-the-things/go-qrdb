@@ -130,6 +130,44 @@ func TestIndexService_CreateIndex_KeyOrderFollowsTheGate(t *testing.T) {
 	}
 }
 
+// uniqueStrictGatedHost is a FeatureGatedHost that answers
+// index-unique-strict as active or not, and every other feature as active.
+type uniqueStrictGatedHost struct {
+	*catalogGatedHost
+}
+
+func (h uniqueStrictGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.IndexUniqueStrict || h.active
+}
+
+// A create carries the strict unique form only once every member of the
+// group applies it alike: on a gated host it is proposed with UniqueStrict
+// set exactly when index-unique-strict is active, and always beside the
+// revised form; on a host that gates nothing always.
+func TestIndexService_CreateIndex_UniqueStrictFollowsTheGate(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		host := uniqueStrictGatedHost{newCatalogGatedHost(t, active)}
+		if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{Unique: true}); err != nil {
+			t.Fatalf("CreateIndex (gate %v): %v", active, err)
+		}
+		if len(host.creates) != 1 || host.creates[0].UniqueStrict != active || !host.creates[0].KeyOrderRecord {
+			t.Fatalf("gate %v: proposed creates %+v, want one with KeyOrderRecord and UniqueStrict=%v", active, host.creates, active)
+		}
+	}
+
+	var proposed []byte
+	host := &mockHost{syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		proposed = cmd
+		return sm.Result{Value: 1}, nil
+	}}
+	if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{Unique: true}); err != nil {
+		t.Fatalf("CreateIndex on an ungated host: %v", err)
+	}
+	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.UniqueStrict || !opts.KeyOrderRecord {
+		t.Fatalf("ungated create = %+v (%v), want KeyOrderRecord and UniqueStrict set", opts, err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // NewIndexService
 // ---------------------------------------------------------------------------

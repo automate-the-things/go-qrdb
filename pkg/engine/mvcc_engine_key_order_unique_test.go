@@ -43,7 +43,7 @@ func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
 	// The duplicate is staged by an earlier entry of the create's Update.
 	results := applyMVCCEntries(t, eng, []sm.Entry{
 		mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0),
-		catalogCreate(t, 3, protocol.IndexCreateOptions{KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true}),
+		catalogCreate(t, 3, protocol.IndexCreateOptions{KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true}),
 	})
 	// The put ahead of the refused create committed: a read at the
 	// snapshot after the Update answers it.

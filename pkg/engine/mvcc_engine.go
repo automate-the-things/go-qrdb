@@ -3571,7 +3571,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			return sm.Result{}, nil, err
 		}
 		if opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
-			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope); err != nil {
+			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope, opts.UniqueStrict); err != nil {
 				_ = idx.Close()
 				return sm.Result{}, nil, err
 			}
@@ -3678,9 +3678,6 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
 }
 
-// backfillStrictPutHook, when set, runs before each insert of
-// backfillIndexInBatchStrict and fails it with the error it returns. It is
-// nil outside tests, which use it to inject a storage failure.
 // revisedUniqueDuplicates refuses a unique value-ordered text create of the
 // revised form -- the create backfillIndexInBatchStrict builds -- when the
 // records in its scope, read through the apply batch the backfill reads,
@@ -3693,7 +3690,10 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 // other entries. Any other create reports false and applies as before.
 func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
 	strict := (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
-	if !strict || !opts.Unique {
+	// A revised create without UniqueStrict applies the rules of the
+	// release before the flag: no refusal, the backfill skips a violating
+	// entry (backfillIndexInBatchStrict).
+	if !strict || !opts.Unique || !opts.UniqueStrict {
 		return sm.Result{}, false, nil
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
@@ -3712,18 +3712,39 @@ func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, field
 	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
 }
 
+// backfillStrictPutHook, when set, answers each insert of
+// backfillIndexInBatchStrict in place of the index (backfillStrictPut) with
+// the error it returns. It is nil outside tests, which use it to inject an
+// insert failure -- a storage failure or a unique conflict -- where the
+// index's own would be returned.
 var backfillStrictPutHook func(key []byte) error
+
+// backfillStrictPut inserts one backfilled entry into idx in batch, or
+// returns the error backfillStrictPutHook answers for key when a test set it.
+func backfillStrictPut(batch storage.Batch, idx interface {
+	PutBatch(storage.Batch, []byte, []byte) error
+}, key, value []byte) error {
+	if backfillStrictPutHook != nil {
+		if err := backfillStrictPutHook(key); err != nil {
+			return err
+		}
+	}
+	return idx.PutBatch(batch, key, value)
+}
 
 // backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
 // create of the revised form: a scan failure and an insert failure are
 // returned rather than logged, so the create fails and its batch does not
-// commit. A unique create whose records hold a value twice is refused
-// before it reaches here (revisedUniqueDuplicates); a unique violation the
-// backfill still meets is not a storage failure, and is logged and the
-// entry skipped, as BackfillIndexInBatch does.
+// commit. A unique conflict is returned too when uniqueStrict is set
+// (protocol.IndexCreateOptions.UniqueStrict): that create refused records
+// holding a value twice before it reached here (revisedUniqueDuplicates),
+// so a conflict the backfill still meets means the index would commit
+// without an entry for a record in its scope. Without the flag the
+// conflicting entry is logged and skipped, as the release before the flag
+// does, so every member applies the command alike.
 func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
 	PutBatch(storage.Batch, []byte, []byte) error
-}, fieldName string, scope []byte) error {
+}, fieldName string, scope []byte, uniqueStrict bool) error {
 	kvs, err := scanner()
 	if err != nil {
 		return fmt.Errorf("engine: index backfill scan of field %q: %w", fieldName, err)
@@ -3740,13 +3761,8 @@ func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.
 		if !exists {
 			continue
 		}
-		if backfillStrictPutHook != nil {
-			if err := backfillStrictPutHook(kv.Key); err != nil {
-				return err
-			}
-		}
-		if err := idx.PutBatch(batch, kv.Key, UnquoteJSON(raw)); err != nil {
-			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
+		if err := backfillStrictPut(batch, idx, kv.Key, UnquoteJSON(raw)); err != nil {
+			if !uniqueStrict && qrdberrors.Is(err, qrdberrors.ErrConflict) {
 				slog.Warn("engine: index backfill entry failed; index built without this entry",
 					"field", fieldName, "key", string(kv.Key), "error", err)
 				continue

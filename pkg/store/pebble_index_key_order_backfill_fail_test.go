@@ -89,3 +89,91 @@ func TestPebbleStateMachine_KeyOrderBackfillFailureFailsUpdate(t *testing.T) {
 		t.Fatalf("lastApplied after the replay = %d (%v), want 11", got, err)
 	}
 }
+
+// TestPebbleStateMachine_KeyOrderFailedUpgradeKeepsLegacyDefinition proves a
+// failed revised upgrade of an index with no catalog record -- a raw-text
+// unique index an earlier release built -- leaves the index under its original
+// definition on the open store (go-qrdb#2660, go-qrdb#2675): a retry of the
+// same entry keeps the field and the uniqueness the original create chose, as
+// a replica that never failed does, rather than build from the command's.
+func TestPebbleStateMachine_KeyOrderFailedUpgradeKeepsLegacyDefinition(t *testing.T) {
+	legacy := keyOrderCreate(10, "n", protocol.IndexCreateOptions{Unique: true})
+	upgrade := keyOrderCreate(11, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})
+
+	s := openExtendedStore(t)
+	applyExtEntries(t, s, append(keyOrderPuts(t, 1), legacy))
+	if catalogRecord(t, s) != nil {
+		t.Fatal("the legacy create recorded a catalog definition; the test proves nothing")
+	}
+
+	putFailed := errors.New("put failed")
+	orig := backfillPutHook
+	backfillPutHook = func([]byte) error { return putFailed }
+	err := s.Update(context.Background(), []sm.Entry{upgrade}, make([]sm.Result, 1))
+	backfillPutHook = orig
+	if !errors.Is(err, putFailed) {
+		t.Fatalf("Update with a failed backfill put: err = %v, want %v", err, putFailed)
+	}
+	if cfg, ok := s.indexConfigs["by_n"]; !ok || !cfg.Unique {
+		t.Fatalf("index definition after the failed upgrade = %+v (held %v), want the unique legacy one", cfg, ok)
+	}
+	if err := s.Update(context.Background(), []sm.Entry{upgrade}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("upgrade retried: %v", err)
+	}
+
+	healthy := openExtendedStore(t)
+	applyExtEntries(t, healthy, append(keyOrderPuts(t, 1), legacy, upgrade))
+	if !healthy.indexConfigs["by_n"].Unique {
+		t.Fatal("the healthy upgrade dropped uniqueness; the test proves nothing")
+	}
+	if got, want := s.indexConfigs["by_n"], healthy.indexConfigs["by_n"]; got.Unique != want.Unique || got.TextEncoding != want.TextEncoding {
+		t.Fatalf("definition after the retry = %+v, want the healthy replica's %+v", got, want)
+	}
+	if got, want := catalogRecord(t, s), catalogRecord(t, healthy); !bytes.Equal(got, want) {
+		t.Fatalf("catalog record after the retry = %q, want the healthy replica's %q", got, want)
+	}
+	if got, want := storeAnswers(t, s), storeAnswers(t, healthy); !sameKeyOrderAnswers(got, want) {
+		t.Fatalf("answers after the retry = %v, want the healthy replica's %v", got, want)
+	}
+}
+
+// TestPebbleStateMachine_KeyOrderFailedRebuildDropsEarlierIndexWrites proves
+// the index writes of entries ahead of a revised rebuild in the same Update
+// are staged with it (go-qrdb#2676): when the rebuild's backfill fails, the
+// put ahead of it leaves neither its record nor its index entry, so the index
+// answers as it did before the Update, and a retry of both entries reaches
+// the answers of a replica that never failed.
+func TestPebbleStateMachine_KeyOrderFailedRebuildDropsEarlierIndexWrites(t *testing.T) {
+	earlier := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true})
+	put := keyOrderPut(t, 11, 9, "a")
+	rebuild := keyOrderCreate(12, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})
+
+	s := openExtendedStore(t)
+	applyExtEntries(t, s, append(keyOrderPuts(t, 1), earlier))
+	wantAnswers := storeAnswers(t, s)
+
+	putFailed := errors.New("put failed")
+	orig := backfillPutHook
+	backfillPutHook = func([]byte) error { return putFailed }
+	err := s.Update(context.Background(), []sm.Entry{put, rebuild}, make([]sm.Result, 2))
+	backfillPutHook = orig
+	if !errors.Is(err, putFailed) {
+		t.Fatalf("Update with a failed backfill put: err = %v, want %v", err, putFailed)
+	}
+	if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
+		t.Fatalf("answers after the failed Update = %v, want those before it %v", got, wantAnswers)
+	}
+
+	if err := s.Update(context.Background(), []sm.Entry{put, rebuild}, make([]sm.Result, 2)); err != nil {
+		t.Fatalf("Update retried: %v", err)
+	}
+	healthy := openExtendedStore(t)
+	applyExtEntries(t, healthy, append(keyOrderPuts(t, 1), earlier, put, rebuild))
+	want := storeAnswers(t, healthy)
+	if sameKeyOrderAnswers(want, wantAnswers) {
+		t.Fatal("the put changed no answer; the test proves nothing")
+	}
+	if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, want) {
+		t.Fatalf("answers after the retry = %v, want the healthy replica's %v", got, want)
+	}
+}
