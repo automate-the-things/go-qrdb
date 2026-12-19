@@ -15,6 +15,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -38,20 +39,6 @@ func startRecovering(srv *Server) (err error) {
 		}
 	}()
 	return srv.Start()
-}
-
-// requireAddrsFree fails the test unless every TCP address in addrs binds
-// again: nothing still listens on any of them.
-func requireAddrsFree(t *testing.T, addrs []string) {
-	t.Helper()
-	for _, addr := range addrs {
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			t.Errorf("MCP address %s still held after Stop: %v", addr, err)
-			continue
-		}
-		_ = ln.Close()
-	}
 }
 
 // TestStart_RetryAfterMethodRuleRefusalRefusesClosedMCPOptionListener: an
@@ -120,53 +107,82 @@ type sliceListener struct {
 	tags []string
 }
 
-// TestStart_RetryRefusesClosedNonComparableMCPListener: an MCP-only server
-// handed, through WithMCPServerOptions, a listener whose dynamic type is a
-// value type holding a slice. A Start whose module fails closes it in its
-// rollback; the retried Start on the same listener refuses with
-// *PreboundSocketError, and does not panic comparing it with the listener
-// recorded as closed (#2640 review).
-func TestStart_RetryRefusesClosedNonComparableMCPListener(t *testing.T) {
-	inner, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = inner.Close() })
-	ln := sliceListener{Listener: inner, tags: []string{"embedder"}}
-	errModule := errors.New("module start failed")
-	calls := 0
-	mod := &startHookModule{start: func() error {
-		calls++
-		if calls == 1 {
-			return errModule
-		}
-		return nil
-	}}
-	srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
-		WithCeremonyCA(testServerCA), WithModule(mod),
-		WithMCPServerOptions(mcpapi.WithListener(ln)))
+// funcListener is a value wrapper around a net.Listener holding a non-nil
+// callback: reflect.DeepEqual tells two copies of it apart, as it reports
+// two non-nil funcs unequal even when they are the same func.
+type funcListener struct {
+	net.Listener
+	onAccept func()
+}
 
-	if err := srv.Start(); !errors.Is(err, errModule) {
-		srv.Stop()
-		t.Fatalf("first Start = %v, want the module's start error", err)
-	}
-	err = startRecovering(srv)
-	if err == nil {
-		stopWithin(t, srv, 30*time.Second)
-		t.Fatal("retried Start on the closed listener = nil, want *PreboundSocketError")
-	}
-	var e *PreboundSocketError
-	if !errors.As(err, &e) || e.Protocol != "mcp" {
-		t.Fatalf("retried Start = %T(%v), want *PreboundSocketError for mcp", err, err)
-	}
-	if calls != 1 {
-		t.Fatalf("the module started %d times, want once", calls)
+// opaqueListener is a value-type net.Listener that holds no listener and no
+// pointer, so the socket it stands for cannot be established.
+type opaqueListener struct{ ports []int }
+
+func (opaqueListener) Accept() (net.Conn, error) { return nil, net.ErrClosed }
+func (opaqueListener) Close() error              { return nil }
+func (opaqueListener) Addr() net.Addr            { return &net.TCPAddr{} }
+
+// TestStart_RetryRefusesClosedValueWrapperMCPListener: an MCP-only server
+// handed, through WithMCPServerOptions, a listener whose dynamic type is a
+// value wrapper around a socket -- one holding a slice (not comparable) and
+// one holding a callback (which reflect.DeepEqual never finds equal to
+// itself). A Start whose module fails closes it in its rollback; the retried
+// Start on the same wrapper refuses with *PreboundSocketError, and does not
+// panic comparing it with the listener recorded as closed (#2640 review).
+func TestStart_RetryRefusesClosedValueWrapperMCPListener(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wrap func(net.Listener) net.Listener
+	}{
+		{"slice", func(ln net.Listener) net.Listener { return sliceListener{Listener: ln, tags: []string{"embedder"}} }},
+		{"callback", func(ln net.Listener) net.Listener { return funcListener{Listener: ln, onAccept: func() {}} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			t.Cleanup(func() { _ = inner.Close() })
+			ln := tc.wrap(inner)
+			errModule := errors.New("module start failed")
+			calls := 0
+			mod := &startHookModule{start: func() error {
+				calls++
+				if calls == 1 {
+					return errModule
+				}
+				return nil
+			}}
+			srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+				WithCeremonyCA(testServerCA), WithModule(mod),
+				WithMCPServerOptions(mcpapi.WithListener(ln)))
+
+			if err := srv.Start(); !errors.Is(err, errModule) {
+				srv.Stop()
+				t.Fatalf("first Start = %v, want the module's start error", err)
+			}
+			err = startRecovering(srv)
+			if err == nil {
+				stopWithin(t, srv, 30*time.Second)
+				t.Fatal("retried Start on the closed listener = nil, want *PreboundSocketError")
+			}
+			var e *PreboundSocketError
+			if !errors.As(err, &e) || e.Protocol != "mcp" {
+				t.Fatalf("retried Start = %T(%v), want *PreboundSocketError for mcp", err, err)
+			}
+			if calls != 1 {
+				t.Fatalf("the module started %d times, want once", calls)
+			}
+		})
 	}
 }
 
-// TestSameListener: listeners are told apart without ==, by pointer for a
-// pointer-shaped listener and by value otherwise, so a non-comparable value
-// wrapper matches itself and not a wrapper around another socket.
+// TestSameListener: listeners are told apart without == and without
+// reflect.DeepEqual, by the socket they wrap: a value wrapper matches every
+// copy of itself and the listener it wraps, and nothing around another
+// socket; a listener whose socket cannot be established is taken to be the
+// same as any other of its type.
 func TestSameListener(t *testing.T) {
 	a, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -180,6 +196,8 @@ func TestSameListener(t *testing.T) {
 	t.Cleanup(func() { _ = b.Close() })
 	wa := sliceListener{Listener: a, tags: []string{"x"}}
 	wb := sliceListener{Listener: b, tags: []string{"x"}}
+	fa := funcListener{Listener: a, onAccept: func() {}}
+	fb := funcListener{Listener: b, onAccept: func() {}}
 	for _, tc := range []struct {
 		name string
 		x, y net.Listener
@@ -189,7 +207,12 @@ func TestSameListener(t *testing.T) {
 		{"different pointers", a, b, false},
 		{"same value wrapper", wa, wa, true},
 		{"value wrappers on two sockets", wa, wb, false},
-		{"wrapper and its socket", wa, a, false},
+		{"wrapper and the socket it wraps", wa, a, true},
+		{"same callback wrapper", fa, fa, true},
+		{"callback wrappers on two sockets", fa, fb, false},
+		{"pointer wrapper and its socket", &funcListener{Listener: a}, a, true},
+		{"opaque listeners of one type", opaqueListener{ports: []int{1}}, opaqueListener{ports: []int{2}}, true},
+		{"opaque listener and a socket", opaqueListener{}, a, false},
 		{"nil", nil, a, false},
 	} {
 		if got := sameListener(tc.x, tc.y); got != tc.want {
@@ -198,90 +221,50 @@ func TestSameListener(t *testing.T) {
 	}
 }
 
-// TestStart_SecondStartWhileMCPServesRefusedAndStopReleasesEveryAddress: on
-// an MCP-only server with the MCP port 0, a second Start while the first
-// Start's MCP server serves returns *mcp.StartError and binds nothing: the
-// first server stays the one MCPAddr reports, and Stop releases every
-// address bound during the test. Without the refusal the second Start would
-// bind a second port and replace the only handle to the first server, whose
-// listener Stop would never close (#2640 review). After Stop, a Start runs
-// MCP again.
-func TestStart_SecondStartWhileMCPServesRefusedAndStopReleasesEveryAddress(t *testing.T) {
-	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
-	cfg.MCP.Port = 0
-	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
-	if err := srv.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
+// TestStart_RetryAfterMCPStartFailureRefusesClosedMCPOptionListener: an
+// MCP-only server whose WithMCPServerOptions option hands the MCP server a
+// listener and, on the first Start, a WithTLS config with a weak MinVersion.
+// The MCP server's Start refuses it and closes that listener. The retried
+// Start, whose option now supplies no weak TLS and the same listener,
+// refuses with *PreboundSocketError rather than report success on the closed
+// socket, which MCPAddr would then advertise (#2640 review).
+func TestStart_RetryAfterMCPStartFailureRefusesClosedMCPOptionListener(t *testing.T) {
+	mcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
 	}
-	first := srv.MCPAddr()
-	bound := []string{first}
-
-	err := srv.Start()
-	if addr := srv.MCPAddr(); addr != first {
-		bound = append(bound, addr)
-	}
-	var se *mcpapi.StartError
-	refused := errors.As(err, &se) && errors.Is(err, errMCPServing)
-	if refused && len(bound) != 1 {
-		t.Errorf("the refused second Start changed MCPAddr from %s to %s", first, bound[1])
-	}
-	stopWithin(t, srv, 30*time.Second)
-	requireAddrsFree(t, bound)
-	if !refused {
-		t.Fatalf("second Start while MCP serves = %T(%v), want *mcp.StartError", err, err)
-	}
-
-	if err := srv.Start(); err != nil {
-		t.Fatalf("Start after Stop: %v", err)
-	}
-	again := srv.MCPAddr()
-	stopWithin(t, srv, 30*time.Second)
-	requireAddrsFree(t, []string{again})
-}
-
-// TestStart_ConcurrentStartsBindOneMCPServer: two Starts racing on one
-// MCP-only server with the MCP port 0: one serves and the other returns
-// *mcp.StartError, and Stop releases every address bound (#2640 review).
-func TestStart_ConcurrentStartsBindOneMCPServer(t *testing.T) {
-	cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
-	cfg.MCP.Port = 0
-	srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
-
-	errs := make(chan error, 2)
-	addrs := make(chan string, 2)
-	start := make(chan struct{})
-	for i := 0; i < cap(errs); i++ {
-		go func() {
-			<-start
-			err := startRecovering(srv)
-			addrs <- srv.MCPAddr()
-			errs <- err
-		}()
-	}
-	close(start)
-	seen := map[string]bool{}
-	var bound []string
-	succeeded := 0
-	var refusals []error
-	for i := 0; i < cap(errs); i++ {
-		if addr := <-addrs; addr != "" && !seen[addr] {
-			seen[addr] = true
-			bound = append(bound, addr)
+	t.Cleanup(func() { _ = mcpLn.Close() })
+	builds := 0
+	weakFirst := mcpapi.ServerOption(func(m *mcpapi.Server) {
+		builds++
+		if builds == 1 {
+			mcpapi.WithTLS(&tls.Config{MinVersion: tls.VersionTLS12})(m)
 		}
-		if err := <-errs; err == nil {
-			succeeded++
-		} else {
-			refusals = append(refusals, err)
-		}
+	})
+	srv := New(testConfigFull(t, protocolFlags{mcp: true}, ""), newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA),
+		WithMCPServerOptions(mcpapi.WithListener(mcpLn), weakFirst))
+
+	var weak *mcpapi.WeakTLSVersionError
+	if err := srv.Start(); !errors.As(err, &weak) {
+		srv.Stop()
+		t.Fatalf("first Start = %T(%v), want *mcp.WeakTLSVersionError", err, err)
 	}
-	stopWithin(t, srv, 30*time.Second)
-	requireAddrsFree(t, bound)
-	if succeeded != 1 || len(bound) != 1 {
-		t.Fatalf("%d concurrent Starts succeeded binding %v (refusals %v), want one serving one address", succeeded, bound, refusals)
+	err = srv.Start()
+	if err == nil {
+		addr := srv.MCPAddr()
+		stopWithin(t, srv, 30*time.Second)
+		t.Fatalf("retried Start on the MCP listener the failed Start closed = nil (MCPAddr %q), want *PreboundSocketError", addr)
 	}
-	var se *mcpapi.StartError
-	if !errors.As(refusals[0], &se) {
-		t.Fatalf("the other Start = %T(%v), want *mcp.StartError", refusals[0], refusals[0])
+	var e *PreboundSocketError
+	if !errors.As(err, &e) || e.Protocol != "mcp" {
+		t.Fatalf("retried Start = %T(%v), want *PreboundSocketError for mcp", err, err)
+	}
+	if builds != 2 {
+		t.Fatalf("the MCP option was applied %d times, want twice: the retry never built its MCP server", builds)
+	}
+	if addr := srv.MCPAddr(); addr != "" {
+		t.Fatalf("MCPAddr after the refused retry = %q, want \"\"", addr)
 	}
 }
 

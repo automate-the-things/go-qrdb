@@ -198,18 +198,10 @@ type Server struct {
 	mcpSrv atomic.Pointer[mcpapi.Server]
 	// mcpClosedListener is the listener an MCP server this Server stopped
 	// was handed through WithMCPServerOptions(mcpapi.WithListener(ln)): that
-	// server owned it and closed it in Stop or in its method-rule refusal
-	// (buildMCP). A later Start refuses rather
-	// than serve it (refuseClosedMCPListener, #2632).
+	// server owned it and closed it in Stop, in its method-rule refusal
+	// (buildMCP) or in a Start that failed (startMCP). A later Start refuses
+	// rather than serve it (refuseClosedMCPListener, #2632).
 	mcpClosedListener atomic.Pointer[closedListener]
-	// mcpClaim is held by the Start whose MCP server is being started or
-	// serves: taken before that Start builds or binds anything, released by
-	// Stop, or by that same Start when it fails. A Start that cannot take it
-	// (an MCP server a previous Start runs, or a concurrent Start's) is
-	// refused before it builds or binds anything, so no second MCP server
-	// replaces mcpSrv and Stop closes every MCP listener this Server bound
-	// (#2640 review).
-	mcpClaim atomic.Pointer[mcpStartClaim]
 	// preboundClosed is set once a failed Start closed the pre-bound
 	// sockets (closePreboundSockets): a later Start refuses rather than
 	// serve them (refuseClosedPreboundSockets, #2632).
@@ -2035,27 +2027,8 @@ func (s *Server) ensureUserAuthFactorService() error {
 // Start launches the configured API servers. Servers are started sequentially
 // in order: REST, gRPC, QUIC, Unix, MCP, MySQL, PostgreSQL. If any server
 // fails to start, all previously started servers are rolled back and the
-// error is returned. While an MCP server an earlier Start started is still
-// running (until Stop), or another Start is starting one, a Start with MCP
-// enabled returns *mcpapi.StartError before it builds or binds anything.
+// error is returned.
 func (s *Server) Start() error {
-	// One MCP server at a time: a Start while another Start's MCP server is
-	// starting or serving is refused before the cleanup below, which would
-	// close the sockets and client limiter that server holds.
-	claim, err := s.claimMCPStart()
-	if err != nil {
-		return err
-	}
-	if err = s.startUnclaimed(); err != nil {
-		s.releaseMCPStart(claim)
-		return err
-	}
-	return nil
-}
-
-// startUnclaimed is Start once this Start holds the MCP claim (or runs no
-// MCP server).
-func (s *Server) startUnclaimed() error {
 	// A Start retried after a failed one would hand its listeners the
 	// pre-bound sockets that failure closed. Some listeners (MCP among them)
 	// accept in the background, so the closed socket's error would never
@@ -2439,8 +2412,6 @@ func (s *Server) Stop() {
 	s.stopPgSQL()
 	s.stopMySQL()
 	s.stopMCP()
-	// The MCP server is stopped: a later Start may run one again.
-	s.mcpClaim.Store(nil)
 	s.stopUnix()
 	s.stopQUIC()
 	s.stopGRPC()
@@ -3639,49 +3610,19 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 // bound address from then on, never the configured one before it.
 func (s *Server) startMCP(srv *mcpapi.Server) error {
 	if err := srv.Start(); err != nil {
+		// Every Start failure of an MCP server handed a listener closes it
+		// (a weak WithTLS, a bad public tool, no TLS): one supplied through
+		// WithMCPServerOptions comes back on every later Start, and MCP
+		// accepts in the background, so a retry whose option now passes
+		// would report success on it. Record it, so that retry is refused
+		// (#2640 review).
+		s.noteClosedMCPListener(srv)
 		return err
 	}
 	s.mcpSrv.Store(srv)
 
 	s.logger.Info("MCP server started", "addr", srv.Addr())
 	return nil
-}
-
-// mcpStartClaim is the token of the Start that holds mcpClaim. It is not
-// zero-sized, so every claim is a distinct pointer.
-type mcpStartClaim struct{ _ byte }
-
-// errMCPServing is why a Start is refused while another Start's MCP server
-// is starting or serving (claimMCPStart).
-var errMCPServing = errors.New("an MCP server an earlier Start of this server started is still running; Stop it first")
-
-// claimMCPStart takes mcpClaim for a Start that runs an MCP server, and
-// returns nil, nil for one that runs none. While another Start holds it, it
-// returns *mcpapi.StartError for the MCP address, before this Start builds
-// or binds anything: a second MCP server would replace the only handle to the
-// running one, whose listener Stop would then never close (#2640 review).
-func (s *Server) claimMCPStart() (*mcpStartClaim, error) {
-	if !s.config.Protocols.MCP {
-		return nil, nil
-	}
-	claim := &mcpStartClaim{}
-	if s.mcpClaim.CompareAndSwap(nil, claim) {
-		return claim, nil
-	}
-	addr := s.MCPAddr()
-	if addr == "" {
-		addr = net.JoinHostPort(s.config.Server.Host, strconv.Itoa(s.config.MCP.Port))
-	}
-	return nil, &mcpapi.StartError{Addr: addr, Err: errMCPServing}
-}
-
-// releaseMCPStart releases claim, the one a Start that failed took: its
-// rollback stopped any MCP server it started. A Start that holds none
-// releases nothing.
-func (s *Server) releaseMCPStart(claim *mcpStartClaim) {
-	if claim != nil {
-		s.mcpClaim.CompareAndSwap(claim, nil)
-	}
 }
 
 // stopREST stops the REST server if it was started.
