@@ -90,10 +90,13 @@ func stringField(name string, number int32) *descriptorpb.FieldDescriptorProto {
 }
 
 // registerTestFile registers fdp in the global proto registry, as a module's
-// generated code does when its package is initialised.
+// generated code does when its package is initialised. A file that names no
+// syntax is proto3.
 func registerTestFile(t *testing.T, fdp *descriptorpb.FileDescriptorProto) {
 	t.Helper()
-	fdp.Syntax = proto.String("proto3")
+	if fdp.Syntax == nil {
+		fdp.Syntax = proto.String("proto3")
+	}
 	fdp.Dependency = []string{qrdbv1.E_Permission.TypeDescriptor().ParentFile().Path()}
 	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
 	if err != nil {
@@ -149,7 +152,76 @@ func registerGateTestFile(t *testing.T) {
 				},
 			}},
 		})
+		registerTestFile(t, wireOneofTestFile())
 	})
+}
+
+// wireOneofSiblings names, for each wire type a oneof member can be decoded
+// from, the member of WireOneofPinRequest's oneof that so_pin shares and its
+// field number there.
+var wireOneofSiblings = []struct {
+	name   string
+	number protowire.Number
+	typ    descriptorpb.FieldDescriptorProto_Type
+	wire   protowire.Type
+}{
+	{"count", 2, descriptorpb.FieldDescriptorProto_TYPE_INT64, protowire.VarintType},
+	{"crc", 3, descriptorpb.FieldDescriptorProto_TYPE_FIXED32, protowire.Fixed32Type},
+	{"stamp", 4, descriptorpb.FieldDescriptorProto_TYPE_FIXED64, protowire.Fixed64Type},
+	{"grp", 5, descriptorpb.FieldDescriptorProto_TYPE_GROUP, protowire.StartGroupType},
+	{"blob", 6, descriptorpb.FieldDescriptorProto_TYPE_BYTES, protowire.BytesType},
+	{"nested", 7, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, protowire.BytesType},
+}
+
+// wireOneofTestFile is a proto2 file, since a group field needs proto2,
+// holding WireOneofPinRequest: so_pin in a oneof with a member of every
+// wire type, listed by wireOneofSiblings.
+func wireOneofTestFile() *descriptorpb.FileDescriptorProto {
+	const msgName = "WireOneofPinRequest"
+	full := "." + gateTestPackage + "." + msgName
+	pin := stringField("so_pin", 1)
+	pin.OneofIndex = proto.Int32(0)
+	fields := []*descriptorpb.FieldDescriptorProto{pin}
+	for _, s := range wireOneofSiblings {
+		f := stringField(s.name, int32(s.number))
+		f.Type, f.OneofIndex = s.typ.Enum(), proto.Int32(0)
+		switch s.typ {
+		case descriptorpb.FieldDescriptorProto_TYPE_GROUP:
+			f.TypeName = proto.String(full + ".Grp")
+		case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
+			f.TypeName = proto.String(full + ".Nested")
+		}
+		fields = append(fields, f)
+	}
+	return &descriptorpb.FileDescriptorProto{
+		Name:    proto.String("qrdbtest/sogate/v1/wire.proto"),
+		Package: proto.String(gateTestPackage),
+		Syntax:  proto.String("proto2"),
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name:       proto.String(msgName),
+			Field:      fields,
+			OneofDecl:  []*descriptorpb.OneofDescriptorProto{{Name: proto.String("factor")}},
+			NestedType: []*descriptorpb.DescriptorProto{{Name: proto.String("Grp")}, {Name: proto.String("Nested")}},
+		}},
+	}
+}
+
+// appendWireSibling appends a correctly encoded value of field num of wire
+// type typ to b.
+func appendWireSibling(b []byte, num protowire.Number, typ protowire.Type) []byte {
+	b = protowire.AppendTag(b, num, typ)
+	switch typ {
+	case protowire.VarintType:
+		return protowire.AppendVarint(b, 7)
+	case protowire.Fixed32Type:
+		return protowire.AppendFixed32(b, 7)
+	case protowire.Fixed64Type:
+		return protowire.AppendFixed64(b, 7)
+	case protowire.StartGroupType:
+		return protowire.AppendTag(b, num, protowire.EndGroupType)
+	default:
+		return protowire.AppendBytes(b, nil)
+	}
 }
 
 // gateTestMessage returns a new dynamic message of a GateService type.
@@ -380,6 +452,48 @@ func TestSOPINFromMessageHonoursOneof(t *testing.T) {
 	optional := gateTestMessage(t, "OptionalPinRequest").Descriptor()
 	if got := string(soPINFromMessage(optional, pin)); got != soTestPIN {
 		t.Fatalf("proto3 optional so_pin scanned as %q, want %q", got, soTestPIN)
+	}
+}
+
+// TestSOPINFromMessageOneofSiblingOfEveryWireType covers Codex P1 on #2655:
+// a oneof sibling of each wire type proto.Unmarshal decodes a member from
+// (varint, fixed32, fixed64, group, bytes and an embedded message) clears
+// so_pin when it follows it, and the same sibling read with another wire
+// type is an unknown field that keeps it. The scanned PIN is compared
+// against the decoded request each time.
+func TestSOPINFromMessageOneofSiblingOfEveryWireType(t *testing.T) {
+	registerGateTestFile(t)
+	desc := gateTestMessage(t, "WireOneofPinRequest").Descriptor()
+	pin := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), soTestPIN)
+	for _, sib := range wireOneofSiblings {
+		if got := desc.Fields().ByNumber(sib.number); got == nil || got.ContainingOneof() == nil {
+			t.Fatalf("fixture: %s is not a oneof member", sib.name)
+		}
+		other := protowire.VarintType
+		if sib.wire == protowire.VarintType {
+			other = protowire.Fixed32Type
+		}
+		cases := []struct {
+			name    string
+			payload []byte
+			want    string
+		}{
+			{"follows pin", appendWireSibling(append([]byte(nil), pin...), sib.number, sib.wire), ""},
+			{"precedes pin", append(appendWireSibling(nil, sib.number, sib.wire), pin...), soTestPIN},
+			{"wrong wire type keeps pin", appendWireSibling(append([]byte(nil), pin...), sib.number, other), soTestPIN},
+		}
+		for _, tc := range cases {
+			t.Run(sib.name+"/"+tc.name, func(t *testing.T) {
+				got := string(soPINFromMessage(desc, tc.payload))
+				decoded := dynamicpb.NewMessage(desc)
+				if err := proto.Unmarshal(tc.payload, decoded); err != nil {
+					t.Fatalf("unmarshal: %v", err)
+				}
+				if inRequest := decoded.Get(desc.Fields().ByName(soPINField)).String(); got != inRequest || got != tc.want {
+					t.Fatalf("scanned PIN %q, decoded request PIN %q, want %q", got, inRequest, tc.want)
+				}
+			})
+		}
 	}
 }
 
