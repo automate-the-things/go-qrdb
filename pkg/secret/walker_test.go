@@ -20,6 +20,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
@@ -273,9 +274,13 @@ func TestConfigProcessor_WithFailClosed_RefusesUnwritableMapStructField(t *testi
 		math.NaN(): {Token: vaultScheme + "token", Ptr: &ptrRef},
 	}}
 
-	result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+	reg, rec := newRecordingVaultRegistry()
+	result, err := secret.NewConfigProcessor(reg, secret.WithFailClosed()).Process(context.Background(), cfg)
 	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
 		t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+	}
+	if want := []string{vaultScheme + "via-pointer"}; !slices.Equal(rec.calls, want) {
+		t.Errorf("Resolve calls = %v, want %v: the unwritable Token is never fetched", rec.calls, want)
 	}
 	if !slices.Equal(result.Unresolved, []string{"M[NaN].Token"}) {
 		t.Errorf("Unresolved = %v, want [M[NaN].Token]", result.Unresolved)
@@ -283,6 +288,10 @@ func TestConfigProcessor_WithFailClosed_RefusesUnwritableMapStructField(t *testi
 	var unwritable *secret.UnwritableTargetError
 	if len(result.Errors) != 1 || !errors.As(result.Errors[0], &unwritable) || unwritable.Path != "M[NaN].Token" {
 		t.Errorf("Errors = %v, want one *UnwritableTargetError at M[NaN].Token", result.Errors)
+	} else if msg := unwritable.Error(); strings.Contains(msg, "protected") || !strings.HasSuffix(msg, "cannot be written at M[NaN].Token") {
+		// Token is a plain string, not a protected SecretValue: the message
+		// must fit both kinds of target.
+		t.Errorf("Error() = %q, want wording that does not call a plain string target protected", msg)
 	}
 	if len(result.PlaintextSkipped) != 0 {
 		t.Errorf("PlaintextSkipped = %v, want none without WithNoPlaintextStrings", result.PlaintextSkipped)
@@ -314,9 +323,13 @@ func TestConfigProcessor_NoPlaintextStrings_ReportsUnwritableMapStructField(t *t
 		math.NaN(): {Token: vaultScheme + "token"},
 	}}
 
-	result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithNoPlaintextStrings(), secret.WithFailClosed()).Process(context.Background(), cfg)
+	reg, rec := newRecordingVaultRegistry()
+	result, err := secret.NewConfigProcessor(reg, secret.WithNoPlaintextStrings(), secret.WithFailClosed()).Process(context.Background(), cfg)
 	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
 		t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("Resolve calls = %v, want none for an unwritable reference", rec.calls)
 	}
 	if !slices.Equal(result.PlaintextSkipped, []string{"M[NaN].Token"}) || !slices.Equal(result.Unresolved, []string{"M[NaN].Token"}) {
 		t.Errorf("PlaintextSkipped = %v, Unresolved = %v, want [M[NaN].Token] in both", result.PlaintextSkipped, result.Unresolved)
@@ -361,9 +374,13 @@ func TestConfigProcessor_WithFailClosed_RefusesUnwritableMapEntryInterface(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &unwritableAnyEntryConfig{M: map[float64]unwritableAnyEntry{math.NaN(): {V: tc.v}}}
 
-			result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+			reg, rec := newRecordingVaultRegistry()
+			result, err := secret.NewConfigProcessor(reg, secret.WithFailClosed()).Process(context.Background(), cfg)
 			if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
 				t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+			}
+			if len(rec.calls) != 0 {
+				t.Errorf("Resolve calls = %v, want none for an unwritable reference", rec.calls)
 			}
 			if !slices.Equal(result.Unresolved, []string{tc.path}) {
 				t.Errorf("Unresolved = %v, want [%s]", result.Unresolved, tc.path)
@@ -385,9 +402,13 @@ func TestConfigProcessor_WithFailClosed_RefusesUnwritableMapEntryInterface(t *te
 		ref := vaultScheme + "via-pointer"
 		cfg := &unwritableAnyEntryConfig{M: map[float64]unwritableAnyEntry{math.NaN(): {V: &ref}}}
 
-		result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+		reg, rec := newRecordingVaultRegistry()
+		result, err := secret.NewConfigProcessor(reg, secret.WithFailClosed()).Process(context.Background(), cfg)
 		if err != nil {
 			t.Fatalf("Process err = %v, want nil", err)
+		}
+		if want := []string{vaultScheme + "via-pointer"}; !slices.Equal(rec.calls, want) {
+			t.Errorf("Resolve calls = %v, want %v", rec.calls, want)
 		}
 		if result.Resolved != 1 || ref != vaultPlaintext {
 			t.Errorf("Resolved = %d, *V = %q, want the pointer's target resolved", result.Resolved, ref)
@@ -416,9 +437,13 @@ func TestConfigProcessor_WithFailClosed_RefusesUnwritableAnyMapValue(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &unwritableAnyMapConfig{M: map[float64]any{math.NaN(): tc.v}}
 
-			result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+			reg, rec := newRecordingVaultRegistry()
+			result, err := secret.NewConfigProcessor(reg, secret.WithFailClosed()).Process(context.Background(), cfg)
 			if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
 				t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+			}
+			if len(rec.calls) != 0 {
+				t.Errorf("Resolve calls = %v, want none for an unwritable reference", rec.calls)
 			}
 			if !slices.Equal(result.Unresolved, []string{tc.path}) {
 				t.Errorf("Unresolved = %v, want [%s]", result.Unresolved, tc.path)
@@ -468,9 +493,13 @@ func TestConfigProcessor_WithFailClosed_RefusesUnwritableAnyMapValue(t *testing.
 		ref := vaultScheme + "via-pointer"
 		cfg := &unwritableAnyMapConfig{M: map[float64]any{math.NaN(): &ref}}
 
-		result, err := secret.NewConfigProcessor(newVaultRegistry(), secret.WithFailClosed()).Process(context.Background(), cfg)
+		reg, rec := newRecordingVaultRegistry()
+		result, err := secret.NewConfigProcessor(reg, secret.WithFailClosed()).Process(context.Background(), cfg)
 		if err != nil {
 			t.Fatalf("Process err = %v, want nil", err)
+		}
+		if want := []string{vaultScheme + "via-pointer"}; !slices.Equal(rec.calls, want) {
+			t.Errorf("Resolve calls = %v, want %v", rec.calls, want)
 		}
 		if result.Resolved != 1 || ref != vaultPlaintext {
 			t.Errorf("Resolved = %d, *M[NaN] = %q, want the pointer's target resolved", result.Resolved, ref)
@@ -528,6 +557,29 @@ func (r *recordingVaultResolver) Resolve(ctx context.Context, raw string) (*secr
 		r.issued = append(r.issued, &snap)
 	}
 	return sv, err
+}
+
+// resolveCallRecorder resolves as vaultResolver does and records the reference
+// of every Resolve call, so a test can assert that the walk never fetched a
+// reference it cannot write back: a fetch and discard would still reach the
+// backend and its side effects.
+type resolveCallRecorder struct {
+	vaultResolver
+	calls []string
+}
+
+func (r *resolveCallRecorder) Resolve(ctx context.Context, raw string) (*secret.SecretValue, error) {
+	r.calls = append(r.calls, raw)
+	return r.vaultResolver.Resolve(ctx, raw)
+}
+
+// newRecordingVaultRegistry returns a registry holding a single healthy
+// resolveCallRecorder, and the recorder.
+func newRecordingVaultRegistry() (*secret.ResolverRegistry, *resolveCallRecorder) {
+	rec := &resolveCallRecorder{}
+	reg := secret.NewResolverRegistry()
+	reg.Register(rec)
+	return reg, rec
 }
 
 // A map that holds itself reaches its own entries again from inside the walk

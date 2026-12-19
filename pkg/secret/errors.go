@@ -231,8 +231,9 @@ func (e *UnresolvableTargetError) Error() string {
 	return "secret: processor: protected target must reference a resolvable secret at " + e.Path
 }
 
-// UnwritableTargetError is recorded by ConfigProcessor.Process when a
-// SecretValue holding a known reference is reachable but cannot be written to
+// UnwritableTargetError is recorded by ConfigProcessor.Process when a target
+// holding a known reference — a SecretValue or a plain string — is reachable
+// but cannot be written to
 // — a value stored in an interface the walk cannot set, for example, or any
 // reference in a map entry whose key does not equal itself (a NaN), which
 // can be neither looked up nor written back. The
@@ -245,7 +246,7 @@ type UnwritableTargetError struct {
 
 // Error implements the error interface.
 func (e *UnwritableTargetError) Error() string {
-	return "secret: processor: protected target cannot be written at " + e.Path
+	return "secret: processor: secret reference target cannot be written at " + e.Path
 }
 
 // SecretValueDecodeError is returned when a configuration node cannot be
