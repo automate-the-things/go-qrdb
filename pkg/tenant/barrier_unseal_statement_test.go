@@ -272,6 +272,11 @@ func TestTenantBarrierUnseal_BarrierTenantWithoutAStatement(t *testing.T) {
 	if len(book.claimed()) != 0 {
 		t.Fatal("test precondition: an init without a statement claimed one")
 	}
+	// The statementless init read the book once to confirm it holds no
+	// statement; only the unseal's reads are counted below.
+	book.mu.Lock()
+	book.reads = 0
+	book.mu.Unlock()
 	if err := svc.registry.SealTenant("acme"); err != nil {
 		t.Fatalf("SealTenant: %v", err)
 	}
@@ -292,9 +297,7 @@ func TestTenantBarrierUnseal_BarrierTenantWithoutAStatement(t *testing.T) {
 func TestTenantBarrierUnseal_ANoneStatementAfterEnableEncryption(t *testing.T) {
 	const passphrase = "migrated-tenant-passphrase"
 	f := providerUnsealFixture{
-		book: &bookDouble{recorded: map[string]BarrierInitTerms{
-			"acme": {StrategyID: seal.StrategyNone, Epoch: 1},
-		}},
+		book:     &bookDouble{},
 		provider: &recordingKeyProvider{},
 	}
 	f.svc = newKeyProviderService(t, "acme", f.provider, WithBarrierInitBook(f.book))
@@ -302,6 +305,11 @@ func TestTenantBarrierUnseal_ANoneStatementAfterEnableEncryption(t *testing.T) {
 	if _, err := f.svc.TenantBarrierInitWithStrategy(ctx, "acme", []byte(passphrase), 0, 0, seal.StrategyPassphrase, nil); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
 	}
+	// The epoch-1 statement still names none (a statementless init is
+	// refused once the book holds a statement, so it is recorded after).
+	f.book.mu.Lock()
+	f.book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategyNone, Epoch: 1}}
+	f.book.mu.Unlock()
 	if err := f.svc.registry.SealTenant("acme"); err != nil {
 		t.Fatalf("SealTenant: %v", err)
 	}
@@ -340,12 +348,16 @@ func TestMigratedOffNone(t *testing.T) {
 // strategy: its statement routes the unseal to the registry's quorum path.
 func TestUnsealBarrier_ShamirStatementUsesTheRegistry(t *testing.T) {
 	provider := &recordingKeyProvider{}
-	book := &bookDouble{recorded: map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategyShamir, Epoch: 1}}}
+	book := &bookDouble{}
 	svc := newKeyProviderService(t, "acme", provider, WithBarrierInitBook(book))
 	ctx := WithTenantID(context.Background(), "acme")
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 0, 0, seal.StrategyNone, nil); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
 	}
+	// Recorded after the statementless init, which a statement would refuse.
+	book.mu.Lock()
+	book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategyShamir, Epoch: 1}}
+	book.mu.Unlock()
 	if err := svc.registry.SealTenant("acme"); err != nil {
 		t.Fatalf("SealTenant: %v", err)
 	}
