@@ -285,6 +285,7 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 	if err := e.restoreIndexes(); err != nil {
 		return nil, err
 	}
+	e.markRestoredIndexes()
 	e.attachHistory()
 	e.updateHandlers = e.buildUpdateHandlers()
 	return e, nil
@@ -1075,16 +1076,46 @@ func (e *MVCCEngine) pagingIndex(name string) (readerPagingIndex, error) {
 		return nil, err
 	}
 	if cleared, ok := e.clearedByDrop[name]; ok && cleared.idx == idx {
-		return nil, &index.PageUnsupportedError{IndexName: name, Reason: fmt.Sprintf("the drop of index %q, which shares its key range, cleared entries it holds; create the index again to rebuild it", cleared.dropped)}
+		return nil, &index.PageUnsupportedError{IndexName: name, Reason: cleared.reason()}
 	}
 	return pager, nil
 }
 
 // clearedIndex is an index instance a drop cleared in part (clearedByDrop),
-// with the name of the index whose drop did it.
+// with the name of the index whose drop did it. dropped is empty for an
+// index a fresh engine restored from storage (markRestoredIndexes): a drop
+// before the engine opened may have cleared it, and its name is gone.
 type clearedIndex struct {
 	idx     index.Index
 	dropped string
+}
+
+// reason is the refusal a page of the cleared index answers with.
+func (c clearedIndex) reason() string {
+	if c.dropped == "" {
+		return "it was restored from storage, where the drop of an index sharing its key range before this engine opened may have cleared entries it holds; drop and create the index again to rebuild it"
+	}
+	return fmt.Sprintf("the drop of index %q, which shares its key range, cleared entries it holds; drop and create the index again to rebuild it", c.dropped)
+}
+
+// markRestoredIndexes marks every index a fresh engine restored from the
+// catalog as cleared in part (clearedByDrop), so its pages are refused until
+// a create rebuilds it. A drop clears the whole key range of its index, the
+// entries of every live index sharing it included, and keeps the command
+// form and the writes of the release before (#2625), so the mark it leaves
+// is held in memory only: a restart or a snapshot recovery, which opens a
+// fresh engine over the storage, loses it, and the dropped name is gone
+// from the catalog. Any restored index may have shared a key range with an
+// index dropped before (the entries of "a" for a value "b:..." lie in the
+// range of "a:b", and every entry of "a:b" lies in that of "a"), so no
+// restored index pages until it is rebuilt. The caller holds no lock; the
+// engine is not yet shared.
+func (e *MVCCEngine) markRestoredIndexes() {
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
+	for name := range e.indexes {
+		e.markClearedIndex(name, "")
+	}
 }
 
 // markClearedByDrop records, before the drop of name clears its key range,
