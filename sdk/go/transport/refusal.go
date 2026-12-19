@@ -17,6 +17,7 @@ package transport
 import (
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -91,17 +92,6 @@ const (
 	ReasonBarrierKeyUnavailable = "BARRIER_KEY_UNAVAILABLE"
 )
 
-// barrierKeyMetadataBarrier is the metadata key naming the barrier whose
-// key a provider outcome is about.
-const barrierKeyMetadataBarrier = "barrier"
-
-// BarrierKeyMetadata is the structured-refusal metadata of a provider outcome
-// for barrier: the barrier's name and nothing else. A refusal's own reason
-// stays in the node's log, as BarrierKeyRefusedError.Error leaves it out.
-func BarrierKeyMetadata(barrier string) map[string]string {
-	return map[string]string{barrierKeyMetadataBarrier: barrier}
-}
-
 // barrierSentinel returns the barrier sentinel reason names, or nil.
 func barrierSentinel(reason string) error {
 	for _, r := range barrierRefusals {
@@ -166,10 +156,10 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	},
 	ReasonEmbeddedOnly: EmbeddedOnlyFromMetadata,
 	ReasonBarrierKeyRefused: func(md map[string]string) error {
-		return &seal.BarrierKeyRefusedError{Barrier: md[barrierKeyMetadataBarrier]}
+		return &seal.BarrierKeyRefusedError{Barrier: barrierkeywire.Barrier(md)}
 	},
 	ReasonBarrierKeyUnavailable: func(md map[string]string) error {
-		return &seal.BarrierKeyUnavailableError{Barrier: md[barrierKeyMetadataBarrier]}
+		return &seal.BarrierKeyUnavailableError{Barrier: barrierkeywire.Barrier(md)}
 	},
 }
 

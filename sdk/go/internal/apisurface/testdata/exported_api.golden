@@ -8571,7 +8571,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse	t
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse.ShareCount	field int `json:"share_count"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse.Threshold	field int `json:"threshold"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse.TotalShares	field int `json:"total_shares"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierKeyMetadata	func(barrier string) map[string]string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse.ShareCount	field int `json:"share_count"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse.Threshold	field int `json:"threshold"`

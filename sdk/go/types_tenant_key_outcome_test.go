@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -37,7 +38,7 @@ func TestBarrierKeyOutcome_RemoteRefusalMatchesSDKNames(t *testing.T) {
 		{transport.ReasonBarrierKeyUnavailable, ErrBarrierKeyUnavailable, BarrierKeyUnavailable},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
-			typed := transport.RefusalError(tc.reason, transport.BarrierKeyMetadata("acme"))
+			typed := transport.RefusalError(tc.reason, barrierkeywire.Metadata("acme"))
 			if typed == nil {
 				t.Fatalf("RefusalError(%s) = nil, want the typed outcome", tc.reason)
 			}
