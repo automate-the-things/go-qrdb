@@ -488,7 +488,8 @@ check-public-proto:
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
 # ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
+# ./internal holds the module's own internal packages (the patched internal/webtransport copy among them, #2315).
+TEST_PKGS := ./pkg/... ./cmd/... ./internal/... ./test/buildgates/... ./test/performance/runmodes/...
 
 # GO_TEST_PKGS scopes the unit, race, coverage and lint targets (test, test-sdk, coverage-leg and so
 # the unit legs, coverage-merge, coverage, lint) to the packages it names, as ./-relative package
@@ -505,6 +506,8 @@ go-scope-in = $(strip $(foreach p,$(1),$(if $(filter $(foreach q,$(2),$(patsubst
 go-scope-none = @echo "$(1): GO_TEST_PKGS names none of its packages; nothing to run"
 TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 
+# With GO_TEST_PKGS set, test also runs the sdk/go packages it names, in the SDK module: a scoped CI
+# unit leg runs `make test` alone, and would otherwise drop them (#2315). Unset, test-sdk runs them.
 .PHONY: test
 # TEST_GO_ENV starts test's go test without the run's selection. A scoped run (make test
 # GO_BUILD_TAGS=... GO_TEST_PKGS=..., as CI runs the affected packages) must not hand it to the make
@@ -515,7 +518,8 @@ TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 # other recipe, test-clusterproof included, keeps its environment and overrides.
 TEST_GO_ENV = env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL
 test: test-clusterproof
-	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS)$(GO_SCOPE_SDK),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS)),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(GO_SCOPE_SDK),cd $(SDK_DIR) && $(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(GO_SCOPE_SDK)))
 	$(UPGRADE_PROBE_RUN)
 
 # Unit legs: CI splits the unit suites into parallel legs by measured wall time; `rest` and `sdk` take every package no leg names.
@@ -725,10 +729,11 @@ print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_TIP 
 # print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
 # BASE..TIP touches: a file in the package's directory, or under a testdata directory of it, was added,
 # modified or deleted (--no-renames: a moved file counts in the directory it left and in the one it entered).
-# git still quotes a path holding a double quote, a backslash or a control byte (core.quotePath=false
-# leaves other bytes, spaces and non-ASCII alike, as they are): the awk drops the enclosing quotes. The
-# C-style escapes left inside never hold a slash, and a Go package directory or testdata component holds
-# none of the bytes git escapes, so every directory that can name a package reads as it is.
+# git names the paths NUL-terminated (-z), as they are, never quoted or escaped, whatever bytes they hold
+# (#2679). tr turns each NUL into the newline the awk reads lines by and each newline inside a path into a
+# `?`: neither is a slash, and no Go import path holds either, so every directory that can name a package,
+# and every testdata component, reads as it is. The listing goes to a file first, so a failing git diff
+# fails the target (sh has no pipefail).
 # A split package prints every one of its split-leg lines. It prints nothing when the range touches no
 # package the FIPS shards run.
 .PHONY: print-fips-touched-packages
@@ -736,13 +741,14 @@ print-fips-touched-packages:
 	@$(fips-touched-check)
 	@set -e; \
 	$(fips-touched-resolve); \
-	changed=$$($(FIPS_TOUCHED_GIT) -c core.quotePath=false diff --name-only --no-renames "$$base" "$$tip" --); \
+	names=$$(mktemp); trap 'rm -f "$$names"' EXIT; \
+	$(FIPS_TOUCHED_GIT) diff -z --name-only --no-renames "$$base" "$$tip" -- >"$$names"; \
+	changed=$$(tr '\n\000' '?\n' <"$$names"); \
 	if [ -z "$$changed" ]; then exit 0; fi; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
 	{ printf '%s\n' "$$changed"; echo '::fips-packages::'; printf '%s\n' "$$list"; } | \
 	awk -v mod='$(MODULE)' \
 		'!sep { if ($$0 == "::fips-packages::") { sep = 1; next } \
-			if ($$0 ~ /^".*"$$/) $$0 = substr($$0, 2, length($$0) - 2); \
 			n = split($$0, part, "/"); pre = ""; \
 			for (i = 1; i < n; i++) { if (part[i] == "testdata") touched[pre == "" ? "." : pre] = 1; \
 				pre = pre == "" ? part[i] : pre "/" part[i] } \
@@ -1597,7 +1603,7 @@ COVER_LEGS      := $(UNIT_LEGS)
 # keeps CPU on a 4-vCPU hosted runner (with all nine at once its compile was CPU-starved).
 COVER_SUBPROCESS_LEG  := powerloss
 COVER_SUBPROCESS_JOBS := 2
-COVER_ROOT_PKGS := ./pkg/... ./cmd/...
+COVER_ROOT_PKGS := ./pkg/... ./cmd/... ./internal/...
 
 .PHONY: print-coverage-legs
 print-coverage-legs:
