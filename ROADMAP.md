@@ -226,6 +226,15 @@ The cluster engine and database system for every project in the stack: embedded,
 - **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723), [docs/at-rest-algorithm-parameters/](docs/at-rest-algorithm-parameters/) — open
 - **tenant-dao-opener** — one go-qrdb call opens a DAO in a tenant's own store, resolved on every open, with its indexes registered once; consumers go-xkms and go-quicbaas — [#2732](../../issues/2732), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **tenant-login-routing** — a tenant's login domains and hosts as one tenant attribute, each name owned by one tenant, resolved before authentication; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **module-runtime-surface** — services added and removed while the node serves, from a descriptor set and a forwarder, each method with a permission; consumer go-quicbaas — [#2775](../../issues/2775), [docs/module-runtime-surface/](docs/module-runtime-surface/) — open
+- **delegation-principals** — delegations accepted for each principal on a stored list; a scope may name a permission set by reference; consumer go-quicbaas — [#2776](../../issues/2776), [docs/delegation-principals/](docs/delegation-principals/) — open
+- **permission-namespaces** — permissions registered and removed under an owner's prefix at run time, replicated to every node; consumer go-quicbaas — [#2777](../../issues/2777), [docs/permission-namespaces/](docs/permission-namespaces/) — open
+- **namespace-scoped-grants** — a grant confined to named databases or key prefixes, refused everywhere else; consumer go-quicbaas — [#2778](../../issues/2778), [docs/namespace-scoped-grants/](docs/namespace-scoped-grants/) — open
+- **plugin-contract** — the manifest schema, `plugin.v1`, the Go SDK `sdk/go/plugin` and the in-process adapter; consumers go-xkms, go-quicbaas and go-trusted-platform — [#2779](../../issues/2779), [docs/plans/2779.md](docs/plans/2779.md) — open
+- **plugin-lock** — a distribution's in-process plugins are a lock file; the import file is generated from it; the binary reports the set; consumer go-quicbaas — [#2780](../../issues/2780), [docs/plans/2780.md](docs/plans/2780.md) — open
+- **feature-data-manifest** — the data directory records each build-time feature that wrote to it; a binary that lacks one refuses to start, naming it — [#2781](../../issues/2781), [docs/plans/2781.md](docs/plans/2781.md) — open
+- **cluster-feature-agreement** — the data-path feature set is part of membership; a mismatched node is refused; time-series opcodes are gated by it — [#2782](../../issues/2782), [docs/plans/2782.md](docs/plans/2782.md) — open
+- **reproducible-builds** — two builds of one commit are byte-identical; CI builds twice and compares — [#2783](../../issues/2783), [docs/plans/2783.md](docs/plans/2783.md) — open
 
 ## Future
 
