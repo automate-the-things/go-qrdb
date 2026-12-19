@@ -1596,6 +1596,12 @@ type Node struct {
 	// WithRateLimiter from the node constructor to wireClientAndServer.
 	rateLimitPolicies *ratelimit.Registry
 	rateLimiter       ratelimit.Limiter
+	// ownedRateLimiter is the limiter the node built itself for
+	// rateLimitPolicies when WithRateLimiter supplied none: the node, not the
+	// embedder, stops its reaper goroutine -- when the wiring pass that built
+	// it fails, when a rebuild replaces it, and in Close. Read and written
+	// only under the lifecycle gate (wireClientAndServer and Close).
+	ownedRateLimiter *ratelimit.TokenBucketLimiter
 
 	// authMethods is THIS node's permitted-method vocabulary, handed to every
 	// user store BuildServices creates and bound to the node's own auth
@@ -3397,6 +3403,7 @@ func (n *Node) Close() error {
 	if srv := n.srv.Swap(nil); srv != nil {
 		srv.Stop()
 	}
+	n.closeOwnedRateLimiter()
 	// The node owns the sockets its caller pre-bound across every server
 	// lifetime (a migration rebuilds the server on them), so it — not a
 	// server's Stop — closes them, once no server is left to use them.
@@ -4938,6 +4945,22 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// doc comments for exactly which of a resolver's two failure shapes
 	// still widens Key B and which does not.
 	var issuerVerifier auth.IssuerVerifier = pool
+	// With rate-limit policies and no embedder limiter, the node builds the
+	// limiter here rather than leaving BuildAuthMiddleware to: a limiter
+	// runs a reaper goroutine until closed, and only one the node holds can
+	// be closed when this pass fails -- a method rule the server refuses at
+	// srv.Start, say -- or the node closes (#2632).
+	rateLimiter := n.rateLimiter
+	var ownedLimiter *ratelimit.TokenBucketLimiter
+	if n.rateLimitPolicies != nil && rateLimiter == nil {
+		ownedLimiter = ratelimit.NewTokenBucketLimiter()
+		rateLimiter = ownedLimiter
+		defer func() {
+			if !wired {
+				_ = ownedLimiter.Close()
+			}
+		}()
+	}
 	authMW, err := wiring.BuildAuthMiddleware(wiring.AuthMiddlewareConfig{
 		Enabled:             cfg.Auth.IsEnabled(),
 		Authorizer:          n.authorizer,
@@ -4975,7 +4998,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		MTLSBindingPolicy:     bindingPolicy,
 		PeerAttestation:       n.peerAttestation,
 		RateLimitPolicies:     n.rateLimitPolicies,
-		RateLimiter:           n.rateLimiter,
+		RateLimiter:           rateLimiter,
 		// A principal of a suspended or disabled tenant is refused.
 		TenantStatusReader: svcNode.Tenant,
 		// unix.peer_credentials: a Unix-socket caller's SO_PEERCRED uid/gid
@@ -5244,8 +5267,20 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		return &ServerCreateError{Err: err}
 	}
 	n.srv.Store(srv)
+	n.closeOwnedRateLimiter()
+	n.ownedRateLimiter = ownedLimiter
 	wired = true
 	return nil
+}
+
+// closeOwnedRateLimiter stops the reaper of the limiter the node built for
+// its rate-limit policies, once the server that ran on it is stopped
+// (teardownDataPlane, Close) or replaced (wireClientAndServer).
+func (n *Node) closeOwnedRateLimiter() {
+	if l := n.ownedRateLimiter; l != nil {
+		n.ownedRateLimiter = nil
+		_ = l.Close()
+	}
 }
 
 // buildEmbeddedOpts constructs the embedded transport options from the

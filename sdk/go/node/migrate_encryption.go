@@ -588,6 +588,7 @@ func (n *Node) teardownDataPlane() {
 	if srv := n.srv.Swap(nil); srv != nil {
 		srv.Stop()
 	}
+	n.closeOwnedRateLimiter()
 	// Retract the service handles that belong to the graph being stopped, so
 	// the recycle window cannot hand out a live-looking factor service or ABAC
 	// reloader onto stopped backing services. wireClientAndServer republishes
