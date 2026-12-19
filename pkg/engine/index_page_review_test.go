@@ -17,6 +17,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -160,5 +161,54 @@ func TestIndexPage_KVCompoundIndexUnsupported(t *testing.T) {
 	var nf *index.NotFoundError
 	if errors.As(err, &nf) {
 		t.Fatalf("err = %v, a known compound index reported missing", err)
+	}
+}
+
+// TestIndexPage_RefusesOverlappingIndexNames: the entries of "a:b" lie in the
+// key range of "a", and an entry of one can have the very key of an entry of
+// the other, so once both exist a page of either is refused with
+// *index.PageUnsupportedError and never returns the other's entries; an
+// index whose name merely shares a prefix ("ab") does not overlap, on both
+// engines.
+func TestIndexPage_RefusesOverlappingIndexNames(t *testing.T) {
+	for name, c := range valueTypeEngines(t) {
+		t.Run(name, func(t *testing.T) {
+			create := func(entry uint64, idxName, field string) {
+				t.Helper()
+				cmd := mustEncode(protocol.EncodeIndexCreateOpts(idxName, field, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))
+				if err := c.eng.Update(context.Background(), []sm.Entry{{Index: entry, Cmd: cmd}}, make([]sm.Result, 1)); err != nil {
+					t.Fatalf("create %s: %v", idxName, err)
+				}
+			}
+			page := func(idxName string) (*index.Page, error) {
+				got, err := c.eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: idxName, Limit: 10})
+				if err != nil {
+					return nil, err
+				}
+				return got.(*index.Page), nil
+			}
+
+			create(1, "a", "n")
+			create(2, "ab", "m")
+			if err := c.eng.Update(context.Background(), []sm.Entry{
+				c.put(3, "doc-1", `{"n":"x"}`),
+				c.put(4, "doc-2", `{"m":"y"}`),
+			}, make([]sm.Result, 2)); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			got, err := page("a")
+			if err != nil || len(got.Entries) != 1 || string(got.Entries[0].Key) != "doc-1" {
+				t.Fatalf("page a beside ab = %+v, err = %v; want doc-1 alone", got, err)
+			}
+
+			create(5, "a:b", "m")
+			for _, n := range []string{"a", "a:b"} {
+				got, err := page(n)
+				var ue *index.PageUnsupportedError
+				if !errors.As(err, &ue) || !strings.Contains(ue.Reason, "share a key range") {
+					t.Fatalf("page %q beside the other = %+v, err = %v; want *index.PageUnsupportedError", n, got, err)
+				}
+			}
+		})
 	}
 }
