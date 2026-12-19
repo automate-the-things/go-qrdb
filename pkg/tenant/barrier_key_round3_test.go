@@ -179,3 +179,25 @@ func TestStatementNames_RequestWithoutKeyRef(t *testing.T) {
 		t.Fatal("statementNames with an unverifiable statement returned no error")
 	}
 }
+
+// TestTenantBarrierInit_ShamirPrepareKeepsTheProviderRecord leaves what was
+// recorded for the running configuration while a Shamir split is only
+// prepared: the barrier still runs that configuration until the second
+// request keys it, and only then is the record cleared.
+func TestTenantBarrierInit_ShamirPrepareKeepsTheProviderRecord(t *testing.T) {
+	svc, ctx := newShamirClaimService(t, &bookDouble{}, "acme")
+	old := svc.keyAttempts.begin("acme", barrierKeyConfig{strategy: keyStatusStrategy, keyRef: "kms://old-key", epoch: 1})
+	svc.keyAttempts.commit(old.answer(seal.BarrierKeyReleased, seal.CustodyOwner))
+
+	p := prepareShamir(t, svc, ctx, "acme")
+	if st := svc.keyAttempts.status("acme"); st == nil {
+		t.Fatal("preparing a Shamir split cleared the provider record")
+	}
+	if _, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 2, 2, seal.StrategyShamir, nil,
+		WithPreparedShamir(p.Roster, p.UnsealKeyCheck)); err != nil {
+		t.Fatalf("second request: %v", err)
+	}
+	if st := svc.keyAttempts.status("acme"); st != nil {
+		t.Fatalf("provider record after the Shamir init completed = %+v, want none", *st)
+	}
+}
