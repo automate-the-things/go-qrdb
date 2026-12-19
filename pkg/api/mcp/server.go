@@ -860,6 +860,13 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.authMW != nil {
 		hooks := &mcpserver.Hooks{}
 		hooks.AddAfterListTools(s.filterToolList)
+		if s.methodRuleErr != nil {
+			// A server refused for a method rule dispatches no request at
+			// all, ahead of mcp-go's request-type branch: a resource read
+			// or a prompt a module registers reaches its handler through no
+			// middleware of this server (#2632).
+			hooks.AddOnRequestInitialization(s.refuseForMethodRule)
+		}
 		mcpOpts = append(mcpOpts, mcpserver.WithHooks(hooks))
 	}
 	s.mcpSrv = mcpserver.NewMCPServer(
@@ -1275,8 +1282,10 @@ func (s *Server) Addr() string {
 
 // MCPServer returns the underlying mcp-go MCPServer. This is useful for
 // testing tool registration and for advanced integrations. A server whose
-// middleware carries a method rate-limit rule refuses every tool call on it
-// with *ratelimit.UnenforcedMethodRuleError, as Start refuses to serve.
+// middleware carries a method rate-limit rule refuses every request on it
+// with *ratelimit.UnenforcedMethodRuleError, as Start refuses to serve: a
+// tool call as its tool error, any other request (a resource or prompt a
+// module registers among them) as the JSON-RPC error, before any handler.
 func (s *Server) MCPServer() *mcpserver.MCPServer {
 	return s.mcpSrv
 }

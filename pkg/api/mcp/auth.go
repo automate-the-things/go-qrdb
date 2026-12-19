@@ -552,6 +552,24 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 	}
 }
 
+// refuseForMethodRule is the request hook of a server refused for a method
+// rate-limit rule (methodRuleErr): it refuses every request before mcp-go
+// branches on its type, so no handler -- a module's resource or prompt
+// included, which no tool middleware covers -- runs on a server MCPServer
+// hands an embedder. A tools/call passes to toolAuthzMiddleware, which
+// answers it with the same refusal as its tool error (#2632).
+func (s *Server) refuseForMethodRule(_ context.Context, _ any, message any) error {
+	if raw, ok := message.(json.RawMessage); ok {
+		var req struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(raw, &req) == nil && req.Method == string(mcpgo.MethodToolsCall) {
+			return nil
+		}
+	}
+	return s.methodRuleErr
+}
+
 // visibleTools is the tools/list filter installed whenever authentication is
 // configured: it narrows the listing to the tools the caller may call. An
 // anonymous caller -- admitted only when the server declares public tools --
