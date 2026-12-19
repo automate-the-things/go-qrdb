@@ -163,18 +163,18 @@ func TestStatementNames_RequestWithoutKeyRef(t *testing.T) {
 		"named": {StrategyID: keyStatusStrategy, KeyRef: providerUnsealKeyRef, Epoch: 2},
 	}}
 	svc := entitledKeyService(t, "named", sealtest.NewKeyProvider(), book)
-	ok, err := svc.statementNames(context.Background(), "named",
+	_, ok, err := svc.statementNames(context.Background(), "named",
 		barrierKeyConfig{strategy: keyStatusStrategy, epoch: 1}, nil)
 	if err != nil || ok {
 		t.Fatalf("statementNames(no key reference) = %v, %v; want false, nil", ok, err)
 	}
-	ok, err = svc.statementNames(context.Background(), "named",
+	_, ok, err = svc.statementNames(context.Background(), "named",
 		barrierKeyConfig{strategy: keyStatusStrategy, keyRef: providerUnsealKeyRef, epoch: 2}, nil)
 	if err != nil || !ok {
 		t.Fatalf("statementNames(current) = %v, %v; want true, nil", ok, err)
 	}
 	book.readErr = fmt.Errorf("verify: %w", errors.New("bad signature"))
-	if _, err := svc.statementNames(context.Background(), "named",
+	if _, _, err := svc.statementNames(context.Background(), "named",
 		barrierKeyConfig{strategy: keyStatusStrategy, keyRef: providerUnsealKeyRef, epoch: 2}, nil); err == nil {
 		t.Fatal("statementNames with an unverifiable statement returned no error")
 	}

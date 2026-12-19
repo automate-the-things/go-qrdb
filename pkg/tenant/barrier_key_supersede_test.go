@@ -210,8 +210,13 @@ func TestTenantBarrierUnseal_StatementReplacedMidAttempt(t *testing.T) {
 	if !st.Sealed {
 		t.Fatal("an answer for a replaced statement opened the barrier")
 	}
-	if st.KeyProvider == nil || before == nil || *st.KeyProvider != *before {
-		t.Fatalf("key provider = %+v, want it unchanged from %+v", st.KeyProvider, before)
+	// The record keeps the epoch-1 release; status publishes no outcome for
+	// the epoch-2 statement, which no provider has answered yet.
+	if rec := f.svc.keyAttempts.status("acme"); rec == nil || before == nil || *rec != *before {
+		t.Fatalf("key provider record = %+v, want it unchanged from %+v", rec, before)
+	}
+	if st.KeyProvider != nil {
+		t.Fatalf("status key provider = %+v under an epoch no provider answered, want none", *st.KeyProvider)
 	}
 }
 
@@ -246,7 +251,11 @@ func TestTenantBarrierUnseal_TwoReleasesNoFalseOutage(t *testing.T) {
 	// Superseded by a release for another configuration (a statement that
 	// is no longer current), an attempt answers an outage to ask again.
 	other := barrierKeyConfig{strategy: keyStatusStrategy, keyRef: "another-ref", epoch: 1}
-	err := f.svc.supersededAnswer("acme", &other, errors.New("repeated"))
+	rec, ok := f.svc.keyAttempts.record("acme")
+	if !ok {
+		t.Fatal("no record after two releases")
+	}
+	err := f.svc.supersededAnswer("acme", &keyAttempt{tenantID: "acme", config: other}, &rec.config, errors.New("repeated"))
 	if !errors.Is(err, seal.ErrBarrierKeyUnavailable) {
 		t.Fatalf("superseded by a release for another configuration = %v, want unavailable", err)
 	}
