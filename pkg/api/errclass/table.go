@@ -17,6 +17,7 @@ package errclass
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -2035,7 +2036,8 @@ func keyErrorAt(err error) bool {
 	return false
 }
 
-// wrapsKeySentinel reports whether something err wraps carries sentinel.
+// wrapsKeySentinel reports whether something err wraps carries sentinel (any
+// target errors.Is can match).
 func wrapsKeySentinel(err, sentinel error) bool {
 	if u, ok := err.(interface{ Unwrap() error }); ok {
 		return errors.Is(u.Unwrap(), sentinel)
@@ -2056,4 +2058,52 @@ func wrapsKeySentinel(err, sentinel error) bool {
 func isLeafOf[T error](err error) bool {
 	var leaf T
 	return errors.As(err, &leaf) && any(leaf) == any(err)
+}
+
+// classifyOutsideKey is the class rule r gives err's chain with every key
+// provider outcome in it a leaf: r is tried on each error outside an outcome
+// at that error's own level (ownLevel), outermost first, and never on what an
+// outcome wraps, its diagnostic cause. ok is false when r matches no error
+// outside an outcome.
+func classifyOutsideKey(r rule, err error) (Class, bool) {
+	var none Class
+	if err == nil || keyErrorAt(err) {
+		return none, false
+	}
+	if c, ok := r.classify(ownLevelError{err: err}); ok {
+		return c, true
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if c, ok := classifyOutsideKey(r, e); ok {
+				return c, true
+			}
+		}
+		return none, false
+	}
+	return classifyOutsideKey(r, errors.Unwrap(err))
+}
+
+// ownLevelError is err at its own level of a chain: errors.Is and errors.As find
+// err itself, never what it wraps. An Is method of err's own counts only for
+// a target nothing err wraps carries (as keyErrorAt reads one), so a wrapper
+// whose Is delegates to its cause matches nothing through it.
+type ownLevelError struct{ err error }
+
+func (l ownLevelError) Error() string { return l.err.Error() }
+
+func (l ownLevelError) Is(target error) bool {
+	return errors.Is(l.err, target) && !wrapsKeySentinel(l.err, target)
+}
+
+func (l ownLevelError) As(target any) bool {
+	v := reflect.ValueOf(target)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return false
+	}
+	if !reflect.TypeOf(l.err).AssignableTo(v.Elem().Type()) {
+		return false
+	}
+	v.Elem().Set(reflect.ValueOf(l.err))
+	return true
 }
