@@ -12,61 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package builtinrule classifies a method rate-limit rule on a built-in
-// operation, for every check that refuses one: the multi-protocol server's
-// start (pkg/server) and the node's sealed-window listener (sdk/go/node). Both
-// refuse such a rule with the same *ratelimit.BuiltinMethodRuleError, naming
-// the permission or service throttle that applies instead (plan 2357, #2632),
-// without making the classification part of either package's public API.
+// Package builtinrule carries the classification of a method rate-limit rule
+// on a built-in operation to every check that refuses one: the multi-protocol
+// server's start (pkg/server) and the node's sealed-window listener
+// (sdk/go/node). Both refuse such a rule with the same
+// *ratelimit.BuiltinMethodRuleError, naming the permission or service
+// throttle that applies instead (plan 2357, #2632), without making the
+// classification part of either package's public API.
+//
+// The classification itself lives in pkg/server, which installs it from its
+// init: it reads the built-in protobuf descriptor and the public-verb table
+// beneath pkg/api, which a lean standalone embedder must not import
+// (test/buildgates TestLeanStandaloneImportGraph). sdk/go/node links
+// pkg/server, so the classification is installed before any node code runs.
 package builtinrule
 
-import (
-	"strings"
-
-	"google.golang.org/protobuf/reflect/protoreflect"
-
-	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
-	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
-	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
-	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
-)
-
-// protoFile declares the node's built-in services; a method of a service it
-// declares is a built-in operation. A module may declare its own service in
-// the same protobuf package in a file of its own: that service is not a
-// built-in (#2632).
-var protoFile = pb.File_pkg_api_grpc_proto_qrdbv1_qrdb_proto
-
-// isBuiltinMethod reports whether method ("/package.Service/Method") names a
-// method of a service the built-in protobuf file declares.
-func isBuiltinMethod(method string) bool {
-	service, name, ok := strings.Cut(strings.TrimPrefix(method, "/"), "/")
-	if !ok {
-		return false
-	}
-	svcName := protoreflect.FullName(service)
-	if svcName.Parent() != protoFile.Package() {
-		return false
-	}
-	sd := protoFile.Services().ByName(svcName.Name())
-	return sd != nil && sd.Methods().ByName(protoreflect.Name(name)) != nil
-}
-
 // Refusal returns the refusal of a method rule on method when method is a
-// method of a built-in service descriptor, and nil otherwise. A public
-// built-in names the permission its transports charge by source address
-// (publicverbs.Table), not its identity:public option, or says its own
-// service throttles it when the table names no permission.
-func Refusal(method string) error {
-	if !isBuiltinMethod(method) {
-		return nil
-	}
-	for _, v := range publicverbs.Verbs {
-		names := publicverbs.Table[v]
-		if method == "/"+pb.QRDBService_ServiceDesc.ServiceName+"/"+names.GRPC {
-			return &ratelimit.BuiltinMethodRuleError{Method: method, Permission: names.RateLimit, ServiceThrottled: names.RateLimit == ""}
-		}
-	}
-	perm, _ := authmw.LookupGRPCFromDescriptor(method)
-	return &ratelimit.BuiltinMethodRuleError{Method: method, Permission: perm}
-}
+// method of a built-in service descriptor (*ratelimit.BuiltinMethodRuleError),
+// and nil otherwise. pkg/server sets it from its init; it is never nil in a
+// program that links pkg/server.
+var Refusal func(method string) error
