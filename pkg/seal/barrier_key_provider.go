@@ -231,16 +231,15 @@ type BarrierKeyUnavailableError struct {
 	Err error
 }
 
-// Error names the barrier and the failure.
+// Error names the barrier and the outage, never the failure behind it
+// (docs/plans/2697.md, R3): that is the provider's diagnostic, for the node's
+// log, which reads it through Unwrap.
 func (e *BarrierKeyUnavailableError) Error() string {
-	msg := "seal: the key provider for barrier " + e.Barrier + " is unavailable"
-	if e.Err != nil {
-		msg += ": " + e.Err.Error()
-	}
-	return msg
+	return "seal: the key provider for barrier " + e.Barrier + " is unavailable"
 }
 
-// Unwrap returns the failure that kept the provider from answering.
+// Unwrap returns the failure that kept the provider from answering, for the
+// node's own inspection and log.
 func (e *BarrierKeyUnavailableError) Unwrap() error { return e.Err }
 
 // Is reports ErrBarrierKeyUnavailable.
@@ -273,28 +272,15 @@ func BarrierKeyOutcomeOf(err error) (outcome BarrierKeyOutcome, ok bool) {
 }
 
 // outermostKeyOutcome walks err's chain from the outside in, depth first,
-// and returns the first outcome an error in it is by itself: an outage
-// wrapping a refusal is an outage, a refusal wrapping an outage a refusal.
+// and returns the first outcome an error in it is by itself (keyOutcomeAt):
+// an outage wrapping a refusal is an outage, a refusal wrapping an outage a
+// refusal.
 func outermostKeyOutcome(err error) (BarrierKeyOutcome, bool) {
 	if err == nil {
 		return "", false
 	}
-	if is, ok := err.(interface{ Is(error) bool }); ok {
-		switch {
-		case is.Is(ErrBarrierKeyRefused):
-			return BarrierKeyRefused, true
-		case is.Is(ErrBarrierKeyUnavailable):
-			return BarrierKeyUnavailable, true
-		}
-	}
-	// The sentinels neither wrap nor match anything but themselves, so
-	// errors.Is with a sentinel as its first argument is true only when err
-	// is that sentinel: it looks at err alone, not at err's chain.
-	switch {
-	case errors.Is(ErrBarrierKeyRefused, err):
-		return BarrierKeyRefused, true
-	case errors.Is(ErrBarrierKeyUnavailable, err):
-		return BarrierKeyUnavailable, true
+	if outcome, ok := keyOutcomeAt(err); ok {
+		return outcome, true
 	}
 	if u, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, e := range u.Unwrap() {
@@ -305,6 +291,49 @@ func outermostKeyOutcome(err error) (BarrierKeyOutcome, bool) {
 		return "", false
 	}
 	return outermostKeyOutcome(errors.Unwrap(err))
+}
+
+// keyOutcomeAt reports the outcome err is at its own level of a chain, not
+// through what it wraps: a *BarrierKeyRefusedError or a
+// *BarrierKeyUnavailableError, one of the two sentinels, or an error whose
+// own Is method reports a sentinel that nothing it wraps carries. A wrapper
+// whose Is delegates to its cause (a *errors.QRDBError) reports whatever its
+// cause carries -- an outage's diagnostic refusal included -- so a sentinel
+// its wrapped chain also carries is left for the walk to find where it is.
+// pkg/api/errclass reads a chain's outermost outcome the same way.
+func keyOutcomeAt(err error) (BarrierKeyOutcome, bool) {
+	switch err.(type) {
+	case *BarrierKeyRefusedError:
+		return BarrierKeyRefused, true
+	case *BarrierKeyUnavailableError:
+		return BarrierKeyUnavailable, true
+	}
+	// errors.Is matches err itself (the sentinel, or err's own Is method)
+	// or something err wraps; when nothing err wraps carries the sentinel,
+	// the match is err's own.
+	switch {
+	case errors.Is(err, ErrBarrierKeyUnavailable) && !wrapsSentinel(err, ErrBarrierKeyUnavailable):
+		return BarrierKeyUnavailable, true
+	case errors.Is(err, ErrBarrierKeyRefused) && !wrapsSentinel(err, ErrBarrierKeyRefused):
+		return BarrierKeyRefused, true
+	}
+	return "", false
+}
+
+// wrapsSentinel reports whether an error err wraps (not err itself) is, or
+// wraps, sentinel.
+func wrapsSentinel(err, sentinel error) bool {
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		return errors.Is(u.Unwrap(), sentinel)
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			if errors.Is(e, sentinel) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ErrUnprotectedStrategy is what errors.Is finds in an

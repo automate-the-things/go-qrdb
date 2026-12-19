@@ -2934,8 +2934,15 @@ func (s *TenantService) providerFailure(tenantID, barrier string, err error) err
 			slog.String("tenant_id", tenantID), slog.String("reason", reason), slog.Any("error", err))
 		return &seal.BarrierKeyRefusedError{Barrier: barrier}
 	}
+	// The outage's text names only its barrier, so its cause is logged
+	// on its own.
+	var cause error
+	var down *seal.BarrierKeyUnavailableError
+	if errors.As(err, &down) {
+		cause = down.Err
+	}
 	s.logger.Warn("tenant barrier key provider unavailable",
-		slog.String("tenant_id", tenantID), slog.Any("error", err))
+		slog.String("tenant_id", tenantID), slog.Any("error", err), slog.Any("cause", cause))
 	return &seal.BarrierKeyUnavailableError{Barrier: barrier}
 }
 

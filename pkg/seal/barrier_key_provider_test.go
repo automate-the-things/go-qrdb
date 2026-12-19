@@ -177,6 +177,12 @@ func TestBarrierKeyOutcomeOf(t *testing.T) {
 		{"outage wrapping a refusal", &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: &BarrierKeyRefusedError{Barrier: "tenant/a"}}, BarrierKeyUnavailable, true},
 		{"wrapped outage wrapping a refusal", fmt.Errorf("strategy: %w", &BarrierKeyUnavailableError{Err: fmt.Errorf("upstream: %w", ErrBarrierKeyRefused)}), BarrierKeyUnavailable, true},
 		{"joined refusal first", errors.Join(errDial, ErrBarrierKeyRefused, ErrBarrierKeyUnavailable), BarrierKeyRefused, true},
+		// A wrapper whose Is delegates to its cause (as *errors.QRDBError's
+		// does) is no outcome by itself: the outage it wraps decides, not the
+		// refusal that outage's diagnostic cause is.
+		{"delegating wrapper of an outage wrapping a refusal", &delegatingWrapper{err: &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: ErrBarrierKeyRefused}}, BarrierKeyUnavailable, true},
+		{"delegating wrapper of a refusal wrapping an outage", &delegatingWrapper{err: &selfRefusal{cause: ErrBarrierKeyUnavailable}}, BarrierKeyRefused, true},
+		{"own Is with an outage cause", &selfRefusal{cause: &BarrierKeyUnavailableError{Barrier: "tenant/a"}}, BarrierKeyRefused, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -187,8 +193,25 @@ func TestBarrierKeyOutcomeOf(t *testing.T) {
 	}
 }
 
-// TestBarrierKeyErrors_Text keeps a provider's refusal reason out of the
-// error text and names the failure of an unavailable provider.
+// delegatingWrapper wraps err and, like *errors.QRDBError, answers Is with
+// errors.Is on what it wraps.
+type delegatingWrapper struct{ err error }
+
+func (w *delegatingWrapper) Error() string        { return "wrapped: " + w.err.Error() }
+func (w *delegatingWrapper) Unwrap() error        { return w.err }
+func (w *delegatingWrapper) Is(target error) bool { return errors.Is(w.err, target) }
+
+// selfRefusal is a provider's own refusal type: its Is names
+// ErrBarrierKeyRefused, and it wraps a diagnostic cause.
+type selfRefusal struct{ cause error }
+
+func (e *selfRefusal) Error() string        { return "policy refused" }
+func (e *selfRefusal) Unwrap() error        { return e.cause }
+func (e *selfRefusal) Is(target error) bool { return target == ErrBarrierKeyRefused }
+
+// TestBarrierKeyErrors_Text keeps a provider's refusal reason, and the
+// failure behind an outage, out of the error text (docs/plans/2697.md, R3);
+// the outage still unwraps to its failure for the node.
 func TestBarrierKeyErrors_Text(t *testing.T) {
 	refused := &BarrierKeyRefusedError{Barrier: "tenant/a", Reason: "pcr 7 changed"}
 	require.Contains(t, refused.Error(), "tenant/a")
@@ -198,7 +221,9 @@ func TestBarrierKeyErrors_Text(t *testing.T) {
 	errDial := errors.New("dial tcp: connection refused")
 	down := &BarrierKeyUnavailableError{Barrier: "tenant/a", Err: errDial}
 	require.ErrorIs(t, down, errDial)
-	require.Contains(t, down.Error(), "connection refused")
+	require.NotContains(t, down.Error(), "connection refused")
+	require.Equal(t, "seal: the key provider for barrier tenant/a is unavailable", down.Error())
+	require.Equal(t, errDial, errors.Unwrap(down))
 	require.NotErrorIs(t, down, ErrBarrierKeyRefused)
 	require.Equal(t, "seal: the key provider for barrier tenant/a is unavailable", (&BarrierKeyUnavailableError{Barrier: "tenant/a"}).Error())
 }
