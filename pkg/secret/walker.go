@@ -134,9 +134,11 @@ func (r *ProcessResult) addOutcome(path walkPath, state ReferenceState, err erro
 //
 // unwritable marks a value held inside the value of a map entry that cannot
 // be written back (see processMap): a struct value and its fields, which the
-// walk can read but never store. A field inherits it from its struct; a
-// pointer, slice element, map entry or interface's dynamic value does not,
-// since each is reached by reference or decides for itself.
+// walk can read but never store. A field inherits it from its struct, and an
+// interface's dynamic value from the interface, since a non-pointer dynamic
+// value is never addressable and so stays in the entry's own storage. A
+// pointer's target, slice element or map entry does not, since each is
+// reached by reference or decides for itself.
 type walkPath struct {
 	full       string
 	outcome    string
@@ -151,9 +153,10 @@ func (w walkPath) field(name string) walkPath {
 	return walkPath{full: w.full + "." + name, outcome: w.outcome + "." + name, unwritable: w.unwritable}
 }
 
-// byReference returns w for a value reached through a reference (a pointer's
-// target or an interface's dynamic value), which no longer sits in an
-// unwritable map entry's own storage.
+// byReference returns w for a pointer's target, the only value the walk
+// reaches by reference: it no longer sits in an unwritable map entry's own
+// storage. An interface's dynamic value is not reached by reference and keeps
+// w as it is.
 func (w walkPath) byReference() walkPath {
 	w.unwritable = false
 	return w
@@ -613,7 +616,11 @@ func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, pat
 		p.processString(ctx, v, path, result)
 	case reflect.Interface:
 		if !v.IsNil() {
-			p.processInterface(ctx, v, path.byReference(), result, depth)
+			// The path passes unchanged: a non-pointer dynamic value is a
+			// copy that sits in the storage holding the interface, so inside
+			// an unwritable map entry it stays unwritable. A pointer dynamic
+			// value leaves that storage in the Pointer case above.
+			p.processInterface(ctx, v, path, result, depth)
 		}
 	}
 }
