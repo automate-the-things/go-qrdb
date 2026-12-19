@@ -702,7 +702,6 @@ func TestCredentialService_TenantLifecycleChecksPrecedeMigration(t *testing.T) {
 	assert.Equal(t, "node-local", retrieveTenantCredential(f.acme, t, f.svc, "db"))
 }
 
-
 // CredentialStrategy reports the tenant store's strategy without running its
 // pending migration: the barrier's old record stays and nothing reaches the
 // home store, until an operation that reads or writes credentials runs.
