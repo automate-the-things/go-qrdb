@@ -16,6 +16,7 @@ package mcp
 
 import (
 	"maps"
+	"net"
 	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
@@ -70,5 +71,11 @@ func init() {
 			return notAServerError{}
 		}
 		return s.methodRuleRefusal()
+	})
+	mcpstart.SetPreboundListener(func(srv any) net.Listener {
+		if s, ok := srv.(*Server); ok && s != nil {
+			return s.preboundListener
+		}
+		return nil
 	})
 }
