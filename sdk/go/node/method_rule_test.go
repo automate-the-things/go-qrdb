@@ -64,6 +64,30 @@ func TestNewStandaloneNode_MethodRuleRefusedWithoutAuthentication(t *testing.T) 
 	require.Nil(t, n)
 }
 
+// TestNewStandaloneNode_AuthDisabledFreezesMethodRules: an SDK node with
+// authentication disabled boots with an empty method-rule registry, and a
+// method rule the embedder registers on that registry afterwards panics: no
+// middleware runs, so the running node would charge it nothing (#2632).
+func TestNewStandaloneNode_AuthDisabledFreezesMethodRules(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	// No listener: the node boots without TLS material, and the rules are
+	// frozen by the build, not by a transport.
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	require.Panics(t, func() {
+		policies.RegisterMethod("/acme.widgets.v1.WidgetService/GetWidget", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	}, "RegisterMethod on a running auth-disabled node did not panic: the method rules were left writable")
+}
+
 // TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin: a clustered node
 // whose boot is refused on a method rule after its cluster join listener
 // started stops that listener, so its port is free for a corrected retry in
