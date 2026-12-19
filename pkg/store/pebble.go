@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -155,6 +156,18 @@ type PebbleStateMachine struct {
 	// instance each is returned to when the Update commits; a failed Update
 	// restores the index each bound name served before it (unbindIndexes).
 	batchBound map[string]boundIndex
+	// updatePriors records, by name, the in-memory definition each index
+	// stood at before the running Update first changed it (notePrior): a
+	// drop, or the first bind of a create. nil marks a name that served no
+	// index. A failed Update restores each bound name from it
+	// (unbindIndexes); it is cleared when the Update ends.
+	updatePriors map[string]*priorIndex
+	// indexRestoreErr is set when a failed Update could not serve an index
+	// again under its prior definition (restorePriorIndex): the in-memory
+	// index set no longer matches committed storage, so every later Update
+	// is refused with it until the store is reopened and restoreIndexes
+	// rebuilds the set from storage.
+	indexRestoreErr error
 
 	// revisedRebuilds holds, for the running Update, the name of each index
 	// an entry of it creates by the value-ordered path of the revised form
@@ -713,6 +726,9 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	if s.db == nil {
 		return &NotOpenError{}
 	}
+	if s.indexRestoreErr != nil {
+		return fmt.Errorf("pebble: update refused until the store is reopened: %w", s.indexRestoreErr)
+	}
 	// One admission spans the update, from staging through the commit and
 	// a failed commit's resync: a seal refuses the update before anything
 	// is staged, or drains until the update has finished, so the resync
@@ -732,7 +748,11 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	// Declared after the resync above, so it runs first: the indexes bound
 	// to the batch are returned to the store, or, when the Update fails and
 	// the batch is abandoned, forgotten until a restart restores them.
-	defer func() { s.unbindIndexes(err != nil) }()
+	defer func() {
+		if rerr := s.unbindIndexes(err != nil); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}()
 	if updateAdmittedHook != nil {
 		updateAdmittedHook()
 	}
@@ -2780,7 +2800,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			if reboundView || (revised && pebbleOrderedCreate(batch, opts)) {
 				view = batch
 			}
-			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, pebbleIndexConfig(name, opts))
 			if err != nil {
 				return sm.Result{}, nil, err
 			}
@@ -2801,7 +2821,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// no refusal, and its backfill skips a violating entry.
 	ordered := revised && pebbleOrderedCreate(batch, opts)
 	if ordered && opts.Unique && opts.UniqueStrict {
-		conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+		conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, pebbleIndexConfig(name, opts))
 		if err != nil {
 			return sm.Result{}, nil, err
 		}
@@ -3020,6 +3040,31 @@ type boundIndex struct {
 	prior *priorIndex
 }
 
+// notePrior records in updatePriors the in-memory definition name serves
+// now, or nil when it serves none, unless the running Update recorded one
+// for it already.
+func (s *PebbleStateMachine) notePrior(name string) {
+	if _, noted := s.updatePriors[name]; noted {
+		return
+	}
+	if s.updatePriors == nil {
+		s.updatePriors = make(map[string]*priorIndex)
+	}
+	if _, held := s.indexes[name]; !held {
+		s.updatePriors[name] = nil
+		return
+	}
+	s.updatePriors[name] = &priorIndex{
+		owner:          s.indexOwners[name],
+		field:          s.indexFields[name],
+		scope:          s.indexScopes[name],
+		valueType:      s.indexValueTypes[name],
+		cfg:            s.indexConfigs[name],
+		keyOrderRecord: s.indexKeyOrderRecord[name],
+		uniqueStrict:   s.indexUniqueStrict[name],
+	}
+}
+
 // priorIndex is the in-memory definition of an index as it stood before a
 // create of the running Update rebuilt it.
 type priorIndex struct {
@@ -3035,6 +3080,12 @@ type priorIndex struct {
 // forgetIndex removes the index named name and its per-name state from
 // memory; it leaves its entries and catalog record as they are.
 func (s *PebbleStateMachine) forgetIndex(name string) {
+	// A drop applied in an Update is the Update's first change to the name
+	// when it comes first: a create a later entry binds restores, on
+	// failure, what the name served before the drop.
+	if s.applying != nil {
+		s.notePrior(name)
+	}
 	delete(s.indexes, name)
 	delete(s.indexOwners, name)
 	delete(s.indexFields, name)
@@ -3056,18 +3107,11 @@ func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index, e
 	b := boundIndex{bound: bound, stored: stored, early: early}
 	if earlier, ok := s.batchBound[name]; ok {
 		_ = earlier.stored.Close()
-		b.prior = earlier.prior
-	} else if _, held := s.indexes[name]; held {
-		b.prior = &priorIndex{
-			owner:          s.indexOwners[name],
-			field:          s.indexFields[name],
-			scope:          s.indexScopes[name],
-			valueType:      s.indexValueTypes[name],
-			cfg:            s.indexConfigs[name],
-			keyOrderRecord: s.indexKeyOrderRecord[name],
-			uniqueStrict:   s.indexUniqueStrict[name],
-		}
 	}
+	// The definition before the Update's first change to the name: an
+	// earlier drop or bind of the same Update noted it already.
+	s.notePrior(name)
+	b.prior = s.updatePriors[name]
 	s.batchBound[name] = b
 }
 
@@ -3154,8 +3198,15 @@ func pebbleIndexCreatePayload(cmd []byte) ([]byte, bool) {
 // stays dropped. When it failed, the batch and everything staged in it are
 // abandoned, and the name serves again the index it served before the
 // Update, under that index's definition, or none when it served none.
-func (s *PebbleStateMachine) unbindIndexes(failed bool) {
+//
+// A prior index that cannot be opened again is returned, and recorded in
+// indexRestoreErr so every later Update is refused until a reopen restores
+// the index set from committed storage: carrying on would leave this
+// replica's index set different from the one storage and its peers hold.
+func (s *PebbleStateMachine) unbindIndexes(failed bool) error {
+	defer func() { s.updatePriors = nil }()
 	s.revisedRebuilds = nil
+	var restoreErr error
 	for name, b := range s.batchBound {
 		delete(s.batchBound, name)
 		cur, held := s.indexes[name]
@@ -3179,18 +3230,23 @@ func (s *PebbleStateMachine) unbindIndexes(failed bool) {
 		// Update holds -- an index without a catalog record included, whose
 		// definition nothing else keeps (go-qrdb#2660, go-qrdb#2675).
 		if b.prior != nil {
-			s.restorePriorIndex(name, b.prior)
+			if err := s.restorePriorIndex(name, b.prior); err != nil {
+				restoreErr = errors.Join(restoreErr, err)
+			}
 		}
 	}
+	if restoreErr != nil {
+		s.indexRestoreErr = restoreErr
+	}
+	return restoreErr
 }
 
 // restorePriorIndex serves name again over committed storage under the
 // definition prior records.
-func (s *PebbleStateMachine) restorePriorIndex(name string, prior *priorIndex) {
-	idx, err := pebbleindex.NewWithConfig(s.db, name, prior.cfg)
+func (s *PebbleStateMachine) restorePriorIndex(name string, prior *priorIndex) error {
+	idx, err := restorePriorIndexOpen(s.db, name, prior.cfg)
 	if err != nil {
-		slog.Warn("pebble: index not restored after a failed Update", "index", name, "error", err)
-		return
+		return fmt.Errorf("pebble: restore index %q after a failed Update: %w", name, err)
 	}
 	s.indexes[name] = idx
 	s.indexOwners[name] = prior.owner
@@ -3204,7 +3260,12 @@ func (s *PebbleStateMachine) restorePriorIndex(name string, prior *priorIndex) {
 	if prior.uniqueStrict {
 		s.indexUniqueStrict[name] = true
 	}
+	return nil
 }
+
+// restorePriorIndexOpen opens the index restorePriorIndex serves again. A
+// variable so a test can fail it.
+var restorePriorIndexOpen = pebbleindex.NewWithConfig
 
 // deleteCatalogRecord removes the index-catalog record of the index named
 // name in batch, if the batch's view holds one. Only a key-order create

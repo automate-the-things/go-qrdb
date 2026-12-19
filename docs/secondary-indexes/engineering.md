@@ -296,7 +296,16 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   an entry) is no no-op on any engine: it checks the records and rebuilds the
   index, its uniqueness taken from the existing definition, so a re-create
   with the API default `Unique=false` checks it too, and the rebuild records
-  the flag. The index
+  the flag. The duplicate check runs for exactly the creates the strict
+  backfill builds (on MVCC, `revisedStrictBackfill` gates both) and reads the
+  records through the configuration the index is opened with
+  (`indexConfigFor`, `pebbleIndexConfig`), so the strict backfill never meets
+  a conflict the check let through, and no unique create over duplicates
+  fails its `Update`. A failed `Update` on the Pebble store serves each index
+  it rebuilt under the definition the name held before the `Update` first
+  changed it; when that index cannot be opened again, every later `Update` is
+  refused until the store is reopened and restores its indexes from committed
+  storage. The index
   service sets `UniqueStrict`, with `KeyOrderRecord`, only once the cluster
   feature `index-unique-strict` (`featuregate.IndexUniqueStrict`) is enabled
   for the group. Both forms share
