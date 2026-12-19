@@ -91,6 +91,97 @@ func TestNewStandaloneNode_AuthDisabledFreezesMethodRules(t *testing.T) {
 	}, "RegisterMethod on a running auth-disabled node did not panic: the method rules were left writable")
 }
 
+// operatorUnsealStandaloneConfig is an auth-disabled standalone config whose
+// barrier waits for an operator: the passphrase strategy with no
+// WithSealPassphrase, so NewStandaloneNode returns the node pending unseal.
+func operatorUnsealStandaloneConfig(t *testing.T) *qrdbconfig.Config {
+	t.Helper()
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "passphrase"
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+	return cfg
+}
+
+// TestNewStandaloneNode_OperatorUnsealMethodRuleRefusedWithoutAuthentication:
+// a standalone node that would wait for operator unseal refuses a method rule
+// while authentication is disabled before it returns, as an auto-unsealed one
+// does: the unseal-time wiring that refuses it otherwise would run only after
+// ServeSealedWindow had started the node's listeners (#2636).
+func TestNewStandaloneNode_OperatorUnsealMethodRuleRefusedWithoutAuthentication(t *testing.T) {
+	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	n, err := NewStandaloneNode(context.Background(), operatorUnsealStandaloneConfig(t), nil, WithRateLimitPolicies(policies))
+	if n != nil {
+		t.Cleanup(func() { _ = n.Close() })
+	}
+	var e *UnauthenticatedMethodRuleError
+	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *UnauthenticatedMethodRuleError", err, err)
+	require.Equal(t, misspelt, e.Method)
+	require.Nil(t, n)
+}
+
+// TestNewStandaloneNode_OperatorUnsealAuthDisabledFreezesMethodRules: an
+// auth-disabled standalone node returned pending operator unseal has already
+// frozen its method rules, so a rule registered while it waits panics
+// instead of joining after the check (#2636).
+func TestNewStandaloneNode_OperatorUnsealAuthDisabledFreezesMethodRules(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	n, err := NewStandaloneNode(context.Background(), operatorUnsealStandaloneConfig(t), nil, WithRateLimitPolicies(policies))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	require.True(t, n.IsSealed(), "the node did not wait for operator unseal; the test no longer covers the pending path")
+	require.Panics(t, func() {
+		policies.RegisterMethod("/acme.widgets.v1.WidgetService/GetWidget", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	}, "RegisterMethod on an auth-disabled node pending unseal did not panic: the method rules were left writable")
+}
+
+// TestNewClusteredNode_OperatorUnsealMethodRuleRefusedWithoutAuthentication:
+// a clustered node that would wait for operator unseal refuses a method rule
+// while authentication is disabled before it returns (#2636).
+func TestNewClusteredNode_OperatorUnsealMethodRuleRefusedWithoutAuthentication(t *testing.T) {
+	ca := newOperatorCA(t)
+	raftPorts, err := qrdbdharness.ReserveUDPPorts(1)
+	require.NoError(t, err)
+	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPorts[0])
+	certPEM, keyPEM := ca.nodeIdentity(t, raftAddr)
+	provider, err := cakey.NewStaticProvider(ca.key, ca.cert)
+	require.NoError(t, err)
+
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Raft.ReplicaID = 1
+	cfg.Raft.RaftAddress = raftAddr
+	cfg.Raft.ListenAddress = raftAddr
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendPebble)}}
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "passphrase"
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+
+	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	n, err := NewClusteredNode(context.Background(), cfg, map[uint64]string{1: raftAddr}, nil,
+		WithRaftMTLS(&RaftMTLSConfig{CACert: ca.certPEM, Cert: certPEM, Key: keyPEM}),
+		WithClusterCAKeyProvider(provider),
+		WithRateLimitPolicies(policies))
+	if n != nil {
+		t.Cleanup(func() { _ = n.Close() })
+	}
+	var e *UnauthenticatedMethodRuleError
+	require.True(t, errors.As(err, &e), "NewClusteredNode = %T(%v), want *UnauthenticatedMethodRuleError", err, err)
+	require.Equal(t, misspelt, e.Method)
+	require.Nil(t, n)
+}
+
 // TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin: a clustered node
 // whose boot is refused on a method rule after its cluster join listener
 // started stops that listener, so its port is free for a corrected retry in
