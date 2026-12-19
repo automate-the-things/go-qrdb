@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -422,4 +423,130 @@ func TestKVEngine_IndexCreate_KeyOrderRecordUniqueWithoutStrictRefused(t *testin
 	if after := kvStorageState(t, eng); !maps.Equal(before, after) {
 		t.Fatal("a refused revised create changed storage")
 	}
+}
+
+// kvBackfillConflictOn sets backfillStrictPutHook to answer the insert of
+// key with the unique conflict the index itself returns, past the duplicate
+// refusal, and clears it when t ends.
+func kvBackfillConflictOn(t *testing.T, key string) {
+	t.Helper()
+	backfillStrictPutHook = func(k []byte) error {
+		if string(k) == key {
+			return qrdberrors.Newf(qrdberrors.ErrConflict, "index.StoragePebbleIndex.checkUniqueConstraint",
+				"unique constraint violation: field value already exists")
+		}
+		return nil
+	}
+	t.Cleanup(func() { backfillStrictPutHook = nil })
+}
+
+// TestKVEngine_IndexCreate_StrictBackfillConflictAborts proves a unique
+// conflict the backfill of a revised unique create meets at insert time
+// (writeRevisedIndex) aborts a create carrying UniqueStrict and is skipped
+// for one without it, the command a release before the flag proposes and a
+// historical log replays:
+//
+//   - strict over a fresh name: the Update fails with the conflict, nothing
+//     is written and nothing published;
+//   - strict over an index a create without the flag built, asking for
+//     uniqueness or not (the retained definition's counts): the create
+//     rebuilds it, the conflict fails the Update, and the prior index, its
+//     entries and its catalog record survive, published and answering;
+//   - without the flag: the Update succeeds, the conflicting entry is left
+//     out and the index is recorded, unmarked strict.
+func TestKVEngine_IndexCreate_StrictBackfillConflictAborts(t *testing.T) {
+	lenient := protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, CaseInsensitive: true, Unique: true}
+	strict := func(unique bool) protocol.IndexCreateOptions {
+		return protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, CaseInsensitive: true, Unique: unique, UniqueStrict: true}
+	}
+
+	t.Run("strict fresh", func(t *testing.T) {
+		eng := newKVKeyOrderRecordEngine(t)
+		before := kvStorageState(t, eng)
+		kvBackfillConflictOn(t, "user:2")
+		err := eng.Update(context.Background(), []sm.Entry{kvRevisedCreate(3, strict(true))}, make([]sm.Result, 1))
+		if !qrdberrors.Is(err, qrdberrors.ErrConflict) {
+			t.Fatalf("Update = %v, want the backfill's unique conflict", err)
+		}
+		if after := kvStorageState(t, eng); !maps.Equal(before, after) {
+			t.Fatalf("a failed strict create changed storage: %d keys before, %d after", len(before), len(after))
+		}
+		if _, built := eng.indexes["by_name"]; built || eng.indexUniqueStrict["by_name"] {
+			t.Fatalf("a failed strict create published the index (%v) or marked it (%v)", built, eng.indexUniqueStrict["by_name"])
+		}
+	})
+
+	for _, unique := range []bool{true, false} {
+		t.Run(map[bool]string{true: "strict over prior, unique", false: "strict over prior, default"}[unique], func(t *testing.T) {
+			eng := newKVKeyOrderRecordEngine(t)
+			applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(3, lenient)})
+			before := kvStorageState(t, eng)
+			record := kvCatalogRecord(t, eng, "by_name")
+			if record == nil || eng.indexUniqueStrict["by_name"] {
+				t.Fatalf("the lenient build: record %q, marked strict %v; want a record, unmarked", record, eng.indexUniqueStrict["by_name"])
+			}
+			kvBackfillConflictOn(t, "user:2")
+			err := eng.Update(context.Background(), []sm.Entry{kvRevisedCreate(4, strict(unique))}, make([]sm.Result, 1))
+			if !qrdberrors.Is(err, qrdberrors.ErrConflict) {
+				t.Fatalf("Update = %v, want the backfill's unique conflict", err)
+			}
+			backfillStrictPutHook = nil
+			if after := kvStorageState(t, eng); !maps.Equal(before, after) {
+				t.Fatalf("a failed strict rebuild changed storage: %d keys before, %d after", len(before), len(after))
+			}
+			if !bytes.Equal(kvCatalogRecord(t, eng, "by_name"), record) {
+				t.Fatal("a failed strict rebuild changed the catalog record")
+			}
+			wantPublishedMatchesCatalog(t, eng, "by_name", nil)
+			if eng.indexUniqueStrict["by_name"] {
+				t.Fatal("a failed strict rebuild marked the index strict")
+			}
+			for _, probe := range []string{"ALICE", "Bob"} {
+				if got := lookupIndex(t, eng, "by_name", probe); got != 1 {
+					t.Fatalf("prior index after a failed strict rebuild: lookup %s matched %d keys, want 1", probe, got)
+				}
+			}
+		})
+	}
+
+	t.Run("without the flag", func(t *testing.T) {
+		stg := memory.NewStorage()
+		t.Cleanup(func() { _ = stg.Close() })
+		eng := newKVKeyOrderRecordEngineOver(t, stg)
+		kvBackfillConflictOn(t, "user:2")
+		res := applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(3, lenient)})
+		backfillStrictPutHook = nil
+		if len(res[0].Data) != 0 {
+			t.Fatalf("create without the flag: result = %q, want applied", res[0].Data)
+		}
+		if got := lookupIndex(t, eng, "by_name", "alice"); got != 1 {
+			t.Fatalf("lookup alice matched %d keys, want 1", got)
+		}
+		if got := lookupIndex(t, eng, "by_name", "bob"); got != 0 {
+			t.Fatalf("lookup bob matched %d keys, want the conflicting entry skipped", got)
+		}
+		if kvCatalogRecord(t, eng, "by_name") == nil || eng.indexUniqueStrict["by_name"] {
+			t.Fatalf("create without the flag: recorded %v, marked strict %v; want recorded, unmarked",
+				kvCatalogRecord(t, eng, "by_name") != nil, eng.indexUniqueStrict["by_name"])
+		}
+
+		// The first strict create of its definition rebuilds the index whole
+		// and records the flag, so a reopened engine restores the mark.
+		applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(4, strict(false))})
+		if got := lookupIndex(t, eng, "by_name", "bob"); got != 1 {
+			t.Fatalf("after the strict rebuild, lookup bob matched %d keys, want 1", got)
+		}
+		if !eng.indexUniqueStrict["by_name"] {
+			t.Fatal("the strict rebuild did not mark the index strict")
+		}
+		if err := eng.Close(context.Background()); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		reopened := NewKVEngine(stg)
+		t.Cleanup(func() { _ = reopened.Close(context.Background()) })
+		if !reopened.indexUniqueStrict["by_name"] {
+			t.Fatal("the reopened engine lost the strict mark the rebuild recorded")
+		}
+		wantPublishedMatchesCatalog(t, reopened, "by_name", nil)
+	})
 }
