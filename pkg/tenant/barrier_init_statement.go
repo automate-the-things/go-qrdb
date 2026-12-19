@@ -643,4 +643,3 @@ func (s *TenantService) statementNames(ctx context.Context, tenantID string, con
 	s.keyAttempts.abandon(att)
 	return false, nil
 }
-
