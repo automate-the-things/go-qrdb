@@ -50,7 +50,8 @@ type PageEntry struct {
 	Key   []byte
 }
 
-// Page is one page of an index. Entries are in value order, then key order.
+// Page is one page of an index. Entries are in value order, then in the
+// order the index stores the record keys of one value (see PageFrom).
 // Position is the position of the last entry the page returns, to pass as
 // After for the next page; it is nil when the page returns nothing. More
 // reports whether the page stopped at its limit with at least one further
@@ -112,21 +113,6 @@ type PageHiddenEntriesError struct {
 // Error implements error.
 func (e *PageHiddenEntriesError) Error() string {
 	return fmt.Sprintf("index %q: the next %d entries are not shown to this caller; a page with a larger limit can pass them", e.IndexName, e.Limit)
-}
-
-// keyOrderUnsafe reports whether the record key may be stored out of key
-// order among the entries of its value. Entries with one value are stored by
-// record key followed by its four-byte big-endian length (buildKey). Two keys
-// where neither extends the other are stored in key order; a key K+s that
-// extends K is stored before K only when s, followed by the length of K+s,
-// sorts below the length of K. For a K shorter than 2^24 bytes that length
-// starts with a zero byte, so s starts with one: every key stored ahead of a
-// key it follows in key order holds a zero byte or is at least 2^24 bytes
-// long. A page that refuses each such key as soon as it reads one therefore
-// never returns an entry out of key order, nor one before an entry that key
-// order puts first, on this page or a later one.
-func keyOrderUnsafe(key []byte) bool {
-	return len(key) >= 1<<24 || bytes.IndexByte(key, 0x00) >= 0
 }
 
 // ValidatePageLimit returns *PageLimitError unless 1 <= limit <= MaxPageLimit.
@@ -201,10 +187,10 @@ func (idx *StoragePebbleIndex) decodePosition(pos []byte) (fieldValue, entityKey
 	rest = rest[w:]
 	term, key := rest[:n], rest[n:]
 	// The entry need not exist any more, so a page can continue after a
-	// deleted one, but it must be one this index could hold and a page could
-	// return: a canonical term in the index's encoding, and a record key a
-	// page does not refuse (keyOrderUnsafe).
-	if !idx.canonicalTerm(term) || keyOrderUnsafe(key) {
+	// deleted one, but it must be one this index could hold: a canonical
+	// term in the index's encoding. The record key is the rest of the
+	// position, any bytes at all, so it names the stored entry exactly.
+	if !idx.canonicalTerm(term) {
 		return nil, nil, false
 	}
 	return append([]byte(nil), term...), append([]byte(nil), key...), true
@@ -243,11 +229,19 @@ func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip fu
 // than limit entries while More is true; a page that reads only hidden
 // entries while more follow is refused with *PageHiddenEntriesError.
 //
-// Entries with one value are stored by record key and its length, which is
-// not key order for a key that holds a zero byte (keyOrderUnsafe): a page
-// that reads an entry with such a key, the entry past its limit included, is
-// refused with *PageUnsupportedError, so no page returns an entry out of key
-// order.
+// Entries with one value are stored by record key followed by its four-byte
+// big-endian length (buildKey). That is key order, except that a key K+s
+// that extends a key K is stored before K when s, followed by the length of
+// K+s, sorts below the length of K: s starts with a zero byte, or K+s is at
+// least 2^24 bytes long. A page returns entries in this stored order, and its
+// position names the stored entry, so the next page starts just past it:
+// walking the pages returns every entry exactly once, whatever bytes its
+// record keys hold.
+//
+// Every entry the page reads, the one past its limit included, must be an
+// index key whose term is canonical (canonicalTerm), so that a page never
+// returns a position its own decoder refuses; an entry that is not fails the
+// page with a storage error.
 //
 // The position names its index and that index's encoding beside the entry
 // (encodePosition); an after that is not a position of this index, in its
@@ -320,14 +314,12 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
 		key := iter.Key()
 		fieldValue, entityKey, err := idx.parseKey(key)
+		if err == nil && !idx.canonicalTerm(fieldValue) {
+			err = errors.Newf(errors.ErrInvalidInput, "index.StoragePebbleIndex.PageFrom", "term is not one this index writes")
+		}
 		if err != nil {
 			idx.metrics.errors.Inc()
 			return nil, errors.Wrapf(err, errors.ErrStorage, "index.StoragePebbleIndex.PageFrom", "index %q holds an unreadable entry", idx.config.Name)
-		}
-		// Checked for the entry past the limit too, so a walk stops at the
-		// first such key it reaches.
-		if keyOrderUnsafe(entityKey) {
-			return nil, &PageUnsupportedError{IndexName: idx.config.Name, Reason: "it holds a record key with a zero byte, which is not stored in key order"}
 		}
 		if read == limit {
 			page.More = true
