@@ -318,8 +318,8 @@ func TestRefusal_barrierKeyOutcomes(t *testing.T) {
 		class  Class
 		reason string
 	}{
-		{"refused", &seal.BarrierKeyRefusedError{Barrier: "b1", Reason: "pcr 7 mismatch"}, PermissionDenied, transport.ReasonBarrierKeyRefused},
-		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "b1", Err: errors.New("dial hsm: connection refused")}, Unavailable, transport.ReasonBarrierKeyUnavailable},
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "b1", Reason: "pcr 7 mismatch"}, PermissionDenied, barrierkeywire.ReasonRefused},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "b1", Err: errors.New("dial hsm: connection refused")}, Unavailable, barrierkeywire.ReasonUnavailable},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -18,6 +18,20 @@
 // decodes.
 package barrierkeywire
 
+// Structured-refusal reasons of a barrier key provider's typed outcomes. A
+// remote client rebuilds *seal.BarrierKeyRefusedError and
+// *seal.BarrierKeyUnavailableError from them, so errors.Is with
+// seal.ErrBarrierKeyRefused and seal.ErrBarrierKeyUnavailable, and
+// seal.BarrierKeyOutcomeOf, answer on every transport as they do in-process.
+const (
+	// ReasonRefused names *seal.BarrierKeyRefusedError: the barrier's key
+	// provider decided not to release the key.
+	ReasonRefused = "BARRIER_KEY_REFUSED"
+	// ReasonUnavailable names *seal.BarrierKeyUnavailableError: the
+	// barrier's key provider could not answer.
+	ReasonUnavailable = "BARRIER_KEY_UNAVAILABLE"
+)
+
 // keyBarrier is the metadata key naming the barrier whose key the outcome is
 // about.
 const keyBarrier = "barrier"

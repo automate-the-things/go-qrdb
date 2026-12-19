@@ -15,12 +15,12 @@ package errclass_test
 import (
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // TestClassify_OuterErrorDecidesOverTheOutcomesCause answers an index
@@ -54,8 +54,8 @@ func TestClassify_DelegatingWrapperKeepsTheOutage(t *testing.T) {
 		t.Fatalf("Classify = %v, want Unavailable", got)
 	}
 	reason, _, ok := errclass.Refusal(err)
-	if !ok || reason != transport.ReasonBarrierKeyUnavailable {
-		t.Fatalf("Refusal reason = %q, %v; want %q", reason, ok, transport.ReasonBarrierKeyUnavailable)
+	if !ok || reason != barrierkeywire.ReasonUnavailable {
+		t.Fatalf("Refusal reason = %q, %v; want %q", reason, ok, barrierkeywire.ReasonUnavailable)
 	}
 }
 

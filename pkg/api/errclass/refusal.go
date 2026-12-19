@@ -249,11 +249,11 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 	switch Classify(err) {
 	case PermissionDenied:
 		if e, ok := errors.AsType[*seal.BarrierKeyRefusedError](err); ok {
-			return transport.ReasonBarrierKeyRefused, barrierkeywire.Metadata(e.Barrier), true
+			return barrierkeywire.ReasonRefused, barrierkeywire.Metadata(e.Barrier), true
 		}
 	case Unavailable:
 		if e, ok := errors.AsType[*seal.BarrierKeyUnavailableError](err); ok {
-			return transport.ReasonBarrierKeyUnavailable, barrierkeywire.Metadata(e.Barrier), true
+			return barrierkeywire.ReasonUnavailable, barrierkeywire.Metadata(e.Barrier), true
 		}
 	}
 	return "", nil, false
