@@ -73,13 +73,19 @@ after activation. A service `ForTenant` derives shares its parent's gate.
 The same gate activates the credential lifecycle (`pkg/credentials/softdelete.go`):
 until it reports true, `SoftDeleteCredential`, `UndeleteCredential`,
 `DestroyCredentialVersions` and `SetCredentialMetadata` return
-`*LifecycleInactiveError` (matched by `ErrLifecycleInactive`) and write no
-lifecycle metadata of their own, because a member that does not read the sealed
-format does not read lifecycle metadata either. The refusal is not free of
-writes: each operation first runs the store's one-time migration
-(`ensureMigrated`, `pkg/credentials/migrate.go`: the layout move, then under the
-`barrier` strategy the move of legacy entries), so a refused call may follow the
-writes of a migration that was still pending.
+`*LifecycleInactiveError` (matched by `ErrLifecycleInactive`) and write
+nothing, as the `credentials` row of [SPEC.md](../SPEC.md) requires, because a
+member that does not read the sealed format does not read lifecycle metadata
+either.
+
+Known gap against that requirement: the code checks the gate in `mutateMeta`,
+after the preamble `barrierOnly` has run the store's one-time migration
+(`ensureMigrated` in `pkg/credentials/migrate.go`: a pending layout move, then
+under the `barrier` strategy the move of legacy entries). On a store whose
+migration is still pending, a refused call therefore writes the migration's
+records before it returns `ErrLifecycleInactive`. This is a defect to fix, not
+intended behaviour; `TestLifecycle_GateInactiveRefusesEveryMutation` migrates
+the store before it turns the gate off, so it does not cover the case.
 These operations, and `DescribeCredential`, also require the `barrier` strategy;
 under `manual` they return `ErrStrategyNotSupported`.
 
