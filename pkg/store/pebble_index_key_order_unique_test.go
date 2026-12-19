@@ -82,7 +82,6 @@ func TestPebbleStateMachine_KeyOrderRecordUniqueRebuildKeepsIndex(t *testing.T) 
 	}
 }
 
-
 // TestPebbleStateMachine_KeyOrderRecordUniqueBackfillViolationFailsUpdate
 // proves a unique violation the strict backfill of a revised unique create
 // meets past the duplicate refusal -- a UniqueViolationError from the index
