@@ -185,23 +185,33 @@ func (s *TenantService) removeKeyRefMarker(ctx context.Context, tenantID string)
 	return nil
 }
 
-// keyRefMarkerStatus is what status reports for a barrier its marker keeps
-// sealed: keyRefMarkerUnreadable, or keyRefStatementMissing when the stored
-// statement does not match the marker, with the custody and time of the last
-// provider attempt if one is recorded. Nil when the marker keeps nothing
-// sealed (or the statement cannot be read, which the resolve reports).
-func (s *TenantService) keyRefMarkerStatus(ctx context.Context, tenantID string) *BarrierKeyProviderStatus {
-	err := s.requireMarkedStatement(ctx, tenantID)
-	var missing *InitStatementMissingError
-	var berr *BarrierError
+// keyRefMarkerStatus is what status reports for a marked barrier: decided is
+// false with no marker, and the record is then reported as keyProviderStatus
+// decides. With one, the status is keyRefMarkerUnreadable, or
+// keyRefStatementMissing when the stored statement does not match the
+// marker, with the custody and time of the last provider attempt if one is
+// recorded; nil (and decided) while the statement cannot be read or
+// verified, as no cached outcome is confirmed by it, and nil with a matching
+// statement, which keyProviderStatus then compares with the record.
+func (s *TenantService) keyRefMarkerStatus(ctx context.Context, tenantID string) (status *BarrierKeyProviderStatus, decided bool) {
+	marker, found, err := s.keyRefMarker(ctx, tenantID)
 	var outcome string
 	switch {
-	case errors.As(err, &missing):
-		outcome = keyRefStatementMissing
-	case errors.As(err, &berr) && berr.Op == "key-ref marker":
+	case err != nil:
 		outcome = keyRefMarkerUnreadable
+	case !found:
+		return nil, false
 	default:
-		return nil
+		_, _, err = s.markedStatement(ctx, tenantID, marker)
+		var missing *InitStatementMissingError
+		switch {
+		case err == nil:
+			return nil, false
+		case errors.As(err, &missing):
+			outcome = keyRefStatementMissing
+		default:
+			return nil, true
+		}
 	}
 	// Reading the marker asks no provider: the last attempt's time and
 	// custody are reported as recorded, and none when there was none.
@@ -209,5 +219,5 @@ func (s *TenantService) keyRefMarkerStatus(ctx context.Context, tenantID string)
 	if rec, ok := s.keyAttempts.record(tenantID); ok {
 		st.Custody, st.AttemptedAt = rec.status.Custody, rec.status.AttemptedAt
 	}
-	return &st
+	return &st, true
 }
