@@ -191,3 +191,28 @@ func TestTenantBarrierInit_ShamirCompletionKeepsTheCurrentStatement(t *testing.T
 		})
 	}
 }
+
+// TestTenantBarrierUnseal_SupersededByAReleaseThatLeftItSealed: the newer
+// release that superseded an unseal no longer has the barrier open, so the
+// older call answers a retryable outage, never AlreadyUnsealed.
+func TestTenantBarrierUnseal_SupersededByAReleaseThatLeftItSealed(t *testing.T) {
+	var gated *gatedKeyProvider
+	f := newKeyStatusFixtureOver(t, func(p *sealtest.KeyProvider) seal.BarrierKeyProvider {
+		gated = &gatedKeyProvider{inner: p}
+		return gated
+	})
+	f.restart(t)
+
+	entered, release := gated.hold()
+	older := make(chan error, 1)
+	go func() { older <- f.unseal() }()
+	<-entered
+	require.NoError(t, f.unseal())
+	require.NoError(t, f.svc.registry.SealTenant("acme"))
+	close(release)
+
+	err := <-older
+	require.NotErrorIs(t, err, seal.ErrAlreadyUnsealed)
+	require.ErrorIs(t, err, seal.ErrBarrierKeyUnavailable)
+	require.True(t, f.status(t).Sealed)
+}
