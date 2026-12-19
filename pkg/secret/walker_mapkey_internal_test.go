@@ -123,7 +123,7 @@ func TestCompareSameTypeKeys(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := compareSameTypeKeys(reflect.ValueOf(tc.a), reflect.ValueOf(tc.b), 0); got != tc.want {
+			if got := compareSameTypeKeys(reflect.ValueOf(tc.a), reflect.ValueOf(tc.b)); got != tc.want {
 				t.Fatalf("compareSameTypeKeys(%v, %v) = %d, want %d", tc.a, tc.b, got, tc.want)
 			}
 		})
@@ -153,7 +153,7 @@ func TestCompareSameTypeKeys_IdentityKinds(t *testing.T) {
 		t.Fatalf("compareMapKeys(p1, p1) = %d, want 0", got)
 	}
 	c1, c2 := make(chan int), make(chan int)
-	if got := compareSameTypeKeys(reflect.ValueOf(c1), reflect.ValueOf(c2), 0); got == 0 {
+	if got := compareSameTypeKeys(reflect.ValueOf(c1), reflect.ValueOf(c2)); got == 0 {
 		t.Fatal("two distinct channels compare equal")
 	}
 }

@@ -209,43 +209,110 @@ func newDeepKey(leaf, levels int) deepKey {
 	return deepKey{Next: next}
 }
 
-// TestProcess_Outcomes_DeepKeysTiedKeepPositions pins #2670: two distinct
-// keys that differ only below the key comparison's depth bound (64 nested
-// interfaces) compare equal and are ordered by their values, so neither is
-// written back: each reference fails as unwritable, the map keeps its values,
-// and a second walk of the same map gives every entry the position the first
-// gave it.
-func TestProcess_Outcomes_DeepKeysTiedKeepPositions(t *testing.T) {
+// walkOutcomes walks cfg once with proc and returns the outcomes.
+func walkOutcomes(t *testing.T, proc *secret.ConfigProcessor, cfg any) []secret.ReferenceOutcome {
+	t.Helper()
+	result, err := proc.Process(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	return result.Outcomes
+}
+
+// wantOutcomes fails t unless got holds, in order, an outcome at each path of
+// want in the state want gives it.
+func wantOutcomes(t *testing.T, walk string, got []secret.ReferenceOutcome, want []secret.ReferenceOutcome) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: Outcomes = %+v, want %d", walk, got, len(want))
+	}
+	for i := range want {
+		if got[i].Path != want[i].Path || got[i].State != want[i].State {
+			t.Errorf("%s: Outcomes[%d] = %+v, want %s %v", walk, i, got[i], want[i].Path, want[i].State)
+		}
+	}
+}
+
+// TestProcess_Outcomes_DeepKeysResolveAndKeepPositions pins #2670: two
+// distinct keys that differ only 80 interfaces down are told apart by the key
+// comparison, which has no depth bound, so both entries resolve, and each
+// keeps the position its key gives it whatever the values are: the first walk
+// resolves both, and on later walks the key with the smaller leaf stays at #0
+// even when its value sorts after the other's.
+func TestProcess_Outcomes_DeepKeysResolveAndKeepPositions(t *testing.T) {
 	type config struct {
 		M map[deepKey]string
 	}
-	vaultKey, tokenKey := newDeepKey(1, 80), newDeepKey(2, 80)
+	low, high := newDeepKey(1, 80), newDeepKey(2, 80)
+	cfg := &config{M: map[deepKey]string{low: vaultScheme + "b", high: vaultScheme + "a"}}
+	reg := newVaultRegistry()
+	reg.Register(tokenResolver{})
+	proc := secret.NewConfigProcessor(reg)
+
+	wantOutcomes(t, "walk 1", walkOutcomes(t, proc, cfg), []secret.ReferenceOutcome{
+		{Path: "M[#0]", State: secret.ReferenceResolved},
+		{Path: "M[#1]", State: secret.ReferenceResolved},
+	})
+	if cfg.M[low] != vaultPlaintext || cfg.M[high] != vaultPlaintext {
+		t.Fatalf("walk 1: M = %v, want both entries resolved", cfg.M)
+	}
+
+	// "token://" sorts before "vault://", so ordering these entries by value
+	// would put high first.
+	cfg.M[low], cfg.M[high] = vaultScheme+"a", tokenScheme+"b"
+	wantOutcomes(t, "walk 2", walkOutcomes(t, proc, cfg), []secret.ReferenceOutcome{
+		{Path: "M[#0]", State: secret.ReferenceResolved},
+		{Path: "M[#1]", State: secret.ReferenceFailed},
+	})
+	wantOutcomes(t, "walk 3", walkOutcomes(t, proc, cfg), []secret.ReferenceOutcome{
+		{Path: "M[#1]", State: secret.ReferenceFailed},
+	})
+	if cfg.M[low] != vaultPlaintext || cfg.M[high] != tokenScheme+"b" {
+		t.Errorf("M = %v, want low resolved and high left as its reference", cfg.M)
+	}
+}
+
+// cycleNode is reached from a map key through a pointer and holds that key
+// again, so following the pointer would never end.
+type cycleNode struct {
+	Key any
+}
+
+// newCycleKey returns a key whose interface holds a pointer to a node that
+// holds the key itself.
+func newCycleKey() deepKey {
+	n := &cycleNode{}
+	k := deepKey{Next: n}
+	n.Key = k
+	return k
+}
+
+// TestProcess_Outcomes_SelfReferencingKeysOrder pins #2670: a key that reaches
+// itself through a pointer is ordered by the pointer's address, never by what
+// it points at, so the walk ends, both entries are written under their keys,
+// and the entry left unresolved keeps its position on a second walk.
+func TestProcess_Outcomes_SelfReferencingKeysOrder(t *testing.T) {
+	type config struct {
+		M map[deepKey]string
+	}
+	vaultKey, tokenKey := newCycleKey(), newCycleKey()
 	cfg := &config{M: map[deepKey]string{vaultKey: vaultScheme + "a", tokenKey: tokenScheme + "b"}}
 	reg := newVaultRegistry()
 	reg.Register(tokenResolver{})
 	proc := secret.NewConfigProcessor(reg)
 
-	var walks [2][]secret.ReferenceOutcome
-	for i := range walks {
-		result, err := proc.Process(context.Background(), cfg)
-		if err != nil {
-			t.Fatalf("walk %d: Process: %v", i, err)
-		}
-		walks[i] = result.Outcomes
+	first := walkOutcomes(t, proc, cfg)
+	if len(first) != 2 {
+		t.Fatalf("walk 1: Outcomes = %+v, want both entries", first)
 	}
-	for i, outcomes := range walks {
-		if len(outcomes) != 2 {
-			t.Fatalf("walk %d: Outcomes = %+v, want both deep entries", i, outcomes)
-		}
-		// Ordered by value: "token://b" before "vault://a".
-		for j, o := range outcomes {
-			var unwritable *secret.UnwritableTargetError
-			if want := fmt.Sprintf("M[#%d]", j); o.Path != want || o.State != secret.ReferenceFailed || !errors.As(o.Err, &unwritable) {
-				t.Errorf("walk %d: Outcomes[%d] = %+v, want %s failed with *UnwritableTargetError", i, j, o, want)
-			}
-		}
+	failed := first[0]
+	if failed.State != secret.ReferenceFailed {
+		failed = first[1]
 	}
-	if cfg.M[vaultKey] != vaultScheme+"a" || cfg.M[tokenKey] != tokenScheme+"b" {
-		t.Errorf("M = %v, want both references left in place", cfg.M)
+	if cfg.M[vaultKey] != vaultPlaintext || cfg.M[tokenKey] != tokenScheme+"b" {
+		t.Fatalf("walk 1: M = %v, want the vault entry resolved and the token entry left", cfg.M)
 	}
+	wantOutcomes(t, "walk 2", walkOutcomes(t, proc, cfg), []secret.ReferenceOutcome{
+		{Path: failed.Path, State: secret.ReferenceFailed},
+	})
 }
