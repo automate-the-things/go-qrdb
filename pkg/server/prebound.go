@@ -365,13 +365,24 @@ type closedListener struct {
 // Start: when the embedder
 // supplied it through WithMCPServerOptions, every later Start on this Server
 // would hand the same closed listener to its MCP server, which accepts in the
-// background and so would report success on it (#2632). A listener this
-// Server wrapped itself (WithMCPListener) is a new wrapper on every Start,
-// so recording it refuses nothing; closePreboundSockets guards that socket.
+// background and so would report success on it (#2632).
+//
+// A listener this Server wrapped itself (WithMCPListener) is not recorded:
+// its closure is that of the lifetime wrapper alone, which ended in Stop and
+// is never handed out again, while the socket under it stays open for the
+// next Start's new wrapper. Recording the wrapper would refuse that next
+// Start, as sameListener unwraps both wrappers to the one socket, and the
+// refusal would then close the healthy socket (#2640 review);
+// closePreboundSockets guards the socket itself.
 func (s *Server) noteClosedMCPListener(srv *mcpapi.Server) {
-	if ln := mcpstart.PreboundListener(srv); ln != nil {
-		s.mcpClosedListener.Store(&closedListener{ln: ln})
+	ln := mcpstart.PreboundListener(srv)
+	if ln == nil {
+		return
 	}
+	if _, wrapped := ln.(*lifetimeListener); wrapped {
+		return
+	}
+	s.mcpClosedListener.Store(&closedListener{ln: ln})
 }
 
 // refuseClosedMCPListener refuses srv, an MCP server buildMCP built and has
