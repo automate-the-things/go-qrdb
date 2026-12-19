@@ -234,18 +234,21 @@ func TestTenantBarrierUnseal_TwoReleasesNoFalseOutage(t *testing.T) {
 		t.Fatalf("newer unseal: %v", err)
 	}
 	close(release)
-	if err := <-older; err != nil {
-		t.Fatalf("older unseal superseded by a release = %v, want the open barrier", err)
+	// The older call answers what a repeated unseal of the open barrier
+	// answers (docs/plans/2697.md R6), never nil and never an outage.
+	if err := <-older; !errors.Is(err, seal.ErrAlreadyUnsealed) || errors.Is(err, seal.ErrBarrierKeyUnavailable) {
+		t.Fatalf("older unseal superseded by a release = %v, want seal.ErrAlreadyUnsealed", err)
 	}
 	if f.status(t).Sealed {
 		t.Fatal("the barrier is sealed after two releases")
 	}
 
-	// Superseded by a release that did not leave the barrier open, an
-	// attempt answers a conflict to retry, not an outage.
-	err := f.svc.supersededAnswer("acme", func(*seal.BarrierStatus) bool { return false })
-	if !errors.Is(err, ErrKeyAttemptSuperseded) || errors.Is(err, seal.ErrBarrierKeyUnavailable) {
-		t.Fatalf("superseded by a release = %v, want ErrKeyAttemptSuperseded", err)
+	// Superseded by a release for another configuration (a statement that
+	// is no longer current), an attempt answers an outage to ask again.
+	other := barrierKeyConfig{strategy: keyStatusStrategy, keyRef: "another-ref", epoch: 1}
+	err := f.svc.supersededAnswer("acme", &other, errors.New("repeated"))
+	if !errors.Is(err, seal.ErrBarrierKeyUnavailable) {
+		t.Fatalf("superseded by a release for another configuration = %v, want unavailable", err)
 	}
 }
 

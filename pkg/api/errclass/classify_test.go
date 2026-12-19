@@ -743,7 +743,6 @@ func TestClassify_BarrierInit(t *testing.T) {
 		{"key provider unavailable", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b)}}, Unavailable},
 		{"key provider unavailable with a cause", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b), Err: context.DeadlineExceeded}}, Unavailable},
 		{"key provider outage wrapping a refusal", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b), Err: &seal.BarrierKeyRefusedError{Barrier: string(b)}}}, Unavailable},
-		{"key provider release superseded by a newer one", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: tenant.ErrKeyAttemptSuperseded}, Aborted},
 		{"store failure is its cause", &barrierinit.StoreError{Op: "claim init record", Err: context.DeadlineExceeded}, Classify(context.DeadlineExceeded)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -253,19 +253,22 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 	return "", nil, false
 }
 
-// Message is the text a transport sends for err. A key provider's outcome
-// (barrierKeyRefusal) is sent as a fresh error naming only the outcome and
-// its barrier: neither a refusal's reason nor the failure behind an outage
-// leaves the node, whichever service produced err. Any other error is sent
-// as err.Error().
+// Message is the text a transport sends for err. A key provider's outcome is
+// sent as a fresh error naming only the outcome and its barrier: neither a
+// refusal's reason nor the failure behind an outage leaves the node,
+// whichever service produced err and whatever class err answers. The
+// outermost outcome (seal.BarrierKeyOutcomeOf) picks the text; a provider
+// error anywhere in the chain is redacted all the same. Any other error is
+// sent as err.Error().
 func Message(err error) string {
-	if _, _, ok := barrierKeyRefusal(err); ok {
-		if e, refused := errors.AsType[*seal.BarrierKeyRefusedError](err); refused && Classify(err) == PermissionDenied {
-			return (&seal.BarrierKeyRefusedError{Barrier: e.Barrier}).Error()
-		}
-		if e, down := errors.AsType[*seal.BarrierKeyUnavailableError](err); down {
-			return (&seal.BarrierKeyUnavailableError{Barrier: e.Barrier}).Error()
-		}
+	refused, isRefused := errors.AsType[*seal.BarrierKeyRefusedError](err)
+	down, isDown := errors.AsType[*seal.BarrierKeyUnavailableError](err)
+	outcome, _ := seal.BarrierKeyOutcomeOf(err)
+	switch {
+	case isRefused && (outcome == seal.BarrierKeyRefused || !isDown):
+		return (&seal.BarrierKeyRefusedError{Barrier: refused.Barrier}).Error()
+	case isDown:
+		return (&seal.BarrierKeyUnavailableError{Barrier: down.Barrier}).Error()
 	}
 	return err.Error()
 }
