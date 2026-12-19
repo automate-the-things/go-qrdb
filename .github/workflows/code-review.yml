@@ -129,7 +129,7 @@ env:
         c=$(curl -sS --proto '=https' --max-time 30 --retry 2 --retry-all-errors "$@" -o "$d/d.json" -w '%{http_code}' \
               "$REPO_API/contents/.github/ci-template-data.json?ref=$b") || c=000
         case "$c" in
-          200) x=$(jq -r '.content | @base64d | fromjson | .review_not_code_paths // []
+          200) x=$(jq -r '.content | gsub("\\s"; "") | @base64d | fromjson | .review_not_code_paths // []
                     | if type == "array" and all(.[]; type == "string" and test("^\\^.*[^\\\\]\\$$")) then map("(\(.))") | join("|")
                       else error("not a list of anchored regexes") end' "$d/d.json" 2>/dev/null) || x='!' ;;
           404) ;;
