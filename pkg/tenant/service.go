@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -1481,14 +1482,54 @@ func (s *TenantService) barrierPlacementPool(ctx context.Context, id string) (st
 	return assignment.Pool, nil
 }
 
+// barrierPoolProbe is the part of *seal.BarrierRegistry requireBarrierPool
+// reads; a test hands it a fake to make PoolBasePaths fail.
+type barrierPoolProbe interface {
+	HasVolumePool() bool
+	PoolBasePaths(ctx context.Context) ([]string, error)
+}
+
+// requireBarrierPool returns seal.ErrPoolNotConfigured unless the registry can
+// place a new barrier tenant: an allocator and a resolver attached
+// (HasVolumePool) and at least one open pool whose root resolves
+// (PoolBasePaths). A PoolBasePaths error refuses as well, wrapped with
+// seal.ErrPoolNotConfigured and its own cause, so the change is never written
+// on a registry whose pools could not be read.
+func requireBarrierPool(ctx context.Context, p barrierPoolProbe) error {
+	if !p.HasVolumePool() {
+		return seal.ErrPoolNotConfigured
+	}
+	roots, err := p.PoolBasePaths(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: list volume pool roots: %w", seal.ErrPoolNotConfigured, err)
+	}
+	if len(roots) == 0 {
+		return seal.ErrPoolNotConfigured
+	}
+	return nil
+}
+
 // UpdateTenant applies a partial update to an existing tenant. Non-empty
 // patch fields replace the corresponding stored value. When
 // patch.IsolationType differs from the current value, the caller is expected
 // to have already verified that the tenant has no data (the REST handler
 // enforces this gate and returns 409 Conflict when data exists).
+//
+// A change to IsolationBarrier on a node whose barrier registry has no
+// volume pool is refused with seal.ErrPoolNotConfigured, nothing written:
+// CreateTenant refuses a barrier tenant there for the same reason, since
+// registering its barrier needs a pool (go-qrdb#2108).
 func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch TenantPatch) (*TenantInfo, error) {
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
+	}
+	if patch.IsolationType == IsolationBarrier {
+		if s.registry == nil {
+			return nil, seal.ErrPoolNotConfigured
+		}
+		if err := requireBarrierPool(ctx, s.registry); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := validateDescriptive(patch); err != nil {

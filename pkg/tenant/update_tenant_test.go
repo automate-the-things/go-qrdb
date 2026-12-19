@@ -18,6 +18,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 )
 
 // TestUpdateTenant_Success verifies that non-empty patch fields are applied and
@@ -51,6 +54,107 @@ func TestUpdateTenant_Success(t *testing.T) {
 		t.Errorf("persisted Name = %q, want %q", got.Name, "New Name")
 	}
 }
+
+// TestUpdateTenant_BarrierWithoutVolumePoolRefused proves an isolation change
+// to barrier on a node whose barrier registry has no volume pool is refused
+// with seal.ErrPoolNotConfigured and leaves the tenant as it was, as
+// CreateTenant refuses a barrier tenant there (go-qrdb#2108). Before the
+// guard the change was written although no barrier could ever be registered
+// for the tenant.
+func TestUpdateTenant_BarrierWithoutVolumePoolRefused(t *testing.T) {
+	allocator, _, _ := sealtest.ShareableVolumeComponents(t)
+	cases := []struct {
+		name string
+		opts []seal.Option
+	}{
+		{name: "no volume allocator"},
+		// A node with the seal subsystem on and no storage.volume_pools: the
+		// registry has its allocator and resolver, and the resolver no pool.
+		{name: "allocator and resolver with no pool", opts: []seal.Option{
+			seal.WithVolumeAllocator(allocator),
+			seal.WithVolumeResolver(noPoolsResolver{}),
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			system, err := seal.NewStorageBarrier(testLogger(), seal.NewMemoryBackend(), seal.BarrierConfig{
+				RootKeyPath: "system/root-key",
+			}, testSoftwareStrategy(t))
+			if err != nil {
+				t.Fatalf("NewStorageBarrier: %v", err)
+			}
+			if err := system.Initialize(ctx, seal.Credentials{}); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			reg, err := seal.NewBarrierRegistry(testLogger(), system, tc.opts...)
+			if err != nil {
+				t.Fatalf("NewBarrierRegistry: %v", err)
+			}
+			svc, err := NewTenantService(seal.NewMemoryBackend(), reg, testLogger())
+			if err != nil {
+				t.Fatalf("NewTenantService: %v", err)
+			}
+			if _, err := svc.CreateTenant(ctx, "t-nopool", "No Pool", "", testFirstAdmin()); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+
+			_, err = svc.UpdateTenant(ctx, "t-nopool", TenantPatch{IsolationType: IsolationBarrier})
+			if !errors.Is(err, seal.ErrPoolNotConfigured) {
+				t.Fatalf("UpdateTenant(barrier) without a volume pool = %v, want seal.ErrPoolNotConfigured", err)
+			}
+			got, err := svc.GetTenant(ctx, "t-nopool")
+			if err != nil {
+				t.Fatalf("GetTenant: %v", err)
+			}
+			if got.IsolationType != IsolationPrefix {
+				t.Errorf("isolation after the refused change = %q, want %q", got.IsolationType, IsolationPrefix)
+			}
+		})
+	}
+}
+
+// noPoolsResolver is a seal.VolumeResolver with no open pool, as a node with
+// no storage.volume_pools resolves; only Pools is reached.
+type noPoolsResolver struct{ seal.VolumeResolver }
+
+func (noPoolsResolver) Pools() []string { return nil }
+
+// TestRequireBarrierPool_RefusesWhenPoolRootsCannotBeRead: a registry with an
+// allocator and a resolver whose PoolBasePaths fails refuses the barrier
+// change with seal.ErrPoolNotConfigured and keeps the cause, never passing on
+// an error; zero roots refuses too, and one root passes.
+func TestRequireBarrierPool_RefusesWhenPoolRootsCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	cause := errors.New("resolver unavailable")
+
+	for _, roots := range [][]string{nil, {"/pool"}} {
+		err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true, roots: roots, err: cause})
+		if !errors.Is(err, seal.ErrPoolNotConfigured) || !errors.Is(err, cause) {
+			t.Fatalf("requireBarrierPool with a PoolBasePaths error and roots %v = %v, want seal.ErrPoolNotConfigured wrapping %v", roots, err, cause)
+		}
+	}
+	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true}); !errors.Is(err, seal.ErrPoolNotConfigured) {
+		t.Fatalf("requireBarrierPool with no pool root = %v, want seal.ErrPoolNotConfigured", err)
+	}
+	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: false, roots: []string{"/pool"}}); !errors.Is(err, seal.ErrPoolNotConfigured) {
+		t.Fatalf("requireBarrierPool without allocator and resolver = %v, want seal.ErrPoolNotConfigured", err)
+	}
+	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true, roots: []string{"/pool"}}); err != nil {
+		t.Fatalf("requireBarrierPool with one pool root = %v, want nil", err)
+	}
+}
+
+// fakePoolProbe is a barrierPoolProbe with fixed answers.
+type fakePoolProbe struct {
+	hasPool bool
+	roots   []string
+	err     error
+}
+
+func (f fakePoolProbe) HasVolumePool() bool { return f.hasPool }
+
+func (f fakePoolProbe) PoolBasePaths(context.Context) ([]string, error) { return f.roots, f.err }
 
 // TestUpdateTenant_EmptyID returns ErrEmptyTenantID without touching the store.
 func TestUpdateTenant_EmptyID(t *testing.T) {

@@ -841,6 +841,7 @@ func TestMapTenantError_SentinelErrors(t *testing.T) {
 		{"nil quotas", tenant.ErrNilQuotas, codes.InvalidArgument},
 		{"barrier isolation unavailable", tenant.ErrBarrierIsolationUnavailable, codes.FailedPrecondition},
 		{"barrier not enabled", tenant.ErrBarrierNotEnabled, codes.FailedPrecondition},
+		{"no volume pool for a barrier", seal.ErrPoolNotConfigured, codes.FailedPrecondition},
 		{"already exists", tenant.ErrTenantAlreadyExists, codes.AlreadyExists},
 		{"has data", tenant.ErrTenantHasData, codes.FailedPrecondition},
 		{"not found", tenant.ErrTenantNotFound, codes.NotFound},
