@@ -894,13 +894,7 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if err := index.ValidatePageLimit(q.Limit); err != nil {
 			return nil, err
 		}
-		idx, err := e.readerIndex(q.IndexName)
-		if err != nil {
-			return nil, err
-		}
-		e.indexMu.RLock()
-		err = pageOverlapError(q.IndexName, maps.Keys(e.readerIndexSet()))
-		e.indexMu.RUnlock()
+		idx, err := e.pagingIndex(q.IndexName)
 		if err != nil {
 			return nil, err
 		}
@@ -1011,10 +1005,41 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 type readerBoundIndex interface {
 	GetFrom(r storage.Reader, fieldValue []byte) ([][]byte, error)
 	ScanFrom(r storage.Reader, start, end []byte) (map[string][][]byte, error)
-	PageFrom(r storage.Reader, start, end, after []byte, limit int, skip func(key []byte) bool) (*index.Page, error)
 }
 
 var _ readerBoundIndex = (*index.StoragePebbleIndex)(nil)
+
+// readerPagingIndex is an index that reads one bounded page through a
+// caller's storage.Reader (SPEC row index-paging). It is a capability apart
+// from readerBoundIndex, so an index that answers queries and scans need not
+// page; a page of one that cannot is refused with *index.PageUnsupportedError,
+// never scanned whole.
+type readerPagingIndex interface {
+	PageFrom(r storage.Reader, start, end, after []byte, limit int, skip func(key []byte) bool) (*index.Page, error)
+}
+
+var _ readerPagingIndex = (*index.StoragePebbleIndex)(nil)
+
+// pagingIndex returns the named index as a readerPagingIndex, refusing an
+// index that has no page with *index.PageUnsupportedError, or one that
+// shares a key range with another index (pageOverlapError).
+func (e *MVCCEngine) pagingIndex(name string) (readerPagingIndex, error) {
+	e.indexMu.RLock()
+	defer e.indexMu.RUnlock()
+	indexes := e.readerIndexSet()
+	idx, ok := indexes[name]
+	if !ok {
+		return nil, &index.NotFoundError{Name: name}
+	}
+	pager, ok := idx.(readerPagingIndex)
+	if !ok {
+		return nil, &index.PageUnsupportedError{IndexName: name}
+	}
+	if err := pageOverlapError(name, maps.Keys(indexes)); err != nil {
+		return nil, err
+	}
+	return pager, nil
+}
 
 // readerIndex returns the named index as a readerBoundIndex.
 func (e *MVCCEngine) readerIndex(name string) (readerBoundIndex, error) {
