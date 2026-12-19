@@ -202,6 +202,11 @@ func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, stateme
 	if err := seal.CheckKeyRef(string(clusterseal.TenantBarrier(info.ID)), strategyID, keyRef); err != nil {
 		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
 	}
+	// The key-reference marker is written before the statement is claimed,
+	// and one an unclaimed init left binds this init to its terms.
+	if err := s.markKeyRef(ctx, info.ID, strategyID, keyRef); err != nil {
+		return err
+	}
 	if len(statement) == 0 {
 		if info.IsolationType == IsolationRaft {
 			return &InitStatementRequiredError{TenantID: info.ID}
@@ -427,6 +432,11 @@ func (s *TenantService) platformSelfInit(ctx context.Context, info *TenantInfo) 
 // This node has no caller to run it as; a status read or unseal here runs it
 // as that caller should it still have work to do.
 func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error {
+	// A barrier keyed under a reference whose stored statement is lost or
+	// differs initializes nothing (see requireMarkedStatement).
+	if err := s.requireMarkedStatement(ctx, tenantID); err != nil {
+		return err
+	}
 	// No built-in strategy honors a key reference: a statement naming one
 	// with a reference initializes nothing, Shamir and platform included.
 	if err := seal.CheckKeyRef(string(clusterseal.TenantBarrier(tenantID)), strategyID, keyRef); err != nil {
@@ -474,6 +484,12 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	// Retirement clears the provider record under this lock: a tenant
 	// retired while its provider was asked is registered nothing.
 	if err := s.liveTenant(ctx, tenantID); err != nil {
+		return err
+	}
+	// This node applies the claimed statement: its key-reference marker is
+	// written before the key is made, under the lock retirement removes it
+	// under, and a failed write keys nothing.
+	if err := s.markKeyRef(ctx, tenantID, strategyID, keyRef); err != nil {
 		return err
 	}
 
@@ -579,6 +595,11 @@ func (s *TenantService) RegisterTenantShell(ctx context.Context, tenantID string
 // (see claimInit); a raft-isolated tenant's is refused with
 // *InitStatementMissingError.
 func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, creds seal.Credentials) error {
+	// A barrier keyed under a reference whose statement is lost or differs
+	// stays sealed on every branch below, never opens as a statementless one.
+	if err := s.requireMarkedStatement(ctx, info.ID); err != nil {
+		return err
+	}
 	if s.initBook == nil {
 		return s.unsealRegistered(ctx, info.ID, creds)
 	}
