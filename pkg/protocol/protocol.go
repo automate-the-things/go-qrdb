@@ -894,16 +894,6 @@ type IndexDropOptions struct {
 	// committed entries only, as a member that predates the catalog does, so
 	// a group whose members disagree on the feature never diverges.
 	Catalog bool
-
-	// Restage marks a catalog drop (Catalog) proposed under the
-	// index-drop-restage cluster feature (featuregate.IndexDropRestage):
-	// every live index sharing the dropped index's key range is staged again
-	// from the records in the apply batch, so the clear of that range leaves
-	// none of them in part. A catalog drop without it clears the range only,
-	// as a member that predates the flag does; a decoder from before the
-	// flag ignores it, so the proposer sets it only once every member of the
-	// group advertises the feature.
-	Restage bool
 }
 
 // indexDropFlagCheckOwner marks an owner-checked drop in the drop command's
@@ -913,11 +903,6 @@ const indexDropFlagCheckOwner byte = 0x01
 // indexDropFlagCatalog marks a drop proposed under the index-catalog feature
 // (IndexDropOptions.Catalog) in the drop command's flag byte.
 const indexDropFlagCatalog byte = 0x02
-
-// indexDropFlagRestage marks a catalog drop that restages the live indexes
-// sharing its key range (IndexDropOptions.Restage) in the drop command's
-// flag byte.
-const indexDropFlagRestage byte = 0x04
 
 // Flags renders the options as the command's flag byte.
 func (o IndexCreateOptions) Flags() byte {
@@ -1064,7 +1049,7 @@ func EncodeIndexDrop(name string) ([]byte, error) {
 // opts encodes exactly what EncodeIndexDrop does, so an unconditional drop
 // keeps the shape every existing log entry has.
 func EncodeIndexDropOpts(name string, opts IndexDropOptions) ([]byte, error) {
-	if !opts.CheckOwner && !opts.Catalog && !opts.Restage {
+	if !opts.CheckOwner && !opts.Catalog {
 		return EncodeIndexDrop(name)
 	}
 	var flags byte
@@ -1073,9 +1058,6 @@ func EncodeIndexDropOpts(name string, opts IndexDropOptions) ([]byte, error) {
 	}
 	if opts.Catalog {
 		flags |= indexDropFlagCatalog
-	}
-	if opts.Restage {
-		flags |= indexDropFlagRestage
 	}
 	nameBytes := []byte(name)
 	ownerBytes := []byte(opts.Owner)
@@ -2007,7 +1989,6 @@ func DecodeIndexDropOpts(payload []byte) (string, IndexDropOptions, error) {
 		CheckOwner: flags&indexDropFlagCheckOwner != 0,
 		Owner:      string(payload[off : off+ownerLen]),
 		Catalog:    flags&indexDropFlagCatalog != 0,
-		Restage:    flags&indexDropFlagRestage != 0,
 	}, nil
 }
 
