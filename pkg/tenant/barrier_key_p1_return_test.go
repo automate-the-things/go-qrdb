@@ -216,3 +216,18 @@ func TestTenantBarrierUnseal_SupersededByAReleaseThatLeftItSealed(t *testing.T) 
 	require.ErrorIs(t, err, seal.ErrBarrierKeyUnavailable)
 	require.True(t, f.status(t).Sealed)
 }
+
+// TestTenantBarrierStatus_UnreferencedStatementReportsNoProvider: once the
+// current signed statement names no key reference, the outcome recorded for
+// the earlier referenced configuration is not reported.
+func TestTenantBarrierStatus_UnreferencedStatementReportsNoProvider(t *testing.T) {
+	f := newKeyStatusFixture(t)
+	require.NotNil(t, f.status(t).KeyProvider, "the referenced configuration's release is reported")
+
+	book, ok := f.svc.initBook.(*bookDouble)
+	require.True(t, ok)
+	book.mu.Lock()
+	book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: keyStatusStrategy, Epoch: 2}}
+	book.mu.Unlock()
+	require.Nil(t, f.status(t).KeyProvider)
+}
