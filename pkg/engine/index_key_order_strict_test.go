@@ -153,12 +153,13 @@ func TestMVCCEngine_RevisedBackfillConflictFailsCreate(t *testing.T) {
 	}
 }
 
-// TestMVCCEngine_RevisedUniqueCreateWithoutStrictApplies: a revised-form
+// TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused: a revised-form
 // unique create without UniqueStrict -- the command a release before the
-// flag proposes and applies -- is not refused over records holding a value
-// twice, in either batch grouping: the index is built and served with its
-// catalog record, as that release builds it.
-func TestMVCCEngine_RevisedUniqueCreateWithoutStrictApplies(t *testing.T) {
+// flag proposes and applies -- is refused over records holding a value twice
+// in either batch grouping, as that release refuses it, so a member of each
+// release, and a replay of a historical log, apply it to the same state: the
+// conflict refusal, no catalog record, no served index.
+func TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused(t *testing.T) {
 	for _, grouping := range []string{"separate", "shared"} {
 		t.Run(grouping, func(t *testing.T) {
 			stg := memory.NewStorage()
@@ -182,17 +183,18 @@ func TestMVCCEngine_RevisedUniqueCreateWithoutStrictApplies(t *testing.T) {
 			if err := eng.Update(context.Background(), entries, results); err != nil {
 				t.Fatalf("Update: %v", err)
 			}
-			if got := results[len(results)-1]; got.Value != 1 || len(got.Data) != 0 {
-				t.Fatalf("create result = %+v, want success without the strict flag", got)
+			got := results[len(results)-1]
+			if want := indexdef.UniqueConflict(catalogIdx); !bytes.Equal(got.Data, want) {
+				t.Fatalf("create result = %+v, want the conflict refusal %q without the strict flag", got, want)
 			}
-			if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr != nil || record == nil {
-				t.Fatalf("the create committed no catalog record (%v)", gerr)
+			if record, gerr := stg.Get(index.CatalogKey(catalogIdx)); gerr == nil && record != nil {
+				t.Errorf("the refused create committed a catalog record")
 			}
 			eng.indexMu.RLock()
 			_, served := eng.indexes[catalogIdx]
 			eng.indexMu.RUnlock()
-			if !served {
-				t.Fatal("the create left no index served")
+			if served {
+				t.Error("the refused create left an index served")
 			}
 		})
 	}

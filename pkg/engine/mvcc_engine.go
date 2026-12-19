@@ -3690,10 +3690,11 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 // other entries. Any other create reports false and applies as before.
 func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
 	strict := (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
-	// A revised create without UniqueStrict applies the rules of the
-	// release before the flag: no refusal, the backfill skips a violating
-	// entry (backfillIndexInBatchStrict).
-	if !strict || !opts.Unique || !opts.UniqueStrict {
+	// The refusal does not depend on UniqueStrict: a revised create without
+	// it is refused as the release before the flag refuses it, so every
+	// member, and a replay of a historical log, applies it alike; only its
+	// backfill differs (backfillIndexInBatchStrict).
+	if !strict || !opts.Unique {
 		return sm.Result{}, false, nil
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
@@ -3735,11 +3736,11 @@ func backfillStrictPut(batch storage.Batch, idx interface {
 // backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
 // create of the revised form: a scan failure and an insert failure are
 // returned rather than logged, so the create fails and its batch does not
-// commit. A unique conflict is returned too when uniqueStrict is set
-// (protocol.IndexCreateOptions.UniqueStrict): that create refused records
-// holding a value twice before it reached here (revisedUniqueDuplicates),
-// so a conflict the backfill still meets means the index would commit
-// without an entry for a record in its scope. Without the flag the
+// commit. A unique create whose records hold a value twice is refused
+// before it reaches here (revisedUniqueDuplicates). A unique conflict the
+// backfill still meets is returned too when uniqueStrict is set
+// (protocol.IndexCreateOptions.UniqueStrict): the index would otherwise
+// commit without an entry for a record in its scope. Without the flag the
 // conflicting entry is logged and skipped, as the release before the flag
 // does, so every member applies the command alike.
 func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {

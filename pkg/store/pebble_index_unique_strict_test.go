@@ -17,6 +17,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -115,41 +116,50 @@ func TestPebbleStateMachine_RevisedUniqueBackfillViolationWithoutStrictSkipped(t
 	}
 }
 
-// TestPebbleStateMachine_RefusedStrictUpgradeAgreesAcrossGroupings proves a
-// strict revised unique create refused over a raw-text unique index leaves
-// the same index contents whatever batch grouping the log was applied in.
-// The raw create reads committed storage, so in the Update that staged the
-// records it misses them and in a later one it indexes one of them; the
-// refusal rebuilds the raw index from the apply batch under its own
-// definition, so every replica serves the entries a raw create over the
-// committed records serves (docs/SPEC.md index-key-order).
-func TestPebbleStateMachine_RefusedStrictUpgradeAgreesAcrossGroupings(t *testing.T) {
+// TestPebbleStateMachine_RefusedStrictUpgradeLeavesIndex proves a strict
+// revised unique create refused over a raw-text unique index has no side
+// effect, in every batch grouping of the log: the index serves the entries,
+// and holds the definition, it served with the same log less the refused
+// create, and no catalog record or revised-form mark is left.
+func TestPebbleStateMachine_RefusedStrictUpgradeLeavesIndex(t *testing.T) {
 	legacy := keyOrderCreate(4, "n", protocol.IndexCreateOptions{Unique: true})
 	strict := keyOrderCreate(5, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})
-	want := []string{"doc/0", "doc/1"}
+	tail := func(refused bool, entries ...sm.Entry) []sm.Entry {
+		if refused {
+			return append(entries, strict)
+		}
+		return entries
+	}
 	for _, tc := range []struct {
 		name    string
-		updates func(t *testing.T) [][]sm.Entry
+		updates func(t *testing.T, refused bool) [][]sm.Entry
 	}{
-		{name: "one update", updates: func(t *testing.T) [][]sm.Entry {
-			return [][]sm.Entry{append(duplicatePuts(t), legacy, strict)}
+		{name: "one update", updates: func(t *testing.T, refused bool) [][]sm.Entry {
+			return [][]sm.Entry{tail(refused, append(duplicatePuts(t), legacy)...)}
 		}},
-		{name: "puts then creates", updates: func(t *testing.T) [][]sm.Entry {
-			return [][]sm.Entry{duplicatePuts(t), {legacy, strict}}
+		{name: "puts then creates", updates: func(t *testing.T, refused bool) [][]sm.Entry {
+			return [][]sm.Entry{duplicatePuts(t), tail(refused, legacy)}
 		}},
-		{name: "puts with legacy then strict", updates: func(t *testing.T) [][]sm.Entry {
-			return [][]sm.Entry{append(duplicatePuts(t), legacy), {strict}}
+		{name: "puts with legacy then strict", updates: func(t *testing.T, refused bool) [][]sm.Entry {
+			return [][]sm.Entry{append(duplicatePuts(t), legacy), tail(refused)}
 		}},
-		{name: "each alone", updates: func(t *testing.T) [][]sm.Entry {
-			return [][]sm.Entry{duplicatePuts(t), {legacy}, {strict}}
+		{name: "each alone", updates: func(t *testing.T, refused bool) [][]sm.Entry {
+			return [][]sm.Entry{duplicatePuts(t), {legacy}, tail(refused)}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := openExtendedStore(t)
-			var last []sm.Result
-			for _, u := range tc.updates(t) {
-				last = applyExtEntries(t, s, u)
+			apply := func(refused bool) (*PebbleStateMachine, []sm.Result) {
+				s := openExtendedStore(t)
+				var last []sm.Result
+				for _, u := range tc.updates(t, refused) {
+					if len(u) > 0 {
+						last = applyExtEntries(t, s, u)
+					}
+				}
+				return s, last
 			}
+			base, _ := apply(false)
+			s, last := apply(true)
 			got := last[len(last)-1]
 			if wantRefusal := indexdef.UniqueConflict("by_n"); !bytes.Equal(got.Data, wantRefusal) {
 				t.Fatalf("strict create result = %+v, want the conflict refusal %q", got, wantRefusal)
@@ -160,11 +170,11 @@ func TestPebbleStateMachine_RefusedStrictUpgradeAgreesAcrossGroupings(t *testing
 			if s.indexKeyOrderRecord["by_n"] {
 				t.Fatal("the refused create marked the index as built by the revised form")
 			}
-			if cfg, ok := s.indexConfigs["by_n"]; !ok || !cfg.Unique {
-				t.Fatalf("index definition after the refusal = %+v (held %v), want the unique raw one", cfg, ok)
+			if cfg, want := s.indexConfigs["by_n"], base.indexConfigs["by_n"]; !reflect.DeepEqual(cfg, want) {
+				t.Fatalf("index definition after the refusal = %+v, want the one before it %+v", cfg, want)
 			}
-			if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, want) {
-				t.Fatalf("indexed keys = %v, want %v in every grouping", keys, want)
+			if keys, want := uniqueStrictKeys(t, s), uniqueStrictKeys(t, base); !slices.Equal(keys, want) {
+				t.Fatalf("indexed keys after the refusal = %v, want the ones before it %v", keys, want)
 			}
 		})
 	}

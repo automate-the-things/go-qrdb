@@ -1222,11 +1222,12 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 // a record in its scope, with its catalog record. The refusal is an
 // application conflict, answered before anything is cleared or written, so
 // the create leaves the index set and the catalog as they were. Any other
-// create reports false, a revised one without
-// protocol.IndexCreateOptions.UniqueStrict included: it applies the rules of
-// the release before the flag, and its backfill skips a violating entry.
+// create reports false. The refusal does not depend on
+// protocol.IndexCreateOptions.UniqueStrict: a revised create without it is
+// refused as the release before the flag refuses it, so every member, and a
+// replay of a historical log, applies it alike.
 func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
-	if !opts.Unique || !opts.UniqueStrict {
+	if !opts.Unique {
 		return sm.Result{}, false, nil
 	}
 	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})

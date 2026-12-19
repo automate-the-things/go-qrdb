@@ -280,19 +280,20 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   feature `index-key-order-record` (`featuregate.IndexKeyOrderRecord`) is
   enabled for the group, so a group with a member of the release before
   proposes only the earlier form. A unique create of the revised form whose
-  records already hold two equal values in its scope skips the later record
-  in its backfill and commits the index without it, as the release before
-  `index-key-order-record` does, unless it also carries
+  records already hold two equal values in its scope is refused with a
+  conflict, before it stages anything, by the KV and MVCC engines, as the
+  release before `index-key-order-record` refuses it; the Pebble store, which
+  did not refuse it then, skips the later record in its backfill and commits
+  the index without it, and every engine's backfill skips an entry a unique
+  violation refuses, unless the create also carries
   `protocol.IndexCreateOptions.UniqueStrict`, the flag
   `protocol.IndexCreateFlagUniqueStrict` (0x08), which a decoder that does not
-  know it refuses: that create is refused with a conflict before it stages
-  anything, and its backfill fails rather than skip an entry. A refusal over a
-  text index stored at an older encoding rebuilds that index from the apply
-  batch under its own definition, since a raw-text create reads committed
-  storage and its entries depend on how the log was grouped into Updates; an
-  ordered index is left as it was. The index service sets `UniqueStrict`, with
-  `KeyOrderRecord`, only once the cluster feature `index-unique-strict`
-  (`featuregate.IndexUniqueStrict`) is enabled for the group. Both forms share
+  know it refuses: that create is refused by every engine, and its backfill
+  fails rather than skip an entry. A refusal stages nothing, so the existing
+  index, its entries and its catalog record stay as they were. The index
+  service sets `UniqueStrict`, with `KeyOrderRecord`, only once the cluster
+  feature `index-unique-strict` (`featuregate.IndexUniqueStrict`) is enabled
+  for the group. Both forms share
   these rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
