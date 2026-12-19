@@ -32,14 +32,15 @@ import (
 // gate therefore covers whichever listener the server serves on, and binds
 // the node's own address only when that listener is the node's.
 type gatedListener struct {
-	opened   chan struct{}
-	closed   chan struct{}
-	openOnce sync.Once
+	opened    chan struct{}
+	closed    chan struct{}
+	openOnce  sync.Once
+	closeOnce sync.Once
+	closeErr  error
 
 	mu       sync.Mutex
 	ln       net.Listener
 	isClosed bool
-	closeErr error
 }
 
 // newGatedListener returns a gate held shut until open, holding ln; a nil ln
@@ -132,24 +133,18 @@ func (g *gatedListener) open() {
 }
 
 // Close releases a held Accept and closes the listener the gate holds, once.
+// A Close concurrent with the first returns only once that one has closed the
+// listener, so a caller that sees Close return may bind the address again.
 func (g *gatedListener) Close() error {
-	g.mu.Lock()
-	if g.isClosed {
-		err := g.closeErr
+	g.closeOnce.Do(func() {
+		g.mu.Lock()
+		g.isClosed = true
+		close(g.closed)
+		ln := g.ln
 		g.mu.Unlock()
-		return err
-	}
-	g.isClosed = true
-	close(g.closed)
-	ln := g.ln
-	g.mu.Unlock()
-
-	var err error
-	if ln != nil {
-		err = ln.Close()
-	}
-	g.mu.Lock()
-	g.closeErr = err
-	g.mu.Unlock()
-	return err
+		if ln != nil {
+			g.closeErr = ln.Close()
+		}
+	})
+	return g.closeErr
 }
