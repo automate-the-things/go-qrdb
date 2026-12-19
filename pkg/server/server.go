@@ -195,6 +195,9 @@ type Server struct {
 	quicSrv     *quicapi.Server
 	unixSrv     *unixapi.Server
 	mcpSrv      *mcpapi.Server
+	// mcpGate is the listener mcpSrv serves on, held shut until openMCP
+	// (startMCP); nil when MCP is off or an option replaced the listener.
+	mcpGate     *gatedListener
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
@@ -2086,8 +2089,21 @@ func (s *Server) start() error {
 	if err := s.checkGRPCWeb(); err != nil {
 		return err
 	}
+	// The MCP server is built and started first, on a listener that accepts
+	// nothing until openMCP below: its start-time checks -- a method rule on
+	// the middleware it actually admits through, which a WithMCPServerOptions
+	// option may supply, among them -- refuse the boot before any other
+	// listener opens, so no transport completes a call on a boot that fails
+	// (#2632).
+	if s.config.Protocols.MCP {
+		if err := s.startMCP(); err != nil {
+			return err
+		}
+	}
+
 	if s.config.Protocols.REST {
 		if err := s.startREST(); err != nil {
+			s.stopMCP()
 			return err
 		}
 	}
@@ -2095,6 +2111,7 @@ func (s *Server) start() error {
 	if s.config.Protocols.GRPC {
 		if err := s.startGRPC(); err != nil {
 			s.stopREST()
+			s.stopMCP()
 			return err
 		}
 	}
@@ -2103,6 +2120,7 @@ func (s *Server) start() error {
 		if err := s.startQUIC(); err != nil {
 			s.stopGRPC()
 			s.stopREST()
+			s.stopMCP()
 			return err
 		}
 	}
@@ -2112,18 +2130,13 @@ func (s *Server) start() error {
 			s.stopQUIC()
 			s.stopGRPC()
 			s.stopREST()
+			s.stopMCP()
 			return err
 		}
 	}
 
 	if s.config.Protocols.MCP {
-		if err := s.startMCP(); err != nil {
-			s.stopUnix()
-			s.stopQUIC()
-			s.stopGRPC()
-			s.stopREST()
-			return err
-		}
+		s.openMCP()
 	}
 
 	// The SQL wire protocols carry no sealed-window verb, so the boot-time
@@ -3418,13 +3431,11 @@ func (s *Server) startMCP() error {
 		mcpapi.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		mcpapi.WithClientLimiter(s.clientLimit),
 	)
-	if s.opts.mcpListener != nil {
-		ln, err := newLifetimeListener("mcp", s.opts.mcpListener)
-		if err != nil {
-			return err
-		}
-		mcpOpts = append(mcpOpts, mcpapi.WithListener(ln))
+	gate, err := s.mcpGatedListener(addr)
+	if err != nil {
+		return err
 	}
+	mcpOpts = append(mcpOpts, mcpapi.WithListener(gate))
 	if s.opts.authMW != nil {
 		// Authenticate the mTLS peer and authorize every tool call
 		// (default-deny). Parity with REST/gRPC/QUIC.
@@ -3585,11 +3596,44 @@ func (s *Server) startMCP() error {
 	}
 
 	if err := s.mcpSrv.Start(); err != nil {
+		_ = gate.Close()
 		return err
 	}
-
-	s.logger.Info("MCP server started", "addr", s.mcpSrv.Addr())
+	if s.mcpSrv.Addr() != gate.Addr().String() {
+		// A listener a WithMCPServerOptions option supplied replaced the
+		// node's: the node's is released, not left bound and unused.
+		_ = gate.Close()
+		return nil
+	}
+	s.mcpGate = gate
 	return nil
+}
+
+// mcpGatedListener returns the MCP listener startMCP hands the server, held
+// shut until openMCP: the node's pre-bound socket when it has one, else one
+// bound on addr here.
+func (s *Server) mcpGatedListener(addr string) (*gatedListener, error) {
+	if s.opts.mcpListener != nil {
+		ln, err := newLifetimeListener("mcp", s.opts.mcpListener)
+		if err != nil {
+			return nil, err
+		}
+		return newGatedListener(ln), nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, &mcpapi.StartError{Addr: addr, Err: err}
+	}
+	return newGatedListener(ln), nil
+}
+
+// openMCP lets the MCP server startMCP started accept calls, once every
+// transport started before it in Server.start is serving.
+func (s *Server) openMCP() {
+	if s.mcpGate != nil {
+		s.mcpGate.open()
+	}
+	s.logger.Info("MCP server started", "addr", s.mcpSrv.Addr())
 }
 
 // stopREST stops the REST server if it was started.
