@@ -21,8 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -134,4 +137,59 @@ func TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin(t *testing.T) {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(joinPort)))
 	require.NoError(t, err, "the refused boot left its cluster join listener on port %d", joinPort)
 	_ = ln.Close()
+}
+
+// limiterReaperOrigin is the stack line every reap goroutine a
+// TokenBucketLimiter starts carries from the moment it exists.
+const limiterReaperOrigin = "created by github.com/jeremyhahn/go-qrdb/pkg/ratelimit.NewTokenBucketLimiter"
+
+// limiterReapers counts the live reap goroutines of token-bucket limiters.
+func limiterReapers() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return strings.Count(string(buf[:n]), limiterReaperOrigin)
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
+// TestNewStandaloneNode_MethodRuleRefusalClosesLimiter: a standalone node
+// with node-level rate-limit policies and no WithRateLimiter builds the
+// limiter itself, and a boot refused on a misspelt method rule closes it, so
+// no reap goroutine outlives the refused boot (#2632).
+func TestNewStandaloneNode_MethodRuleRefusalClosesLimiter(t *testing.T) {
+	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+
+	before := limiterReapers()
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	if n != nil {
+		t.Cleanup(func() { _ = n.Close() })
+	}
+	var e *UnknownMethodError
+	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *UnknownMethodError", err, err)
+	require.Nil(t, n)
+
+	// A closed limiter's reaper has returned when Close does; this covers
+	// only the goroutine leaving the scheduler after that.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := limiterReapers()
+		if got <= before {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d limiter reap goroutines after the refused boot, want %d: the limiter the node built was never closed", got, before)
+		}
+		runtime.Gosched()
+	}
 }
