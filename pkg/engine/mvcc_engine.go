@@ -110,6 +110,18 @@ type MVCCEngine struct {
 	// from its catalog record. Guarded by indexMu with the maps above.
 	indexKeyOrderRecord map[string]bool
 
+	// indexUniqueStrict marks, by name, each unique value-ordered text index
+	// a create carrying protocol.IndexCreateOptions.UniqueStrict built
+	// (uniqueStrictBuild): that create refused duplicates and its backfill
+	// skipped no entry, so the index holds one for every record in its
+	// scope. A revised create without the flag -- one applied before
+	// go-qrdb#2677 included -- can skip an entry, so the first strict create
+	// over an unmarked unique index of its definition and encoding checks
+	// the records and rebuilds it rather than report success. The catalog
+	// record carries the flag, so a restored index takes the mark from it.
+	// Guarded by indexMu with the maps above.
+	indexUniqueStrict map[string]bool
+
 	// readerIndexes is the index set readers (Lookup) see. The maps above
 	// are the apply view: a create or drop changes them as it is applied,
 	// so later entries of the same batch maintain the new set, but the
@@ -247,6 +259,7 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 
 		indexValueTypes:     make(map[string]index.IndexValueType),
 		indexKeyOrderRecord: make(map[string]bool),
+		indexUniqueStrict:   make(map[string]bool),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -465,6 +478,7 @@ func (e *MVCCEngine) restoreIndexes() error {
 	e.indexOwners = make(map[string]string, len(defs))
 	e.indexValueTypes = make(map[string]index.IndexValueType, len(defs))
 	e.indexKeyOrderRecord = make(map[string]bool)
+	e.indexUniqueStrict = make(map[string]bool)
 	for _, d := range defs {
 		idx, scope, err := e.openIndex(d.name, d.opts)
 		if err != nil {
@@ -3445,7 +3459,17 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// marked; a revised create over a marked index of its definition and
 		// encoding changes nothing.
 		adopt := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
-		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
+		// The first strict create over a unique index no strict create built
+		// (indexUniqueStrict) -- a revised create without UniqueStrict, or one
+		// applied before go-qrdb#2677, whose backfill skipped any duplicate
+		// it met -- does not report success over it: it rebuilds it as an
+		// upgrade does, so the duplicate refusal below reads the records and
+		// refuses on a duplicate, leaving the index as it was, and a rebuild
+		// records the flag and marks the index. The uniqueness is the
+		// retained definition's (indexdef.RebuildOptions), not the command's.
+		tighten := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && opts.UniqueStrict &&
+			(opts.Rescope || opts.Catalog) && definitionUnique(definitionOf(existing)) && !e.indexUniqueStrict[name]
+		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
 		}
@@ -3790,7 +3814,21 @@ func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope
 	} else {
 		delete(e.indexKeyOrderRecord, name)
 	}
+	if uniqueStrictBuild(opts) {
+		e.indexUniqueStrict[name] = true
+	} else {
+		delete(e.indexUniqueStrict, name)
+	}
 	e.indexPublishPending = true
+}
+
+// uniqueStrictBuild reports whether a create applied with opts -- or the
+// catalog record it wrote, read back by restoreIndexes -- built a unique
+// value-ordered text index through the strict backfill with UniqueStrict
+// set (handleIndexCreate), so the index skipped no entry.
+func uniqueStrictBuild(opts protocol.IndexCreateOptions) bool {
+	return (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && opts.Unique && opts.UniqueStrict &&
+		IndexCreateValueType(opts) != index.IndexValueTypeNumeric
 }
 
 // batchClearableIndex is an index that can stage the removal of its entries
@@ -3811,6 +3849,7 @@ func (e *MVCCEngine) unpublishIndex(name string, idx index.Index) {
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
 	delete(e.indexKeyOrderRecord, name)
+	delete(e.indexUniqueStrict, name)
 	e.indexRetired = append(e.indexRetired, idx)
 	e.indexPublishPending = true
 }
