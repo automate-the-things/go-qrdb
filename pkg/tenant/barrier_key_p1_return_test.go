@@ -88,6 +88,43 @@ func TestTenantBarrierUnseal_KeyRefStrategyNeedsCredentialRefused(t *testing.T) 
 	require.True(t, f.barrier(t).IsSealed())
 }
 
+
+// TestTenantBarrierUnseal_KeyRefStrategyNeedsCredentialRecordedAsRefusal: a
+// barrier released by its provider once, then restarted, whose provider now
+// declares a passphrase for the same key reference is refused, and the
+// status shows that attempt as a refusal at its own time, not the earlier
+// release.
+func TestTenantBarrierUnseal_KeyRefStrategyNeedsCredentialRecordedAsRefusal(t *testing.T) {
+	device, err := sealtest.NewDeviceStrategy(keyStatusStrategy)
+	require.NoError(t, err)
+	f := newProviderUnsealFixture(t, device)
+	ctx := WithTenantID(context.Background(), "acme")
+
+	require.NoError(t, f.unseal())
+	released, err := f.svc.TenantBarrierStatus(ctx, "acme")
+	require.NoError(t, err)
+	require.NotNil(t, released.KeyProvider)
+	require.Equal(t, string(seal.BarrierKeyReleased), released.KeyProvider.Outcome)
+	require.False(t, released.KeyProvider.AttemptedAt.IsZero())
+
+	f.restart(t)
+	f.provider.mu.Lock()
+	f.provider.result.Credential = seal.CredentialPassphrase
+	f.provider.mu.Unlock()
+	// Attempt times are kept to the second.
+	time.Sleep(1100 * time.Millisecond)
+
+	err = f.unseal()
+	require.ErrorIs(t, err, seal.ErrKeyRefNotHonored)
+	require.True(t, f.barrier(t).IsSealed())
+	st, err := f.svc.TenantBarrierStatus(ctx, "acme")
+	require.NoError(t, err)
+	require.NotNil(t, st.KeyProvider)
+	require.Equal(t, string(seal.BarrierKeyRefused), st.KeyProvider.Outcome)
+	require.True(t, st.KeyProvider.AttemptedAt.After(released.KeyProvider.AttemptedAt),
+		"refused attempt at %v, want after the release at %v", st.KeyProvider.AttemptedAt, released.KeyProvider.AttemptedAt)
+}
+
 // TestTenantBarrierSelfInit_OutageWrappingAlreadyInitializedIsAnOutage: a
 // released strategy whose init answers an outage wrapping
 // seal.ErrAlreadyInitialized is an outage, recorded as one, and the barrier
