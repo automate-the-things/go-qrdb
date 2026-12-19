@@ -565,100 +565,14 @@ func (s boundedCommitFailingStorage) IteratesBounded() bool {
 	return storage.IteratesBounded(s.commitFailingStorage.Storage)
 }
 
-// A drop under the index-drop-restage feature clears the dropped index's key
-// range in its batch and restages, in the same batch, every live index sharing that
-// range, so the survivor pages every record it indexes -- after the drop,
-// after a failed Update resyncs the indexes from the catalog, and after the
-// engine is opened again over the same storage.
-func TestIndexPage_MVCCDropRestagesSurvivor(t *testing.T) {
-	stg := boundedCommitFailingStorage{&commitFailingStorage{Storage: memory.NewStorage()}}
-	t.Cleanup(func() { _ = stg.Close() })
-	open := func() *MVCCEngine {
-		t.Helper()
-		eng, err := NewMVCCEngine(stg)
-		if err != nil {
-			t.Fatalf("NewMVCCEngine: %v", err)
-		}
-		t.Cleanup(func() { _ = eng.Close(context.Background()) })
-		return eng
-	}
-	eng := open()
-	entry := uint64(0)
-	update := func(e sm.Entry) error {
-		entry++
-		e.Index = entry
-		return eng.Update(context.Background(), []sm.Entry{e}, make([]sm.Result, 1))
-	}
-	apply := func(what string, e sm.Entry) {
-		t.Helper()
-		if err := update(e); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	create := func(name, field string) {
-		t.Helper()
-		apply("create "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexCreateOpts(name, field, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))})
-	}
-	drop := func(name string) {
-		t.Helper()
-		apply("drop "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts(name, protocol.IndexDropOptions{Catalog: true, Restage: true}))})
-	}
-	pages := func(when, name string, want ...string) {
-		t.Helper()
-		got, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 10})
-		if err != nil {
-			t.Fatalf("page %s %s: %v", name, when, err)
-		}
-		var keys []string
-		for _, e := range got.(*index.Page).Entries {
-			keys = append(keys, string(e.Key))
-		}
-		if !slices.Equal(keys, want) {
-			t.Fatalf("page %s %s = %q; want %q", name, when, keys, want)
-		}
-	}
-	resync := func() {
-		t.Helper()
-		stg.fail.Store(true)
-		err := update(mvccPutEntry(0, []byte("doc-9"), []byte(`{"n":"q"}`), 0))
-		stg.fail.Store(false)
-		if !errors.Is(err, errCommitRefused) {
-			t.Fatalf("update with a refused commit: err = %v; want errCommitRefused", err)
-		}
-	}
-
-	apply("put doc-1", mvccPutEntry(0, []byte("doc-1"), []byte(`{"n":"x"}`), 0))
-	apply("put doc-2", mvccPutEntry(0, []byte("doc-2"), []byte(`{"m":"y"}`), 0))
-	// The entry of a for "b:z" lies in the key range of a:b.
-	apply("put doc-3", mvccPutEntry(0, []byte("doc-3"), []byte(`{"n":"b:z"}`), 0))
-
-	create("a", "n")
-	create("a:b", "m")
-	drop("a:b")
-	pages("after the drop of a:b", "a", "doc-3", "doc-1")
-	resync()
-	pages("after a resync", "a", "doc-3", "doc-1")
-	eng = open()
-	pages("opened again", "a", "doc-3", "doc-1")
-
-	// Dropping a clears all of a:b's entries; a:b is restaged the same way.
-	create("a:b", "m")
-	drop("a")
-	pages("after the drop of a", "a:b", "doc-2")
-	resync()
-	pages("after a resync", "a:b", "doc-2")
-	eng = open()
-	pages("opened again", "a:b", "doc-2")
-}
-
-// A drop proposed without the index-drop-restage feature writes what a member
-// that predates it writes: the clear of the dropped index's key range takes
-// the survivor's entries there with it and nothing is restaged, so members
-// of a mixed-version group keep the same keys. The survivor's pages are
-// refused instead -- after the drop and after a failed Update resyncs the
-// indexes from the catalog -- until a create rebuilds it.
-func TestIndexPage_MVCCDropWithoutRestageKeepsTheOldForm(t *testing.T) {
-	for _, restage := range []bool{false, true} {
+// A catalog drop writes exactly what the release before writes: the clear of
+// the dropped index's key range takes the survivor's entries there with it
+// and nothing is restaged, so members of a mixed-version group keep the same
+// keys (#2625). The survivor's pages are refused instead -- after the drop
+// and after a failed Update resyncs the indexes from the catalog -- until a
+// create rebuilds it.
+func TestIndexPage_MVCCDropKeepsTheMergeBaseForm(t *testing.T) {
+	{
 		stg := boundedCommitFailingStorage{&commitFailingStorage{Storage: memory.NewStorage()}}
 		t.Cleanup(func() { _ = stg.Close() })
 		eng, err := NewMVCCEngine(stg)
@@ -736,13 +650,11 @@ func TestIndexPage_MVCCDropWithoutRestageKeepsTheOldForm(t *testing.T) {
 		if !heldByA() {
 			t.Fatal("no index entry for doc-3 before the drop")
 		}
-		apply("drop a:b", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts("a:b", protocol.IndexDropOptions{Catalog: true, Restage: restage}))})
-		if heldByA() != restage {
-			t.Fatalf("restage=%v: entry of doc-3 held after the drop = %v", restage, !restage)
-		}
-		if restage {
-			pages("after a restaging drop")
-			continue
+		apply("drop a:b", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts("a:b", protocol.IndexDropOptions{Catalog: true}))})
+		// The merge base clears a:b's key range and restages nothing: the
+		// entry of a for doc-3, which lies in that range, is gone.
+		if heldByA() {
+			t.Fatal("the entry of doc-3 is held after the drop of a:b; the merge base clears it and restages nothing")
 		}
 		refused("after the drop of a:b")
 
