@@ -106,12 +106,18 @@ write, or fail with another error, before the gate is consulted:
   `ErrStrategyNotSupported` (`softdelete.go:130`, `softdelete.go:134`) before
   the gate.
 
-These are defects against the `credentials` row of SPEC.md (lines 121-122),
+These are defects against the `credentials` row of SPEC.md,
 not intended behaviour. `TestLifecycle_GateInactiveRefusesEveryMutation`
 (`pkg/credentials/softdelete_test.go:300`) migrates the store before it turns
 the gate off, so it covers only an already migrated store.
 These operations, and `DescribeCredential`, also require the `barrier` strategy;
 under `manual` they return `ErrStrategyNotSupported`.
+One error precedes both rules: `SetCredentialMetadata` validates its metadata
+(`validateMetadata`, `softdelete.go:328`) before it consults the strategy or
+the gate, so invalid metadata (too many entries, an empty or over-long key, an
+over-long value) returns `ErrInvalidMetadata` and writes nothing, under
+`manual` and while the gate is inactive alike
+(`TestLifecycle_InvalidMetadataPrecedesGateAndStrategy`).
 
 Its
 `CredentialRotateDue(ctx, now)` carries out every due policy in the system
