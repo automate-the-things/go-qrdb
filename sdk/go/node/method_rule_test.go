@@ -316,8 +316,9 @@ func TestNewStandaloneNode_OwnedLimiterClosedOnTeardownAndClose(t *testing.T) {
 		}
 	})
 	require.NotNil(t, n.ownedRateLimiter, "the authenticated node built no limiter; the test no longer covers the owned one")
-	// The node's own limiter is one of the reapers the boot started; the
-	// data plane owns every one of them.
+	// A limiter reaps from its first charge on; charge the node's own one as
+	// a request would, so its reaper runs. The data plane owns it.
+	n.ownedRateLimiter.Allow("k", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	booted := tokenBucketReapers()
 	require.Greater(t, booted, before, "the boot started no limiter reaper")
 
@@ -328,6 +329,7 @@ func TestNewStandaloneNode_OwnedLimiterClosedOnTeardownAndClose(t *testing.T) {
 
 	require.NoError(t, n.completeStandaloneBoot(context.Background(), pending))
 	require.NotNil(t, n.ownedRateLimiter, "the rebuild built no limiter")
+	n.ownedRateLimiter.Allow("k", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	waitLimiterReapers(t, booted, "after the data plane was rebuilt")
 
 	closed = true
@@ -342,6 +344,9 @@ func TestNewStandaloneNode_CallerLimiterOutlivesClose(t *testing.T) {
 	before := tokenBucketReapers()
 	limiter := ratelimit.NewTokenBucketLimiter()
 	t.Cleanup(func() { _ = limiter.Close() })
+	// A limiter reaps from its first charge on: charge it so a Close that
+	// stopped it would show.
+	limiter.Allow("k", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	n, err := NewStandaloneNode(context.Background(), authenticatedLimiterConfig(t), nil,
 		WithRateLimiter(limiter), WithRateLimitPolicies(ratelimit.NewRegistry()))
 	require.NoError(t, err)
