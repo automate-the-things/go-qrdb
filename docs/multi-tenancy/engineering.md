@@ -374,9 +374,12 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 - **An index entry is a CLAIM, taken atomically, before the record is
   written.** Role ids are caller-supplied, so a last-writer-wins entry would
   let one tenant capture another's id and redirect every by-id operation on
-  it. The claim uses `kvstore.AtomicKVStore.PutIfAbsent`, which every state
-  machine implements — `PebbleStateMachine`, `MVCCEngine` and `KVEngine`
-  handle `kv.OpPutIfAbsent`. A store without it is
+  it. `Record` takes the claim and, for a deletable tenant, its per-tenant
+  entry in ONE guarded batch
+  (`kvstore.MultiGuardedBatchKVStore.PutAllIfAllUnchanged`, guarded on the
+  claim key being absent), so both are written or neither is: a lost race
+  writes no entry and never overwrites the winner's. A store without the
+  guarded batch (or one whose `HasGuardedBatch` reports false) is
   REFUSED (`tenant.ErrIdentityStoreNotAtomic`), never downgraded to
   read-then-write. Refusing before the first write is what leaves a refused
   capture with nothing behind.
@@ -543,7 +546,7 @@ refuse a RESERVED id
   -> retire the home group, close the runtimes      (seal-enabled only)
   -> destroy the barrier and its durable records   (seal-enabled only)
   -> reclaim the keyspace, the tenant DEK keyring included
-  -> release the tenant's identity-index claims     (its users, roles and groups)
+  -> release the tenant's identity-index claims     (its users, roles and groups; moves the tenant's claim fence first)
   -> mark the teardown complete                     (an undo acknowledgement waits on it)
   -> audit tenant_deleted                           (system trail, once per deletion_id; tenant_id, deletion_id, actor_tenant, users_removed, roles_removed or identities_not_counted)
 ```
@@ -552,10 +555,67 @@ The tenant's users and roles are removed by the delete itself; no caller lists
 and deletes them first. Their records and their name and email indexes are
 under `<tenant>/`, which the keyspace reclaim covers. The identity index that
 routes a by-id read (`system/__sys:identity_idx/tenant/{kind}/{id}`) is in the
-system tenant's namespace, so the reclaim never reaches it:
-`IdentityReleaser.ReleaseTenantIdentities` deletes each claim the tenant holds,
-each guarded on the token it read, so a claim another tenant holds is left
-alone. A failed release is a `*TeardownError` wrapping
+system tenant's namespace, so the reclaim never reaches it.
+`IdentityReleaser.RemoveTenantClaims` removes them by the tenant's own entries
+in the per-tenant index (`system/__sys:identity_idx/by-tenant/{tenant}/{kind}/{id}`,
+holding the claim's token): it lists that one prefix and, for each entry,
+deletes the claim if the tenant still holds it, guarded on the token it read,
+then the entry, guarded on its token. The prefix is enumerated with `List`,
+which returns every key, never with `Scan`, which the state machine backends
+cap at 10,000 entries; each entry's token is read with `Get`, so a read fault
+fails the release instead of skipping the entry. A tenant id that is not a
+valid tenant id (`tenant.ValidateTenantIDShape`, which refuses a `/`) is refused
+by `RemoveTenantClaims`, `Record` and `PrepareClaim` before any key is built,
+so no id can name a prefix inside another tenant's entries. The cost is one
+prefix list plus two reads and up to two guarded deletes per identity of the deleted tenant; no other
+tenant's claims or entries are read, however many the deployment holds. A claim
+another tenant now holds is left alone. The removal is idempotent: a re-issued
+delete lists what is left and finishes it. `Record` writes the claim and the entry
+together and reads the tombstone after both, so a create racing the teardown is
+either refused (and removes its own claim and entry) or listed by it. The
+system tenant, which is never deleted, and an isolated tenant, which takes no
+claim, write no entry. A refused create takes its claim and entry back in one
+guarded batch, on a context its caller cannot cancel, so a stop between two
+deletes cannot leave the entry behind a finished teardown. A store that does
+not report an atomic guarded batch (`kvstore.HasGuardedBatch`) is refused
+for a deletable tenant's claim (`tenant.ErrIdentityStoreNotAtomic`). A claim
+write that returns an error is read back: a claim holding the attempt's token
+committed, and is checked against the tombstone like any other (a live tenant's
+create succeeds, a deleted tenant's claim and entry are taken back); an absent
+claim returns the error; another token's claim is a conflict. The read-back
+runs on a context the caller cannot cancel, bounded at five seconds, so a
+caller that gave up does not leave its claim unread; a claim holding the
+attempt's token when the caller's context is done is taken back, claim and
+entry in one guarded batch, and the create returns the context's error.
+
+A create cannot write a claim after the teardown has listed the entries. Each
+deletable tenant has a claim fence, `system/__sys:identity_idx/fence/{tenant}`,
+holding a random nonce that is never deleted. `Record`, and every caller of
+`PrepareClaim` (`createUserAtomic`, `createRoleAtomic`, through
+`tenant.ClaimFenceGuards`), reads the fence and the tombstone before its batch
+and guards the batch on the fence being unchanged. `RemoveTenantClaims` writes
+a fresh nonce before it lists the per-tenant entries, so a batch whose fence
+read came before the release is refused and writes nothing; a refused batch
+reads again, and finds the tombstone (`*TenantDeletedError`, or
+`tenant.ErrIdentityTenantRetiring` from the user and role stores). A batch
+whose fence read came after the release finds the tombstone before it writes.
+A teardown re-issued after a failure moves the fence again.
+
+The built-in roles a prefix tenant is seeded with at create
+(`roleSeederAdapter`, `tenant.RoleSeeder`) are indexed the same way: the
+role records go to the tenant's namespace in the shared store and the claim
+and per-tenant entry to `system/__sys:identity_idx/`, all in one guarded batch
+over the shared store, so `RemoveTenantClaims` releases them like any other.
+
+Writing a
+deletable tenant's claim needs a resolver that is a `HomeLocator`, since
+without one the index cannot tell a tenant homed in the shared store from one
+routed to a store of its own: `NewResolvedIdentityIndex` builds an index over
+any resolver, which serves lookups, but `Record` and `PrepareClaim` refuse a
+deletable tenant with `tenant.ErrIdentityIndexNoHomeLocator` when the resolver
+is not one. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
+existed have none, so a store must be created at or after this change. A
+failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
 only once the teardown is complete.
 
@@ -590,10 +650,15 @@ not receive the event. The auditor delivers before it marks, so a crash
 between the two re-delivers nothing to a trail the ledger marks delivered and
 loses no event.
 
-A tenant deleted before identity release existed left its identity-index
-claims behind. Issuing its delete again resumes the teardown, which releases
-those claims; its tombstone carries no deletion record, so no
-`tenant_deleted` is recorded for it.
+An interrupted deletion on this layout is finished by issuing it again: every
+claim the tenant holds has its per-tenant entry, so the re-issued teardown
+lists the entries left and removes them. Claims written before the per-tenant
+entry existed are another matter. There is no backfill, so such a claim has no
+entry and no teardown finds it: a tenant deleted before identity release
+existed, or whose claims predate the entry, keeps those claims, and issuing its
+delete again does not release them. A store must therefore be created at or
+after this change. A tombstone that carries no deletion record records no
+`tenant_deleted` when its delete is issued again.
 
 ### Persist the retirement before anything irreversible
 
@@ -634,7 +699,7 @@ a requirement on the seams, not an accident:
 |---|---|
 | `BarrierRegistry.DestroyTenant` | returns `ErrTenantNotFound`, which `DeleteTenant` treats as success |
 | `KeyspaceReclaimer.ReclaimTenantKeyspace` | an already-empty keyspace is success |
-| `IdentityReleaser.ReleaseTenantIdentities` | a claim already gone is success; the count is what this pass removed |
+| `IdentityReleaser.RemoveTenantClaims` | a claim or entry already gone is success; a re-issue lists only the entries left |
 
 So re-issuing `DeleteTenant` over a partly finished teardown completes it.
 
@@ -1421,6 +1486,8 @@ Store key:
 | Invitations | DAO entity types `invites`, `invite_redemptions` (`pkg/invite/store.go`) | resolver (wired by the SDK only, `sdk/go/types_invite.go`) | — | — | **No**: home store |
 | DEK keyring | `__sys:dek/keyring` (`pkg/dek/keyring.go`) | home store, or `{t}/` for a shared tenant | `pkg/dek` | `pkg/dek` | **No**: in the home store |
 | Identity index | `system/__sys:identity_idx/tenant/{kind}/{id}` (`pkg/tenant/identity_index.go`) | SYS, plaintext; none for an isolated tenant | `pkg/tenant/identity_index.go` | `tenant.OwningTenant`, user/role/factor routing | **No: removed** |
+| Identity index, per-tenant entries | `system/__sys:identity_idx/by-tenant/{t}/{kind}/{id}` (`pkg/tenant/identity_index.go`), value = the claim's token | SYS, plaintext; none for an isolated tenant or the system tenant | `pkg/tenant/identity_index.go` (`Record`, `PrepareClaim`) | `RemoveTenantClaims` (tenant teardown) | **No: removed** |
+| Identity index, claim fence | `system/__sys:identity_idx/fence/{t}` (`pkg/tenant/identity_index.go`), value = a random nonce | SYS, plaintext; none for an isolated tenant or the system tenant | `RemoveTenantClaims` (each teardown pass writes a fresh nonce) | `Record`, `PrepareClaim` callers (batch guard) | **No: removed** with the index; until then never deleted, so a create that read the fence before a teardown is refused |
 | Tenant CA key and certificate | `__sys:cert_ca/{t}/…` (`prefixCertCA`, `pkg/cert/default_provider.go`; key through `pkg/cakey`) | home store for an isolated tenant (`pkg/cert/home_routing.go`); SYS otherwise | `DefaultCertProvider.Initialize` | `DefaultCertProvider.getCAMaterial` | **No**: in the home store. The public certificate is published at `__sys:cert_ca_pub/{t}/` (`prefixCertCAPub`), which the trust path (`IsTenantIssuer`, `CACertPEMs`) reads |
 | Issued certificates | `__sys:certs/{t}/{serial}` (`prefixCerts`, `pkg/cert/default_provider.go`) | home store for an isolated tenant; SYS otherwise | `DefaultCertProvider.IssueClientCert` | `TenantForSerial` | **No**: in the home store |
 | Revocation markers | `__sys:certs_revoked/{serial}` (`prefixCertsRevoked`, `pkg/cert/default_provider.go`) | home store for a certificate an isolated tenant's CA issued; SYS otherwise | `RevokeCert` | `IsPeerRevoked`, `pkg/auth/mtls.go` | Tenant-issued: **No**, in the home store. Node and platform certificates: stay. |

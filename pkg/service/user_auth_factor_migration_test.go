@@ -61,11 +61,13 @@ func claimUser(t *testing.T, owners tenant.IdentityIndex, userID uint64, tenantI
 // legacyClaimUser writes the index entry an isolated tenant's user carried
 // before isolated tenants were homed. Record no longer claims for such a
 // tenant, but an entry written then still names it, and the migration must
-// still route the user's legacy factors by it.
+// still route the user's legacy factors by it. Only the global claim key is
+// written: the per-tenant entry (go-qrdb#1787) postdates that layout, so a
+// legacy record never carries one.
 func legacyClaimUser(t *testing.T, h *factorTenantHarness, owners tenant.IdentityIndex, userID uint64, tenantID string) {
 	t.Helper()
 	ctx := context.Background()
-	kv, _, err := owners.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(userID), tenantID)
+	kvs, _, err := owners.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(userID), tenantID)
 	if err != nil {
 		t.Fatalf("PrepareClaim(%d -> %s): %v", userID, tenantID, err)
 	}
@@ -73,8 +75,18 @@ func legacyClaimUser(t *testing.T, h *factorTenantHarness, owners tenant.Identit
 	if err != nil {
 		t.Fatalf("Resolve(system): %v", err)
 	}
-	if err := system.Put(ctx, kv.Key, kv.Value); err != nil {
-		t.Fatalf("Put(%s): %v", kv.Key, err)
+	written := 0
+	for _, kv := range kvs {
+		if strings.Contains(kv.Key, "identity_idx/by-tenant/") {
+			continue
+		}
+		if err := system.Put(ctx, kv.Key, kv.Value); err != nil {
+			t.Fatalf("Put(%s): %v", kv.Key, err)
+		}
+		written++
+	}
+	if written != 1 {
+		t.Fatalf("legacy claim of %d wrote %d keys, want the one global claim", userID, written)
 	}
 }
 

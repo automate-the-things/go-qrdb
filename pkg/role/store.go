@@ -437,9 +437,16 @@ func (s *kvRoleStore) createRoleAtomic(ctx context.Context, r *Role, tenantID, n
 		// that check is ever bypassed.
 		return nil, &StoreError{Op: "create", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
 	}
-	claimKV, _, err := s.identity.PrepareClaim(tenant.IdentityRole, r.ID, tenantID)
+	claimKVs, _, err := s.identity.PrepareClaim(tenant.IdentityRole, r.ID, tenantID)
 	if err != nil {
 		return nil, &StoreError{Op: "create", Detail: "prepare claim", Err: err}
+	}
+	// A deletable tenant's claim is fenced against the tenant's teardown, as
+	// Record's own is: a teardown that ran since this read refuses the batch
+	// (go-qrdb#1786).
+	fence, err := tenant.ClaimFenceGuards(ctx, s.identity, tenantID)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "fence claim", Err: err}
 	}
 	data, err := marshalRole(r)
 	if err != nil {
@@ -448,15 +455,16 @@ func (s *kvRoleStore) createRoleAtomic(ctx context.Context, r *Role, tenantID, n
 	pk := primaryKey(r.ID)
 	tk := tenantIndexKey(tenantID, r.ID)
 	guards := []kvstore.Guard{
-		{Key: claimKV.Key},
+		{Key: claimKVs[0].Key},
 		{Key: nameKey},
 	}
-	writes := []kvstore.KV{
-		claimKV,
-		{Key: pk, Value: data},
-		{Key: tk, Value: []byte(r.ID)},
-		{Key: nameKey, Value: []byte(r.ID)},
-	}
+	writes := append([]kvstore.KV{}, claimKVs...)
+	writes = append(writes,
+		kvstore.KV{Key: pk, Value: data},
+		kvstore.KV{Key: tk, Value: []byte(r.ID)},
+		kvstore.KV{Key: nameKey, Value: []byte(r.ID)},
+	)
+	guards = append(guards, fence...)
 
 	applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
 	if err != nil {
@@ -469,7 +477,10 @@ func (s *kvRoleStore) createRoleAtomic(ctx context.Context, r *Role, tenantID, n
 		return s.reconcileAmbiguousCreate(ctx, r, writes, err)
 	}
 	if !applied {
-		return nil, s.diagnoseAtomicGuardFailure(ctx, r, tenantID, claimKV.Key, nameKey)
+		if moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence); merr == nil && moved {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: tenant.ErrIdentityTenantRetiring}
+		}
+		return nil, s.diagnoseAtomicGuardFailure(ctx, r, tenantID, claimKVs[0].Key, nameKey)
 	}
 
 	s.emitAudit(ctx, "create", "role:"+r.ID, map[string]any{
