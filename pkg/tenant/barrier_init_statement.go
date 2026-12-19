@@ -170,10 +170,33 @@ func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, stateme
 		if info.IsolationType == IsolationRaft {
 			return &InitStatementRequiredError{TenantID: info.ID}
 		}
+		// A legacy statementless init is allowed only while the book
+		// confirms the barrier has no statement: one a statement governs is
+		// initialized by that statement's terms alone (docs/SPEC.md,
+		// barrier-key-provider).
+		_, found, err := s.initBook.TenantInit(ctx, info.ID)
+		if err != nil {
+			return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
+		}
+		if found {
+			return &InitStatementRequiredError{TenantID: info.ID}
+		}
 		return nil
 	}
 	if err := s.initBook.ClaimTenantInit(ctx, info.ID, strategyID, keyRef, statement); err != nil {
 		return err
+	}
+	// The book accepts a replay of the barrier's first statement even once a
+	// later epoch is signed: the current terms are read again, and an init
+	// whose terms they no longer are initializes nothing.
+	terms, found, err := s.initBook.TenantInit(ctx, info.ID)
+	switch {
+	case err != nil:
+		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
+	case !found:
+		return &InitStatementMissingError{TenantID: info.ID}
+	case terms.Epoch != 1 || terms.StrategyID != strategyID || terms.KeyRef != keyRef:
+		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: seal.ErrAlreadyInitialized}
 	}
 	s.logger.Info("tenant barrier init statement claimed",
 		slog.String("tenant_id", info.ID),
@@ -378,18 +401,33 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	// barrier's init lock, and one a newer attempt has superseded initializes
 	// nothing.
 	defer s.lockInit(tenantID)()
-	if !s.statementNames(ctx, tenantID, attempt) {
-		return s.supersededAnswer(tenantID, barrierInitialized)
+	config := barrierKeyConfig{strategy: strategyID, keyRef: keyRef, epoch: epoch}
+	names, readErr := s.statementNames(ctx, tenantID, config, attempt)
+	switch {
+	case readErr != nil:
+		return readErr
+	case !names && err != nil:
+		// A superseded failure answers its own outcome and records nothing.
+		return err
+	case !names:
+		return s.supersededAnswer(tenantID, nil, nil)
 	}
 	current := s.keyAttempts.commit(attempt)
 	if err != nil {
 		return err
 	}
 	if !current {
-		return s.supersededAnswer(tenantID, barrierInitialized)
+		// A newer release for this same configuration initialized the
+		// barrier, or will: a repeated self-init answers nil.
+		return s.supersededAnswer(tenantID, &config, nil)
 	}
 	if resolved.Credential != seal.CredentialNone {
 		return nil
+	}
+	// Retirement clears the provider record under this lock: a tenant
+	// retired while its provider was asked is registered nothing.
+	if err := s.liveTenant(ctx, tenantID); err != nil {
+		return err
 	}
 
 	if _, err := s.registry.GetTenant(tenantID); err != nil {
@@ -402,7 +440,7 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	case errors.Is(err, seal.ErrAlreadyInitialized):
 		return nil
 	case err != nil:
-		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+		return s.keyUseFailure(tenantID, "initialize", attempt, err)
 	}
 	s.logger.Info("tenant barrier initialized from its init statement",
 		slog.String("tenant_id", tenantID),
@@ -517,15 +555,26 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 	// release's and its unseal, and a release a newer attempt (or a clearing)
 	// has superseded unseals nothing.
 	defer s.lockInit(info.ID)()
-	if !s.statementNames(ctx, info.ID, attempt) {
-		return s.supersededAnswer(info.ID, barrierOpen)
+	config := barrierKeyConfig{strategy: terms.StrategyID, keyRef: terms.KeyRef, epoch: terms.Epoch}
+	names, readErr := s.statementNames(ctx, info.ID, config, attempt)
+	switch {
+	case readErr != nil:
+		return readErr
+	case !names && err != nil:
+		// A superseded failure answers its own outcome and records nothing.
+		return err
+	case !names:
+		return s.supersededAnswer(info.ID, nil, nil)
 	}
 	current := s.keyAttempts.commit(attempt)
 	if err != nil {
 		return err
 	}
 	if !current {
-		return s.supersededAnswer(info.ID, barrierOpen)
+		// A newer release for this same configuration unsealed the barrier
+		// under this lock: this call answers what a repeated unseal does.
+		return s.supersededAnswer(info.ID, &config,
+			&BarrierError{TenantID: info.ID, Op: "unseal", Err: seal.ErrAlreadyUnsealed})
 	}
 	if resolved.Credential == seal.CredentialNone {
 		// The provider binds this barrier to no credential: the root key was
@@ -534,7 +583,9 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		creds = seal.Credentials{}
 	}
 	if err := s.registry.UnsealTenantWithStrategy(ctx, info.ID, resolved.Strategy, creds); err != nil {
-		return &BarrierError{TenantID: info.ID, Op: "unseal", Err: err}
+		// A typed outcome the released strategy answers while opening the
+		// key replaces the release just recorded, and is sanitized.
+		return s.keyUseFailure(info.ID, "unseal", attempt, err)
 	}
 	return nil
 }
@@ -566,27 +617,30 @@ func (s *TenantService) unsealRegistered(ctx context.Context, tenantID string, c
 }
 
 // statementNames reports whether tenantID's verified init statement, read
-// now, still names the configuration att asked the provider about. It is
-// read under the barrier's init lock, where every answer is committed, so an
+// now, still names config, the configuration the request (and att, its
+// provider attempt when it has a key reference) was made for. It is read
+// under the barrier's init lock, where every answer is committed, so an
 // answer for a statement a newer epoch (or another strategy or key
-// reference) has replaced since att read it is abandoned: neither recorded
-// nor used. A nil att, or a composition with no init book, has nothing to
-// compare; a statement that can no longer be read or verified names nothing.
-func (s *TenantService) statementNames(ctx context.Context, tenantID string, att *keyAttempt) bool {
-	if att == nil || s.initBook == nil {
-		return true
+// reference) has replaced is abandoned: neither recorded nor used. A request
+// with no key reference is checked all the same. A composition with no init
+// book has nothing to compare. A statement that can no longer be read or
+// verified is no confirmed change: att is abandoned and the failure is
+// returned, never answered as a superseded attempt.
+func (s *TenantService) statementNames(ctx context.Context, tenantID string, config barrierKeyConfig, att *keyAttempt) (bool, error) {
+	if s.initBook == nil {
+		return true, nil
 	}
 	terms, found, err := s.initBook.TenantInit(ctx, tenantID)
-	if err == nil && found && terms.StrategyID == att.config.strategy &&
-		terms.KeyRef == att.config.keyRef && terms.Epoch == att.config.epoch {
-		return true
+	if err != nil {
+		// A read or verification failure confirms no change: nothing is
+		// recorded for the attempt, and the failure is the answer.
+		s.keyAttempts.abandon(att)
+		return false, &BarrierError{TenantID: tenantID, Op: "init statement", Err: err}
+	}
+	if found && terms.StrategyID == config.strategy && terms.KeyRef == config.keyRef && terms.Epoch == config.epoch {
+		return true, nil
 	}
 	s.keyAttempts.abandon(att)
-	return false
+	return false, nil
 }
 
-// barrierOpen is what an unseal is for: the barrier unsealed.
-func barrierOpen(st *seal.BarrierStatus) bool { return !st.Sealed }
-
-// barrierInitialized is what a self-init is for: the barrier initialized.
-func barrierInitialized(st *seal.BarrierStatus) bool { return !st.InitializedAt.IsZero() }

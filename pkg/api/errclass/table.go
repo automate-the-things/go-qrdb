@@ -77,6 +77,11 @@ var dominantRules = []rule{
 	// A transport's own refusal declares its class beside its type.
 	classedRule,
 
+	// A key provider's outcome is read before any cause it wraps: the
+	// outermost outcome decides, whatever the provider's diagnostic cause
+	// would classify as on its own (keyOutcome).
+	keyOutcome(),
+
 	// Authentication and authorization refusals, through the one classifier
 	// that owns them. First, because *audit.GateError wraps the audit sink's
 	// own failure, which this package does not control: any row below could
@@ -1259,9 +1264,6 @@ var tenantRules = []rule{
 	// A platform statement names a barrier its owner keeps custody of: the
 	// platform holds no key for it, whatever the caller retries with.
 	is(tenant.ErrNotPlatformCustody, FailedPrecondition),
-	// Two key provider releases for one barrier overlapped and the newer was
-	// used: neither failed, and the older call may simply be retried.
-	is(tenant.ErrKeyAttemptSuperseded, Aborted),
 	is(tenant.ErrBarrierIsolationUnavailable, Unprocessable),
 	is(tenant.ErrBarrierNotEnabled, Unprocessable),
 	is(tenant.ErrTenantAlreadyExists, AlreadyExists),
@@ -1572,8 +1574,9 @@ var ceremonyRules = []rule{
 	// Or the key provider could not answer; nothing was decided and a later
 	// request may succeed. The outermost outcome in the chain is the answer,
 	// as seal.BarrierKeyOutcomeOf reads it: an outage wrapping a refusal is
-	// an outage.
-	keyOutcome(),
+	// an outage. The row is in dominantRules, ahead of every row a cause
+	// could match (an outage wrapping seal.ErrInvalidCredentials is an
+	// outage, not PermissionDenied).
 	// A key reference paired with a built-in strategy, which is bound to
 	// none: the barrier's configuration, not the caller's retry, must change.
 	is(seal.ErrKeyRefNotHonored, FailedPrecondition),

@@ -1946,16 +1946,23 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 	// 4b. Not-found is success: the registry may never have held this tenant
 	//    (registration failed, or this is a node that never attached it), and
 	//    the delete must stay re-issuable.
+	//    Destroyed, and the provider record cleared, under the init lock a
+	//    watcher's self-init holds from recording its answer to registering
+	//    the barrier: the record is deleted above, so a self-init after this
+	//    finds the tenant gone and registers nothing.
+	unlockInit := s.lockInit(tenantID)
+	s.keyAttempts.forget(tenantID)
 	if err := s.registry.DestroyTenant(ctx, tenantID); err != nil {
 		if !errors.Is(err, seal.ErrTenantNotFound) {
+			unlockInit()
 			return &TeardownError{TenantID: tenantID, Err: &BarrierError{TenantID: tenantID, Op: "destroy", Err: err}}
 		}
 	}
+	unlockInit()
 
 	// Clean up any active tenant ceremony service (destroys pending share
 	// enclaves and releases challenge state).
 	s.tenantCeremonies.Delete(tenantID)
-	s.keyAttempts.forget(tenantID)
 
 	// 5. Reclaim the keyspace.
 	if err := s.reclaim(ctx, tenantID); err != nil {
@@ -2417,13 +2424,9 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// It is admitted by the owner's init statement exactly like every other
 	// strategy.
 	if strategyID == seal.StrategyShamir {
-		res, err := s.tenantBarrierInitShamir(ctx, tenantID, threshold, shares, roster, initOpts)
-		if err == nil {
-			// A Shamir barrier asks no key provider: nothing recorded for an
-			// earlier configuration describes it.
-			s.keyAttempts.forget(tenantID)
-		}
-		return res, err
+		// completeTenantShamir clears the provider record once the barrier
+		// is keyed; preparing a split clears nothing.
+		return s.tenantBarrierInitShamir(ctx, tenantID, threshold, shares, roster, initOpts)
 	}
 
 	// A roster makes sense only for Shamir, which splits its unseal key to
@@ -2479,8 +2482,10 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// Every answer is committed under this lock. A release a newer attempt
 	// (a watcher's refusal, say) superseded while the provider was asked
 	// claims, registers and initializes nothing.
+	ownerConfig := barrierKeyConfig{strategy: strategyID, keyRef: initOpts.keyRef, epoch: 1}
 	if !s.keyAttempts.current(attempt) {
-		return nil, s.supersededAnswer(tenantID, nil)
+		return nil, s.supersededAnswer(tenantID, &ownerConfig,
+			&BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized})
 	}
 	if err := s.claimInit(ctx, info, initOpts.statement, strategyID, initOpts.keyRef); err != nil {
 		return nil, err
@@ -2523,7 +2528,9 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 		initErr = s.registry.InitializeTenant(ctx, tenantID, creds)
 	}
 	if initErr != nil {
-		return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: initErr}
+		// A typed outcome the released strategy answers while keying the
+		// barrier is the provider's answer: recorded, and sanitized.
+		return nil, s.keyUseFailure(tenantID, "initialize", attempt, initErr)
 	}
 	// The barrier now runs this configuration: its release replaces whatever
 	// was recorded for an earlier one, and one without a key reference
@@ -2534,7 +2541,7 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 		// Only a clearing (the tenant's teardown) can land between the check
 		// above and here: the release is not published, and the caller is
 		// told so.
-		return nil, s.supersededAnswer(tenantID, nil)
+		return nil, s.supersededAnswer(tenantID, nil, nil)
 	}
 
 	s.logger.Info("tenant barrier initialized",
@@ -2751,6 +2758,11 @@ func (s *TenantService) completeTenantShamir(ctx context.Context, info *TenantIn
 	if err := tb.Barrier().CompleteShamir(ctx, prepared.Roster, prepared.UnsealKeyCheck); err != nil {
 		return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 	}
+	// The barrier now runs a Shamir configuration, which asks no key
+	// provider: nothing recorded for an earlier configuration describes it.
+	// Cleared here, under the init lock, once the init has committed, never
+	// when a split is only prepared.
+	s.keyAttempts.forget(tenantID)
 
 	s.logger.Info("tenant shamir barrier initialized",
 		slog.String("tenant_id", tenantID),
@@ -2901,38 +2913,58 @@ func (s *TenantService) providerFailure(tenantID, barrier string, err error) err
 	return &seal.BarrierKeyUnavailableError{Barrier: barrier}
 }
 
-// supersededAnswer is what an attempt for tenantID's barrier answers once a
-// newer attempt or a clearing has superseded it, so the strategy it was
-// answered with goes unused: the newer refusal when that is what the record
-// holds; for a newer release, nothing when done reports the barrier already
-// in the state the call wanted (opened, or initialized) and otherwise
-// ErrKeyAttemptSuperseded, a conflict to retry, not a provider failure; after
-// a clearing, an unavailable provider, to be asked again. None names more
-// than the barrier.
-func (s *TenantService) supersededAnswer(tenantID string, done func(*seal.BarrierStatus) bool) error {
+// supersededAnswer is what a request for tenantID's barrier answers once a
+// newer attempt, a changed statement or a clearing has superseded it, so the
+// strategy it was answered with goes unused (docs/plans/2697.md, R4, R6,
+// R7): the newer refusal when that is what the record holds; repeated when
+// the record holds a release for config itself, the request's own
+// configuration (nil when the statement it was made for is no longer
+// current), which is what the same call repeated on a barrier that release
+// opened or initialized answers; otherwise an unavailable provider, to be
+// asked again. None names more than the barrier. The init lock is held.
+func (s *TenantService) supersededAnswer(tenantID string, config *barrierKeyConfig, repeated error) error {
 	barrier := string(clusterseal.TenantBarrier(tenantID))
-	st := s.keyAttempts.status(tenantID)
+	rec, ok := s.keyAttempts.record(tenantID)
 	switch {
-	case st != nil && st.Outcome == string(seal.BarrierKeyRefused):
+	case ok && rec.status.Outcome == string(seal.BarrierKeyRefused):
 		return &BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.BarrierKeyRefusedError{Barrier: barrier}}
-	case st != nil && st.Outcome == string(seal.BarrierKeyReleased):
-		// Both provider calls released: no provider failed. When the newer
-		// release already did what this one was for, so did this call.
-		if done != nil {
-			if state, err := s.registry.TenantStatus(tenantID); err == nil && done(state) {
-				return nil
-			}
-		}
-		return &BarrierError{TenantID: tenantID, Op: "strategy", Err: ErrKeyAttemptSuperseded}
+	case ok && rec.status.Outcome == string(seal.BarrierKeyReleased) && config != nil && rec.config == *config:
+		return repeated
 	}
 	return &BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: barrier}}
 }
 
-// ErrKeyAttemptSuperseded reports a barrier init or unseal whose key provider
-// released the key after a newer attempt for the same barrier had already
-// been answered with a release: neither failed, the newer one is used, and
-// this call may be retried.
-var ErrKeyAttemptSuperseded = errors.New("tenant: a newer key provider release superseded this one")
+// keyUseFailure is what a request answers when the strategy its provider
+// released fails while it keys or opens tenantID's barrier (op). A typed
+// outcome (a refusal or an outage the strategy reports as it uses the key)
+// is the provider's answer as one from BarrierStrategy is: recorded for att
+// and returned through providerFailure, so neither the reason nor the cause
+// reaches a caller. Any other failure is wrapped as it is. The init lock is
+// held.
+func (s *TenantService) keyUseFailure(tenantID, op string, att *keyAttempt, err error) error {
+	outcome, ok := seal.BarrierKeyOutcomeOf(err)
+	if !ok {
+		return &BarrierError{TenantID: tenantID, Op: op, Err: err}
+	}
+	s.keyAttempts.fail(att, outcome)
+	return &BarrierError{TenantID: tenantID, Op: op,
+		Err: s.providerFailure(tenantID, string(clusterseal.TenantBarrier(tenantID)), err)}
+}
+
+// liveTenant reports, under tenantID's init lock, whether the tenant still
+// has a live record. Retirement takes the same lock to clear the provider
+// record, so a request that finds the tenant gone registers nothing, and one
+// that registered first is torn down by the retirement after it. A tenant
+// found gone is cleared again.
+func (s *TenantService) liveTenant(ctx context.Context, tenantID string) error {
+	if _, err := s.GetTenant(ctx, tenantID); err != nil {
+		if errors.Is(err, ErrTenantNotFound) {
+			s.keyAttempts.forget(tenantID)
+		}
+		return err
+	}
+	return nil
+}
 
 // keyAttemptOrder is when a provider was asked: its place among every
 // attempt on this node and the time, in UTC to the second, it began.
@@ -3082,6 +3114,46 @@ func (a *barrierKeyAttempts) supersedes(rec keyAttemptRecord, ok bool, att *keyA
 		return false
 	}
 	return rec.seq > att.order.seq || (!rec.cleared && rec.config.epoch > att.config.epoch)
+}
+
+// record returns the last committed answer for tenantID's barrier and the
+// configuration it answered; ok is false when nothing is recorded or the
+// record was cleared.
+func (a *barrierKeyAttempts) record(tenantID string) (keyAttemptRecord, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec, ok := a.last[tenantID]
+	if !ok || rec.cleared {
+		return keyAttemptRecord{}, false
+	}
+	return rec, true
+}
+
+// fail records outcome, a refusal or an outage the strategy att released
+// answered as it was used, as att's final outcome. An unsettled att is
+// committed with it; a committed one replaces its own release only while
+// that release is still the record (no newer attempt or clearing since).
+// A nil att records nothing.
+func (a *barrierKeyAttempts) fail(att *keyAttempt, outcome seal.BarrierKeyOutcome) {
+	if att == nil {
+		return
+	}
+	a.mu.Lock()
+	settled := att.settled
+	a.mu.Unlock()
+	if !settled {
+		att.outcome, att.custody = outcome, seal.CustodyNone
+		a.commit(att)
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec, ok := a.last[att.tenantID]
+	if !ok || rec.cleared || rec.seq != att.order.seq {
+		return
+	}
+	rec.status.Outcome = string(outcome)
+	a.last[att.tenantID] = rec
 }
 
 // abandon settles att without recording it. A nil or settled att is left

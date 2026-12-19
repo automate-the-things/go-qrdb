@@ -429,10 +429,17 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 
 	// A direct read of the id's own record, not a scan: an undecodable record
 	// still EXISTS, and existence is what stops the reclamation.
+	// Read and cleared under the id's init lock, which a watcher's
+	// self-init holds from recording its answer to registering the barrier
+	// and under which it reads the live record again: a self-init either
+	// registers first, and is released below, or finds the id retired.
+	unlockInit := s.lockInit(id)
 	if _, err := s.store.Get(ctx, metadataPrefix+id); err == nil {
+		unlockInit()
 		s.skip(report, id, "", SkipLiveTenantRecord)
 		return nil, nil
 	} else if !isAbsent(err) {
+		unlockInit()
 		return fail("live-record", "", err), nil
 	}
 	// The id is retired and has no live record: an attempt still asking a key
@@ -440,6 +447,7 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 	// neither a directory nor a registry entry yet -- is invalidated before
 	// any return, so its late answer records and registers nothing.
 	s.keyAttempts.forget(id)
+	unlockInit()
 
 	candidates, err := s.dataRootCandidates(ctx, id)
 	if err != nil {
