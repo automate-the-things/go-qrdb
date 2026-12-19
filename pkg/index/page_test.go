@@ -830,7 +830,6 @@ func TestPageFrom_ReaderRefusals(t *testing.T) {
 	}
 }
 
-
 // TestPage_RefusalNamesRecordedEncoding: a text index whose definition
 // records an encoding other than TextEncodingVersion is refused with a
 // *PageUnsupportedError naming the index and the encoding version it
