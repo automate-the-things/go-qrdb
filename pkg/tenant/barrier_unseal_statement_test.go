@@ -160,6 +160,8 @@ func TestTenantBarrierUnseal_StatementKeyRefWithBuiltinStrategyRefused(t *testin
 	f := newProviderUnsealFixture(t, device)
 	for _, builtin := range []seal.StrategyID{seal.StrategyPassphrase, seal.StrategyShamir, seal.StrategySystemBarrier, seal.StrategyNone} {
 		f.book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: builtin, KeyRef: providerUnsealKeyRef, Epoch: 1}}
+		// A marker agreeing with the statement leaves its refusal to the check under test.
+		putMarker(t, f.svc, "acme", barrierKeyRefMarker{StrategyID: builtin, KeyRef: providerUnsealKeyRef})
 		err := f.unseal()
 		var notHonored *seal.KeyRefNotHonoredError
 		if !errors.Is(err, seal.ErrKeyRefNotHonored) || !errors.As(err, &notHonored) ||
@@ -189,6 +191,8 @@ func TestTenantBarrierUnseal_RefusesAStatementNamingAnotherStrategy(t *testing.T
 	}
 	f.provider.result = &seal.BarrierKeyStrategy{Strategy: other, Credential: seal.CredentialNone, Custody: seal.CustodyOwner}
 	f.book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: "other-kms", KeyRef: providerUnsealKeyRef, Epoch: 1}}
+	// A marker agreeing with the statement leaves its refusal to the check under test.
+	putMarker(t, f.svc, "acme", barrierKeyRefMarker{StrategyID: "other-kms", KeyRef: providerUnsealKeyRef})
 
 	if err := f.unseal(); !errors.Is(err, seal.ErrStrategyMismatch) {
 		t.Fatalf("TenantBarrierUnseal = %v, want ErrStrategyMismatch", err)

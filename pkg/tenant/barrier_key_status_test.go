@@ -305,7 +305,7 @@ func TestTenantBarrierStatus_RejectedInitKeepsActiveStatus(t *testing.T) {
 	want := *before
 	reinit := func() error {
 		_, err := f.svc.TenantBarrierInitWithStrategy(f.ctx, "acme", nil, 0, 0, keyStatusStrategy, nil,
-			WithInitStatement([]byte("signed")), WithBarrierKeyRef("kms://other-key"))
+			WithInitStatement([]byte("signed")), WithBarrierKeyRef(providerUnsealKeyRef))
 		return err
 	}
 
