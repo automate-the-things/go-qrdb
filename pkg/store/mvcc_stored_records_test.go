@@ -118,7 +118,6 @@ func TestMVCCStateMachine_StoredRecordsHonourContextAndOpen(t *testing.T) {
 	}
 }
 
-
 // requireNotImported fails t unless key reads as absent from s.
 func requireNotImported(t *testing.T, s *MVCCStateMachine, key []byte) {
 	t.Helper()
