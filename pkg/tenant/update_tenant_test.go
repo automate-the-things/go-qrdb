@@ -17,6 +17,8 @@ package tenant
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -519,6 +521,40 @@ func TestUpdateTenant_BarrierWithAssignmentNoLocalPool(t *testing.T) {
 			if got.IsolationType != want {
 				t.Errorf("isolation after the update = %q, want %q", got.IsolationType, want)
 			}
+		})
+	}
+}
+
+// TestUpdateTenant_BarrierRefusesRegularFileAtTenantPath proves an
+// isolation change to barrier is refused, the record unchanged, when a
+// regular file sits at the path its registration would open as the
+// tenant's directory, for a tenant with no placement and one the catalog
+// already placed (#2469 round 5 finding 4).
+func TestUpdateTenant_BarrierRefusesRegularFileAtTenantPath(t *testing.T) {
+	for _, placed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no placement", true: "placed"}[placed], func(t *testing.T) {
+			ctx := context.Background()
+			root := t.TempDir()
+			resolver := &scriptedPools{pools: []string{"default"}, roots: map[string]string{"default": root}}
+			svc, allocator := newPoolTestService(t, resolver)
+			if _, err := svc.CreateTenant(ctx, "t-file", "File", "", testFirstAdmin()); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+			if placed {
+				if _, err := allocator.Reserve(ctx, "t-file", "default", "t-file", 0); err != nil {
+					t.Fatalf("Reserve: %v", err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(root, "t-file"), []byte("not a directory"), 0o600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+
+			_, err := svc.UpdateTenant(ctx, "t-file", TenantPatch{IsolationType: IsolationBarrier})
+			var notDir *seal.TenantPathIsSymlinkError
+			if !errors.As(err, &notDir) || notDir.TenantID != "t-file" {
+				t.Fatalf("UpdateTenant(barrier, regular file at the tenant path) = %v, want *seal.TenantPathIsSymlinkError for t-file", err)
+			}
+			requireIsolation(t, svc, "t-file", IsolationPrefix)
 		})
 	}
 }

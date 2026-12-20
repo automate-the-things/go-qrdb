@@ -651,7 +651,10 @@ func (e *PoolsUnresolvedError) Unwrap() []error {
 // an operator (or a compromised writer) can reach; without this check, a
 // symlink planted there could redirect create/open/reattach/delete outside
 // the pool entirely, or onto a sibling tenant's directory (so deleting
-// tenant A, for instance, actually deletes tenant B). Error() never
+// tenant A, for instance, actually deletes tenant B). Admission of a barrier
+// registration (BarrierRegistry.AdmitBarrierRegistration) refuses with it,
+// too, a path that exists and is not a directory (a regular file, say),
+// which registration could never open as the tenant's directory. Error() never
 // includes the resolved path -- only the tenant id -- so a wire response
 // built on this error carries no node-local filesystem detail; the path is
 // available to the local log via Path.
@@ -668,7 +671,7 @@ type TenantPathIsSymlinkError struct {
 // never the node-local path or Err's message (an os.PathError's message
 // embeds the very path this type exists to keep off the wire).
 func (e *TenantPathIsSymlinkError) Error() string {
-	return "qrdb/seal: tenant " + e.TenantID + "'s directory is a symlink or resolves outside its pool"
+	return "qrdb/seal: tenant " + e.TenantID + "'s directory is a symlink, resolves outside its pool, or is not a directory"
 }
 
 // Unwrap returns why the path could not be resolved, if that is the reason.
