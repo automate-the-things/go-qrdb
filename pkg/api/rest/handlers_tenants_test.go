@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // errSentinel is a generic error used in table tests to trigger error branches.
@@ -1168,7 +1169,13 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		{"barrier isolation unavailable", tenant.ErrBarrierIsolationUnavailable, http.StatusUnprocessableEntity},
 		{"barrier not enabled", tenant.ErrBarrierNotEnabled, http.StatusUnprocessableEntity},
 		{"no volume pool for a barrier", seal.ErrPoolNotConfigured, http.StatusUnprocessableEntity},
-		{"no volume pool for a barrier, wrapped by create", &bootstrap.TenantRecordCreationError{Cause: fmt.Errorf("tenant: barrier register for t: %w", seal.ErrPoolNotConfigured)}, http.StatusUnprocessableEntity},
+		// The chain create returns: registerDedicatedBarrier wraps the
+		// registry's error in *tenant.BarrierError, which has its own
+		// Internal row, and bootstrap wraps that in turn.
+		{"no volume pool for a barrier, wrapped by create", &bootstrap.TenantRecordCreationError{Cause: &tenant.BarrierError{TenantID: "t", Op: "register", Err: seal.ErrPoolNotConfigured}}, http.StatusUnprocessableEntity},
+		// An isolation change to barrier whose selected pool will not resolve
+		// (a locked volume) answers that pool's error, as UpdateTenant wraps it.
+		{"barrier pool unavailable on update", fmt.Errorf("tenant: barrier pool for t: %w", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"}), http.StatusServiceUnavailable},
 		{"already exists", tenant.ErrTenantAlreadyExists, http.StatusConflict},
 		{"not found", tenant.ErrTenantNotFound, http.StatusNotFound},
 		{"invalid id", &tenant.InvalidTenantIDError{TenantID: "x", Reason: "bad"}, http.StatusBadRequest},
