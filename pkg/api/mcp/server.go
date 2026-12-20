@@ -30,6 +30,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"golang.org/x/net/netutil"
 
+	"github.com/jeremyhahn/go-qrdb/internal/listenerid"
 	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
@@ -122,11 +123,12 @@ type Server struct {
 	// preboundListener is the listener the embedder bound and handed over
 	// (WithListener). When set, Start serves on it instead of binding addr.
 	preboundListener net.Listener
-	// closedPrebound is the pre-bound listener a refused Start (or the
-	// method-rule refusal) closed. Start refuses to serve on it again, even
-	// when WithListener hands the same listener over once more; only a
-	// different listener is served (#2636).
-	closedPrebound net.Listener
+	// closedPrebound records, by the socket each holds (listenerid), every
+	// still-reachable pre-bound listener a refused Start (or the method-rule
+	// refusal) closed. Start refuses to serve on any of them again, even when
+	// WithListener hands one over once more, wrapped or not; only a listener
+	// around another socket is served (#2636).
+	closedPrebound listenerid.Closed
 
 	// refusedSrv is the mcp-go server the endpoint hands a message to while
 	// the server is refused for a method rule: it registers no handler, and
@@ -346,14 +348,19 @@ func WithMaxConnections(n int) ServerOption {
 // unauthenticated — matching the other transports' behavior when no
 // middleware is supplied.
 //
-// Applied to a server NewServer already built, it panics: the tool families
-// that authorize a call's target themselves hold the middleware the server
-// was built with, and a server an embedder already holds cannot be refused
-// after the fact, since mcp-go hands it a notification before any check runs
-// (#2636). Build a new server with the middleware instead.
+// Applied to a server NewServer already built with a different middleware,
+// it panics: the tool families that authorize a call's target themselves hold
+// the middleware the server was built with, and a server an embedder already
+// holds cannot be refused after the fact, since mcp-go hands it a
+// notification before any check runs (#2636). Build a new server with the
+// middleware instead. Applying the middleware the server already has, nil
+// included, changes nothing and is allowed.
 func WithAuthMiddleware(mw *authmw.AuthMiddleware) ServerOption {
 	return func(s *Server) {
 		if s.mcpSrv != nil {
+			if mw == s.authMW {
+				return
+			}
 			panic(replacedMiddlewareError{}.Error())
 		}
 		s.authMW = mw
@@ -816,12 +823,13 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	// The middleware's method rules are checked, and frozen, before a tool
 	// handler exists to dispatch through it (#2632).
+	// Marking the middleware freezes the registry it holds and returns it in
+	// one step, so the verdict is decided on exactly the registry that was
+	// frozen; from here on the middleware takes no registry carrying a method
+	// rule, so a server allowed now is never refused later (#2636).
 	s.methodRuleMW = s.authMW
-	s.methodRuleLimits = s.authMW.RateLimitPolicies()
-	s.methodRuleErr = unenforcedMethodRuleError(s.authMW)
-	// From here on the middleware takes no registry carrying a method rule,
-	// so a server allowed now is never refused later (#2636).
-	methodrulecheck.MarkChecked(s.authMW)
+	s.methodRuleLimits = methodrulecheck.MarkChecked(s.authMW)
+	s.methodRuleErr = unenforcedMethodRuleError(s.methodRuleLimits)
 	if s.sealedWindowDispatch != nil {
 		s.sealedPath = NewSealedWindowServer(s.addr, s.barrierSvc, s.ceremonySvc, s.credentialSvc, s.sealedWindowDispatch, func(sealed *Server) {
 			// What the sealed tools themselves read, as this server's
@@ -1137,7 +1145,7 @@ func (s *Server) Start() error {
 	}
 	// The listener handed over was closed by an earlier refused Start:
 	// serving on it would report success while the background Serve fails.
-	if s.preboundListener != nil && s.preboundListener == s.closedPrebound {
+	if s.closedPrebound.Has(s.preboundListener) {
 		return &StartError{Addr: s.addr, Err: fmt.Errorf("the listener handed over with WithListener was closed by an earlier Start that refused to serve: %w", net.ErrClosed)}
 	}
 	// TLS-only: fail closed rather than bind a plaintext listener. The
@@ -1341,7 +1349,7 @@ func (s *Server) Stop() {
 func (s *Server) closePrebound() {
 	if s.preboundListener != nil {
 		_ = s.preboundListener.Close()
-		s.closedPrebound = s.preboundListener
+		s.closedPrebound.Note(s.preboundListener)
 	}
 }
 
@@ -1356,19 +1364,17 @@ func (s *Server) Addr() string {
 // MCPServer returns the underlying mcp-go MCPServer. This is useful for
 // testing tool registration and for advanced integrations. A server whose
 // middleware carries a method rate-limit rule is refused, as Start refuses to
-// serve. While it is refused, each call returns a new server that registers
-// no handler: it answers every request -- a tool call included, for a
-// registered and an unknown tool alike, and a resource or prompt a module
-// registers -- with the JSON-RPC error envelope carrying
-// *ratelimit.UnenforcedMethodRuleError, before tool lookup and before any
-// handler, and no notification reaches a handler a module registered. What is
-// added to that server is not served, by it once the refusal ends or by this
-// server's listener (#2636). A server returned while it is not refused stays
-// so: neither its middleware nor a method rule on it can be applied after
-// NewServer (WithAuthMiddleware, authmw.WithRateLimitPolicies).
+// serve, and while it is refused MCPServer returns nil: mcp-go hands a
+// notification to its handler before any check runs, so no handle that can
+// be mounted is ever handed out for a refused server (#2636). This server's
+// own listener refuses every request meanwhile. Once a rule-free registry
+// lifts the refusal, MCPServer returns the server's own mcp-go server, with
+// every tool behind its authorization. A server returned while it is not
+// refused stays so: neither its middleware nor a method rule on it can be
+// applied after NewServer (WithAuthMiddleware, authmw.WithRateLimitPolicies).
 func (s *Server) MCPServer() *mcpserver.MCPServer {
 	if s.methodRuleVerdict() != nil {
-		return s.newRefusingServer()
+		return nil
 	}
 	return s.mcpSrv
 }

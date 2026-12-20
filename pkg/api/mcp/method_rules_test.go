@@ -44,7 +44,7 @@ func TestStart_RefusesMethodRuleOnItsMiddleware(t *testing.T) {
 		t.Fatalf("no middleware: %v", err)
 	}
 	policies := ratelimit.NewRegistry()
-	if err := unenforcedMethodRuleError(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))); err != nil {
+	if err := unenforcedMethodRuleError(policies); err != nil {
 		t.Fatalf("no method rule: %v", err)
 	}
 	policies = ratelimit.NewRegistry()

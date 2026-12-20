@@ -55,6 +55,15 @@ func loopbackListener(t *testing.T) (net.Listener, string) {
 	return ln, ln.Addr().String()
 }
 
+// dispatcherOf is the mcp-go server s's endpoint hands a message to: the
+// refusing server while s is refused, its own server otherwise.
+func dispatcherOf(s *Server) *mcpserver.MCPServer {
+	if s.methodRuleVerdict() != nil {
+		return s.refusedSrv
+	}
+	return s.mcpSrv
+}
+
 // dispatchWithContext is dispatchThroughServer with the request context ctx.
 func dispatchWithContext(ctx context.Context, t *testing.T, s *Server, method string, params map[string]any) string {
 	t.Helper()
@@ -62,7 +71,7 @@ func dispatchWithContext(ctx context.Context, t *testing.T, s *Server, method st
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	raw, err := json.Marshal(s.MCPServer().HandleMessage(ctx, msg))
+	raw, err := json.Marshal(dispatcherOf(s).HandleMessage(ctx, msg))
 	if err != nil {
 		t.Fatalf("marshal reply: %v", err)
 	}

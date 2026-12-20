@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -158,12 +159,21 @@ type AuthMiddleware struct {
 	// -- the pre-#201 posture -- so an embedder that never opts in pays one
 	// nil check per authorize() call and nothing else.
 	limiter ratelimit.Limiter
-	limits  *ratelimit.Registry
-	// methodRulesChecked is set once an MCP listener has checked this
-	// middleware's method rules (internal/methodrulecheck): from then on
+	// limits is the registry WithRateLimitPolicies installed. It is loaded
+	// atomically, as a request reads it while WithRateLimitPolicies may
+	// replace it; a replacement is stored under limitsMu.
+	limits atomic.Pointer[ratelimit.Registry]
+	// limitsMu serializes WithRateLimitPolicies with an MCP listener's check
+	// of this middleware's method rules (internal/methodrulecheck), so a
+	// registry installed while the check runs is either the one it freezes
+	// or one installed after it, frozen and refused if it carries a method
+	// rule (#2636).
+	limitsMu sync.Mutex
+	// methodRulesChecked is set, under limitsMu, once an MCP listener has
+	// checked this middleware's method rules: from then on
 	// WithRateLimitPolicies installs no registry carrying a method rule
 	// (#2636).
-	methodRulesChecked atomic.Bool
+	methodRulesChecked bool
 
 	// zones resolves the IPv6 zone of a public call's source to the
 	// interface index its bucket is keyed by (see admitPublic).

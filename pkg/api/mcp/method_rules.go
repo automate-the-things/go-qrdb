@@ -26,8 +26,8 @@ import (
 )
 
 // unenforcedMethodRuleError returns the refusal of a method rate-limit rule
-// on mw, the middleware this listener admits through, and nil when mw
-// declares none. MCP authorizes a tool call through AuthorizeMCP, which never
+// in limits, the registry of the middleware this listener admits through,
+// and nil when it declares none. MCP authorizes a tool call through AuthorizeMCP, which never
 // charges a method rule's bucket, so a rule on it would be accepted and then
 // ignored on every call. The listener checks the middleware it was actually
 // given -- by the node, by WithAuthMiddleware in a WithMCPServerOptions
@@ -35,8 +35,8 @@ import (
 // escapes the check. NewServer runs it as the options are applied, before
 // any tool handler exists. The rules are frozen as they are read
 // (ratelimit.Registry.FreezeMethods), so none joins after it (#2632).
-func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
-	rules := mw.RateLimitPolicies().FreezeMethods()
+func unenforcedMethodRuleError(limits *ratelimit.Registry) error {
+	rules := limits.FreezeMethods()
 	if len(rules) == 0 {
 		return nil
 	}
@@ -73,19 +73,21 @@ func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 func (s *Server) methodRuleVerdict() error {
 	mw := s.authMW
 	if mw != s.methodRuleMW {
-		if err := unenforcedMethodRuleError(mw); err != nil {
+		if err := unenforcedMethodRuleError(mw.RateLimitPolicies()); err != nil {
 			return err
 		}
 		return replacedMiddlewareError{}
 	}
+	// The verdict is decided on this one snapshot of the registry and cached
+	// against it. Every registry installed after NewServer marked the
+	// middleware is frozen (authmw.WithRateLimitPolicies), so the verdict of a
+	// cached registry cannot change.
 	limits := mw.RateLimitPolicies()
 	s.methodRuleMu.Lock()
 	defer s.methodRuleMu.Unlock()
 	if limits != s.methodRuleLimits {
-		// A replacement registry is checked once, as it is first seen:
-		// WithRateLimitPolicies froze it, so its verdict cannot change.
 		s.methodRuleLimits = limits
-		s.methodRuleErr = unenforcedMethodRuleError(mw)
+		s.methodRuleErr = unenforcedMethodRuleError(limits)
 	}
 	return s.methodRuleErr
 }

@@ -18,13 +18,12 @@ import (
 	"errors"
 	"io"
 	"net"
-	"reflect"
 	"sync"
 	"time"
-	"weak"
 
 	"golang.org/x/net/ipv4"
 
+	"github.com/jeremyhahn/go-qrdb/internal/listenerid"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 )
@@ -457,7 +456,7 @@ func (s *Server) mcpListenerClosedLocked(id listenerID) bool {
 	found := false
 	kept := s.mcpClosedListeners[:0]
 	for _, closed := range s.mcpClosedListeners {
-		if closed.ptr.Value() == nil {
+		if !closed.Live() {
 			continue
 		}
 		if closed == id {
@@ -470,24 +469,10 @@ func (s *Server) mcpListenerClosedLocked(id listenerID) bool {
 	return found
 }
 
-// maxListenerUnwrap bounds how many wrappers listenerIdentity looks through,
-// so a wrapper that holds itself cannot loop it.
-const maxListenerUnwrap = 32
-
-// listenerType is the type of net.Listener.
-var listenerType = reflect.TypeFor[net.Listener]()
-
-// listenerID identifies the socket a listener holds: the dynamic type and
-// address of the innermost pointer-shaped listener listenerIdentity reached.
-type listenerID struct {
-	typ reflect.Type
-	// ptr is a weak pointer: the record of closed listeners
-	// (mcpClosedListeners) keeps none of them reachable, and two weak
-	// pointers compare equal only when made from one live object, so a
-	// fresh listener the allocator places where a reclaimed one was is not
-	// taken for it.
-	ptr weak.Pointer[byte]
-}
+// listenerID identifies the socket a listener holds (listenerid.ID): the
+// record of closed listeners (mcpClosedListeners) keeps none of them
+// reachable.
+type listenerID = listenerid.ID
 
 // sameListener reports whether a and b may be the same listener, so that a
 // Start refuses b when a is a listener an MCP server of this Server closed
@@ -510,72 +495,11 @@ func sameListener(a, b net.Listener) bool {
 	return okA && okB && ia == ib
 }
 
-// listenerIdentity returns the identity of the socket ln holds: the innermost
-// pointer-shaped listener reached by looking through every wrapper that
-// holds exactly one listener (a struct, or a pointer to one, with a single
-// field whose type is a net.Listener, an embedded net.Listener among them).
-// ok is false when ln holds no pointer-shaped listener it can reach.
-func listenerIdentity(ln net.Listener) (id listenerID, ok bool) {
-	v := reflect.ValueOf(ln)
-	for range maxListenerUnwrap {
-		switch v.Kind() {
-		case reflect.Interface:
-			if v.IsNil() {
-				return id, ok
-			}
-			v = v.Elem()
-		case reflect.Pointer:
-			if v.IsNil() {
-				return id, ok
-			}
-			// Every pointer to a zero-size value may share one address, so
-			// such a pointer identifies nothing.
-			if v.Elem().Type().Size() == 0 {
-				return id, ok
-			}
-			id, ok = pointerID(v), true
-			if v.Elem().Kind() != reflect.Struct {
-				return id, ok
-			}
-			v = v.Elem()
-		case reflect.Chan, reflect.Map:
-			if v.IsNil() {
-				return id, ok
-			}
-			return pointerID(v), true
-		case reflect.Struct:
-			inner, found := soleListenerField(v)
-			if !found {
-				return id, ok
-			}
-			v = inner
-		default:
-			return id, ok
-		}
-	}
-	return id, ok
-}
-
-// pointerID is the identity of the object the pointer, channel or map v
-// refers to. The address is viewed as a *byte only to key a weak pointer to
-// that object; it is never dereferenced.
-func pointerID(v reflect.Value) listenerID {
-	return listenerID{typ: v.Type(), ptr: weak.Make((*byte)(v.UnsafePointer()))}
-}
-
-// soleListenerField returns the one field of the struct v whose type is a
-// net.Listener, and false when v has none or more than one: a wrapper of
-// several listeners has no single socket to stand for.
-func soleListenerField(v reflect.Value) (reflect.Value, bool) {
-	var field reflect.Value
-	found := 0
-	for i := range v.NumField() {
-		if v.Type().Field(i).Type.Implements(listenerType) {
-			field = v.Field(i)
-			found++
-		}
-	}
-	return field, found == 1
+// listenerIdentity returns the identity of the socket ln holds
+// (listenerid.Of): ok is false when ln holds no pointer-shaped listener it
+// can reach.
+func listenerIdentity(ln net.Listener) (listenerID, bool) {
+	return listenerid.Of(ln)
 }
 
 // checkPreboundSockets refuses a pre-bound socket for a protocol this Server

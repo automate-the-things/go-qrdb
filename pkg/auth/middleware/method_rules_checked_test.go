@@ -14,6 +14,7 @@
 package middleware
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
@@ -43,7 +44,9 @@ func TestWithRateLimitPolicies_AfterMethodRuleCheck(t *testing.T) {
 
 	checkedLimits := ratelimit.NewRegistry()
 	mw := New(&auth.NoopAuthorizer{}, WithRateLimitPolicies(checkedLimits))
-	methodrulecheck.MarkChecked(mw)
+	if got := methodrulecheck.MarkChecked(mw); got != checkedLimits {
+		t.Fatal("MarkChecked did not return the registry it checked")
+	}
 	func() {
 		defer func() {
 			if recover() == nil {
@@ -70,6 +73,60 @@ func TestWithRateLimitPolicies_AfterMethodRuleCheck(t *testing.T) {
 		ruleFree.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	}()
 
-	methodrulecheck.MarkChecked((*AuthMiddleware)(nil))
-	methodrulecheck.MarkChecked("not a middleware")
+	if got := methodrulecheck.MarkChecked((*AuthMiddleware)(nil)); got != nil {
+		t.Fatal("MarkChecked of a nil middleware returned a registry")
+	}
+	if got := methodrulecheck.MarkChecked("not a middleware"); got != nil {
+		t.Fatal("MarkChecked of a value that is no middleware returned a registry")
+	}
+}
+
+// TestWithRateLimitPolicies_RacesWithMarkChecked: replacing the registry
+// while an MCP listener marks the middleware and requests read it is
+// synchronized (the race detector fails the test otherwise), and every
+// registry MarkChecked returns is one that was installed, frozen against a
+// later rule (#2636).
+func TestWithRateLimitPolicies_RacesWithMarkChecked(t *testing.T) {
+	const method = "/acme.widgets.v1.WidgetService/GetWidget"
+	mw := New(&auth.NoopAuthorizer{}, WithRateLimitPolicies(ratelimit.NewRegistry()))
+	installed := make([]*ratelimit.Registry, 64)
+	for i := range installed {
+		installed[i] = ratelimit.NewRegistry()
+	}
+	snapshots := make([]*ratelimit.Registry, len(installed))
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for _, r := range installed {
+			WithRateLimitPolicies(r)(mw)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range snapshots {
+			snapshots[i] = methodrulecheck.MarkChecked(mw)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range installed {
+			_ = mw.RateLimitPolicies()
+		}
+	}()
+	wg.Wait()
+
+	for i, snap := range snapshots {
+		if snap == nil {
+			t.Fatalf("MarkChecked call %d returned no registry", i)
+		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("the registry MarkChecked call %d returned accepted a method rule", i)
+				}
+			}()
+			snap.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+		}()
+	}
 }

@@ -13,7 +13,11 @@
 
 package methodrulecheck
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+)
 
 // TestMarkChecked: with no marking function installed (pkg/auth/middleware
 // not linked) MarkChecked panics rather than leave a middleware unmarked;
@@ -33,8 +37,11 @@ func TestMarkChecked(t *testing.T) {
 	}()
 
 	var got any
-	SetMarkChecked(func(mw any) { got = mw })
-	MarkChecked("mw")
+	want := ratelimit.NewRegistry()
+	SetMarkChecked(func(mw any) *ratelimit.Registry { got = mw; return want })
+	if limits := MarkChecked("mw"); limits != want {
+		t.Fatalf("MarkChecked returned %p, want the marking function's registry %p", limits, want)
+	}
 	if got != "mw" {
 		t.Fatalf("the marking function was handed %v, want mw", got)
 	}

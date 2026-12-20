@@ -52,18 +52,35 @@ func WithRateLimiter(l ratelimit.Limiter) Option {
 // it a notification before any check runs (#2636).
 func WithRateLimitPolicies(policies *ratelimit.Registry) Option {
 	return func(m *AuthMiddleware) {
-		if m.methodRulesChecked.Load() && len(policies.FreezeMethods()) > 0 {
+		m.limitsMu.Lock()
+		defer m.limitsMu.Unlock()
+		if m.methodRulesChecked && len(policies.FreezeMethods()) > 0 {
 			panic("ratelimit: a registry with a method rule replaced the one an MCP listener already checked on this middleware")
 		}
-		m.limits = policies
+		m.limits.Store(policies)
 	}
 }
 
+// markMethodRulesChecked marks m's method rules checked, freezes the registry
+// it holds and returns that registry, in one step under limitsMu: no
+// registry WithRateLimitPolicies installs can fall between the freeze and
+// the mark (#2636).
+func markMethodRulesChecked(m *AuthMiddleware) *ratelimit.Registry {
+	m.limitsMu.Lock()
+	defer m.limitsMu.Unlock()
+	m.methodRulesChecked = true
+	limits := m.limits.Load()
+	limits.FreezeMethods()
+	return limits
+}
+
 func init() {
-	methodrulecheck.SetMarkChecked(func(mw any) {
-		if m, ok := mw.(*AuthMiddleware); ok && m != nil {
-			m.methodRulesChecked.Store(true)
+	methodrulecheck.SetMarkChecked(func(mw any) *ratelimit.Registry {
+		m, ok := mw.(*AuthMiddleware)
+		if !ok || m == nil {
+			return nil
 		}
+		return markMethodRulesChecked(m)
 	})
 }
 
@@ -108,10 +125,11 @@ func rateLimitIdentity(identity *auth.Identity) *auth.Identity {
 }
 
 func (m *AuthMiddleware) checkRateLimit(identity *auth.Identity, perm permission.Permission) error {
-	if m.limiter == nil || m.limits == nil {
+	limits := m.limits.Load()
+	if m.limiter == nil || limits == nil {
 		return nil
 	}
-	policy, ok := m.limits.Lookup(perm)
+	policy, ok := limits.Lookup(perm)
 	if !ok {
 		return nil
 	}
@@ -133,7 +151,7 @@ func (m *AuthMiddleware) RateLimitPolicies() *ratelimit.Registry {
 	if m == nil {
 		return nil
 	}
-	return m.limits
+	return m.limits.Load()
 }
 
 // methodRateLimitKey scopes one token bucket to one caller's use of one
@@ -150,10 +168,11 @@ func methodRateLimitKey(tenantID, subject, fullMethod string) string {
 // names the normalized tenant its bucket is keyed by, so an empty tenantID is
 // reported as the system tenant, as its audit record is (#2632).
 func (m *AuthMiddleware) checkMethodRateLimit(tenantID, subject, fullMethod string, perm permission.Permission) error {
-	if m.limiter == nil || m.limits == nil || fullMethod == "" {
+	limits := m.limits.Load()
+	if m.limiter == nil || limits == nil || fullMethod == "" {
 		return nil
 	}
-	policy, ok := m.limits.LookupMethod(fullMethod)
+	policy, ok := limits.LookupMethod(fullMethod)
 	if !ok {
 		return nil
 	}
