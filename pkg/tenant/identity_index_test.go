@@ -1165,6 +1165,52 @@ func TestRecord_FenceReadBeforePlacementRefusesAReuseInBetween(t *testing.T) {
 	assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
 }
 
+
+// fenceReadFaultStore fails every read of a teardown fence, as a system
+// identity store that cannot serve does.
+type fenceReadFaultStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
+
+func (s fenceReadFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if strings.HasPrefix(key, identityFenceKeyPrefix) {
+		return nil, errAmbiguousCommit
+	}
+	return s.GuardedMemoryStore.Get(ctx, key)
+}
+
+// homeLocatorFunc answers InHome with a function.
+type homeLocatorFunc func(context.Context, string) (bool, error)
+
+func (f homeLocatorFunc) InHome(ctx context.Context, tenantID string) (bool, error) {
+	return f(ctx, tenantID)
+}
+
+// A tenant placed in its home store takes no claim, so its create never
+// reads the system-side teardown fence: a system identity store that cannot
+// serve that read does not refuse it (Codex round 5 on #2075). A shared
+// tenant's create still needs the fence and fails.
+func TestRecord_HomeTenantDoesNotReadTheSystemFence(t *testing.T) {
+	ctx := context.Background()
+	store := fenceReadFaultStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	idx, err := newLiveIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	kv.live = &tombstoneAfterClaim{}
+	kv.home = homeLocatorFunc(func(_ context.Context, tenantID string) (bool, error) {
+		return tenantID == "iso", nil
+	})
+
+	if tok, err := kv.Record(ctx, IdentityUser, "u-1", "iso"); err != nil || tok != "" {
+		t.Fatalf("Record for a home tenant = (%q, %v), want no claim and no error", tok, err)
+	}
+	if _, err := kv.Record(ctx, IdentityUser, "u-2", "acme"); !errors.Is(err, errAmbiguousCommit) {
+		t.Fatalf("Record for a shared tenant = %v, want the fence read's error", err)
+	}
+}
+
 // noBatchStore has the guarded batch's methods but reports, as the daemon's
 // adapter without a transaction service does, that it cannot run one.
 type noBatchStore struct {
