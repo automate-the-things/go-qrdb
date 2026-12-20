@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -142,4 +143,28 @@ func backfillRange(scope []byte) (start, end []byte) {
 		return scope, e
 	}
 	return scope, []byte{0xFF}
+}
+
+
+// keyspaceEnd is an exclusive range end above every key a client can write:
+// a run of 0xFF one byte longer than protocol.MaxClientKeyLength, which
+// every key, 0xFF-led ones included, sorts below.
+var keyspaceEnd = bytes.Repeat([]byte{0xFF}, protocol.MaxClientKeyLength+1)
+
+// strictBackfillRange is backfillRange for a create carrying
+// protocol.IndexCreateOptions.UniqueStrict (uniqueStrict): where
+// backfillRange falls back to the single-byte 0xFF end -- an unscoped index,
+// or a scope with no exclusive end -- it ends at keyspaceEnd instead, so the
+// duplicate check and the backfill read the keys that begin with 0xFF too.
+// A rebuild clears every entry first, and one that skipped those keys would
+// commit a strict index without the entries ordinary puts gave them. Every
+// other create keeps backfillRange, so a command a member without
+// featuregate.IndexUniqueStrict applies too, a historical one included,
+// applies as the release that wrote it did.
+func strictBackfillRange(scope []byte, uniqueStrict bool) (start, end []byte) {
+	start, end = backfillRange(scope)
+	if uniqueStrict && bytes.Equal(end, []byte{0xFF}) {
+		end = keyspaceEnd
+	}
+	return start, end
 }

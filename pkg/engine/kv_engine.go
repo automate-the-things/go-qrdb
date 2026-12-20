@@ -1145,6 +1145,16 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			opts.KeyOrderRecord = true
 			revised = true
 		}
+		// A rebuild of a unique index a strict create built keeps it strict
+		// the same way: a command without UniqueStrict (one proposed before
+		// featuregate.IndexUniqueStrict was enabled) can commit after the
+		// strict create, and the rebuilt index keeps the mark and the
+		// catalog record carries it.
+		if e.indexUniqueStrict[name] && !opts.UniqueStrict && opts.Unique && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.KeyOrderRecord = true
+			opts.UniqueStrict = true
+			revised = true
+		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
 			check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
 			conflict, err := check.ScanConflict(e.scanAllKVs)
@@ -1338,10 +1348,23 @@ func (e *KVEngine) restoreIndexes() error {
 
 // kvUniqueStrictBuild reports whether a revised create applied with opts --
 // or the catalog record it wrote, read back by restoreIndexes -- built a
-// unique text index with UniqueStrict set, so its backfill skipped no entry
-// (writeRevisedIndex).
+// unique text index with UniqueStrict set at the value-ordered encoding, so
+// its backfill skipped no entry (writeRevisedIndex). The opts are the ones
+// the create applied, after indexdef.RebuildOptions and KeepTextEncoding,
+// so KeyOrder is the encoding the index is built at.
 func kvUniqueStrictBuild(opts protocol.IndexCreateOptions) bool {
-	return opts.KeyOrderRecord && opts.Unique && opts.UniqueStrict && IndexCreateValueType(opts) != index.IndexValueTypeNumeric
+	return opts.KeyOrderRecord && opts.Unique && kvStrictBackfill(opts) && IndexCreateValueType(opts) != index.IndexValueTypeNumeric
+}
+
+// kvStrictBackfill reports whether writeRevisedIndex fails its backfill on
+// a unique conflict rather than skip the entry: only a create carrying
+// UniqueStrict that builds the value-ordered encoding (KeyOrder). A revised
+// create at the legacy text encoding can meet a conflict the normalized
+// duplicate check does not see (two values whose legacy entries collide),
+// so it skips the entry as the release before the flag does, and the index
+// is not marked strict.
+func kvStrictBackfill(opts protocol.IndexCreateOptions) bool {
+	return opts.UniqueStrict && opts.KeyOrder
 }
 
 // writeRevisedIndex builds idx, the index a text create of the revised form
@@ -1373,7 +1396,7 @@ func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldN
 	if err := idx.ClearBatch(batch); err != nil {
 		return false, err
 	}
-	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope, opts.UniqueStrict); err != nil {
+	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope, kvStrictBackfill(opts)); err != nil {
 		return false, err
 	}
 	if err := batch.Set(index.CatalogKey(name), record); err != nil {
