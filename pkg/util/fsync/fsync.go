@@ -38,8 +38,11 @@
 package fsync
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 )
 
 // Dir fsyncs dir, so an entry created, renamed, or removed inside it survives
@@ -48,7 +51,24 @@ import (
 // It is the operation callers reach for after os.Remove as well as after
 // os.Rename: unlinking a name is a directory-metadata change like any other,
 // and a "deleted" file can come back if the directory is never synced.
-func Dir(dir string) error { return syncDirFn(dir) }
+func Dir(dir string) error { return syncDir(dir) }
+
+// File fsyncs f, so the bytes written to it survive a crash.
+//
+// It is f.Sync and nothing more in production; routing a file sync through
+// here rather than calling (*os.File).Sync directly is what lets a power-loss
+// test (pkg/util/fsync/powerloss) see the sync boundary and keep exactly the
+// bytes the file held at it. A file's NAME is a different matter: a newly
+// created or renamed file also needs Dir on its parent.
+func File(f *os.File) error {
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if o := observer.Load(); o != nil {
+		(*o).FileSynced(f)
+	}
+	return nil
+}
 
 // Rename renames oldpath to newpath and then fsyncs the containing
 // directories, so both halves of the operation -- the new name appearing and
@@ -66,11 +86,103 @@ func Rename(oldpath, newpath string) error {
 		return err
 	}
 	newDir := filepath.Dir(newpath)
-	if err := syncDirFn(newDir); err != nil {
+	if err := syncDir(newDir); err != nil {
 		return err
 	}
 	if oldDir := filepath.Dir(oldpath); oldDir != newDir {
-		return syncDirFn(oldDir)
+		return syncDir(oldDir)
+	}
+	return nil
+}
+
+// RemoveAll removes path and everything under it, one entry at a time and
+// children before their directory, each through the remove seam, then syncs
+// the parent directory of path so the removal is durable. A path that does
+// not exist is no error, as with os.RemoveAll, and its parent is still
+// synced: a removal an earlier run made but never synced becomes durable.
+// A parent that does not exist either holds nothing to make durable.
+//
+// Each single removal is reported to an Observer that implements
+// RemoveObserver, so a power-loss test can cut between two of them.
+func RemoveAll(path string) error {
+	if err := removeTree(path); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// removeTree removes p and, when p is a directory, everything under it,
+// children first. Symbolic links are removed, never followed.
+func removeTree(p string) error {
+	fi, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		des, err := os.ReadDir(p)
+		if err != nil {
+			return err
+		}
+		for _, de := range des {
+			if err := removeTree(filepath.Join(p, de.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	if err := removeFn(p); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if o := observer.Load(); o != nil {
+		if ro, ok := (*o).(RemoveObserver); ok {
+			ro.Removed(p)
+		}
+	}
+	return nil
+}
+
+// removeFn removes one file or empty directory. It is os.Remove; a test
+// replaces it through SetRemoveForTest to inject a failure.
+var removeFn = os.Remove
+
+// RemoveObserver is an Observer that is also told of every single removal
+// RemoveAll makes. Removed is called after path is gone and before its
+// parent is synced: the removal is issued but not yet durable.
+type RemoveObserver interface {
+	Removed(path string)
+}
+
+// Observer is told about each sync boundary Dir, Rename and File cross, once
+// the sync has succeeded. See ObserveForTest.
+type Observer interface {
+	// DirSynced reports that dir was fsynced: the entries in it as they
+	// stand now are durable.
+	DirSynced(dir string)
+	// FileSynced reports that f was fsynced: the bytes it holds now are
+	// durable. f is the caller's handle, still open.
+	FileSynced(f *os.File)
+}
+
+// observer is the installed Observer, nil in production. It is atomic so a
+// sync on another goroutine never races the install.
+var observer atomic.Pointer[Observer]
+
+// syncDir runs the directory-fsync step and reports the boundary to the
+// observer when it succeeded.
+func syncDir(dir string) error {
+	if err := syncDirFn(dir); err != nil {
+		return err
+	}
+	if o := observer.Load(); o != nil {
+		(*o).DirSynced(dir)
 	}
 	return nil
 }

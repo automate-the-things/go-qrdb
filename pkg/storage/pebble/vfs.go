@@ -46,11 +46,19 @@ func VFS(fsys filesys.FS) vfs.FS {
 	return &vfsFS{fs: fsys}
 }
 
-// FromVFS presents fs to go-qrdb as a filesys.FS; a nil fs is vfs.Default.
+// FromVFS presents fs to go-qrdb as a filesys.FS. A nil fs is the file
+// system a store opened with no FS of its own gets (Config.ToPebbleOptions):
+// vfs.Default in production, or the one a test installed with
+// SetDefaultVFSForTest. A store whose FS wraps a nil base (WrapVFS, at-rest
+// encryption) thus writes and syncs through the same file system as one
+// with no FS at all, and a power-loss recorder sees its syncs.
 // The result implements filesys.LockFS and filesys.DiskUsageFS, and its
 // files filesys.Preallocator and filesys.Prefetcher. A vfs.FS that VFS
 // made is unwrapped to the filesys.FS it adapts.
 func FromVFS(fs vfs.FS) filesys.FS {
+	if fs == nil {
+		fs = defaultVFS()
+	}
 	if fs == nil {
 		fs = vfs.Default
 	}
@@ -60,7 +68,7 @@ func FromVFS(fs vfs.FS) filesys.FS {
 	return &filesysFS{fs: fs}
 }
 
-// WrapVFS returns base (vfs.Default when nil) with wrap applied through the
+// WrapVFS returns base (when nil, the default FromVFS resolves) with wrap applied through the
 // filesys interface, as a vfs.FS Pebble can open. wrap is typically an
 // *atrest.Encryptor's Wrap; when it returns its argument unchanged, so does
 // WrapVFS.

@@ -26,6 +26,7 @@
 package securefile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -35,7 +36,10 @@ import (
 // chmodFn, writeFn, syncFn and closeFn perform the four steps every open file
 // in this package goes through before it is either renamed into place
 // (WriteFileAtomic) or left exactly where O_EXCL created it (CreateExclusive).
-// Each defaults to the real *os.File method. A same-package test overrides
+// Each defaults to the real *os.File method; the sync goes through fsync.File,
+// which is that method plus the report a power-loss test harness
+// (pkg/util/fsync/powerloss) needs to keep the synced bytes: a raw
+// (*os.File).Sync it never saw is a sync it drops. A same-package test overrides
 // one to deterministically exercise an error-return path no portable,
 // non-root syscall fault reaches (a full disk for Write/Sync, a concurrent
 // unlink for Close) -- the same fault-injection shape
@@ -43,7 +47,7 @@ import (
 var (
 	chmodFn = func(f *os.File, perm os.FileMode) error { return f.Chmod(perm) }
 	writeFn = func(f *os.File, data []byte) error { _, err := f.Write(data); return err }
-	syncFn  = func(f *os.File) error { return f.Sync() }
+	syncFn  = fsync.File
 	closeFn = func(f *os.File) error { return f.Close() }
 )
 
@@ -126,6 +130,34 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	// The temp file and the target share dir, so this syncs it exactly once.
 	return fsync.Rename(tmpName, path)
+}
+
+// MkdirAll is os.MkdirAll made durable: it creates dir and every missing
+// directory above it with perm, then syncs the parent of each directory it
+// created, top down, so that what it created is still there after a power
+// loss. A directory that already existed is left as it is.
+func MkdirAll(dir string, perm os.FileMode) error {
+	var created []string
+	for d := filepath.Clean(dir); ; {
+		if _, err := os.Lstat(d); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		created = append(created, d)
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
+	}
+	if err := os.MkdirAll(dir, perm); err != nil {
+		return err
+	}
+	for i := len(created) - 1; i >= 0; i-- {
+		if err := fsync.Dir(filepath.Dir(created[i])); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateExclusive writes data to path, refusing to create it if anything --
