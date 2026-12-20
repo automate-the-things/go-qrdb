@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -773,6 +775,119 @@ func TestCredentialService_TenantStrategyDoesNotMigrate(t *testing.T) {
 	keys, err = home.List(f.system, "__sys:")
 	require.NoError(t, err)
 	assert.NotEmpty(t, keys, "the migrated record reaches the home store")
+}
+
+var errInjectedClaimRead = errors.New("injected migration claim read fault")
+
+// claimFaultKV is an atomic home store whose reads of a migration claim
+// fail while fail is set, so a tenant's pending legacy migration fails
+// before it writes anything.
+type claimFaultKV struct {
+	*kvstoretest.GuardedMemoryStore
+	fail atomic.Bool
+}
+
+func (s *claimFaultKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.fail.Load() && strings.HasPrefix(key, credentials.MigrationClaimPrefix) {
+		return nil, errInjectedClaimRead
+	}
+	return s.GuardedMemoryStore.Get(ctx, key)
+}
+
+// claimFaultHomes serves acme's home from one claimFaultKV.
+type claimFaultHomes struct {
+	*memoryHomes
+	acme *claimFaultKV
+}
+
+func (h claimFaultHomes) HomeStore(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	if tenantID == "acme" {
+		return h.acme, nil
+	}
+	return h.memoryHomes.HomeStore(ctx, tenantID)
+}
+
+// TestCredentialService_TenantLifecycleOwnsMigrationFailure: TenantStore
+// returns before migrating, so a lifecycle mutation that passes its checks
+// runs the tenant's pending legacy migration itself. When that migration
+// fails, the mutation returns the migration's error (an *OperationError with
+// Op "migrate" wrapping the cause) and applies nothing: the barrier's old
+// record stays and the home store stays empty. Once the fault clears the
+// same call migrates and applies.
+func TestCredentialService_TenantLifecycleOwnsMigrationFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		call func(lc CredentialLifecycleServicer, ctx context.Context) error
+		// applied checks the mutation's effect after the retry; nil when the
+		// call has no effect to observe on a live credential.
+		applied func(t *testing.T, info *credentials.CredentialInfo)
+	}{
+		"soft delete": {
+			call: func(lc CredentialLifecycleServicer, ctx context.Context) error {
+				return lc.CredentialSoftDelete(ctx, "db")
+			},
+			applied: func(t *testing.T, info *credentials.CredentialInfo) {
+				assert.False(t, info.DeletedAt.IsZero(), "the retried soft delete is applied")
+			},
+		},
+		"metadata": {
+			call: func(lc CredentialLifecycleServicer, ctx context.Context) error {
+				return lc.CredentialSetMetadata(ctx, "db", map[string]string{"k": "v"})
+			},
+			applied: func(t *testing.T, info *credentials.CredentialInfo) {
+				assert.Equal(t, map[string]string{"k": "v"}, info.Metadata, "the retried metadata is applied")
+			},
+		},
+		"undelete": {
+			call: func(lc CredentialLifecycleServicer, ctx context.Context) error {
+				return lc.CredentialUndelete(ctx, "db")
+			},
+		},
+		"destroy": {
+			call: func(lc CredentialLifecycleServicer, ctx context.Context) error {
+				return lc.CredentialDestroyVersions(ctx, "db", 1)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTenantCredentialFixture(t)
+			svc := f.svc.(*CredentialService)
+			svc.creds.SetSealedFormatGate(func() bool { return true })
+			acmeKV := &claimFaultKV{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+			acmeKV.fail.Store(true)
+			svc.SetTenantHomes(claimFaultHomes{memoryHomes: f.homes, acme: acmeKV})
+			tb, err := f.registry.GetTenant("acme")
+			require.NoError(t, err)
+			b := tb.Barrier()
+			require.NoError(t, b.Put(f.system, "credentials/db", []byte("node-local")))
+			lc, err := CredentialLifecycle(f.svc)
+			require.NoError(t, err)
+
+			err = tc.call(lc, f.acme)
+			require.ErrorIs(t, err, errInjectedClaimRead, "the migration's error is the call's")
+			var opErr *credentials.OperationError
+			require.ErrorAs(t, err, &opErr)
+			assert.Equal(t, "migrate", opErr.Op)
+			value, err := b.Get(f.system, "credentials/db")
+			require.NoError(t, err, "the barrier's old record is not migrated")
+			assert.Equal(t, "node-local", string(value))
+			keys, err := acmeKV.List(f.system, "")
+			require.NoError(t, err)
+			assert.Empty(t, keys, "nothing reaches the home store: neither migration nor mutation")
+
+			acmeKV.fail.Store(false)
+			if tc.applied == nil {
+				return
+			}
+			before, err := lc.CredentialDescribe(f.acme, "db")
+			require.NoError(t, err)
+			assert.True(t, before.DeletedAt.IsZero(), "the failed call left the credential live")
+			assert.Empty(t, before.Metadata, "the failed call set no metadata")
+			require.NoError(t, tc.call(lc, f.acme), "the call succeeds once the fault clears")
+			after, err := lc.CredentialDescribe(f.acme, "db")
+			require.NoError(t, err)
+			tc.applied(t, after)
+		})
+	}
 }
 
 func retrieveTenantCredential(ctx context.Context, t *testing.T, svc CredentialServicer, name string) string {
