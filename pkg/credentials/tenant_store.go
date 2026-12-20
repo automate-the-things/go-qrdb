@@ -66,11 +66,23 @@ type TenantBarriers interface {
 //     built as system.ForTenant builds it.
 //
 // Unlike ForTenant, it does not migrate the tenant barrier's old
-// credentials/ records on the way: the store migrates before its first
-// operation, after that operation's strategy, lifecycle-gate and input
-// checks, so a call those checks refuse writes nothing (the migration's
-// error, if any, is that operation's, an *OperationError with Op
-// "migrate"). A tenant never falls back to the system store.
+// credentials/ records on the way: the returned store migrates on the first
+// operation that needs it, and that operation owns the migration's error.
+// Where the migration falls depends on the operation:
+//
+//   - the four lifecycle mutations (SoftDeleteCredential,
+//     UndeleteCredential, DestroyCredentialVersions, SetCredentialMetadata)
+//     run their strategy, lifecycle-gate and input checks first, so a call
+//     those checks refuse writes nothing; a failed migration then returns
+//     an *OperationError with Op "migrate" and applies nothing;
+//   - StoreCredential and DescribeCredential migrate before they validate
+//     the name, so an invalid name on a tenant with records pending still
+//     migrates them; their failed migration is likewise an *OperationError
+//     with Op "migrate";
+//   - ListMigrationConflicts and ResolveMigrationConflict call migrateLocked
+//     directly and return its errors unwrapped.
+//
+// A tenant never falls back to the system store.
 func TenantStore(
 	ctx context.Context,
 	barriers TenantBarriers,
