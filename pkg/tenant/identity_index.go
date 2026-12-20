@@ -872,6 +872,31 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		return batch.PutAllIfAllUnchanged(ctx, guards, writes)
 	}
 
+	// outstanding is set once a proposal of this token went unanswered: it
+	// may still be pending, and land later on an absent key. Every exit that
+	// reports a loss (a conflict, contention, a retiring tenant, an unsettled
+	// error) first fences it (lose): the release marker refuses that
+	// proposal from then on, and a claim and entry it landed meanwhile are
+	// deleted. Without that, a conflict reported while it was pending, then
+	// the holder's release, would let it write a claim no caller holds the
+	// token of (Codex round 5 on #2075). A loss that cannot be fenced is
+	// reported as the storage error, never as a definitive conflict. The
+	// system tenant's bare PutIfAbsent carries no marker guard and is not
+	// fenced; its errored write is only read back (settleClaim).
+	outstanding := false
+	lose := func(err error) (string, error) {
+		if !outstanding || batch == nil {
+			return "", err
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordReadBackTimeout)
+		derr := takeBackClaim(cleanup, atomicStore, batch, key, entry, token)
+		cancel()
+		if derr != nil {
+			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: errors.Join(errIdentityClaimUnsettled, derr)}
+		}
+		return "", err
+	}
+
 	// Two attempts, not a loop: a refused claim whose holder has since been
 	// released (a concurrent delete) is retried once, with the same token
 	// and the same fence, rather than reported as a conflict with nobody. A
@@ -880,11 +905,14 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	for attempt := 0; attempt < 2; attempt++ {
 		applied, perr := claim(ctx)
 		if perr != nil {
+			if !errors.Is(perr, kvstore.ErrNotApplied) {
+				outstanding = true
+			}
 			var serr error
 			reproposed := false
 			applied, serr = i.settleClaim(ctx, store, key, token, claim, batch != nil, perr, &reproposed)
 			if serr != nil {
-				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: serr}
+				return lose(&IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: serr})
 			}
 			if applied && ctx.Err() != nil {
 				// Ours, but the caller is gone and will never receive the
@@ -919,22 +947,22 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		}
 		_, held, herr := i.holder(ctx, store, key)
 		if herr != nil {
-			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: herr}
+			return lose(&IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: herr})
 		}
 		if held {
-			return "", &IdentityClaimConflictError{Kind: kind, ID: id}
+			return lose(&IdentityClaimConflictError{Kind: kind, ID: id})
 		}
 		if entry != "" {
 			moved, merr := ClaimFenceMoved(ctx, store, guards[2:])
 			if merr != nil {
-				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: merr}
+				return lose(&IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: merr})
 			}
 			if moved {
-				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityTenantRetiring}
+				return lose(&IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityTenantRetiring})
 			}
 		}
 	}
-	return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityClaimContended}
+	return lose(&IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityClaimContended})
 }
 
 // settleClaim learns the outcome of a claim write whose store reported an

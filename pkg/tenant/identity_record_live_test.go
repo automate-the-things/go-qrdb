@@ -368,6 +368,9 @@ type lateLandingStore struct {
 	*kvstoretest.GuardedMemoryStore
 	armed   bool
 	pending func()
+	// onHold, when set, runs once the claim batch is held back, before the
+	// error is reported, so a test can land another write in that window.
+	onHold func()
 }
 
 func (s *lateLandingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
@@ -378,7 +381,51 @@ func (s *lateLandingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kv
 	s.pending = func() {
 		_, _ = s.GuardedMemoryStore.PutAllIfAllUnchanged(context.Background(), guards, writes)
 	}
+	if s.onHold != nil {
+		s.onHold()
+	}
 	return false, errAmbiguousCommit
+}
+
+// A claim batch whose proposal errored is still pending when Record reads
+// the claim back held by another tenant's create, and so reports a conflict.
+// The other holder then releases the id and the pending proposal lands: it
+// must be refused, or the id stays claimed with no caller holding the token
+// and no role record behind it (Codex round 5 on #2075).
+func TestRecord_PendingProposalCannotLandAfterAConflict(t *testing.T) {
+	ctx := context.Background()
+	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
+	idx, err := newLiveIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	var other string
+	store.onHold = func() {
+		store.onHold = nil
+		tok, rerr := idx.Record(ctx, IdentityRole, "r-1", "beta")
+		if rerr != nil {
+			t.Fatalf("competing Record: %v", rerr)
+		}
+		other = tok
+	}
+
+	_, err = idx.Record(ctx, IdentityRole, "r-1", "acme")
+	var conflict *IdentityClaimConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("Record = %v, want a conflict with the competing claim", err)
+	}
+	if store.pending == nil || other == "" {
+		t.Fatal("the first proposal was never held back behind a competing claim")
+	}
+	if err := idx.Forget(ctx, IdentityRole, "r-1", other); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	store.pending()
+
+	if c, held, err := idx.Lookup(ctx, IdentityRole, "r-1"); err != nil || held {
+		t.Fatalf("claim after the late proposal: %+v held=%v err=%v, want released", c, held, err)
+	}
+	requireAbsent(t, ctx, store, identityTenantEntryKey("acme", IdentityRole, "r-1"))
 }
 
 // A claim batch whose proposal errored and then applied AFTER Record's first
