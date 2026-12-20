@@ -299,13 +299,14 @@ func TestIndexPage_MVCCDirectCreateRefusesSibling(t *testing.T) {
 	}
 }
 
-// TestIndexPage_MVCCFailedLeaseRevokeKeepsEntries: a lease revoke deletes
-// its records in the apply batch, and must remove their index entries in
-// that batch too. A revoke whose batch fails to commit leaves the records
-// stored, so a page must still return their entries -- never a page that
-// omits a record the store holds -- and a revoke that commits removes them
-// (#2625, Codex P1 mvcc_engine.go:978).
-func TestIndexPage_MVCCFailedLeaseRevokeKeepsEntries(t *testing.T) {
+// TestIndexPage_MVCCFailedLeaseRevokeNeverShort: a lease revoke deletes its
+// records in the apply batch and removes their index entries from committed
+// storage directly, as the merge base does. A revoke whose batch fails to
+// commit leaves the records stored without their entries, so a page must be
+// refused or return every entry -- never a page that omits a record the
+// store holds -- until a create rebuilds the index, and a revoke that
+// commits removes the entries (#2625, Codex P1 mvcc_engine.go:978).
+func TestIndexPage_MVCCFailedLeaseRevokeNeverShort(t *testing.T) {
 	stg := boundedCommitFailingStorage{&commitFailingStorage{Storage: memory.NewStorage()}}
 	t.Cleanup(func() { _ = stg.Close() })
 	eng, err := NewMVCCEngine(stg, WithMVCCLessor(lease.NewLessor()))
@@ -331,14 +332,53 @@ func TestIndexPage_MVCCFailedLeaseRevokeKeepsEntries(t *testing.T) {
 	}
 	stg.fail.Store(false)
 	keys, values, refused := pageKeysOrRefusal(t, eng.Lookup, "a")
-	if refused || !slices.Equal(keys, []string{"doc-1", "doc-2"}) || !slices.Equal(values, []string{"x", "y"}) {
-		t.Fatalf("page after the failed revoke = keys %q values %q (refused %v), want [doc-1 doc-2] by [x y]", keys, values, refused)
+	if !refused && (!slices.Equal(keys, []string{"doc-1", "doc-2"}) || !slices.Equal(values, []string{"x", "y"})) {
+		t.Fatalf("page after the failed revoke = keys %q values %q, want [doc-1 doc-2] by [x y] or a refusal", keys, values)
 	}
 
-	applyMVCCEntries(t, eng, []sm.Entry{{Index: 6, Cmd: mustEncode(protocol.EncodeLeaseRevoke(leaseID))}})
+	// A create of the name rebuilds the index from the records.
+	applyMVCCEntries(t, eng, []sm.Entry{
+		{Index: 6, Cmd: mustEncode(protocol.EncodeIndexDropOpts("a", protocol.IndexDropOptions{Catalog: true}))},
+		{Index: 7, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))},
+	})
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); refused || !slices.Equal(keys, []string{"doc-1", "doc-2"}) {
+		t.Fatalf("page after the rebuild = %q (refused %v), want [doc-1 doc-2]", keys, refused)
+	}
+
+	applyMVCCEntries(t, eng, []sm.Entry{{Index: 8, Cmd: mustEncode(protocol.EncodeLeaseRevoke(leaseID))}})
 	keys, _, refused = pageKeysOrRefusal(t, eng.Lookup, "a")
 	if refused || !slices.Equal(keys, []string{"doc-2"}) {
 		t.Fatalf("page after the revoke = %q (refused %v), want [doc-2]", keys, refused)
+	}
+}
+
+// TestIndexPage_MVCCLeaseRevokeKeepsMergeBaseWrites: a lease revoke applied
+// in the Update that puts a record under the lease writes what the merge
+// base writes, so replicas of adjacent releases store the same keys: the
+// merge base removes the record's index entries from committed storage, not
+// from the batch, so the entry the put staged in the batch is still written
+// (#2625, Codex P0 mvcc_engine.go:3551).
+func TestIndexPage_MVCCLeaseRevokeKeepsMergeBaseWrites(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg, WithMVCCLessor(lease.NewLessor()))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	applyMVCCEntries(t, eng, []sm.Entry{{Index: 1, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))}})
+	granted := applyMVCCEntries(t, eng, []sm.Entry{{Index: 2, Cmd: mustEncode(protocol.EncodeLeaseGrant(60))}})
+	leaseID := int64(granted[0].Value)
+	applyMVCCEntries(t, eng, []sm.Entry{
+		mvccPutEntry(3, []byte("doc-1"), []byte(`{"n":"x"}`), leaseID),
+		{Index: 4, Cmd: mustEncode(protocol.EncodeLeaseRevoke(leaseID))},
+	})
+	keys, err := eng.indexes["a"].Get([]byte("x"))
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if len(keys) != 1 || string(keys[0]) != "doc-1" {
+		t.Fatalf("stored entries of a for x = %q, want [doc-1], the entry the merge base keeps", keys)
 	}
 }
 
@@ -495,5 +535,127 @@ func TestIndexPage_IncompleteBackfillRefused(t *testing.T) {
 				t.Fatalf("page after the rebuild = %q (refused %v), want [users/1 users/2]", keys, refused)
 			}
 		})
+	}
+}
+
+// TestIndexPage_MVCCFailedDirectRebuildRefused: a create without the index
+// catalog rebuilds a catalog-recorded text index as numeric, clearing its
+// committed entries directly, and its batch -- which would delete the
+// catalog record -- fails to commit. The text definition is restored over
+// the cleared range, so its page must be refused or return every record,
+// never an empty page reported complete, until a create rebuilds it
+// (#2625, Codex P1 mvcc_engine.go:3950).
+func TestIndexPage_MVCCFailedDirectRebuildRefused(t *testing.T) {
+	stg := &firstBatchFailingStorage{Storage: memory.NewStorage()}
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	createCmd := mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))
+	applyMVCCEntries(t, eng, []sm.Entry{
+		{Index: 1, Cmd: createCmd},
+		mvccPutEntry(2, []byte("doc-1"), []byte(`{"n":"x"}`), 0),
+		mvccPutEntry(3, []byte("doc-2"), []byte(`{"n":"y"}`), 0),
+	})
+	want := []string{"doc-1", "doc-2"}
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); refused || !slices.Equal(keys, want) {
+		t.Fatalf("page of a = %q (refused %v), want %q", keys, refused, want)
+	}
+
+	stg.arm.Store(true)
+	rebuild := mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Numeric: true}))
+	err = eng.Update(context.Background(), []sm.Entry{{Index: 4, Cmd: rebuild}}, make([]sm.Result, 1))
+	if !errors.Is(err, errCommitRefused) {
+		t.Fatalf("rebuild: err = %v, want the commit fault", err)
+	}
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); !refused && !slices.Equal(keys, want) {
+		t.Fatalf("page of a after its failed rebuild = %q, want %q or a refusal", keys, want)
+	}
+
+	applyMVCCEntries(t, eng, []sm.Entry{
+		{Index: 5, Cmd: mustEncode(protocol.EncodeIndexDropOpts("a", protocol.IndexDropOptions{Catalog: true}))},
+		{Index: 6, Cmd: createCmd},
+	})
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); refused || !slices.Equal(keys, want) {
+		t.Fatalf("page of a created again = %q (refused %v), want %q", keys, refused, want)
+	}
+}
+
+// errSyncAfterApply is the fault appliedFailingStorage reports: the batch
+// was written, and its commit still failed, as a sync failing after the
+// write does.
+var errSyncAfterApply = errors.New("test: sync failed after the batch applied")
+
+// appliedFailingStorage applies the commit of the first batch it hands out
+// once armed and then reports it failed (errSyncAfterApply); every other
+// batch commits normally.
+type appliedFailingStorage struct {
+	storage.Storage
+	arm atomic.Bool
+}
+
+func (s *appliedFailingStorage) Batch() storage.Batch {
+	return &appliedFailingBatch{Batch: s.Storage.Batch(), fail: s.arm.CompareAndSwap(true, false)}
+}
+
+func (s *appliedFailingStorage) IteratesBounded() bool {
+	return storage.IteratesBounded(s.Storage)
+}
+
+type appliedFailingBatch struct {
+	storage.Batch
+	fail bool
+}
+
+func (b *appliedFailingBatch) Commit() error {
+	if err := b.Batch.Commit(); err != nil {
+		return err
+	}
+	if b.fail {
+		return errSyncAfterApply
+	}
+	return nil
+}
+
+// TestIndexPage_MVCCUncertainDropCommitRefused: a catalog drop whose batch
+// storage applies and then reports failed leaves the reader index set
+// describing the dropped index over its cleared entries until resyncIndexes
+// rebuilds the set. A page read in between -- a standalone Lookup beside
+// Update -- must be refused, never an empty page reported complete; once the
+// set is rebuilt the index is gone (#2625, Codex P1 mvcc_engine.go:393).
+func TestIndexPage_MVCCUncertainDropCommitRefused(t *testing.T) {
+	stg := &appliedFailingStorage{Storage: memory.NewStorage()}
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	applyMVCCEntries(t, eng, []sm.Entry{
+		{Index: 1, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))},
+		mvccPutEntry(2, []byte("doc-1"), []byte(`{"n":"x"}`), 0),
+		mvccPutEntry(3, []byte("doc-2"), []byte(`{"n":"y"}`), 0),
+	})
+
+	// update is Update before its resync: the page below reads where a
+	// Lookup beside Update can, after the commit and before the resync.
+	stg.arm.Store(true)
+	applyErr := eng.update([]sm.Entry{{Index: 4, Cmd: mustEncode(protocol.EncodeIndexDropOpts("a", protocol.IndexDropOptions{Catalog: true}))}}, make([]sm.Result, 1))
+	if !errors.Is(applyErr, errSyncAfterApply) {
+		t.Fatalf("drop: err = %v, want the sync fault", applyErr)
+	}
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); !refused {
+		t.Fatalf("page of a between the uncertain drop and the resync = %q, want a refusal", keys)
+	}
+
+	if err := eng.resyncIndexes(applyErr); !errors.Is(err, errSyncAfterApply) {
+		t.Fatalf("resync: err = %v, want the sync fault", err)
+	}
+	_, err = eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "a", Limit: 10})
+	var nf *index.NotFoundError
+	if !errors.As(err, &nf) {
+		t.Fatalf("page of a after the resync: err = %v, want *index.NotFoundError (the drop applied)", err)
 	}
 }
