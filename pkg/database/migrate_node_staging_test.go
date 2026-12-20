@@ -16,6 +16,7 @@ package database
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -77,6 +78,76 @@ func TestNodeStoreMigration_ForeignKeyedSiblingRefusedAndSurvives(t *testing.T) 
 	}
 	if got := source.Status().Strategy; got != seal.StrategyNone {
 		t.Fatalf("source strategy = %q, want none", got)
+	}
+
+	// The failed journal Run left behind is rolled back at the next boot:
+	// recovery must leave the refused sibling in place too.
+	jj, lerr := seal.LoadMigrationJournalFrom(ctx, backend, "root-key")
+	if lerr != nil || jj == nil {
+		t.Fatalf("journal after the refused Run = %v, %v; want the failed journal", jj, lerr)
+	}
+	if !jj.StagingOwned {
+		t.Fatal("Run's journal must mark StagingOwned")
+	}
+	if err := RecoverInterruptedMigration(ctx, backend, "root-key", []string{dirA, dirB}); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	got, rerr = os.ReadFile(marker)
+	if rerr != nil || string(got) != "keep me" {
+		t.Fatalf("foreign sibling content after recovery = %q, %v; want it untouched", got, rerr)
+	}
+	if jj, _ := seal.LoadMigrationJournalFrom(ctx, backend, "root-key"); jj != nil {
+		t.Fatal("journal must be cleared after recovery")
+	}
+}
+
+// A journal that records staging ownership (StagingOwned) rolls back only the
+// staging siblings its Stores names: a crash mid-copy leaves a partial copy of
+// a recorded store, which recovery removes, while a sibling of a store the
+// journal never recorded survives.
+func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	_ = initNoneBarrierBackend(t, backend, "root-key")
+	dirA := filepath.Join(t.TempDir(), "pebble")
+	dirB := filepath.Join(t.TempDir(), "vector")
+	for _, d := range []string{dirA, dirB, dirA + keyedSuffix, dirB + keyedSuffix} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	marker := filepath.Join(dirB+keyedSuffix, "operator-file")
+	if err := os.WriteFile(marker, []byte("keep me"), 0o600); err != nil {
+		t.Fatalf("seed foreign sibling: %v", err)
+	}
+
+	j := &seal.MigrationJournal{
+		Phase:          seal.PhaseCopying,
+		TargetStrategy: seal.StrategyPassphrase,
+		StagingOwned:   true,
+		StoreDirs:      []string{dirA, dirB},
+		Stores:         map[string]bool{dirA: false},
+	}
+	jblob, err := json.Marshal(j)
+	if err != nil {
+		t.Fatalf("marshal journal: %v", err)
+	}
+	if err := backend.Put(ctx, "root-key.migration", jblob); err != nil {
+		t.Fatalf("write journal: %v", err)
+	}
+
+	if err := RecoverInterruptedMigration(ctx, backend, "root-key", nil); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if _, serr := os.Stat(dirA + keyedSuffix); !errors.Is(serr, fs.ErrNotExist) {
+		t.Fatalf("recorded partial staging copy of %s must be removed, stat err = %v", dirA, serr)
+	}
+	got, rerr := os.ReadFile(marker)
+	if rerr != nil || string(got) != "keep me" {
+		t.Fatalf("unrecorded sibling content = %q, %v; want it untouched", got, rerr)
+	}
+	if jj, _ := seal.LoadMigrationJournalFrom(ctx, backend, "root-key"); jj != nil {
+		t.Fatal("journal must be cleared after rollback")
 	}
 }
 
