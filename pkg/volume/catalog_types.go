@@ -406,7 +406,6 @@ type Allocator interface {
 	// with *TenantAlreadyAssignedError.
 	Reserve(ctx context.Context, tenantID, pool, path string, reserveBytes int64) (*Assignment, error)
 
-
 	// Resolve returns tenantID's current Assignment. Returns
 	// *AssignmentNotFoundError when the tenant has none.
 	Resolve(ctx context.Context, tenantID string) (*Assignment, error)
