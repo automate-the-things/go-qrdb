@@ -3577,6 +3577,16 @@ func (f *fakeDatabaseView) Range(_ context.Context, start, end []byte, opts ...R
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return string(out[i].Key) < string(out[j].Key) })
+	// The bound is the real store's: the scan fails at the first key that
+	// takes the result past it.
+	if ro.MaxResultBytes > 0 {
+		var read int64
+		for _, kv := range out {
+			if read += int64(len(kv.Key) + len(kv.Value)); read > ro.MaxResultBytes {
+				return nil, 0, 0, &RangeResultTooLargeError{Limit: ro.MaxResultBytes, Read: read}
+			}
+		}
+	}
 	return out, int64(len(out)), rev, nil
 }
 
@@ -4746,6 +4756,41 @@ func snapshotThroughFake(t *testing.T, views *fakeDatabaseViews, seed func(view 
 	store.SetDatabaseViews(views)
 	seed(views.view("acme", "orders"))
 	return store.SnapshotTenantDatabase(context.Background(), "acme", "orders")
+}
+
+// TestTenantTransferStore_SnapshotStopsAtTheBudget reads a database whose
+// pairs take 104 bytes: under a 50-byte budget the read fails with
+// *RangeResultTooLargeError instead of returning the database whole, on
+// the MVCC path and the KV-only one; with room for it the read succeeds.
+func TestTenantTransferStore_SnapshotStopsAtTheBudget(t *testing.T) {
+	ctx := context.Background()
+	views := newFakeDatabaseViews()
+	mgr := newTransferManager(t)
+	seedTransferDatabase(t, mgr, "acme", "orders", nil)
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants())
+	store.SetDatabaseViews(views)
+	view := views.view("acme", "orders")
+	for _, key := range []string{"a", "b"} {
+		if err := view.Put(ctx, key, bytes.Repeat([]byte("x"), 51)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tooLarge *RangeResultTooLargeError
+	if _, err := store.SnapshotTenantDatabase(withTenantSnapshotBudget(ctx, 50), "acme", "orders"); !errors.As(err, &tooLarge) || tooLarge.Limit != 50 {
+		t.Fatalf("MVCC snapshot over budget: err = %v, want *RangeResultTooLargeError at 50", err)
+	}
+	if _, err := store.SnapshotTenantDatabase(withTenantSnapshotBudget(ctx, 0), "acme", "orders"); !errors.As(err, &tooLarge) {
+		t.Fatalf("MVCC snapshot with no budget left: err = %v, want *RangeResultTooLargeError", err)
+	}
+	if _, err := store.SnapshotTenantDatabase(withTenantSnapshotBudget(ctx, 104), "acme", "orders"); err != nil {
+		t.Fatalf("MVCC snapshot within budget: %v", err)
+	}
+	if _, err := snapshotKVPairs(ctx, view, "acme", "orders", 50, true); !errors.As(err, &tooLarge) || tooLarge.Read != 52 {
+		t.Fatalf("KV snapshot over budget: err = %v, want *RangeResultTooLargeError after 52 bytes", err)
+	}
+	if pairs, err := snapshotKVPairs(ctx, view, "acme", "orders", 104, true); err != nil || len(pairs) != 2 {
+		t.Fatalf("KV snapshot within budget = %d pairs, %v; want 2", len(pairs), err)
+	}
 }
 
 // TestTenantTransferStore_SnapshotIsOnePointInTime updates two keys
