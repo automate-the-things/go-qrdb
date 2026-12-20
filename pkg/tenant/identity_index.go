@@ -881,7 +881,8 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		applied, perr := claim(ctx)
 		if perr != nil {
 			var serr error
-			applied, serr = i.settleClaim(ctx, store, key, token, claim, batch != nil, perr)
+			reproposed := false
+			applied, serr = i.settleClaim(ctx, store, key, token, claim, batch != nil, perr, &reproposed)
 			if serr != nil {
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: serr}
 			}
@@ -892,6 +893,22 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 				derr := takeBackClaim(cleanup, atomicStore, batch, key, entry, token)
 				cancel()
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: errors.Join(ctx.Err(), derr)}
+			}
+			if applied && reproposed {
+				// The claim landed from one of two proposals, and the other
+				// may still be pending. Once a normal Forget deletes the
+				// claim, that proposal's guards (claim absent, marker
+				// absent, fence unchanged) would all hold again, and it would
+				// restore the deleted identity. The release marker refuses it
+				// from here; the claim itself is untouched (Codex round 4 on
+				// #2075). A marker that cannot be written leaves the claim
+				// unfenced, so it is taken back and the create fails.
+				if merr := atomicStore.Put(ctx, identityReleasedKey(token), []byte{1}); merr != nil {
+					cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordReadBackTimeout)
+					derr := takeBackClaim(cleanup, atomicStore, batch, key, entry, token)
+					cancel()
+					return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: errors.Join(merr, derr)}
+				}
 			}
 		}
 		if applied {
@@ -946,7 +963,7 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 // cannot stop, since the error is often that very cancel. When the bound
 // runs out with the outcome still unknown, the error is returned with the
 // store's.
-func (i *kvIdentityIndex) settleClaim(ctx context.Context, store kvstore.KVStore, key, token string, claim func(context.Context) (bool, error), repropose bool, perr error) (bool, error) {
+func (i *kvIdentityIndex) settleClaim(ctx context.Context, store kvstore.KVStore, key, token string, claim func(context.Context) (bool, error), repropose bool, perr error, reproposed *bool) (bool, error) {
 	if errors.Is(perr, kvstore.ErrNotApplied) {
 		return false, perr
 	}
@@ -970,6 +987,7 @@ func (i *kvIdentityIndex) settleClaim(ctx context.Context, store kvstore.KVStore
 			if i.afterReadBack != nil {
 				i.afterReadBack()
 			}
+			*reproposed = true
 			applied, err := claim(settleCtx)
 			if err == nil {
 				if applied {
@@ -1011,9 +1029,13 @@ var errIdentityClaimUnsettled = errors.New("tenant: identity claim outcome unkno
 // take-back removed, at "__sys:identity_idx/released/{nonce}". Every claim
 // batch is guarded on its token's marker being absent, so a proposal of the
 // batch still in flight when the claim was taken back is refused when it
-// lands (Codex round 3 on #2075). A marker is written only by a take-back
-// (a canceled or refused Record), never by a normal release, and is never
-// deleted: a proposal may land at any later time.
+// lands (Codex round 3 on #2075). A marker is written by a take-back (a
+// canceled or refused Record) and by a Record whose claim settled after it
+// proposed the batch a second time, since the other proposal may still be
+// pending and would land once a normal release deleted the claim (Codex
+// round 4 on #2075). A normal release writes none, so markers stay bounded
+// by those rare paths. A marker is never deleted: a proposal may land at
+// any later time.
 const identityReleasedKeyPrefix = identityIndexKeyspace + "released/"
 
 // identityReleasedKey is the release marker of the claim token names. The
@@ -1148,6 +1170,26 @@ func (i *kvIdentityIndex) Forget(ctx context.Context, kind IdentityKind, id, tok
 	}
 
 	key := identityIndexKey(kind, id)
+	// A deletable tenant's claim and its entry are deleted in ONE batch,
+	// guarded on the claim holding this token (Codex round 4 on #2075). Two
+	// deletes could stop between them: the claim gone, the entry left, and a
+	// retry that finds no claim (ReconcileDeletedIdentity) never reaches the
+	// entry. The entry needs no guard of its own: it is written only with
+	// the claim, so while the claim holds this token the entry is ours.
+	if holder := tenantFromClaimToken(token); takesTenantEntry(holder) {
+		if batch, ok := store.(kvstore.MultiGuardedBatchKVStore); ok && kvstore.HasGuardedBatch(store) {
+			entry := identityTenantEntryKey(holder, kind, id)
+			applied, berr := batch.PutAllIfAllUnchanged(ctx,
+				[]kvstore.Guard{{Key: key, Value: []byte(token)}},
+				[]kvstore.KV{{Key: key, Delete: true}, {Key: entry, Delete: true}})
+			if berr != nil {
+				return &IdentityIndexError{Op: "forget", Kind: kind, ID: id, Err: berr}
+			}
+			if applied {
+				return nil
+			}
+		}
+	}
 	deleted, derr := atomicStore.CompareAndDelete(ctx, key, []byte(token))
 	if derr != nil {
 		return &IdentityIndexError{Op: "forget", Kind: kind, ID: id, Err: derr}

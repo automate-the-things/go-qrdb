@@ -1075,6 +1075,19 @@ func (f *faultStore) CompareAndDelete(ctx context.Context, k string, expected []
 	return f.fakeKVStore.CompareAndDelete(ctx, k, expected)
 }
 
+// PutAllIfAllUnchanged fails a batch that deletes a key failCompareAndDelete
+// names: the identity index releases a claim and its entry in one batch, so
+// the guarded delete of that key alone would not be reached.
+func (f *faultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	for _, w := range writes {
+		if n := f.failCompareAndDelete[w.Key]; w.Delete && n > 0 {
+			f.failCompareAndDelete[w.Key] = n - 1
+			return false, errInjected
+		}
+	}
+	return f.fakeKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
 // A create that fails partway must leave NOTHING behind — no claim, and no
 // half-written record. A leaked claim blocks the id; a leaked primary record
 // is worse, because the username index the retry keys on was never written,
