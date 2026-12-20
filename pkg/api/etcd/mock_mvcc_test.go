@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -35,6 +36,7 @@ type mockMVCCKVServicer struct {
 	putWithLeaseFn    func(ctx context.Context, key string, value []byte, leaseID int64) (*kv.KeyValue, error)
 	deleteFn          func(ctx context.Context, key string) error
 	rangeFn           func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error)
+	rangeConsistentFn func(ctx context.Context, start, end []byte, ropts consistency.ReadOptions, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error)
 	compactFn         func(ctx context.Context, revision int64) error
 	currentRevisionFn func(ctx context.Context) (int64, error)
 }
@@ -63,6 +65,13 @@ func (m *mockMVCCKVServicer) Delete(ctx context.Context, key string) error {
 func (m *mockMVCCKVServicer) Range(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
 	if m.rangeFn != nil {
 		return m.rangeFn(ctx, start, end, opts...)
+	}
+	return nil, 0, 0, nil
+}
+
+func (m *mockMVCCKVServicer) RangeWithConsistency(ctx context.Context, start, end []byte, ropts consistency.ReadOptions, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+	if m.rangeConsistentFn != nil {
+		return m.rangeConsistentFn(ctx, start, end, ropts, opts...)
 	}
 	return nil, 0, 0, nil
 }

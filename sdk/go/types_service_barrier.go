@@ -160,6 +160,21 @@ type UserAuthFactorServiceConfig = service.UserAuthFactorServiceConfig
 // consumes it. Assert the servicer to this interface when wiring.
 type ActiveFactorChecker = service.ActiveFactorChecker
 
+// StrictUserAuthFactorLister is the strict per-user factor enumeration the
+// production user auth-factor service and its tenant router implement
+// alongside UserAuthFactorServicer: ListStrict returns every factor of the
+// user, active and revoked, in registration order, or an error, where
+// UserAuthFactorServicer.List is the display read that skips what it cannot
+// read. It has no wire call; assert the servicer to this interface.
+type StrictUserAuthFactorLister = service.StrictUserAuthFactorLister
+
+// FactorListChangingError is returned by ListStrict when the user's factor
+// set kept changing during the read (see service.FactorListChangingError).
+type FactorListChangingError = service.FactorListChangingError
+
+// ErrFactorListChanging is the sentinel *FactorListChangingError unwraps to.
+var ErrFactorListChanging = service.ErrFactorListChanging
+
 // AttestationRecorder is the trusted-server path for recording what an
 // enrollment ceremony PROVED about a factor -- the ONE writer of the
 // server-owned attest_* metadata namespace. The production user auth-factor
