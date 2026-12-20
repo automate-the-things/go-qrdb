@@ -102,6 +102,10 @@ type OnboardTenantRequest struct {
 	// after its first admin is bound (bootstrap.TenantProvisionConfig's
 	// BeforeActivate): a tenant import restores its databases there.
 	beforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
+	// timeout, when longer than the service's own bound, bounds this
+	// onboarding instead: a tenant import restores its databases inside
+	// the onboarding, which a create's budget does not cover.
+	timeout time.Duration
 }
 
 // so is the request's SO, or nil when it names none. The PIN is sealed into
@@ -420,7 +424,11 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	// The service bounds the provisioning; the caller's sooner deadline still
 	// applies. The audit outcome is settled on its own bound, so an
 	// onboarding the deadline cut short is still recorded.
-	provisionCtx, cancel := context.WithTimeout(ctx, s.timeout)
+	timeout := s.timeout
+	if req.timeout > timeout {
+		timeout = req.timeout
+	}
+	provisionCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	soCfg, err := req.so(provisionCtx)
 	if err != nil {

@@ -1876,7 +1876,7 @@ func newMemTenantTarget() *memTenantTarget {
 // CreateImportedTenant creates the tenant, runs restore before it is
 // published and, like the tenant service's undo, removes the tenant again
 // when restore fails.
-func (m *memTenantTarget) CreateImportedTenant(ctx context.Context, tenantID, name string, iso tenant.IsolationType, _ *OnboardTenantRequest, restore func(context.Context) error) (*OnboardTenantResult, error) {
+func (m *memTenantTarget) CreateImportedTenant(ctx context.Context, tenantID, name string, iso tenant.IsolationType, _ *OnboardTenantRequest, restore, _ func(context.Context) error) (*OnboardTenantResult, error) {
 	m.writes++
 	if m.createErr != nil {
 		return nil, m.createErr
@@ -3661,7 +3661,7 @@ func TestTenantTransferStore_DropImportedDatabasesDropsThroughProvisioner(t *tes
 	provisioned := &recordingProvisioner{mgr: mgr}
 	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr), fakeTransferOnboarding(tenants),
 		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
-	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil, nil); err != nil {
 		t.Fatalf("CreateImportedTenant: %v", err)
 	}
 	seedTransferDatabase(t, mgr, "acme", "keep", map[string]string{"k": "v"})
@@ -3694,7 +3694,7 @@ func TestTenantTransferStore_FailedRestoreUndoesCreate(t *testing.T) {
 	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr), fakeTransferOnboarding(tenants))
 	boom := errors.New("restore failed")
 	_, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"},
-		func(context.Context) error { return boom })
+		func(context.Context) error { return boom }, nil)
 	if !errors.Is(err, boom) {
 		t.Fatalf("CreateImportedTenant = %v, want the restore failure", err)
 	}
@@ -3704,7 +3704,7 @@ func TestTenantTransferStore_FailedRestoreUndoesCreate(t *testing.T) {
 	if len(fake.undone) != 1 || len(fake.deleted) != 0 {
 		t.Fatalf("undone=%v deleted=%v, want the create undone", fake.undone, fake.deleted)
 	}
-	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil, nil); err != nil {
 		t.Fatalf("second CreateImportedTenant: %v", err)
 	}
 }
@@ -4764,7 +4764,7 @@ func TestTenantTransferStore_ImportedLeasedKeyExpires(t *testing.T) {
 	tenants := undoingTransferTenants{newFakeTransferTenants()}
 	store := NewTenantTransferStore(dstMgr, tenants, fakeTransferOnboarding(tenants))
 	store.SetDatabaseViews(dst)
-	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil, nil); err != nil {
 		t.Fatalf("CreateImportedTenant: %v", err)
 	}
 	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", data); err != nil {
@@ -4802,7 +4802,7 @@ func TestTenantTransferStore_KVOnlyViewRoundTrip(t *testing.T) {
 	dstMgr := newTransferManager(t)
 	tenants := undoingTransferTenants{newFakeTransferTenants()}
 	dst := NewTenantTransferStore(dstMgr, tenants, withBackendViews(dstMgr), fakeTransferOnboarding(tenants))
-	if _, err := dst.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
+	if _, err := dst.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil, nil); err != nil {
 		t.Fatalf("CreateImportedTenant: %v", err)
 	}
 	if err := dst.RestoreTenantDatabase(ctx, "acme", "orders", data); err != nil {
