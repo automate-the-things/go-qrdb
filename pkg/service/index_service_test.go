@@ -168,7 +168,6 @@ func TestIndexService_CreateIndex_UniqueStrictFollowsTheGate(t *testing.T) {
 	}
 }
 
-
 // The strict unique form is only for a unique text create: a non-unique or
 // a numeric create never carries UniqueStrict, gate active or not, and keeps
 // the revised KeyOrderRecord form alone.

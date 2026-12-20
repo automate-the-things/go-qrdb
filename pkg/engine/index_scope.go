@@ -145,7 +145,6 @@ func backfillRange(scope []byte) (start, end []byte) {
 	return scope, []byte{0xFF}
 }
 
-
 // keyspaceEnd is an exclusive range end above every key a client can write:
 // a run of 0xFF one byte longer than protocol.MaxClientKeyLength, which
 // every key, 0xFF-led ones included, sorts below.
