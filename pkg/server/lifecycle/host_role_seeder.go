@@ -54,6 +54,24 @@ func notApplied(err *HostRoleSeederError) error {
 	return &kvstore.NotAppliedError{Err: err}
 }
 
+// livenessReadStore is the store the seeders' identity index reads the
+// tenant's tombstone through: the shared store, with a failed read marked
+// not applied. The index reads the tombstone before it proposes the claim's
+// batch, so a read that fails leaves nothing written, and the role store
+// returns it at once instead of polling for an unknown outcome.
+type livenessReadStore struct {
+	kvstore.KVStore
+}
+
+// Get reads key from the shared store; a failed read is marked not applied.
+func (s livenessReadStore) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := s.KVStore.Get(ctx, key)
+	if err != nil {
+		return nil, &kvstore.NotAppliedError{Err: err}
+	}
+	return value, nil
+}
+
 // tenantFencedKVStore is the shared store a BuiltInRoleSeeder writes
 // through, with every write made conditional, in the same guarded batch, on
 // the tenant's deletion tombstone still being absent. Tenant deletion writes the tombstone before it removes the
@@ -308,6 +326,12 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 		// teardown reclaims any made before it. The tenant is skipped.
 		return nil, gone
 	}
+	// The identity index read the tombstone before its claim's batch and
+	// refused: nothing was written, and the tenant is gone.
+	var deleted *tenant.TenantDeletedError
+	if errors.As(err, &deleted) {
+		return nil, errTenantGone(tenantID)
+	}
 	return report, err
 }
 
@@ -327,7 +351,7 @@ func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStor
 	}
 	// The tombstones live in the shared store, as the fence reads them: the
 	// index refuses the tenant's claim once it is tombstoned.
-	live, err := tenant.NewKVTenantService(s.shared, nil)
+	live, err := tenant.NewKVTenantService(livenessReadStore{KVStore: s.shared}, nil)
 	if err != nil {
 		return nil, err
 	}

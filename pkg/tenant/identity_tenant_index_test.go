@@ -374,7 +374,7 @@ func TestRecord_RacingRecordsEachKeepTheirEntry(t *testing.T) {
 		arrived:            make(chan int, 2),
 		release:            []chan struct{}{make(chan struct{}), make(chan struct{})},
 	}
-	index, err := NewIdentityIndex(store)
+	index, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

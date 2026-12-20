@@ -54,7 +54,7 @@ func newAtomicIdentityIndex(t *testing.T) IdentityIndex {
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestIdentityIndex_ResolveFailurePropagates(t *testing.T) {
 // so both refuse.
 func TestIdentityIndex_RefusesANonAtomicStore(t *testing.T) {
 	ctx := context.Background()
-	index, err := NewIdentityIndex(plainKVStore{KVStore: kvstore.NewMemoryKVStore()})
+	index, err := newLiveIdentityIndex(plainKVStore{KVStore: kvstore.NewMemoryKVStore()})
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

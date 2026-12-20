@@ -182,7 +182,7 @@ func (liveFault) deletedAt(context.Context, string) (time.Time, bool, error) {
 
 func TestRecord_LivenessReadFailureFailsClosed(t *testing.T) {
 	ctx := context.Background()
-	idx, err := NewIdentityIndex(kvstoretest.NewGuardedMemoryStore())
+	idx, err := newLiveIdentityIndex(kvstoretest.NewGuardedMemoryStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestRecord_RefusalCleanupSurvivesCancel(t *testing.T) {
 	reqCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	store := &cancelOnCleanupStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
-	idx, err := NewIdentityIndex(store)
+	idx, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestRecord_AmbiguousCommitIsReadBack(t *testing.T) {
 	ctx := context.Background()
 	newIndex := func(t *testing.T, store *ambiguousCommitStore) (*kvIdentityIndex, *tombstoneAfterClaim) {
 		t.Helper()
-		idx, err := NewIdentityIndex(store)
+		idx, err := newLiveIdentityIndex(store)
 		if err != nil {
 			t.Fatalf("NewIdentityIndex: %v", err)
 		}
@@ -388,7 +388,7 @@ func (s *lateLandingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kv
 func TestRecord_AmbiguousProposalLandingAfterTheReadBackIsSettled(t *testing.T) {
 	ctx := context.Background()
 	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
-	idx, err := NewIdentityIndex(store)
+	idx, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -450,7 +450,7 @@ func TestRecord_TeardownFenceRefusesAClaimReadBeforeIt(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := context.Background()
 			store := &claimBatchCounter{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
-			idx, err := NewIdentityIndex(store)
+			idx, err := newLiveIdentityIndex(store)
 			if err != nil {
 				t.Fatalf("NewIdentityIndex: %v", err)
 			}
@@ -500,7 +500,7 @@ func TestRecord_TeardownFenceRefusesAClaimReadBeforeIt(t *testing.T) {
 func TestRecord_MovedFenceRefusesWithoutAFreshFence(t *testing.T) {
 	ctx := context.Background()
 	store := &claimBatchCounter{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
-	idx, err := NewIdentityIndex(store)
+	idx, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -532,7 +532,7 @@ func TestRecord_MovedFenceRefusesWithoutAFreshFence(t *testing.T) {
 func TestRemoveTenantClaims_MovesTheFence(t *testing.T) {
 	ctx := context.Background()
 	store := kvstoretest.NewGuardedMemoryStore()
-	idx, err := NewIdentityIndex(store)
+	idx, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -592,7 +592,7 @@ func TestRecord_CanceledCommitIsTakenBack(t *testing.T) {
 	reqCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	store := &cancelAfterCommitStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), cancel: cancel}
-	idx, err := NewIdentityIndex(store)
+	idx, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

@@ -28,6 +28,18 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
+	live, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tenant.NewIdentityIndex(store, live)
+}
+
 // go-qrdb#555: CreateRole's identity claim and its three writes (primary
 // record, tenant index, name index) used to be four separate proposals. A
 // Raft leadership change between any two of them left whichever had already
@@ -48,7 +60,7 @@ import (
 // precondition WithAtomicIdentity documents and this suite exercises.
 func newAtomicTestStore(t *testing.T, kv *memKVStore) RoleServicer {
 	t.Helper()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -88,7 +100,7 @@ func (s *fenceReadFaultStore) Get(ctx context.Context, key string) ([]byte, erro
 // the teardown's (Codex round 3 on #2075).
 func TestCreateRole_Atomic_FenceReadErrorIsReturned(t *testing.T) {
 	kv := &fenceReadFaultStore{memKVStore: newMemKVStore()}
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -442,7 +454,7 @@ func (f *faultyGuardedStore) PutAllIfAllUnchanged(ctx context.Context, guards []
 func TestCreateRole_Atomic_FaultLeavesNeitherClaimNorRecord(t *testing.T) {
 	kv := newMemKVStore()
 	fkv := &faultyGuardedStore{memKVStore: kv, failNext: true, err: errors.New("injected: leadership lost mid-proposal")}
-	idx, err := tenant.NewIdentityIndex(fkv)
+	idx, err := newLiveIdentityIndex(fkv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -502,7 +514,7 @@ func TestCreateRole_Atomic_FaultLeavesNeitherClaimNorRecord(t *testing.T) {
 func TestCreateRole_Atomic_ReconcilesLostResponse(t *testing.T) {
 	kv := newMemKVStore()
 	fkv := &faultyGuardedStore{memKVStore: kv, ambiguousNext: true, err: errors.New("injected: response lost after commit")}
-	idx, err := tenant.NewIdentityIndex(fkv)
+	idx, err := newLiveIdentityIndex(fkv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -549,7 +561,7 @@ func TestCreateRole_Atomic_ReconcilesLostResponse_ContextAlreadyDone(t *testing.
 		err:               errors.New("injected: response lost after commit"),
 		cancelOnAmbiguous: cancel,
 	}
-	idx, err := tenant.NewIdentityIndex(fkv)
+	idx, err := newLiveIdentityIndex(fkv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -599,7 +611,7 @@ func TestCreateRole_Atomic_ReconcilesLostResponse_StaleReadCatchesUp(t *testing.
 		// StaleRead's local-apply lag. Reconciliation must survive this.
 		staleReadsBeforeVisible: 4,
 	}
-	idx, err := tenant.NewIdentityIndex(fkv)
+	idx, err := newLiveIdentityIndex(fkv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -638,7 +650,7 @@ func TestCreateRole_Atomic_ReconcilesLostResponse_StaleReadCatchesUp(t *testing.
 // asserted rather than assumed.
 func TestCreateRoleAtomic_UnguardedStoreIsDefensive(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -687,7 +699,7 @@ type guardlessKVStore struct {
 func TestNewStore_AtomicIdentityRequiresGuardedBatchStore(t *testing.T) {
 	kv := newMemKVStore()
 	plain := guardlessKVStore{KVStore: kv}
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -748,7 +760,7 @@ func TestCreateRole_Atomic_DefiniteRefusalSkipsReconciliation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fkv := &faultyGuardedStore{memKVStore: newMemKVStore(), failNext: true, err: tc.err}
-			idx, err := tenant.NewIdentityIndex(fkv)
+			idx, err := newLiveIdentityIndex(fkv)
 			if err != nil {
 				t.Fatalf("tenant.NewIdentityIndex: %v", err)
 			}
@@ -777,7 +789,7 @@ func TestCreateRole_Atomic_DefiniteRefusalSkipsReconciliation(t *testing.T) {
 // idempotently, not a generic guard failure that aborts first boot.
 func TestCreateRole_Atomic_GuardFailureDiagnosisSurvivesStaleRead(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -794,7 +806,7 @@ func TestCreateRole_Atomic_GuardFailureDiagnosisSurvivesStaleRead(t *testing.T) 
 	// The loser shares the committed state but reads it stale: every Get
 	// answers "absent" until the budget is spent.
 	stale := &faultyGuardedStore{memKVStore: kv, staleReadsBeforeVisible: 8}
-	staleIdx, err := tenant.NewIdentityIndex(stale)
+	staleIdx, err := newLiveIdentityIndex(stale)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}

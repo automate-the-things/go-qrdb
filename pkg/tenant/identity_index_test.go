@@ -40,7 +40,7 @@ func TestIdentityIndex_ResolvedAndDirectAgreeOnTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	direct, err := NewIdentityIndex(confined)
+	direct, err := newLiveIdentityIndex(confined)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestIdentityIndex_ClaimUsesCompareAndSetWhenAvailable(t *testing.T) {
 	}
 
 	counting := &countingAtomicStore{KVStore: backing, atomic: atomicBacking}
-	index, err := NewIdentityIndex(counting)
+	index, err := newLiveIdentityIndex(counting)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -399,7 +399,7 @@ func TestIdentityIndex_ClaimRefusesAStoreThatDoesNotReportItsBatch(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			mem := kvstoretest.NewGuardedMemoryStore()
-			index, err := NewIdentityIndex(wrap(mem))
+			index, err := newLiveIdentityIndex(wrap(mem))
 			if err != nil {
 				t.Fatalf("NewIdentityIndex: %v", err)
 			}
@@ -489,7 +489,7 @@ func TestIdentityIndex_ClaimRefusesAForeignHolderOnAnAtomicStore(t *testing.T) {
 	if _, ok := backing.(kvstore.AtomicKVStore); !ok {
 		t.Fatal("this test must run against an atomic store or it pins the wrong branch")
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -524,7 +524,7 @@ func TestIdentityIndex_ForgetRefusesANonHolderOnAnAtomicStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -608,7 +608,7 @@ func TestIdentityIndex_AStaleReleaseCannotDeleteARecreatedClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -674,7 +674,7 @@ func TestIdentityIndex_AFailedGuardReadDoesNotRelease(t *testing.T) {
 	atomicBacking := backing.(kvstore.AtomicKVStore) //nolint:errcheck // proved above in the sibling test
 
 	faulting := &guardFaultStore{AtomicKVStore: atomicBacking}
-	index, err := NewIdentityIndex(faulting)
+	index, err := newLiveIdentityIndex(faulting)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -737,7 +737,7 @@ func (s *guardFaultStore) CompareAndSwap(ctx context.Context, key string, expect
 // Record's normal path takes, so agreement here is agreement on the wire.
 func TestIdentityIndex_PrepareClaimMatchesRecordsOwnKey(t *testing.T) {
 	kv := newMemKVStore()
-	index, err := NewIdentityIndex(kv)
+	index, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -791,7 +791,7 @@ func TestIdentityIndex_PrepareClaimMatchesRecordsOwnKey(t *testing.T) {
 // or two concurrent callers folding a claim into two different external
 // batches could not be told apart by Forget later.
 func TestIdentityIndex_PrepareClaimTokensAreDistinct(t *testing.T) {
-	index, err := NewIdentityIndex(newMemKVStore())
+	index, err := newLiveIdentityIndex(newMemKVStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -813,7 +813,7 @@ func TestIdentityIndex_PrepareClaimTokensAreDistinct(t *testing.T) {
 // prepares for the system tenant resolves to the same tenant Record would
 // have recorded regardless of which spelling the caller used.
 func TestIdentityIndex_PrepareClaimCanonicalizesSystemTenant(t *testing.T) {
-	index, err := NewIdentityIndex(newMemKVStore())
+	index, err := newLiveIdentityIndex(newMemKVStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -833,7 +833,7 @@ func TestIdentityIndex_PrepareClaimCanonicalizesSystemTenant(t *testing.T) {
 // TestIdentityIndex_PrepareClaimRefusesEmptyID matches Record's own refusal
 // for an empty id.
 func TestIdentityIndex_PrepareClaimRefusesEmptyID(t *testing.T) {
-	index, err := NewIdentityIndex(newMemKVStore())
+	index, err := newLiveIdentityIndex(newMemKVStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -857,7 +857,7 @@ func (l homeSetLocator) InHome(_ context.Context, tenantID string) (bool, error)
 // locator, so it refuses every deletable tenant, isolated or not, and
 // prepares the system tenant's claim alone (Codex round 2 on #2075).
 func TestIdentityIndex_PrepareClaimRefusesADeletableTenantOnAHomeLocatingIndex(t *testing.T) {
-	index, err := NewIdentityIndex(newMemKVStore())
+	index, err := newLiveIdentityIndex(newMemKVStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -892,7 +892,7 @@ func newSystemIdentityIndex(t *testing.T) IdentityIndex {
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -1103,7 +1103,7 @@ func TestOwningTenant(t *testing.T) {
 // on #2075).
 func TestRecord_RetriedClaimTakenBackRefusesTheFirstProposal(t *testing.T) {
 	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
-	idx, err := NewIdentityIndex(store)
+	idx, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -1146,7 +1146,7 @@ func (l *fenceMovingLocator) InHome(ctx context.Context, tenantID string) (bool,
 func TestRecord_FenceReadBeforePlacementRefusesAReuseInBetween(t *testing.T) {
 	ctx := context.Background()
 	store := kvstoretest.NewGuardedMemoryStore()
-	idx, err := NewIdentityIndex(store)
+	idx, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -1177,7 +1177,7 @@ func (noBatchStore) HasGuardedBatch() bool { return false }
 // the caller would fold the claim into a batch the store would split (Codex
 // round 3 on #2075).
 func TestClaimFence_RefusesAStoreWithoutAGuardedBatch(t *testing.T) {
-	idx, err := NewIdentityIndex(noBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()})
+	idx, err := newLiveIdentityIndex(noBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()})
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -1206,7 +1206,7 @@ func (s stallingTakeBackStore) PutAllIfAllUnchanged(ctx context.Context, guards 
 // #2075).
 func TestRecord_TombstoneTakeBackIsBounded(t *testing.T) {
 	store := stallingTakeBackStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
-	idx, err := NewIdentityIndex(store)
+	idx, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
