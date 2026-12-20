@@ -4966,6 +4966,61 @@ func TestTenantTransferStore_ActivationFailureDropsRestoredDatabases(t *testing.
 	}
 }
 
+
+// TestTenantTransferStore_ActivationFailureLeavesAReplacementTenantAlone
+// fails an import's activation after its restore, and has another create
+// take the tenant ID as soon as the tenant-create service returns. The
+// restored databases are dropped before the create's own undo, so that
+// undo frees the id, and nothing after it drops or undoes anything under
+// the id: the replacement tenant survives the failed import.
+func TestTenantTransferStore_ActivationFailureLeavesAReplacementTenantAlone(t *testing.T) {
+	ctx := context.Background()
+	deps := newOnboardingDeps(t)
+	bundle, importer, dstMgr := importTransferFixture(t, deps)
+	deps.Tenants.(tenant.TeardownWiring).SetDatabaseLister(dstMgr)
+	inner := NewTenantOnboardingService(deps)
+	replaced := errors.New("no replacement attempted")
+	onboarding := onboardingFunc(func(octx context.Context, req *OnboardTenantRequest) (*OnboardTenantResult, error) {
+		cctx, cancel := context.WithCancel(octx)
+		defer cancel()
+		restore := req.beforeActivate
+		req.beforeActivate = func(hctx context.Context, info *tenant.TenantInfo) error {
+			err := restore(hctx, info)
+			cancel()
+			return err
+		}
+		res, err := inner.OnboardTenant(cctx, req)
+		if err != nil {
+			_, replaced = deps.Tenants.CreateTenant(ctx, "acme", "Replacement", tenant.IsolationPrefix, tenanttest.FirstAdmin())
+		}
+		return res, err
+	})
+	store := NewTenantTransferStore(dstMgr, deps.Tenants, withBackendViews(dstMgr),
+		WithTenantImportOnboarding(func() TenantOnboardingServicer { return onboarding }))
+	SetTenantTransferStore(importer, store, store)
+	_, csrPEM, err := certtest.NewCSR("imported-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = importer.ImportTenantBundle(ctx, ImportTenantOptions{
+		Bundle: bundle, Isolation: tenant.IsolationPrefix,
+		FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin", AdminCSRPEM: csrPEM},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ImportTenantBundle = %v, want the activation's context.Canceled", err)
+	}
+	if replaced != nil {
+		t.Fatalf("the replacement create = %v: the failed create still held the id", replaced)
+	}
+	got, gErr := deps.Tenants.GetTenant(ctx, "acme")
+	if gErr != nil || got.Name != "Replacement" {
+		t.Fatalf("GetTenant(acme) = %+v, %v; want the replacement tenant left alone", got, gErr)
+	}
+	if names, lErr := dstMgr.TenantDatabases(ctx, "acme"); lErr != nil || len(names) != 0 {
+		t.Fatalf("databases left behind: %v (%v)", names, lErr)
+	}
+}
+
 // TestTenantTransferStore_ImportDeadlineCoversRestoreAndActivation runs a
 // restore longer than the tenant-create service's own budget: the
 // activation after it is not cut short by that budget.

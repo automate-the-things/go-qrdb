@@ -739,9 +739,13 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 	req := *firstAdmin
 	req.ID, req.Name, req.IsolationType = tenantID, name, isolation
 	req.timeout = tenantImportTimeout
-	ran, restored := false, false
-	req.beforeActivate = func(context.Context, *tenant.TenantInfo) error {
+	ran, restored, discarded := false, false, false
+	var created0 tenant.TenantInfo
+	req.beforeActivate = func(_ context.Context, info *tenant.TenantInfo) error {
 		ran = true
+		if info != nil {
+			created0 = *info
+		}
 		if restore == nil {
 			return nil
 		}
@@ -753,10 +757,23 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 		restored = true
 		return nil
 	}
+	// A failed activation drops the restored databases before the create
+	// is undone (tenant.ActivationFailureHandler), while the failed create
+	// still holds the id: once the undo frees it another create may take
+	// it, and nothing may then be dropped or undone under it.
+	req.onActivateFailed = func(hctx context.Context, _ *tenant.TenantInfo) error {
+		if !restored || discard == nil {
+			return nil
+		}
+		discarded = true
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(hctx), tenantImportUndoTimeout)
+		defer dcancel()
+		return discard(dctx)
+	}
 	created, err := onboarding.OnboardTenant(ictx, &req)
 	if err != nil {
-		if restored && discard != nil {
-			return nil, discardUnactivated(ctx, undoer, tenantID, err, discard)
+		if restored && discard != nil && !discarded {
+			return nil, s.discardUnactivated(ctx, undoer, &created0, err, discard)
 		}
 		return nil, err
 	}
@@ -773,13 +790,28 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 }
 
 // discardUnactivated cleans up after an import whose restore completed but
-// whose tenant failed to activate (cause). The create's own undo has run
-// and was refused while the restored databases remained, so they are
-// dropped first and the undo is run again. Both run on a context detached
+// whose create failed (cause) on a tenant-create service that ran no
+// activation-failure hook. The create's own undo may have run: refused
+// while the restored databases remained, or, with none left to refuse it,
+// committed, after which the id is free for another create. So the drop
+// and the second undo run only while the id still names the import's own
+// create, still provisioning, created at the time the restore saw; any
+// other tenant under the id is left alone. Both run on a context detached
 // from the request's, whose expiry is a usual cause.
-func discardUnactivated(ctx context.Context, undoer tenantUndoer, tenantID string, cause error, discard func(ctx context.Context) error) error {
+func (s *TenantTransferStore) discardUnactivated(ctx context.Context, undoer tenantUndoer, created *tenant.TenantInfo, cause error, discard func(ctx context.Context) error) error {
+	tenantID := created.ID
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantImportUndoTimeout)
 	defer cancel()
+	current, err := s.tenants.GetTenant(dctx, tenantID)
+	switch {
+	case errors.Is(err, tenant.ErrTenantNotFound):
+		// The create's undo committed: nothing of this import holds the id.
+		return cause
+	case err != nil:
+		return errors.Join(cause, &TenantImportRollbackError{TenantID: tenantID, Err: err})
+	case current.Status != tenant.StatusProvisioning || !current.CreatedAt.Equal(created.CreatedAt):
+		return errors.Join(cause, &TenantImportRollbackError{TenantID: tenantID, Err: &TenantImportReplacedError{TenantID: tenantID}})
+	}
 	if err := discard(dctx); err != nil {
 		return errors.Join(cause, &TenantImportRollbackError{TenantID: tenantID, Err: err})
 	}
@@ -787,6 +819,17 @@ func discardUnactivated(ctx context.Context, undoer tenantUndoer, tenantID strin
 		return errors.Join(cause, &TenantImportRollbackError{TenantID: tenantID, Err: err})
 	}
 	return cause
+}
+
+// TenantImportReplacedError reports that a failed import's cleanup found
+// the tenant ID held by a create other than the import's own, which the
+// cleanup therefore left alone.
+type TenantImportReplacedError struct {
+	TenantID string
+}
+
+func (e *TenantImportReplacedError) Error() string {
+	return fmt.Sprintf("tenant %q is no longer the failed import's create; its cleanup left it alone", e.TenantID)
 }
 
 // RestoreTenantDatabase creates the database for tenantID and writes the
