@@ -1346,6 +1346,10 @@ const (
 	// tenantImportUndoTimeout bounds the cleanup of an import whose tenant
 	// failed to activate after its restore.
 	tenantImportUndoTimeout = 2 * time.Minute
+	// tenantTransferSweepInterval is how often idle transfers are swept
+	// while any is open: one is dropped within this long after its
+	// TenantTransferIdleTimeout passes.
+	tenantTransferSweepInterval = time.Minute
 )
 
 // TenantTransferSessionServicer is the chunked tenant transfer surface
@@ -1475,6 +1479,10 @@ type tenantTransferSessions struct {
 	// before its first read until its bundle is answered inline or
 	// registered, so concurrent builds are bounded by TenantTransferMaxOpen.
 	building int
+	// expiry sweeps idle transfers on its own while any is open
+	// (armExpiryLocked), so an abandoned transfer's buffer is released
+	// without another transfer arriving to sweep it.
+	expiry *time.Timer
 }
 
 func (s *BackupService) transferClock() time.Time {
@@ -1525,7 +1533,31 @@ func (s *BackupService) openLocked(t *tenantTransferSession) (string, error) {
 		s.sessions.open = make(map[string]*tenantTransferSession)
 	}
 	s.sessions.open[id] = t
+	s.armExpiryLocked()
 	return id, nil
+}
+
+// armExpiryLocked schedules the idle sweep while any transfer is open; the
+// sweep re-arms itself until none is.
+func (s *BackupService) armExpiryLocked() {
+	if s.sessions.expiry != nil || len(s.sessions.open) == 0 {
+		return
+	}
+	every := tenantTransferSweepInterval
+	if s.transferSweepEvery > 0 {
+		every = s.transferSweepEvery
+	}
+	s.sessions.expiry = time.AfterFunc(every, s.expireIdleTransfers)
+}
+
+// expireIdleTransfers drops every transfer idle past
+// TenantTransferIdleTimeout, then re-arms while any remains open.
+func (s *BackupService) expireIdleTransfers() {
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	s.sessions.expiry = nil
+	s.sweepLocked(s.transferClock())
+	s.armExpiryLocked()
 }
 
 // lookupLocked returns the caller's live transfer of the given kind.

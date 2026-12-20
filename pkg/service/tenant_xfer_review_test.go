@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -374,5 +375,42 @@ func TestTenantTransferStore_FollowerLeaseLookupIsNotAChangedDatabase(t *testing
 	var notLeader *NotLeaderError
 	if !errors.As(err, &notLeader) || notLeader.LeaderAddress != "leader:7000" {
 		t.Fatalf("SnapshotTenantDatabase on a follower = %v, want *NotLeaderError naming the leader", err)
+	}
+}
+
+// TestTenantTransferSession_IdleExpiresWithoutTraffic: an abandoned
+// transfer is dropped once idle past TenantTransferIdleTimeout though no
+// other transfer arrives to sweep it, so its buffer is not held until
+// shutdown.
+func TestTenantTransferSession_IdleExpiresWithoutTraffic(t *testing.T) {
+	svc := newTenantExportService(t)
+	mgr := newTransferManager(t)
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants(), withBackendViews(mgr))
+	SetTenantTransferStore(svc, store, store)
+	var now atomic.Int64
+	now.Store(1_000_000)
+	svc.transferNow = func() time.Time { return time.Unix(now.Load(), 0) }
+	svc.transferSweepEvery = 5 * time.Millisecond
+
+	ctx := context.Background()
+	id, err := svc.BeginTenantImport(ctx, ImportTenantOptions{Isolation: tenant.IsolationPrefix})
+	if err != nil {
+		t.Fatalf("BeginTenantImport: %v", err)
+	}
+	if err := svc.AppendTenantImport(ctx, id, 0, make([]byte, 1<<20)); err != nil {
+		t.Fatalf("AppendTenantImport: %v", err)
+	}
+	now.Add(int64((TenantTransferIdleTimeout + time.Second) / time.Second))
+	open := func() int {
+		svc.sessions.mu.Lock()
+		defer svc.sessions.mu.Unlock()
+		return len(svc.sessions.open)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for open() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d idle transfers still held with no traffic, want 0", open())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
