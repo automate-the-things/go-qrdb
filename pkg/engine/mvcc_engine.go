@@ -3239,21 +3239,32 @@ func (e *MVCCEngine) handleLeaseRevoke(s *mvcc.Store, lr *lease.Lessor, batch st
 }
 
 // removeRevokedIndexes retracts the secondary-index entries of a key a lease
-// revoke deleted, through the apply batch, as every other delete of the
-// engine does. An entry an earlier command of the same Update staged -- the
-// leased put's own, or one a create's backfill wrote through the batch --
+// revoke deleted. An index a strict unique create built (indexUniqueStrict)
+// retracts them through the apply batch, as every other delete of the
+// engine does: an entry an earlier command of the same Update staged -- the
+// leased put's own, or one the create's backfill wrote through the batch --
 // is only in the batch, where a delete against committed storage cannot
-// reach it, so it would commit for the deleted record. Through the batch,
-// the revoke removes the committed entry and the staged one alike: the
-// index ends the same however the commands are grouped into Updates, as a
-// member that applies each command in an Update of its own ends. An index
-// that cannot stage a delete (index.BatchableIndex) stages no entry either,
-// so its entries are retracted from committed storage as before.
+// reach it, so it would commit for the deleted record. Through the batch the
+// revoke removes the committed entry and the staged one alike, so such an
+// index ends the same however the commands are grouped into Updates. The
+// strict create that marks the index is a logged command proposed only once
+// every member applies it (featuregate.IndexUniqueStrict), and its catalog
+// record carries the mark across a restore, so every member retracts the
+// same entries for it.
+//
+// Every other index -- and one that cannot stage a delete
+// (index.BatchableIndex) -- is retracted from committed storage, exactly as
+// the release before the strict create does: a member running that release,
+// and a replay of a historical log, commit the same index state for it, a
+// staged entry of the same Update included.
 func (e *MVCCEngine) removeRevokedIndexes(batch storage.Batch, key []byte, prevKv *service.KeyValue) error {
-	staged := make(map[string]index.Index, len(e.indexes))
-	direct := make(map[string]index.Index)
+	if len(e.indexUniqueStrict) == 0 {
+		return RemoveIndexes(e.indexes, e.indexFields, e.indexScopes, key, prevKv)
+	}
+	staged := make(map[string]index.Index, len(e.indexUniqueStrict))
+	direct := make(map[string]index.Index, len(e.indexes))
 	for name, idx := range e.indexes {
-		if _, ok := idx.(index.BatchableIndex); ok {
+		if _, ok := idx.(index.BatchableIndex); ok && e.indexUniqueStrict[name] {
 			staged[name] = idx
 		} else {
 			direct[name] = idx
