@@ -2306,29 +2306,30 @@ func (e *KVEngine) markClearedIndex(name string, cleared clearedIndex) {
 // (pageEncodingError) is not read, and one that cannot be read is marked.
 // The engine is not yet shared.
 func (e *KVEngine) markRestoredIndexes() {
-	var (
-		kvs     []*service.KeyValue
-		scanErr error
-		scanned bool
-	)
+	targets := make(map[string]restoreTarget, len(e.indexes))
 	for name, idx := range e.indexes {
-		if pageEncodingError(name, idx) != nil {
-			continue
+		if t, ok := restoreTargetOf(name, idx, e.indexFields[name], e.indexScopes[name]); ok {
+			targets[name] = t
 		}
-		if !scanned {
-			kvs, scanErr = e.scanAllKVs()
-			scanned = true
-		}
-		complete := false
-		if scanErr == nil {
-			var err error
-			if complete, err = indexEntriesComplete(idx, e.stg, kvs, e.indexFields[name], e.indexScopes[name]); err != nil {
-				complete = false
+	}
+	records := restoredRecords{
+		value: func(key []byte) ([]byte, bool, error) {
+			value, err := e.stg.Get(key)
+			return value, value != nil, err
+		},
+		each: func(visit func(key, value []byte) bool) error {
+			iter := e.stg.NewIterator(nil)
+			defer func() { _ = iter.Close() }()
+			for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+				if !visit(iter.Key(), iter.Value()) {
+					break
+				}
 			}
-		}
-		if !complete {
-			e.markClearedIndex(name, clearedIndex{idx: idx})
-		}
+			return iter.Error()
+		},
+	}
+	for name := range indexesMissingEntries(targets, e.stg, records) {
+		e.markClearedIndex(name, clearedIndex{idx: targets[name].idx})
 	}
 }
 
@@ -2450,11 +2451,49 @@ func pageEntryValue(cfg index.IndexConfig, value []byte) (string, bool) {
 	return index.DecodeFieldValue(term, cfg), true
 }
 
-// indexEntriesComplete reports whether idx, an index on field over scope,
-// holds through r the entry each record of kvs gives it, for every record a
-// page shows (IsSystemKey): the entry under the record's key with the value
-// the record's field reads as (pageEntryValue). An index that cannot page,
-// or whose definition cannot be read, is reported incomplete.
+// restoreTarget is an index a fresh engine checks against its records
+// (indexesMissingEntries): the index on field over scope, and its definition.
+type restoreTarget struct {
+	idx   index.Index
+	cfg   index.IndexConfig
+	field string
+	scope []byte
+}
+
+// restoredRecords reads the records a fresh engine checks its restored
+// indexes against, one at a time, so the check holds no more than one page of
+// entries and one record in memory however large the store.
+type restoredRecords struct {
+	// value returns the value of the record under key, ok false when there
+	// is none.
+	value func(key []byte) (value []byte, ok bool, err error)
+	// each calls visit with every record until visit returns false. visit
+	// must not keep key or value.
+	each func(visit func(key, value []byte) bool) error
+}
+
+// restoreTargetOf returns the restore target of idx, an index on field over
+// scope, or ok false when its pages are refused anyway (pageEncodingError),
+// so there is nothing to check.
+func restoreTargetOf(name string, idx index.Index, field string, scope []byte) (restoreTarget, bool) {
+	if pageEncodingError(name, idx) != nil {
+		return restoreTarget{}, false
+	}
+	t := restoreTarget{idx: idx, field: field, scope: scope}
+	if configured, ok := idx.(interface{ Config() index.IndexConfig }); ok {
+		t.cfg = configured.Config()
+	}
+	return t, true
+}
+
+// indexesMissingEntries returns the names of the targets whose entries,
+// read through r, are not exactly those their records give them: for every
+// record a page shows (IsSystemKey), the entry under the record's key with
+// the value the record's field reads as (pageEntryValue), and no other. A
+// target that cannot page, whose definition cannot be read, or that cannot
+// be read is among them. Nothing is checked, and nothing returned, when r
+// cannot read a bounded range, since no page of it is answered
+// (index.StoragePebbleIndex.PageFrom refuses it).
 //
 // A fresh engine checks each index it restores this way. The create or the
 // drop of an index sharing its key range (indexNamesOverlap) clears that
@@ -2462,49 +2501,93 @@ func pageEntryValue(cfg index.IndexConfig, value []byte) (string, bool) {
 // only what the release before writes, so nothing in storage records it; the
 // records and the entries themselves are what is durable, and every replica
 // holding the same applied state reaches the same verdict (#2625, Codex P1
-// mvcc_engine.go:1117). The check reads every record of kvs and the whole
-// index, as the backfill of a create does, and runs only when an engine
-// opens, never within a page.
-func indexEntriesComplete(idx index.Index, r storage.Reader, kvs []*service.KeyValue, field string, scope []byte) (bool, error) {
-	pager, ok := idx.(readerPagingIndex)
-	if !ok {
-		return false, nil
+// mvcc_engine.go:1117). An entry no record gives, such as one a legacy drop
+// left under a key its pending writes put back, would be paged without the
+// per-record check a KVEngine page makes, so it marks the index as a missing
+// entry does (#2625, Codex P1 kv_engine.go:2492).
+//
+// The check streams: one pass over the records counts, per target, the
+// records that give it an entry; then each target's entries are read one
+// page at a time, each checked against its record (records.value). Every
+// entry belonging to a distinct record, and a record giving one entry at
+// most, entries that all belong and as many as the records that give one
+// are exactly those entries. It runs only when an engine opens, never within
+// a page (#2625, Codex P1 kv_engine.go:2319).
+func indexesMissingEntries(targets map[string]restoreTarget, r storage.Reader, records restoredRecords) map[string]bool {
+	missing := make(map[string]bool)
+	if len(targets) == 0 || !storage.IteratesBounded(r) {
+		return missing
 	}
-	configured, ok := idx.(interface{ Config() index.IndexConfig })
-	if !ok {
-		return false, nil
-	}
-	cfg := configured.Config()
-	want := make(map[string]string)
-	for _, kv := range kvs {
-		if IsSystemKey(kv.Key) {
+	want := make(map[string]int, len(targets))
+	err := records.each(func(key, value []byte) bool {
+		if IsSystemKey(key) {
+			return true
+		}
+		for name, t := range targets {
+			if _, ok := restoredEntryValue(t, key, value); ok {
+				want[name]++
+			}
+		}
+		return true
+	})
+	for name, t := range targets {
+		if err != nil {
+			missing[name] = true
 			continue
 		}
-		value, ok := indexedFieldValue(kv.Key, kv.Value, field, scope)
-		if !ok {
-			continue
-		}
-		if paged, ok := pageEntryValue(cfg, value); ok {
-			want[string(kv.Key)] = paged
+		if exact, err := indexEntriesExact(t, r, records, want[name]); err != nil || !exact {
+			missing[name] = true
 		}
 	}
+	return missing
+}
+
+// restoredEntryValue returns the value the record (key, value) gives the
+// index of t, in the form a page reports it, or ok false when it gives none.
+func restoredEntryValue(t restoreTarget, key, value []byte) (string, bool) {
+	field, ok := indexedFieldValue(key, value, t.field, t.scope)
+	if !ok {
+		return "", false
+	}
+	return pageEntryValue(t.cfg, field)
+}
+
+// indexEntriesExact reports whether the index of t holds, through r, want
+// entries, each the entry its record gives it (restoredEntryValue). It reads
+// the index one page at a time and stops at the first entry that does not
+// belong, or past want entries.
+func indexEntriesExact(t restoreTarget, r storage.Reader, records restoredRecords, want int) (bool, error) {
+	pager, ok := t.idx.(readerPagingIndex)
+	if !ok || t.cfg.Name == "" {
+		return false, nil
+	}
+	held := 0
 	var after []byte
-	for len(want) > 0 {
+	for {
 		page, err := pager.PageFrom(r, nil, nil, after, index.MaxPageLimit, IsSystemKey)
 		if err != nil {
 			return false, err
 		}
 		for _, entry := range page.Entries {
-			if paged, ok := want[string(entry.Key)]; ok && paged == entry.Value {
-				delete(want, string(entry.Key))
+			if held++; held > want {
+				return false, nil
+			}
+			value, found, err := records.value(entry.Key)
+			if err != nil {
+				return false, err
+			}
+			if !found {
+				return false, nil
+			}
+			if paged, ok := restoredEntryValue(t, entry.Key, value); !ok || paged != entry.Value {
+				return false, nil
 			}
 		}
 		if !page.More {
-			break
+			return held == want, nil
 		}
 		after = page.Position
 	}
-	return len(want) == 0, nil
 }
 
 // lookupIndexList returns the names of all registered indexes.
