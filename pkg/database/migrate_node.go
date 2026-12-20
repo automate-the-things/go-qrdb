@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -221,11 +222,15 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 		// The keyed sibling must be this migration's own: a pre-existing one
 		// (another migration's, an operator's, or a stale copy recovery did
 		// not claim) is refused and left untouched, never deleted. The
-		// journal records the store as staging-owned (false = copy begun,
-		// not done) BEFORE the sibling is created, so rollback removes only
-		// a sibling this migration durably recorded as its own.
+		// migration claims the sibling by creating it exclusively, and only
+		// then records the store as staging-owned (false = copy begun, not
+		// done): a sibling that appears between any check and the copy makes
+		// the claim fail, so rollback and recovery remove only a sibling
+		// this migration created. A crash between the claim and its
+		// checkpoint leaves an empty sibling the journal does not record,
+		// which the next run refuses rather than deletes.
 		keyedDir := s.dir + keyedSuffix
-		if serr := refuseForeignStaging(keyedDir); serr != nil {
+		if serr := claimStaging(keyedDir); serr != nil {
 			err = &MigrateStoreDirError{Dir: s.dir, Err: serr}
 			return err
 		}
@@ -234,6 +239,8 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 		}
 		j.Stores[s.dir] = false
 		if cerr := m.journalStore().CheckpointMigration(ctx, j); cerr != nil {
+			// The sibling is this migration's (claimStaging created it): the
+			// rollback removes it and persists the journal without it.
 			err = cerr
 			return err
 		}
@@ -385,27 +392,33 @@ func swapDir(dir string) error {
 // own; the operator removes or moves it and retries.
 var ErrMigrationForeignStaging = errors.New("qrdb/database: migration staging directory already exists and is not this migration's; refused, left untouched")
 
-// refuseForeignStaging returns ErrMigrationForeignStaging when keyedDir
-// exists, and the stat error when its existence cannot be determined: only a
-// definitely-absent sibling lets the migration stage there.
-func refuseForeignStaging(keyedDir string) error {
-	_, err := os.Lstat(keyedDir)
+// claimStaging creates keyedDir exclusively, the evidence that the staging
+// sibling is this migration's own. It returns ErrMigrationForeignStaging when
+// anything already exists at keyedDir (a directory, a file or a symlink,
+// including one created after any earlier check), and the creation error
+// otherwise: only a sibling the claim itself created lets the migration
+// stage there.
+func claimStaging(keyedDir string) error {
+	err := os.Mkdir(keyedDir, 0o700)
 	switch {
 	case err == nil:
-		return fmt.Errorf("%w: %s", ErrMigrationForeignStaging, keyedDir)
-	case errors.Is(err, fs.ErrNotExist):
 		return nil
+	case errors.Is(err, fs.ErrExist):
+		return fmt.Errorf("%w: %s", ErrMigrationForeignStaging, keyedDir)
 	default:
-		return fmt.Errorf("stat staging directory %s: %w", keyedDir, err)
+		return fmt.Errorf("create staging directory %s: %w", keyedDir, err)
 	}
 }
 
 // rollback removes the staging copies this migration recorded as its own in
 // the journal (a store present in j.Stores) and marks the journal failed. A
-// keyed sibling the journal does not record is never touched. Every staging
-// copy is attempted; the removal errors are returned joined, each naming its
-// store directory, so the caller reports them with the failure that caused
-// the rollback.
+// keyed sibling the journal does not record is never touched. Each store whose
+// staging copy is removed is retired from j.Stores, so the failed journal
+// claims only the copies still on disk: a directory later placed at a removed
+// copy's path is not this migration's, and recovery leaves it. Every staging
+// copy is attempted; the removal errors (and a failure to persist the failed
+// journal) are returned joined, each removal naming its store directory, so
+// the caller reports them with the failure that caused the rollback.
 func (m *NodeStoreMigration) rollback(ctx context.Context, j *MigrationJournalRef) error {
 	var errs []error
 	for _, dir := range m.dirs() {
@@ -415,13 +428,17 @@ func (m *NodeStoreMigration) rollback(ctx context.Context, j *MigrationJournalRe
 		keyedDir := dir + keyedSuffix
 		if rerr := os.RemoveAll(keyedDir); rerr != nil {
 			errs = append(errs, &MigrateStoreDirError{Dir: dir, Err: fmt.Errorf("remove staging copy %s: %w", keyedDir, rerr)})
+			continue
 		}
+		delete(j.Stores, dir)
 	}
 	if len(m.Records) > 0 && m.Source != nil {
 		_ = m.Source.RollbackStagedRecords(ctx, m.Records)
 	}
 	j.Phase = seal.PhaseFailed
-	_ = m.journalStore().CheckpointMigration(ctx, j)
+	if cerr := m.journalStore().CheckpointMigration(ctx, j); cerr != nil {
+		errs = append(errs, fmt.Errorf("checkpoint the failed journal: %w", cerr))
+	}
 	return errors.Join(errs...)
 }
 
@@ -578,8 +595,14 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 				return fmt.Errorf("%w: %s: %w", ErrMigrationStagingRootUnreadable, wrappedPath, werr)
 			}
 		}
-		// Roll forward: ensure every store dir holds its keyed copy.
-		for _, dir := range dirs {
+		// Roll forward: ensure every store dir holds its keyed copy. A
+		// journal that records staging ownership swaps only the stores it
+		// recorded as copied: a keyed sibling of any other directory (one the
+		// caller names but the migration never staged) is not this
+		// migration's, and is neither swapped into place nor has its backup
+		// removed.
+		swapped := committedDirs(j, dirs)
+		for _, dir := range swapped {
 			if serr := swapDir(dir); serr != nil {
 				return &MigrateStoreDirError{Dir: dir, Err: serr}
 			}
@@ -609,7 +632,7 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 			}
 		}
 		// Cleanup: drop backups + staging blobs + journal.
-		for _, dir := range dirs {
+		for _, dir := range swapped {
 			_ = os.RemoveAll(dir + backupSuffix)
 		}
 		if j.StagingRootKeyPath != "" {
@@ -625,13 +648,20 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 	if rerr := seal.RollbackStagedRecordsFrom(ctx, backend, j.StagedRecords); rerr != nil {
 		return rerr
 	}
+	var removeErrs []error
 	for _, dir := range dirs {
 		// Only a staging sibling the journal records as this migration's own
 		// is removed: one it refused as foreign (ErrMigrationForeignStaging)
-		// is not in Stores and survives recovery. An older journal format
-		// (StagingOwned unset) keeps the unconditional removal.
-		if _, owned := j.Stores[dir]; owned || !j.StagingOwned {
-			_ = os.RemoveAll(dir + keyedSuffix)
+		// is not in Stores and survives recovery. A removed sibling's record
+		// is retired; one that cannot be removed keeps its record, so a
+		// later boot retries it rather than refusing it as foreign.
+		if ownsStaging(j, dir) {
+			keyedDir := dir + keyedSuffix
+			if rerr := os.RemoveAll(keyedDir); rerr != nil {
+				removeErrs = append(removeErrs, &MigrateStoreDirError{Dir: dir, Err: fmt.Errorf("remove staging copy %s: %w", keyedDir, rerr)})
+			} else if j.StagingOwned {
+				delete(j.Stores, dir)
+			}
 		}
 		if _, berr := os.Stat(dir + backupSuffix); berr == nil {
 			// A backup exists (a swap began): restore it over any partial dir.
@@ -642,10 +672,68 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 			_ = fsync.Rename(dir+backupSuffix, dir)
 		}
 	}
+	if len(removeErrs) > 0 {
+		// Keep the journal, with the records of the copies still on disk, so
+		// the next boot retries their removal; the staging root key it names
+		// is removed by that retry.
+		if werr := writeRecoveryJournal(ctx, backend, canonicalRootKeyPath, j); werr != nil {
+			removeErrs = append(removeErrs, fmt.Errorf("keep the migration journal for retry: %w", werr))
+		}
+		return errors.Join(removeErrs...)
+	}
 	if j.StagingRootKeyPath != "" {
 		_ = backend.Delete(ctx, j.StagingRootKeyPath)
 	}
 	return seal.ClearMigrationJournalFrom(ctx, backend, canonicalRootKeyPath)
+}
+
+// migrationJournalKeySuffix is the suffix of the migration journal's key
+// beside the canonical root key. It matches pkg/seal's journal key, which
+// LoadMigrationJournalFrom and ClearMigrationJournalFrom read and remove.
+const migrationJournalKeySuffix = ".migration"
+
+// writeRecoveryJournal persists j over the migration journal recovery read
+// from backend, so a rollback that could not finish keeps its outstanding
+// ownership records for the next boot.
+func writeRecoveryJournal(ctx context.Context, backend seal.StorageBackend, canonicalRootKeyPath string, j *seal.MigrationJournal) error {
+	j.UpdatedAt = time.Now().UTC()
+	blob, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	return backend.Put(ctx, canonicalRootKeyPath+migrationJournalKeySuffix, blob)
+}
+
+// ownsStaging reports whether recovery may remove dir's keyed staging sibling
+// under journal j. A journal that records staging ownership owns exactly the
+// siblings its Stores names. Otherwise (the first write BeginMigration
+// persists, or an older journal format) the phase decides: no migration path
+// creates a keyed sibling before its copy phase, so a journal still pending
+// owns none, and a later one keeps the old roll-back, which removes every
+// store directory's sibling.
+func ownsStaging(j *seal.MigrationJournal, dir string) bool {
+	if j.StagingOwned {
+		_, owned := j.Stores[dir]
+		return owned
+	}
+	return j.Phase != seal.PhasePending
+}
+
+// committedDirs returns the directories a committed journal's roll-forward
+// swaps: every one of dirs for an older journal format, and only those whose
+// copy the journal records as complete for a journal that records staging
+// ownership.
+func committedDirs(j *seal.MigrationJournal, dirs []string) []string {
+	if !j.StagingOwned {
+		return dirs
+	}
+	out := make([]string, 0, len(j.Stores))
+	for _, dir := range dirs {
+		if j.Stores[dir] {
+			out = append(out, dir)
+		}
+	}
+	return out
 }
 
 // unionDirs merges the caller-supplied and journal-recorded store directory

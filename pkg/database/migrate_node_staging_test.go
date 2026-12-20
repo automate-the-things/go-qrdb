@@ -89,12 +89,28 @@ func TestNodeStoreMigration_ForeignKeyedSiblingRefusedAndSurvives(t *testing.T) 
 	if !jj.StagingOwned {
 		t.Fatal("Run's journal must mark StagingOwned")
 	}
+	// The rollback removed A's staging copy and retired its record: a
+	// directory placed at A's sibling path afterwards is not the migration's.
+	if _, owned := jj.Stores[dirA]; owned {
+		t.Fatalf("failed journal Stores = %v, want %s retired after its copy was removed", jj.Stores, dirA)
+	}
+	replacement := filepath.Join(dirA+keyedSuffix, "operator-file")
+	if err := os.MkdirAll(dirA+keyedSuffix, 0o700); err != nil {
+		t.Fatalf("mkdir replacement: %v", err)
+	}
+	if err := os.WriteFile(replacement, []byte("keep me too"), 0o600); err != nil {
+		t.Fatalf("seed replacement: %v", err)
+	}
 	if err := RecoverInterruptedMigration(ctx, backend, "root-key", []string{dirA, dirB}); err != nil {
 		t.Fatalf("recover: %v", err)
 	}
 	got, rerr = os.ReadFile(marker)
 	if rerr != nil || string(got) != "keep me" {
 		t.Fatalf("foreign sibling content after recovery = %q, %v; want it untouched", got, rerr)
+	}
+	got, rerr = os.ReadFile(replacement)
+	if rerr != nil || string(got) != "keep me too" {
+		t.Fatalf("replacement at %s after recovery = %q, %v; want it untouched", dirA+keyedSuffix, got, rerr)
 	}
 	if jj, _ := seal.LoadMigrationJournalFrom(ctx, backend, "root-key"); jj != nil {
 		t.Fatal("journal must be cleared after recovery")
