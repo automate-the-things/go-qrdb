@@ -372,12 +372,16 @@ the writes:
   when a read shows which condition failed, the error's `EntityType`, `ID`
   and `Condition` (`"absent"` or `"matches"`) name it; otherwise they are
   empty. When the same commit also met a confirmed hash-derived ID collision
-  (`*dao.IDCollisionError`) and a read names the failed condition, the error
-  joins the two, so `errors.As` finds either and `errors.Is` still matches
-  `kvstore.ErrNotApplied`.
+  (`*dao.IDCollisionError`) and a read names the failed condition, or the
+  read of a guarded key fails, the error joins the two (the refusal naming
+  nothing in the second case), so `errors.As` finds either and `errors.Is`
+  still matches `kvstore.ErrNotApplied`.
 - **A key carries at most one operation once it carries a condition.** Any
   second registration on that key is refused when it is registered
-  (`dao.InvalidConditionError`) and is not queued.
+  (`dao.InvalidConditionError`) and is not queued. A `RegisterSave` whose ID
+  was derived by a deterministic ID generator carries a condition too, so a
+  guarded registration on its key is refused the same way. A refused
+  registration gives the entity back the ID it was registered with.
 - **A store without an atomic multi-key write is refused**, with
   `*dao.AtomicBatchUnsupportedError` (`*sdk.DAOAtomicBatchUnsupportedError`),
   before anything is written. Over `sdk/go` that includes an embedded

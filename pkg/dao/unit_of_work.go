@@ -171,18 +171,25 @@ func RegisterSave[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error 
 		return err
 	}
 
+	// A save that is refused is not queued, so the entity gets back the ID
+	// it was registered with: one that kept a derived ID would read as an
+	// explicit-ID update when retried, and skip the collision check.
+	originalID := entity.EntityID()
 	det := assignSaveID(gDAO, entity)
+
+	key := gDAO.makeKey(entity.EntityID())
+	if err := uow.refuseGuardedKey("RegisterSave", gDAO.entityType, entity.EntityID(), key); err != nil {
+		entity.SetEntityID(originalID)
+		return err
+	}
 
 	// Serialize the entity
 	data, marshalErr := gDAO.codec.Marshal(entity)
 	if marshalErr != nil {
+		entity.SetEntityID(originalID)
 		return SerializationFailedError{EntityType: gDAO.entityType, Cause: marshalErr}
 	}
 
-	key := gDAO.makeKey(entity.EntityID())
-	if err := uow.refuseGuardedKey("RegisterSave", gDAO.entityType, entity.EntityID(), key); err != nil {
-		return err
-	}
 	uow.ops = append(uow.ops, unitOp{
 		key:           key,
 		value:         data,
@@ -275,20 +282,27 @@ func RegisterSaveIfAbsent[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E
 		return err
 	}
 
-	if entity.EntityID() == 0 {
+	// As in RegisterSave, a refused save gives the entity back its ID.
+	originalID := entity.EntityID()
+	if originalID == 0 {
 		entity.SetEntityID(gDAO.idGen.NextID(entity))
 	}
 
 	data, marshalErr := gDAO.codec.Marshal(entity)
 	if marshalErr != nil {
+		entity.SetEntityID(originalID)
 		return SerializationFailedError{EntityType: gDAO.entityType, Cause: marshalErr}
 	}
 
-	return uow.queueGuarded("RegisterSaveIfAbsent", unitOp{
+	if err := uow.queueGuarded("RegisterSaveIfAbsent", unitOp{
 		key:   gDAO.makeKey(entity.EntityID()),
 		value: data,
 		guard: &unitGuard{entityType: gDAO.entityType, id: entity.EntityID(), condition: guardConditionAbsent},
-	})
+	}); err != nil {
+		entity.SetEntityID(originalID)
+		return err
+	}
+	return nil
 }
 
 // RegisterCompareAndSwap queues a save of next that applies only while the
@@ -376,6 +390,15 @@ func (uow *UnitOfWork) queueGuarded(op string, uop unitOp) error {
 	if err := uow.refuseGuardedKey(op, uop.guard.entityType, uop.guard.id, uop.key); err != nil {
 		return err
 	}
+	// A RegisterSave whose ID was derived carries a condition of its own
+	// (see deterministicSaveInfo), evaluated against the record stored
+	// before the batch exactly as this one would be: both could hold, both
+	// writes would run, and only the later would survive.
+	for _, queued := range uow.ops {
+		if queued.deterministic != nil && queued.key == uop.key {
+			return guardedKeyError(op, uop.guard.entityType, uop.guard.id)
+		}
+	}
 	if uow.guarded == nil {
 		uow.guarded = make(map[string]struct{})
 	}
@@ -392,6 +415,12 @@ func (uow *UnitOfWork) refuseGuardedKey(op, entityType string, id uint64, key st
 	if _, guarded := uow.guarded[key]; !guarded {
 		return nil
 	}
+	return guardedKeyError(op, entityType, id)
+}
+
+// guardedKeyError is the refusal of an operation registered on a key that
+// already carries a condition in this unit of work.
+func guardedKeyError(op, entityType string, id uint64) error {
 	return InvalidConditionError{
 		Reason: fmt.Sprintf("%s: %s %d already carries a condition in this unit of work", op, entityType, id),
 	}
@@ -426,8 +455,10 @@ func (uow *UnitOfWork) refuseGuardedKey(op, entityType string, id uint64, key st
 // because of a confirmed collision, Commit returns *IDCollisionError and
 // NOTHING in the batch applies -- not even the operations that carried no
 // guard of their own. When a read after the refusal confirms both a
-// collision and a failed condition, the error joins the two: it matches
-// *IDCollisionError, *GuardRefusedError and kvstore.ErrNotApplied.
+// collision and a failed condition, or confirms a collision but cannot read
+// a guarded key, the error joins the two: it matches *IDCollisionError,
+// *GuardRefusedError (naming no condition in the second case) and
+// kvstore.ErrNotApplied.
 //
 // After Commit (success or failure), the UnitOfWork is closed and cannot
 // be reused.
@@ -475,7 +506,7 @@ func (uow *UnitOfWork) commitAtomic(ctx context.Context, store kvstore.MultiGuar
 // reports *IDCollisionError when a deterministic save met a DIFFERENT
 // entity (joined with *GuardRefusedError when a read also names a failed
 // RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch
-// condition), *GuardRefusedError when only a condition failed, and
+// condition, or cannot read one of their keys), *GuardRefusedError when only a condition failed, and
 // kvstore.ErrNotApplied otherwise; a store that turns the
 // batch away reports *AtomicBatchUnsupportedError. UnitOfWork.Commit and
 // daoTransaction.Commit both commit through here.
@@ -535,14 +566,18 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 	}
 	if !applied {
 		collisionErr := detectDeterministicCollision(ctx, store, ops)
-		refusal := detectGuardRefusal(ctx, store, ops)
+		refusal, readFailed := detectGuardRefusal(ctx, store, ops)
 		if collisionErr != nil {
 			// A confirmed collision and a confirmed explicit refusal in one
 			// batch are both reported: a caller matching *GuardRefusedError
 			// or kvstore.ErrNotApplied must not lose the condition it
-			// queued behind the collision.
+			// queued behind the collision. So is a refusal no read could
+			// name because a read failed: a condition may have failed too,
+			// and only its name, not the refusal, depends on that read. A
+			// refusal whose every condition read back as holding is left
+			// out: the collision alone explains the refused batch.
 			var named *GuardRefusedError
-			if errors.As(refusal, &named) && named.Condition != "" {
+			if errors.As(refusal, &named) && (named.Condition != "" || readFailed) {
 				return errors.Join(collisionErr, refusal)
 			}
 			return collisionErr
@@ -592,8 +627,9 @@ func detectDeterministicCollision(ctx context.Context, store kvstore.KVStore, op
 // detectDeterministicCollision it is best-effort: the refusal is already
 // final, and the read only decides which condition to name. When no read
 // shows a condition failing (a concurrent writer has since restored the
-// record, or a read failed), the error names none.
-func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp) error {
+// record, or a read failed), the error names none; readFailed reports that
+// a read of a guarded key failed, so a condition may have failed unseen.
+func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp) (refusal error, readFailed bool) {
 	carried := false
 	for _, op := range ops {
 		if op.guard == nil {
@@ -602,6 +638,7 @@ func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp
 		carried = true
 		data, err := store.Get(ctx, op.key)
 		if err != nil && !isNotFoundError(err) {
+			readFailed = true
 			continue
 		}
 		if err != nil {
@@ -612,13 +649,13 @@ func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp
 			held = data != nil && bytes.Equal(data, op.guard.expected)
 		}
 		if !held {
-			return &GuardRefusedError{EntityType: op.guard.entityType, ID: op.guard.id, Condition: op.guard.condition}
+			return &GuardRefusedError{EntityType: op.guard.entityType, ID: op.guard.id, Condition: op.guard.condition}, readFailed
 		}
 	}
 	if !carried {
-		return nil
+		return nil, false
 	}
-	return &GuardRefusedError{}
+	return &GuardRefusedError{}, readFailed
 }
 
 // Rollback discards all queued operations without applying them.

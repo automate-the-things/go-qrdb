@@ -281,3 +281,162 @@ func TestUnitOfWork_CollisionAndRefusalBothReported(t *testing.T) {
 		requireName(t, names, 5, "taken")
 	})
 }
+
+// keyFailingStore is a guarded memory store whose Get of one key fails once
+// failKey is set: the read after a refusal confirms a collision on another
+// key but cannot read the guarded one.
+type keyFailingStore struct {
+	*kvstoretest.GuardedMemoryStore
+	failKey atomic.Value // string
+}
+
+func (s *keyFailingStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if failing, _ := s.failKey.Load().(string); failing != "" && failing == key {
+		return nil, errors.New("read failed")
+	}
+	return s.GuardedMemoryStore.Get(ctx, key)
+}
+
+// TestUnitOfWork_CollisionKeepsRefusalWhenGuardReadFails proves a refused
+// batch that met a confirmed ID collision still reports the guard refusal
+// when the read of the guarded key fails: the error matches
+// *IDCollisionError, *GuardRefusedError (naming nothing, as the read could
+// not tell) and kvstore.ErrNotApplied.
+func TestUnitOfWork_CollisionKeepsRefusalWhenGuardReadFails(t *testing.T) {
+	ctx := context.Background()
+	store := &keyFailingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
+		WithIDGenerator(&collidingGenerator{fieldName: "Email", id: 42}))
+	if err != nil {
+		t.Fatalf("New(users): %v", err)
+	}
+	names, err := New[*TestEntity](store, "names", func() *TestEntity { return &TestEntity{} })
+	if err != nil {
+		t.Fatalf("New(names): %v", err)
+	}
+	if err := users.Save(ctx, &TestEntity{Name: "alice", Email: "alice@example.com"}); err != nil {
+		t.Fatalf("Save(alice): %v", err)
+	}
+	if err := names.Save(ctx, &TestEntity{ID: 5, Name: "taken"}); err != nil {
+		t.Fatalf("Save(name 5): %v", err)
+	}
+	gNames, err := extractGenericDAO(names)
+	if err != nil {
+		t.Fatalf("extractGenericDAO: %v", err)
+	}
+
+	uow := NewUnitOfWork(store)
+	if err := RegisterSave(uow, users, &TestEntity{Name: "bob", Email: "bob@example.com"}); err != nil {
+		t.Fatalf("RegisterSave(bob): %v", err)
+	}
+	if err := RegisterSaveIfAbsent(uow, names, &TestEntity{ID: 5, Name: "bob"}); err != nil {
+		t.Fatalf("RegisterSaveIfAbsent(name 5): %v", err)
+	}
+
+	store.failKey.Store(gNames.makeKey(5))
+	err = uow.Commit(ctx)
+	store.failKey.Store("")
+	var collision *IDCollisionError
+	if !errors.As(err, &collision) || collision.EntityType != "users" || collision.ID != 42 {
+		t.Fatalf("Commit = %v, want it to match *IDCollisionError{users, 42}", err)
+	}
+	var refused *GuardRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("Commit = %v, want it to match *GuardRefusedError as well (the guarded key could not be read)", err)
+	}
+	if *refused != (GuardRefusedError{}) {
+		t.Fatalf("refusal = %+v, want one naming no record (the read failed)", *refused)
+	}
+	if !errors.Is(err, kvstore.ErrNotApplied) {
+		t.Fatalf("Commit = %v, want it to match kvstore.ErrNotApplied", err)
+	}
+	requireName(t, users, 42, "alice")
+	requireName(t, names, 5, "taken")
+}
+
+// TestUnitOfWork_GuardedRegistrationAfterDerivedSaveRefused proves a guarded
+// registration on the key a RegisterSave derived is refused when it is
+// registered: the derived save carries its own absence condition, so both
+// would hold against the stored state and the later write would replace
+// the earlier.
+func TestUnitOfWork_GuardedRegistrationAfterDerivedSaveRefused(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
+		WithIDGenerator(&collidingGenerator{fieldName: "Email", id: 42}))
+	if err != nil {
+		t.Fatalf("New(users): %v", err)
+	}
+
+	uow := NewUnitOfWork(store)
+	if err := RegisterSave(uow, users, &TestEntity{Name: "alice", Email: "alice@example.com"}); err != nil {
+		t.Fatalf("RegisterSave(alice): %v", err)
+	}
+	second := map[string]error{
+		"RegisterSaveIfAbsent":   RegisterSaveIfAbsent(uow, users, &TestEntity{ID: 42, Name: "bob"}),
+		"RegisterCompareAndSwap": RegisterCompareAndSwap(uow, users, &TestEntity{ID: 42, Name: "x"}, &TestEntity{ID: 42, Name: "bob"}),
+		"RegisterDeleteIfMatch":  RegisterDeleteIfMatch(uow, users, &TestEntity{ID: 42, Name: "x"}),
+	}
+	for name, err := range second {
+		var invalid InvalidConditionError
+		if !errors.As(err, &invalid) {
+			t.Errorf("%s on a derived save's key = %v (%T), want InvalidConditionError", name, err, err)
+		}
+	}
+	if uow.Len() != 1 {
+		t.Fatalf("Len = %d, want 1 (refused operations are not queued)", uow.Len())
+	}
+	if err := uow.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	requireName(t, users, 42, "alice")
+}
+
+// TestUnitOfWork_RefusedSaveKeepsItsID proves a save refused at
+// registration gives the entity back the ID it was registered with, so a
+// retry derives the ID again and is checked for a collision instead of
+// reading as an explicit-ID update that overwrites another record.
+func TestUnitOfWork_RefusedSaveKeepsItsID(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
+		WithIDGenerator(&collidingGenerator{fieldName: "Email", id: 42}))
+	if err != nil {
+		t.Fatalf("New(users): %v", err)
+	}
+	if err := users.Save(ctx, &TestEntity{Name: "carol", Email: "carol@example.com"}); err != nil {
+		t.Fatalf("Save(carol): %v", err)
+	}
+
+	uow := NewUnitOfWork(store)
+	if err := RegisterCompareAndSwap(uow, users,
+		&TestEntity{ID: 42, Name: "carol", Email: "carol@example.com"},
+		&TestEntity{ID: 42, Name: "carol2", Email: "carol@example.com"}); err != nil {
+		t.Fatalf("RegisterCompareAndSwap(42): %v", err)
+	}
+	bob := &TestEntity{Name: "bob", Email: "bob@example.com"}
+	var invalid InvalidConditionError
+	if err := RegisterSave(uow, users, bob); !errors.As(err, &invalid) {
+		t.Fatalf("RegisterSave(bob) on a guarded derived key = %v (%T), want InvalidConditionError", err, err)
+	}
+	if bob.ID != 0 {
+		t.Fatalf("bob.ID after the refused RegisterSave = %d, want 0 (not queued, so no ID kept)", bob.ID)
+	}
+	dave := &TestEntity{Name: "dave", Email: "dave@example.com"}
+	if err := RegisterSaveIfAbsent(uow, users, dave); !errors.As(err, &invalid) {
+		t.Fatalf("RegisterSaveIfAbsent(dave) on a guarded derived key = %v (%T), want InvalidConditionError", err, err)
+	}
+	if dave.ID != 0 {
+		t.Fatalf("dave.ID after the refused RegisterSaveIfAbsent = %d, want 0", dave.ID)
+	}
+
+	retry := NewUnitOfWork(store)
+	if err := RegisterSave(retry, users, bob); err != nil {
+		t.Fatalf("RegisterSave(bob) retry: %v", err)
+	}
+	var collision *IDCollisionError
+	if err := retry.Commit(ctx); !errors.As(err, &collision) || collision.ID != 42 {
+		t.Fatalf("retry Commit = %v (%T), want *IDCollisionError{users, 42}", err, err)
+	}
+	requireName(t, users, 42, "carol")
+}
