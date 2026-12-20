@@ -43,6 +43,17 @@ func putIdentityJournal(t *testing.T, backend seal.StorageBackend, j *seal.Migra
 	}
 }
 
+
+// identityOf returns the identity of the directory at path.
+func identityOf(t *testing.T, path string) seal.DirIdentity {
+	t.Helper()
+	ident, err := pathIdentity(path)
+	if err != nil {
+		t.Fatalf("identity of %s: %v", path, err)
+	}
+	return ident
+}
+
 func writeIdentityFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -154,6 +165,7 @@ func TestRecoverInterruptedMigration_CommittedSwapsOwnedStaging(t *testing.T) {
 		StoreDirs:      []string{dir},
 		Stores:         map[string]bool{dir: true},
 		Staging:        map[string]string{dir: identityTestID},
+		StoreIdentity:  map[string]seal.DirIdentity{dir: identityOf(t, filepath.Join(root, stagingStoreName))},
 	})
 
 	if err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil); err != nil {

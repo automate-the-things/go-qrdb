@@ -55,6 +55,17 @@ func keptJournal(t *testing.T, backend seal.StorageBackend) *seal.MigrationJourn
 	return jj
 }
 
+
+// claimOwnedRoot claims the staging directory root (identityTestID's under
+// its store directory) as this migration's, with no copy in it.
+func claimOwnedRoot(t *testing.T, root string) {
+	t.Helper()
+	dir := strings.TrimSuffix(root, keyedSuffix+"-"+identityTestID)
+	if err := claimStagingRoot(dir, identityTestID); err != nil {
+		t.Fatalf("claim %s: %v", root, err)
+	}
+}
+
 // A committed journal that records no swap of a store refuses the
 // roll-forward when that store's staging directory is absent, replaced or
 // cut short: the live store keeps its source data, nothing is moved aside,
@@ -73,6 +84,18 @@ func TestRecoverInterruptedMigration_CommittedRefusesUnprovenSwap(t *testing.T) 
 			if err := os.MkdirAll(root, 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
+		},
+		// Owned staging directory whose verified store was replaced after
+		// verification: the replacement is not the recorded copy.
+		"store replaced after verification": func(t *testing.T, root string) {
+			claimOwnedRoot(t, root)
+			writeIdentityFile(t, filepath.Join(root, stagingStoreName, "live"), "replacement")
+		},
+		// Owned staging directory without its store while the source is
+		// still live: the live directory is not the recorded copy, so it
+		// is no evidence of a finished swap.
+		"store missing, source still live": func(t *testing.T, root string) {
+			claimOwnedRoot(t, root)
 		},
 	}
 	for name, seed := range cases {
@@ -99,6 +122,9 @@ func TestRecoverInterruptedMigration_CommittedRefusesUnprovenSwap(t *testing.T) 
 				StoreDirs:          []string{dir},
 				Stores:             map[string]bool{dir: true},
 				Staging:            map[string]string{dir: identityTestID},
+				// The verified copy: a directory that is neither the
+				// staging path's occupant nor the live store.
+				StoreIdentity: map[string]seal.DirIdentity{dir: identityOf(t, t.TempDir())},
 			})
 
 			err = RecoverInterruptedMigration(ctx, backend, "root-key", nil)
@@ -140,6 +166,7 @@ func TestRecoverInterruptedMigration_CommittedAcceptsOwnedEmptiedStaging(t *test
 		StoreDirs:      []string{dir},
 		Stores:         map[string]bool{dir: true},
 		Staging:        map[string]string{dir: identityTestID},
+		StoreIdentity:  map[string]seal.DirIdentity{dir: identityOf(t, dir)},
 	})
 	if err := RecoverInterruptedMigration(ctx, backend, "root-key", nil); err != nil {
 		t.Fatalf("recover: %v", err)

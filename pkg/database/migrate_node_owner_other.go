@@ -16,7 +16,19 @@
 
 package database
 
+import (
+	"io/fs"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+)
+
 // ownerOpenFlags adds nothing where the platform has no O_NOFOLLOW or
 // O_NONBLOCK: readOwnerEntry's Lstat and same-file checks refuse an entry
 // that is not the regular file it inspected.
 const ownerOpenFlags = 0
+
+// dirIdentity refuses where the platform reports no device and inode: a
+// migration that cannot identify its staging copy does not swap it.
+func dirIdentity(fs.FileInfo) (seal.DirIdentity, error) {
+	return seal.DirIdentity{}, errDirIdentityUnsupported
+}

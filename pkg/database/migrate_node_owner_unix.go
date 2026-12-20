@@ -16,9 +16,27 @@
 
 package database
 
-import "syscall"
+import (
+	"io/fs"
+	"syscall"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+)
 
 // ownerOpenFlags open a staging owner entry without following a symbolic
 // link and without blocking on a FIFO or device that replaced it after its
 // Lstat.
 const ownerOpenFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
+// dirIdentity returns the device and inode fi describes.
+func dirIdentity(fi fs.FileInfo) (seal.DirIdentity, error) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return seal.DirIdentity{}, errDirIdentityUnsupported
+	}
+	return seal.DirIdentity{Dev: widen(st.Dev), Ino: widen(st.Ino)}, nil
+}
+
+// widen converts a Stat_t field, whose integer type differs by platform, to
+// uint64.
+func widen[T ~int32 | ~uint32 | ~int64 | ~uint64](v T) uint64 { return uint64(v) }
