@@ -289,7 +289,7 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   (`featuregate.IndexKeyOrderUnique`) is enabled for the group. A revised
   create without it applies as that release applies it: the backfill indexes
   the first record of a duplicated value and skips the second, so members of
-  both releases keep equal state (go-qrdb#2752). Both forms share these
+  both releases keep equal state. Both forms share these
   rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
