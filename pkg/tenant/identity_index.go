@@ -389,6 +389,12 @@ type kvIdentityIndex struct {
 	// torn down, or an undone create. Record refuses a claim for such a
 	// tenant (go-qrdb#1786). See Record for why the check follows the write.
 	live tombstoneLookup
+	// requireLive is set by NewIdentityIndex: an index built over a bare
+	// store refuses a deletable tenant's claim when live is nil, because
+	// nothing else stops a claim written after the tenant's teardown. The
+	// resolved index takes its reader from the resolver and keeps the
+	// fence-only behaviour for resolvers that have none.
+	requireLive bool
 	// afterClaim is a test seam: it runs between Record's claim write and its
 	// liveness check, so a test can land a DeleteTenant in that window.
 	afterClaim func()
@@ -411,12 +417,30 @@ type kvIdentityIndex struct {
 // will not find it. That divergence between a write path and a read path is
 // the exact failure IdentityNamespace exists to prevent, so callers compose
 // the prefix with that function and never by hand.
-func NewIdentityIndex(store kvstore.KVStore) (IdentityIndex, error) {
+//
+// liveness names the tenant service whose tombstones decide whether a
+// deletable tenant may still take a claim: the first value that can read
+// tombstones (both TenantService and the KV tenant service can) is the one
+// used. An index built with none refuses every deletable tenant's claim with
+// errIdentityIndexNoLiveness before it writes anything: without a tombstone
+// read, a writer that starts after RemoveTenantClaims released the tenant's
+// claims would commit a claim the teardown never sees (Codex round 3 on
+// #2075, finding 3). The system tenant, which is never torn down, needs none.
+func NewIdentityIndex(store kvstore.KVStore, liveness ...TenantServicer) (IdentityIndex, error) {
 	if store == nil {
 		return nil, ErrNilIdentityIndexStore
 	}
+	var live tombstoneLookup
+	for _, svc := range liveness {
+		if l, ok := svc.(tombstoneLookup); ok && l != nil {
+			live = l
+			break
+		}
+	}
 	return &kvIdentityIndex{
-		store: func(context.Context) (kvstore.KVStore, error) { return store, nil },
+		store:       func(context.Context) (kvstore.KVStore, error) { return store, nil },
+		live:        live,
+		requireLive: true,
 	}, nil
 }
 
@@ -501,8 +525,15 @@ func (i *kvIdentityIndex) checkEntryTenant(tenantID string, writes bool) error {
 	if writes && i.noHome {
 		return ErrIdentityIndexNoHomeLocator
 	}
+	if writes && i.requireLive && i.live == nil {
+		return errIdentityIndexNoLiveness
+	}
 	return nil
 }
+
+// errIdentityIndexNoLiveness refuses a deletable tenant's claim on an index
+// built by NewIdentityIndex without a tenant service that reads tombstones.
+var errIdentityIndexNoLiveness = errors.New("tenant: identity index cannot read tenant tombstones; a deletable tenant's claim is refused")
 
 func takesTenantEntry(tenantID string) bool {
 	return !tenantid.IsSystem(tenantID)
@@ -636,7 +667,7 @@ func (i *kvIdentityIndex) ClaimFence(ctx context.Context, tenantID string) ([]kv
 		return nil, nil
 	}
 	if err := i.checkEntryTenant(tenantID, true); err != nil {
-		return nil, err
+		return nil, &IdentityIndexError{Op: "claim_fence", Err: err}
 	}
 	store, err := i.store(ctx)
 	if err != nil {

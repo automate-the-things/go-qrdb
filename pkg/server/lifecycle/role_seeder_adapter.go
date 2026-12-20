@@ -126,7 +126,13 @@ func (a roleSeederAdapter) reconcile(ctx context.Context, fenced kvstore.KVStore
 	if err != nil {
 		return err
 	}
-	idx, err := tenant.NewIdentityIndex(store)
+	// The tombstones live in the shared store, as the fence reads them: the
+	// index refuses the tenant's claim once it is tombstoned.
+	live, err := tenant.NewKVTenantService(a.shared, nil)
+	if err != nil {
+		return err
+	}
+	idx, err := tenant.NewIdentityIndex(store, live)
 	if err != nil {
 		return err
 	}

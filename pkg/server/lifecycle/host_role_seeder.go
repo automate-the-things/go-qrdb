@@ -325,7 +325,13 @@ func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStor
 	if err != nil {
 		return nil, err
 	}
-	idx, err := tenant.NewIdentityIndex(ns)
+	// The tombstones live in the shared store, as the fence reads them: the
+	// index refuses the tenant's claim once it is tombstoned.
+	live, err := tenant.NewKVTenantService(s.shared, nil)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := tenant.NewIdentityIndex(ns, live)
 	if err != nil {
 		return nil, err
 	}
