@@ -2877,7 +2877,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			if reboundView || (revised && pebbleOrderedCreate(batch, opts)) {
 				view = batch
 			}
-			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, pebbleIndexConfig(name, opts), opts.UniqueStrict)
+			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), opts.UniqueStrict)
 			if err != nil {
 				return sm.Result{}, nil, err
 			}
@@ -2906,7 +2906,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	}
 	ordered := revised && pebbleOrderedCreate(batch, opts)
 	if ordered && opts.Unique && opts.UniqueStrict {
-		conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, pebbleIndexConfig(name, opts), opts.UniqueStrict)
+		conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), opts.UniqueStrict)
 		if err != nil {
 			return sm.Result{}, nil, err
 		}
@@ -3634,13 +3634,21 @@ func pebbleBackfillRange(scope []byte) (start, end []byte) {
 // pebbleStrictBackfillRange is pebbleBackfillRange for a create carrying
 // protocol.IndexCreateOptions.UniqueStrict (uniqueStrict): where
 // pebbleBackfillRange falls back to the single-byte 0xFF end -- an unscoped
-// index, or a scope with no exclusive end -- it has no upper bound, so the
-// duplicate check and the backfill read the keys that begin with 0xFF too.
-// A strict rebuild clears every entry first, and one that skipped those
-// keys would commit a strict index without the entries ordinary puts gave
-// them. Every other create keeps pebbleBackfillRange, so a command a member
-// without featuregate.IndexUniqueStrict applies too applies as the release
-// that wrote it did. An unscoped strict create has no lower bound either:
+// index, or a scope with no exclusive end -- it ends instead just above the
+// longest key the scope can hold, scope followed by
+// protocol.MaxClientKeyLength+1 0xFF bytes (pebbleStrictScopeEnd), so the
+// duplicate check and the backfill read the keys that begin with 0xFF too,
+// as MVCCEngine's strict scan does (strictBackfillRange, keyspaceEnd). A
+// strict rebuild clears every entry first, and one that skipped those keys
+// would commit a strict index without the entries ordinary puts gave them.
+// The bound keeps the scan to client keys: every record this state machine
+// keeps for itself (the last-applied index, the lease, compaction, audit,
+// import-staging and index-catalog tables, and the internal namespaces of
+// service.IsInternalKey) begins below 0xFF and is not the zero-length key,
+// so the strict scan reads none the ordinary scan does not. Every other
+// create keeps pebbleBackfillRange, so a command a member without
+// featuregate.IndexUniqueStrict applies too applies as the release that
+// wrote it did. An unscoped strict create has no lower bound:
 // pebbleBackfillRange starts at 0x00, above the zero-length key a record can
 // be stored under, so the strict scan starts below it.
 func pebbleStrictBackfillRange(scope []byte, uniqueStrict bool) (start, end []byte) {
@@ -3649,9 +3657,19 @@ func pebbleStrictBackfillRange(scope []byte, uniqueStrict bool) (start, end []by
 		start = nil
 	}
 	if uniqueStrict && bytes.Equal(end, []byte{0xFF}) {
-		end = nil
+		end = pebbleStrictScopeEnd(scope)
 	}
 	return start, end
+}
+
+// pebbleStrictScopeEnd is the exclusive upper bound of every key scope can
+// hold: a key in scope is scope followed by at most
+// protocol.MaxClientKeyLength bytes of a client key, so it sorts below
+// scope followed by MaxClientKeyLength+1 0xFF bytes.
+func pebbleStrictScopeEnd(scope []byte) []byte {
+	end := make([]byte, 0, len(scope)+protocol.MaxClientKeyLength+1)
+	end = append(end, scope...)
+	return append(end, bytes.Repeat([]byte{0xFF}, protocol.MaxClientKeyLength+1)...)
 }
 
 // updateIndexesOnWrite maintains every registered secondary index for a

@@ -831,6 +831,22 @@ func NewUniqueScopeCheck(fieldName string, scope []byte, cfg index.IndexConfig) 
 	return &UniqueScopeCheck{fieldName: fieldName, scope: scope, cfg: cfg, seen: make(map[string]string)}
 }
 
+// UniqueCheckConfig is the configuration a duplicate check ahead of a
+// unique create (a rescope, or a revised unique create) compares values
+// through. A create carrying protocol.IndexCreateOptions.UniqueStrict
+// compares through the configuration the index opens with (full), so the
+// strict backfill never meets a conflict the check let through. Every other
+// create compares through the value type and case sensitivity alone, as the
+// release before the flag did, so a member on that release, a member on
+// this one and a replay of an older log refuse or accept the same create
+// alike.
+func UniqueCheckConfig(full index.IndexConfig, valueType index.IndexValueType, opts protocol.IndexCreateOptions) index.IndexConfig {
+	if opts.Unique && opts.UniqueStrict {
+		return full
+	}
+	return index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive}
+}
+
 // Conflict records key's term and reports whether a different key already holds the same term.
 func (c *UniqueScopeCheck) Conflict(key, value []byte) bool {
 	if len(value) == 0 || !KeyInScope(c.scope, key) {

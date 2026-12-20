@@ -1156,7 +1156,7 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			revised = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
-			check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
+			check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
 			conflict, err := check.ScanConflict(e.scanAllKVs)
 			if err != nil {
 				return sm.Result{Value: 1}, err
@@ -1273,7 +1273,7 @@ func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte,
 	if !opts.Unique {
 		return sm.Result{}, false, nil
 	}
-	check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
+	check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
 	conflict, err := check.ScanConflict(e.scanAllKVs)
 	if err != nil {
 		return sm.Result{Value: 1}, false, err
@@ -1291,8 +1291,8 @@ func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte,
 // the create configured it.
 func (e *KVEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*index.StoragePebbleIndex, error) {
 	// The configuration MVCCEngine opens the index with too; the duplicate
-	// checks ahead of a backfill read the records through it
-	// (indexConfigFor), so they compare values as the index's unique
+	// checks ahead of a strict create's backfill read the records through
+	// it (UniqueCheckConfig), so they compare values as the index's unique
 	// constraint does.
 	cfg := indexConfigFor(name, opts)
 	log := e.logger

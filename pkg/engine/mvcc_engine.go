@@ -3560,7 +3560,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// apply view now; readers keep it, over its committed terms, until the
 		// batch carrying the rebuild commits, and it is closed then.
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
-			check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
+			check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
 			start, end := backfillRange(scope)
 			conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
 				kvs, _, _, err := store.RangeInBatch(batch, start, end)
@@ -3733,10 +3733,11 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 }
 
 // indexConfigFor is the configuration of the index a create applied with
-// opts opens (openIndex). The duplicate checks a create runs ahead of its
-// backfill (revisedUniqueDuplicates, the rescope check) read the records
-// through this same configuration, so they compare values exactly as the
-// index's own unique constraint does.
+// opts opens (openIndex). The duplicate checks a strict create runs ahead
+// of its backfill (revisedUniqueDuplicates, the rescope check) read the
+// records through this same configuration, so they compare values exactly
+// as the index's own unique constraint does; a create without UniqueStrict
+// compares as the release before the flag did (UniqueCheckConfig).
 func indexConfigFor(name string, opts protocol.IndexCreateOptions) index.IndexConfig {
 	// Sparse is carried on the config for fidelity with the command, but no
 	// Index implementation reads it: skipping absent fields happens in the
@@ -3798,7 +3799,7 @@ func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, field
 		return sm.Result{}, false, nil
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
-	check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
+	check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
 	start, end := strictBackfillRange(scope, opts.UniqueStrict)
 	conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
 		kvs, _, _, err := store.RangeInBatch(batch, start, end)
