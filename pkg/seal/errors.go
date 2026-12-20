@@ -11,6 +11,7 @@ package seal
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
@@ -614,7 +615,10 @@ func (e *DataRootOutsideLocalRootsError) Unwrap() error { return e.Err }
 // volume locked, say): no pool can hold the tenant's barrier, the node's
 // configuration refuses it. It is ErrPoolNotConfigured (errors.Is), and
 // Err keeps why each pool failed, joined, so neither the refusal nor its
-// cause is lost (go-qrdb#2108).
+// cause is lost (go-qrdb#2108). Error() names only the pools, never Err's
+// message: a resolver's failure can embed a node-local mount path (an
+// os.PathError), and REST and gRPC put Error() on the wire. Err stays
+// reachable through Unwrap, and the registry logs it locally.
 type PoolsUnresolvedError struct {
 	// Pools names the pools this node lists, none of which resolved.
 	Pools []string
@@ -626,10 +630,11 @@ type PoolsUnresolvedError struct {
 func (e *PoolsUnresolvedError) Error() string {
 	msg := ErrPoolNotConfigured.Error() + ": no volume pool on this node resolves"
 	if len(e.Pools) > 0 {
-		msg += " (" + strings.Join(e.Pools, ", ") + ")"
-	}
-	if e.Err != nil {
-		msg += ": " + e.Err.Error()
+		named := make([]string, len(e.Pools))
+		for i, pool := range e.Pools {
+			named[i] = "pool " + strconv.Quote(pool)
+		}
+		msg += " (" + strings.Join(named, ", ") + ")"
 	}
 	return msg
 }

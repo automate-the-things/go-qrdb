@@ -544,6 +544,13 @@ func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID
 	}
 	if placeErr != nil {
 		if unresolved := poolsUnresolved(ctx, p.resolver); unresolved != nil {
+			// The refusal's message names only the pools; each pool's own
+			// failure, which can carry a node-local path, stays here.
+			if r.logger != nil {
+				r.logger.Warn("registry: refusing barrier admission, no volume pool on this node resolves",
+					slog.String("tenant", tenantID),
+					slog.Any("error", unresolved.Err))
+			}
 			return unresolved
 		}
 	}
@@ -574,7 +581,7 @@ func requireTenantDirectory(tenantID, path string) error {
 // poolsUnresolved returns *PoolsUnresolvedError when resolver lists pools
 // none of which resolves, keeping each one's failure, and nil otherwise
 // (no pool listed, or one resolving).
-func poolsUnresolved(ctx context.Context, resolver VolumeResolver) error {
+func poolsUnresolved(ctx context.Context, resolver VolumeResolver) *PoolsUnresolvedError {
 	roots, pools, err := poolRoots(ctx, resolver)
 	if len(pools) == 0 || len(roots) > 0 {
 		return nil
