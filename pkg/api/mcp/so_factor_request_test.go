@@ -34,7 +34,7 @@ func TestRequestSOFactor_DestroyedWhenTheRequestEnds(t *testing.T) {
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
 	req.TLS = &tls.ConnectionState{}
-	req.Header.Set(authmw.SOPINHeader, "so-pin-123456")
+	req.Header.Set(authmw.SOPINHeader, "correct horse battery staple")
 
 	factor := requestSOFactor(req)
 	if factor.PIN == nil {
