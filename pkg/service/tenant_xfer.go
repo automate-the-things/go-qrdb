@@ -680,7 +680,7 @@ func (e *TenantDatabaseEngineContentError) Error() string {
 // tenant behind. The tenant's id, name and rung are the import's; nothing
 // about the admin comes from the bundle. An import that names no admin is
 // refused as a create that names none is.
-func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest, restore func(ctx context.Context) error) (*OnboardTenantResult, error) {
+func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest, restore, discard func(ctx context.Context) error) (*OnboardTenantResult, error) {
 	if firstAdmin == nil || firstAdmin.AdminUsername == "" {
 		return nil, &TenantOnboardingFieldError{Field: "admin_username"}
 	}
@@ -707,20 +707,33 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 	if onboarding == nil {
 		return nil, &TenantOnboardingNotConfiguredError{}
 	}
+	// One deadline bounds the create, the restore and the activation: the
+	// onboarding's own budget is sized for a create, and a restore that
+	// spent it would leave the activation no time.
+	ictx, cancel := context.WithTimeout(ctx, tenantImportTimeout)
+	defer cancel()
 	req := *firstAdmin
 	req.ID, req.Name, req.IsolationType = tenantID, name, isolation
-	ran := false
+	req.timeout = tenantImportTimeout
+	ran, restored := false, false
 	req.beforeActivate = func(context.Context, *tenant.TenantInfo) error {
 		ran = true
 		if restore == nil {
 			return nil
 		}
-		// The restore is bounded by the import's own context, not by the
-		// onboarding's budget: a large tenant takes longer than a create.
-		return restore(ctx)
+		// The restore runs on the import's context (the caller's identity),
+		// under the deadline the activation runs under too.
+		if err := restore(ictx); err != nil {
+			return err
+		}
+		restored = true
+		return nil
 	}
-	created, err := onboarding.OnboardTenant(ctx, &req)
+	created, err := onboarding.OnboardTenant(ictx, &req)
 	if err != nil {
+		if restored && discard != nil {
+			return nil, discardUnactivated(ctx, undoer, tenantID, err, discard)
+		}
 		return nil, err
 	}
 	if !ran {
@@ -733,6 +746,23 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 		return nil, refused
 	}
 	return created, nil
+}
+
+// discardUnactivated cleans up after an import whose restore completed but
+// whose tenant failed to activate (cause). The create's own undo has run
+// and was refused while the restored databases remained, so they are
+// dropped first and the undo is run again. Both run on a context detached
+// from the request's, whose expiry is a usual cause.
+func discardUnactivated(ctx context.Context, undoer tenantUndoer, tenantID string, cause error, discard func(ctx context.Context) error) error {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantImportUndoTimeout)
+	defer cancel()
+	if err := discard(dctx); err != nil {
+		return errors.Join(cause, &TenantImportRollbackError{TenantID: tenantID, Err: err})
+	}
+	if err := undoer.UndoCreateTenant(dctx, tenantID); err != nil && !errors.Is(err, tenant.ErrTenantNotFound) {
+		return errors.Join(cause, &TenantImportRollbackError{TenantID: tenantID, Err: err})
+	}
+	return cause
 }
 
 // RestoreTenantDatabase creates the database for tenantID and writes the
@@ -1279,6 +1309,15 @@ const (
 	TenantTransferMaxBundleBytes = 1 << 30
 )
 
+const (
+	// tenantImportTimeout bounds an import's create, restore and
+	// activation together; the caller's sooner deadline still applies.
+	tenantImportTimeout = 30 * time.Minute
+	// tenantImportUndoTimeout bounds the cleanup of an import whose tenant
+	// failed to activate after its restore.
+	tenantImportUndoTimeout = 2 * time.Minute
+)
+
 // TenantTransferSessionServicer is the chunked tenant transfer surface
 // the wire transports serve for bundles larger than one message.
 // *BackupService implements it.
@@ -1656,8 +1695,11 @@ type TenantImportTarget interface {
 	// would retire the tenant ID) and its error returned. It refuses,
 	// before creating anything, a deployment that cannot undo a create.
 	// It returns the create's answer; one whose Admin names no username
-	// reports no admin.
-	CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest, restore func(ctx context.Context) error) (*OnboardTenantResult, error)
+	// reports no admin. When restore returned nil but the tenant then
+	// failed to activate, discard (when not nil) removes what restore
+	// wrote before the create is undone: a tenant with databases left
+	// cannot be undone, and would hold its ID.
+	CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest, restore, discard func(ctx context.Context) error) (*OnboardTenantResult, error)
 	// RestoreTenantDatabase writes one database's snapshot into the
 	// tenant being created. A restore that fails undoes what it wrote.
 	RestoreTenantDatabase(ctx context.Context, tenantID, database string, data []byte) error
@@ -2209,7 +2251,12 @@ func (s *BackupService) ImportTenant(ctx context.Context, dst TenantImportTarget
 		restored = created
 		return nil
 	}
-	created, err := dst.CreateImportedTenant(ctx, manifest.TenantID, manifest.TenantName, opts.Isolation, opts.FirstAdmin, restore)
+	// A tenant that fails to activate after the restore completed has its
+	// restored databases dropped, so its create can be undone.
+	discard := func(dctx context.Context) error {
+		return dst.DropImportedDatabases(dctx, manifest.TenantID, restored)
+	}
+	created, err := dst.CreateImportedTenant(ctx, manifest.TenantID, manifest.TenantName, opts.Isolation, opts.FirstAdmin, restore, discard)
 	if err != nil {
 		var restoreErr *TenantImportError
 		if errors.As(err, &restoreErr) {

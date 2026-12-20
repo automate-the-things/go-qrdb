@@ -16,8 +16,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -108,5 +112,78 @@ func TestTenantTransferStore_DropImportedClearsImplicitDatabases(t *testing.T) {
 		if got := readThroughView(t, views.fakeDatabaseViews, "acme", db); len(got) != 0 {
 			t.Fatalf("database %q holds %v after the drop", db, got)
 		}
+	}
+}
+
+// afterRestore wraps a tenant-create service: once an import's restore has
+// returned, then runs before the tenant is activated.
+func afterRestore(onboarding TenantOnboardingServicer, then func(cancel context.CancelFunc)) TenantOnboardingServicer {
+	return onboardingFunc(func(ctx context.Context, req *OnboardTenantRequest) (*OnboardTenantResult, error) {
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		restore := req.beforeActivate
+		req.beforeActivate = func(hctx context.Context, info *tenant.TenantInfo) error {
+			err := restore(hctx, info)
+			then(cancel)
+			return err
+		}
+		return onboarding.OnboardTenant(cctx, req)
+	})
+}
+
+// importAfterRestore imports acme's two-database bundle through a real
+// tenant-create service whose undo, as in production, is refused while the
+// tenant owns databases; then runs between the restore and the activation.
+func importAfterRestore(t *testing.T, deps TenantOnboardingDeps, then func(cancel context.CancelFunc)) (*TenantImportResult, *database.Manager, error) {
+	t.Helper()
+	bundle, importer, dstMgr := importTransferFixture(t, deps)
+	deps.Tenants.(tenant.TeardownWiring).SetDatabaseLister(dstMgr)
+	store := NewTenantTransferStore(dstMgr, deps.Tenants, withBackendViews(dstMgr),
+		WithTenantImportOnboarding(func() TenantOnboardingServicer { return afterRestore(NewTenantOnboardingService(deps), then) }))
+	SetTenantTransferStore(importer, store, store)
+	_, csrPEM, err := certtest.NewCSR("imported-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := importer.ImportTenantBundle(context.Background(), ImportTenantOptions{
+		Bundle: bundle, Isolation: tenant.IsolationPrefix,
+		FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin", AdminCSRPEM: csrPEM},
+	})
+	return imported, dstMgr, err
+}
+
+// TestTenantTransferStore_ActivationFailureDropsRestoredDatabases fails the
+// tenant's activation after its restore completed: the restored databases
+// are dropped and the create undone, so neither holds the tenant ID.
+func TestTenantTransferStore_ActivationFailureDropsRestoredDatabases(t *testing.T) {
+	ctx := context.Background()
+	deps := newOnboardingDeps(t)
+	_, dstMgr, err := importAfterRestore(t, deps, func(cancel context.CancelFunc) { cancel() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ImportTenantBundle = %v, want the activation's context.Canceled", err)
+	}
+	if names, lErr := dstMgr.TenantDatabases(ctx, "acme"); lErr != nil || len(names) != 0 {
+		t.Fatalf("databases left behind: %v (%v)", names, lErr)
+	}
+	if _, gErr := deps.Tenants.GetTenant(ctx, "acme"); !errors.Is(gErr, tenant.ErrTenantNotFound) {
+		t.Fatalf("tenant left behind (err=%v)", gErr)
+	}
+}
+
+// TestTenantTransferStore_ImportDeadlineCoversRestoreAndActivation runs a
+// restore longer than the tenant-create service's own budget: the
+// activation after it is not cut short by that budget.
+func TestTenantTransferStore_ImportDeadlineCoversRestoreAndActivation(t *testing.T) {
+	deps := newOnboardingDeps(t)
+	deps.Timeout = 2 * time.Second
+	imported, dstMgr, err := importAfterRestore(t, deps, func(context.CancelFunc) { time.Sleep(deps.Timeout + 500*time.Millisecond) })
+	if err != nil {
+		t.Fatalf("ImportTenantBundle: %v", err)
+	}
+	if imported.TenantID != "acme" {
+		t.Fatalf("imported = %+v, want acme", imported)
+	}
+	if got := readTransferDatabase(t, dstMgr, "acme", "orders"); got["o/1"] != "widget" {
+		t.Fatalf("orders = %v, want the bundle's pair", got)
 	}
 }

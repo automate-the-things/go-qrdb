@@ -496,7 +496,7 @@ type tenantBundleRecorder struct {
 	dbs map[string][]byte
 }
 
-func (r *tenantBundleRecorder) CreateImportedTenant(ctx context.Context, _, _ string, _ tenant.IsolationType, _ *service.OnboardTenantRequest, restore func(context.Context) error) (*service.OnboardTenantResult, error) {
+func (r *tenantBundleRecorder) CreateImportedTenant(ctx context.Context, _, _ string, _ tenant.IsolationType, _ *service.OnboardTenantRequest, restore, _ func(context.Context) error) (*service.OnboardTenantResult, error) {
 	if err := restore(ctx); err != nil {
 		return nil, err
 	}
