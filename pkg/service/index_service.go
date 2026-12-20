@@ -120,10 +120,14 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// no entry skipped) is proposed only with the revised form and once
 		// every member applies it alike (featuregate.IndexUniqueStrict);
 		// until then a revised create skips a violating entry on every
-		// member, as the release before it does. Only a unique text create
-		// carries it: a numeric or non-unique create has no value-ordered
-		// uniqueness to check, so it keeps the KeyOrderRecord form alone.
-		UniqueStrict: keyOrderRecord && config.Unique && config.ValueType != index.IndexValueTypeNumeric &&
+		// member, as the release before it does. Every text create carries
+		// it, unique or not: a same-owner re-create keeps the existing
+		// definition's uniqueness, so one asking for none -- the default --
+		// re-creates a unique index as unique, and the apply handler, which
+		// knows the retained definition, decides whether there is
+		// uniqueness to check. A numeric create has no value-ordered
+		// uniqueness, so it keeps the KeyOrderRecord form alone.
+		UniqueStrict: keyOrderRecord && config.ValueType != index.IndexValueTypeNumeric &&
 			s.featureEnabled(featuregate.IndexUniqueStrict),
 	})
 	if err != nil {

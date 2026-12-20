@@ -106,6 +106,24 @@ func TestMVCCEngine_StrictRebuildKeepsTheEmptyKey(t *testing.T) {
 	}
 }
 
+// TestMVCCEngine_NonUniqueCreateWithStrictFlagAppliesAsBefore pins that a
+// create the service proposes with UniqueStrict whose applied definition is
+// not unique -- the service sets the flag on every text create -- applies as
+// one without it: the index is not marked strict and its backfill keeps the
+// range a create without the flag reads (Codex round 11, PR #2711).
+func TestMVCCEngine_NonUniqueCreateWithStrictFlagAppliesAsBefore(t *testing.T) {
+	eng, _ := newStrictReviewEngine(t)
+	applyUnrefused(t, eng, [][]sm.Entry{
+		{mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
+		{mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0)},
+		{catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true})},
+	})
+	if eng.indexUniqueStrict[catalogIdx] {
+		t.Fatal("a non-unique create is marked strict")
+	}
+	wantEmailKeys(t, eng, "a@example.com", "user/1", "user/2")
+}
+
 // A rescope proposed before index-unique-strict was enabled -- no
 // UniqueStrict -- that commits after a strict create keeps the index strict:
 // the mark and the catalog record's flag stay, so a lease revoke later
