@@ -812,13 +812,19 @@ func (h claimFaultHomes) HomeStore(ctx context.Context, tenantID string) (kvstor
 // runs the tenant's pending legacy migration itself. When that migration
 // fails, the mutation returns the migration's error (an *OperationError with
 // Op "migrate" wrapping the cause) and applies nothing: the barrier's old
-// record stays and the home store stays empty. Once the fault clears the
-// same call migrates and applies.
+// record stays and the home store stays empty. Once the fault clears, the
+// same call, retried before any other call, runs the migration itself,
+// consumes the legacy records and applies. Undelete and destroy start from a
+// legacy credential soft-deleted in the old layout.
 func TestCredentialService_TenantLifecycleOwnsMigrationFailure(t *testing.T) {
+	// legacyDeletedMeta marks the legacy credential soft-deleted in the old
+	// credentials/ layout, the precondition undelete and destroy act on.
+	const legacyDeletedMeta = `{"current_version":1,"deleted_at":"2026-10-01T00:00:00Z"}`
 	for name, tc := range map[string]struct {
-		call func(lc CredentialLifecycleServicer, ctx context.Context) error
-		// applied checks the mutation's effect after the retry; nil when the
-		// call has no effect to observe on a live credential.
+		// deleted writes the legacy record soft-deleted.
+		deleted bool
+		call    func(lc CredentialLifecycleServicer, ctx context.Context) error
+		// applied checks the retried mutation's effect.
 		applied func(t *testing.T, info *credentials.CredentialInfo)
 	}{
 		"soft delete": {
@@ -834,17 +840,28 @@ func TestCredentialService_TenantLifecycleOwnsMigrationFailure(t *testing.T) {
 				return lc.CredentialSetMetadata(ctx, "db", map[string]string{"k": "v"})
 			},
 			applied: func(t *testing.T, info *credentials.CredentialInfo) {
+				assert.True(t, info.DeletedAt.IsZero(), "the credential stays live")
 				assert.Equal(t, map[string]string{"k": "v"}, info.Metadata, "the retried metadata is applied")
 			},
 		},
 		"undelete": {
+			deleted: true,
 			call: func(lc CredentialLifecycleServicer, ctx context.Context) error {
 				return lc.CredentialUndelete(ctx, "db")
 			},
+			applied: func(t *testing.T, info *credentials.CredentialInfo) {
+				assert.True(t, info.DeletedAt.IsZero(), "the retried undelete is applied")
+				assert.Empty(t, info.Destroyed)
+			},
 		},
 		"destroy": {
+			deleted: true,
 			call: func(lc CredentialLifecycleServicer, ctx context.Context) error {
 				return lc.CredentialDestroyVersions(ctx, "db", 1)
+			},
+			applied: func(t *testing.T, info *credentials.CredentialInfo) {
+				assert.Equal(t, []uint64{1}, info.Destroyed, "the retried destroy is applied")
+				assert.False(t, info.DeletedAt.IsZero(), "the credential stays soft-deleted")
 			},
 		},
 	} {
@@ -858,7 +875,13 @@ func TestCredentialService_TenantLifecycleOwnsMigrationFailure(t *testing.T) {
 			tb, err := f.registry.GetTenant("acme")
 			require.NoError(t, err)
 			b := tb.Barrier()
-			require.NoError(t, b.Put(f.system, "credentials/db", []byte("node-local")))
+			legacy := map[string]string{"credentials/db": "node-local"}
+			if tc.deleted {
+				legacy["credentials/db#meta"] = legacyDeletedMeta
+			}
+			for k, v := range legacy {
+				require.NoError(t, b.Put(f.system, k, []byte(v)))
+			}
 			lc, err := CredentialLifecycle(f.svc)
 			require.NoError(t, err)
 
@@ -867,25 +890,27 @@ func TestCredentialService_TenantLifecycleOwnsMigrationFailure(t *testing.T) {
 			var opErr *credentials.OperationError
 			require.ErrorAs(t, err, &opErr)
 			assert.Equal(t, "migrate", opErr.Op)
-			value, err := b.Get(f.system, "credentials/db")
-			require.NoError(t, err, "the barrier's old record is not migrated")
-			assert.Equal(t, "node-local", string(value))
+			for k, v := range legacy {
+				value, err := b.Get(f.system, k)
+				require.NoError(t, err, "the barrier's old record %s is not migrated", k)
+				assert.Equal(t, v, string(value))
+			}
 			keys, err := acmeKV.List(f.system, "")
 			require.NoError(t, err)
 			assert.Empty(t, keys, "nothing reaches the home store: neither migration nor mutation")
 
+			// The retry is the first call after the fault clears: it must
+			// run the pending migration itself, then apply.
 			acmeKV.fail.Store(false)
-			if tc.applied == nil {
-				return
-			}
-			before, err := lc.CredentialDescribe(f.acme, "db")
-			require.NoError(t, err)
-			assert.True(t, before.DeletedAt.IsZero(), "the failed call left the credential live")
-			assert.Empty(t, before.Metadata, "the failed call set no metadata")
 			require.NoError(t, tc.call(lc, f.acme), "the call succeeds once the fault clears")
-			after, err := lc.CredentialDescribe(f.acme, "db")
+			left, err := b.List(f.system, "credentials/")
 			require.NoError(t, err)
-			tc.applied(t, after)
+			for k := range legacy {
+				assert.NotContains(t, left, k, "the retried call consumed the legacy record")
+			}
+			info, err := lc.CredentialDescribe(f.acme, "db")
+			require.NoError(t, err)
+			tc.applied(t, info)
 		})
 	}
 }
