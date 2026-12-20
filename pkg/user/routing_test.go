@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -82,11 +83,11 @@ func newFakeKVStore() *fakeKVStore { return &fakeKVStore{m: make(map[string][]by
 // deleted is absent rather than an empty value.
 func sharedClaimAndEntry(t *testing.T, ctx context.Context, shared kvstore.KVStore, kind tenant.IdentityKind, id, tenantID string) (claim, entry bool) {
 	t.Helper()
-	claim, err := shared.Exists(ctx, tenant.IdentityIndexKeyspace+"tenant/"+string(kind)+"/"+id)
+	claim, err := shared.Exists(ctx, identityidx.Keyspace+"tenant/"+string(kind)+"/"+id)
 	if err != nil {
 		t.Fatalf("Exists(claim): %v", err)
 	}
-	entry, err = shared.Exists(ctx, tenant.IdentityIndexKeyspace+"by-tenant/"+tenantID+"/"+string(kind)+"/"+id)
+	entry, err = shared.Exists(ctx, identityidx.Keyspace+"by-tenant/"+tenantID+"/"+string(kind)+"/"+id)
 	if err != nil {
 		t.Fatalf("Exists(entry): %v", err)
 	}
