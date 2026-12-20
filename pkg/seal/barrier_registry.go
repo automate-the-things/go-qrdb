@@ -474,6 +474,12 @@ func (r *BarrierRegistry) removeAbortedDestination(ctx context.Context, allocato
 // placement the catalog no longer holds: once one node's teardown released
 // a retired tenant's Assignment, a node that missed the teardown still has
 // its own directory there, and the tombstone's pool is what names it.
+//
+// An empty pool names the pool a pool-name-free registration
+// (RegisterBarrierTenant) reserves a tenant with no Assignment a path on, so
+// a caller learns, writing nothing, whether that registration could resolve
+// its directory, and the error it would fail with (pkg/tenant.UpdateTenant,
+// before it records an isolation change to barrier).
 // Returns ErrPoolNotConfigured when this node has no volume pools.
 func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool, path string) (string, error) {
 	if tenantID == "" {
@@ -483,7 +489,25 @@ func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool,
 	if resolver == nil {
 		return "", ErrPoolNotConfigured
 	}
+	if pool == "" {
+		var err error
+		if pool, err = genericPool(resolver); err != nil {
+			return "", err
+		}
+	}
 	return placementRoot(ctx, resolver, tenantID, pool, path)
+}
+
+// genericPool names the pool ensureGenericPoolAssignment reserves a
+// pool-name-free registration on: the first pool resolver lists, which for
+// *volume.OpenVolumes is this node's lexicographically-first open pool.
+// Returns ErrPoolNotConfigured when the node has none.
+func genericPool(resolver VolumeResolver) (string, error) {
+	pools := resolver.Pools()
+	if len(pools) == 0 {
+		return "", ErrPoolNotConfigured
+	}
+	return pools[0], nil
 }
 
 // placementRoot joins path onto pool's root on this node and refuses any
@@ -844,11 +868,11 @@ func (r *BarrierRegistry) ensureGenericPoolAssignment(ctx context.Context, tenan
 			return err
 		}
 	}
-	pools := resolver.Pools()
-	if len(pools) == 0 {
-		return ErrPoolNotConfigured
+	pool, err := genericPool(resolver)
+	if err != nil {
+		return err
 	}
-	_, err := allocator.Reserve(ctx, tenantID, pools[0], tenantID, 0)
+	_, err = allocator.Reserve(ctx, tenantID, pool, tenantID, 0)
 	return err
 }
 

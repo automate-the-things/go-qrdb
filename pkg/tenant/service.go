@@ -1457,29 +1457,28 @@ func (s *TenantService) barrierPlacementPool(ctx context.Context, id string) (st
 	return assignment.Pool, nil
 }
 
-// barrierPoolProbe is the part of *seal.BarrierRegistry requireBarrierPool
-// reads; a test hands it a fake to make PoolBasePaths fail.
-type barrierPoolProbe interface {
-	HasVolumePool() bool
-	PoolBasePaths(ctx context.Context) ([]string, error)
-}
-
-// requireBarrierPool returns seal.ErrPoolNotConfigured unless the registry can
-// place a new barrier tenant: an allocator and a resolver attached
-// (HasVolumePool) and at least one open pool whose root resolves
-// (PoolBasePaths). A PoolBasePaths error refuses as well, wrapped with
-// seal.ErrPoolNotConfigured and its own cause, so the change is never written
-// on a registry whose pools could not be read.
-func requireBarrierPool(ctx context.Context, p barrierPoolProbe) error {
-	if !p.HasVolumePool() {
+// requireBarrierPool refuses an isolation change of tenant id to barrier
+// unless this node could register the tenant's barrier: it resolves, writing
+// nothing, the directory RegisterBarrierTenant would open, on the pool that
+// registration selects. A tenant with a catalog Assignment keeps it; one with
+// none gets the pool-name-free registration's pool. No allocator, resolver or
+// pool answers seal.ErrPoolNotConfigured; a pool that will not resolve (a
+// locked volume, say) answers that pool's own error, as the registration
+// would, even when another pool on the node is healthy (go-qrdb#2108).
+func (s *TenantService) requireBarrierPool(ctx context.Context, id string) error {
+	if s.registry == nil || !s.registry.HasVolumePool() {
 		return seal.ErrPoolNotConfigured
 	}
-	roots, err := p.PoolBasePaths(ctx)
+	_, err := s.registry.VolumeAllocator().Resolve(ctx, id)
+	var notFound *volume.AssignmentNotFoundError
+	switch {
+	case err == nil:
+		_, err = s.registry.RequireInsideLocalPool(ctx, id)
+	case errors.As(err, &notFound):
+		_, err = s.registry.PlacementDataRoot(ctx, id, "", id)
+	}
 	if err != nil {
-		return fmt.Errorf("%w: list volume pool roots: %w", seal.ErrPoolNotConfigured, err)
-	}
-	if len(roots) == 0 {
-		return seal.ErrPoolNotConfigured
+		return fmt.Errorf("tenant: barrier pool for %s: %w", id, err)
 	}
 	return nil
 }
@@ -1490,21 +1489,15 @@ func requireBarrierPool(ctx context.Context, p barrierPoolProbe) error {
 // to have already verified that the tenant has no data (the REST handler
 // enforces this gate and returns 409 Conflict when data exists).
 //
-// A change to IsolationBarrier on a node whose barrier registry has no
-// volume pool is refused with seal.ErrPoolNotConfigured, nothing written:
-// CreateTenant refuses a barrier tenant there for the same reason, since
-// registering its barrier needs a pool (go-qrdb#2108).
+// A change to IsolationBarrier from another isolation type, on a node whose
+// barrier registry could not place the tenant's barrier, is refused with
+// seal.ErrPoolNotConfigured or the selected pool's own error, nothing
+// written: CreateTenant refuses a barrier tenant there for the same reason
+// (go-qrdb#2108). A patch that keeps barrier is not a change and is not
+// checked.
 func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch TenantPatch) (*TenantInfo, error) {
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
-	}
-	if patch.IsolationType == IsolationBarrier {
-		if s.registry == nil {
-			return nil, seal.ErrPoolNotConfigured
-		}
-		if err := requireBarrierPool(ctx, s.registry); err != nil {
-			return nil, err
-		}
 	}
 
 	if err := validateDescriptive(patch); err != nil {
@@ -1584,6 +1577,11 @@ func (s *TenantService) checkTenantUpdate(ctx context.Context, info *TenantInfo,
 	if patch.IsolationType != "" && patch.IsolationType != info.EffectiveIsolationType() {
 		if err := s.admitIsolated(patch.IsolationType); err != nil {
 			return err
+		}
+		if patch.IsolationType == IsolationBarrier {
+			if err := s.requireBarrierPool(ctx, info.ID); err != nil {
+				return err
+			}
 		}
 	}
 	if err := s.checkIsolationChange(ctx, info, patch); err != nil {

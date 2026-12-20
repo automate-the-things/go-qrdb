@@ -17,10 +17,13 @@ package tenant
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // TestUpdateTenant_Success verifies that non-empty patch fields are applied and
@@ -120,41 +123,155 @@ type noPoolsResolver struct{ seal.VolumeResolver }
 
 func (noPoolsResolver) Pools() []string { return nil }
 
-// TestRequireBarrierPool_RefusesWhenPoolRootsCannotBeRead: a registry with an
-// allocator and a resolver whose PoolBasePaths fails refuses the barrier
-// change with seal.ErrPoolNotConfigured and keeps the cause, never passing on
-// an error; zero roots refuses too, and one root passes.
-func TestRequireBarrierPool_RefusesWhenPoolRootsCannotBeRead(t *testing.T) {
+// TestUpdateTenant_BarrierRefusedWhenSelectedPoolUnavailable proves the
+// barrier change is judged on the pool RegisterBarrierTenant would select,
+// this node's first open pool, with that pool's own error kept: a locked
+// first pool refuses although a second is healthy, and every pool locked
+// refuses with the first's *volume.PoolUnavailableError, never a bare
+// seal.ErrPoolNotConfigured. A healthy first pool admits the change.
+func TestUpdateTenant_BarrierRefusedWhenSelectedPoolUnavailable(t *testing.T) {
+	healthy := t.TempDir()
+	cases := []struct {
+		name     string
+		pools    []string
+		roots    map[string]string
+		wantPool string
+	}{
+		{name: "locked first, healthy second", pools: []string{"a-locked", "b-healthy"}, roots: map[string]string{"b-healthy": healthy}, wantPool: "a-locked"},
+		{name: "every pool locked", pools: []string{"a-locked", "b-locked"}, wantPool: "a-locked"},
+		{name: "healthy first", pools: []string{"a-healthy", "b-locked"}, roots: map[string]string{"a-healthy": healthy}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc := newPoolTestService(t, &scriptedPools{pools: tc.pools, roots: tc.roots})
+			if _, err := svc.CreateTenant(ctx, "t-pool", "Pool", "", testFirstAdmin()); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+
+			_, err := svc.UpdateTenant(ctx, "t-pool", TenantPatch{IsolationType: IsolationBarrier})
+			want := IsolationPrefix
+			if tc.wantPool == "" {
+				if err != nil {
+					t.Fatalf("UpdateTenant(barrier) on a healthy first pool = %v, want nil", err)
+				}
+				want = IsolationBarrier
+			} else {
+				var unavailable *volume.PoolUnavailableError
+				if !errors.As(err, &unavailable) || unavailable.Pool != tc.wantPool {
+					t.Fatalf("UpdateTenant(barrier) = %v, want *volume.PoolUnavailableError for pool %q", err, tc.wantPool)
+				}
+			}
+			got, err := svc.GetTenant(ctx, "t-pool")
+			if err != nil {
+				t.Fatalf("GetTenant: %v", err)
+			}
+			if got.IsolationType != want {
+				t.Errorf("isolation after the update = %q, want %q", got.IsolationType, want)
+			}
+		})
+	}
+}
+
+// TestUpdateTenant_KeptBarrierIsNotChecked proves a patch that keeps a
+// barrier tenant's isolation type is no isolation change: renaming the
+// tenant with isolation_type=barrier retained succeeds on a node that no
+// longer has a volume pool, as docs/multi-tenancy/api.md documents the
+// retained type as a no-op.
+func TestUpdateTenant_KeptBarrierIsNotChecked(t *testing.T) {
 	ctx := context.Background()
-	cause := errors.New("resolver unavailable")
+	pools := &scriptedPools{pools: []string{"a"}, roots: map[string]string{"a": t.TempDir()}}
+	svc := newPoolTestService(t, pools)
+	if _, err := svc.CreateTenant(ctx, "t-kept", "Kept", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := svc.UpdateTenant(ctx, "t-kept", TenantPatch{IsolationType: IsolationBarrier}); err != nil {
+		t.Fatalf("UpdateTenant(barrier) with a healthy pool: %v", err)
+	}
+	pools.set(nil, nil)
 
-	for _, roots := range [][]string{nil, {"/pool"}} {
-		err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true, roots: roots, err: cause})
-		if !errors.Is(err, seal.ErrPoolNotConfigured) || !errors.Is(err, cause) {
-			t.Fatalf("requireBarrierPool with a PoolBasePaths error and roots %v = %v, want seal.ErrPoolNotConfigured wrapping %v", roots, err, cause)
-		}
+	got, err := svc.UpdateTenant(ctx, "t-kept", TenantPatch{Name: "Renamed", IsolationType: IsolationBarrier})
+	if err != nil {
+		t.Fatalf("UpdateTenant(rename, barrier retained) on a node with no pool = %v, want nil", err)
 	}
-	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true}); !errors.Is(err, seal.ErrPoolNotConfigured) {
-		t.Fatalf("requireBarrierPool with no pool root = %v, want seal.ErrPoolNotConfigured", err)
-	}
-	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: false, roots: []string{"/pool"}}); !errors.Is(err, seal.ErrPoolNotConfigured) {
-		t.Fatalf("requireBarrierPool without allocator and resolver = %v, want seal.ErrPoolNotConfigured", err)
-	}
-	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true, roots: []string{"/pool"}}); err != nil {
-		t.Fatalf("requireBarrierPool with one pool root = %v, want nil", err)
+	if got.Name != "Renamed" || got.IsolationType != IsolationBarrier {
+		t.Errorf("after the rename: name %q isolation %q, want %q %q", got.Name, got.IsolationType, "Renamed", IsolationBarrier)
 	}
 }
 
-// fakePoolProbe is a barrierPoolProbe with fixed answers.
-type fakePoolProbe struct {
-	hasPool bool
-	roots   []string
-	err     error
+// TestUpdateTenant_BarrierUnknownTenantNotFound proves an isolation change
+// to barrier for a tenant that does not exist answers ErrTenantNotFound
+// (404), not the pool refusal, on a node with no volume pool.
+func TestUpdateTenant_BarrierUnknownTenantNotFound(t *testing.T) {
+	svc := newPoolTestService(t, noPoolsResolver{})
+
+	_, err := svc.UpdateTenant(context.Background(), "t-ghost", TenantPatch{IsolationType: IsolationBarrier})
+	if !errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("UpdateTenant(barrier) of an unknown tenant = %v, want ErrTenantNotFound", err)
+	}
+	if errors.Is(err, seal.ErrPoolNotConfigured) {
+		t.Fatalf("UpdateTenant(barrier) of an unknown tenant = %v, carries seal.ErrPoolNotConfigured", err)
+	}
 }
 
-func (f fakePoolProbe) HasVolumePool() bool { return f.hasPool }
+// newPoolTestService returns a TenantService over a real seal.BarrierRegistry
+// with a volume catalog allocator and resolver attached.
+func newPoolTestService(t *testing.T, resolver seal.VolumeResolver) *TenantService {
+	t.Helper()
+	ctx := context.Background()
+	allocator, _, _ := sealtest.ShareableVolumeComponents(t)
+	system, err := seal.NewStorageBarrier(testLogger(), seal.NewMemoryBackend(), seal.BarrierConfig{
+		RootKeyPath: "system/root-key",
+	}, testSoftwareStrategy(t))
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	if err := system.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	reg, err := seal.NewBarrierRegistry(testLogger(), system,
+		seal.WithVolumeAllocator(allocator), seal.WithVolumeResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	svc, err := NewTenantService(seal.NewMemoryBackend(), reg, testLogger())
+	if err != nil {
+		t.Fatalf("NewTenantService: %v", err)
+	}
+	svc.SetTenantDataProbe(&fakeDataProbe{})
+	return svc
+}
 
-func (f fakePoolProbe) PoolBasePaths(context.Context) ([]string, error) { return f.roots, f.err }
+// scriptedPools is a seal.VolumeResolver over named pools, listed in the
+// order given: Root answers a pool's root, or a *volume.PoolUnavailableError
+// for a pool with none, as *volume.OpenVolumes answers a locked volume.
+type scriptedPools struct {
+	mu    sync.Mutex
+	pools []string
+	roots map[string]string
+}
+
+func (p *scriptedPools) set(pools []string, roots map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pools, p.roots = pools, roots
+}
+
+func (p *scriptedPools) Pools() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.pools...)
+}
+
+func (p *scriptedPools) Root(_ context.Context, pool string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	root, ok := p.roots[pool]
+	if !ok || !slices.Contains(p.pools, pool) {
+		return "", &volume.PoolUnavailableError{Pool: pool, NodeID: "test-node"}
+	}
+	return root, nil
+}
 
 // TestUpdateTenant_EmptyID returns ErrEmptyTenantID without touching the store.
 func TestUpdateTenant_EmptyID(t *testing.T) {
