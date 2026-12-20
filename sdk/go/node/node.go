@@ -87,7 +87,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +137,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -245,8 +248,10 @@ func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
 // method no module serves (*UnknownMethodError) or a built-in operation
 // (*BuiltinMethodRuleError, which names the permission to rule on instead),
 // and on a method rule while an enabled listener does not yet enforce method
-// rules (*UnenforcedMethodRuleError). The method rules are fixed when the
-// node starts: a RegisterMethod on policies after Start panics.
+// rules (*UnenforcedMethodRuleError, naming the listener) or request
+// authentication is disabled (*UnenforcedMethodRuleError naming no
+// listener). The method rules are fixed when the node's server starts, with
+// authentication on or off: a RegisterMethod on policies after Start panics.
 func WithRateLimitPolicies(policies *ratelimit.Registry) NodeOption {
 	return func(o *nodeOptions) { o.rateLimitPolicies = policies }
 }
@@ -440,6 +445,33 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 	return func(o *nodeOptions) { o.holderActLimiter = l }
 }
 
+// WithNodeAttributeSource installs the composer's source of attested node
+// attributes (go-xkms), which a tenant's selector placement policy matches
+// and its spread keys name (row serving-set-placement). Equivalent to
+// server.WithNodeAttributeSource. Without it every node is refused for a
+// tenant whose policy has a selector: go-qrdb appraises nothing.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
+	return func(o *nodeOptions) { o.nodeAttributeSource = src }
+}
+
+// WithNodeAdmission installs the composer's per-tenant node appraisal
+// (go-xkms): when set it answers for every tenant group, and a tenant whose
+// placement policy requires attestation is served by no node without it.
+// Equivalent to server.WithNodeAdmission.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
+	return func(o *nodeOptions) { o.nodeAdmission = a }
+}
+
 // mergeSeamOptions folds the node-level composition seams into the server
 // options, so the one funnel that reads them (server.ResolveCryptoOptions)
 // sees a single source of truth. Server options the caller passed explicitly
@@ -454,6 +486,8 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
 		server.WithRegistrationGate(n.registrationGate),
 		server.WithHolderActLimiter(n.holderActLimiter),
+		server.WithNodeAttributeSource(n.nodeAttributeSource),
+		server.WithNodeAdmission(n.nodeAdmission),
 		server.WithCertKeyProviderFactory(n.certKeyProviderFactory),
 	}
 	// The cert provider only when the composer set one. These options reach
@@ -618,6 +652,8 @@ type nodeOptions struct {
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	nodeAttributeSource     placementpolicy.NodeAttributeSource
+	nodeAdmission           placementpolicy.NodeAdmission
 	certKeyProviderFactory  cakey.ProviderFactory
 	certProvider            cert.CertProvider
 
@@ -1558,6 +1594,12 @@ type Node struct {
 	// WithRateLimiter from the node constructor to wireClientAndServer.
 	rateLimitPolicies *ratelimit.Registry
 	rateLimiter       ratelimit.Limiter
+	// ownedRateLimiter is the token bucket wireClientAndServer built for the
+	// rate-limit rules when the embedder supplied no WithRateLimiter. The
+	// node owns it: Close stops it, with its reaper goroutine, once the
+	// server that charges it has stopped (#2632). Nil when the embedder's
+	// limiter is used or no rules are declared.
+	ownedRateLimiter *ratelimit.TokenBucketLimiter
 
 	// authMethods is THIS node's permitted-method vocabulary, handed to every
 	// user store BuildServices creates and bound to the node's own auth
@@ -2609,6 +2651,42 @@ func (n *Node) stopTrustPool() {
 	}
 }
 
+// adoptRateLimiter makes bucket the token bucket the node owns and stops the
+// one it owned before, so a re-wired node does not leave the previous
+// bucket's reaper goroutine running; nil only stops the one it owned (Close).
+func (n *Node) adoptRateLimiter(bucket *ratelimit.TokenBucketLimiter) {
+	if prev := n.ownedRateLimiter; prev != nil && prev != bucket {
+		_ = prev.Close()
+	}
+	n.ownedRateLimiter = bucket
+}
+
+// refuseUnauthenticatedMethodRules runs unauthenticatedMethodRuleRefusal over
+// the node's method rules when cfg disables authentication, and is a no-op
+// otherwise (the server the node starts checks them then). Every start path
+// calls it before it opens anything that listens -- the sealed-window
+// listener, the Raft host's transport, the cluster join listener and the
+// multi-protocol server -- so a refused rule leaves no port bound (#2632).
+func (n *Node) refuseUnauthenticatedMethodRules(cfg *qrdbconfig.Config) error {
+	if cfg == nil || cfg.Auth.IsEnabled() {
+		return nil
+	}
+	return unauthenticatedMethodRuleRefusal(n.rateLimitPolicies)
+}
+
+// unauthenticatedMethodRuleRefusal fixes the method rules of a node starting
+// with authentication disabled and refuses the first, in name order: no
+// listener admits a call through the rate limiter then, so no rule would be
+// charged (*ratelimit.UnenforcedMethodRuleError, naming no listener). A nil
+// policies declares none (#2632).
+func unauthenticatedMethodRuleRefusal(policies *ratelimit.Registry) error {
+	rules := policies.FreezeMethods()
+	if len(rules) == 0 {
+		return nil
+	}
+	return &ratelimit.UnenforcedMethodRuleError{Method: slices.Sorted(maps.Keys(rules))[0]}
+}
+
 // completeClusteredBoot finishes wiring the clustered node after the barrier
 // is unsealed: creates the quicraft host, calls BuildServices, and wires the
 // server.
@@ -2697,6 +2775,11 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	// by the boot itself.
 	barrier := n.barrier.Load()
 	barrierRegistry := n.barrierRegistry.Load()
+
+	// Before the Raft host binds its transport (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(pending.cfg); err != nil {
+		return err
+	}
 
 	var encryptor *atrest.Encryptor
 	if barrier != nil {
@@ -3362,6 +3445,9 @@ func (n *Node) Close() error {
 	if srv := n.srv.Swap(nil); srv != nil {
 		srv.Stop()
 	}
+	// The token bucket the node built for its rate-limit rules: no server
+	// charges it any longer, so its reaper goroutine stops with the node.
+	n.adoptRateLimiter(nil)
 	// The node owns the sockets its caller pre-bound across every server
 	// lifetime (a migration rebuilds the server on them), so it — not a
 	// server's Stop — closes them, once no server is left to use them.
@@ -3953,7 +4039,11 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return n, nil
 	}
 
-	// Seal disabled: build the host and services immediately.
+	// Seal disabled: build the host and services immediately, once the
+	// method rules pass: before the Raft host binds its transport (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+		return nil, err
+	}
 	watchHub := watch.NewHub(n.watchHubOpts...)
 	lr := lease.NewLessor(lease.WithClock(n.clock))
 
@@ -4567,6 +4657,15 @@ func attemptAutoUnseal(ctx context.Context, barrier *seal.StorageBarrier, sealCf
 // and multi-protocol server. Used by both standalone and clustered builders
 // after the service graph is ready.
 func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node, cfg *qrdbconfig.Config, callerOpts []server.ServerOption, standalone bool) error {
+	// With authentication disabled no server check reads the method rules,
+	// so the node fixes them here, as the server it starts would with
+	// authentication on, before the cluster join listener or the server
+	// binds anything: a rule registered after Start panics, and one
+	// registered since the node was built sealed is refused rather than
+	// accepted and never charged (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+		return err
+	}
 	// Resolve caller-supplied crypto options once so the same instances back
 	// both the multi-protocol server and the in-process transport.
 	crypto := server.ResolveCryptoOptions(callerOpts...)
@@ -4807,9 +4906,22 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// node's identity recorded as admitted whenever it holds a cluster CA
 	// key (its own Key A, or a WithClusterCAKeyProvider provider), and, with
 	// cluster_join.enabled, the join listener and the join-token verb bound
-	// to one store. Started once for the node's life.
+	// to one store. Started once for the node's life. A join this call
+	// starts is stopped when the boot fails after it (a refused method rule
+	// at srv.Start, say), so its listener does not keep its port for the
+	// life of the process (#2632).
+	joinBefore := n.clusterJoin
 	if err := n.startClusterJoin(ctx, svcNode, cfg, standalone); err != nil {
 		return err
+	}
+	wired := false
+	if cj := n.clusterJoin; cj != nil && cj != joinBefore {
+		defer func() {
+			if !wired {
+				cj.Stop()
+				n.clusterJoin = joinBefore
+			}
+		}()
 	}
 
 	// The node's long-lived watchers (Key B cache eviction, undone tenant
@@ -4873,7 +4985,6 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// below stops it before its caller closes that storage.
 	n.startTrustPoolRefresh(pool)
 	n.trustPool.Store(pool)
-	wired := false
 	defer func() {
 		if !wired {
 			n.stopTrustPool()
@@ -4892,6 +5003,25 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// doc comments for exactly which of a resolver's two failure shapes
 	// still widens Key B and which does not.
 	var issuerVerifier auth.IssuerVerifier = pool
+	// The engine the rate-limit rules run through. With rules and no
+	// WithRateLimiter the node builds the token bucket itself rather than
+	// leaving it to BuildAuthMiddleware, and owns it: a boot refused after
+	// this point (a method rule the MCP listener cannot enforce, say) stops
+	// the bucket's reaper goroutine here, and a node that started hands the
+	// bucket to Close, which stops it after the server (#2632). Either way
+	// the reaper does not outlive the node.
+	rateLimiter := n.rateLimiter
+	if rateLimiter == nil && n.rateLimitPolicies != nil && cfg.Auth.IsEnabled() {
+		bucket := ratelimit.NewTokenBucketLimiter()
+		rateLimiter = bucket
+		defer func() {
+			if !wired {
+				_ = bucket.Close()
+				return
+			}
+			n.adoptRateLimiter(bucket)
+		}()
+	}
 	authMW, err := wiring.BuildAuthMiddleware(wiring.AuthMiddlewareConfig{
 		Enabled:             cfg.Auth.IsEnabled(),
 		Authorizer:          n.authorizer,
@@ -4929,7 +5059,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		MTLSBindingPolicy:     bindingPolicy,
 		PeerAttestation:       n.peerAttestation,
 		RateLimitPolicies:     n.rateLimitPolicies,
-		RateLimiter:           n.rateLimiter,
+		RateLimiter:           rateLimiter,
 		// A principal of a suspended or disabled tenant is refused.
 		TenantStatusReader: svcNode.Tenant,
 		// unix.peer_credentials: a Unix-socket caller's SO_PEERCRED uid/gid
