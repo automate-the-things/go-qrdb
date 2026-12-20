@@ -43,6 +43,27 @@ func TestRefusalError_factorConditionFailed(t *testing.T) {
 	}
 }
 
+// TestErrorResponse_IsRefusal: a body is qrdb's structured refusal only when
+// it carries a Code in qrdb's domain (left out or RefusalDomain); a body with
+// only an error message, or another domain's code, is not.
+func TestErrorResponse_IsRefusal(t *testing.T) {
+	for name, c := range map[string]struct {
+		resp ErrorResponse
+		want bool
+	}{
+		"message only":            {ErrorResponse{Error: "boom"}, false},
+		"metadata without a code": {ErrorResponse{Error: "boom", Metadata: map[string]string{"k": "v"}}, false},
+		"qrdb domain, no code":    {ErrorResponse{Error: "boom", Domain: RefusalDomain}, false},
+		"code, no domain":         {ErrorResponse{Error: "x", Code: ReasonEmbeddedOnly}, true},
+		"code, qrdb domain":       {ErrorResponse{Error: "x", Code: ReasonEmbeddedOnly, Domain: RefusalDomain}, true},
+		"code, foreign domain":    {ErrorResponse{Error: "x", Code: ReasonEmbeddedOnly, Domain: "example.com"}, false},
+	} {
+		if got := c.resp.IsRefusal(); got != c.want {
+			t.Errorf("%s: IsRefusal() = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestRefusalError_unknownReasonIsNil(t *testing.T) {
 	for _, reason := range []string{"", "NOT_A_REPLICA", "NOT_LEADER", "SOMETHING_NEWER"} {
 		if err := RefusalError(reason, map[string]string{"k": "v"}); err != nil {

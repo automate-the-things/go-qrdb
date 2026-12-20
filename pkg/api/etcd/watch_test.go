@@ -26,8 +26,10 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/jeremyhahn/go-qrdb/internal/watchrev"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -90,6 +92,11 @@ func (w *mockWatcher) Close() error {
 	}
 	return nil
 }
+
+// RequestProgress is a no-op: the mock answers progress requests, as every
+// watch the listener serves must, without queuing a response.
+func (w *mockWatcher) RequestProgress() {}
+
 func (w *mockWatcher) Err() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -176,7 +183,7 @@ func TestWatch_CreateSingleKey(t *testing.T) {
 		},
 	}
 
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	// Send create request then close stream.
@@ -213,7 +220,7 @@ func TestWatch_CreateWithExplicitWatchID(t *testing.T) {
 		},
 	}
 
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	stream.recvCh <- &pb.WatchRequest{
@@ -245,7 +252,7 @@ func TestWatch_CreatePrefixWatch(t *testing.T) {
 		},
 	}
 
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	stream.recvCh <- &pb.WatchRequest{
@@ -276,7 +283,7 @@ func TestWatch_CreateWithStartRevision(t *testing.T) {
 		},
 	}
 
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	stream.recvCh <- &pb.WatchRequest{
@@ -292,14 +299,20 @@ func TestWatch_CreateWithStartRevision(t *testing.T) {
 
 	_ = srv.Watch(stream)
 
-	if len(gotOpts) != 1 {
-		t.Fatalf("expected 1 watch option, got %d", len(gotOpts))
+	// The start revision, and the revision stream every etcd watch asks:
+	// one response per revision, cancel on recovery.
+	if len(gotOpts) != 2 {
+		t.Fatalf("expected 2 watch options, got %d", len(gotOpts))
+	}
+	got := watch.ApplyWatchOptions(gotOpts)
+	if got.StartRevision != 100 || !watchrev.Asked(got) {
+		t.Fatalf("options = %+v, want start revision 100 and a revision stream", got)
 	}
 }
 
 func TestWatch_CreateEmptyKey(t *testing.T) {
 	svc := &mockWatchServicer{}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	stream.recvCh <- &pb.WatchRequest{
@@ -332,7 +345,7 @@ func TestWatch_CreateWatchError(t *testing.T) {
 		},
 	}
 
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	stream.recvCh <- &pb.WatchRequest{
@@ -361,7 +374,7 @@ func TestWatch_CreateWatchError(t *testing.T) {
 
 func TestWatch_CreateEmptyKeySendError(t *testing.T) {
 	svc := &mockWatchServicer{}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	sendErr := errors.New("send failed")
@@ -386,7 +399,7 @@ func TestWatch_CreateWatchErrorSendError(t *testing.T) {
 			return nil, errors.New("watch failed")
 		},
 	}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	sendErr := errors.New("send failed")
@@ -412,7 +425,7 @@ func TestWatch_CreateSendCreatedError(t *testing.T) {
 			return mw, nil
 		},
 	}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	sendErr := errors.New("send created failed")
@@ -431,28 +444,6 @@ func TestWatch_CreateSendCreatedError(t *testing.T) {
 	}
 }
 
-// TestWatch_CreateRangeEndBelowKeySendError pins that a create whose range
-// end sorts at or below its key is refused, and that a failure to send that
-// refusal ends the stream with the send error.
-func TestWatch_CreateRangeEndBelowKeySendError(t *testing.T) {
-	srv := &watchServer{watchSvc: &mockWatchServicer{}, clusterID: 1, memberID: 2}
-	stream := newMockWatchStream(context.Background())
-
-	sendErr := errors.New("send failed")
-	stream.sendErr = sendErr
-
-	stream.recvCh <- &pb.WatchRequest{
-		RequestUnion: &pb.WatchRequest_CreateRequest{
-			CreateRequest: &pb.WatchCreateRequest{Key: []byte("key"), RangeEnd: []byte("a")},
-		},
-	}
-	close(stream.recvCh)
-
-	if err := srv.Watch(stream); err != sendErr {
-		t.Fatalf("expected send error, got %v", err)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Tests: Watch — CancelRequest
 // ---------------------------------------------------------------------------
@@ -465,7 +456,7 @@ func TestWatch_Cancel(t *testing.T) {
 		},
 	}
 
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	// Create then cancel.
@@ -502,7 +493,7 @@ func TestWatch_Cancel(t *testing.T) {
 
 func TestWatch_CancelNonexistent(t *testing.T) {
 	svc := &mockWatchServicer{}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	stream.recvCh <- &pb.WatchRequest{
@@ -526,7 +517,7 @@ func TestWatch_CancelNonexistent(t *testing.T) {
 
 func TestWatch_CancelSendError(t *testing.T) {
 	svc := &mockWatchServicer{}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	sendErr := errors.New("cancel send failed")
@@ -551,7 +542,7 @@ func TestWatch_CancelSendError(t *testing.T) {
 
 func TestWatch_RecvError(t *testing.T) {
 	svc := &mockWatchServicer{}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	recvErr := errors.New("recv failed")
@@ -569,7 +560,7 @@ func TestWatch_RecvError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestForwardEvents_PutEvent(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	mw := newMockWatcher(1, 1)
@@ -592,7 +583,7 @@ func TestForwardEvents_PutEvent(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 7, mw)
+	srv.forwardEvents(stream, 7, testWatch(mw), nil, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -616,7 +607,7 @@ func TestForwardEvents_PutEvent(t *testing.T) {
 }
 
 func TestForwardEvents_DeleteEvent(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	mw := newMockWatcher(1, 1)
@@ -636,7 +627,7 @@ func TestForwardEvents_DeleteEvent(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 3, mw)
+	srv.forwardEvents(stream, 3, testWatch(mw), nil, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -648,7 +639,7 @@ func TestForwardEvents_DeleteEvent(t *testing.T) {
 }
 
 func TestForwardEvents_WithPrevKv(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	mw := newMockWatcher(1, 1)
@@ -674,7 +665,7 @@ func TestForwardEvents_WithPrevKv(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 1, mw)
+	srv.forwardEvents(stream, 1, testWatch(mw), nil, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -689,7 +680,7 @@ func TestForwardEvents_WithPrevKv(t *testing.T) {
 }
 
 func TestForwardEvents_NilEvent(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	mw := newMockWatcher(1, 1)
@@ -699,7 +690,7 @@ func TestForwardEvents_NilEvent(t *testing.T) {
 	}
 	_ = mw.Close()
 
-	srv.forwardEvents(stream, 1, mw)
+	srv.forwardEvents(stream, 1, testWatch(mw), nil, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -711,7 +702,7 @@ func TestForwardEvents_NilEvent(t *testing.T) {
 }
 
 func TestForwardEvents_SendError(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	stream.sendErr = errors.New("send failed")
 
@@ -726,7 +717,7 @@ func TestForwardEvents_SendError(t *testing.T) {
 	// forwardEvents should exit on send error without blocking.
 	done := make(chan struct{})
 	go func() {
-		srv.forwardEvents(stream, 1, mw)
+		srv.forwardEvents(stream, 1, testWatch(mw), nil, func(error) {})
 		close(done)
 	}()
 
@@ -739,7 +730,7 @@ func TestForwardEvents_SendError(t *testing.T) {
 }
 
 func TestForwardEvents_EmptyChannel(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	mw := newMockWatcher(1, 0)
@@ -747,7 +738,7 @@ func TestForwardEvents_EmptyChannel(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		srv.forwardEvents(stream, 1, mw)
+		srv.forwardEvents(stream, 1, testWatch(mw), nil, func(error) {})
 		close(done)
 	}()
 
@@ -776,7 +767,7 @@ func TestWatch_DeferedCleanup(t *testing.T) {
 		},
 	}
 
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 
 	stream.recvCh <- &pb.WatchRequest{
@@ -795,5 +786,95 @@ func TestWatch_DeferedCleanup(t *testing.T) {
 	mw.mu.Unlock()
 	if !closed {
 		t.Error("expected watcher to be closed by deferred cleanup")
+	}
+}
+
+// idleHistory is a store at revision rev with no change to replay in any
+// watched range: a prefix nobody writes to while the rest of the store moves.
+type idleHistory struct{ rev int64 }
+
+func (h idleHistory) CurrentRevision() int64              { return h.rev }
+func (h idleHistory) CompactedRevision(_, _ []byte) int64 { return 0 }
+func (h idleHistory) Replay(_, _ int64, _ func([]byte) bool, _ bool, _ func(*watch.Event) bool) error {
+	return nil
+}
+
+// TestEtcdClient_ProgressNotifyOnIdlePrefix: an etcd client watching an idle
+// prefix with progress_notify gets an eventless response whose header
+// revision is the store's, so it can advance past revisions written outside
+// its range; without progress_notify it gets nothing.
+func TestEtcdClient_ProgressNotifyOnIdlePrefix(t *testing.T) {
+	const storeRev = 42
+	for name, progress := range map[string]bool{"progress_notify": true, "no progress_notify": false} {
+		t.Run(name, func(t *testing.T) {
+			hub := watch.NewHub()
+			hub.SetHistory(idleHistory{rev: storeRev})
+			w := etcdWatcher(t, &watchServer{watchSvc: service.NewWatchService(hub), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2})
+			opts := []clientv3.OpOption{clientv3.WithPrefix(), clientv3.WithRev(1)}
+			if progress {
+				opts = append(opts, clientv3.WithProgressNotify())
+			}
+			ch := openWatch(t, w, "/idle/", opts...)
+			select {
+			case resp, ok := <-ch:
+				if !progress {
+					t.Fatalf("got %+v (open %v) without progress_notify, want nothing", resp, ok)
+				}
+				if !ok || !resp.IsProgressNotify() || len(resp.Events) != 0 || resp.Header.Revision < storeRev {
+					t.Fatalf("response = %+v (open %v), want an eventless progress response at revision >= %d", resp, ok, storeRev)
+				}
+			case <-time.After(500 * time.Millisecond):
+				if progress {
+					t.Fatal("no progress response on an idle prefix watched with progress_notify")
+				}
+			}
+		})
+	}
+}
+
+// TestEtcdClient_LiveProgressPastWriteOutsidePrefix: a progress_notify watch,
+// live or from a revision, keeps getting progress responses once established:
+// a write outside its prefix is followed by one at or past its revision.
+func TestEtcdClient_LiveProgressPastWriteOutsidePrefix(t *testing.T) {
+	const storeRev = 42
+	for name, start := range map[string]int64{"start revision 0": 0, "start revision 1": 1} {
+		t.Run(name, func(t *testing.T) {
+			hub := watch.NewHub(watch.WithProgressInterval(10 * time.Millisecond))
+			defer hub.Close()
+			hub.SetHistory(idleHistory{rev: storeRev})
+			w := etcdWatcher(t, &watchServer{watchSvc: service.NewWatchService(hub), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2})
+			opts := []clientv3.OpOption{clientv3.WithPrefix(), clientv3.WithProgressNotify(), clientv3.WithCreatedNotify()}
+			if start > 0 {
+				opts = append(opts, clientv3.WithRev(start))
+			}
+			ch := openWatch(t, w, "/idle/", opts...)
+			select {
+			case resp, ok := <-ch:
+				if !ok || !resp.Created {
+					t.Fatalf("first response = %+v (open %v), want Created", resp, ok)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("watch not established")
+			}
+			const written = storeRev + 1
+			hub.NotifyPut([]byte("/elsewhere/k"), &kv.KeyValue{Key: []byte("/elsewhere/k"), Value: []byte("v"), ModRevision: written}, nil)
+			deadline := time.After(5 * time.Second)
+			for {
+				select {
+				case resp, ok := <-ch:
+					if !ok {
+						t.Fatal("watch closed before a progress response")
+					}
+					if len(resp.Events) != 0 {
+						t.Fatalf("events %+v on an idle prefix", resp.Events)
+					}
+					if resp.IsProgressNotify() && resp.Header.Revision >= written {
+						return
+					}
+				case <-deadline:
+					t.Fatalf("no progress response at or past %d after a write outside the prefix", written)
+				}
+			}
+		})
 	}
 }

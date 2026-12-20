@@ -138,6 +138,21 @@ type ConfigProcessor = secret.ConfigProcessor
 // ProcessResult summarises the outcome of a ConfigProcessor.Process walk.
 type ProcessResult = secret.ProcessResult
 
+// ReferenceOutcome reports, in ProcessResult.Outcomes, what Process did with
+// the secret reference held by one field: its path, its state and, when it
+// failed, that field's error. It never carries a resolved value.
+type ReferenceOutcome = secret.ReferenceOutcome
+
+// ReferenceState is what became of one secret reference during a walk.
+type ReferenceState = secret.ReferenceState
+
+// The states a ReferenceOutcome can report.
+const (
+	ReferenceResolved = secret.ReferenceResolved
+	ReferenceFailed   = secret.ReferenceFailed
+	ReferenceSkipped  = secret.ReferenceSkipped
+)
+
 // ProcessorOption is a functional option for ConfigProcessor.
 type ProcessorOption = secret.ProcessorOption
 

@@ -272,6 +272,13 @@ type listTenantsResponse struct {
 // Tenant handlers
 // ---------------------------------------------------------------------------
 
+// tenantCreateWriteBound is how long past its arrival a tenant create may
+// take to answer: the service's onboarding deadline
+// (service.DefaultTenantOnboardingTimeout; qrdbd does not override it), the
+// 5 s on which the service settles the onboarding's audit outcome after it,
+// and 5 s to write the answer, as tenantBarrierInitBound leaves.
+const tenantCreateWriteBound = service.DefaultTenantOnboardingTimeout + 10*time.Second
+
 // handleCreateTenant handles POST /v1/tenants -- creates a new tenant.
 func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	if s.tenantSvc == nil {
@@ -291,7 +298,10 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Onboarding is bounded by the service's own deadline, the same on every
-	// transport.
+	// transport, which is longer than the server's WriteTimeout: the
+	// handler's write deadline is moved past it so a slow onboarding is
+	// answered (503, undone) rather than reset.
+	extendWriteDeadline(w, r, tenantCreateWriteBound)
 	result, err := s.tenantOnboarding.OnboardTenant(r.Context(), &service.OnboardTenantRequest{
 		ID:                req.ID,
 		Name:              req.Name,

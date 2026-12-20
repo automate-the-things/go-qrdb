@@ -225,6 +225,25 @@ type Server struct {
 	routeOwners       map[string]string
 	registeringModule string
 
+	// derivedRoutes are the REST routes derived from modules' gRPC
+	// registrations (registerModuleRPCRoutes), checked once every built-in
+	// has registered by assertNoDerivedRouteOverlaps. Construction-time only.
+	derivedRoutes []derivedModuleRoute
+
+	// directRouteKeys are the RESTRouteKeys (method, or apimodule.AnyMethod,
+	// and pattern) of the routes modules registered straight on the router.
+	// The default-deny assertion holds each to exact permission coverage:
+	// the trailing-slash leniency it grants mounted patterns would let a
+	// direct "/a/" pass on a protected "/a" it is a different route from.
+	// Construction-time only.
+	directRouteKeys map[string]struct{}
+
+	// directRouteClaims are those routes as claimed, methods upper-cased
+	// (canonicalRouteMethod). The default-deny assertion checks each one's
+	// exact coverage itself, not only as chi.Walk reports it. Construction-
+	// time only.
+	directRouteClaims []apimodule.RouteClaim
+
 	// router is the top-level chi router carrying every route natively:
 	// capability-module routes (ServiceModule.RegisterHTTP) are registered
 	// first, then qrdb's own built-in routes. NotFound falls through to the
@@ -274,6 +293,7 @@ type Server struct {
 	clusterJoinAdvertiser clusterenroll.FeatureAdvertiser
 
 	webUI       http.Handler      // optional embedded web UI file server
+	webUIPublic bool              // WithPublicWebUIBootstrap: the web UI's page and assets load without a credential
 	auditLogger audit.AuditLogger // optional compliance-grade audit logger
 
 	// replicatedAudit is the cluster-wide, per-tenant-opt-in replicated audit
@@ -1007,8 +1027,28 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 // WithWebUI attaches an http.Handler that serves embedded web UI static
 // files. When set, any request that does not match an API route is forwarded
 // to this handler. The handler should serve index.html for SPA fallback.
+//
+// The fallback sits behind authentication like any other request: a caller
+// without a credential gets 401. Only WithPublicWebUIBootstrap makes the
+// page and its assets public, and only for the handler set before it:
+// options apply in order, and WithWebUI clears an earlier
+// WithPublicWebUIBootstrap, so a handler that replaces the bundled one stays
+// behind authentication.
 func WithWebUI(h http.Handler) ServerOption {
-	return func(s *Server) { s.webUI = h }
+	return func(s *Server) {
+		s.webUI = h
+		s.webUIPublic = false
+	}
+}
+
+// WithPublicWebUIBootstrap makes the web UI's page ("/", "/index.html"), icon
+// and bundle assets ("/assets/*") public routes for GET and HEAD, so a browser
+// without a credential loads the app and reaches invitation redemption from
+// it. It is for the bundled web UI only (qrdbd), whose files are static and
+// identical for every caller; a custom WithWebUI handler stays behind
+// authentication. It has no effect without WithWebUI.
+func WithPublicWebUIBootstrap() ServerOption {
+	return func(s *Server) { s.webUIPublic = true }
 }
 
 // WithAuditLogger attaches a compliance-grade AuditLogger to the REST server.
@@ -1275,17 +1315,51 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 			}
 		}
 		s.registeringModule = m.Name()
-		reg := apimodule.NewHTTPRegistrar(r, routeFn, s.public, optionalFn)
+		// A module's unary RegisterGRPC methods are served over REST from that
+		// registration (module-rest-derivation, #2355), each binding on its
+		// own: a route the module registers itself on the same HTTP method
+		// and pattern takes precedence over that binding alone.
+		own := &moduleOwnRoutes{}
+		countedRoute := func(method, pattern string, perm permission.Permission, h http.HandlerFunc) {
+			own.add(method, pattern)
+			routeFn(method, pattern, perm, h)
+		}
+		countedPublic := func(method, pattern string, h http.HandlerFunc) {
+			own.add(method, pattern)
+			s.public(method, pattern, h)
+		}
+		countedOptional := func(method, pattern string, h http.HandlerFunc) {
+			own.add(method, pattern)
+			optionalFn(method, pattern, h)
+		}
+		reg := apimodule.NewHTTPRegistrar(r, countedRoute, countedPublic, countedOptional)
 		m.RegisterHTTP(reg)
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
-		directRoutes[m.Name()] = reg.DirectRoutes()
+		// A claim records the method as the module spelled it; chi routes
+		// and walks it upper-cased, so every check below uses that spelling.
+		claims := reg.DirectRoutes()
+		for i := range claims {
+			claims[i].Method = canonicalRouteMethod(claims[i].Method)
+		}
+		directRoutes[m.Name()] = claims
+		for _, claim := range claims {
+			own.add(claim.Method, claim.Pattern)
+			if s.directRouteKeys == nil {
+				s.directRouteKeys = make(map[string]struct{})
+			}
+			s.directRouteKeys[authmw.RESTRouteKey(claim.Method, claim.Pattern)] = struct{}{}
+			s.directRouteClaims = append(s.directRouteClaims, claim)
+		}
+		s.registerModuleRPCRoutes(m, routeFn, own)
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
+	s.registerWebUIBootstrap()
 	s.registerWebTransport()
 	s.assertNoDirectRouteCollisions(directRoutes)
+	s.assertNoDerivedRouteOverlaps()
 
 	// Requests matching no route fall through to the embedded web UI when
 	// configured (SPA fallback), otherwise 404.
@@ -1879,6 +1953,57 @@ func (s *Server) routeIf(enabled bool, method, pattern string, perm permission.P
 	s.recordStaticRoute(method, pattern, h)
 }
 
+// registerWebUIBootstrap registers the GET and HEAD routes that load the
+// embedded web UI -- its page and the bundle's hashed assets -- as public
+// routes, when a web UI is configured with WithPublicWebUIBootstrap (the
+// bundled UI). They are public so a browser without a client certificate or
+// session can load the app and reach invitation redemption (the no-login
+// verb) from it; every API route still authenticates. A public route skips
+// authentication entirely, so a request that does present a credential is
+// served anonymous here: the files are static and identical for every
+// caller, and the app's API calls authenticate on their own routes. Each
+// path is spelled as a literal so test/buildgates' public-surface gate sees
+// and reviews it. Without the opt-in none of them is registered: a custom
+// WithWebUI handler is reached only through the authenticated not-found
+// fallback, and without a web UI "/" stays an authenticated 404. A route a
+// capability module already registered stays the module's.
+func (s *Server) registerWebUIBootstrap() {
+	if s.webUI == nil || !s.webUIPublic {
+		return
+	}
+	if s.webUIRouteFree(http.MethodGet, "/") {
+		s.public(http.MethodGet, "/", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/") {
+		s.public(http.MethodHead, "/", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/index.html") {
+		s.public(http.MethodGet, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/index.html") {
+		s.public(http.MethodHead, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/favicon.ico") {
+		s.public(http.MethodGet, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/favicon.ico") {
+		s.public(http.MethodHead, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/assets/*") {
+		s.public(http.MethodGet, "/assets/*", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/assets/*") {
+		s.public(http.MethodHead, "/assets/*", s.webUI.ServeHTTP)
+	}
+}
+
+// webUIRouteFree reports whether no route is registered yet for method and
+// pattern.
+func (s *Server) webUIRouteFree(method, pattern string) bool {
+	_, taken := s.routeOwners[authmw.RESTRouteKey(method, pattern)]
+	return !taken
+}
+
 // public registers a route that is reachable WITHOUT authentication. The
 // route must also be on RESTMiddleware's pre-authentication exact-path
 // allowlist; the registry marker makes the exemption explicit for the
@@ -1975,12 +2100,42 @@ func (s *Server) claimRoute(method, pattern string) {
 	key := authmw.RESTRouteKey(method, pattern)
 	claimant := s.routeClaimant()
 	if holder, taken := s.routeOwners[key]; taken {
-		panic(&RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder})
+		collision := &RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder}
+		if d, derived := s.derivedRouteAt(key); derived {
+			// A derived route answers for its method and template, as the
+			// overlap check does: the construction error names both.
+			panic(&ModuleHTTPRuleError{FullMethod: d.binding.FullMethod, Template: d.binding.Template,
+				Reason: fmt.Sprintf("module %s's route %s %s is exactly a route of %s: %v",
+					d.module, d.binding.HTTPMethod, d.binding.Pattern, otherRouteParty(d.module, claimant, holder), collision)})
+		}
+		panic(collision)
 	}
 	s.routeOwners[key] = claimant
 	if s.registeringModule != "" {
 		s.routePerms.RegisterModulePrefix(moduleRoutePrefix(pattern))
 	}
+}
+
+// derivedRouteAt reports the most recently derived module route whose route
+// key is key: the claimant, when a derived route is being claimed, else the
+// derived route that holds it.
+func (s *Server) derivedRouteAt(key string) (derivedModuleRoute, bool) {
+	for i := len(s.derivedRoutes) - 1; i >= 0; i-- {
+		d := s.derivedRoutes[i]
+		if authmw.RESTRouteKey(d.binding.HTTPMethod, d.binding.Pattern) == key {
+			return d, true
+		}
+	}
+	return derivedModuleRoute{}, false
+}
+
+// otherRouteParty names the side of a route collision that is not the
+// derived route's module: the built-in surface or another module.
+func otherRouteParty(module, claimant, holder string) string {
+	if claimant == "module "+module {
+		return holder
+	}
+	return claimant
 }
 
 // moduleRoutePrefix is the subtree a module route claims: the static segments
@@ -2104,7 +2259,31 @@ func (s *Server) allowedMethods(path string) string {
 // invariant enforced at construction time.
 func (s *Server) assertRoutesAuthorized() {
 	var missing []string
+	seen := make(map[string]struct{})
+	miss := func(route string) {
+		if _, dup := seen[route]; !dup {
+			seen[route] = struct{}{}
+			missing = append(missing, route)
+		}
+	}
+	// A module's direct claims are held to exact coverage as claimed, so a
+	// claim the walk below would not match to its key still has to be
+	// covered. A claim on every method is checked per method by the walk.
+	for _, claim := range s.directRouteClaims {
+		if claim.Method != apimodule.AnyMethod && !s.routePerms.Covered(claim.Method, claim.Pattern) {
+			miss(claim.Method + " " + claim.Pattern)
+		}
+	}
 	_ = chi.Walk(s.router, func(method, routePattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		// A route a module registered straight on the router is a pattern
+		// as registered, never a mount, so only its exact pattern's
+		// coverage counts: "/a/" and "/a" are different routes to chi.
+		if s.isDirectRoute(method, routePattern) {
+			if !s.routePerms.Covered(method, routePattern) {
+				miss(method + " " + routePattern)
+			}
+			return nil
+		}
 		// chi.Walk emits mounted patterns with a trailing slash; a route may
 		// be registered either with or without one, so accept both forms.
 		trimmed := routePattern
@@ -2112,7 +2291,7 @@ func (s *Server) assertRoutesAuthorized() {
 			trimmed = strings.TrimSuffix(trimmed, "/")
 		}
 		if !s.routePerms.Covered(method, routePattern) && !s.routePerms.Covered(method, trimmed) {
-			missing = append(missing, method+" "+trimmed)
+			miss(method + " " + trimmed)
 		}
 		return nil
 	})
@@ -2122,6 +2301,16 @@ func (s *Server) assertRoutesAuthorized() {
 			"rest: DEFAULT-DENY startup assertion failed: %d route(s) registered without a permission or explicit public/authenticated marker: %s",
 			len(missing), strings.Join(missing, ", ")))
 	}
+}
+
+// isDirectRoute reports whether a module registered method and pattern
+// straight on the router, on that method or on every method.
+func (s *Server) isDirectRoute(method, pattern string) bool {
+	if _, ok := s.directRouteKeys[authmw.RESTRouteKey(method, pattern)]; ok {
+		return true
+	}
+	_, ok := s.directRouteKeys[authmw.RESTRouteKey(apimodule.AnyMethod, pattern)]
+	return ok
 }
 
 // registerRoutes registers every built-in route natively on the chi router,
@@ -2155,6 +2344,7 @@ func (s *Server) registerRoutes() {
 	s.routeIf(adminOn, http.MethodGet, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleGetNodeCompaction)
 	s.routeIf(adminOn, http.MethodPut, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleSetNodeCompaction)
 	s.routeIf(adminOn, http.MethodGet, "/admin/state-hashes", permission.AdminStateHash, s.handleGetStateHashes)
+	s.routeIf(adminOn, http.MethodPost, "/admin/features/withdraw", permission.AdminFeatureWithdraw, s.handleWithdrawFeature)
 
 	// Admin per-shard path-param routes (always attached; the handler
 	// nil-checks the admin service).
@@ -2768,6 +2958,11 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions", permission.CredentialsListVersions, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions/{version}", permission.CredentialsRetrieveVersion, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/value", permission.CredentialsRetrieve, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/soft-delete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/undelete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/destroy", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPut, "/v1/credentials/{name}/metadata", permission.CredentialsStore, s.handleCredentialByPath)
+	s.route(http.MethodGet, "/v1/credentials/{name}/describe", permission.CredentialsListVersions, s.handleCredentialByPath)
 
 	// Tenant DEK keyring routes. Every route acts on the caller's own tenant.
 	dekOn := s.dekSvc != nil

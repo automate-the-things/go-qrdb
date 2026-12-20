@@ -285,6 +285,84 @@ func TestTxn_DuplicateKeysInABranchAreRefused(t *testing.T) {
 	}
 }
 
+// TestTxn_DuplicateKeysAcrossNestedTxnsAreRefused pins that the duplicate
+// key check reaches into nested transactions, as etcd's interval check does:
+// a nested branch writes at the outer branch's revision, so a key it puts
+// that the outer branch, or another nested transaction, also writes is
+// refused before anything is proposed, and nothing is stored. The success
+// and failure branches of one nested transaction may write the same key:
+// only one of them runs.
+func TestTxn_DuplicateKeysAcrossNestedTxnsAreRefused(t *testing.T) {
+	s := newTxnStack(t)
+	put := func(k string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte(k), Value: []byte("v")}}}
+	}
+	del := func(k, end string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte(k), RangeEnd: []byte(end)}}}
+	}
+	nested := func(success ...*pb.RequestOp) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Success: success}}}
+	}
+	both := func(success, failure *pb.RequestOp) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{
+			Success: []*pb.RequestOp{success}, Failure: []*pb.RequestOp{failure}}}}
+	}
+	onlyFailure := func(failure ...*pb.RequestOp) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Failure: failure}}}
+	}
+	for name, ops := range map[string][]*pb.RequestOp{
+		"outer put, nested success put":     {put("k"), nested(put("k"))},
+		"nested success put, outer put":     {nested(put("k")), put("k")},
+		"outer put, nested failure put":     {put("k"), onlyFailure(put("k"))},
+		"outer delete, nested put":          {del("a", "z"), nested(put("k"))},
+		"outer put, nested delete":          {put("k"), nested(del("a", "z"))},
+		"two nested txns put one key":       {nested(put("k")), nested(put("k"))},
+		"nested put, later nested delete":   {nested(put("k")), onlyFailure(del("k", ""))},
+		"outer put, doubly nested put":      {put("k"), nested(nested(put("k")))},
+		"outer all keys, nested put":        {del("\x00", "\x00"), nested(put("k"))},
+		"nested put, outer open-end delete": {nested(put("k")), del("a", "\x00")},
+	} {
+		for _, req := range []*pb.TxnRequest{{Success: ops}, {Failure: ops}} {
+			if _, err := s.kv.Txn(context.Background(), req); !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) {
+				t.Errorf("%s: Txn err = %v, want ErrGRPCDuplicateKey", name, err)
+			}
+		}
+	}
+	if got := s.get(t, "k"); len(got.Kvs) != 0 {
+		t.Fatalf("a refused txn stored k = %q", got.Kvs[0].Value)
+	}
+	// One nested transaction's branches are exclusive: both may put k, and
+	// the outer branch may write other keys.
+	resp, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		put("j"),
+		both(put("k"), put("k")),
+		{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{
+			Compare: []*pb.Compare{versionCmp("absent", pb.Compare_GREATER, 0)},
+			Success: []*pb.RequestOp{del("k", "")},
+			Failure: []*pb.RequestOp{put("m")},
+		}}},
+	}})
+	if err == nil {
+		t.Fatalf("a nested delete of a key another nested txn puts: err = nil, want ErrGRPCDuplicateKey (resp %v)", resp)
+	}
+	resp, err = s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		put("j"),
+		both(put("k"), put("k")),
+		both(put("m"), del("n", "")),
+	}})
+	if err != nil {
+		t.Fatalf("exclusive nested branches writing one key: %v", err)
+	}
+	if !resp.Succeeded {
+		t.Fatalf("Succeeded = false, want true")
+	}
+	for _, k := range []string{"j", "k", "m"} {
+		if got := s.get(t, k); len(got.Kvs) != 1 {
+			t.Fatalf("%s: %d kvs, want 1", k, len(got.Kvs))
+		}
+	}
+}
+
 // TestTxn_SQLiteKeysAreNotWritten: a Txn put of a SQLite database's key is
 // refused, as GuardedMVCC refuses a plain put, and a delete range spanning
 // the SQLite keyspace removes the keys around it and leaves the SQLite keys.
@@ -662,7 +740,13 @@ func TestTxn_FailureBranchRuns(t *testing.T) {
 
 func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
 	s := newTxnStack(t)
-	reqs := map[string]*pb.TxnRequest{}
+	reqs := map[string]*pb.TxnRequest{
+		"range at a past revision": {Success: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("a"), Revision: 1})}},
+		"put with ignore_value": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
+			RequestPut: &pb.PutRequest{Key: []byte("a"), IgnoreValue: true}}}}},
+		"put with ignore_lease": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
+			RequestPut: &pb.PutRequest{Key: []byte("a"), Value: []byte("v"), IgnoreLease: true}}}}},
+	}
 	for name, req := range reqs {
 		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {
 			t.Errorf("%s: err = %v, want Unimplemented", name, err)

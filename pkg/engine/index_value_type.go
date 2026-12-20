@@ -39,3 +39,38 @@ func IndexCreateValueType(opts protocol.IndexCreateOptions) index.IndexValueType
 	}
 	return index.IndexValueTypeString
 }
+
+// IndexCreateTextEncoding returns the text entry encoding an index create
+// command asks for: index.TextEncodingVersion when the command carries the
+// key-order flag (protocol.IndexCreateOptions.KeyOrder), 0 -- the raw value,
+// what every create before the flag built -- otherwise.
+func IndexCreateTextEncoding(opts protocol.IndexCreateOptions) int {
+	if opts.KeyOrder {
+		return index.TextEncodingVersion
+	}
+	return 0
+}
+
+// indexDefinition is an index that reports the definition it was built from
+// (index.StoragePebbleIndex).
+type indexDefinition interface {
+	Config() index.IndexConfig
+}
+
+// hasDefinition reports whether existing reports the definition it was built
+// from; an encoding-only rebuild keeps that definition, so an index that does
+// not report one is never rebuilt by that path
+// (indexdef.TextEncodingUpgrade).
+func hasDefinition(existing index.Index) bool {
+	_, ok := existing.(indexDefinition)
+	return ok
+}
+
+// definitionOf returns the definition existing was built from, the zero
+// config when it does not report one (hasDefinition).
+func definitionOf(existing index.Index) index.IndexConfig {
+	if def, ok := existing.(indexDefinition); ok {
+		return def.Config()
+	}
+	return index.IndexConfig{}
+}

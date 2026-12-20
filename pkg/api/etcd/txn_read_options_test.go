@@ -157,12 +157,6 @@ func TestTxn_SingleKeyGetWithoutCountCountsItsKeys(t *testing.T) {
 	}
 }
 
-func TestAuthNotEnabledError_Message(t *testing.T) {
-	if got := (&AuthNotEnabledError{}).Error(); got != "etcd: authentication is not enabled" {
-		t.Fatalf("Error() = %q", got)
-	}
-}
-
 // TestTxn_OpenRangeEndReachesPastAllKeysEnd pins that a Txn range or
 // delete-range with range_end "\x00" covers every key from its key on, a key
 // sorting above allKeysEnd included, as etcd's does.

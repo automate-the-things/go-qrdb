@@ -316,6 +316,51 @@ type RangeOptions struct {
 	// MaxResultBytes, when positive, bounds the key and value bytes a range
 	// may collect; see WithMaxResultBytes.
 	MaxResultBytes int64
+	// Page, when set, asks for one page of the range; see WithPage.
+	Page *RangePage
+}
+
+// RangePage describes one page of a range: at most Limit keys, of those
+// whose mod and create revisions lie within the bounds (a zero bound is
+// unbounded), in the range's sort order.
+type RangePage struct {
+	Limit             int64
+	MinModRevision    int64
+	MaxModRevision    int64
+	MinCreateRevision int64
+	MaxCreateRevision int64
+}
+
+// Holds reports whether a key with these mod and create revisions lies
+// within the page's bounds.
+func (p *RangePage) Holds(modRevision, createRevision int64) bool {
+	switch {
+	case p.MinModRevision != 0 && modRevision < p.MinModRevision:
+		return false
+	case p.MaxModRevision != 0 && modRevision > p.MaxModRevision:
+		return false
+	case p.MinCreateRevision != 0 && createRevision < p.MinCreateRevision:
+		return false
+	case p.MaxCreateRevision != 0 && createRevision > p.MaxCreateRevision:
+		return false
+	}
+	return true
+}
+
+// WithPage asks for one page of a range, answered from key metadata so
+// that only the page's values are loaded. The count is every key in the
+// range at the read's revision, before the page's bounds and limit. The
+// keys are those within the page's bounds, in the range's sort order, cut
+// to page.Limit; when more keys lie past the limit, one more key follows
+// the page, without its value, to say so. Only the page's keys carry
+// values: a sort by value reads the values of the range to order it, and
+// keeps those of the page alone. A store that does not page ignores the
+// option and answers the whole range, which a caller that cuts the page
+// itself answers the same.
+func WithPage(page RangePage) RangeOption {
+	return func(o *RangeOptions) {
+		o.Page = &page
+	}
 }
 
 // RangeOption configures a range query.
