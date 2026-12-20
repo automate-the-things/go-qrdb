@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+)
+
+// pageKeysOrRefusal answers a page of name read by lookup: its keys and
+// values, or nil and the refusal, which must be *index.PageUnsupportedError.
+func pageKeysOrRefusal(t *testing.T, lookup func(context.Context, interface{}) (interface{}, error), name string) (keys, values []string, refused bool) {
+	t.Helper()
+	got, err := lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 10})
+	if err != nil {
+		var ue *index.PageUnsupportedError
+		if !errors.As(err, &ue) {
+			t.Fatalf("page of %q: err = %v, want a page or *index.PageUnsupportedError", name, err)
+		}
+		return nil, nil, true
+	}
+	page := got.(*index.Page)
+	if page.More {
+		t.Fatalf("page of %q holds more than 10 entries", name)
+	}
+	for _, e := range page.Entries {
+		keys = append(keys, string(e.Key))
+		values = append(values, e.Value)
+	}
+	return keys, values, false
+}
+
+// TestIndexPage_KVCompoundRollbackMarksSingleFieldIndex: a compound index
+// and a single-field index of one name keep their entries under one key
+// range, so the clear a compound registration runs -- before it builds, and
+// as it rolls back -- removes the single-field index's entries. A unique
+// compound registration that fails its backfill and rolls back leaves no
+// compound index to refuse the page beside, so the single-field index must
+// page every entry or be refused, never return a short page reported whole
+// (#2625, Codex P1 kv_engine.go:1918).
+func TestIndexPage_KVCompoundRollbackMarksSingleFieldIndex(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := NewKVEngine(stg)
+	const name = "sessions.UserID_DeviceID"
+	apply := func(entry uint64, what string, cmd []byte) {
+		t.Helper()
+		if err := eng.Update(context.Background(), []sm.Entry{{Index: entry, Cmd: cmd}}, make([]sm.Result, 1)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	apply(1, "create", mustEncode(protocol.EncodeIndexCreateOpts(name, "user_id", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})))
+	apply(2, "put sessions/1", kvPutEntry(0, "sessions/1", `{"user_id":"u","device_id":"d"}`).Cmd)
+	apply(3, "put sessions/2", kvPutEntry(0, "sessions/2", `{"user_id":"u","device_id":"d"}`).Cmd)
+
+	keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, name)
+	if refused || !slices.Equal(keys, []string{"sessions/1", "sessions/2"}) {
+		t.Fatalf("page before the registration = %q (refused %v), want [sessions/1 sessions/2]", keys, refused)
+	}
+
+	// Two records give the unique compound index one tuple: its backfill
+	// fails, and the registration clears its range and rolls back.
+	err := eng.RegisterEntityType("sessions", []EntityIndex{
+		{FieldNames: []string{"UserID", "DeviceID"}, JSONFieldNames: []string{"user_id", "device_id"}, Unique: true},
+	})
+	if err == nil {
+		t.Fatal("RegisterEntityType of a unique compound index over a duplicate tuple succeeded, want its backfill to fail")
+	}
+	if _, ok := eng.compoundIndexes[name]; ok {
+		t.Fatalf("compound index %q kept after its registration failed", name)
+	}
+
+	keys, _, refused = pageKeysOrRefusal(t, eng.Lookup, name)
+	if !refused && !slices.Equal(keys, []string{"sessions/1", "sessions/2"}) {
+		t.Fatalf("page after the rolled-back compound registration = %q, want [sessions/1 sessions/2] or a refusal", keys)
+	}
+
+	// A create of the name rebuilds it from the records, and it pages again.
+	apply(4, "drop", mustEncode(protocol.EncodeIndexDropOpts(name, protocol.IndexDropOptions{Catalog: true})))
+	apply(5, "create again", mustEncode(protocol.EncodeIndexCreateOpts(name, "user_id", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})))
+	keys, _, refused = pageKeysOrRefusal(t, eng.Lookup, name)
+	if refused || !slices.Equal(keys, []string{"sessions/1", "sessions/2"}) {
+		t.Fatalf("page after the create again = %q (refused %v), want [sessions/1 sessions/2]", keys, refused)
+	}
+}
+
+// TestIndexPage_MVCCLifecycleBetweenCheckAndRead: a standalone node reads
+// live storage (Lookup) while Update commits. An index drop, or a drop and
+// a create of the name over another field, committed after a page checked
+// the index's definition and before it read its entries must not change
+// what the page reads: it reads the entries of the definition it checked,
+// one commit's, or is refused -- never the cleared range as a complete
+// empty page, nor the rebuilt entries under the old definition (#2625,
+// Codex P1 mvcc_engine.go:935).
+func TestIndexPage_MVCCLifecycleBetweenCheckAndRead(t *testing.T) {
+	cases := map[string]struct {
+		rebuild  bool
+		wantNext []string
+	}{
+		"drop":            {},
+		"drop and create": {rebuild: true, wantNext: []string{"q", "r"}},
+	}
+	for caseName, c := range cases {
+		t.Run(caseName, func(t *testing.T) {
+			stg := memory.NewStorage()
+			t.Cleanup(func() { _ = stg.Close() })
+			eng, err := NewMVCCEngine(stg)
+			if err != nil {
+				t.Fatalf("NewMVCCEngine: %v", err)
+			}
+			t.Cleanup(func() { _ = eng.Close(context.Background()) })
+			entry := uint64(0)
+			apply := func(what string, e sm.Entry) {
+				t.Helper()
+				entry++
+				e.Index = entry
+				if err := eng.Update(context.Background(), []sm.Entry{e}, make([]sm.Result, 1)); err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
+			create := func(field string) {
+				t.Helper()
+				apply("create a on "+field, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a", field, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))})
+			}
+			create("n")
+			apply("put doc-1", mvccPutEntry(0, []byte("doc-1"), []byte(`{"n":"x","m":"r"}`), 0))
+			apply("put doc-2", mvccPutEntry(0, []byte("doc-2"), []byte(`{"n":"y","m":"q"}`), 0))
+
+			hooked := false
+			pageReadHook = func(e *MVCCEngine, name string) {
+				if e != eng || name != "a" || hooked {
+					return
+				}
+				hooked = true
+				apply("drop a", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts("a", protocol.IndexDropOptions{Catalog: true}))})
+				if c.rebuild {
+					create("m")
+				}
+			}
+			t.Cleanup(func() { pageReadHook = nil })
+
+			keys, values, refused := pageKeysOrRefusal(t, eng.Lookup, "a")
+			if !hooked {
+				t.Fatal("the page did not run the hook between its check and its read")
+			}
+			if !refused && (!slices.Equal(keys, []string{"doc-1", "doc-2"}) || !slices.Equal(values, []string{"x", "y"})) {
+				t.Fatalf("page of a checked before the %s and read after it = keys %q values %q; want [doc-1 doc-2] by [x y], or a refusal", caseName, keys, values)
+			}
+
+			// The next page reads what the lifecycle change committed.
+			if !c.rebuild {
+				if _, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "a", Limit: 10}); !errors.As(err, new(*index.NotFoundError)) {
+					t.Fatalf("page of the dropped a: err = %v, want *index.NotFoundError", err)
+				}
+				return
+			}
+			_, values, refused = pageKeysOrRefusal(t, eng.Lookup, "a")
+			if refused || !slices.Equal(values, c.wantNext) {
+				t.Fatalf("page of a created again on m = values %q (refused %v), want %q", values, refused, c.wantNext)
+			}
+		})
+	}
+}
