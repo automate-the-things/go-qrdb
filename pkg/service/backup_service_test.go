@@ -5021,6 +5021,48 @@ func TestTenantTransferStore_SharedSQLDefaultDatabaseRoundTrip(t *testing.T) {
 	}
 }
 
+// raftSharedSQLViews are sharedSQLViews whose raft tenants, as the
+// server's raft resolver does, have no shard for a shared SQL name they
+// never created: resolving one fails.
+type raftSharedSQLViews struct{ sharedSQLViews }
+
+var errFakeNoShard = errors.New("placement: database not found")
+
+func (v raftSharedSQLViews) MVCCService(tenantID, db string) (MVCCKVServicer, error) {
+	if v.raft[tenantID] && db == "qrdb" {
+		return nil, errFakeNoShard
+	}
+	return v.sharedSQLViews.MVCCService(tenantID, db)
+}
+
+func (v raftSharedSQLViews) KVService(tenantID, db string) (KVServicer, error) {
+	if v.raft[tenantID] && db == "qrdb" {
+		return nil, errFakeNoShard
+	}
+	return v.sharedSQLViews.KVService(tenantID, db)
+}
+
+// TestTenantTransferStore_RaftTenantSkipsSharedSQLNames: a raft tenant's
+// databases are its catalogued shards. Discovery never probes the shared
+// SQL name, which has no shard there, so the tenant's real databases
+// still export.
+func TestTenantTransferStore_RaftTenantSkipsSharedSQLNames(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTransferManager(t)
+	if _, err := mgr.Create(database.DatabaseConfig{TenantID: "acme", Name: "orders", Backend: database.BackendMemory}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	views := raftSharedSQLViews{sharedSQLViews{newFakeDatabaseViews()}}
+	views.raft["acme"] = true
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationRaft})
+	store := NewTenantTransferStore(mgr, tenants)
+	store.SetDatabaseViews(views)
+	names, err := store.ListTenantDatabases(ctx, "acme")
+	if err != nil || len(names) != 1 || names[0] != "orders" {
+		t.Fatalf("ListTenantDatabases = %v, %v; want [orders]", names, err)
+	}
+}
+
 // TestTenantTransferStore_DropImportedClearsImplicitDatabases: a failed
 // import deletes what it restored into an implicit database, which has no
 // record to drop, so nothing of the tenant is left behind.
