@@ -566,9 +566,6 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 		}
 	}
-	if err := undo.mkdirAll(dataDir); err != nil {
-		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
-	}
 
 	// Default mode for backward compat.
 	if cfg.Mode == "" {
@@ -624,6 +621,14 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 			slog.String("tenant", meta.TenantID),
 			slog.String("name", meta.Name),
 			slog.String("error", gerr.Error()))
+	}
+
+	// The store root is made only now, once the catalog has durably
+	// numbered this create (invariant D3, docs/plans/923.md): a root never
+	// exists that no generation accounts for, so a name created again after
+	// a drop never opens a directory an earlier generation left.
+	if err := undo.mkdirAll(dataDir); err != nil {
+		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 	}
 
 	// A database materialized in a store of its own opens it at its binding
