@@ -566,9 +566,17 @@ cap at 10,000 entries; each entry's token is read with `Get`, so a read fault
 fails the release instead of skipping the entry. A tenant id that is not a
 valid tenant id (`tenant.ValidateTenantIDShape`, which refuses a `/`) is refused
 by `RemoveTenantClaims`, `Record` and `PrepareClaim` before any key is built,
-so no id can name a prefix inside another tenant's entries. The cost is one
-prefix list plus two reads and up to two guarded deletes per identity of the deleted tenant; no other
-tenant's claims or entries are read, however many the deployment holds. A claim
+so no id can name a prefix inside another tenant's entries. In logical index
+operations the release costs one prefix list plus two reads and up to two
+guarded deletes per identity of the deleted tenant, and no other tenant's
+claims or entries are returned to it, however many the deployment holds. That
+count is not the physical read cost, which depends on the backend: the file
+backend (`pkg/storage/file`) names each record's file by a hash of its key, so
+its `List` iterates every hashed filename under the engine root and opens and
+decodes every candidate record to recover its key before it can match the
+prefix. On that backend the one prefix list reads the whole store once,
+whatever the deleted tenant holds; on a backend with ordered keys it reads only
+the tenant's entries. A claim
 another tenant now holds is left alone. The removal is idempotent: a re-issued
 delete lists what is left and finishes it. `Record` writes the claim and the entry
 together and reads the tombstone after both, so a create racing the teardown is

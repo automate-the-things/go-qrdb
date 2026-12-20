@@ -842,6 +842,46 @@ func TestIdentityIndex_PrepareClaimRefusesEmptyID(t *testing.T) {
 	}
 }
 
+// homeSetLocator places the tenants it names in their home stores and every
+// other tenant in the shared store.
+type homeSetLocator map[string]bool
+
+func (l homeSetLocator) InHome(_ context.Context, tenantID string) (bool, error) {
+	return l[tenantID], nil
+}
+
+// PrepareClaim on an index that locates home stores never prepares the
+// global claim and per-tenant entry Record would not write: Record claims
+// nothing for a tenant in its home store, and PrepareClaim cannot ask the
+// locator, so it refuses every deletable tenant, isolated or not, and
+// prepares the system tenant's claim alone (Codex round 2 on #2075).
+func TestIdentityIndex_PrepareClaimRefusesADeletableTenantOnAHomeLocatingIndex(t *testing.T) {
+	index, err := NewIdentityIndex(newMemKVStore())
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := index.(*kvIdentityIndex)
+	kv.home = homeSetLocator{"iso": true}
+
+	for _, tenantID := range []string{"iso", "acme"} {
+		writes, token, err := kv.PrepareClaim(IdentityUser, "u-1", tenantID)
+		if !errors.Is(err, errPrepareClaimPlacementUnknown) {
+			t.Fatalf("PrepareClaim(%s) err = %v, want errPrepareClaimPlacementUnknown", tenantID, err)
+		}
+		if len(writes) != 0 || token != "" {
+			t.Fatalf("PrepareClaim(%s) prepared %v (token %q), want nothing", tenantID, writes, token)
+		}
+	}
+
+	writes, _, err := kv.PrepareClaim(IdentityUser, "u-1", tenantid.System)
+	if err != nil {
+		t.Fatalf("PrepareClaim(system): %v", err)
+	}
+	if len(writes) != 1 || writes[0].Key != identityIndexKey(IdentityUser, "u-1") {
+		t.Fatalf("PrepareClaim(system) writes = %v, want the claim alone", writes)
+	}
+}
+
 // newSystemIdentityIndex is an IdentityIndex over an in-memory atomic store
 // in the system tenant's identity namespace.
 func newSystemIdentityIndex(t *testing.T) IdentityIndex {

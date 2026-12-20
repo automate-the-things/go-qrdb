@@ -1011,3 +1011,64 @@ func TestIdentityIndex_RefusesASlashBearingTenantID(t *testing.T) {
 		t.Fatalf("a refused tenant id changed the index:\nbefore %v\nafter  %v", before, after)
 	}
 }
+
+// RemoveTenantClaims writes no teardown fence for a tenant whose tombstone
+// records an isolated type (barrier, volume, raft), on the first pass or a
+// resumed one: Record claims nothing for such a tenant, so no create guards
+// on its fence, and a fence would leave a key naming it in the system shard
+// (Codex round 2 on #2075). A prefix tenant's teardown, the control, writes
+// it, so the liveness source is the one the fence decision reads.
+func TestRemoveTenantClaims_IsolatedTombstoneWritesNoFence(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		isolation IsolationType
+		fenced    bool
+	}{
+		{IsolationBarrier, false},
+		{IsolationVolume, false},
+		{IsolationRaft, false},
+		{IsolationPrefix, true},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.isolation), func(t *testing.T) {
+			tenants, err := NewKVTenantService(kvstoretest.NewGuardedMemoryStore(), slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("NewKVTenantService: %v", err)
+			}
+			store := kvstoretest.NewGuardedMemoryStore()
+			idx, err := NewIdentityIndex(store)
+			if err != nil {
+				t.Fatalf("NewIdentityIndex: %v", err)
+			}
+			kv := idx.(*kvIdentityIndex)
+			kv.live = tenants.(*kvTenantService)
+
+			const id = "acme"
+			ts := &Tombstone{ID: id, IsolationType: tc.isolation, DeletedAt: time.Now().UTC()}
+			data, err := json.Marshal(ts)
+			if err != nil {
+				t.Fatalf("marshal tombstone: %v", err)
+			}
+			if err := tenants.(*kvTenantService).store.Put(ctx, tombstoneKey(id), data); err != nil {
+				t.Fatalf("write tombstone: %v", err)
+			}
+
+			// The first pass, then a resumed delete of the same tenant.
+			for pass := 1; pass <= 2; pass++ {
+				if err := kv.RemoveTenantClaims(ctx, id); err != nil {
+					t.Fatalf("pass %d: RemoveTenantClaims: %v", pass, err)
+				}
+				fences, err := store.List(ctx, identityFenceKeyPrefix)
+				if err != nil {
+					t.Fatalf("pass %d: List fences: %v", pass, err)
+				}
+				if tc.fenced && len(fences) != 1 {
+					t.Fatalf("pass %d: %s tenant fences = %v, want its one fence", pass, tc.isolation, fences)
+				}
+				if !tc.fenced && len(fences) != 0 {
+					t.Fatalf("pass %d: %s tenant wrote fences %v, want none", pass, tc.isolation, fences)
+				}
+			}
+		})
+	}
+}
