@@ -371,18 +371,15 @@ the writes:
   (`sdk.ErrKVNotApplied`). After the refusal `Commit` reads the guarded keys:
   when a read shows which condition failed, the error's `EntityType`, `ID`
   and `Condition` (`"absent"` or `"matches"`) name it; otherwise they are
-  empty. When the same commit also met a confirmed hash-derived ID collision
-  (`*dao.IDCollisionError`), the error joins the two, so `errors.As` finds
-  either and `errors.Is` still matches `kvstore.ErrNotApplied`. The refusal
-  is joined even when every condition reads as holding after the refusal,
-  naming nothing then: a concurrent writer may have restored the record
-  before the read, so the read cannot show the condition held when the
-  store evaluated the batch.
+  empty. When the same commit also met a confirmed hash-derived ID collision,
+  `Commit` returns `*dao.IDCollisionError` alone, not `*dao.GuardRefusedError`:
+  no retry clears a collision.
 - **A key carries at most one operation once it carries a condition.** Any
   second registration on that key is refused when it is registered
   (`dao.InvalidConditionError`) and is not queued. A `RegisterSave` whose ID
-  was derived by a deterministic ID generator carries a condition too, so a
-  guarded registration on its key is refused the same way. A refused
+  was derived by a deterministic ID generator carries a condition too, so
+  any later registration on its key (a `RegisterSave`, a `RegisterDelete` or
+  a guarded one) is refused the same way. A refused
   registration gives the entity back the ID it was registered with.
 - **A store without an atomic multi-key write is refused**, with
   `*dao.AtomicBatchUnsupportedError` (`*sdk.DAOAtomicBatchUnsupportedError`),

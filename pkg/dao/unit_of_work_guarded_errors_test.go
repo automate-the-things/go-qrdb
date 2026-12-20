@@ -21,7 +21,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
@@ -210,12 +209,26 @@ func TestUnitOfWork_RefusalWithUnreadableRecord(t *testing.T) {
 	requireName(t, users, 9, "theirs")
 }
 
-// TestUnitOfWork_CollisionAndRefusalBothReported proves a confirmed ID
-// collision does not hide a failed RegisterSaveIfAbsent in the same batch:
-// the error matches *IDCollisionError, the *GuardRefusedError naming the
-// occupied key, and kvstore.ErrNotApplied. When the batch's explicit
-// condition held, the collision is reported alone.
-func TestUnitOfWork_CollisionAndRefusalBothReported(t *testing.T) {
+// requireCollisionAlone fails t unless err is *IDCollisionError{users, 42}
+// and does not also match *GuardRefusedError: a batch in which both a
+// collision and a condition fail reports the collision alone, since no
+// retry clears it (docs/SPEC.md, dao-guarded-unit-of-work).
+func requireCollisionAlone(t *testing.T, err error) {
+	t.Helper()
+	var collision *IDCollisionError
+	if !errors.As(err, &collision) || collision.EntityType != "users" || collision.ID != 42 {
+		t.Fatalf("Commit = %v, want it to match *IDCollisionError{users, 42}", err)
+	}
+	var refused *GuardRefusedError
+	if errors.As(err, &refused) {
+		t.Fatalf("Commit = %v, want the collision alone, not also *GuardRefusedError %+v", err, *refused)
+	}
+}
+
+// TestUnitOfWork_CollisionReportedAlone proves a confirmed ID collision
+// in a batch whose condition also failed (or reads as holding) is
+// reported as *IDCollisionError alone, and nothing in the batch applies.
+func TestUnitOfWork_CollisionReportedAlone(t *testing.T) {
 	ctx := context.Background()
 	store := kvstoretest.NewGuardedMemoryStore()
 	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
@@ -244,26 +257,11 @@ func TestUnitOfWork_CollisionAndRefusalBothReported(t *testing.T) {
 			t.Fatalf("RegisterSaveIfAbsent(name 5): %v", err)
 		}
 
-		err := uow.Commit(ctx)
-		var collision *IDCollisionError
-		if !errors.As(err, &collision) || collision.EntityType != "users" || collision.ID != 42 {
-			t.Fatalf("Commit = %v, want it to match *IDCollisionError{users, 42}", err)
-		}
-		var refused *GuardRefusedError
-		if !errors.As(err, &refused) || refused.EntityType != "names" || refused.ID != 5 || refused.Condition != "absent" {
-			t.Fatalf("Commit = %v, want it to match *GuardRefusedError{names, 5, absent}", err)
-		}
-		if !errors.Is(err, kvstore.ErrNotApplied) {
-			t.Fatalf("Commit = %v, want it to match kvstore.ErrNotApplied", err)
-		}
+		requireCollisionAlone(t, uow.Commit(ctx))
 		requireName(t, users, 42, "alice")
 		requireName(t, names, 5, "taken")
 	})
 
-	// A condition that reads as holding after the refusal may still have
-	// failed when the store evaluated the batch (a concurrent writer can
-	// restore the record before the read), so the refusal stays joined to
-	// the collision, naming no condition.
 	t.Run("ConditionReadsHeld", func(t *testing.T) {
 		uow := NewUnitOfWork(store)
 		if err := RegisterSave(uow, users, &TestEntity{Name: "bob", Email: "bob@example.com"}); err != nil {
@@ -273,21 +271,7 @@ func TestUnitOfWork_CollisionAndRefusalBothReported(t *testing.T) {
 			t.Fatalf("RegisterCompareAndSwap(name 5): %v", err)
 		}
 
-		err := uow.Commit(ctx)
-		var collision *IDCollisionError
-		if !errors.As(err, &collision) || collision.ID != 42 {
-			t.Fatalf("Commit = %v, want *IDCollisionError{users, 42}", err)
-		}
-		var refused *GuardRefusedError
-		if !errors.As(err, &refused) {
-			t.Fatalf("Commit = %v, want it to keep a *GuardRefusedError beside the collision", err)
-		}
-		if refused.EntityType != "" || refused.ID != 0 || refused.Condition != "" {
-			t.Fatalf("Commit refusal = %+v, want it to name no condition: the compare-and-swap reads as holding", refused)
-		}
-		if !errors.Is(err, kvstore.ErrNotApplied) {
-			t.Fatalf("Commit = %v, want it to match kvstore.ErrNotApplied", err)
-		}
+		requireCollisionAlone(t, uow.Commit(ctx))
 		requireName(t, names, 5, "taken")
 	})
 }
@@ -307,12 +291,10 @@ func (s *keyFailingStore) Get(ctx context.Context, key string) ([]byte, error) {
 	return s.GuardedMemoryStore.Get(ctx, key)
 }
 
-// TestUnitOfWork_CollisionKeepsRefusalWhenGuardReadFails proves a refused
-// batch that met a confirmed ID collision still reports the guard refusal
-// when the read of the guarded key fails: the error matches
-// *IDCollisionError, *GuardRefusedError (naming nothing, as the read could
-// not tell) and kvstore.ErrNotApplied.
-func TestUnitOfWork_CollisionKeepsRefusalWhenGuardReadFails(t *testing.T) {
+// TestUnitOfWork_CollisionReportedAloneWhenGuardReadFails proves a refused
+// batch that met a confirmed ID collision reports *IDCollisionError alone
+// when the read of the guarded key fails too.
+func TestUnitOfWork_CollisionReportedAloneWhenGuardReadFails(t *testing.T) {
 	ctx := context.Background()
 	store := &keyFailingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
 	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
@@ -346,20 +328,7 @@ func TestUnitOfWork_CollisionKeepsRefusalWhenGuardReadFails(t *testing.T) {
 	store.failKey.Store(gNames.makeKey(5))
 	err = uow.Commit(ctx)
 	store.failKey.Store("")
-	var collision *IDCollisionError
-	if !errors.As(err, &collision) || collision.EntityType != "users" || collision.ID != 42 {
-		t.Fatalf("Commit = %v, want it to match *IDCollisionError{users, 42}", err)
-	}
-	var refused *GuardRefusedError
-	if !errors.As(err, &refused) {
-		t.Fatalf("Commit = %v, want it to match *GuardRefusedError as well (the guarded key could not be read)", err)
-	}
-	if *refused != (GuardRefusedError{}) {
-		t.Fatalf("refusal = %+v, want one naming no record (the read failed)", *refused)
-	}
-	if !errors.Is(err, kvstore.ErrNotApplied) {
-		t.Fatalf("Commit = %v, want it to match kvstore.ErrNotApplied", err)
-	}
+	requireCollisionAlone(t, err)
 	requireName(t, users, 42, "alice")
 	requireName(t, names, 5, "taken")
 }
