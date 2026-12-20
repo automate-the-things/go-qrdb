@@ -726,15 +726,27 @@ func (s *logService) ListLogs(ctx context.Context, req *ListLogsRequest) (*ListL
 	if err != nil {
 		return nil, err
 	}
-	target := routingTenant(own)
-	dbID := vlog.LogID{TenantID: target, Database: req.Database}
-	listReq := vlog.ListRequest{TenantID: target, Database: req.Database}
+	logs, err := s.tenantLogs(ctx, own, req.Database)
+	if err != nil {
+		return nil, err
+	}
+	return &ListLogsResponse{Logs: logs}, nil
+}
+
+// tenantLogs lists tenantID's logs in database without confining the
+// caller: the node's own inventory, which a tenant export reads on the
+// node's behalf for the tenant it exports (tenantLogInventory). ListLogs
+// confines the caller first.
+func (s *logService) tenantLogs(ctx context.Context, tenantID, database string) ([]vlog.LogID, error) {
+	target := routingTenant(tenantID)
+	dbID := vlog.LogID{TenantID: target, Database: database}
+	listReq := vlog.ListRequest{TenantID: target, Database: database}
 	logs, err := logRead[[]vlog.LogID](ctx, s.route, dbID, listReq)
 	if err != nil {
 		return nil, err
 	}
-	if req.Database != vlog.AuditDatabase || s.route.audit == nil {
-		return &ListLogsResponse{Logs: logs}, nil
+	if database != vlog.AuditDatabase || s.route.audit == nil {
+		return logs, nil
 	}
 	// The audit log lives on the system shard while every other log of the
 	// system database lives where the tenant's data does: merge the two.
@@ -755,7 +767,7 @@ func (s *logService) ListLogs(ctx context.Context, req *ListLogsRequest) (*ListL
 		}
 	}
 	slices.SortFunc(merged, func(a, b vlog.LogID) int { return strings.Compare(a.Log, b.Log) })
-	return &ListLogsResponse{Logs: merged}, nil
+	return merged, nil
 }
 
 // isAuditLog reports whether id names a tenant's audit log (system/audit),
