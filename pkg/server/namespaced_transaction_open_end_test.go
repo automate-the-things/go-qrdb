@@ -100,6 +100,19 @@ func TestNamespacedTransaction_OpenRangeEnd(t *testing.T) {
 			if got := read(t, service.Op{Type: service.OpRange, Key: []byte("k/"), RangeEnd: open, OpenEnd: true}); len(got.Kvs) != 1 || string(got.Kvs[0].Key) != "k/a" {
 				t.Fatalf("after the open delete tenant A holds %d keys, want only k/a", len(got.Kvs))
 			}
+			// A nested transaction's open range and delete are confined
+			// as a top-level op's are: tenant B's keys stay untouched.
+			nestedOpen := service.Op{Type: service.OpTxn, Txn: &service.TxnOp{Success: []service.Op{
+				{Type: service.OpRange, Key: []byte("k/"), RangeEnd: open, OpenEnd: true, CountOnly: true},
+				{Type: service.OpDelete, Key: []byte("k/a"), RangeEnd: open, OpenEnd: true},
+			}}}
+			resp, err = a.Execute(ctx, nil, []service.Op{nestedOpen}, nil)
+			if err != nil {
+				t.Fatalf("nested open range and delete: %v", err)
+			}
+			if inner := resp.Responses[0].Txn; inner == nil || len(inner.Responses) != 2 || inner.Responses[0].Count != 1 || inner.Responses[1].Deleted != 1 {
+				t.Fatalf("nested open ops = %+v, want count 1 and one key deleted in tenant A", inner)
+			}
 			resp, err = txns[lockTenantB].Execute(ctx, nil, []service.Op{{Type: service.OpRange, Key: []byte("k/"), RangeEnd: open, OpenEnd: true, CountOnly: true}}, nil)
 			if err != nil {
 				t.Fatalf("tenant B count: %v", err)

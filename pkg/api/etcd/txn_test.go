@@ -17,6 +17,7 @@
 package etcd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -783,6 +784,37 @@ func TestTxn_RangeCompare(t *testing.T) {
 		if resp.Succeeded != tc.want {
 			t.Errorf("%s: Succeeded = %v, want %v", tc.name, resp.Succeeded, tc.want)
 		}
+	}
+}
+
+
+// TestTxn_OpenEndCompareReachesHighestKey pins that a compare with an open
+// range end ("\x00") covers the same keys a range op with those bounds reads,
+// up to the highest key a client can write (protocol.MaxClientKeyLength bytes
+// of 0xff), which sorts below the compare's bound allKeysEnd.
+func TestTxn_OpenEndCompareReachesHighestKey(t *testing.T) {
+	s := newTxnStack(t)
+	highest := string(bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength))
+	s.put(t, highest, "x")
+	open := func(c *pb.Compare) *pb.Compare {
+		c.RangeEnd = []byte{0}
+		return c
+	}
+	resp := s.txn(t, &pb.TxnRequest{
+		Compare: []*pb.Compare{open(versionCmp("t", pb.Compare_EQUAL, 0))},
+		Success: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("t"), RangeEnd: []byte{0}})},
+		Failure: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("t"), RangeEnd: []byte{0}})},
+	})
+	if resp.Succeeded {
+		t.Fatal("an open-ended version == 0 compare from t held over the highest client key")
+	}
+	kvs := resp.Responses[0].GetResponseRange().GetKvs()
+	if len(kvs) != 1 || string(kvs[0].Key) != highest {
+		t.Fatalf("the open range from t read %d keys, want the highest client key alone", len(kvs))
+	}
+	resp = s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{open(valueCmp("t", pb.Compare_EQUAL, "x"))}})
+	if !resp.Succeeded {
+		t.Fatal("an open-ended value compare from t did not see the highest client key's value")
 	}
 }
 
