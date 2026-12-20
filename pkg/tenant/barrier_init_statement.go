@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -240,10 +241,16 @@ type ClaimRefusal interface {
 }
 
 // claimRefused reports whether err, a failed claim, is a definitive refusal
-// (see ClaimRefusal).
+// (see ClaimRefusal). A book refused for a feature the cluster has not
+// activated (feature.NotActiveError) is one as well: the gate refuses the
+// claim before anything is proposed.
 func claimRefused(err error) bool {
 	var refusal ClaimRefusal
-	return errors.As(err, &refusal) && refusal.ClaimRefused()
+	if errors.As(err, &refusal) && refusal.ClaimRefused() {
+		return true
+	}
+	var inactive *feature.NotActiveError
+	return errors.As(err, &inactive)
 }
 
 // claimRejected reports whether a claim that failed with claimErr is
@@ -252,16 +259,21 @@ func claimRefused(err error) bool {
 // barrier's first epoch, and a pending claim for these terms can no longer
 // commit. A book that holds no statement establishes absence only at the
 // time of the read: a claim handed to Raft may still commit after it, so
-// absence rejects the claim only when claimErr is a definitive refusal. A
-// read that fails, or a statement naming this init's terms, leaves the claim
-// committed or unknown, and its marker then stays.
+// absence rejects the claim only when claimErr is a definitive refusal, and
+// so does a read that fails. A statement naming this init's terms, or one at
+// a later epoch -- the book reads only the latest, so the first epoch this
+// claim may hold is not in view -- leaves the claim committed or unknown,
+// and its marker then stays.
 func (s *TenantService) claimRejected(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, claimErr error) bool {
 	terms, found, err := s.initBook.TenantInit(ctx, tenantID)
 	switch {
-	case err != nil:
-		return false
-	case found:
+	case err == nil && found && terms.Epoch == 1:
 		return terms.StrategyID != strategyID || terms.KeyRef != keyRef
+	case err == nil && found:
+		// The book reads only the latest epoch: the first one, which this
+		// claim may hold, is not in view, and the claim's outcome stays
+		// unknown.
+		return false
 	default:
 		return claimRefused(claimErr)
 	}

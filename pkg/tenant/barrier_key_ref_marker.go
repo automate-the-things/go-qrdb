@@ -180,8 +180,17 @@ func (s *TenantService) unmarkRejected(ctx context.Context, tenantID string, ref
 }
 
 // removeKeyRefMarker deletes tenantID's marker; an absent marker is removed.
+// It reads the marker first and deletes only one that is present, so a pass
+// over tenants that have none writes nothing; a read that fails is returned.
 func (s *TenantService) removeKeyRefMarker(ctx context.Context, tenantID string) error {
-	if err := s.keyRefMarkers.Delete(ctx, barrierKeyRefMarkerKey(tenantID)); err != nil && !isAbsent(err) {
+	key := barrierKeyRefMarkerKey(tenantID)
+	if _, err := s.keyRefMarkers.Get(ctx, key); err != nil {
+		if isAbsent(err) {
+			return nil
+		}
+		return newStoreError("key-ref-marker-get", err)
+	}
+	if err := s.keyRefMarkers.Delete(ctx, key); err != nil && !isAbsent(err) {
 		return newStoreError("key-ref-marker-delete", err)
 	}
 	return nil
