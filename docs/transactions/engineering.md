@@ -373,14 +373,20 @@ the writes:
   and `Condition` (`"absent"` or `"matches"`) name it; otherwise they are
   empty. When the same commit also met a confirmed hash-derived ID collision,
   `Commit` returns `*dao.IDCollisionError` alone, not `*dao.GuardRefusedError`:
-  no retry clears a collision.
+  no retry clears a collision. When every condition reads as holding and the
+  refusal came from a deterministic-ID save's own guard (a concurrent writer
+  changed that record), `Commit` returns `kvstore.ErrNotApplied`, not
+  `*dao.GuardRefusedError`.
 - **A key carries at most one operation once it carries a condition.** Any
   second registration on that key is refused when it is registered
   (`dao.InvalidConditionError`) and is not queued. A `RegisterSave` whose ID
   was derived by a deterministic ID generator carries a condition too, so
   any later registration on its key (a `RegisterSave`, a `RegisterDelete` or
   a guarded one) is refused the same way. A refused
-  registration gives the entity back the ID it was registered with.
+  registration gives the entity back the ID it was registered with, and so
+  do a `Rollback` and a `Commit` known to have written nothing (every error
+  except a failed write whose outcome is unknown): a retry with the same
+  entity derives its ID again and is checked for a collision.
 - **A store without an atomic multi-key write is refused**, with
   `*dao.AtomicBatchUnsupportedError` (`*sdk.DAOAtomicBatchUnsupportedError`),
   before anything is written. Over `sdk/go` that includes an embedded

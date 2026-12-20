@@ -45,6 +45,13 @@ type unitOp struct {
 	// RegisterCompareAndSwap or RegisterDeleteIfMatch: the condition the
 	// store evaluates in the same proposal as the batch's writes.
 	guard *unitGuard
+	// restoreID is non-nil for a save whose ID RegisterSave derived: it
+	// gives the entity back the ID it was registered with when the batch is
+	// known not to have been written (a refused or failed commit, a
+	// rollback), so a caller that retries with the same entity derives the
+	// ID again and keeps the collision check instead of reading as an
+	// explicit-ID update.
+	restoreID func()
 }
 
 // Conditions a guarded UnitOfWork operation can carry, as named in
@@ -197,6 +204,7 @@ func RegisterSave[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error 
 		value:         data,
 		isDelete:      false,
 		deterministic: det,
+		restoreID:     derivedIDRestore(det, entity, originalID),
 	})
 	if det != nil {
 		// A derived save carries a condition of its own (see
@@ -207,6 +215,16 @@ func RegisterSave[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error 
 	}
 
 	return nil
+}
+
+// derivedIDRestore returns the restoreID of a queued save: nil unless the
+// save's ID was derived (det non-nil), else a func that sets the entity's ID
+// back to originalID.
+func derivedIDRestore[E Entity](det *deterministicSaveInfo, entity E, originalID uint64) func() {
+	if det == nil {
+		return nil
+	}
+	return func() { entity.SetEntityID(originalID) }
 }
 
 // assignSaveID gives entity its ID when EntityID() is 0, from gDAO's
@@ -465,6 +483,14 @@ func guardedKeyError(op, entityType string, id uint64) error {
 // clears a collision. A *GuardRefusedError names the condition a read
 // after the refusal shows failing, and names none when no read can tell.
 //
+// A refusal that a deterministic save's own guard caused while every
+// condition held (a concurrent writer changed that record) is
+// kvstore.ErrNotApplied, not *GuardRefusedError. When Commit knows nothing
+// was written (every error except a failed write whose outcome is unknown),
+// each save whose ID RegisterSave derived gets back the ID it was
+// registered with, so a retry with the same entity derives it again and is
+// checked for a collision.
+//
 // After Commit (success or failure), the UnitOfWork is closed and cannot
 // be reused.
 func (uow *UnitOfWork) Commit(ctx context.Context) error {
@@ -480,6 +506,7 @@ func (uow *UnitOfWork) Commit(ctx context.Context) error {
 
 	multi, ok := uow.store.(kvstore.MultiGuardedBatchKVStore)
 	if !ok {
+		uow.restoreDerivedIDs()
 		return &AtomicBatchUnsupportedError{}
 	}
 
@@ -500,7 +527,22 @@ func (uow *UnitOfWork) Commit(ctx context.Context) error {
 // as a single state-machine transaction regardless of how many guards it
 // carries.
 func (uow *UnitOfWork) commitAtomic(ctx context.Context, store kvstore.MultiGuardedBatchKVStore) error {
-	return commitGuardedOps(ctx, store, uow.ops, nil)
+	outcomeUnknown, err := commitGuardedOps(ctx, store, uow.ops, nil)
+	if err != nil && !outcomeUnknown {
+		uow.restoreDerivedIDs()
+	}
+	return err
+}
+
+// restoreDerivedIDs gives every queued save whose ID RegisterSave derived
+// back the ID it was registered with. It is called only when the batch is
+// known not to have been written.
+func (uow *UnitOfWork) restoreDerivedIDs() {
+	for _, op := range uow.ops {
+		if op.restoreID != nil {
+			op.restoreID()
+		}
+	}
 }
 
 // commitGuardedOps applies ops as ONE PutAllIfAllUnchanged batch: every
@@ -512,12 +554,19 @@ func (uow *UnitOfWork) commitAtomic(ctx context.Context, store kvstore.MultiGuar
 // entity (alone, even when a RegisterSaveIfAbsent, RegisterCompareAndSwap
 // or RegisterDeleteIfMatch condition failed too), *GuardRefusedError when
 // only a condition failed, and
-// kvstore.ErrNotApplied otherwise; a store that turns the
-// batch away reports *AtomicBatchUnsupportedError. UnitOfWork.Commit and
+// kvstore.ErrNotApplied otherwise (a deterministic save's own guard lost to
+// a concurrent writer while every condition held, included); a store that
+// turns the batch away reports *AtomicBatchUnsupportedError. outcomeUnknown
+// is true only when the store's write itself failed, so the batch may have
+// been applied; every other error means nothing was written. UnitOfWork.Commit and
 // daoTransaction.Commit both commit through here.
-func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, ops []unitOp, extraGuards []kvstore.Guard) error {
+func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, ops []unitOp, extraGuards []kvstore.Guard) (outcomeUnknown bool, err error) {
 	writes := make([]kvstore.KV, len(ops))
 	guards := append([]kvstore.Guard(nil), extraGuards...)
+	// derivedGuards are the guards the deterministic saves carry, kept apart
+	// so a refusal can tell their contention from a failed explicit
+	// condition.
+	var derivedGuards []kvstore.Guard
 
 	for i, op := range ops {
 		writes[i] = kvstore.KV{Key: op.key, Value: op.value, Delete: op.isDelete}
@@ -531,43 +580,41 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 
 		existingData, getErr := store.Get(ctx, op.key)
 		if getErr != nil && !isNotFoundError(getErr) {
-			return getErr
+			return false, getErr
 		}
-		if existingData == nil {
-			// Still absent: a create, guarded on absence so a concurrent
-			// create landing between this read and the commit is caught by
-			// the server's own evaluation, not assumed away.
-			guards = append(guards, kvstore.Guard{Key: op.key, Value: nil})
-			continue
+		// Still absent: a create, guarded on absence so a concurrent create
+		// landing between this read and the commit is caught by the
+		// server's own evaluation, not assumed away. A DIFFERENT entity at
+		// the key (a collision candidate) is guarded on absence too, which
+		// the server refuses unless the collision has since resolved itself
+		// (the other record was deleted before this batch commits) -- the
+		// guard the server evaluates, not this read, is the one that
+		// actually decides.
+		guard := kvstore.Guard{Key: op.key, Value: nil}
+		if existingData != nil {
+			same, verifyErr := op.deterministic.sameNaturalKey(existingData)
+			if verifyErr != nil {
+				return false, verifyErr
+			}
+			if same {
+				// The SAME logical entity: an update, guarded on the exact
+				// bytes just read so the write stays atomic against a
+				// concurrent writer instead of blindly overwriting whatever
+				// is there by the time the batch commits.
+				guard.Value = existingData
+			}
 		}
-
-		same, verifyErr := op.deterministic.sameNaturalKey(existingData)
-		if verifyErr != nil {
-			return verifyErr
-		}
-		if same {
-			// The SAME logical entity: an update, guarded on the exact
-			// bytes just read so the write stays atomic against a
-			// concurrent writer instead of blindly overwriting whatever is
-			// there by the time the batch commits.
-			guards = append(guards, kvstore.Guard{Key: op.key, Value: existingData})
-			continue
-		}
-
-		// A DIFFERENT entity occupies the key: a collision candidate.
-		// Guarded on absence, which the server refuses unless the
-		// collision has since resolved itself (the other record was
-		// deleted before this batch commits) -- the guard the server
-		// evaluates, not this read, is the one that actually decides.
-		guards = append(guards, kvstore.Guard{Key: op.key, Value: nil})
+		guards = append(guards, guard)
+		derivedGuards = append(derivedGuards, guard)
 	}
 
 	applied, err := store.PutAllIfAllUnchanged(ctx, guards, writes)
 	if err != nil {
 		if errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
-			return &AtomicBatchUnsupportedError{Err: err}
+			return false, &AtomicBatchUnsupportedError{Err: err}
 		}
-		return err
+		// The proposal's outcome is not known: it may have been applied.
+		return true, err
 	}
 	if !applied {
 		// A confirmed collision is reported alone, even when a condition the
@@ -575,19 +622,19 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 		// that matched *GuardRefusedError and retried would only meet it
 		// again (docs/SPEC.md, dao-guarded-unit-of-work).
 		if collisionErr := detectDeterministicCollision(ctx, store, ops); collisionErr != nil {
-			return collisionErr
+			return false, collisionErr
 		}
-		if refusal := detectGuardRefusal(ctx, store, ops); refusal != nil {
-			return refusal
+		if refusal := detectGuardRefusal(ctx, store, ops, derivedGuards); refusal != nil {
+			return false, refusal
 		}
 		// Refused by contention alone (a concurrent writer winning the race
 		// on what would otherwise have been a same-key update, or a create
 		// whose absence guard lost to a concurrent create) -- not a
 		// confirmed collision. Reported honestly as outcome-unknown-refused
 		// rather than guessed at.
-		return kvstore.ErrNotApplied
+		return false, kvstore.ErrNotApplied
 	}
-	return nil
+	return false, nil
 }
 
 // detectDeterministicCollision runs after a refused batch to decide whether
@@ -618,28 +665,26 @@ func detectDeterministicCollision(ctx context.Context, store kvstore.KVStore, op
 // detectGuardRefusal runs after a refused batch that carried at least one
 // RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch
 // condition, and returns the *GuardRefusedError Commit reports for it, or
-// nil when the batch carried no such condition. Like
+// nil when the batch carried no such condition, or when every condition
+// reads as holding and a deterministic save's own guard (derivedGuards)
+// reads as failing: that contention alone is reported as
+// kvstore.ErrNotApplied, not as a refused condition. Like
 // detectDeterministicCollision it is best-effort: the refusal is already
 // final, and the read only decides which condition to name. When no read
 // shows a condition failing (a concurrent writer has since restored the
 // record, or a read failed), the error names none.
-func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp) error {
+func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp, derivedGuards []kvstore.Guard) error {
 	carried := false
+	unreadable := false
 	for _, op := range ops {
 		if op.guard == nil {
 			continue
 		}
 		carried = true
-		data, err := store.Get(ctx, op.key)
-		if err != nil && !isNotFoundError(err) {
+		held, readable := guardHolds(ctx, store, kvstore.Guard{Key: op.key, Value: op.guard.expected})
+		if !readable {
+			unreadable = true
 			continue
-		}
-		if err != nil {
-			data = nil
-		}
-		held := data == nil
-		if op.guard.expected != nil {
-			held = data != nil && bytes.Equal(data, op.guard.expected)
 		}
 		if !held {
 			return &GuardRefusedError{EntityType: op.guard.entityType, ID: op.guard.id, Condition: op.guard.condition}
@@ -648,14 +693,48 @@ func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp
 	if !carried {
 		return nil
 	}
+	if !unreadable {
+		// Every condition reads as holding: when a deterministic save's own
+		// guard reads as failing, that contention alone refused the batch,
+		// and it is not a refusal of one of the three conditions.
+		for _, g := range derivedGuards {
+			if held, readable := guardHolds(ctx, store, g); readable && !held {
+				return nil
+			}
+		}
+	}
 	return &GuardRefusedError{}
 }
 
-// Rollback discards all queued operations without applying them.
+// guardHolds reads g's key and reports whether the stored record satisfies
+// g (absent when g.Value is nil, else exactly g.Value). readable is false
+// when the read fails, in which case held means nothing.
+func guardHolds(ctx context.Context, store kvstore.KVStore, g kvstore.Guard) (held, readable bool) {
+	data, err := store.Get(ctx, g.Key)
+	if err != nil {
+		if !isNotFoundError(err) {
+			return false, false
+		}
+		data = nil
+	}
+	if g.Value == nil {
+		return data == nil, true
+	}
+	return data != nil && bytes.Equal(data, g.Value), true
+}
+
+// Rollback discards all queued operations without applying them, and gives
+// every queued save whose ID RegisterSave derived back the ID it was
+// registered with.
 // After Rollback, the UnitOfWork is closed and cannot be reused.
 // It is safe to call Rollback multiple times or after Commit.
 func (uow *UnitOfWork) Rollback() {
-	uow.closed.Store(true)
+	// Only a rollback that closes the unit of work discards its batch: one
+	// after Commit leaves the IDs as Commit left them (written, or already
+	// restored when the batch was known not to be written).
+	if uow.closed.CompareAndSwap(false, true) {
+		uow.restoreDerivedIDs()
+	}
 	uow.ops = nil
 }
 
