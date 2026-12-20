@@ -259,7 +259,7 @@ func TestRoutedListStrict_PerTenantAndSealedFails(t *testing.T) {
 	owners := ownersFor(t, h)
 	claimUser(t, owners, 1, "acme")
 	claimUser(t, owners, 2, "globex")
-	legacyClaimUser(t, h, owners, 900, sealed)
+	legacyClaimUser(t, h, 900, sealed)
 
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := h.svc.Add(ctxFor("acme"), 1, registeredAt(mtlsFactor("acme-1", 1, []byte("c1")), base, 0)); err != nil {
