@@ -408,24 +408,45 @@ func TestMethodRuleRefusal_WipesTheSOFactor(t *testing.T) {
 	}
 }
 
-// TestNewServer_MethodRuleRefusalPrecedesAwaitingAdminGate: while the node is
-// awaiting its admin credential, a tool outside that gate's allowlist on a
-// server refused for a method rule gets the permanent method-rule refusal, not
-// the gate's retryable unavailable, through MCPServer as through the listener
-// (#2636).
-func TestNewServer_MethodRuleRefusalPrecedesAwaitingAdminGate(t *testing.T) {
+// TestSealedWindowTools_MethodRuleRefusalPrecedesAwaitingAdminGate: the
+// tool middlewares run in the order NewServer installs them, so a tool
+// SealedWindowTools hands a host, invoked directly through its handler with no
+// request hook in front, is refused for a method rule by the method-rule gate
+// itself: the permanent refusal, not the awaiting-admin gate's retryable
+// unavailable; the barrier service is never reached; and the SO PIN bound for
+// the call is destroyed (#2636).
+func TestSealedWindowTools_MethodRuleRefusalPrecedesAwaitingAdminGate(t *testing.T) {
 	const method = "/acme.v1.Widgets/Get"
-	mod := &erroringToolModule{errs: map[string]error{"mod_tool": errors.New("the tool handler ran")}}
-	srv := NewServer(nil, nil, ":0", WithAuthMiddleware(methodRuleMiddleware(method)),
-		WithAwaitingAdminCredentialProbe(methodRuleAwaitingProbe{}),
-		WithServiceModules([]apimodule.ServiceModule{mod}))
-
-	text := toolCallRefusal(context.Background(), t, srv, "mod_tool", nil)
+	svc := &capturingMCPBarrierSvc{}
+	var unseal *mcpserver.ServerTool
+	for _, tl := range SealedWindowTools(svc, nil, nil, fixedListenerProbe{sealed: true},
+		WithAuthMiddleware(methodRuleMiddleware(method)),
+		WithAwaitingAdminCredentialProbe(methodRuleAwaitingProbe{})) {
+		if tl.Tool.Name == "qrdb_barrier_unseal" {
+			unseal = &tl
+		}
+	}
+	if unseal == nil {
+		t.Fatal("qrdb_barrier_unseal not exported")
+	}
+	factor := boundSOFactor(t)
+	ctx := authmw.WithSOFactor(context.Background(), factor)
+	res, err := unseal.Handler(ctx, buildCallToolRequest(t, "qrdb_barrier_unseal", map[string]any{"secret": "s3cret"}))
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	text := toolErrorText(t, res)
 	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
 	if !strings.Contains(text, want) {
-		t.Fatalf("tools/call while awaiting the admin credential = %q, want the refusal %q", text, want)
+		t.Fatalf("unseal while awaiting the admin credential = %q, want the refusal %q", text, want)
 	}
 	if strings.Contains(text, sealedwindow.AwaitingAdminCredentialClosedMessage) {
-		t.Fatalf("tools/call answered the awaiting-admin gate's retryable refusal: %q", text)
+		t.Fatalf("unseal answered the awaiting-admin gate's retryable refusal: %q", text)
+	}
+	if len(svc.seen) != 0 {
+		t.Fatalf("the refused call reached the barrier service with %q", svc.seen)
+	}
+	if soPINLive(factor) {
+		t.Fatal("the SO PIN is still live after the refused call")
 	}
 }

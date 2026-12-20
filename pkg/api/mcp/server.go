@@ -119,6 +119,17 @@ type Server struct {
 	// preboundListener is the listener the embedder bound and handed over
 	// (WithListener). When set, Start serves on it instead of binding addr.
 	preboundListener net.Listener
+	// preboundClosed records that a refused Start (or the method-rule
+	// refusal) closed preboundListener, so a later Start refuses with
+	// *PreboundListenerClosedError instead of serving on the closed socket.
+	// WithListener clears it with the fresh listener it hands over.
+	preboundClosed bool
+
+	// refusedSrv is the mcp-go server a message is handed to while the
+	// server is refused for a method rule: it registers no handler, and its
+	// request hook answers every request with the refusal, so neither a
+	// request nor a notification a module registered is dispatched (#2636).
+	refusedSrv *mcpserver.MCPServer
 
 	// toolPerms is the single source of truth for per-tool authorization.
 	// addTools populates it from each tool's registration-site permission
@@ -249,9 +260,13 @@ type ServerOption func(*Server)
 // relies on this to hold the MCP port from the first boot-time listener to
 // the regular server (go-qrdb#693). ln must be a plain TCP listener: Start
 // wraps it in TLS. The server owns ln from Start on and closes it in Stop, or
-// in Start when it refuses to serve.
+// in Start when it refuses to serve. After such a refusal Start refuses with
+// *PreboundListenerClosedError until WithListener hands over a fresh ln.
 func WithListener(ln net.Listener) ServerOption {
-	return func(s *Server) { s.preboundListener = ln }
+	return func(s *Server) {
+		s.preboundListener = ln
+		s.preboundClosed = false
+	}
 }
 
 // WithMaxBodyBytes bounds every authenticated request body this server
@@ -881,6 +896,15 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		"1.0.0",
 		mcpOpts...,
 	)
+	// mcp-go dispatches a notification to the handler a module registered
+	// before any hook runs, so the request hook above cannot refuse it. While
+	// the server is refused, messages go to refusedSrv instead, which has no
+	// handler to dispatch to and refuses every request with the same hook
+	// (#2636).
+	refusedHooks := &mcpserver.Hooks{}
+	refusedHooks.AddOnRequestInitialization(s.refuseForMethodRule)
+	refusedHooks.AddOnError(wipeSOFactorOnError)
+	s.refusedSrv = mcpserver.NewMCPServer("qrdb", "1.0.0", mcpserver.WithHooks(refusedHooks))
 
 	// toolPerms is populated by the addTools calls below: every built-in tool
 	// declares its permission at the registration site, and AuthorizeMCP
@@ -1096,6 +1120,11 @@ func (s *Server) Start() error {
 	if err := s.methodRuleRefusal(); err != nil {
 		return err
 	}
+	// The listener handed over was closed by an earlier refused Start:
+	// serving on it would report success while the background Serve fails.
+	if s.preboundClosed {
+		return &PreboundListenerClosedError{}
+	}
 	// TLS-only: fail closed rather than bind a plaintext listener. The
 	// orchestrator always supplies a config (operator-provided or
 	// auto-provisioned from the node CA); a nil here means a direct caller
@@ -1229,6 +1258,16 @@ func (s *Server) endpointHandler() http.Handler {
 	// early return), so this adds no behavior beyond that injection.
 	streamOpts := []mcpserver.StreamableHTTPOption{mcpserver.WithHTTPContextFunc(s.authHTTPContext)}
 	streamHandler := mcpserver.NewStreamableHTTPServer(s.mcpSrv, streamOpts...)
+	// While the server is refused for a method rule, every message goes to
+	// refusedSrv, so a notification reaches no module handler (#2636).
+	refusedHandler := mcpserver.NewStreamableHTTPServer(s.refusedSrv, streamOpts...)
+	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.methodRuleVerdict() != nil {
+			refusedHandler.ServeHTTP(w, r)
+			return
+		}
+		streamHandler.ServeHTTP(w, r)
+	})
 
 	// The MCP endpoint handler, from the outside in:
 	//
@@ -1244,7 +1283,7 @@ func (s *Server) endpointHandler() http.Handler {
 	//   - the request-body bound, on every request: 1 MiB when the caller is
 	//     anonymous (no authentication, or the sealed-window listener), the
 	//     batch-import bound otherwise.
-	mcpHandler := boundedBodyHandler(s.requestBodyLimit(), streamHandler)
+	mcpHandler := boundedBodyHandler(s.requestBodyLimit(), dispatch)
 	if s.authMW != nil {
 		mcpHandler = s.authenticateHandler(mcpHandler)
 	}
@@ -1277,6 +1316,7 @@ func (s *Server) Stop() {
 func (s *Server) closePrebound() {
 	if s.preboundListener != nil {
 		_ = s.preboundListener.Close()
+		s.preboundClosed = true
 	}
 }
 
@@ -1290,10 +1330,17 @@ func (s *Server) Addr() string {
 
 // MCPServer returns the underlying mcp-go MCPServer. This is useful for
 // testing tool registration and for advanced integrations. A server whose
-// middleware carries a method rate-limit rule refuses every request on it
-// with *ratelimit.UnenforcedMethodRuleError, as Start refuses to serve: a
-// tool call as its tool error, any other request (a resource or prompt a
-// module registers among them) as the JSON-RPC error, before any handler.
+// middleware carries a method rate-limit rule is refused, as Start refuses to
+// serve. While it is refused, MCPServer returns a server that registers no
+// handler: it answers every request -- a tool call included, for a
+// registered and an unknown tool alike, and a resource or prompt a module
+// registers -- with the JSON-RPC error envelope carrying
+// *ratelimit.UnenforcedMethodRuleError, before tool lookup and before any
+// handler, and dispatches no notification to the handler a module registered
+// (#2636). What is added to that server is not served once the refusal ends.
 func (s *Server) MCPServer() *mcpserver.MCPServer {
+	if s.methodRuleVerdict() != nil {
+		return s.refusedSrv
+	}
 	return s.mcpSrv
 }

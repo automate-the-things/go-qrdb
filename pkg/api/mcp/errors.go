@@ -50,6 +50,18 @@ func (e *TLSNotConfiguredError) Error() string {
 	return "mcp: no TLS configured; the MCP transport is TLS-only, call WithTLS with a TLS 1.3+ config"
 }
 
+// PreboundListenerClosedError is returned by Start when the listener handed
+// over with WithListener was closed by an earlier Start that refused to
+// serve. Start does not serve on a closed socket and report success while the
+// background Serve fails: it refuses at once, on every retry, until
+// WithListener hands over a fresh listener (#2636).
+type PreboundListenerClosedError struct{}
+
+// Error returns a human-readable description.
+func (e *PreboundListenerClosedError) Error() string {
+	return "mcp: the listener handed over with WithListener was closed by an earlier Start that refused to serve; supply a fresh listener with WithListener"
+}
+
 // UnknownPublicToolError is returned by Start when a module's
 // apimodule.MCPPublicToolLister declares a tool no registration on the server
 // answers. Refusing the typo at startup keeps the intended tool from silently
