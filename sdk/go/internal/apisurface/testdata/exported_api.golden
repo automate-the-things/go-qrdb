@@ -6675,7 +6675,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithClusterCAMaterial	func(caCertPEM [
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithContextBinder	func(b github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ContextBinder) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCredentialKeyWrapper	func(w github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCredentialRotationValueSource	func(src github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationValueSource) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKKeyRef	func(fn func(tenantID string) string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/dek.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProviderID	func(id string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDefaultTenantEntitlements	func(ent *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithEmbeddedCaller	func(cert crypto/tls.Certificate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHTTP3	func(enabled bool) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -7064,7 +7066,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ClusterSealer	field g
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ClusterTrustDomain	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.CredentialCoreSvc	field *github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKKeyDir	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKKeyRef	field func(tenantID string) string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKProvider	field github.com/jeremyhahn/go-qrdb/pkg/dek.Provider
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKProviderID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DataDir	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseDefaults	field github.com/jeremyhahn/go-qrdb/pkg/database.Defaults
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseManager	field *github.com/jeremyhahn/go-qrdb/pkg/database.Manager
