@@ -253,14 +253,22 @@ func presentValue(v []byte) []byte {
 // caller. Remote ReconcileBuiltInRoles keeps its roles:create and
 // SO-exclusive checks unchanged.
 //
-// It writes through the same namespaced, identity-indexed store the
-// first-boot seeder (roleSeederAdapter) uses, so atomicity matches
-// tenant provisioning. Each call that changes a role is audited under
-// HostRoleSeederPrincipal.
+// A prefix tenant's roles are written through the same namespaced,
+// identity-indexed store the first-boot seeder (roleSeederAdapter) uses, so
+// atomicity matches tenant provisioning. An isolated tenant's (barrier,
+// volume, raft) are written to its home store through the node's store
+// resolver, as the routed role service writes them: they take no claim in
+// the system namespace, which would expose the tenant's role ids and
+// association outside its home (Codex round 4 on #2075). Each call that
+// changes a role is audited under HostRoleSeederPrincipal.
 type BuiltInRoleSeeder struct {
 	shared  kvstore.KVStore
 	audit   audit.AuditLogger
 	tenants tenantLookup
+	// resolver reaches an isolated tenant's home store. It is nil on a node
+	// with no barrier registry, which serves no isolated tenant; one that
+	// reaches the seeder then is refused, never written to the shared store.
+	resolver tenant.StoreResolver
 }
 
 // ReconcileBuiltInRoles seeds every built-in role absent from tenantID and
@@ -315,7 +323,12 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	if err := fenced.guardRecord(record); err != nil {
 		return nil, err
 	}
-	report, err := s.reconcile(ctx, fenced, tenantID)
+	var report *role.ReconcileReport
+	if info != nil && info.EffectiveIsolationType() != tenant.IsolationPrefix {
+		report, err = s.reconcileHome(ctx, tenantID)
+	} else {
+		report, err = s.reconcile(ctx, fenced, tenantID)
+	}
 	// The fence's refusal arrives marked not applied and wrapped by the
 	// role store; the caller gets the bare *HostRoleSeederError.
 	var gone *HostRoleSeederError
@@ -369,6 +382,34 @@ func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStor
 	}
 	// The audit actor is the fixed host principal, set here inside go-qrdb:
 	// the host supplies no identity, and holds no permission through it.
+	hostCtx := auth.WithIdentity(tenant.WithTenantID(ctx, tenantID), &auth.Identity{Subject: HostRoleSeederPrincipal, TenantID: tenantID})
+	return store.ReconcileBuiltInRoles(hostCtx, tenantID)
+}
+
+// reconcileHome converges an isolated tenant's built-in roles in its home
+// store. The identity index is the resolved one the routed role service
+// uses: it places the tenant in its home and writes no claim to the system
+// namespace.
+func (s *BuiltInRoleSeeder) reconcileHome(ctx context.Context, tenantID string) (*role.ReconcileReport, error) {
+	if s.resolver == nil {
+		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "isolated tenant: no home store is reachable on this node"}
+	}
+	home, err := s.resolver.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := tenant.NewResolvedIdentityIndex(s.resolver)
+	if err != nil {
+		return nil, err
+	}
+	opts := []role.Option{role.WithIdentityIndex(idx)}
+	if s.audit != nil {
+		opts = append(opts, role.WithAuditLogger(s.audit))
+	}
+	store, err := role.NewStore(home, opts...)
+	if err != nil {
+		return nil, err
+	}
 	hostCtx := auth.WithIdentity(tenant.WithTenantID(ctx, tenantID), &auth.Identity{Subject: HostRoleSeederPrincipal, TenantID: tenantID})
 	return store.ReconcileBuiltInRoles(hostCtx, tenantID)
 }
