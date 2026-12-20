@@ -1165,7 +1165,6 @@ func TestRecord_FenceReadBeforePlacementRefusesAReuseInBetween(t *testing.T) {
 	assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
 }
 
-
 // fenceReadFaultStore fails every read of a teardown fence, as a system
 // identity store that cannot serve does.
 type fenceReadFaultStore struct {
