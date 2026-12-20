@@ -189,6 +189,32 @@ func TestMVCCEngine_KeyOrderRebuildRecordsKeptDefinition(t *testing.T) {
 	wantEmailKeys(t, reopened, "a@example.com", "user/1")
 }
 
+
+// TestMVCCEngine_DelayedRescopeKeepsOrderedRecord proves a create delayed past
+// a flagged one -- Rescope set, neither the catalog nor the key-order flag --
+// that rescopes an ordered index records the rebuilt definition with its
+// ordered entries (go-qrdb#2633): a reopened engine still serves the index,
+// at the ordered encoding, with its unique constraint.
+func TestMVCCEngine_DelayedRescopeKeepsOrderedRecord(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := openCatalogEngine(t, stg)
+	if err := eng.Update(context.Background(), []sm.Entry{
+		catalogCreate(t, 1, protocol.IndexCreateOptions{Unique: true, KeyOrder: true}),
+		mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+		uncataloguedCreate(t, 3, protocol.IndexCreateOptions{Unique: true, Rescope: true, KeyPrefix: "user/"}),
+	}, make([]sm.Result, 3)); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	reopened := reopenCatalogEngine(t, eng, stg)
+	wantTextEncoding(t, reopened, index.TextEncodingVersion)
+	cfg, _, _ := servedDefinition(t, reopened, catalogIdx)
+	if !cfg.Unique {
+		t.Error("the restored index lost its unique constraint")
+	}
+	wantEmailKeys(t, reopened, "a@example.com", "user/1")
+}
+
 // TestKVEngine_RegisterEntityTypeOrdersText: an entity index registered on
 // the embedded path stores its text entries at index.TextEncodingVersion, so
 // a lookup of "a" matches neither "a:b" nor "a/x", and a range ends at its
