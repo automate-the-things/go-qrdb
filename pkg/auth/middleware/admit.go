@@ -145,16 +145,17 @@ func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 	if !m.throttlesPublic(call) {
 		return nil
 	}
+	tenant := tenantid.Normalize("")
 	source, err := m.zones.publicSourceKey(call.Source)
 	if err != nil {
-		identity := &auth.Identity{Subject: call.Source, TenantID: tenantid.Normalize("")}
+		identity := &auth.Identity{Subject: call.Source, TenantID: tenant}
 		if auditErr := m.auditDecision(ctx, identity, call.Permission, err); auditErr != nil {
 			return auditErr
 		}
 		return err
 	}
-	if err := m.checkMethodRateLimit("", source, call.Method, call.Permission); err != nil {
-		identity := &auth.Identity{Subject: source, TenantID: tenantid.Normalize("")}
+	if err := m.checkMethodRateLimit(tenant, source, call.Method, call.Permission); err != nil {
+		identity := &auth.Identity{Subject: source, TenantID: tenant}
 		if auditErr := m.auditDecision(ctx, identity, call.Permission, err); auditErr != nil {
 			return auditErr
 		}
@@ -171,16 +172,17 @@ func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 // permission. A call no rule throttles needs no source key, so its source is
 // never looked up.
 func (m *AuthMiddleware) throttlesPublic(call Call) bool {
-	if m.limiter == nil || m.limits == nil {
+	limits := m.limits.Load()
+	if m.limiter == nil || limits == nil {
 		return false
 	}
 	if call.Method != "" {
-		if _, ok := m.limits.LookupMethod(call.Method); ok {
+		if _, ok := limits.LookupMethod(call.Method); ok {
 			return true
 		}
 	}
 	if call.Permission != "" {
-		if _, ok := m.limits.Lookup(call.Permission); ok {
+		if _, ok := limits.Lookup(call.Permission); ok {
 			return true
 		}
 	}
