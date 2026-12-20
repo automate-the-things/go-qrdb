@@ -168,6 +168,25 @@ func TestIndexService_CreateIndex_UniqueStrictFollowsTheGate(t *testing.T) {
 	}
 }
 
+
+// The strict unique form is only for a unique text create: a non-unique or
+// a numeric create never carries UniqueStrict, gate active or not, and keeps
+// the revised KeyOrderRecord form alone.
+func TestIndexService_CreateIndex_UniqueStrictOnlyForUniqueText(t *testing.T) {
+	for name, cfg := range map[string]IndexConfig{
+		"non-unique":     {},
+		"numeric unique": {Unique: true, ValueType: index.IndexValueTypeNumeric},
+	} {
+		host := uniqueStrictGatedHost{newCatalogGatedHost(t, true)}
+		if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", cfg); err != nil {
+			t.Fatalf("%s: CreateIndex: %v", name, err)
+		}
+		if len(host.creates) != 1 || host.creates[0].UniqueStrict || !host.creates[0].KeyOrderRecord {
+			t.Fatalf("%s: proposed creates %+v, want one with KeyOrderRecord and no UniqueStrict", name, host.creates)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // NewIndexService
 // ---------------------------------------------------------------------------
