@@ -117,6 +117,12 @@ func (a roleSeederAdapter) ReconcileBuiltInRoles(ctx context.Context, tenantID s
 	if errors.As(err, &gone) {
 		return gone
 	}
+	// The identity index read the tombstone before its claim's batch and
+	// refused: nothing was written, and the tenant is gone.
+	var deleted *tenant.TenantDeletedError
+	if errors.As(err, &deleted) {
+		return errTenantGone(tenantID)
+	}
 	return err
 }
 
@@ -128,7 +134,7 @@ func (a roleSeederAdapter) reconcile(ctx context.Context, fenced kvstore.KVStore
 	}
 	// The tombstones live in the shared store, as the fence reads them: the
 	// index refuses the tenant's claim once it is tombstoned.
-	live, err := tenant.NewKVTenantService(a.shared, nil)
+	live, err := tenant.NewKVTenantService(livenessReadStore{KVStore: a.shared}, nil)
 	if err != nil {
 		return err
 	}

@@ -34,6 +34,18 @@ func (f failingTenants) GetTenantRecord(context.Context, string) ([]byte, *tenan
 	return nil, nil, f.err
 }
 
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
+	live, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tenant.NewIdentityIndex(store, live)
+}
+
 // tenantRoleStore opens tenantID's role store over shared exactly as the
 // seeder and the first-boot adapter do, for reading back what they wrote.
 func tenantRoleStore(t *testing.T, shared kvstore.KVStore, tenantID string) role.RoleServicer {
@@ -42,7 +54,7 @@ func tenantRoleStore(t *testing.T, shared kvstore.KVStore, tenantID string) role
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	idx, err := tenant.NewIdentityIndex(ns)
+	idx, err := newLiveIdentityIndex(ns)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -158,7 +170,7 @@ func TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := tenant.NewIdentityIndex(system)
+	index, err := newLiveIdentityIndex(system)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

@@ -147,7 +147,7 @@ func newFaultableIdentityIndex(t *testing.T) (IdentityIndex, *faultingAtomicStor
 		t.Fatalf("namespaced store is not atomic")
 	}
 	store := &faultingAtomicStore{AtomicKVStore: atomicBacking}
-	index, err := NewIdentityIndex(store)
+	index, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -898,7 +898,7 @@ func (s *cappedScanStore) Get(ctx context.Context, key string) ([]byte, error) {
 
 func newCappedScanIndex(t *testing.T, store *cappedScanStore) *kvIdentityIndex {
 	t.Helper()
-	index, err := NewIdentityIndex(store)
+	index, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -1036,7 +1036,7 @@ func TestRemoveTenantClaims_IsolatedTombstoneWritesNoFence(t *testing.T) {
 				t.Fatalf("NewKVTenantService: %v", err)
 			}
 			store := kvstoretest.NewGuardedMemoryStore()
-			idx, err := NewIdentityIndex(store)
+			idx, err := newLiveIdentityIndex(store)
 			if err != nil {
 				t.Fatalf("NewIdentityIndex: %v", err)
 			}

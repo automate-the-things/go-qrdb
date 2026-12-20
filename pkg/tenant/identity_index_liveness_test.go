@@ -10,6 +10,18 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (IdentityIndex, error) {
+	live, err := NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return NewIdentityIndex(store, live)
+}
+
 // requireAbsent fails the test when key holds a value in store.
 func requireAbsent(t *testing.T, ctx context.Context, store kvstore.KVStore, key string) {
 	t.Helper()

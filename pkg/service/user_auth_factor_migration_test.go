@@ -33,6 +33,18 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
+	live, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tenant.NewIdentityIndex(store, live)
+}
+
 // discardLogger keeps migration output out of test logs without discarding
 // the code path that produces it.
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
@@ -77,7 +89,7 @@ func legacyClaimUser(t *testing.T, h *factorTenantHarness, userID uint64, tenant
 	if err != nil {
 		t.Fatalf("Resolve(system): %v", err)
 	}
-	legacy, err := tenant.NewIdentityIndex(system)
+	legacy, err := newLiveIdentityIndex(system)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex(system): %v", err)
 	}

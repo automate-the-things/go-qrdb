@@ -155,7 +155,7 @@ func TestRoleSeederAdapter_ClaimsLandInTheSystemNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := tenant.NewIdentityIndex(system)
+	index, err := newLiveIdentityIndex(system)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID(t *t
 	if err != nil {
 		t.Fatalf("newIdentityRoutedStore: %v", err)
 	}
-	idx, err := tenant.NewIdentityIndex(routed)
+	idx, err := newLiveIdentityIndex(routed)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID(t *t
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := tenant.NewIdentityIndex(system)
+	index, err := newLiveIdentityIndex(system)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

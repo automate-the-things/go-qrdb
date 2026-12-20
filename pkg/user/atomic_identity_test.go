@@ -36,12 +36,24 @@ import (
 // identity claim, the username index entry, the primary record, and the
 // tenant index as ONE guarded batch — see createUserAtomic in store.go.
 
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
+	live, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tenant.NewIdentityIndex(store, live)
+}
+
 // newAtomicTestStore builds a user store over a guarded memKVStore wired
 // with a real tenant.IdentityIndex over the SAME store — the precondition
 // WithAtomicIdentity documents.
 func newAtomicTestStore(t *testing.T, kv *memKVStore) UserServicer {
 	t.Helper()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -81,7 +93,7 @@ func (s *fenceReadFaultStore) Get(ctx context.Context, key string) ([]byte, erro
 // the teardown's (Codex round 3 on #2075).
 func TestCreateUser_Atomic_FenceReadErrorIsReturned(t *testing.T) {
 	kv := &fenceReadFaultStore{memKVStore: newMemKVStore()}
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -288,7 +300,7 @@ func (f *faultyGuardedStore) PutAllIfAllUnchanged(ctx context.Context, guards []
 func TestCreateUser_Atomic_FaultLeavesNeitherClaimNorRecord(t *testing.T) {
 	kv := newMemKVStore()
 	fkv := &faultyGuardedStore{memKVStore: kv, failNext: true, err: errors.New("injected: leadership lost mid-proposal")}
-	idx, err := tenant.NewIdentityIndex(fkv)
+	idx, err := newLiveIdentityIndex(fkv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -333,7 +345,7 @@ func TestCreateUser_Atomic_FaultLeavesNeitherClaimNorRecord(t *testing.T) {
 func TestCreateUser_Atomic_ReconcilesLostResponse(t *testing.T) {
 	kv := newMemKVStore()
 	fkv := &faultyGuardedStore{memKVStore: kv, ambiguousNext: true, err: errors.New("injected: response lost after commit")}
-	idx, err := tenant.NewIdentityIndex(fkv)
+	idx, err := newLiveIdentityIndex(fkv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -375,7 +387,7 @@ func TestCreateUser_Atomic_ReconcilesLostResponse_ContextAlreadyDone(t *testing.
 		err:               errors.New("injected: response lost after commit"),
 		cancelOnAmbiguous: cancel,
 	}
-	idx, err := tenant.NewIdentityIndex(fkv)
+	idx, err := newLiveIdentityIndex(fkv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -422,7 +434,7 @@ func TestCreateUser_Atomic_ReconcilesLostResponse_StaleReadCatchesUp(t *testing.
 		// own retries.
 		staleReadsBeforeVisible: 2,
 	}
-	idx, err := tenant.NewIdentityIndex(fkv)
+	idx, err := newLiveIdentityIndex(fkv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -518,7 +530,7 @@ func TestCreateUser_Atomic_EmailGuardFailureReturnsEmailExistsError(t *testing.T
 // username and email keys it is paired with are both fresh.
 func TestCreateUser_Atomic_IDCollisionOverwriteRefused(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -577,7 +589,7 @@ func TestCreateUser_Atomic_IDCollisionOverwriteRefused(t *testing.T) {
 // TestInitialize_AdminIDCollisionIsIdempotent).
 func TestCreateUser_Atomic_IDCollisionSameUsernameReportsUserIDExists(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -649,7 +661,7 @@ type guardlessKVStore struct {
 func TestNewStore_AtomicIdentityRequiresGuardedBatchStore(t *testing.T) {
 	kv := newMemKVStore()
 	plain := guardlessKVStore{KVStore: kv}
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -669,7 +681,7 @@ func TestNewStore_AtomicIdentityRequiresGuardedBatchStore(t *testing.T) {
 // kvstore.GuardedBatchKVStore.
 func TestCreateUserAtomic_UnguardedStoreIsDefensive(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -698,7 +710,7 @@ func TestCreateUser_Atomic_DefiniteRefusalSkipsReconciliation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fkv := &faultyGuardedStore{memKVStore: newMemKVStore(), failNext: true, err: tc.err}
-			idx, err := tenant.NewIdentityIndex(fkv)
+			idx, err := newLiveIdentityIndex(fkv)
 			if err != nil {
 				t.Fatalf("tenant.NewIdentityIndex: %v", err)
 			}
@@ -724,7 +736,7 @@ func TestCreateUser_Atomic_DefiniteRefusalSkipsReconciliation(t *testing.T) {
 // already-exists error firstboot verifies, not a generic failure.
 func TestCreateUser_Atomic_GuardFailureDiagnosisSurvivesStaleRead(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}
@@ -738,7 +750,7 @@ func TestCreateUser_Atomic_GuardFailureDiagnosisSurvivesStaleRead(t *testing.T) 
 	}
 
 	stale := &faultyGuardedStore{memKVStore: kv, staleReadsBeforeVisible: 8}
-	staleIdx, err := tenant.NewIdentityIndex(stale)
+	staleIdx, err := newLiveIdentityIndex(stale)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}

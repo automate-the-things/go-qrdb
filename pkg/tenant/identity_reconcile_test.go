@@ -24,7 +24,7 @@ import (
 // newMemoryIdentityIndex is the real index over an in-process store.
 func newMemoryIdentityIndex(t *testing.T) IdentityIndex {
 	t.Helper()
-	index, err := NewIdentityIndex(kvstoretest.NewGuardedMemoryStore())
+	index, err := newLiveIdentityIndex(kvstoretest.NewGuardedMemoryStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
