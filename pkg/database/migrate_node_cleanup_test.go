@@ -55,7 +55,6 @@ func keptJournal(t *testing.T, backend seal.StorageBackend) *seal.MigrationJourn
 	return jj
 }
 
-
 // claimOwnedRoot claims the staging directory root (identityTestID's under
 // its store directory) as this migration's, with no copy in it.
 func claimOwnedRoot(t *testing.T, root string) {
