@@ -360,7 +360,6 @@ func TestStop_UnstartedServerLeavesTheCallersListener(t *testing.T) {
 	}
 }
 
-
 // methodRuleAwaitingProbe reports the node awaiting its admin credential.
 type methodRuleAwaitingProbe struct{}
 

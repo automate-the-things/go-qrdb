@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -216,11 +217,14 @@ func TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin(t *testing.T) {
 // TestNewStandaloneNode_MethodRuleRefusalClosesLimiter: a standalone node
 // with node-level rate-limit policies and no WithRateLimiter builds the
 // limiter itself, and a boot refused on a misspelt method rule closes it, so
-// no reap goroutine outlives the refused boot (#2632).
+// no reap goroutine outlives the refused boot (#2632). A module charges the
+// limiter through the node's middleware before the refusal, so the limiter
+// runs its reaper and a refused boot that left it open would show (#2636).
 func TestNewStandaloneNode_MethodRuleRefusalClosesLimiter(t *testing.T) {
 	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
 	policies := ratelimit.NewRegistry()
 	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	policies.Register(permission.AdminStatus, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
@@ -229,13 +233,17 @@ func TestNewStandaloneNode_MethodRuleRefusalClosesLimiter(t *testing.T) {
 	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
 
 	before := tokenBucketReapers()
-	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(policies))
+	mod := &chargeOnRegisterModule{before: before}
+	n, err := NewStandaloneNode(context.Background(), cfg,
+		[]server.ServerOption{server.WithModule(mod)}, WithRateLimitPolicies(policies))
 	if n != nil {
 		t.Cleanup(func() { _ = n.Close() })
 	}
 	var e *UnknownMethodError
 	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *UnknownMethodError", err, err)
 	require.Nil(t, n)
+	require.NoError(t, mod.chargeErr, "the module's request was not charged through the node's middleware")
+	require.True(t, mod.reaperStarted, "the charged limiter started no reaper, so the cleanup under test closes nothing")
 
 	// A closed limiter's reaper has returned when Close does; this covers
 	// only the goroutine leaving the scheduler after that.
@@ -319,8 +327,10 @@ func TestNewStandaloneNode_OwnedLimiterClosedOnTeardownAndClose(t *testing.T) {
 	// A limiter reaps from its first charge on; charge the node's own one as
 	// a request would, so its reaper runs. The data plane owns it.
 	n.ownedRateLimiter.Allow("k", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
-	booted := tokenBucketReapers()
-	require.Greater(t, booted, before, "the boot started no limiter reaper")
+	// Allow starts the reaper on its own goroutine: wait, bounded, for it to
+	// show rather than read the count once (#2636).
+	booted := before + 1
+	waitLimiterReapers(t, booted, "after the boot's limiter charged")
 
 	pending := n.retainedStandalone
 	require.NotNil(t, pending, "the booted node retained no boot to rebuild from")
