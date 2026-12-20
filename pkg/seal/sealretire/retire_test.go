@@ -526,12 +526,25 @@ func TestRetirer_WaitStatFailureErrors(t *testing.T) {
 }
 
 func TestStagedRecords(t *testing.T) {
-	rec := StagedRecords()
-	if rec.Prefix != seal.SealStoreDefaultPrefix || rec.StagingPrefix != StagingPrefix {
-		t.Fatalf("StagedRecords = %+v", rec)
+	want := []seal.StagedRecords{
+		{Prefix: seal.SealStoreDefaultPrefix, StagingPrefix: StagingPrefix},
+		{Prefix: keyRefMarkerPrefix, StagingPrefix: keyRefMarkerStagingPrefix},
 	}
-	if strings.HasPrefix(StagingPrefix, seal.SealStoreDefaultPrefix) {
-		t.Fatalf("StagingPrefix %q lies inside the live keyspace %q", StagingPrefix, seal.SealStoreDefaultPrefix)
+	recs := StagedRecords()
+	if len(recs) != len(want) {
+		t.Fatalf("StagedRecords = %+v, want %+v", recs, want)
+	}
+	for i, rec := range recs {
+		if rec != want[i] {
+			t.Fatalf("StagedRecords[%d] = %+v, want %+v", i, rec, want[i])
+		}
+		// No staging prefix lies inside a live keyspace: staged copies are
+		// never staged again.
+		for _, live := range want {
+			if strings.HasPrefix(rec.StagingPrefix, live.Prefix) {
+				t.Fatalf("staging prefix %q lies inside the live keyspace %q", rec.StagingPrefix, live.Prefix)
+			}
+		}
 	}
 }
 
