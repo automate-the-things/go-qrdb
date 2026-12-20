@@ -476,7 +476,7 @@ func (l *LocalTenantHomes) closeOver(tenantID string, b *seal.StorageBarrier) er
 	// The wait is bounded as Seal's own drain is, and runs without l.mu, so
 	// an operation that calls another home does not deadlock and a stuck one
 	// holds up no other tenant.
-	timer := time.NewTimer(max(b.SealDrainTimeout(), 0))
+	timer := time.NewTimer(max(sealDrainTimeout(b), 0))
 	defer timer.Stop()
 	sealed, err := h.close(timer.C)
 
@@ -621,6 +621,18 @@ var ErrLocalHomeNotRecodable = errors.New("lifecycle: tenant home cannot be re-e
 // whose operations did not end within the barrier's seal drain timeout. The
 // seal goes on; the home is closed once they end.
 var ErrLocalHomeDrainTimeout = errors.New("lifecycle: tenant home operations did not end before the seal drain timeout")
+
+// sealDrainTimeout is how long b's Seal waits for the work over it to end
+// before its key leaves memory: BarrierConfig.SealDrainTimeout, its zero
+// value resolved to seal.DefaultSealDrainTimeout; a negative value does not
+// wait. A seal's close of a tenant home bounds its own wait by it, so the
+// seal stays bounded.
+func sealDrainTimeout(b *seal.StorageBarrier) time.Duration {
+	if d := b.Config().SealDrainTimeout; d != 0 {
+		return d
+	}
+	return seal.DefaultSealDrainTimeout
+}
 
 // ErrInvalidHomeTenantID is returned when a tenant ID cannot name a home
 // directory or bucket prefix of its own.
