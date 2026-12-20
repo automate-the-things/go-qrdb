@@ -385,10 +385,11 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 		owned[name] = true
 	}
 	for _, name := range s.implicitDatabases() {
-		// A raft-isolated tenant has no default database: every database
-		// is its own shard, and none is placed under the default's empty
-		// name.
-		if owned[name] || (name == tenant.DefaultDatabase && info.IsolationType == tenant.IsolationRaft) {
+		// A raft-isolated tenant has no implicit database: every database
+		// is its own placed shard, so the catalog lists them all, and no
+		// shard is placed under the default's empty name or a shared SQL
+		// name the tenant never created.
+		if owned[name] || info.IsolationType == tenant.IsolationRaft {
 			continue
 		}
 		populated, err := s.implicitPopulated(ctx, tenantID, name)
