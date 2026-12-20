@@ -864,13 +864,16 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		hooks.AddAfterListTools(s.filterToolList)
 	}
 	// A server refused for a method rule dispatches no request at all, ahead
-	// of mcp-go's request-type branch: a resource read or a prompt a module
-	// registers reaches its handler through no middleware of this server
-	// (#2632). Installed on every server, as the method-rule gate is, so a
+	// of mcp-go's request-type branch and its tool lookup: a resource read or
+	// a prompt a module registers reaches its handler through no middleware of
+	// this server (#2632), and an unknown tool name is answered before any
+	// tool middleware runs. Installed on every server, as the method-rule gate is, so a
 	// middleware applied after NewServer is covered too (#2636).
 	hooks.AddOnRequestInitialization(s.refuseForMethodRule)
-	// A request mcp-go refuses before the tool middlewares run has the SO
-	// factor bound for it wiped (#2636).
+	// A request has the SO factor bound for it wiped once dispatch is done:
+	// on success, after its handler returned, and on a refusal mcp-go makes
+	// before the tool middlewares run (#2636).
+	hooks.AddOnSuccess(wipeSOFactorOnSuccess)
 	hooks.AddOnError(wipeSOFactorOnError)
 	mcpOpts = append(mcpOpts, mcpserver.WithHooks(hooks))
 	s.mcpSrv = mcpserver.NewMCPServer(

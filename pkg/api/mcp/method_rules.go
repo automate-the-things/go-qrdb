@@ -58,17 +58,30 @@ func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 // methodRuleVerdict is the refusal of a method rate-limit rule on the
 // middleware s admits through now. NewServer's verdict, methodRuleErr, is
 // returned only while s admits through the very middleware, holding the very
-// rule registry, it was computed for (methodRuleMW, methodRuleLimits). Any
-// other configuration is checked afresh: a middleware WithAuthMiddleware
-// applied to s after NewServer, or a registry WithRateLimitPolicies applied to
-// its middleware, may add a rule the cached verdict never saw, or drop the one
-// it refused (#2636).
+// rule registry, it was computed for (methodRuleMW, methodRuleLimits). A
+// registry WithRateLimitPolicies applied to that middleware after NewServer is
+// checked afresh: it may add a rule the cached verdict never saw, or drop the
+// one it refused (#2636).
+//
+// A middleware WithAuthMiddleware applied to s after NewServer is refused
+// whatever it carries: NewServer handed the middleware it was built with to
+// the tool families that authorize a call's target themselves (tenantTools,
+// userTools and the rest), so a replacement would authorize the caller
+// through one middleware and the target through the other. A replacement
+// carrying a method rule is refused with that rule's refusal, the more
+// specific one (#2636).
 func (s *Server) methodRuleVerdict() error {
 	mw := s.authMW
-	if mw == s.methodRuleMW && mw.RateLimitPolicies() == s.methodRuleLimits {
-		return s.methodRuleErr
+	if mw == s.methodRuleMW {
+		if mw.RateLimitPolicies() == s.methodRuleLimits {
+			return s.methodRuleErr
+		}
+		return unenforcedMethodRuleError(mw)
 	}
-	return unenforcedMethodRuleError(mw)
+	if err := unenforcedMethodRuleError(mw); err != nil {
+		return err
+	}
+	return replacedMiddlewareError{}
 }
 
 // methodRuleRefusal refuses a method rate-limit rule on the middleware s
@@ -91,6 +104,15 @@ type notAServerError struct{}
 
 func (notAServerError) Error() string {
 	return "mcp: the method-rule check was given a value that is not an MCP server"
+}
+
+// replacedMiddlewareError is the refusal of a server whose auth middleware
+// was replaced, by WithAuthMiddleware, after NewServer built it
+// (methodRuleVerdict).
+type replacedMiddlewareError struct{}
+
+func (replacedMiddlewareError) Error() string {
+	return "mcp: the auth middleware was replaced after NewServer built the server; build a new server with it"
 }
 
 func init() {

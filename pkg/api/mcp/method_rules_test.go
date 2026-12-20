@@ -16,7 +16,6 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"strings"
@@ -121,10 +120,9 @@ func TestNewServer_MethodRuleRefusesDispatchWithoutStart(t *testing.T) {
 		policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	}()
 
-	res := callToolThroughServer(t, srv, "mod_tool")
 	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
-	if !res.IsError || !strings.Contains(resultText(t, res), want) {
-		t.Fatalf("tools/call through MCPServer = %+v, want the refusal %q", res, want)
+	if msg := toolCallRefusal(context.Background(), t, srv, "mod_tool", nil); !strings.Contains(msg, want) {
+		t.Fatalf("tools/call through MCPServer = error %q, want the refusal %q", msg, want)
 	}
 }
 
@@ -350,30 +348,6 @@ func methodRuleMiddleware(method string) *authmw.AuthMiddleware {
 	return authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
 }
 
-// callToolWithContext sends one tools/call through MCPServer with ctx, as an
-// embedder mounting the server would, and returns the tool result.
-func callToolWithContext(ctx context.Context, t *testing.T, s *Server, tool string) *mcpgo.CallToolResult {
-	t.Helper()
-	msg, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-		"params": map[string]any{"name": tool, "arguments": map[string]any{}},
-	})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	raw, err := json.Marshal(s.MCPServer().HandleMessage(ctx, msg))
-	if err != nil {
-		t.Fatalf("marshal reply: %v", err)
-	}
-	var envelope struct {
-		Result *mcpgo.CallToolResult `json:"result"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Result == nil {
-		t.Fatalf("tools/call %s answered no tool result: %s (%v)", tool, raw, err)
-	}
-	return envelope.Result
-}
-
 // TestStart_RefusesMethodRuleOnAMiddlewareAppliedAfterNewServer: a
 // ServerOption is a plain function, so WithAuthMiddleware can be applied to a
 // server NewServer already built and checked. Start refuses a replacement
@@ -407,8 +381,8 @@ func TestStart_RefusesMethodRuleOnAMiddlewareAppliedAfterNewServer(t *testing.T)
 	}
 	_ = again.Close()
 	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
-	if res := callToolThroughServer(t, srv, "mod_tool"); !res.IsError || !strings.Contains(resultText(t, res), want) {
-		t.Fatalf("tools/call through MCPServer = %+v, want the refusal %q", res, want)
+	if msg := toolCallRefusal(context.Background(), t, srv, "mod_tool", nil); !strings.Contains(msg, want) {
+		t.Fatalf("tools/call through MCPServer = error %q, want the refusal %q", msg, want)
 	}
 }
 
@@ -426,12 +400,10 @@ func TestMethodRuleRefusal_WipesTheSOFactor(t *testing.T) {
 	srv := NewServer(nil, nil, ":0", WithAuthMiddleware(methodRuleMiddleware("/acme.v1.Widgets/Get")),
 		WithServiceModules([]apimodule.ServiceModule{mod}))
 
-	res := callToolWithContext(authmw.WithSOFactor(ctx, factor), t, srv, "mod_tool")
-	if !res.IsError || !strings.Contains(resultText(t, res), "/acme.v1.Widgets/Get") {
-		t.Fatalf("tools/call = %+v, want the method-rule refusal", res)
+	if msg := toolCallRefusal(authmw.WithSOFactor(ctx, factor), t, srv, "mod_tool", nil); !strings.Contains(msg, "/acme.v1.Widgets/Get") {
+		t.Fatalf("tools/call = error %q, want the method-rule refusal", msg)
 	}
-	if buf, err := factor.PIN.Open(ctx); err == nil {
-		buf.Destroy()
+	if soPINLive(factor) {
 		t.Fatal("the SO PIN is still live after the refused call")
 	}
 }
@@ -448,10 +420,9 @@ func TestNewServer_MethodRuleRefusalPrecedesAwaitingAdminGate(t *testing.T) {
 		WithAwaitingAdminCredentialProbe(methodRuleAwaitingProbe{}),
 		WithServiceModules([]apimodule.ServiceModule{mod}))
 
-	res := callToolThroughServer(t, srv, "mod_tool")
-	text := resultText(t, res)
+	text := toolCallRefusal(context.Background(), t, srv, "mod_tool", nil)
 	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
-	if !res.IsError || !strings.Contains(text, want) {
+	if !strings.Contains(text, want) {
 		t.Fatalf("tools/call while awaiting the admin credential = %q, want the refusal %q", text, want)
 	}
 	if strings.Contains(text, sealedwindow.AwaitingAdminCredentialClosedMessage) {
