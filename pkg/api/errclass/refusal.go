@@ -298,15 +298,18 @@ func sanitizedKeyOutcome(err error) error {
 // keyOutcomeEncoded is what a transport encodes the structured fields of err
 // (reason, metadata, retry detail) from: for an error that carries a key
 // provider's outcome, the sanitized outcome when that outcome answers err's
-// class, and nil (nothing to encode) when an outer error decides the class.
-// Any other error is itself.
+// class; when an outer error decides the class, err's chain with the
+// provider's outcome and its cause cut off (pruneKeyErrors), so the outer
+// error's own reason -- an unseal failure's BARRIER_UNSEAL_FAILED -- is
+// still encoded and nothing the provider wrapped is. Any other error is
+// itself.
 func keyOutcomeEncoded(err error) error {
 	if outermostKeyError(err) == nil {
 		return err
 	}
 	sanitized := sanitizedKeyOutcome(err)
 	if Classify(err) != Classify(sanitized) {
-		return nil
+		return pruneKeyErrors(err)
 	}
 	return sanitized
 }
