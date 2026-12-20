@@ -15,20 +15,18 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net"
-	"net/http"
 	"strconv"
 	"testing"
 	"time"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
-	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
-	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
 // listenerPort is the TCP port ln is bound on.
@@ -146,21 +144,30 @@ func TestStart_MCPOptionListenerSuppliedTwiceServes(t *testing.T) {
 	}
 }
 
-// shadowStatusModule registers a REST route over the built-in GET /status,
-// so building the REST server panics with *rest.RouteCollisionError.
-type shadowStatusModule struct{ apimodule.BaseModule }
-
-func (shadowStatusModule) Name() string { return "shadow-status" }
-
-func (shadowStatusModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
-	r.Handle(http.MethodGet, "/status", permission.KVGet, func(http.ResponseWriter, *http.Request) {})
+// probeMCPThenFailModule fails its Start, which the server runs after every
+// transport serves -- MCP last among them -- and records first whether the
+// MCP listener on addr served a request: a Start that fails after MCP serves.
+type probeMCPThenFailModule struct {
+	apimodule.BaseModule
+	t      *testing.T
+	addr   string
+	served bool
 }
 
-// TestStart_RESTConstructionPanicReleasesMCP: a REST construction panic, which
-// comes after MCP has started, releases the MCP port and server before it
-// propagates, so a process that recovers it starts again on the same MCP port
-// (#2636).
-func TestStart_RESTConstructionPanicReleasesMCP(t *testing.T) {
+var errFailAfterMCPServes = errors.New("module start failure after MCP serves")
+
+func (*probeMCPThenFailModule) Name() string { return "probe-mcp-then-fail" }
+
+func (m *probeMCPThenFailModule) Start(context.Context) error {
+	m.served = servesWithin(m.t, m.addr, 5*time.Second)
+	return errFailAfterMCPServes
+}
+
+// TestStart_FailureAfterMCPServesReleasesMCP: a Start that fails after its
+// MCP listener is bound and serving -- a module's Start, which runs after
+// every transport -- releases the MCP port and server before it returns, so
+// a later Start serves on the same MCP port (#2636).
+func TestStart_FailureAfterMCPServesReleasesMCP(t *testing.T) {
 	probe := mustListen(t)
 	port := listenerPort(t, probe)
 	addr := probe.Addr().String()
@@ -168,28 +175,30 @@ func TestStart_RESTConstructionPanicReleasesMCP(t *testing.T) {
 
 	cfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
 	cfg.MCP.Port = port
+	mod := &probeMCPThenFailModule{t: t, addr: addr}
 	srv := New(cfg, newMockKVService(), &mockAdminService{},
 		WithCeremonyCA(testServerCA),
-		WithModule(shadowStatusModule{}))
-	recovered := func() (r any) {
-		defer func() { r = recover() }()
-		if err := srv.Start(); err == nil {
-			srv.Stop()
-		}
-		return nil
-	}()
-	err, _ := recovered.(error)
-	var collision *rest.RouteCollisionError
-	if !errors.As(err, &collision) {
-		t.Fatalf("Start panicked with %#v, want *rest.RouteCollisionError", recovered)
+		WithModule(mod))
+	err := srv.Start()
+	if err == nil {
+		srv.Stop()
 	}
-	requirePortFree(t, addr, "MCP after a REST construction panic")
+	if !errors.Is(err, errFailAfterMCPServes) {
+		t.Fatalf("Start = %v, want the module's failure after MCP serves", err)
+	}
+	if !mod.served {
+		t.Fatal("the MCP listener served nothing before the failure, so the release under test frees nothing")
+	}
+	if got := srv.MCPAddr(); got != "" {
+		t.Fatalf("MCPAddr after the failed Start = %q, want none", got)
+	}
+	requirePortFree(t, addr, "MCP after a Start that failed once MCP served")
 
 	retryCfg := testConfigFull(t, protocolFlags{rest: true, mcp: true}, "")
 	retryCfg.MCP.Port = port
 	retry := New(retryCfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
 	if err := retry.Start(); err != nil {
-		t.Fatalf("Start again on MCP port %d after a recovered panic: %v", port, err)
+		t.Fatalf("Start again on MCP port %d after the failed Start: %v", port, err)
 	}
 	defer retry.Stop()
 	if !servesWithin(t, addr, 5*time.Second) {
