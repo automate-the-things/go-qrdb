@@ -485,6 +485,52 @@ type tombstoneIsolation interface {
 	tombstonedIsolation(ctx context.Context, tenantID string) (IsolationType, bool, error)
 }
 
+// placementFencer moves a tenant's identity fence when an update takes the
+// tenant off a placement that claims identities. The identity index
+// implements it beside IdentityReleaser.
+type placementFencer interface {
+	fencePlacementChange(ctx context.Context, tenantID string) error
+}
+
+var _ placementFencer = (*kvIdentityIndex)(nil)
+
+// fencePlacementChange moves tenantID's identity fence through the wired
+// releaser, when it can fence; an unwired releaser has no claims to fence.
+func (t *teardownSeams) fencePlacementChange(ctx context.Context, tenantID string) error {
+	f, ok := t.identities.(placementFencer)
+	if !ok {
+		return nil
+	}
+	return f.fencePlacementChange(ctx, tenantID)
+}
+
+// fencePlacementChange writes a fresh nonce in tenantID's teardown fence
+// after an update committed a move from a placement that takes identity
+// claims (prefix) to one that takes none (an isolated type). Record checks
+// the placement before and after it reads the fence, so a create that still
+// saw the old placement read the fence before this write, and its batch,
+// guarded on the old value, is refused. Without it a later teardown, which
+// reads the isolated tombstone and writes no fence (fencesTeardown), would
+// leave that batch able to commit a claim and an entry after its listing
+// (Codex round 5 on #2075). The tenant held entries in the system shard
+// while it was on prefix, so the fence key adds no new trace of it there.
+func (i *kvIdentityIndex) fencePlacementChange(ctx context.Context, tenantID string) error {
+	if tenantID == "" || !takesTenantEntry(tenantID) {
+		return nil
+	}
+	if err := i.checkEntryTenant(tenantID, false); err != nil {
+		return &IdentityIndexError{Op: "placement_fence", Err: err}
+	}
+	store, err := i.store(ctx)
+	if err != nil {
+		return &IdentityIndexError{Op: "placement_fence", Err: err}
+	}
+	if err := writeFence(ctx, store, tenantID); err != nil {
+		return &IdentityIndexError{Op: "placement_fence", Err: err}
+	}
+	return nil
+}
+
 var (
 	_ tombstoneIsolation = (*TenantService)(nil)
 	_ tombstoneIsolation = (*kvTenantService)(nil)
