@@ -270,18 +270,20 @@ var errAmbiguousCommit = errors.New("injected lost reply")
 
 // ambiguousCommitStore applies the next claim batch and then reports an
 // error, as a store does whose reply was lost after the write committed;
-// with dropWrite set it reports the error without applying.
+// with dropWrite set it reports the error without applying, and with
+// persist set as well it does so for every claim batch.
 type ambiguousCommitStore struct {
 	*kvstoretest.GuardedMemoryStore
 	armed     bool
 	dropWrite bool
+	persist   bool
 }
 
 func (s *ambiguousCommitStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if !s.armed || (len(writes) > 0 && writes[0].Delete) {
 		return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
 	}
-	s.armed = false
+	s.armed = s.persist
 	if s.dropWrite {
 		return false, errAmbiguousCommit
 	}
@@ -294,8 +296,9 @@ func (s *ambiguousCommitStore) PutAllIfAllUnchanged(ctx context.Context, guards 
 // A claim batch that committed but reported an error is read back, not
 // assumed lost: a live tenant's create succeeds with the claim it wrote, and
 // a deleted tenant's claim and entry are taken back like any refused claim
-// (go-qrdb#1787). A batch that reported an error and wrote nothing returns
-// the error.
+// (go-qrdb#1787). A batch that reported an error and wrote nothing is
+// proposed again until its outcome is known (Codex round 2 on #2075); one
+// that never lands returns the error once the read-back's bound runs out.
 func TestRecord_AmbiguousCommitIsReadBack(t *testing.T) {
 	ctx := context.Background()
 	newIndex := func(t *testing.T, store *ambiguousCommitStore) (*kvIdentityIndex, *tombstoneAfterClaim) {
@@ -338,6 +341,19 @@ func TestRecord_AmbiguousCommitIsReadBack(t *testing.T) {
 	t.Run("nothing written", func(t *testing.T) {
 		store := &ambiguousCommitStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true, dropWrite: true}
 		kv, _ := newIndex(t, store)
+		token, err := kv.Record(ctx, IdentityUser, "u-1", "acme")
+		if err != nil {
+			t.Fatalf("Record after a batch that wrote nothing reported an error: %v", err)
+		}
+		claim, held, err := kv.Lookup(ctx, IdentityUser, "u-1")
+		if err != nil || !held || claim.Token != token {
+			t.Fatalf("claim = %+v held=%v err=%v, want the token Record returned (%q)", claim, held, err, token)
+		}
+	})
+
+	t.Run("never written", func(t *testing.T) {
+		store := &ambiguousCommitStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true, dropWrite: true, persist: true}
+		kv, _ := newIndex(t, store)
 		if _, err := kv.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, errAmbiguousCommit) {
 			t.Fatalf("Record = %v, want the batch error", err)
 		}
@@ -345,17 +361,95 @@ func TestRecord_AmbiguousCommitIsReadBack(t *testing.T) {
 	})
 }
 
-// A Record that read the tenant's teardown fence, then paused while a whole
-// teardown ran (tombstone, fence, entry sweep), cannot commit its batch: the
-// fence moved, so the batch is refused before anything is written, and the
-// retry finds the tombstone. Without the fence the batch committed after the
-// sweep, and a writer that stopped before its liveness check left the claim
-// and its entry for good (go-qrdb#1786, Codex round 4 on #2075).
+// lateLandingStore reports an error for the next claim batch without
+// applying it, and keeps it to apply later, as a proposal does that is
+// still in flight when its caller gives up waiting.
+type lateLandingStore struct {
+	*kvstoretest.GuardedMemoryStore
+	armed   bool
+	pending func()
+}
+
+func (s *lateLandingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if !s.armed || (len(writes) > 0 && writes[0].Delete) {
+		return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	}
+	s.armed = false
+	s.pending = func() {
+		_, _ = s.GuardedMemoryStore.PutAllIfAllUnchanged(context.Background(), guards, writes)
+	}
+	return false, errAmbiguousCommit
+}
+
+// A claim batch whose proposal errored and then applied AFTER Record's first
+// read-back found nothing is still settled to the claim it wrote: Record
+// keeps reconciling until the outcome is known rather than returning the
+// error over a claim and entry it wrote (Codex round 2 on #2075).
+func TestRecord_AmbiguousProposalLandingAfterTheReadBackIsSettled(t *testing.T) {
+	ctx := context.Background()
+	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
+	idx, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	kv.live = &tombstoneAfterClaim{}
+	landed := false
+	kv.afterReadBack = func() {
+		if store.pending != nil && !landed {
+			landed = true
+			store.pending()
+		}
+	}
+
+	token, err := kv.Record(ctx, IdentityUser, "u-1", "acme")
+	if !landed {
+		t.Fatal("the read-back never ran, so the late proposal never landed")
+	}
+	if err != nil {
+		t.Fatalf("Record over a proposal that landed after the read-back = %v, want its token", err)
+	}
+	claim, held, err := kv.Lookup(ctx, IdentityUser, "u-1")
+	if err != nil || !held || claim.Token != token {
+		t.Fatalf("claim = %+v held=%v err=%v, want the token Record returned (%q)", claim, held, err, token)
+	}
+	if got := getString(t, ctx, store, identityTenantEntryKey("acme", IdentityUser, "u-1")); got != token {
+		t.Fatalf("entry = %q, want %q", got, token)
+	}
+}
+
+// claimBatchCounter counts the claim batches proposed to the store (a
+// teardown's deletes aside) and those the store refused.
+type claimBatchCounter struct {
+	*kvstoretest.GuardedMemoryStore
+	proposed int
+	refused  int
+}
+
+func (s *claimBatchCounter) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	applied, err := s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	if len(writes) > 0 && !writes[0].Delete {
+		s.proposed++
+		if err == nil && !applied {
+			s.refused++
+		}
+	}
+	return applied, err
+}
+
+// A Record that read the tenant's teardown fence and passed its liveness
+// check, then paused while a whole teardown ran (tombstone, fence, entry
+// sweep), cannot commit its batch: the store refuses it on the old fence,
+// before anything is written, and Record reports the tenant retiring rather
+// than retrying under a fresh fence. Without the fence the batch committed
+// after the sweep, and a writer that stopped before its post-claim liveness
+// check left the claim and its entry for good (go-qrdb#1786, Codex rounds 4
+// and 2 on #2075).
 func TestRecord_TeardownFenceRefusesAClaimReadBeforeIt(t *testing.T) {
 	for _, kind := range []IdentityKind{IdentityUser, IdentityRole} {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := context.Background()
-			store := kvstoretest.NewGuardedMemoryStore()
+			store := &claimBatchCounter{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
 			idx, err := NewIdentityIndex(store)
 			if err != nil {
 				t.Fatalf("NewIdentityIndex: %v", err)
@@ -378,7 +472,15 @@ func TestRecord_TeardownFenceRefusesAClaimReadBeforeIt(t *testing.T) {
 			kv.afterClaim = func() { committed = true }
 
 			_, err = kv.Record(ctx, kind, "id-1", "acme")
-			assertTenantDeleted(t, err)
+			if !tornDown {
+				t.Fatal("the teardown never ran between the liveness check and the batch")
+			}
+			if !errors.Is(err, ErrIdentityTenantRetiring) {
+				t.Fatalf("Record err = %v, want ErrIdentityTenantRetiring", err)
+			}
+			if store.refused != 1 || store.proposed != 1 {
+				t.Fatalf("claim batches proposed=%d refused=%d, want the one batch refused on the old fence", store.proposed, store.refused)
+			}
 			if committed {
 				t.Fatalf("the claim batch committed after the teardown removed the tenant's entries")
 			}
@@ -389,6 +491,40 @@ func TestRecord_TeardownFenceRefusesAClaimReadBeforeIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A claim batch refused because the fence moved is not retried under a
+// fresh read of the fence, even while the tenant still looks live: the
+// moved fence means a teardown has begun, and a retry would commit a claim
+// and an entry after its sweep listed them (Codex round 2 on #2075).
+func TestRecord_MovedFenceRefusesWithoutAFreshFence(t *testing.T) {
+	ctx := context.Background()
+	store := &claimBatchCounter{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	idx, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	kv.live = &tombstoneAfterClaim{}
+	moved := false
+	kv.afterFence = func() {
+		if moved {
+			return
+		}
+		moved = true
+		if err := writeFence(ctx, store, "acme"); err != nil {
+			t.Errorf("writeFence: %v", err)
+		}
+	}
+
+	_, err = kv.Record(ctx, IdentityUser, "u-1", "acme")
+	if !errors.Is(err, ErrIdentityTenantRetiring) {
+		t.Fatalf("Record err = %v, want ErrIdentityTenantRetiring", err)
+	}
+	if store.proposed != 1 {
+		t.Fatalf("claim batches proposed = %d, want 1: no retry under a fresh fence", store.proposed)
+	}
+	assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
 }
 
 // RemoveTenantClaims moves the fence before it lists: a guard taken on the
