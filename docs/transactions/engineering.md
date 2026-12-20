@@ -385,7 +385,9 @@ the writes:
   a guarded one) is refused the same way. A refused
   registration gives the entity back the ID it was registered with, and so
   do a `Rollback` and a `Commit` known to have written nothing (every error
-  except a failed write whose outcome is unknown): a retry with the same
+  except a failed write whose outcome is unknown; a write error matching
+  `kvstore.ErrNotApplied`, such as a proposal refused during a leadership
+  change, proves nothing was written): a retry with the same
   entity derives its ID again and is checked for a collision.
 - **A store without an atomic multi-key write is refused**, with
   `*dao.AtomicBatchUnsupportedError` (`*sdk.DAOAtomicBatchUnsupportedError`),

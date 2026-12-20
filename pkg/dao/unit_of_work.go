@@ -486,7 +486,8 @@ func guardedKeyError(op, entityType string, id uint64) error {
 // A refusal that a deterministic save's own guard caused while every
 // condition held (a concurrent writer changed that record) is
 // kvstore.ErrNotApplied, not *GuardRefusedError. When Commit knows nothing
-// was written (every error except a failed write whose outcome is unknown),
+// was written (every error except a failed write whose outcome is unknown;
+// a write error matching kvstore.ErrNotApplied proves nothing was written),
 // each save whose ID RegisterSave derived gets back the ID it was
 // registered with, so a retry with the same entity derives it again and is
 // checked for a collision.
@@ -557,8 +558,9 @@ func (uow *UnitOfWork) restoreDerivedIDs() {
 // kvstore.ErrNotApplied otherwise (a deterministic save's own guard lost to
 // a concurrent writer while every condition held, included); a store that
 // turns the batch away reports *AtomicBatchUnsupportedError. outcomeUnknown
-// is true only when the store's write itself failed, so the batch may have
-// been applied; every other error means nothing was written. UnitOfWork.Commit and
+// is true only when the store's write itself failed with an error that does
+// not match kvstore.ErrNotApplied, so the batch may have been applied; every
+// other error means nothing was written. UnitOfWork.Commit and
 // daoTransaction.Commit both commit through here.
 func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, ops []unitOp, extraGuards []kvstore.Guard) (outcomeUnknown bool, err error) {
 	writes := make([]kvstore.KV, len(ops))
@@ -612,6 +614,12 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 	if err != nil {
 		if errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
 			return false, &AtomicBatchUnsupportedError{Err: err}
+		}
+		// A store that proves the proposal was refused before it could
+		// commit (kvstore.NotAppliedError: no leader to propose it during a
+		// leadership change, say) wrote nothing.
+		if errors.Is(err, kvstore.ErrNotApplied) {
+			return false, err
 		}
 		// The proposal's outcome is not known: it may have been applied.
 		return true, err
