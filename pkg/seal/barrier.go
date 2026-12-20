@@ -914,6 +914,15 @@ func (b *StorageBarrier) IsSealed() bool {
 	return b.state.Load() == stateSealed
 }
 
+// SealDrainTimeout returns how long Seal waits for the work over this
+// barrier to end before the key leaves memory (BarrierConfig's
+// SealDrainTimeout, its zero value resolved to DefaultSealDrainTimeout); a
+// negative value does not wait. A sealing observer that waits for work of
+// its own bounds that wait by it, so Seal stays bounded.
+func (b *StorageBarrier) SealDrainTimeout() time.Duration {
+	return b.config.sealDrainTimeout()
+}
+
 // Status returns the current barrier status.
 //
 // InitializedAt is reported from the in-memory timestamp when available and

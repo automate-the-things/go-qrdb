@@ -194,15 +194,15 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 		return false
 	}
 	opener, err := NewLocalTenantHomes(LocalTenantHomesConfig{
-		Backend:  backendType,
-		DataDir:  n.homeDataDir,
-		Storage:  n.homeStorage,
-		Registry: registry,
+		Backend:    backendType,
+		DataDir:    n.homeDataDir,
+		Storage:    n.homeStorage,
+		MaxIndexes: n.homeMaxIndexes,
+		Registry:   registry,
 	})
 	if err != nil {
 		return false
 	}
-	opener.maxIndexes = n.homeMaxIndexes
 	opts := []tenant.LocalHomesOption{tenant.WithHomeIndexCheck(opener.checkHomeIndexes)}
 	if gate != nil {
 		opts = append(opts, tenant.WithHomeAdmission(gate))
@@ -228,6 +228,16 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	// re-encrypts the home's files.
 	if c, ok := gate.(localHomeHolderSetter); ok {
 		c.SetLocalHomeHolder(opener)
+	}
+	// DELETE TENANT reclaims the standalone home -- its local directory and,
+	// on an objstore node, its bucket prefix -- before the database
+	// service retires any home-group placement.
+	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
+		var next tenant.HomeRetirer
+		if r, ok := n.Database.(tenant.HomeRetirer); ok {
+			next = r
+		}
+		w.SetHomeRetirer(localHomeRetirer{homes: opener, next: next})
 	}
 	// The same barriers serve each isolated tenant's verifiable logs, in
 	// their own keyspace (service.BarrierLogKeyspace).
