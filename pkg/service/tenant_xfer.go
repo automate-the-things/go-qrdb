@@ -938,6 +938,15 @@ func (s *TenantTransferStore) restorePairs(tctx context.Context, tenantID, name 
 			_, err = mvcc.PutWithLease(tctx, string(pair.Key), pair.Value, granted[pair.Lease])
 		}
 		if err != nil {
+			if len(granted) > 0 {
+				view, viewErr := s.leaseView(tenantID, name)
+				if viewErr == nil {
+					viewErr = revokeGrantedLeases(context.WithoutCancel(tctx), view, granted)
+				}
+				if viewErr != nil {
+					return written, errors.Join(err, &TenantImportRollbackError{TenantID: tenantID, Err: viewErr})
+				}
+			}
 			return written, err
 		}
 	}
@@ -964,11 +973,15 @@ func (s *TenantTransferStore) deletePairs(tctx context.Context, tenantID, name s
 }
 
 // grantSnapshotLeases grants, on the destination, one lease per lease the
-// snapshot carries, for the TTL it had left at the export, and returns
-// the source lease id -> granted id map. A destination with no MVCC view
+// snapshot carries, for the TTL it was granted at the source, so a client
+// renewing it at its old interval keeps its keys; and returns the source
+// lease id -> granted id map. The lease service grants a lease with its
+// whole TTL remaining, so an imported lease expires at most its granted
+// TTL after the import rather than at the time it had left. A grant that
+// fails revokes the ones before it. A destination with no MVCC view
 // cannot attach a lease, and a leased key written without one would
 // never expire, so it is refused.
-func (s *TenantTransferStore) grantSnapshotLeases(ctx context.Context, tenantID, name string, mvcc MVCCKVServicer, leases map[int64]int64) (map[int64]int64, error) {
+func (s *TenantTransferStore) grantSnapshotLeases(ctx context.Context, tenantID, name string, mvcc MVCCKVServicer, leases map[int64]tenantSnapshotLease) (map[int64]int64, error) {
 	if len(leases) == 0 {
 		return nil, nil
 	}
@@ -980,19 +993,65 @@ func (s *TenantTransferStore) grantSnapshotLeases(ctx context.Context, tenantID,
 		return nil, err
 	}
 	granted := make(map[int64]int64, len(leases))
-	for src, ttl := range leases {
-		l, err := view.Grant(ctx, ttl)
+	for src, l := range leases {
+		g, err := view.Grant(ctx, l.Granted)
 		if err != nil {
+			if revokeErr := revokeGrantedLeases(context.WithoutCancel(ctx), view, granted); revokeErr != nil {
+				return nil, errors.Join(err, &TenantImportRollbackError{TenantID: tenantID, Err: revokeErr})
+			}
 			return nil, err
 		}
-		granted[src] = l.ID
+		granted[src] = g.ID
 	}
 	return granted, nil
 }
 
+// revokeGrantedLeases revokes the destination leases a failed restore
+// granted (source id -> granted id). A lease already gone is not an error.
+func revokeGrantedLeases(ctx context.Context, view LeaseServicer, granted map[int64]int64) error {
+	var errs []error
+	for _, id := range granted {
+		if err := view.Revoke(ctx, id); err != nil && !leaseGone(nil, err) {
+			errs = append(errs, fmt.Errorf("revoke imported lease %d: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// revokeDatabaseLeases revokes every lease (tenantID, name)'s lease view
+// lists: the leases an earlier restore of a failed import granted. Dropping
+// the database's namespace does not end them, since a shared store keeps
+// lease ownership outside it. A database whose store holds no leases (no
+// views installed, no MVCC state machine) has nothing to revoke.
+func (s *TenantTransferStore) revokeDatabaseLeases(tctx context.Context, tenantID, name string) error {
+	view, err := s.leaseView(tenantID, name)
+	if err != nil {
+		var notInstalled *TenantTransferViewsNotInstalledError
+		if errors.As(err, &notInstalled) || mvccNotServed(err) {
+			return nil
+		}
+		return fmt.Errorf("lease view of imported database %s: %w", name, err)
+	}
+	leases, err := view.Leases(tctx)
+	if err != nil {
+		if mvccNotServed(err) {
+			return nil
+		}
+		return fmt.Errorf("list leases of imported database %s: %w", name, err)
+	}
+	granted := make(map[int64]int64, len(leases))
+	for _, l := range leases {
+		if l != nil {
+			granted[l.ID] = l.ID
+		}
+	}
+	return revokeGrantedLeases(tctx, view, granted)
+}
+
 // snapshotPairs returns every key of (tenantID, name), sorted, read
 // through the database's data-plane view (keys relative to its
-// namespace), and the remaining TTL of every lease a key is attached to.
+// namespace), and the granted and remaining TTL of every lease a key is
+// attached to.
 //
 // Through an MVCC view the whole database is read at one pinned
 // revision, so a concurrent multi-key write is either wholly in the
@@ -1003,7 +1062,7 @@ func (s *TenantTransferStore) grantSnapshotLeases(ctx context.Context, tenantID,
 //
 // The internal records (time-series indexes, collection documents) are
 // the database's data too, so nothing is filtered.
-func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name string) ([]tenantDatabasePair, map[int64]int64, error) {
+func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name string) ([]tenantDatabasePair, map[int64]tenantSnapshotLease, error) {
 	mvcc, kv, rev, err := s.databaseViewAt(ctx, tenantID, name)
 	if err != nil {
 		return nil, nil, err
@@ -1018,16 +1077,16 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 		return nil, nil, err
 	}
 	pairs := make([]tenantDatabasePair, 0, len(kvs))
-	var leases map[int64]int64
+	var leases map[int64]tenantSnapshotLease
 	for _, kv := range kvs {
 		pairs = append(pairs, tenantDatabasePair{Key: kv.Key, Value: kv.Value, Lease: kv.LeaseID})
 		if kv.LeaseID == 0 {
 			continue
 		}
 		if leases == nil {
-			leases = map[int64]int64{}
+			leases = map[int64]tenantSnapshotLease{}
 		}
-		leases[kv.LeaseID] = 0
+		leases[kv.LeaseID] = tenantSnapshotLease{}
 	}
 	if len(leases) > 0 {
 		view, err := s.leaseView(tenantID, name)
@@ -1048,7 +1107,9 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 				// the request there.
 				return nil, nil, err
 			}
-			leases[id] = l.RemainingTTL
+			// A lease service that reports no granted TTL granted the
+			// advisory one; neither is ever below the time left.
+			leases[id] = tenantSnapshotLease{Granted: max(l.GrantedTTL, l.TTL, l.RemainingTTL), Remaining: l.RemainingTTL}
 		}
 	}
 	sort.Slice(pairs, func(i, j int) bool { return bytes.Compare(pairs[i].Key, pairs[j].Key) < 0 })
@@ -1109,11 +1170,17 @@ func (s *TenantTransferStore) dropDatabase(tctx context.Context, name string) er
 }
 
 // DropImportedDatabases drops the named databases of tenantID: the ones a
-// failed import created. The tenant's other databases are never touched.
+// failed import created, after revoking the leases they hold. The
+// tenant's other databases are never touched.
 func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantID string, names []string) error {
 	tctx := tenant.WithTenantID(ctx, tenantID)
 	var errs []error
 	for _, name := range names {
+		// The leases the restore granted outlive the database's keys and
+		// namespace on a shared store; revoke them first.
+		if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
+			errs = append(errs, err)
+		}
 		if _, err := s.dbs.GetOwned(name, tenantID); err != nil && s.implicitDatabase(name) {
 			// An implicit database has no record to drop: the keys an
 			// earlier restore wrote into it are deleted. The tenant is the
@@ -1148,7 +1215,7 @@ func (s *TenantTransferStore) clearImplicit(tctx context.Context, tenantID, name
 
 // tenantDatabaseSnapshotVersion is the format version of a tenant
 // database snapshot.
-const tenantDatabaseSnapshotVersion = 4
+const tenantDatabaseSnapshotVersion = 5
 
 // tenantDatabaseSnapshotConfig is the part of a database's configuration
 // a snapshot carries. Node-local placement (data directory, owner node,
@@ -1170,8 +1237,15 @@ type tenantDatabaseSnapshotConfig struct {
 	// catalog record: an import writes its keys without creating it.
 	ImplicitDefault bool `json:"implicit_default,omitempty"`
 	// Leases maps each lease a key is attached to (by its source id) to
-	// the TTL in seconds it had left at the export.
-	Leases map[int64]int64 `json:"leases,omitempty"`
+	// its TTLs at the export.
+	Leases map[int64]tenantSnapshotLease `json:"leases,omitempty"`
+}
+
+// tenantSnapshotLease is a lease's TTLs, in seconds, at the export: the
+// TTL it was granted (and is renewed to) and the time it had left.
+type tenantSnapshotLease struct {
+	Granted   int64 `json:"granted"`
+	Remaining int64 `json:"remaining"`
 }
 
 // tenantDatabasePair is one key of a database snapshot and the source
@@ -1288,7 +1362,7 @@ func decodeTenantDatabaseSnapshot(data []byte) (tenantDatabaseSnapshotConfig, []
 		}
 		leaseID := int64(binary.BigEndian.Uint64(rest))
 		rest = rest[8:]
-		if ttl, ok := cfg.Leases[leaseID]; leaseID != 0 && (!ok || ttl <= 0) {
+		if l, ok := cfg.Leases[leaseID]; leaseID != 0 && (!ok || l.Remaining <= 0 || l.Granted < l.Remaining) {
 			return cfg, nil, &TenantDatabaseSnapshotError{Reason: "a key names a lease the snapshot does not carry"}
 		}
 		pairs = append(pairs, tenantDatabasePair{Key: append([]byte(nil), k...), Value: append([]byte(nil), v...), Lease: leaseID})
