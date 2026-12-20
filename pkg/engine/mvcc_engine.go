@@ -1225,11 +1225,27 @@ type clearedIndex struct {
 	idx     index.Index
 	dropped string
 	created string
+	// why, when set, is the refusal itself: the index lost entries to its
+	// own drop or create (selfClearedDrop, incompleteBackfill) rather than
+	// to another index's.
+	why string
 }
+
+// selfClearedDrop is why the pages of an index are refused whose own drop
+// cleared its entries in committed storage and whose batch then failed to
+// commit, leaving the definition (#2625, Codex P1 mvcc_engine.go:4243).
+const selfClearedDrop = "a drop of this index cleared its entries and then failed to commit; drop and create the index again to rebuild it"
+
+// incompleteBackfill is why the pages of an index are refused whose create
+// could not write an entry its records give it (#2625, Codex P1
+// kv_engine.go:1247).
+const incompleteBackfill = "its create could not write every entry its records give it; drop and create the index again to rebuild it"
 
 // reason is the refusal a page of the cleared index answers with.
 func (c clearedIndex) reason() string {
 	switch {
+	case c.why != "":
+		return c.why
 	case c.dropped != "":
 		return fmt.Sprintf("the drop of index %q, which shares its key range, cleared entries it holds; drop and create the index again to rebuild it", c.dropped)
 	case c.created != "":
@@ -4245,6 +4261,20 @@ func (e *MVCCEngine) handleIndexDrop(_ *mvcc.Store, _ *lease.Lessor, batch stora
 	bIdx, clearable := idx.(batchClearableIndex)
 	inBatch := clearable && dropOpts.Catalog
 	e.markClearedByDrop(name)
+	if !inBatch {
+		// The clear below writes committed storage directly, before the
+		// batch that deletes the catalog record commits. A batch that fails
+		// to commit leaves that record, and the index restored from it
+		// (resyncIndexes) holds the cleared range: it carries this mark, so
+		// its pages are refused until a create rebuilds it, never served
+		// empty and whole (#2625, Codex P1 mvcc_engine.go:4243). A batch that
+		// commits drops the index, and its mark with it
+		// (publishReaderIndexes).
+		if e.clearedByDrop == nil {
+			e.clearedByDrop = make(map[string]clearedIndex)
+		}
+		e.clearedByDrop[name] = clearedIndex{idx: idx, dropped: name, why: selfClearedDrop}
+	}
 	e.indexMu.Unlock()
 
 	// The entries are removed in the batch that deletes the catalog record,

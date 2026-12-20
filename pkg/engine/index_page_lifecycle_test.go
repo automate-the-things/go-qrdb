@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -25,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
@@ -337,5 +339,67 @@ func TestIndexPage_MVCCFailedLeaseRevokeKeepsEntries(t *testing.T) {
 	keys, _, refused = pageKeysOrRefusal(t, eng.Lookup, "a")
 	if refused || !slices.Equal(keys, []string{"doc-2"}) {
 		t.Fatalf("page after the revoke = %q (refused %v), want [doc-2]", keys, refused)
+	}
+}
+
+// TestIndexPage_MVCCFailedDirectDropRefused: a drop applied without the
+// index-catalog feature clears its index's entries in committed storage
+// directly, before the batch that deletes its catalog record commits. A
+// batch that fails to commit leaves the record, and the index restored from
+// it must page every entry its records give it or be refused -- never the
+// cleared range as a complete empty page (#2625, Codex P1
+// mvcc_engine.go:4243). A create rebuilds it, and it pages again.
+// firstBatchFailingStorage refuses the commit of the first batch it hands
+// out once armed -- the apply batch of the next Update -- and commits every
+// other, such as the one an index's direct Clear writes through.
+type firstBatchFailingStorage struct {
+	storage.Storage
+	arm atomic.Bool
+}
+
+func (s *firstBatchFailingStorage) Batch() storage.Batch {
+	fail := new(atomic.Bool)
+	fail.Store(s.arm.CompareAndSwap(true, false))
+	return &commitFailingBatch{Batch: s.Storage.Batch(), fail: fail}
+}
+
+func (s *firstBatchFailingStorage) IteratesBounded() bool {
+	return storage.IteratesBounded(s.Storage)
+}
+
+func TestIndexPage_MVCCFailedDirectDropRefused(t *testing.T) {
+	stg := &firstBatchFailingStorage{Storage: memory.NewStorage()}
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	createCmd := mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))
+	applyMVCCEntries(t, eng, []sm.Entry{
+		{Index: 1, Cmd: createCmd},
+		mvccPutEntry(2, []byte("doc-1"), []byte(`{"n":"x"}`), 0),
+		mvccPutEntry(3, []byte("doc-2"), []byte(`{"n":"y"}`), 0),
+	})
+	want := []string{"doc-1", "doc-2"}
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); refused || !slices.Equal(keys, want) {
+		t.Fatalf("page of a = %q (refused %v), want %q", keys, refused, want)
+	}
+
+	stg.arm.Store(true)
+	err = eng.Update(context.Background(), []sm.Entry{{Index: 4, Cmd: mustEncode(protocol.EncodeIndexDrop("a"))}}, make([]sm.Result, 1))
+	if !errors.Is(err, errCommitRefused) {
+		t.Fatalf("drop: err = %v, want the commit fault", err)
+	}
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); !refused && !slices.Equal(keys, want) {
+		t.Fatalf("page of a after its failed drop = %q, want %q or a refusal", keys, want)
+	}
+
+	applyMVCCEntries(t, eng, []sm.Entry{
+		{Index: 5, Cmd: mustEncode(protocol.EncodeIndexDropOpts("a", protocol.IndexDropOptions{Catalog: true}))},
+		{Index: 6, Cmd: createCmd},
+	})
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); refused || !slices.Equal(keys, want) {
+		t.Fatalf("page of a created again = %q (refused %v), want %q", keys, refused, want)
 	}
 }
