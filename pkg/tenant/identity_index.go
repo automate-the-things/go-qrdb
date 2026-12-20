@@ -546,6 +546,15 @@ func (i *kvIdentityIndex) checkEntryTenant(tenantID string, writes bool) error {
 // requires a tombstone reader and has none (errIdentityIndexNoLiveness).
 // Record asks only once the tenant is placed outside its home store: an
 // isolated tenant takes no shared claim, and needs no reader.
+// inHome reports whether tenantID's records live in its home store, where
+// they take no claim: false on an index that locates no homes.
+func (i *kvIdentityIndex) inHome(ctx context.Context, tenantID string) (bool, error) {
+	if i.home == nil {
+		return false, nil
+	}
+	return i.home.InHome(ctx, tenantID)
+}
+
 func (i *kvIdentityIndex) checkLiveness(tenantID string) error {
 	if takesTenantEntry(tenantID) && i.requireLive && i.live == nil {
 		return errIdentityIndexNoLiveness
@@ -781,6 +790,20 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	// for an isolated tenant in between would leave a fence that matches the
 	// new generation, and this request, which resolved the old one's prefix
 	// placement, would write its claim into the system store.
+	//
+	// A tenant already placed in its home store returns at once, before the
+	// fence is read: its create takes no claim, so it never depends on the
+	// system identity store being readable (Codex round 5 on #2075). The
+	// placement is asked again AFTER the fence read, and only a placement
+	// still shared then is claimed: that second answer is the one the fence
+	// covers, so the reuse case above still refuses the batch.
+	inHome, herr := i.inHome(ctx, tenantID)
+	if herr != nil {
+		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: herr}
+	}
+	if inHome {
+		return "", nil
+	}
 	var fence kvstore.Guard
 	if takesTenantEntry(tenantID) {
 		f, ferr := readFence(ctx, store, tenantID)
@@ -788,9 +811,7 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ferr}
 		}
 		fence = f
-	}
-	if i.home != nil {
-		inHome, herr := i.home.InHome(ctx, tenantID)
+		inHome, herr = i.inHome(ctx, tenantID)
 		if herr != nil {
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: herr}
 		}
