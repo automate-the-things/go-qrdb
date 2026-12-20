@@ -199,9 +199,10 @@ type MigrationJournal struct {
 	// whether its re-encryption has completed. Used to resume multi-store
 	// migrations from where they left off.
 	Stores map[string]bool `json:"stores,omitempty"`
-	// StagingOwned reports that this journal records each store in Stores
-	// BEFORE its keyed staging sibling (<dir>.keyed) is created, so a store
-	// absent from Stores owns no staging sibling. Crash recovery then removes
+	// StagingOwned reports that this journal records in Stores each store
+	// whose keyed staging sibling (<dir>.keyed) the migration created
+	// exclusively, and retires the record once that sibling is removed, so a
+	// store absent from Stores owns no staging sibling. Crash recovery then removes
 	// only the siblings Stores records and leaves any other one in place. A
 	// journal written without it (an older format, whose migration cleared
 	// any pre-existing sibling itself) keeps the old roll-back: every store

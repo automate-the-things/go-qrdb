@@ -894,3 +894,220 @@ func TestNodeStoreMigration_JournalRecordsStoreDirs(t *testing.T) {
 		t.Fatalf("first checkpoint StagingRootKeyPath = %q", first.StagingRootKeyPath)
 	}
 }
+
+// A crash right after BeginMigration's first journal write, before Run's
+// ownership checkpoint, leaves a pending journal that owns no staging
+// sibling: boot recovery leaves a pre-existing keyed sibling of a store the
+// caller names in place.
+func TestRecoverInterruptedMigration_FirstJournalWriteKeepsForeignSibling(t *testing.T) {
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	source := initNoneBarrier(t, backend, "root-key")
+	dirA := filepath.Join(t.TempDir(), "pebble")
+	dirB := filepath.Join(t.TempDir(), "vector")
+	writeStore(t, dirA, atrest.New(source), map[string]string{"a": "1"})
+	marker := filepath.Join(dirA+keyedSuffix, "operator-file")
+	if err := os.MkdirAll(dirA+keyedSuffix, 0o700); err != nil {
+		t.Fatalf("mkdir foreign sibling: %v", err)
+	}
+	if err := os.WriteFile(marker, []byte("keep me"), 0o600); err != nil {
+		t.Fatalf("seed foreign sibling: %v", err)
+	}
+
+	// The process stops here: only BeginMigration's write is on disk.
+	if _, err := source.BeginMigration(ctx, stagingTestOpts()); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if err := RecoverInterruptedMigration(ctx, backend, "root-key", []string{dirA, dirB}); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "keep me" {
+		t.Fatalf("foreign sibling content after recovery = %q, %v; want it untouched", got, err)
+	}
+	if jj, _ := seal.LoadMigrationJournalFrom(ctx, backend, "root-key"); jj != nil {
+		t.Fatal("journal must be cleared after recovery")
+	}
+}
+
+// claimRaceJournal plays a second process that tries to create the staging
+// sibling of dir the moment Run checkpoints its ownership record, then fails
+// that checkpoint so Run rolls back.
+type claimRaceJournal struct {
+	*seal.StorageBarrier
+	dir     string
+	raced   bool
+	planted bool
+}
+
+func (f *claimRaceJournal) CheckpointMigration(ctx context.Context, j *seal.MigrationJournal) error {
+	if _, recorded := j.Stores[f.dir]; recorded && !f.raced {
+		f.raced = true
+		if err := os.Mkdir(f.dir+keyedSuffix, 0o700); err == nil {
+			f.planted = true
+			if werr := os.WriteFile(filepath.Join(f.dir+keyedSuffix, "operator-file"), []byte("keep me"), 0o600); werr != nil {
+				return werr
+			}
+		}
+		return errStagingCheckpoint
+	}
+	return f.StorageBarrier.CheckpointMigration(ctx, j)
+}
+
+// Run claims a store's staging sibling exclusively before it records it as
+// its own: a process racing to create the sibling after that record loses,
+// and the rollback of a failed ownership checkpoint removes only the sibling
+// the migration created.
+func TestNodeStoreMigration_StagingClaimIsExclusive(t *testing.T) {
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	source := initNoneBarrier(t, backend, "root-key")
+	target := initKeyedBarrier(t, backend, "root-key.migrating", "pw")
+	dir := filepath.Join(t.TempDir(), "pebble")
+	writeStore(t, dir, atrest.New(source), map[string]string{"a": "1"})
+
+	race := &claimRaceJournal{StorageBarrier: source, dir: dir}
+	mig := &NodeStoreMigration{Source: source, Target: target, StoreDirs: []string{dir}, Logger: reencTestLogger(), journal: race}
+	if err := mig.Run(ctx, stagingTestOpts()); !errors.Is(err, errStagingCheckpoint) {
+		t.Fatalf("Run err = %v, want the checkpoint failure", err)
+	}
+	if !race.raced {
+		t.Fatal("the ownership checkpoint never ran")
+	}
+	if race.planted {
+		t.Fatal("a racing process created the staging sibling after Run recorded it: the claim is not exclusive")
+	}
+	if _, err := os.Stat(dir + keyedSuffix); !os.IsNotExist(err) {
+		t.Fatalf("the migration's own claimed sibling must be rolled back, stat err = %v", err)
+	}
+}
+
+// Boot recovery that cannot remove a recorded staging copy returns the
+// removal error naming the store and keeps the journal with that store's
+// record (and only it), so a later boot retries the removal; a copy it did
+// remove is retired, and a directory placed at its path afterwards survives.
+func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions; the removal cannot be made to fail")
+	}
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	_ = initNoneBarrierBackend(t, backend, "root-key")
+	dirA := filepath.Join(t.TempDir(), "pebble")
+	dirB := filepath.Join(t.TempDir(), "vector")
+	locked := filepath.Join(dirA+keyedSuffix, "sub")
+	for _, d := range []string{dirA, dirB, locked, dirB + keyedSuffix} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(locked, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("seed staging copy: %v", err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatalf("lock staging copy: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+	j := &seal.MigrationJournal{
+		Phase:          seal.PhaseCopying,
+		TargetStrategy: seal.StrategyPassphrase,
+		StagingOwned:   true,
+		StoreDirs:      []string{dirA, dirB},
+		Stores:         map[string]bool{dirA: false, dirB: false},
+	}
+	jblob, err := json.Marshal(j)
+	if err != nil {
+		t.Fatalf("marshal journal: %v", err)
+	}
+	if err := backend.Put(ctx, "root-key.migration", jblob); err != nil {
+		t.Fatalf("write journal: %v", err)
+	}
+
+	err = RecoverInterruptedMigration(ctx, backend, "root-key", nil)
+	var dirErr *MigrateStoreDirError
+	if !errors.As(err, &dirErr) || dirErr.Dir != dirA || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("recover err = %v, want the permission error naming %s", err, dirA)
+	}
+	kept, lerr := seal.LoadMigrationJournalFrom(ctx, backend, "root-key")
+	if lerr != nil || kept == nil {
+		t.Fatalf("journal after the failed removal = %v, %v; want it kept", kept, lerr)
+	}
+	if _, ok := kept.Stores[dirA]; !ok || len(kept.Stores) != 1 {
+		t.Fatalf("kept journal Stores = %v, want only %s", kept.Stores, dirA)
+	}
+
+	// The operator repairs the permissions and places a directory at the
+	// removed copy's path; the next boot removes the outstanding copy only.
+	if err := os.Chmod(locked, 0o700); err != nil {
+		t.Fatalf("unlock staging copy: %v", err)
+	}
+	marker := filepath.Join(dirB+keyedSuffix, "operator-file")
+	if err := os.MkdirAll(dirB+keyedSuffix, 0o700); err != nil {
+		t.Fatalf("mkdir replacement: %v", err)
+	}
+	if err := os.WriteFile(marker, []byte("keep me"), 0o600); err != nil {
+		t.Fatalf("seed replacement: %v", err)
+	}
+	if err := RecoverInterruptedMigration(ctx, backend, "root-key", nil); err != nil {
+		t.Fatalf("retry recover: %v", err)
+	}
+	if _, serr := os.Stat(dirA + keyedSuffix); !os.IsNotExist(serr) {
+		t.Fatalf("outstanding staging copy of %s must be removed on retry, stat err = %v", dirA, serr)
+	}
+	if got, rerr := os.ReadFile(marker); rerr != nil || string(got) != "keep me" {
+		t.Fatalf("replacement content = %q, %v; want it untouched", got, rerr)
+	}
+	if jj, _ := seal.LoadMigrationJournalFrom(ctx, backend, "root-key"); jj != nil {
+		t.Fatal("journal must be cleared once every recorded copy is removed")
+	}
+}
+
+// Roll-forward of a committed journal that records staging ownership swaps
+// only the stores it recorded: a keyed sibling of a directory the caller
+// names but the migration never staged is not moved into place.
+func TestRecoverInterruptedMigration_CommittedSwapsOnlyRecordedStores(t *testing.T) {
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	_ = initNoneBarrierBackend(t, backend, "root-key")
+	dirA := filepath.Join(t.TempDir(), "pebble")
+	dirB := filepath.Join(t.TempDir(), "vector")
+	for _, d := range []string{dirA, dirA + keyedSuffix, dirB + keyedSuffix} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dirA+keyedSuffix, "keyed"), []byte("k"), 0o600); err != nil {
+		t.Fatalf("seed keyed copy: %v", err)
+	}
+	marker := filepath.Join(dirB+keyedSuffix, "operator-file")
+	if err := os.WriteFile(marker, []byte("keep me"), 0o600); err != nil {
+		t.Fatalf("seed foreign sibling: %v", err)
+	}
+	j := &seal.MigrationJournal{
+		Phase:          seal.PhaseCommitting,
+		TargetStrategy: seal.StrategyPassphrase,
+		StagingOwned:   true,
+		StoreDirs:      []string{dirA},
+		Stores:         map[string]bool{dirA: true},
+	}
+	jblob, err := json.Marshal(j)
+	if err != nil {
+		t.Fatalf("marshal journal: %v", err)
+	}
+	if err := backend.Put(ctx, "root-key.migration", jblob); err != nil {
+		t.Fatalf("write journal: %v", err)
+	}
+
+	if err := RecoverInterruptedMigration(ctx, backend, "root-key", []string{dirA, dirB}); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dirA, "keyed")); err != nil {
+		t.Fatalf("recorded store %s must hold its keyed copy, stat err = %v", dirA, err)
+	}
+	if _, err := os.Stat(dirB); !os.IsNotExist(err) {
+		t.Fatalf("unrecorded %s must not be created from a foreign sibling, stat err = %v", dirB, err)
+	}
+	if got, rerr := os.ReadFile(marker); rerr != nil || string(got) != "keep me" {
+		t.Fatalf("foreign sibling content = %q, %v; want it untouched", got, rerr)
+	}
+}
