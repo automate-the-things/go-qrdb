@@ -420,77 +420,73 @@ func walkKeys(t *testing.T, idx *StoragePebbleIndex, limit int) ([]string, error
 	return nil, nil
 }
 
-// TestPage_WalksZeroByteKeys: entries with one value are stored by record
-// key and its length, which puts "a\x00" before "a". A walk returns them in
-// that stored order, every entry exactly once, and runs to completion at
-// every limit: a key with a zero byte, past the limit or in a position, never
-// stops it. Keys without a zero byte walk in key order.
-func TestPage_WalksZeroByteKeys(t *testing.T) {
+// TestPage_ZeroByteKeysKeyOrderOrRefused: entries with one value are stored
+// by record key and its length, which puts "a\x00" before "a". A walk returns
+// entries of one value in record-key order, bytewise, each at most once: where
+// the stored order is key order it runs to completion at every limit, and where
+// it is not -- a key that extends another with a zero byte -- the page that
+// reads the inversion, past its limit or from a position, is refused with
+// *PageUnsupportedError rather than returned out of key order (Codex P1
+// page.go:448).
+func TestPage_ZeroByteKeysKeyOrderOrRefused(t *testing.T) {
 	for _, limit := range []int{1, 2, 10} {
 		for _, set := range [][]string{
 			{"a", "a\x00"},
 			{"a", "a\x00\x00\x00\x00", "a\x00\x00\x00\x00\x01", "\x00", "b\x00c", "b"},
 			{"b", "a\x01", "a", "\x01\x02", "\x01"},
+			{"\x00a", "\x00b", "c\x00d", "c\x01"},
 		} {
 			idx := newTestStoragePebbleIndex(t, pagedTextConfig("zero"))
 			for _, k := range set {
 				putAll(t, idx, k, "v")
 			}
+			sorted := slices.Sorted(slices.Values(set))
+			stored := storedKeyOrder(t, idx, "v", set)
+			inverted := !slices.Equal(stored, sorted)
+			if inverted && !slices.ContainsFunc(set, func(k string) bool { return strings.IndexByte(k, 0) >= 0 }) {
+				t.Fatalf("keys %q: stored order %q, want key order %q", set, stored, sorted)
+			}
 			keys, err := walkKeys(t, idx, limit)
-			if err != nil {
-				t.Fatalf("limit %d, keys %q: walked %q, err = %v", limit, set, keys, err)
+			if !slices.IsSorted(keys) || len(slices.Compact(slices.Clone(keys))) != len(keys) {
+				t.Fatalf("limit %d, keys %q: walked %q, want key order, each at most once", limit, set, keys)
 			}
-			want := storedKeyOrder(t, idx, "v", set)
-			if !slices.ContainsFunc(set, func(k string) bool { return strings.IndexByte(k, 0) >= 0 }) {
-				if sorted := slices.Sorted(slices.Values(set)); !slices.Equal(want, sorted) {
-					t.Fatalf("keys %q: stored order %q, want key order %q", set, want, sorted)
-				}
-			}
-			if !slices.Equal(keys, want) {
-				t.Fatalf("limit %d: walked %q, want each of %q once in stored order %q", limit, keys, set, want)
+			var ue *PageUnsupportedError
+			switch {
+			case inverted && !errors.As(err, &ue):
+				t.Fatalf("limit %d, keys %q stored as %q: walked %q, err = %v, want *PageUnsupportedError", limit, set, stored, keys, err)
+			case !inverted && (err != nil || !slices.Equal(keys, sorted)):
+				t.Fatalf("limit %d, keys %q: walked %q, err = %v, want %q", limit, set, keys, err, sorted)
 			}
 		}
 	}
 
-	// A key written mid-walk: every entry that exists throughout is
-	// returned exactly once.
+	// A key written mid-walk that the stored order puts before a key it
+	// extends: the walk returns what it read before in key order, then the
+	// page that reads the inversion is refused.
 	idx := newTestStoragePebbleIndex(t, pagedTextConfig("live"))
-	putAll(t, idx, "a", "v", "a\x00", "v", "b", "v")
+	putAll(t, idx, "a", "v", "b", "v")
 	page, err := idx.Page(nil, nil, nil, 1, nil)
-	if err != nil || len(page.Entries) != 1 || string(page.Entries[0].Key) != "a\x00" || !page.More {
-		t.Fatalf("first page = %+v, err = %v, want a\\x00 and more", page, err)
+	if err != nil || len(page.Entries) != 1 || string(page.Entries[0].Key) != "a" || !page.More {
+		t.Fatalf("first page = %+v, err = %v, want a and more", page, err)
 	}
-	putAll(t, idx, "a\x00\x00", "v", "\x00", "v")
-	seen := map[string]int{"a\x00": 1}
-	for after := page.Position; after != nil; {
-		page, err = idx.Page(nil, nil, after, 1, nil)
-		if err != nil {
-			t.Fatalf("mid-walk page: %v", err)
-		}
-		for _, e := range page.Entries {
-			seen[string(e.Key)]++
-		}
-		after = nil
-		if page.More {
-			after = page.Position
-		}
-	}
-	for _, k := range []string{"a", "a\x00", "b"} {
-		if seen[k] != 1 {
-			t.Fatalf("mid-walk: %q returned %d times (%v), want once", k, seen[k], seen)
-		}
-	}
-	for k, n := range seen {
-		if n != 1 {
-			t.Fatalf("mid-walk: %q returned %d times", k, n)
-		}
+	putAll(t, idx, "b\x00", "v")
+	var ue *PageUnsupportedError
+	if page, err = idx.Page(nil, nil, page.Position, 1, nil); !errors.As(err, &ue) {
+		t.Fatalf("mid-walk page = %+v, err = %v, want *PageUnsupportedError", page, err)
 	}
 
-	// A position naming a key with a zero byte resumes just past it.
+	// A position naming a key the stored order puts before a smaller key of
+	// its value is refused, never resumed out of key order.
+	idx = newTestStoragePebbleIndex(t, pagedTextConfig("resume"))
+	putAll(t, idx, "a", "v", "a\x00", "v")
 	termV, _ := idx.resolveScanBound([]byte("v"), "test")
-	page, err = idx.Page(nil, nil, idx.encodePosition(termV, []byte("a\x00\x00")), 1, nil)
-	if err != nil || len(page.Entries) != 1 || string(page.Entries[0].Key) != "a\x00" {
-		t.Fatalf("resume after a\\x00\\x00 = %+v, err = %v, want a\\x00, stored next", page, err)
+	if page, err = idx.Page(nil, nil, idx.encodePosition(termV, []byte("a\x00\x00")), 1, nil); !errors.As(err, &ue) {
+		t.Fatalf("resume after a\\x00\\x00 = %+v, err = %v, want *PageUnsupportedError", page, err)
+	}
+	// Past a key of one value the next value starts afresh.
+	putAll(t, idx, "\x00", "w")
+	if page, err = idx.Page(nil, nil, idx.encodePosition(termV, []byte("a")), 1, nil); err != nil || len(page.Entries) != 1 || string(page.Entries[0].Key) != "\x00" {
+		t.Fatalf("resume after v/a = %+v, err = %v, want w/\\x00", page, err)
 	}
 }
 

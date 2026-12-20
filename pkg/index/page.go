@@ -235,6 +235,24 @@ func (idx *StoragePebbleIndex) positionLowerBound(pos []byte) ([]byte, bool) {
 	return idx.decodeSeekPosition(pos)
 }
 
+// positionEntry returns the term and record key of the entry pos names: the
+// entry of an entry position, or the stored entry of a seek position. ok is
+// false unless pos is a position of this index (positionLowerBound).
+func (idx *StoragePebbleIndex) positionEntry(pos []byte) (term, key []byte, ok bool) {
+	if term, key, ok := idx.decodePosition(pos); ok {
+		return term, key, true
+	}
+	stored, ok := idx.decodeSeekPosition(pos)
+	if !ok {
+		return nil, nil, false
+	}
+	term, key, err := idx.parseKey(stored)
+	if err != nil {
+		return nil, nil, false
+	}
+	return term, key, true
+}
+
 // decodeSeekPosition reverses encodeSeekPosition: it returns the stored key
 // the position names. ok is false unless pos is a seek position of this
 // index, by name, in its current encoding, sealed by this process, whose
@@ -334,10 +352,15 @@ func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip fu
 // big-endian length (buildKey). That is key order, except that a key K+s
 // that extends a key K is stored before K when s, followed by the length of
 // K+s, sorts below the length of K: s starts with a zero byte, or K+s is at
-// least 2^24 bytes long. A page returns entries in this stored order, and its
+// least 2^24 bytes long. Entries of one value are returned in record-key
+// order, bytewise (SPEC row index-paging), so a page compares each entry it
+// reads, the one past its limit included, with the entry read before it --
+// for the first, the entry its position names -- and a stored order that is
+// not key order is refused with *PageUnsupportedError, never returned: no
+// page returns two entries of one value out of key order, nor an entry a
+// later page would have to precede (#2625, Codex P1 page.go:448). Its
 // position names the stored entry, so the next page starts just past it:
-// walking the pages returns every entry exactly once, whatever bytes its
-// record keys hold.
+// walking the pages returns every entry exactly once.
 //
 // Every entry the page reads, the one past its limit included, must be an
 // index key whose term is canonical (canonicalTerm), so that a page never
@@ -389,6 +412,9 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 		}
 		upperBound = idx.buildScanBound(ne)
 	}
+	// prevTerm and prevKey are the entry read before the next one: the one
+	// the position names, then each entry the page reads.
+	var prevTerm, prevKey []byte
 	if after != nil {
 		afterKey, ok := idx.positionLowerBound(after)
 		if !ok {
@@ -396,6 +422,10 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 		}
 		if bytes.Compare(afterKey, lowerBound) > 0 {
 			lowerBound = afterKey
+		}
+		prevTerm, prevKey, ok = idx.positionEntry(after)
+		if !ok {
+			return nil, &InvalidPagePositionError{IndexName: idx.config.Name}
 		}
 	}
 
@@ -424,6 +454,10 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 			idx.metrics.errors.Inc()
 			return nil, errors.Wrapf(err, errors.ErrStorage, "index.StoragePebbleIndex.PageFrom", "index %q holds an unreadable entry", idx.config.Name)
 		}
+		if bytes.Equal(fieldValue, prevTerm) && bytes.Compare(entityKey, prevKey) < 0 {
+			return nil, &PageUnsupportedError{IndexName: idx.config.Name, Reason: "two records of one value have keys its stored order does not keep in key order (a key that extends another with a zero byte, or one of 2^24 bytes or more)"}
+		}
+		prevTerm, prevKey = fieldValue, entityKey
 		if read == limit {
 			page.More = true
 			if lastHidden {
