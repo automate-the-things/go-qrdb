@@ -4966,7 +4966,6 @@ func TestTenantTransferStore_ActivationFailureDropsRestoredDatabases(t *testing.
 	}
 }
 
-
 // TestTenantTransferStore_ActivationFailureLeavesAReplacementTenantAlone
 // fails an import's activation after its restore, and has another create
 // take the tenant ID as soon as the tenant-create service returns. The
