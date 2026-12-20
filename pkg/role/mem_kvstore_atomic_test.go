@@ -91,6 +91,10 @@ func (m *memKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gua
 // would confuse an absent key with an empty stored value in both directions
 // — the empty-vs-absent hole go-qrdb#555's review found in the adapters. A
 // double that got this wrong would make that regression invisible here.
+// HasGuardedBatch reports the guarded batch below, as the identity index
+// requires of a store before it claims an id in one.
+func (m *memKVStore) HasGuardedBatch() bool { return true }
+
 func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

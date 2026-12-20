@@ -1483,6 +1483,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				return nil, &UserServiceError{Err: err}
 			}
 			n.StoreResolver = resolver
+			// The host seeder writes an isolated tenant's roles to its home
+			// store through the same resolver.
+			if n.hostRoleSeeder != nil {
+				n.hostRoleSeeder.resolver = resolver
+			}
 			if werr := wireIdentityTeardown(n.Tenant, resolver, infra.AuditLogger); werr != nil {
 				return nil, &UserServiceError{Err: werr}
 			}
