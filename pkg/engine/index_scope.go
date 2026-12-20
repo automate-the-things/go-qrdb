@@ -159,9 +159,14 @@ var keyspaceEnd = bytes.Repeat([]byte{0xFF}, protocol.MaxClientKeyLength+1)
 // commit a strict index without the entries ordinary puts gave them. Every
 // other create keeps backfillRange, so a command a member without
 // featuregate.IndexUniqueStrict applies too, a historical one included,
-// applies as the release that wrote it did.
+// applies as the release that wrote it did. An unscoped strict create also
+// starts at the zero-length key rather than backfillRange's 0x00, so a record
+// stored under the empty key is checked and backfilled too.
 func strictBackfillRange(scope []byte, uniqueStrict bool) (start, end []byte) {
 	start, end = backfillRange(scope)
+	if uniqueStrict && len(scope) == 0 {
+		start = []byte{}
+	}
 	if uniqueStrict && bytes.Equal(end, []byte{0xFF}) {
 		end = keyspaceEnd
 	}

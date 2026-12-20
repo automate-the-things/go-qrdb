@@ -3596,9 +3596,14 @@ func pebbleBackfillRange(scope []byte) (start, end []byte) {
 // keys would commit a strict index without the entries ordinary puts gave
 // them. Every other create keeps pebbleBackfillRange, so a command a member
 // without featuregate.IndexUniqueStrict applies too applies as the release
-// that wrote it did.
+// that wrote it did. An unscoped strict create has no lower bound either:
+// pebbleBackfillRange starts at 0x00, above the zero-length key a record can
+// be stored under, so the strict scan starts below it.
 func pebbleStrictBackfillRange(scope []byte, uniqueStrict bool) (start, end []byte) {
 	start, end = pebbleBackfillRange(scope)
+	if uniqueStrict && len(scope) == 0 {
+		start = nil
+	}
 	if uniqueStrict && bytes.Equal(end, []byte{0xFF}) {
 		end = nil
 	}
