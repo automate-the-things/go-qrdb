@@ -181,12 +181,6 @@ type PebbleStateMachine struct {
 	// (dropStrictMarks): a failed Update marks it again (unbindIndexes).
 	strictCleared map[string]bool
 
-	// leaseRevoked is set when an entry of the running Update revoked a
-	// lease (pebbleHandleLeaseRevoke): the lessor removed it and its
-	// bindings in memory, so a failed Update restores the lessor from
-	// committed storage (restoreRevokedLeases).
-	leaseRevoked bool
-
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
 	// reader is the database's storage view, built once by Open and
@@ -684,17 +678,18 @@ func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 	return s.lessor.Restore(s.reader.Admitted(adm))
 }
 
-// restoreRevokedLeases ends the running Update's lease revokes. When the
-// Update failed after an entry revoked a lease, the abandoned batch staged
-// none of the revoke, but the lessor dropped the lease and its bindings in
-// memory: it is restored from committed storage read for adm, so a retry
-// on this open store finds the lease and deletes its keys. A restore that
-// fails is recorded in indexRestoreErr, refusing every later Update until a
-// reopen restores the lessor. The CALLER MUST HOLD s.mu for writing.
-func (s *PebbleStateMachine) restoreRevokedLeases(failed bool, adm *pebbleStorage.Admission) error {
-	revoked := s.leaseRevoked
-	s.leaseRevoked = false
-	if !failed || !revoked {
+// restoreLessorAfterFailure restores the lessor after a failed Update. Every
+// lessor change an entry makes -- a grant, revoke, keep-alive or checkpoint,
+// and the binding a put, delete or lease-detaching write records (bindLease)
+// -- is applied in memory as it is staged in the apply batch, and the failed
+// Update abandons the batch: the lessor is restored from committed storage
+// read for adm, so a retry on this open store finds the leases and bindings
+// a replica that never ran the failed Update holds, and persists a binding
+// the lessor would otherwise believe unchanged. A restore that fails is
+// recorded in indexRestoreErr, refusing every later Update until a reopen
+// restores the lessor. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) restoreLessorAfterFailure(failed bool, adm *pebbleStorage.Admission) error {
+	if !failed || s.lessor == nil {
 		return nil
 	}
 	if err := s.restoreLessor(adm); err != nil {
@@ -789,12 +784,12 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 			err = errors.Join(err, rerr)
 		}
 	}()
-	// A lease a failed Update revoked is still in committed storage, with
-	// its bindings: the lessor is restored from it, so a retry revokes it
-	// and deletes its keys as a replica that never ran the failed Update
-	// does.
+	// The lessor changes a failed Update made in memory -- a revoke, a grant,
+	// a put's binding -- were staged in the abandoned batch alone: the
+	// lessor is restored from committed storage, so a retry applies as on a
+	// replica that never ran the failed Update.
 	defer func() {
-		if rerr := s.restoreRevokedLeases(err != nil, adm); rerr != nil {
+		if rerr := s.restoreLessorAfterFailure(err != nil, adm); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 	}()
@@ -2406,8 +2401,7 @@ func pebbleHandleLeaseRevoke(s *PebbleStateMachine, batch *pebble.Batch, payload
 		return sm.Result{}, nil, revokeErr
 	}
 	// The lessor has dropped the lease in memory; a failed Update restores
-	// it from committed storage (restoreRevokedLeases).
-	s.leaseRevoked = true
+	// it from committed storage (restoreLessorAfterFailure).
 
 	// Delete all attached keys.
 	var notifs []pebbleNotification
@@ -2951,11 +2945,11 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// a clear of committed storage would leave them, and its own writes must
 	// not land ahead of the batch's.
 	var live index.Index = idx
-	// A create ahead of a revised rebuild of its name later in the same
-	// Update (bindRevisedRebuilds) stages its clear and entries in the batch
-	// too, so the rebuild's failed commit leaves none of them (go-qrdb#2677);
-	// it reads what it reads unbound.
-	early := !ordered && !rebound && batch != nil && s.revisedRebuilds[name]
+	// A create in an Update that runs a revised rebuild later
+	// (bindRevisedRebuilds), of its own name or another's, stages its clear
+	// and entries in the batch too, so the rebuild's failed commit leaves
+	// none of them (go-qrdb#2677); it reads what it reads unbound.
+	early := !ordered && !rebound && batch != nil && len(s.revisedRebuilds) > 0
 	if ordered || rebound || early {
 		bound, ok := indexbatch.Bind(idx, batch)
 		if !ok {
@@ -3207,13 +3201,13 @@ func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index, e
 }
 
 // bindRevisedRebuilds binds to batch, before the first entry of the Update
-// applies, each index an entry of entries may rebuild by the value-ordered
-// path of the revised form: a text create, top-level or wrapped in a guard,
+// applies, every index it holds when an entry of entries may rebuild one by
+// the value-ordered path of the revised form: a text create, top-level or wrapped in a guard,
 // that carries protocol.IndexCreateOptions.KeyOrderRecord or applies over an
 // index the revised form built, which pebbleHandleIndexCreate rebuilds by
 // that path even when the create names no key-order flag. The index writes
-// of the entries ahead of that create -- a put's maintenance among them --
-// are then staged in the batch the rebuild commits atomically with its
+// of the entries ahead of that create -- a put's maintenance of every index
+// over its key among them -- are then staged in the batch the rebuild commits atomically with its
 // clear, its backfill and its catalog record, so a failed commit leaves
 // none of them (go-qrdb#2677). A name no index holds yet is bound by the
 // earlier create that makes it (pebbleHandleIndexCreate).
@@ -3245,11 +3239,14 @@ func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []
 		}
 		s.revisedRebuilds[name] = true
 	}
-	for name := range s.revisedRebuilds {
-		stored, held := s.indexes[name]
-		if !held {
-			continue
-		}
+	if len(s.revisedRebuilds) == 0 {
+		return
+	}
+	// Every index is bound, not only those rebuilt: a write ahead of the
+	// rebuild maintains every index over its key, and an entry an unbound
+	// index wrote to committed storage would survive the rebuild's failed
+	// commit while the record write it serves was abandoned.
+	for name, stored := range s.indexes {
 		if _, bound := s.batchBound[name]; bound {
 			continue
 		}
