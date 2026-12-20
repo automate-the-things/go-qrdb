@@ -98,7 +98,6 @@ func TestNewServer_MethodRuleRefusesModuleNotifications(t *testing.T) {
 			t.Fatalf("tools/call %s on the refused server = error %q, want the refusal %q", tool, msg, want)
 		}
 	}
-
 }
 
 // mustPanic runs f and fails the test unless f panics.
