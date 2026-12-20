@@ -373,10 +373,17 @@ the writes:
   and `Condition` (`"absent"` or `"matches"`) name it; otherwise they are
   empty. When the same commit also met a confirmed hash-derived ID collision,
   `Commit` returns `*dao.IDCollisionError` alone, not `*dao.GuardRefusedError`:
-  no retry clears a collision. When every condition reads as holding and the
-  refusal came from a deterministic-ID save's own guard (a concurrent writer
-  changed that record), `Commit` returns `kvstore.ErrNotApplied`, not
-  `*dao.GuardRefusedError`.
+  no retry clears a collision. The store reports only that the batch was
+  refused, not which guard refused it, and a read after the refusal can see
+  a record a concurrent writer has changed since, so the error type follows
+  what the batch carried, never a read: a refused commit that carried one of
+  the three conditions is always `*dao.GuardRefusedError`, and the reads
+  decide only which condition it names. One that names none can also stand
+  for a refusal a deterministic-ID save's own guard caused (a concurrent
+  writer changed that record), which no read can tell from a condition
+  restored before the read. A commit that carried none of the three
+  conditions and was refused by a deterministic-ID save's own guard returns
+  `kvstore.ErrNotApplied`.
 - **A key carries at most one operation once it carries a condition.** Any
   second registration on that key is refused when it is registered
   (`dao.InvalidConditionError`) and is not queued. A `RegisterSave` whose ID

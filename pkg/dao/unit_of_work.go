@@ -491,17 +491,25 @@ func guardedKeyError(op, entityType string, id uint64) error {
 // NOTHING in the batch applies -- not even the operations that carried no
 // guard of their own. A confirmed collision in a batch whose condition
 // also failed is still reported as *IDCollisionError alone: no retry
-// clears a collision. A *GuardRefusedError names the condition a read
-// after the refusal shows failing, and names none when no read can tell.
+// clears a collision.
 //
-// A refusal that a deterministic save's own guard caused while every
-// condition held (a concurrent writer changed that record) is
-// kvstore.ErrNotApplied, not *GuardRefusedError. When Commit knows nothing
-// was written (every error except a failed write whose outcome is unknown;
-// a write error matching kvstore.ErrNotApplied proves nothing was written),
-// each save whose ID RegisterSave derived, or RegisterSaveIfAbsent
-// generated, gets back the ID it was registered with, so a retry with the same entity derives it again and is
-// checked for a collision.
+// The store reports only that a batch was refused, not which guard refused
+// it, so the error type follows what the batch carried: a refused batch
+// that carried one of the three conditions, and met no confirmed
+// collision, is always *GuardRefusedError. It names the condition a read
+// after the refusal shows failing, and names none when no read shows one
+// failing; one that names none can also stand for a refusal a deterministic
+// save's own guard caused (a concurrent writer changed that record), which
+// no read can tell from a condition restored before the read. A batch that
+// carried none of the three conditions and was refused by a deterministic
+// save's own guard is kvstore.ErrNotApplied.
+//
+// When Commit knows nothing was written (every error except a failed write
+// whose outcome is unknown; a write error matching kvstore.ErrNotApplied
+// proves nothing was written), each save whose ID RegisterSave derived, or
+// RegisterSaveIfAbsent generated, gets back the ID it was registered with,
+// so a retry with the same entity derives it again and is checked for a
+// collision.
 //
 // After Commit (success or failure), the UnitOfWork is closed and cannot
 // be reused.
@@ -567,9 +575,9 @@ func (uow *UnitOfWork) restoreDerivedIDs() {
 // reports *IDCollisionError when a deterministic save met a DIFFERENT
 // entity (alone, even when a RegisterSaveIfAbsent, RegisterCompareAndSwap
 // or RegisterDeleteIfMatch condition failed too), *GuardRefusedError when
-// only a condition failed, and
+// the batch carried such a condition (see detectGuardRefusal), and
 // kvstore.ErrNotApplied otherwise (a deterministic save's own guard lost to
-// a concurrent writer while every condition held, included); a store that
+// a concurrent writer in a batch carrying no such condition); a store that
 // turns the batch away reports *AtomicBatchUnsupportedError. outcomeUnknown
 // is true only when the store's write itself failed with an error that does
 // not match kvstore.ErrNotApplied, so the batch may have been applied; every
@@ -578,10 +586,6 @@ func (uow *UnitOfWork) restoreDerivedIDs() {
 func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, ops []unitOp, extraGuards []kvstore.Guard) (outcomeUnknown bool, err error) {
 	writes := make([]kvstore.KV, len(ops))
 	guards := append([]kvstore.Guard(nil), extraGuards...)
-	// derivedGuards are the guards the deterministic saves carry, kept apart
-	// so a refusal can tell their contention from a failed explicit
-	// condition.
-	var derivedGuards []kvstore.Guard
 
 	for i, op := range ops {
 		writes[i] = kvstore.KV{Key: op.key, Value: op.value, Delete: op.isDelete}
@@ -620,7 +624,6 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 			}
 		}
 		guards = append(guards, guard)
-		derivedGuards = append(derivedGuards, guard)
 	}
 
 	applied, err := store.PutAllIfAllUnchanged(ctx, guards, writes)
@@ -645,13 +648,14 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 		if collisionErr := detectDeterministicCollision(ctx, store, ops); collisionErr != nil {
 			return false, collisionErr
 		}
-		if refusal := detectGuardRefusal(ctx, store, ops, derivedGuards); refusal != nil {
+		if refusal := detectGuardRefusal(ctx, store, ops); refusal != nil {
 			return false, refusal
 		}
-		// Refused by contention alone (a concurrent writer winning the race
-		// on what would otherwise have been a same-key update, or a create
-		// whose absence guard lost to a concurrent create) -- not a
-		// confirmed collision. Reported honestly as outcome-unknown-refused
+		// A batch carrying none of the three conditions refused by
+		// contention alone (a concurrent writer winning the race on what
+		// would otherwise have been a same-key update, or a create whose
+		// absence guard lost to a concurrent create) -- not a confirmed
+		// collision. Reported honestly as outcome-unknown-refused
 		// rather than guessed at.
 		return false, kvstore.ErrNotApplied
 	}
@@ -694,35 +698,36 @@ func detectDeterministicCollision(ctx context.Context, store kvstore.KVStore, op
 // final, and the read only decides which condition to name. When no read
 // shows a condition failing (a concurrent writer has since restored the
 // record, or a read failed), the error names none.
-func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp, derivedGuards []kvstore.Guard) error {
+// detectGuardRefusal runs after a refused batch, once no collision is
+// confirmed, and returns the *GuardRefusedError Commit reports for it, or
+// nil when the batch carried no RegisterSaveIfAbsent, RegisterCompareAndSwap
+// or RegisterDeleteIfMatch condition.
+//
+// Which guard the store's evaluation refused is not knowable: the store
+// reports only that the batch was not applied, and a read after the refusal
+// can see a record a concurrent writer has changed since. So a batch that
+// carried one of the three conditions is always reported as
+// *GuardRefusedError, decided by what the batch carried and not by a read,
+// and the reads only decide which condition to name: the first one a read
+// shows failing, or none when no read shows one failing (every condition
+// reads as holding, or a read failed). An error that names none can also
+// stand for a refusal a deterministic save's own guard caused (a concurrent
+// writer changed that record): no read can tell that refusal from a
+// condition that failed and was restored before the read.
+func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp) error {
 	carried := false
-	unreadable := false
 	for _, op := range ops {
 		if op.guard == nil {
 			continue
 		}
 		carried = true
 		held, readable := guardHolds(ctx, store, kvstore.Guard{Key: op.key, Value: op.guard.expected})
-		if !readable {
-			unreadable = true
-			continue
-		}
-		if !held {
+		if readable && !held {
 			return &GuardRefusedError{EntityType: op.guard.entityType, ID: op.guard.id, Condition: op.guard.condition}
 		}
 	}
 	if !carried {
 		return nil
-	}
-	if !unreadable {
-		// Every condition reads as holding: when a deterministic save's own
-		// guard reads as failing, that contention alone refused the batch,
-		// and it is not a refusal of one of the three conditions.
-		for _, g := range derivedGuards {
-			if held, readable := guardHolds(ctx, store, g); readable && !held {
-				return nil
-			}
-		}
 	}
 	return &GuardRefusedError{}
 }

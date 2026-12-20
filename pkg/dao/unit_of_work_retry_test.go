@@ -25,11 +25,13 @@ import (
 )
 
 // beforeBatchStore is a guarded memory store that runs before once, just
-// before the next guarded batch write: a concurrent writer landing between
-// Commit's read of a key and the batch.
+// before the next guarded batch write (a concurrent writer landing between
+// Commit's read of a key and the batch), and after once, just after it (a
+// concurrent writer landing between the refusal and Commit's reads).
 type beforeBatchStore struct {
 	*kvstoretest.GuardedMemoryStore
 	before func()
+	after  func()
 }
 
 func (s *beforeBatchStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
@@ -37,7 +39,12 @@ func (s *beforeBatchStore) PutAllIfAllUnchanged(ctx context.Context, guards []kv
 		s.before = nil
 		hook()
 	}
-	return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	applied, err := s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	if hook := s.after; hook != nil {
+		s.after = nil
+		hook()
+	}
+	return applied, err
 }
 
 // TestUnitOfWork_RefusedCommitRestoresDerivedID proves a commit refused by
@@ -157,12 +164,13 @@ func TestUnitOfWork_UnsupportedStoreRestoresDerivedID(t *testing.T) {
 // plainOnlyStore hides every capability of its store but kvstore.KVStore.
 type plainOnlyStore struct{ kvstore.KVStore }
 
-// TestUnitOfWork_DerivedContentionAloneIsNotApplied proves a mixed batch in
-// which only a deterministic save's own guard fails (a concurrent writer
-// changed that record, keeping its natural key) while the explicit
-// condition holds returns kvstore.ErrNotApplied, not *GuardRefusedError,
-// and writes nothing.
-func TestUnitOfWork_DerivedContentionAloneIsNotApplied(t *testing.T) {
+// TestUnitOfWork_MixedDerivedContentionNamesNoCondition proves a batch
+// carrying an explicit condition in which only a deterministic save's own
+// guard fails (a concurrent writer changed that record, keeping its natural
+// key) returns *GuardRefusedError naming no condition -- no read after the
+// refusal can tell that from a condition restored before the read -- and
+// writes nothing.
+func TestUnitOfWork_MixedDerivedContentionNamesNoCondition(t *testing.T) {
 	ctx := context.Background()
 	store := &beforeBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
 	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
@@ -204,16 +212,12 @@ func TestUnitOfWork_DerivedContentionAloneIsNotApplied(t *testing.T) {
 	}
 
 	err = uow.Commit(ctx)
-	if !errors.Is(err, kvstore.ErrNotApplied) {
-		t.Fatalf("Commit = %v (%T), want kvstore.ErrNotApplied", err, err)
-	}
-	var refused *GuardRefusedError
-	if errors.As(err, &refused) {
-		t.Fatalf("Commit = %v, want kvstore.ErrNotApplied, not *GuardRefusedError (only the derived guard failed)", err)
+	if refused := requireGuardRefused(t, err); *refused != (GuardRefusedError{}) {
+		t.Fatalf("Commit = %+v, want a *GuardRefusedError naming no condition (every condition reads as holding)", *refused)
 	}
 	var collision *IDCollisionError
 	if errors.As(err, &collision) {
-		t.Fatalf("Commit = %v, want kvstore.ErrNotApplied, not a collision (same natural key)", err)
+		t.Fatalf("Commit = %v, want *GuardRefusedError, not a collision (same natural key)", err)
 	}
 	requireName(t, users, 42, "alice-concurrent")
 	requireName(t, names, 5, "taken")
@@ -227,6 +231,80 @@ func TestUnitOfWork_DerivedContentionAloneIsNotApplied(t *testing.T) {
 // and a Rollback give a RegisterSaveIfAbsent entity back the ID it was
 // registered with, so a retry after its natural key changed derives the ID
 // from the new key, not the old one.
+// TestUnitOfWork_RestoredConditionStillGuardRefused proves a batch in which
+// both an explicit condition and a deterministic save's own guard failed
+// returns *GuardRefusedError even when a concurrent writer restores the
+// explicit condition's record before Commit's reads after the refusal: the
+// reads cannot show which guard the store refused, so they decide only the
+// condition named, never whether the refusal is *GuardRefusedError.
+func TestUnitOfWork_RestoredConditionStillGuardRefused(t *testing.T) {
+	ctx := context.Background()
+	store := &beforeBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
+		WithIDGenerator(&collidingGenerator{fieldName: "Email", id: 42}))
+	if err != nil {
+		t.Fatalf("New(users): %v", err)
+	}
+	names, err := New[*TestEntity](store, "names", func() *TestEntity { return &TestEntity{} })
+	if err != nil {
+		t.Fatalf("New(names): %v", err)
+	}
+	if err := users.Save(ctx, &TestEntity{Name: "alice", Email: "alice@example.com"}); err != nil {
+		t.Fatalf("Save(alice): %v", err)
+	}
+	taken := &TestEntity{ID: 5, Name: "taken"}
+	if err := names.Save(ctx, taken); err != nil {
+		t.Fatalf("Save(name 5): %v", err)
+	}
+	gUsers, err := extractGenericDAO(users)
+	if err != nil {
+		t.Fatalf("extractGenericDAO(users): %v", err)
+	}
+	gNames, err := extractGenericDAO(names)
+	if err != nil {
+		t.Fatalf("extractGenericDAO(names): %v", err)
+	}
+	concurrentUser, err := gUsers.codec.Marshal(&TestEntity{ID: 42, Name: "alice-concurrent", Email: "alice@example.com"})
+	if err != nil {
+		t.Fatalf("Marshal(user): %v", err)
+	}
+	changedName, err := gNames.codec.Marshal(&TestEntity{ID: 5, Name: "changed"})
+	if err != nil {
+		t.Fatalf("Marshal(changed name): %v", err)
+	}
+	takenData, err := gNames.codec.Marshal(taken)
+	if err != nil {
+		t.Fatalf("Marshal(taken): %v", err)
+	}
+
+	uow := NewUnitOfWork(store)
+	if err := RegisterSave(uow, users, &TestEntity{Name: "alice2", Email: "alice@example.com"}); err != nil {
+		t.Fatalf("RegisterSave(alice2): %v", err)
+	}
+	if err := RegisterCompareAndSwap(uow, names, taken, &TestEntity{ID: 5, Name: "renamed"}); err != nil {
+		t.Fatalf("RegisterCompareAndSwap(name 5): %v", err)
+	}
+	put := func(key string, value []byte) {
+		if err := store.GuardedMemoryStore.Put(ctx, key, value); err != nil {
+			t.Errorf("concurrent Put(%s): %v", key, err)
+		}
+	}
+	store.before = func() {
+		put(gUsers.makeKey(42), concurrentUser)
+		put(gNames.makeKey(5), changedName)
+	}
+	store.after = func() { put(gNames.makeKey(5), takenData) }
+
+	err = uow.Commit(ctx)
+	requireGuardRefused(t, err)
+	var collision *IDCollisionError
+	if errors.As(err, &collision) {
+		t.Fatalf("Commit = %v, want *GuardRefusedError, not a collision (same natural key)", err)
+	}
+	requireName(t, users, 42, "alice-concurrent")
+	requireName(t, names, 5, "taken")
+}
+
 func TestUnitOfWork_SaveIfAbsentRestoresGeneratedID(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
