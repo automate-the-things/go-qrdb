@@ -454,11 +454,12 @@ func guardedKeyError(op, entityType string, id uint64) error {
 // the batch applies. If the batch is refused
 // because of a confirmed collision, Commit returns *IDCollisionError and
 // NOTHING in the batch applies -- not even the operations that carried no
-// guard of their own. When a read after the refusal confirms both a
-// collision and a failed condition, or confirms a collision but cannot read
-// a guarded key, the error joins the two: it matches *IDCollisionError,
-// *GuardRefusedError (naming no condition in the second case) and
-// kvstore.ErrNotApplied.
+// guard of their own. A confirmed collision in a batch that also carried
+// a condition joins the two: the error matches *IDCollisionError,
+// *GuardRefusedError and kvstore.ErrNotApplied. The *GuardRefusedError
+// names the condition a read after the refusal shows failing, and names
+// none when no read can tell: a condition that reads as holding now may
+// have failed when the store evaluated the batch.
 //
 // After Commit (success or failure), the UnitOfWork is closed and cannot
 // be reused.
@@ -566,18 +567,17 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 	}
 	if !applied {
 		collisionErr := detectDeterministicCollision(ctx, store, ops)
-		refusal, readFailed := detectGuardRefusal(ctx, store, ops)
+		refusal := detectGuardRefusal(ctx, store, ops)
 		if collisionErr != nil {
-			// A confirmed collision and a confirmed explicit refusal in one
-			// batch are both reported: a caller matching *GuardRefusedError
-			// or kvstore.ErrNotApplied must not lose the condition it
-			// queued behind the collision. So is a refusal no read could
-			// name because a read failed: a condition may have failed too,
-			// and only its name, not the refusal, depends on that read. A
-			// refusal whose every condition read back as holding is left
-			// out: the collision alone explains the refused batch.
-			var named *GuardRefusedError
-			if errors.As(refusal, &named) && (named.Condition != "" || readFailed) {
+			// A confirmed collision is reported with the refusal of any
+			// condition the batch carried: a caller matching
+			// *GuardRefusedError or kvstore.ErrNotApplied must not lose the
+			// condition it queued behind the collision. A read after the
+			// refusal cannot show that a condition held when the store
+			// evaluated it (a concurrent writer may have restored the record
+			// since), so a condition that reads as holding is still joined,
+			// naming none.
+			if refusal != nil {
 				return errors.Join(collisionErr, refusal)
 			}
 			return collisionErr
@@ -627,9 +627,8 @@ func detectDeterministicCollision(ctx context.Context, store kvstore.KVStore, op
 // detectDeterministicCollision it is best-effort: the refusal is already
 // final, and the read only decides which condition to name. When no read
 // shows a condition failing (a concurrent writer has since restored the
-// record, or a read failed), the error names none; readFailed reports that
-// a read of a guarded key failed, so a condition may have failed unseen.
-func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp) (refusal error, readFailed bool) {
+// record, or a read failed), the error names none.
+func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp) error {
 	carried := false
 	for _, op := range ops {
 		if op.guard == nil {
@@ -638,7 +637,6 @@ func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp
 		carried = true
 		data, err := store.Get(ctx, op.key)
 		if err != nil && !isNotFoundError(err) {
-			readFailed = true
 			continue
 		}
 		if err != nil {
@@ -649,13 +647,13 @@ func detectGuardRefusal(ctx context.Context, store kvstore.KVStore, ops []unitOp
 			held = data != nil && bytes.Equal(data, op.guard.expected)
 		}
 		if !held {
-			return &GuardRefusedError{EntityType: op.guard.entityType, ID: op.guard.id, Condition: op.guard.condition}, readFailed
+			return &GuardRefusedError{EntityType: op.guard.entityType, ID: op.guard.id, Condition: op.guard.condition}
 		}
 	}
 	if !carried {
-		return nil, false
+		return nil
 	}
-	return &GuardRefusedError{}, readFailed
+	return &GuardRefusedError{}
 }
 
 // Rollback discards all queued operations without applying them.

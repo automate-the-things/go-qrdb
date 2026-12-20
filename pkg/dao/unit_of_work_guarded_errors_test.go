@@ -260,7 +260,11 @@ func TestUnitOfWork_CollisionAndRefusalBothReported(t *testing.T) {
 		requireName(t, names, 5, "taken")
 	})
 
-	t.Run("ConditionHeld", func(t *testing.T) {
+	// A condition that reads as holding after the refusal may still have
+	// failed when the store evaluated the batch (a concurrent writer can
+	// restore the record before the read), so the refusal stays joined to
+	// the collision, naming no condition.
+	t.Run("ConditionReadsHeld", func(t *testing.T) {
 		uow := NewUnitOfWork(store)
 		if err := RegisterSave(uow, users, &TestEntity{Name: "bob", Email: "bob@example.com"}); err != nil {
 			t.Fatalf("RegisterSave(bob): %v", err)
@@ -275,8 +279,14 @@ func TestUnitOfWork_CollisionAndRefusalBothReported(t *testing.T) {
 			t.Fatalf("Commit = %v, want *IDCollisionError{users, 42}", err)
 		}
 		var refused *GuardRefusedError
-		if errors.As(err, &refused) {
-			t.Fatalf("Commit = %v, names a refused condition although the compare-and-swap's held", err)
+		if !errors.As(err, &refused) {
+			t.Fatalf("Commit = %v, want it to keep a *GuardRefusedError beside the collision", err)
+		}
+		if refused.EntityType != "" || refused.ID != 0 || refused.Condition != "" {
+			t.Fatalf("Commit refusal = %+v, want it to name no condition: the compare-and-swap reads as holding", refused)
+		}
+		if !errors.Is(err, kvstore.ErrNotApplied) {
+			t.Fatalf("Commit = %v, want it to match kvstore.ErrNotApplied", err)
 		}
 		requireName(t, names, 5, "taken")
 	})
