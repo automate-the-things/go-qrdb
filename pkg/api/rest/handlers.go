@@ -156,6 +156,13 @@ type errorResponse struct {
 	// error, without parsing Error.
 	Code     string            `json:"code,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Domain is the ErrorInfo domain of a module method's refusal from
+	// outside qrdb's own (replicaforward.ErrorDomain), which is left out:
+	// a Code with a Domain is that domain's reason, never qrdb's, so
+	// neither the replica forwarder (classifyRESTAnswer) nor the Go SDK
+	// (transport.ErrorResponse.IsRefusal) acts on it.
+	Domain string `json:"domain,omitempty"`
 }
 
 // membershipAddRequest is the JSON payload for POST /membership/add.

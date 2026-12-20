@@ -220,7 +220,45 @@ JSON Schema of the request message (protojson field names), the
 permission is the method's `(qrdb.v1.permission)` option, and a call
 decodes its arguments with protojson into the request message, runs the
 generated `MethodDesc.Handler` and answers the response as protojson text.
-There is no second MCP permission table.
+Each message below the request is defined once under `$defs` and
+referenced with `$ref`, so recursive and shared messages keep their
+schema; a proto2 required field is `required` and two members of one
+oneof are refused. A request message whose protojson form is not an
+object (a `Timestamp`, a `ListValue`) is taken as `{"value": <request>}`.
+A 64-bit integer is a decimal string: a JSON number there is
+invalid_argument, since it cannot carry every 64-bit value exactly. A
+method declared public through `GRPCPublicMethodLister` is derived too,
+under `identity:public` when it has no option, and is anonymous only when
+`PublicMCPTools()` lists it. Every module's `RegisterMCP` runs before any
+tool is derived, so a hand-registered tool under a derived name fails
+construction in either module order. There is no second MCP permission
+table; a module that still implements `MCPToolPermissions()` has it
+ignored, except that a tool it maps to a data permission is refused as
+public.
+
+For a module whose `RegisterHTTP` registers no route of its own, the REST
+server reads the same registration too and derives each unary method's routes
+(`pkg/api/rest/module_rpc_routes.go`): the routes its `google.api.http` rule
+names (the rule and its `additional_bindings`), or, without a rule,
+`POST /<package.Service>/<Method>` with the whole request as its body. The
+request message is transcoded from path variables, query parameters and the
+body with protojson; the response is the message, or its `response_body`
+field, as protojson. Each route is registered under the method's
+`(qrdb.v1.permission)` option, through the same registration helper (and
+`ModuleAuthFallback`) as a `Handle` route, or as public for a method in
+`PublicGRPCMethods()`. A request that does not fit its rule answers 400 and
+never reaches the handler; a gRPC status the handler returns answers the
+HTTP status of its class, with its `ErrorInfo` and `RetryInfo` details.
+Each binding is derived on its own: a route the module registers itself
+(`Handle`, `HandlePublic`, `HandleOptional` or a direct route) on the same
+HTTP method and pattern, path-variable names aside, takes precedence over
+that binding alone, and the method's other bindings and the module's other
+methods keep their derived routes. A module-RPC error answer carries its
+`ErrorInfo` reason as `code`; one from a domain other than qrdb's carries
+that `domain` too, and one with no domain carries no `code`, so the REST
+replica forwarder acts only on qrdb's own `NOT_A_REPLICA`, as the gRPC
+forwarder does. Streaming methods get no route. So a method with no REST
+code is reachable over REST and denied without its permission.
 
 Optional extensions:
 
@@ -313,6 +351,13 @@ request.
 - **A unary `RegisterGRPC` method with no `(qrdb.v1.permission)` option that
   is not in `PublicGRPCMethods()` fails MCP server construction**, as it fails
   QUIC; so does a derived tool name another tool already holds.
+- **The same method fails REST server construction**
+  (`*rest.ModuleMethodDescriptorError`), so a REST-only deployment never
+  starts with the endpoint missing. A service whose
+  descriptor is not in the protobuf registry, a `google.api.http` rule the
+  server cannot serve, and a derived route that another module or a built-in
+  holds or overlaps fail REST server construction
+  (`*rest.ModuleHTTPRuleError`).
 - **An MCP tool registered by hand via `RegisterMCP` declares no permission
   and stays fail-closed** on an authenticated server: declare the capability
   as a proto method instead, or list it in `PublicMCPTools()` when it reaches
@@ -325,7 +370,12 @@ request.
   `RegisterQUIC` is served to a caller with no client certificate (the listener verifies a
   certificate if given), so one declaration is the public set on gRPC, unix
   and QUIC. As on gRPC, the declaration wins over a `(qrdb.v1.permission)`
-  option the method also carries.
+  option the method also carries, except a Security Officer permission: QUIC
+  refuses a public declaration on an SO-gated method at construction, since
+  the gRPC SO interceptor still enforces it. A derived SO-gated method reads
+  the SO PIN from its request's `so_pin` field, the only carrier a QUIC frame
+  has, and construction refuses a gated request without one; a full method
+  name longer than the QUIC frame limit (256 bytes) also fails construction.
 - **`ModuleAuthFallback` may establish identity, never authority.** A returned
   identity is finalized and authorized by the host's single enrichment and
   authorizer path: **roles come from the store, never from the token**, and the

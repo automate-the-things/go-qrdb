@@ -115,6 +115,28 @@ func TestIndexCreateOpts_NoRescopeIsByteIdentical(t *testing.T) {
 	}
 }
 
+// The key-order flag round-trips alone and beside the rescope flag, with and
+// without a cap, in the one flags byte the rescope flag uses.
+func TestIndexCreateOpts_KeyOrderRoundTrip(t *testing.T) {
+	for _, maxIndexes := range []uint32{0, 7} {
+		for _, rescope := range []bool{false, true} {
+			in := IndexCreateOptions{Owner: "o", KeyPrefix: "member/", MaxIndexes: maxIndexes, Rescope: rescope, KeyOrder: true}
+			cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			_, _, opts, err := DecodeIndexCreateOpts(cmd[1:])
+			if err != nil || !opts.KeyOrder || opts.Rescope != rescope || opts.MaxIndexes != maxIndexes {
+				t.Fatalf("decode = (%+v, %v), want KeyOrder, Rescope %v, MaxIndexes %d", opts, err, rescope, maxIndexes)
+			}
+			plain, _ := EncodeIndexCreateOpts("idx", "f", IndexCreateOptions{Owner: "o", KeyPrefix: "member/"})
+			if want := len(plain) + 5; len(cmd) != want {
+				t.Fatalf("encoded length = %d, want %d", len(cmd), want)
+			}
+		}
+	}
+}
+
 // A flags byte with a bit this binary does not know is refused rather than
 // applied with a meaning the proposer did not intend.
 func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
@@ -122,7 +144,7 @@ func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, flags := range []byte{0x02, 0x80, 0x03} {
+	for _, flags := range []byte{0x08, 0x80, 0x0f} {
 		bad := append([]byte(nil), cmd...)
 		bad[len(bad)-1] = flags
 		_, _, _, err := DecodeIndexCreateOpts(bad[1:])
@@ -130,6 +152,75 @@ func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
 		if !errors.As(err, &invalid) || invalid.Reason != "index create: unknown flags" {
 			t.Fatalf("flags %#x: err = %v, want unknown flags", flags, err)
 		}
+	}
+}
+
+// The revised key-order form round-trips in the one flags byte, alone and
+// beside the other flags, with and without a cap.
+func TestIndexCreateOpts_KeyOrderRecordRoundTrip(t *testing.T) {
+	for _, maxIndexes := range []uint32{0, 7} {
+		for _, keyOrder := range []bool{false, true} {
+			in := IndexCreateOptions{Owner: "o", MaxIndexes: maxIndexes, Rescope: true, KeyOrder: keyOrder, Catalog: true, KeyOrderRecord: true}
+			cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			if got := cmd[len(cmd)-1]; got&IndexCreateFlagKeyOrderRecord == 0 {
+				t.Fatalf("flags byte %#x lacks IndexCreateFlagKeyOrderRecord", got)
+			}
+			_, _, opts, err := DecodeIndexCreateOpts(cmd[1:])
+			if err != nil || opts != in {
+				t.Fatalf("decode = (%+v, %v), want %+v", opts, err, in)
+			}
+		}
+	}
+	plain, err := EncodeIndexCreateOpts("idx", "f", IndexCreateOptions{Owner: "o", KeyOrder: true})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, _, opts, err := DecodeIndexCreateOpts(plain[1:]); err != nil || opts.KeyOrderRecord {
+		t.Fatalf("a key-order create of the earlier form decodes as (%+v, %v), want no KeyOrderRecord", opts, err)
+	}
+}
+
+// decodeFlagsBeforeKeyOrderRecord is the flags check of a decoder that knows
+// only the rescope and key-order bits: the binary released before
+// IndexCreateFlagKeyOrderRecord.
+func decodeFlagsBeforeKeyOrderRecord(payload []byte) error {
+	flags := payload[len(payload)-1]
+	if flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder) != 0 {
+		return &InvalidCommandError{Reason: "index create: unknown flags"}
+	}
+	return nil
+}
+
+// A create of the revised key-order form carries a bit a decoder that does
+// not know it refuses, so a member that predates the flag never applies the
+// command by the earlier rules; one of the earlier form it accepts.
+func TestIndexCreateOpts_KeyOrderRecordRefusedByAnEarlierDecoder(t *testing.T) {
+	for _, in := range []IndexCreateOptions{
+		{KeyOrderRecord: true},
+		{KeyOrder: true, Catalog: true, KeyOrderRecord: true},
+		{Rescope: true, KeyOrder: true, KeyOrderRecord: true, MaxIndexes: 3},
+	} {
+		cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		var invalid *InvalidCommandError
+		if err := decodeFlagsBeforeKeyOrderRecord(cmd[1:]); !errors.As(err, &invalid) {
+			t.Fatalf("%+v: an earlier decoder accepts the command (err %v)", in, err)
+		}
+		if _, _, _, err := DecodeIndexCreateOpts(cmd[1:]); err != nil {
+			t.Fatalf("%+v: this decoder refuses the command: %v", in, err)
+		}
+	}
+	cmd, err := EncodeIndexCreateOpts("idx", "f", IndexCreateOptions{Rescope: true, KeyOrder: true, Catalog: true})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if err := decodeFlagsBeforeKeyOrderRecord(cmd[1:]); err != nil {
+		t.Fatalf("an earlier decoder refuses a create of the earlier form: %v", err)
 	}
 }
 

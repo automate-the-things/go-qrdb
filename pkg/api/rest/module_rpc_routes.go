@@ -1,13 +1,13 @@
 package rest
 
 // REST routes derived from a module's gRPC registration (SPEC row
-// module-rest-derivation, #2355). A module that registers no REST route of
-// its own through RegisterHTTP is reached over REST through its
+// module-rest-derivation, #2355). A module is reached over REST through its
 // RegisterGRPC registration: every unary method gets the routes
 // deriveModuleRESTBindings derives from its google.api.http annotation, or
 // its default route, registered through the same permission-recording
 // helpers the module's own routes would use, under the method's
-// (qrdb.v1.permission) proto option.
+// (qrdb.v1.permission) proto option, except a binding the module's own
+// RegisterHTTP route takes precedence over.
 
 import (
 	"encoding/json"
@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 )
 
 // moduleServiceCapture is the grpc.ServiceRegistrar the REST server hands a
@@ -57,12 +58,16 @@ func (c *moduleServiceCapture) RegisterService(desc *grpc.ServiceDesc, impl any)
 // module's auth fallback attached). A method the module declares public
 // (apimodule.GRPCPublicMethodLister) is registered public, as on gRPC and
 // QUIC. A method with neither a (qrdb.v1.permission) option nor a public
-// declaration gets no route: REST cannot authorize it, and gRPC denies it.
+// declaration fails construction with *ModuleMethodDescriptorError: REST
+// cannot authorize it, and a missing endpoint must not wait to be found as a
+// 404. A binding whose HTTP method and pattern the module registered itself
+// (own) is left to that route; the method's other bindings, and every other
+// method, are still derived.
 // A service whose descriptor is not in the protobuf registry, or a rule
 // that cannot be served, fails construction with *ModuleHTTPRuleError, and
 // so, once the built-ins have registered, does a route that overlaps a
 // built-in or exempt path (assertNoDerivedRouteOverlaps).
-func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func(method, pattern string, perm permission.Permission, h http.HandlerFunc)) {
+func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func(method, pattern string, perm permission.Permission, h http.HandlerFunc), own *moduleOwnRoutes) {
 	capture := &moduleServiceCapture{}
 	m.RegisterGRPC(capture)
 	var public []string
@@ -89,11 +94,13 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 			isPublic := slices.Contains(public, fullMethod)
 			perm, found := authmw.LookupGRPCFromDescriptor(fullMethod)
 			if !isPublic && !found {
-				slog.Warn("rest: module method has no (qrdb.v1.permission) option and is not public; no REST route derived",
-					"module", m.Name(), "method", fullMethod)
-				continue
+				panic(&ModuleMethodDescriptorError{Module: m.Name(), FullMethod: fullMethod,
+					Reason: "the method has no (qrdb.v1.permission) option and is not in PublicGRPCMethods(), so its REST route cannot be authorized"})
 			}
 			for _, b := range bindings {
+				if own.holds(b.HTTPMethod, b.Pattern) {
+					continue
+				}
 				s.derivedRoutes = append(s.derivedRoutes, derivedModuleRoute{module: m.Name(), binding: b})
 				h := moduleRPCHandler(b, svc.impl, gm)
 				if isPublic {
@@ -104,6 +111,62 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 			}
 		}
 	}
+}
+
+// moduleOwnRoutes is the set of routes a module registered itself through
+// RegisterHTTP (Handle, HandlePublic, HandleOptional and its direct
+// routes), keyed by authmw.RESTRouteKey: HTTP method and pattern with
+// path-variable names dropped and regexp constraints kept, the identity chi
+// routes by. A derived binding on a route in the set is not registered: the
+// module's own route takes precedence over that binding, and over no other.
+// An own /v1/x/{id:[0-9]+} is not /v1/x/{id}, so it leaves the derived
+// unconstrained route in place; an own /v1/x/{id}:cancel is /v1/x/{p0}:cancel.
+type moduleOwnRoutes struct {
+	keys map[string]struct{}
+}
+
+func (o *moduleOwnRoutes) add(method, pattern string) {
+	if o.keys == nil {
+		o.keys = make(map[string]struct{})
+	}
+	o.keys[authmw.RESTRouteKey(canonicalRouteMethod(method), pattern)] = struct{}{}
+}
+
+// canonicalRouteMethod is method as chi routes and walks it: upper case,
+// with apimodule.AnyMethod kept as is. A registrar records the spelling a
+// module passed; chi upper-cases it, so every key, collision check and
+// coverage check compares this one spelling.
+func canonicalRouteMethod(method string) string {
+	if method == apimodule.AnyMethod {
+		return method
+	}
+	return strings.ToUpper(method)
+}
+
+// holds reports whether the module registered method and pattern itself,
+// on that method or on every method (apimodule.AnyMethod).
+func (o *moduleOwnRoutes) holds(method, pattern string) bool {
+	if o == nil {
+		return false
+	}
+	_, onMethod := o.keys[authmw.RESTRouteKey(canonicalRouteMethod(method), pattern)]
+	_, onAny := o.keys[authmw.RESTRouteKey(apimodule.AnyMethod, pattern)]
+	return onMethod || onAny
+}
+
+// ModuleMethodDescriptorError is the construction-time refusal of a module
+// unary method the REST server cannot serve: it carries no
+// (qrdb.v1.permission) option and the module does not declare it public, so
+// its derived route could be neither authorized nor exempted. NewServer
+// panics with it, as the MCP and QUIC servers refuse the same method.
+type ModuleMethodDescriptorError struct {
+	Module     string
+	FullMethod string
+	Reason     string
+}
+
+func (e *ModuleMethodDescriptorError) Error() string {
+	return fmt.Sprintf("rest: module %q method %s: %s", e.Module, e.FullMethod, e.Reason)
 }
 
 // derivedModuleRoute is one REST route registerModuleRPCRoutes derived, and
@@ -406,11 +469,23 @@ func writeModuleRPCError(w http.ResponseWriter, err error) {
 		class = errclass.Unclassified
 	}
 	body := errorResponse{Error: st.Message()}
+	qrdbReason := false
 	for _, d := range st.Details() {
 		switch d := d.(type) {
 		case *errdetails.ErrorInfo:
-			if body.Code == "" {
-				body.Code, body.Metadata = d.GetReason(), d.GetMetadata()
+			// An ErrorInfo without a domain names no one's reason; one
+			// from another domain keeps its domain, so its reason is
+			// never read as qrdb's (refusalCatcher, as the gRPC
+			// forwarder checks the domain). qrdb's own ErrorInfo is the
+			// refusal wherever it stands among the details; the first
+			// foreign one is the fallback when qrdb's is absent.
+			switch {
+			case qrdbReason || d.GetDomain() == "":
+			case d.GetDomain() == replicaforward.ErrorDomain:
+				body.Code, body.Metadata, body.Domain = d.GetReason(), d.GetMetadata(), ""
+				qrdbReason = true
+			case body.Code == "":
+				body.Code, body.Metadata, body.Domain = d.GetReason(), d.GetMetadata(), d.GetDomain()
 			}
 		case *errdetails.RetryInfo:
 			if delay := d.GetRetryDelay(); delay != nil && delay.IsValid() {
