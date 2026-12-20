@@ -64,6 +64,10 @@ func TestStoragePebbleIndex_TextKeyOrder(t *testing.T) {
 	indextest.TextKeyOrder(t, newStoragePebbleIndex)
 }
 
+func TestStoragePebbleIndex_TextEncodingRecorded(t *testing.T) {
+	indextest.TextEncodingRecorded(t, newStoragePebbleIndex)
+}
+
 // TestCaseInsensitiveStringIndex_Scan_UnboundedUpper_Unaffected: a
 // case-insensitive index normalizes to lowercase on Put; scan bounds are
 // normalized the same way. Mixed-case input plus a nil upper bound
