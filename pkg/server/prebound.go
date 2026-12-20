@@ -18,10 +18,15 @@ import (
 	"errors"
 	"io"
 	"net"
+	"reflect"
 	"sync"
 	"time"
+	"weak"
 
 	"golang.org/x/net/ipv4"
+
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 )
 
 // Pre-bound sockets (WithRESTListener, WithRESTPacketConn, WithGRPCListener,
@@ -313,10 +318,264 @@ func (o *serverOptions) preboundSockets() []io.Closer {
 
 // closePreboundSockets really closes every pre-bound socket. Start calls it
 // when it refuses to serve, so a socket the caller handed over is not leaked.
+// A later Start on this Server refuses rather than serve them
+// (refuseClosedPreboundSockets).
 func (s *Server) closePreboundSockets() {
-	for _, c := range s.opts.preboundSockets() {
+	sockets := s.opts.preboundSockets()
+	if len(sockets) > 0 {
+		s.preboundClosed.Store(true)
+	}
+	for _, c := range sockets {
 		_ = c.Close()
 	}
+}
+
+// refuseClosedPreboundSockets refuses a Start once a failed Start on this
+// Server closed its pre-bound sockets (closePreboundSockets): serving them
+// again would report success on a socket nothing can reach, as a listener
+// that accepts in the background (MCP) never sees the closed socket's error
+// at start (#2632). The refusal names the first such socket in start order.
+func (s *Server) refuseClosedPreboundSockets() error {
+	if !s.preboundClosed.Load() {
+		return nil
+	}
+	protocol := "mcp"
+	switch {
+	case s.opts.restListener != nil:
+		protocol = "rest"
+	case s.opts.restPacketConn != nil:
+		protocol = "http3"
+	case s.opts.grpcListener != nil:
+		protocol = "grpc"
+	case s.opts.quicPacketConn != nil:
+		protocol = "quic"
+	}
+	return &PreboundSocketError{Protocol: protocol, Reason: "an earlier Start that failed closed it"}
+}
+
+// noteClosedMCPListener records the listener srv, an MCP server this Server
+// just stopped, refused before it started or failed to start, was handed
+// through mcpapi.WithListener. The MCP server owns that listener from its
+// Start on and closed it in Stop, in its method-rule refusal or in its failed
+// Start: when the embedder
+// supplied it through WithMCPServerOptions, every later Start on this Server
+// would hand the same closed listener to its MCP server, which accepts in the
+// background and so would report success on it (#2632).
+//
+// A listener this Server wrapped itself (WithMCPListener) is not recorded:
+// its closure is that of the lifetime wrapper alone, which ended in Stop and
+// is never handed out again, while the socket under it stays open for the
+// next Start's new wrapper. Recording the wrapper would refuse that next
+// Start, as sameListener unwraps both wrappers to the one socket, and the
+// refusal would then close the healthy socket (#2640 review);
+// closePreboundSockets guards the socket itself.
+func (s *Server) noteClosedMCPListener(srv *mcpapi.Server) {
+	ln := mcpstart.PreboundListener(srv)
+	if ln == nil {
+		return
+	}
+	if _, wrapped := ln.(*lifetimeListener); wrapped {
+		return
+	}
+	// A listener whose socket cannot be established is not recorded: a
+	// later Start refuses only a listener positively known to be one this
+	// Server closed, never every listener of its type (#2640 review).
+	id, ok := listenerIdentity(ln)
+	if !ok {
+		return
+	}
+	s.mcpClosedMu.Lock()
+	defer s.mcpClosedMu.Unlock()
+	if s.mcpListenerClosedLocked(id) {
+		return
+	}
+	s.mcpClosedListeners = append(s.mcpClosedListeners, id)
+}
+
+// refuseServedMCPListener refuses srv, an MCP server buildMCP built and has
+// not started, when the listener it was handed may be the one the MCP server
+// an earlier Start of this Server bound is serving on (mayShareListener). Every refusal of srv
+// closes that listener, so the check runs before them, and the refusal is
+// the one startMCP gives a Start while an MCP server serves (errMCPServing),
+// which keeps the sockets that server uses open. The caller holds mcpMu.
+func (s *Server) refuseServedMCPListener(srv *mcpapi.Server) error {
+	serving := s.mcpSrv.Load()
+	if serving == nil {
+		return nil
+	}
+	if mayShareListener(mcpstart.PreboundListener(srv), mcpstart.PreboundListener(serving)) {
+		return &mcpapi.StartError{Addr: srv.Addr(), Err: errMCPServing}
+	}
+	return nil
+}
+
+// mayShareListener reports whether a and b, the listeners two MCP servers
+// were handed, cannot be told apart: the same socket (sameListener), or a
+// listener whose socket cannot be established. Unlike sameListener it errs
+// towards sharing: it only keeps a Start that an MCP server's serving
+// refuses anyway (startMCP) from closing that server's listener first
+// (#2640 review).
+func mayShareListener(a, b net.Listener) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ia, okA := listenerIdentity(a)
+	ib, okB := listenerIdentity(b)
+	if okA && okB {
+		return ia == ib
+	}
+	return true
+}
+
+// refuseClosedMCPListener refuses srv, an MCP server buildMCP built and has
+// not started, when the listener it was handed is any an MCP server this
+// Server stopped has closed (noteClosedMCPListener), the way
+// refuseClosedPreboundSockets refuses a closed top-level socket.
+func (s *Server) refuseClosedMCPListener(srv *mcpapi.Server) error {
+	ln := mcpstart.PreboundListener(srv)
+	if ln == nil {
+		return nil
+	}
+	id, ok := listenerIdentity(ln)
+	if !ok {
+		return nil
+	}
+	s.mcpClosedMu.Lock()
+	defer s.mcpClosedMu.Unlock()
+	if s.mcpListenerClosedLocked(id) {
+		return &PreboundSocketError{Protocol: "mcp", Reason: "an MCP server this server stopped closed it"}
+	}
+	return nil
+}
+
+// mcpListenerClosedLocked reports whether id is the socket of a listener an
+// MCP server of this Server closed, and drops from the record every listener
+// the collector has reclaimed: nothing can hand one of those to a Start
+// again, so the record holds only closed listeners something still
+// references (#2640 review). The caller holds mcpClosedMu.
+func (s *Server) mcpListenerClosedLocked(id listenerID) bool {
+	found := false
+	kept := s.mcpClosedListeners[:0]
+	for _, closed := range s.mcpClosedListeners {
+		if closed.ptr.Value() == nil {
+			continue
+		}
+		if closed == id {
+			found = true
+		}
+		kept = append(kept, closed)
+	}
+	clear(s.mcpClosedListeners[len(kept):])
+	s.mcpClosedListeners = kept
+	return found
+}
+
+// maxListenerUnwrap bounds how many wrappers listenerIdentity looks through,
+// so a wrapper that holds itself cannot loop it.
+const maxListenerUnwrap = 32
+
+// listenerType is the type of net.Listener.
+var listenerType = reflect.TypeFor[net.Listener]()
+
+// listenerID identifies the socket a listener holds: the dynamic type and
+// address of the innermost pointer-shaped listener listenerIdentity reached.
+type listenerID struct {
+	typ reflect.Type
+	// ptr is a weak pointer: the record of closed listeners
+	// (mcpClosedListeners) keeps none of them reachable, and two weak
+	// pointers compare equal only when made from one live object, so a
+	// fresh listener the allocator places where a reclaimed one was is not
+	// taken for it.
+	ptr weak.Pointer[byte]
+}
+
+// sameListener reports whether a and b may be the same listener, so that a
+// Start refuses b when a is a listener an MCP server of this Server closed
+// (#2640 review). It never compares them with == (interface equality panics
+// on a dynamic type that is not comparable, and WithListener accepts any
+// net.Listener) nor with reflect.DeepEqual (which tells two copies of one
+// value wrapper apart when the wrapper holds a func). It compares them at
+// the ownership boundary instead: the socket each one wraps
+// (listenerIdentity), so a value wrapper matches every copy of itself and
+// the listener it wraps, and nothing around another socket. When the socket
+// of either cannot be established they are not the same: a Start is refused
+// only on positive evidence that its listener is one already closed, never
+// for every listener of a type (#2640 review).
+func sameListener(a, b net.Listener) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ia, okA := listenerIdentity(a)
+	ib, okB := listenerIdentity(b)
+	return okA && okB && ia == ib
+}
+
+// listenerIdentity returns the identity of the socket ln holds: the innermost
+// pointer-shaped listener reached by looking through every wrapper that
+// holds exactly one listener (a struct, or a pointer to one, with a single
+// field whose type is a net.Listener, an embedded net.Listener among them).
+// ok is false when ln holds no pointer-shaped listener it can reach.
+func listenerIdentity(ln net.Listener) (id listenerID, ok bool) {
+	v := reflect.ValueOf(ln)
+	for range maxListenerUnwrap {
+		switch v.Kind() {
+		case reflect.Interface:
+			if v.IsNil() {
+				return id, ok
+			}
+			v = v.Elem()
+		case reflect.Pointer:
+			if v.IsNil() {
+				return id, ok
+			}
+			// Every pointer to a zero-size value may share one address, so
+			// such a pointer identifies nothing.
+			if v.Elem().Type().Size() == 0 {
+				return id, ok
+			}
+			id, ok = pointerID(v), true
+			if v.Elem().Kind() != reflect.Struct {
+				return id, ok
+			}
+			v = v.Elem()
+		case reflect.Chan, reflect.Map:
+			if v.IsNil() {
+				return id, ok
+			}
+			return pointerID(v), true
+		case reflect.Struct:
+			inner, found := soleListenerField(v)
+			if !found {
+				return id, ok
+			}
+			v = inner
+		default:
+			return id, ok
+		}
+	}
+	return id, ok
+}
+
+// pointerID is the identity of the object the pointer, channel or map v
+// refers to. The address is viewed as a *byte only to key a weak pointer to
+// that object; it is never dereferenced.
+func pointerID(v reflect.Value) listenerID {
+	return listenerID{typ: v.Type(), ptr: weak.Make((*byte)(v.UnsafePointer()))}
+}
+
+// soleListenerField returns the one field of the struct v whose type is a
+// net.Listener, and false when v has none or more than one: a wrapper of
+// several listeners has no single socket to stand for.
+func soleListenerField(v reflect.Value) (reflect.Value, bool) {
+	var field reflect.Value
+	found := 0
+	for i := range v.NumField() {
+		if v.Type().Field(i).Type.Implements(listenerType) {
+			field = v.Field(i)
+			found++
+		}
+	}
+	return field, found == 1
 }
 
 // checkPreboundSockets refuses a pre-bound socket for a protocol this Server
