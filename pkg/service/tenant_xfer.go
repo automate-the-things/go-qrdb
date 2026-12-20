@@ -1088,11 +1088,21 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 		return nil, nil, err
 	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
+	budget, bounded := tenantSnapshotBudget(ctx)
 	if mvcc == nil {
-		pairs, err := snapshotKVPairs(tctx, kv, tenantID, name)
+		pairs, err := snapshotKVPairs(tctx, kv, tenantID, name, budget, bounded)
 		return pairs, nil, err
 	}
-	kvs, _, _, err := mvcc.Range(tctx, nil, tenantSnapshotKeyEnd, WithRevision(rev))
+	opts := []RangeOption{WithRevision(rev)}
+	if bounded {
+		if budget <= 0 {
+			return nil, nil, &RangeResultTooLargeError{Limit: budget}
+		}
+		// The range stops at the first key that crosses what is left of
+		// the transfer cap, so a database over it is never held whole.
+		opts = append(opts, WithMaxResultBytes(budget))
+	}
+	kvs, _, _, err := mvcc.Range(tctx, nil, tenantSnapshotKeyEnd, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1159,13 +1169,14 @@ func leaseGone(l *Lease, err error) bool {
 var tenantSnapshotKeyEnd = bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength+1)
 
 // snapshotKVPairs reads every key of a KV-only view.
-func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string) ([]tenantDatabasePair, error) {
+func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string, budget int64, bounded bool) ([]tenantDatabasePair, error) {
 	keys, err := view.ListAll(ctx, "")
 	if err != nil {
 		return nil, err
 	}
 	sort.Strings(keys)
 	pairs := make([]tenantDatabasePair, 0, len(keys))
+	var read int64
 	for _, key := range keys {
 		value, err := view.Get(ctx, key)
 		if err != nil {
@@ -1175,9 +1186,33 @@ func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string
 			}
 			return nil, err
 		}
+		// The read stops at the first value that crosses what is left of
+		// the transfer cap, so a database over it is never held whole.
+		if read += int64(len(key) + len(value)); bounded && read > budget {
+			return nil, &RangeResultTooLargeError{Limit: budget, Read: read}
+		}
 		pairs = append(pairs, tenantDatabasePair{Key: []byte(key), Value: value})
 	}
 	return pairs, nil
+}
+
+// tenantSnapshotBudgetKey carries the bytes an export has left under its
+// transfer cap into SnapshotTenantDatabase; see withTenantSnapshotBudget.
+type tenantSnapshotBudgetKey struct{}
+
+// withTenantSnapshotBudget bounds the key and value bytes a database
+// snapshot read under ctx may collect to budget. A read that would cross
+// it fails with a *RangeResultTooLargeError before the database is held
+// whole.
+func withTenantSnapshotBudget(ctx context.Context, budget int64) context.Context {
+	return context.WithValue(ctx, tenantSnapshotBudgetKey{}, budget)
+}
+
+// tenantSnapshotBudget returns the byte budget withTenantSnapshotBudget
+// set on ctx, and whether one was set.
+func tenantSnapshotBudget(ctx context.Context) (int64, bool) {
+	budget, ok := ctx.Value(tenantSnapshotBudgetKey{}).(int64)
+	return budget, ok
 }
 
 // dropDatabase drops one of the tenant's databases (tctx carries the
@@ -2415,7 +2450,11 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 		if err := ctx.Err(); err != nil {
 			return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
 		}
-		data, err := src.SnapshotTenantDatabase(ctx, opts.TenantID, name)
+		data, err := src.SnapshotTenantDatabase(withTenantSnapshotBudget(ctx, s.transferCap()-built), opts.TenantID, name)
+		var tooLarge *RangeResultTooLargeError
+		if errors.As(err, &tooLarge) {
+			return nil, &TenantExportError{TenantID: opts.TenantID, Database: name, Err: &TenantTransferTooLargeError{Max: s.transferCap()}}
+		}
 		if err != nil {
 			return nil, &TenantExportError{TenantID: opts.TenantID, Database: name, Err: err}
 		}
