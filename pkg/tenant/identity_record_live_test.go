@@ -418,6 +418,35 @@ func TestRecord_AmbiguousProposalLandingAfterTheReadBackIsSettled(t *testing.T) 
 	}
 }
 
+// A claim settled by its re-proposal while the first proposal is still
+// pending: a normal Forget then deletes the claim and entry, and the first
+// proposal landing after it must not restore them (Codex round 4 on #2075).
+func TestRecord_PendingFirstProposalCannotRestoreAForgottenClaim(t *testing.T) {
+	ctx := context.Background()
+	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
+	idx, err := newLiveIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+
+	token, err := idx.Record(ctx, IdentityUser, "u-1", "acme")
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if store.pending == nil {
+		t.Fatal("the first proposal was never held back")
+	}
+	if err := idx.Forget(ctx, IdentityUser, "u-1", token); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	store.pending()
+
+	if _, held, err := idx.Lookup(ctx, IdentityUser, "u-1"); err != nil || held {
+		t.Fatalf("claim after the late proposal: held=%v err=%v, want released", held, err)
+	}
+	requireAbsent(t, ctx, store, identityTenantEntryKey("acme", IdentityUser, "u-1"))
+}
+
 // claimBatchCounter counts the claim batches proposed to the store (a
 // teardown's deletes aside) and those the store refused.
 type claimBatchCounter struct {

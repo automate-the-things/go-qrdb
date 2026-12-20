@@ -1215,6 +1215,60 @@ func TestRoutingRoleService_AnInterruptedDeleteIsCompletedByRetry(t *testing.T) 
 	}
 }
 
+// PutAllIfAllUnchanged fails a batch that deletes a key failCompareAndDelete
+// names, as the guarded delete of that key alone would fail.
+func (f *faultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	for _, w := range writes {
+		if n := f.failCompareAndDelete[w.Key]; w.Delete && n > 0 {
+			f.failCompareAndDelete[w.Key] = n - 1
+			return false, errInjected
+		}
+	}
+	return f.fakeKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// A storage failure deleting a role's per-tenant entry leaves the delete
+// finishable by retry: the claim and the entry go in one batch, so the
+// retry finds the claim and releases both (Codex round 4 on #2075).
+func TestRoutingRoleService_AFailedEntryDeleteIsCompletedByRetry(t *testing.T) {
+	shared := newFaultStore()
+	resolver := &fakeResolver{
+		shared:   shared,
+		prefixed: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
+	}
+	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
+	if err != nil {
+		t.Fatalf("NewRoutingService: %v", err)
+	}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	created, err := svc.CreateRole(ctx, &CreateRoleRequest{
+		Name: "doomed", TenantID: "acme",
+		Permissions: []permission.Permission{permission.KVGet},
+	})
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	entry := "__sys:identity_idx/by-tenant/acme/role/" + created.ID
+	if ok, _ := shared.Exists(ctx, entry); !ok {
+		t.Fatalf("precondition: entry %q absent after the create", entry)
+	}
+
+	shared.failCompareAndDelete[entry] = 1
+	if derr := svc.DeleteRole(ctx, created.ID); !errors.Is(derr, errInjected) {
+		t.Fatalf("first delete = %v, want the injected fault", derr)
+	}
+	if derr := svc.DeleteRole(ctx, created.ID); derr != nil {
+		t.Fatalf("retry of a delete whose entry delete failed = %v, want nil", derr)
+	}
+	if ok, err := shared.Exists(ctx, entry); err != nil || ok {
+		t.Fatalf("entry after the retry: present=%v err=%v, want removed", ok, err)
+	}
+	if ok, err := shared.Exists(ctx, "__sys:identity_idx/tenant/role/"+created.ID); err != nil || ok {
+		t.Fatalf("claim after the retry: present=%v err=%v, want removed", ok, err)
+	}
+}
+
 // Deleting an id that never existed still reports not-found. The tolerant
 // retry must complete an interrupted delete, not turn every miss into a
 // success.
