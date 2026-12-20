@@ -1874,6 +1874,7 @@ func (e *KVEngine) registerCompoundIndex(entityType string, def EntityIndex, log
 	e.compoundIndexScopes[idxName] = ComposeIndexScope(idxName, entityScope)
 
 	// A newly registered index is rebuilt from the stored records only.
+	e.markCompoundClearedRange(idxName)
 	if cErr := idx.Clear(); cErr != nil {
 		cErr = fmt.Errorf("register compound index %s: clear: %w", idxName, cErr)
 		return "", errors.Join(cErr, e.unregisterCompoundIndex(idxName))
@@ -1915,6 +1916,7 @@ func (e *KVEngine) unregisterCompoundIndex(idxName string) error {
 	if !ok {
 		return nil
 	}
+	e.markCompoundClearedRange(idxName)
 	err := idx.Clear()
 	delete(e.compoundIndexes, idxName)
 	delete(e.compoundIndexFields, idxName)
@@ -2282,6 +2284,21 @@ func (e *KVEngine) markClearedRange(name string) {
 	for other := range namesExcept(e.indexes, name) {
 		if indexNamesOverlap(name, other) {
 			e.markClearedIndex(other, clearedIndex{idx: e.indexes[other], created: name})
+		}
+	}
+}
+
+// markCompoundClearedRange records that the clear of the key range of the
+// compound index name -- the one its registration runs before it builds, or
+// its rollback -- removes the entries every live single-field index sharing
+// that range holds in it, one named name included, since a compound and a
+// single-field index keep their entries under one prefix per name
+// (clearedIndexes; #2625, Codex P1 kv_engine.go:1918). The caller holds
+// e.indexMu for writing.
+func (e *KVEngine) markCompoundClearedRange(name string) {
+	for other, idx := range e.indexes {
+		if indexNamesOverlap(name, other) {
+			e.markClearedIndex(other, clearedIndex{idx: idx, created: name})
 		}
 	}
 }
