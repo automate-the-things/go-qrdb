@@ -72,6 +72,11 @@ func (e *InitStatementError) Error() string {
 
 func (e *InitStatementError) Unwrap() error { return e.Err }
 
+// ClaimRefused reports that a claim refused with e was decided before
+// anything was written: a refused statement is never stored, so the claim
+// cannot commit afterward (tenant.ClaimRefusal).
+func (e *InitStatementError) ClaimRefused() bool { return true }
+
 // BarrierAlreadyInitializedError is returned by Book.Claim when another
 // statement already claimed the barrier's first epoch.
 type BarrierAlreadyInitializedError struct {
@@ -81,6 +86,10 @@ type BarrierAlreadyInitializedError struct {
 func (e *BarrierAlreadyInitializedError) Error() string {
 	return "barrierinit: barrier " + string(e.Barrier) + " is already initialised"
 }
+
+// ClaimRefused reports that a claim refused with e cannot commit afterward:
+// another statement holds the barrier's first epoch (tenant.ClaimRefusal).
+func (e *BarrierAlreadyInitializedError) ClaimRefused() bool { return true }
 
 // NoInitStatementError is returned by Claimer.TenantInit when the barrier has
 // no recorded init statement, so nothing signed says which strategy, key
@@ -118,6 +127,10 @@ func (e *EpochConflictError) Error() string {
 	return "barrierinit: barrier " + string(e.Barrier) + " is at epoch " + strconv.FormatUint(e.Current, 10) +
 		"; statement for epoch " + strconv.FormatUint(e.Epoch, 10) + " does not follow it"
 }
+
+// ClaimRefused reports that a claim refused with e was decided before
+// anything was written, or lost to the epoch that won (tenant.ClaimRefusal).
+func (e *EpochConflictError) ClaimRefused() bool { return true }
 
 // CorruptRecordError is returned when a stored init record does not decode, or
 // decodes to versions that are not this barrier's dense epochs from 1.

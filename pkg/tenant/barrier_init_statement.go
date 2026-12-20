@@ -221,7 +221,7 @@ func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, stateme
 	}
 	claimed, err := s.claimStatement(ctx, info, statement, strategyID, keyRef)
 	if err != nil {
-		if wrote && !claimed && s.claimRejected(ctx, info.ID, strategyID, keyRef) {
+		if wrote && !claimed && s.claimRejected(ctx, info.ID, strategyID, keyRef, err) {
 			return s.unmarkRejected(ctx, info.ID, err)
 		}
 		return err
@@ -229,15 +229,42 @@ func (s *TenantService) claimInit(ctx context.Context, info *TenantInfo, stateme
 	return nil
 }
 
-// claimRejected reports whether a claim that failed is established as
-// rejected: the book, read again, holds no statement for tenantID or one
-// naming other terms. A claim the book accepted, a read that fails, or a
-// statement with this init's terms leave the claim committed or unknown, and
-// its marker then stays.
-func (s *TenantService) claimRejected(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) bool {
-	err := s.requireFirstInitTerms(ctx, tenantID, strategyID, keyRef)
-	var missing *InitStatementMissingError
-	return errors.As(err, &missing) || errors.Is(err, seal.ErrAlreadyInitialized)
+// ClaimRefusal is implemented by a BarrierInitBook claim error that is a
+// definitive refusal: the book decided it without proposing the claim, or
+// found the barrier already claimed by another statement, so the claim can
+// never commit afterward. ClaimRefused reports true for such an error. Any
+// other claim error -- a store or Raft write whose outcome is unknown, a
+// timeout -- leaves the claim possibly pending.
+type ClaimRefusal interface {
+	ClaimRefused() bool
+}
+
+// claimRefused reports whether err, a failed claim, is a definitive refusal
+// (see ClaimRefusal).
+func claimRefused(err error) bool {
+	var refusal ClaimRefusal
+	return errors.As(err, &refusal) && refusal.ClaimRefused()
+}
+
+// claimRejected reports whether a claim that failed with claimErr is
+// established as rejected. A book that, read again, holds a statement naming
+// another strategy or key reference rejected it: that statement holds the
+// barrier's first epoch, and a pending claim for these terms can no longer
+// commit. A book that holds no statement establishes absence only at the
+// time of the read: a claim handed to Raft may still commit after it, so
+// absence rejects the claim only when claimErr is a definitive refusal. A
+// read that fails, or a statement naming this init's terms, leaves the claim
+// committed or unknown, and its marker then stays.
+func (s *TenantService) claimRejected(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, claimErr error) bool {
+	terms, found, err := s.initBook.TenantInit(ctx, tenantID)
+	switch {
+	case err != nil:
+		return false
+	case found:
+		return terms.StrategyID != strategyID || terms.KeyRef != keyRef
+	default:
+		return claimRefused(claimErr)
+	}
 }
 
 // requireNoOtherTerms refuses an init of tenantID when the book already holds

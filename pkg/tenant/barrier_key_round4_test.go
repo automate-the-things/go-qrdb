@@ -147,6 +147,78 @@ func TestTenantBarrierSelfInit_PlatformStatementReadFailureInitializesNothing(t 
 	require.ErrorIs(t, err, seal.ErrTenantNotFound)
 }
 
+// refusedClaimError is a book's definitive refusal of a claim, as
+// barrierinit's statement and conflict errors are (ClaimRefusal).
+type refusedClaimError struct{}
+
+func (refusedClaimError) Error() string      { return "statement refused" }
+func (refusedClaimError) ClaimRefused() bool { return true }
+
+// pendingClaimBook answers every claim with an error whose outcome is
+// unknown and stores nothing: the proposal is still in flight, and commit
+// stores it later, after the init's readback found no statement.
+type pendingClaimBook struct {
+	*bookDouble
+	pending []initClaim
+}
+
+func (b *pendingClaimBook) ClaimTenantInit(_ context.Context, tenantID string, strategy seal.StrategyID, keyRef string, statement []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pending = append(b.pending, initClaim{tenantID, strategy, keyRef, string(statement)})
+	return errors.New("claim proposal outcome unknown")
+}
+
+func (b *pendingClaimBook) commit() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.claims, b.pending = append(b.claims, b.pending...), nil
+}
+
+// TestTenantBarrierInit_PendingClaimKeepsItsMarker: a claim whose outcome is
+// unknown keeps its marker though the readback finds no statement, so when
+// the proposal commits afterward the marker still binds the barrier to its
+// terms and an init with other terms is refused.
+func TestTenantBarrierInit_PendingClaimKeepsItsMarker(t *testing.T) {
+	svc, book, _ := newMarkerService(t)
+	pending := &pendingClaimBook{bookDouble: book}
+	svc.initBook = pending
+
+	require.Error(t, initWithKeyRef(svc, providerUnsealKeyRef))
+	requireMarker(t, svc, true)
+
+	pending.commit()
+	svc.initBook = book
+	require.Error(t, initWithKeyRef(svc, "kms://other-key"), "an init with other terms is refused")
+	requireMarker(t, svc, true)
+	data, err := svc.keyRefMarkers.Get(context.Background(), barrierKeyRefMarkerKey("acme"))
+	require.NoError(t, err)
+	require.Contains(t, string(data), providerUnsealKeyRef)
+}
+
+// TestTenantBarrierInit_UnknownClaimLostToOtherTermsDropsItsMarker: a claim
+// whose outcome is unknown, where the book reads back another statement's
+// terms, can never commit: its marker is removed.
+func TestTenantBarrierInit_UnknownClaimLostToOtherTermsDropsItsMarker(t *testing.T) {
+	svc, book, _ := newMarkerService(t)
+	svc.initBook = &readHookBook{pendingClaimBook: &pendingClaimBook{bookDouble: book}}
+
+	require.Error(t, initWithKeyRef(svc, providerUnsealKeyRef))
+	requireMarker(t, svc, false)
+}
+
+// readHookBook is a pendingClaimBook whose reads, once a claim is pending,
+// find another statement's terms: a rival claim won the first epoch.
+type readHookBook struct{ *pendingClaimBook }
+
+func (b *readHookBook) ClaimTenantInit(ctx context.Context, tenantID string, strategy seal.StrategyID, keyRef string, statement []byte) error {
+	err := b.pendingClaimBook.ClaimTenantInit(ctx, tenantID, strategy, keyRef, statement)
+	b.mu.Lock()
+	b.recorded = map[string]BarrierInitTerms{tenantID: {StrategyID: keyStatusStrategy, KeyRef: "kms://rival-key", Epoch: 1}}
+	b.mu.Unlock()
+	return err
+}
+
 // TestTenantBarrierInit_ColdBarrierWithoutRootKeyInitializes: the check
 // refuses only a barrier holding a key; an empty registered shell is keyed.
 func TestTenantBarrierInit_ColdBarrierWithoutRootKeyInitializes(t *testing.T) {

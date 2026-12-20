@@ -87,8 +87,14 @@ func (b *bookDouble) ClaimTenantInit(_ context.Context, tenantID string, strateg
 }
 
 // errStatementMismatch is the double's refusal of a Shamir statement that
-// does not sign the prepared split, as barrierinit's ReasonMismatch.
-var errStatementMismatch = errors.New("statement does not sign the prepared split")
+// does not sign the prepared split, as barrierinit's ReasonMismatch: a
+// definitive refusal (ClaimRefusal), decided before anything is stored.
+var errStatementMismatch error = statementMismatchError{}
+
+type statementMismatchError struct{}
+
+func (statementMismatchError) Error() string      { return "statement does not sign the prepared split" }
+func (statementMismatchError) ClaimRefused() bool { return true }
 
 // shamirStatement is the double's encoding of a Shamir statement signing p:
 // the real one is barrierinit's, which this package cannot import.
