@@ -3322,7 +3322,12 @@ type fakeDatabaseViews struct {
 	rev       int64
 	compacted int64
 	leases    map[int64]int64 // lease id -> remaining TTL
+	granted   map[int64]int64 // lease id -> granted TTL, a KeepAlive's renewal
 	nextLease int64
+	// grantsLeft, when positive, is how many more grants succeed; the
+	// one after them fails with errFakeGrant.
+	grantsLeft int
+	revoked    []int64
 	// onRevision runs once, unlocked, after CurrentRevision answers: a
 	// write a concurrent client makes while a snapshot is being read.
 	onRevision func()
@@ -3336,7 +3341,7 @@ type fakeVersion struct {
 }
 
 func newFakeDatabaseViews() *fakeDatabaseViews {
-	return &fakeDatabaseViews{raft: map[string]bool{}, stores: map[string]map[string][]fakeVersion{}, leases: map[int64]int64{}, nextLease: 100}
+	return &fakeDatabaseViews{raft: map[string]bool{}, stores: map[string]map[string][]fakeVersion{}, leases: map[int64]int64{}, granted: map[int64]int64{}, nextLease: 100}
 }
 
 func (v *fakeDatabaseViews) view(tenantID, db string) *fakeDatabaseView {
@@ -3409,9 +3414,59 @@ type fakeLeases struct {
 func (l fakeLeases) Grant(_ context.Context, ttl int64) (*lease.Lease, error) {
 	l.views.mu.Lock()
 	defer l.views.mu.Unlock()
+	if l.views.grantsLeft > 0 {
+		l.views.grantsLeft--
+		if l.views.grantsLeft == 0 {
+			l.views.grantsLeft = -1
+		}
+	} else if l.views.grantsLeft < 0 {
+		return nil, errFakeGrant
+	}
 	l.views.nextLease++
 	l.views.leases[l.views.nextLease] = ttl
+	l.views.granted[l.views.nextLease] = ttl
 	return &lease.Lease{ID: l.views.nextLease, TTL: ttl, GrantedTTL: ttl, RemainingTTL: ttl}, nil
+}
+
+var errFakeGrant = errors.New("fake: grant refused")
+
+func (l fakeLeases) Revoke(_ context.Context, id int64) error {
+	l.views.mu.Lock()
+	defer l.views.mu.Unlock()
+	if _, ok := l.views.leases[id]; !ok {
+		return &lease.NotFoundError{ID: id}
+	}
+	delete(l.views.leases, id)
+	delete(l.views.granted, id)
+	l.views.revoked = append(l.views.revoked, id)
+	return nil
+}
+
+func (l fakeLeases) KeepAlive(_ context.Context, id int64) (*lease.Lease, error) {
+	l.views.mu.Lock()
+	defer l.views.mu.Unlock()
+	if _, ok := l.views.leases[id]; !ok {
+		return nil, &lease.NotFoundError{ID: id}
+	}
+	l.views.leases[id] = l.views.granted[id]
+	return &lease.Lease{ID: id, TTL: l.views.granted[id], GrantedTTL: l.views.granted[id], RemainingTTL: l.views.granted[id]}, nil
+}
+
+func (l fakeLeases) Leases(context.Context) ([]*lease.Lease, error) {
+	l.views.mu.Lock()
+	defer l.views.mu.Unlock()
+	out := make([]*lease.Lease, 0, len(l.views.leases))
+	for id, ttl := range l.views.leases {
+		out = append(out, &lease.Lease{ID: id, GrantedTTL: l.views.granted[id], RemainingTTL: ttl})
+	}
+	return out, nil
+}
+
+// age runs lease id's clock down to remaining seconds left.
+func (v *fakeDatabaseViews) age(id, remaining int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.leases[id] = remaining
 }
 
 func (l fakeLeases) TimeToLive(_ context.Context, id int64) (*lease.Lease, error) {
@@ -3421,7 +3476,7 @@ func (l fakeLeases) TimeToLive(_ context.Context, id int64) (*lease.Lease, error
 	if !ok {
 		return nil, &lease.NotFoundError{ID: id}
 	}
-	return &lease.Lease{ID: id, TTL: ttl, RemainingTTL: ttl}, nil
+	return &lease.Lease{ID: id, TTL: ttl, GrantedTTL: l.views.granted[id], RemainingTTL: ttl}, nil
 }
 
 // fakeDatabaseView is one database's view. Only the calls the transfer
@@ -3717,7 +3772,7 @@ func TestTenantTransferStore_FailedRestoreDropsItsDatabase(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTransferManager(t)
 	store := NewTenantTransferStore(mgr, newFakeTransferTenants(), withBackendViews(mgr))
-	snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory, Leases: map[int64]int64{7: 60}},
+	snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory, Leases: map[int64]tenantSnapshotLease{7: {Granted: 60, Remaining: 60}}},
 		[]tenantDatabasePair{{Key: []byte("k"), Value: []byte("v"), Lease: 7}})
 	if err != nil {
 		t.Fatalf("encode: %v", err)
@@ -3883,7 +3938,7 @@ func TestTenantTransfer_NotConfigured(t *testing.T) {
 // TestTenantDatabaseSnapshot_Codec round-trips a snapshot and refuses a
 // malformed one.
 func TestTenantDatabaseSnapshot_Codec(t *testing.T) {
-	cfg := tenantDatabaseSnapshotConfig{Backend: database.BackendMemory, Mode: database.DatabaseMode("kv"), StorageCodec: "raw", Leases: map[int64]int64{7: 30}}
+	cfg := tenantDatabaseSnapshotConfig{Backend: database.BackendMemory, Mode: database.DatabaseMode("kv"), StorageCodec: "raw", Leases: map[int64]tenantSnapshotLease{7: {Granted: 60, Remaining: 30}}}
 	kvs := []tenantDatabasePair{{Key: []byte("a"), Value: []byte("1"), Lease: 7}, {Key: []byte("b"), Value: nil}}
 	data, err := encodeTenantDatabaseSnapshot(cfg, kvs)
 	if err != nil {
@@ -3893,7 +3948,7 @@ func TestTenantDatabaseSnapshot_Codec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if gotCfg.Backend != cfg.Backend || gotCfg.StorageCodec != cfg.StorageCodec || gotCfg.Leases[7] != 30 || len(gotKVs) != 2 ||
+	if gotCfg.Backend != cfg.Backend || gotCfg.StorageCodec != cfg.StorageCodec || gotCfg.Leases[7] != (tenantSnapshotLease{Granted: 60, Remaining: 30}) || len(gotKVs) != 2 ||
 		!bytes.Equal(gotKVs[0].Key, []byte("a")) || !bytes.Equal(gotKVs[0].Value, []byte("1")) || gotKVs[0].Lease != 7 || gotKVs[1].Lease != 0 || len(gotKVs[1].Value) != 0 {
 		t.Fatalf("decode = %+v %+v, want %+v %+v", gotCfg, gotKVs, cfg, kvs)
 	}
@@ -3903,6 +3958,13 @@ func TestTenantDatabaseSnapshot_Codec(t *testing.T) {
 		"version 1":     append([]byte{1}, data[1:]...),
 		"lease not carried": func() []byte {
 			b, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{}, []tenantDatabasePair{{Key: []byte("a"), Lease: 7}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}(),
+		"lease granted less than it had left": func() []byte {
+			b, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Leases: map[int64]tenantSnapshotLease{7: {Granted: 10, Remaining: 30}}}, []tenantDatabasePair{{Key: []byte("a"), Lease: 7}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -4739,8 +4801,9 @@ func TestTenantTransferStore_SnapshotOfCompactedRevisionFails(t *testing.T) {
 }
 
 // TestTenantTransferStore_ImportedLeasedKeyExpires exports a key attached
-// to a lease and imports it: the imported key is attached to a lease with
-// the TTL it had left, and is gone once that lease expires. A key with
+// to a lease and imports it: the imported key is attached to a lease
+// granted the source's TTL, which a renewal restores in full, and is gone
+// once that lease expires. A key with
 // no lease is still there.
 func TestTenantTransferStore_ImportedLeasedKeyExpires(t *testing.T) {
 	ctx := context.Background()
@@ -4756,6 +4819,8 @@ func TestTenantTransferStore_ImportedLeasedKeyExpires(t *testing.T) {
 		if err := view.Put(ctx, "durable", []byte("d")); err != nil {
 			t.Fatal(err)
 		}
+		// The export finds the lease 40 of its 45 seconds in.
+		src.age(l.ID, 5)
 	})
 	if err != nil {
 		t.Fatalf("SnapshotTenantDatabase: %v", err)
@@ -4777,8 +4842,14 @@ func TestTenantTransferStore_ImportedLeasedKeyExpires(t *testing.T) {
 	if err != nil || len(kvs) != 1 || kvs[0].LeaseID == 0 {
 		t.Fatalf("imported leased key = %+v, %v; want one key attached to a lease", kvs, err)
 	}
-	if l, err := (fakeLeases{views: dst}).TimeToLive(ctx, kvs[0].LeaseID); err != nil || l.RemainingTTL != 45 {
-		t.Fatalf("imported lease = %+v, %v; want 45s remaining", l, err)
+	if l, err := (fakeLeases{views: dst}).TimeToLive(ctx, kvs[0].LeaseID); err != nil || l.GrantedTTL != 45 || l.RemainingTTL > 45 || l.RemainingTTL < 5 {
+		t.Fatalf("imported lease = %+v, %v; want granted 45s, 5..45s remaining", l, err)
+	}
+	// A client renewing at its old interval gets the lease's whole 45s,
+	// not the 5s it had left at the export.
+	dst.age(kvs[0].LeaseID, 1)
+	if l, err := (fakeLeases{views: dst}).KeepAlive(ctx, kvs[0].LeaseID); err != nil || l.RemainingTTL != 45 {
+		t.Fatalf("renewed imported lease = %+v, %v; want 45s remaining", l, err)
 	}
 	dst.expire(kvs[0].LeaseID)
 	if _, err := view.Get(ctx, "session"); err == nil {
@@ -4786,6 +4857,64 @@ func TestTenantTransferStore_ImportedLeasedKeyExpires(t *testing.T) {
 	}
 	if v, err := view.Get(ctx, "durable"); err != nil || string(v) != "d" {
 		t.Fatalf("unleased key = %q, %v", v, err)
+	}
+}
+
+// TestTenantTransferStore_FailedImportRevokesItsLeases fails the second of
+// two lease grants: the first is revoked, not left to its TTL. A restore
+// that succeeded and is then rolled back by DropImportedDatabases revokes
+// the leases it granted as well.
+func TestTenantTransferStore_FailedImportRevokesItsLeases(t *testing.T) {
+	ctx := context.Background()
+	src := newFakeDatabaseViews()
+	data, err := snapshotThroughFake(t, src, func(view *fakeDatabaseView) {
+		for _, key := range []string{"a", "b"} {
+			l, err := fakeLeases{views: src}.Grant(ctx, 30)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := view.PutWithLease(ctx, key, []byte(key), l.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("SnapshotTenantDatabase: %v", err)
+	}
+	newStore := func(dst *fakeDatabaseViews) *TenantTransferStore {
+		t.Helper()
+		dstMgr := newTransferManager(t)
+		tenants := undoingTransferTenants{newFakeTransferTenants()}
+		store := NewTenantTransferStore(dstMgr, tenants, fakeTransferOnboarding(tenants))
+		store.SetDatabaseViews(dst)
+		if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil, nil); err != nil {
+			t.Fatalf("CreateImportedTenant: %v", err)
+		}
+		return store
+	}
+
+	dst := newFakeDatabaseViews()
+	dst.grantsLeft = 1
+	if err := newStore(dst).RestoreTenantDatabase(ctx, "acme", "orders", data); !errors.Is(err, errFakeGrant) {
+		t.Fatalf("RestoreTenantDatabase with a failed grant = %v; want errFakeGrant", err)
+	}
+	if len(dst.leases) != 0 || len(dst.revoked) != 1 {
+		t.Fatalf("after a partial grant failure: leases %v, revoked %v; want none left, one revoked", dst.leases, dst.revoked)
+	}
+
+	dst = newFakeDatabaseViews()
+	store := newStore(dst)
+	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", data); err != nil {
+		t.Fatalf("RestoreTenantDatabase: %v", err)
+	}
+	if len(dst.leases) != 2 {
+		t.Fatalf("imported leases = %v; want 2", dst.leases)
+	}
+	if err := store.DropImportedDatabases(ctx, "acme", []string{"orders"}); err != nil {
+		t.Fatalf("DropImportedDatabases: %v", err)
+	}
+	if len(dst.leases) != 0 || len(dst.revoked) != 2 {
+		t.Fatalf("after the rollback: leases %v, revoked %v; want none left, both revoked", dst.leases, dst.revoked)
 	}
 }
 
