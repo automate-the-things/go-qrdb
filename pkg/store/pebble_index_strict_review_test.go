@@ -303,7 +303,6 @@ func TestPebbleStateMachine_StrictCreateChecksKeysFromByteFF(t *testing.T) {
 	}
 }
 
-
 // TestPebbleStateMachine_StrictCreateChecksTheEmptyKey pins that an unscoped
 // strict create reads the record stored under the zero-length key: a
 // duplicate of its value is refused, and without one the strict build holds

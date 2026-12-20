@@ -79,7 +79,6 @@ func TestMVCCEngine_StrictRebuildKeepsKeysFromByteFF(t *testing.T) {
 	}
 }
 
-
 // TestMVCCEngine_StrictRebuildKeepsTheEmptyKey pins that an unscoped strict
 // rebuild reads the record stored under the zero-length key: its entry is
 // kept, and a second record of its value is refused (Codex round 11, PR
