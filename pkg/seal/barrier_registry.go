@@ -1767,18 +1767,6 @@ func (r *BarrierRegistry) SealTenant(tenantID string) error {
 	return tb.Seal()
 }
 
-// TenantRootKeyPersisted reports whether the tenant barrier identified by
-// tenantID has a sealed root key record in its store (see
-// StorageBarrier.RootKeyPersisted). The tenant must already be registered;
-// a store read failure is returned.
-func (r *BarrierRegistry) TenantRootKeyPersisted(ctx context.Context, tenantID string) (bool, error) {
-	tb, err := r.GetTenant(tenantID)
-	if err != nil {
-		return false, err
-	}
-	return tb.Barrier().RootKeyPersisted(ctx)
-}
-
 // TenantStatus returns the current status of the tenant barrier identified
 // by tenantID. The tenant must already be registered.
 func (r *BarrierRegistry) TenantStatus(tenantID string) (*BarrierStatus, error) {

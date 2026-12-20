@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
@@ -110,19 +109,6 @@ func (b *StorageBarrier) persistedRootKeyBlob(ctx context.Context) ([]byte, erro
 		return nil, ErrNotInitialized
 	}
 	return blob, nil
-}
-
-// RootKeyPersisted reports whether the barrier's sealed root key record
-// exists in its store: the record InitializeWithStrategy refuses to
-// overwrite. It reads the store itself, not the initialization metadata,
-// so a barrier whose metadata is missing still reports its key; a read
-// failure is returned, never read as absence.
-func (b *StorageBarrier) RootKeyPersisted(ctx context.Context) (bool, error) {
-	exists, err := b.base.Exists(ctx, b.config.RootKeyPath)
-	if err != nil {
-		return false, fmt.Errorf("seal: read root key record %q: %w", b.config.RootKeyPath, err)
-	}
-	return exists, nil
 }
 
 // Compile-time interface check.
