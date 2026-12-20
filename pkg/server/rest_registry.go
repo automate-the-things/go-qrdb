@@ -219,6 +219,17 @@ func WithSharedSQLDefaultDatabase(name string) RESTRegistryOption {
 	}
 }
 
+// SharedDatabaseNames names the databases this registry serves every
+// tenant without a catalog record (the configured default SQL database),
+// so a tenant export finds the content a MySQL or PostgreSQL client wrote
+// there.
+func (r *restServiceRegistry) SharedDatabaseNames() []string {
+	if r.sqlDefaultDB == "" {
+		return nil
+	}
+	return []string{r.sqlDefaultDB}
+}
+
 // withTenantHostRegistry sets the per-tenant volume Host registry. When
 // configured, IsolationVolume tenants are routed to their dedicated per-tenant
 // Raft Host (full engines on the tenant's own DataRoot) instead of the shared
