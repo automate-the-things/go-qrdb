@@ -2019,6 +2019,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseService.Get	method (*T)(name string
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseService.GetForTenant	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseService.List	method (*T)() ([]github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseService.ListForTenant	method (*T)(ctx context.Context) ([]github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseService.PlacedReplicas	method (*T)(ctx context.Context, tenantID string, name string) (replicas int, placed bool, err error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseService.ProvisionTenantHome	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/placement.Placement, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseService.ResolveDefaults	method (*T)(cfg github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig) github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseService.RetireTenantHome	method (*T)(ctx context.Context, tenantID string) error
