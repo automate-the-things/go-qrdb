@@ -157,6 +157,33 @@ func TestLocalHome_HoldHomeReportsStoreDirUnderHold(t *testing.T) {
 // objstore home cannot be re-encrypted file by file, so HoldHome refuses
 // them with ErrLocalHomeNotRecodable and does not hold them; a tenant with
 // no home on either backend holds with no store.
+// TestLocalHome_HoldReleaseOpensUnsealedHome pins that releasing a hold
+// over an unsealed tenant opens its home again (and so starts its lease
+// sweeper): the migration's unseal happened under the hold, so no unseal
+// event will.
+func TestLocalHome_HoldReleaseOpensUnsealedHome(t *testing.T) {
+	f := encryptedHomeFixture(t)
+	f.addTenant(t, "acme")
+	_, release, err := f.homes.HoldHome("acme")
+	if err != nil {
+		t.Fatalf("HoldHome: %v", err)
+	}
+	release()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.homes.mu.Lock()
+		_, open := f.homes.homes["acme"]
+		f.homes.mu.Unlock()
+		if open {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("home not opened after its hold was released")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestLocalHome_HoldHomeRefusesHomeItCannotRecode(t *testing.T) {
 	ctx := context.Background()
 	f := encryptedHomeFixture(t)
