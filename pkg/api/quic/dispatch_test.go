@@ -52,6 +52,7 @@ var expectedMethods = []string{
 	"admin.GetNodeCompaction",
 	"admin.SetNodeCompaction",
 	"admin.GetStateHashes",
+	"admin.WithdrawFeature",
 	"admin.MintJoinToken",
 	"admin.AddObserverMember",
 	"admin.ListPendingJoinRequests",
@@ -67,6 +68,7 @@ var expectedMethods = []string{
 	"mvcc.Compact",
 	"mvcc.CurrentRevision",
 	"mvcc.RestoreToRevision",
+	"mvcc.MovePrefix",
 
 	// Transaction (1)
 	"tx.Transaction",
@@ -154,6 +156,7 @@ var expectedMethods = []string{
 	"user.Disable",
 	"user.Suspend",
 	"user.Unsuspend",
+	"user.Register",
 
 	// IAM group management (9)
 	"group.Create",
@@ -271,6 +274,8 @@ var expectedMethods = []string{
 	"tenant.Delete",
 	"tenant.UpdateQuotas",
 	"tenant.UpdateEntitlements",
+	"tenant.SetRegistration",
+	"tenant.GetRegistration",
 	"tenant.ListDeleted",
 	"tenant.ReconcileDeleted",
 	"volumepool.List",
@@ -302,6 +307,7 @@ func TestBuildHandlers_RegistersAllMethods(t *testing.T) {
 func TestBuildHandlers_MethodCount(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{})
 
+	// 217 = 216 + mvcc.MovePrefix, the atomic prefix move (go-qrdb#926).
 	// 216 = 207 + the nine group.* IAM group methods (go-qrdb#1651).
 	// 207 = 206 + role.ListPermissionCatalog (docs/18 V12).
 	// 206 = 203 + cert.DelegationPolicyPut, cert.DelegationPolicyList and
@@ -389,7 +395,12 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// The 2 watch methods remain on the streaming path, not the unary table.
 	// 220 = 219 + user.ActivateWithCertBinding (go-qrdb#1764), and 221 = 220
 	// + user.ActivatePending (go-qrdb#1765).
-	const wantCount = 221
+	// 222 = 221 + mvcc.MovePrefix (go-qrdb#926).
+	// 224 = 222 + tenant.SetRegistration and tenant.GetRegistration (go-qrdb#1861).
+	// 225 = 224 + user.Register, the public registration verb (go-qrdb#1861).
+	// 226 = 225 + admin.WithdrawFeature, the operator's withdrawal of a
+	// cluster feature activation (go-qrdb#2124).
+	const wantCount = 226
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}
@@ -480,8 +491,8 @@ func TestBuildHandlers_CategoryCounts(t *testing.T) {
 
 	expectedCounts := map[string]int{
 		"kv":       8,
-		"admin":    24,
-		"mvcc":     7,
+		"admin":    25,
+		"mvcc":     8,
 		"tx":       1,
 		"batch":    5,
 		"lease":    5,
@@ -489,12 +500,12 @@ func TestBuildHandlers_CategoryCounts(t *testing.T) {
 		"index":    5,
 		"ts":       10,
 		"vector":   21,
-		"user":     16,
+		"user":     17,
 		"role":     15,
 		"cert":     8,
 		"barrier":  22,
 		"ceremony": 3,
-		"tenant":   12,
+		"tenant":   14,
 		"sql":      1,
 	}
 

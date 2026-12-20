@@ -46,6 +46,39 @@ func (e *NotAssignableError) Error() string {
 	return "role: " + e.RoleID + " is not assignable within tenant " + e.TenantID
 }
 
+// TenantAgentScopeError is returned when an assignment names the
+// tenant-agent role of the system tenant (row #1877). The tenant-agent role
+// is assignable only within a non-system tenant: the system tenant has no
+// such role, and its would-be deterministic id is refused before it is
+// resolved, whoever the caller and whichever tenant the assignee. A
+// cross-tenant assignment of a tenant's own tenant-agent role stays a
+// *NotAssignableError.
+type TenantAgentScopeError struct {
+	RoleID   string
+	TenantID string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *TenantAgentScopeError) Error() string {
+	return "role: " + e.RoleID + ": the tenant-agent role is assignable only within a non-system tenant (tenant " + e.TenantID + ")"
+}
+
+// TenantAgentBuiltInRoleError is returned when a caller that holds the
+// tenant-agent role and not the Admin role assigns or removes a built-in role
+// (ruling 1876, item 436, row #1877): the tenant-agent assigns and unassigns
+// custom roles only, under the grant rule, on any account, itself included.
+// Op is "assigned" or "unassigned". It is a permission denial on every
+// transport.
+type TenantAgentBuiltInRoleError struct {
+	RoleID   string
+	TenantID string
+	Op       string
+}
+
+func (e *TenantAgentBuiltInRoleError) Error() string {
+	return "role: " + e.RoleID + ": permission denied: a built-in role cannot be " + e.Op + " by a tenant-agent without the Admin role (tenant " + e.TenantID + ")"
+}
+
 // GrantExceedsHolderError is returned when a principal creates or updates a
 // role carrying, or assigns a role granting, a permission the principal does
 // not itself hold in the target tenant (go-qrdb#1278). A grantor may grant
@@ -136,6 +169,28 @@ type RoleIDExistsError struct {
 // Error returns a human-readable description of the ID conflict.
 func (e *RoleIDExistsError) Error() string {
 	return "role: id already exists: " + e.ID + " in tenant " + e.TenantID
+}
+
+// BuiltInRoleIDConflictError is returned by the built-in role reconcile when
+// a tenant holds a role under a built-in role's name but with an id other
+// than that built-in's canonical id (SystemRoleID). Such a record is not the
+// built-in: it is a role someone created under the name before the name was
+// reserved. Reconcile refuses it and writes nothing, because rewriting it to
+// the built-in's permissions would widen every holder of a role nobody
+// granted as the built-in (row #1877). An operator resolves it by renaming or
+// deleting the squatting role; the next reconcile then seeds the built-in.
+type BuiltInRoleIDConflictError struct {
+	TenantID    string
+	Name        string
+	StoredID    string
+	CanonicalID string
+}
+
+// Error returns a human-readable description of the conflict.
+func (e *BuiltInRoleIDConflictError) Error() string {
+	return "role: built-in role name " + e.Name + " in tenant " + e.TenantID +
+		" is held by role " + e.StoredID + ", not the built-in's canonical id " +
+		e.CanonicalID + "; reconcile refused to adopt it"
 }
 
 // SystemRoleImmutableError is returned when an operation would delete or

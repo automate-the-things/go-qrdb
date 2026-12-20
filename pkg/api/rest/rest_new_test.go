@@ -1101,6 +1101,36 @@ func TestHandleTransaction_ServiceError(t *testing.T) {
 	assertStatus(t, rec, http.StatusConflict)
 }
 
+// A guard naming a compare target or result that does not exist is refused
+// before the transaction runs: read as version == 0 it would be satisfied by
+// an absent key and the success ops would run.
+func TestHandleTransaction_UnknownCompareIsBadRequest(t *testing.T) {
+	for name, compare := range map[string]string{
+		"target": `{"key":"k","target":"createRevision","result":"equal","create_revision":42}`,
+		"result": `{"key":"k","target":"create_revision","result":"eq","create_revision":42}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			txSvc := &mockTransactionService{
+				executeFn: func(_ context.Context, _ []service.Compare, _, _ []service.Op) (*service.TransactionResponse, error) {
+					called = true
+					return &service.TransactionResponse{Succeeded: true}, nil
+				},
+			}
+			srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithTransaction(txSvc))
+			body := `{"compares":[` + compare + `],"success_ops":[{"type":"put","key":"k","value":"v"}],"failure_ops":[]}`
+			req := httptest.NewRequest(http.MethodPost, "/tx", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
+
+			assertStatus(t, rec, http.StatusBadRequest)
+			if called {
+				t.Fatal("transaction ran despite a malformed guard")
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // JSON-to-service conversion helpers
 // ---------------------------------------------------------------------------
@@ -1158,12 +1188,17 @@ func TestParseCompareTarget_AllValues(t *testing.T) {
 		{"create_revision", service.CompareCreateRevision},
 		{"mod_revision", service.CompareModRevision},
 		{"value", service.CompareValue},
-		{"unknown", service.CompareVersion},
 	}
 	for _, tt := range tests {
-		got := parseCompareTarget(tt.input)
-		if got != tt.want {
-			t.Fatalf("parseCompareTarget(%q) = %d, want %d", tt.input, got, tt.want)
+		got, err := parseCompareTarget(tt.input)
+		if err != nil || got != tt.want {
+			t.Fatalf("parseCompareTarget(%q) = %d, %v, want %d", tt.input, got, err, tt.want)
+		}
+	}
+	for _, input := range []string{"unknown", "createRevision", "Version", ""} {
+		var unknown *UnknownCompareTargetError
+		if _, err := parseCompareTarget(input); !errors.As(err, &unknown) || unknown.Target != input {
+			t.Fatalf("parseCompareTarget(%q) err = %v, want *UnknownCompareTargetError", input, err)
 		}
 	}
 }
@@ -1177,13 +1212,27 @@ func TestParseCompareResult_AllValues(t *testing.T) {
 		{"greater", service.CompareGreater},
 		{"less", service.CompareLess},
 		{"not_equal", service.CompareNotEqual},
-		{"unknown", service.CompareEqual},
 	}
 	for _, tt := range tests {
-		got := parseCompareResult(tt.input)
-		if got != tt.want {
-			t.Fatalf("parseCompareResult(%q) = %d, want %d", tt.input, got, tt.want)
+		got, err := parseCompareResult(tt.input)
+		if err != nil || got != tt.want {
+			t.Fatalf("parseCompareResult(%q) = %d, %v, want %d", tt.input, got, err, tt.want)
 		}
+	}
+	for _, input := range []string{"unknown", "eq", "EQUAL", ""} {
+		var unknown *UnknownCompareResultError
+		if _, err := parseCompareResult(input); !errors.As(err, &unknown) || unknown.Result != input {
+			t.Fatalf("parseCompareResult(%q) err = %v, want *UnknownCompareResultError", input, err)
+		}
+	}
+}
+
+func TestUnknownCompareErrors_AreBadRequests(t *testing.T) {
+	if got := mapHTTPError(&UnknownCompareTargetError{Target: "createRevision"}); got != http.StatusBadRequest {
+		t.Fatalf("mapHTTPError(UnknownCompareTargetError) = %d, want %d", got, http.StatusBadRequest)
+	}
+	if got := mapHTTPError(&UnknownCompareResultError{Result: "eq"}); got != http.StatusBadRequest {
+		t.Fatalf("mapHTTPError(UnknownCompareResultError) = %d, want %d", got, http.StatusBadRequest)
 	}
 }
 

@@ -50,10 +50,13 @@ const (
 	// BackendRaft uses Raft consensus for distributed, replicated storage.
 	BackendRaft BackendType = "raft"
 
-	// BackendObjstore uses an object store (go-objstore: local, s3, gcs,
-	// azure, ...) as a flat key-value backend. Like BackendFile it is a
-	// simple KV engine (no MVCC); it is intended for blob/backup-oriented
-	// workloads, not hot consensus paths.
+	// BackendObjstore keeps the database's data in object storage: the
+	// node's go-objstore backend (local, s3, gcs, azure, ...) holds the
+	// store's SSTables under a prefix of the database's own, while its WAL
+	// and MANIFEST stay in the database's data directory. The node supplies
+	// the engine through an ObjstoreOpener (WithObjstoreOpener); a Manager
+	// without one refuses the backend with *ObjstoreOpenerRequiredError. It
+	// is not a Raft state machine's hot apply path.
 	BackendObjstore BackendType = "objstore"
 )
 
@@ -88,11 +91,15 @@ type DatabaseMode string
 const (
 	// ModeEmbedded runs storage in-process using a local backend.
 	ModeEmbedded DatabaseMode = "embedded"
+
+	// ModeRemote proxies operations to a remote qrdb server.
+	ModeRemote DatabaseMode = "remote"
 )
 
 // validModes is the set of recognized database modes, used for O(1) lookup.
 var validModes = map[DatabaseMode]struct{}{
 	ModeEmbedded: {},
+	ModeRemote:   {},
 }
 
 // Valid reports whether the database mode is recognized.
@@ -339,6 +346,23 @@ type DatabaseBarrierConfig struct {
 // splits a key to at most 255 shares.
 const MaxShamirShares = 255
 
+// DatabaseConnectionConfig holds connection settings for a remote database.
+type DatabaseConnectionConfig struct {
+	Transport string `yaml:"transport" json:"transport"` // "unix", "grpc", "rest", "quic"
+	Address   string `yaml:"address"   json:"address"`
+	CAFile    string `yaml:"caFile"    json:"caFile,omitempty"`
+	CertFile  string `yaml:"certFile"  json:"certFile,omitempty"`
+	KeyFile   string `yaml:"keyFile"   json:"keyFile,omitempty"`
+}
+
+// Validate checks that connection config has required fields.
+func (c *DatabaseConnectionConfig) Validate() error {
+	if strings.TrimSpace(c.Transport) == "" || strings.TrimSpace(c.Address) == "" {
+		return &ConnectionRequiredError{}
+	}
+	return nil
+}
+
 // Validate checks a Shamir barrier's M-of-N against the bounds the seal
 // splits a key under, 2 <= SharesRequired <= SharesTotal <= MaxShamirShares,
 // so a scheme the seal cannot split is refused at create, before anything is
@@ -505,10 +529,52 @@ type DatabaseConfig struct {
 	// that error rather than falling back to the shared WAL. For any other
 	// backend the service clears the flag, so it is neither persisted nor
 	// metered.
-	DedicatedWAL bool                   `yaml:"dedicated_wal,omitempty" json:"dedicated_wal,omitempty"`
-	Raft         *DatabaseRaftConfig    `yaml:"raft"                    json:"raft,omitempty"`
-	Barrier      *DatabaseBarrierConfig `yaml:"barrier"                 json:"barrier,omitempty"`
-	SQL          *SQLConfig             `yaml:"sql"                     json:"sql,omitempty"`
+	DedicatedWAL bool                      `yaml:"dedicated_wal,omitempty" json:"dedicated_wal,omitempty"`
+	Raft         *DatabaseRaftConfig       `yaml:"raft"                    json:"raft,omitempty"`
+	Barrier      *DatabaseBarrierConfig    `yaml:"barrier"                 json:"barrier,omitempty"`
+	Connection   *DatabaseConnectionConfig `yaml:"connection"              json:"connection,omitempty"`
+	SQL          *SQLConfig                `yaml:"sql"                     json:"sql,omitempty"`
+	// Objstore configures a database whose backend is objstore: the
+	// go-objstore provider, its settings and the credential handle. It is
+	// ignored for every other backend.
+	Objstore *DatabaseObjstoreConfig `yaml:"objstore,omitempty" json:"objstore,omitempty"`
+
+	// Incarnation is the database incarnation (Database.Incarnation) an
+	// object-storage backend opens its provider namespace as: the owner
+	// marker names it, so a release by a dropped incarnation never reclaims
+	// a successor of the same tenant and name. The Manager sets it before
+	// every open from the catalog record, the new incarnation or the release
+	// ledger entry; it is never configured or persisted.
+	Incarnation string `yaml:"-" json:"-"`
+}
+
+// DatabaseObjstoreConfig is a per-database objstore backend. Settings carry
+// no inline credential (objstore.New refuses one); the key and secret are
+// named by file and opened through the credential handle
+// (objstore.WithCredentialFiles), so the engine never holds a plaintext copy.
+type DatabaseObjstoreConfig struct {
+	// Provider is the go-objstore provider: "local", "memory", "s3", "gcs"
+	// or "azure", or one registered with objstore.RegisterProvider.
+	Provider string `yaml:"provider" json:"provider"`
+	// Settings are the provider's non-secret settings (bucket, region,
+	// endpoint, path, ...).
+	Settings map[string]string `yaml:"settings,omitempty" json:"settings,omitempty"`
+	// KeyFile and SecretFile name the access key and secret the provider
+	// authenticates with; both empty means the provider's own default chain.
+	KeyFile    string `yaml:"key_file,omitempty"    json:"key_file,omitempty"`
+	SecretFile string `yaml:"secret_file,omitempty" json:"secret_file,omitempty"`
+}
+
+// Clone returns a deep copy (nil for nil): a database keeps its own provider
+// block, so a caller that reuses or mutates its config cannot redirect the
+// namespace a live database reclaims and releases.
+func (c *DatabaseObjstoreConfig) Clone() *DatabaseObjstoreConfig {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.Settings = maps.Clone(c.Settings)
+	return &out
 }
 
 // Directory names a volume-isolated tenant's own Raft host keeps under
@@ -559,6 +625,7 @@ func IsTenantHome(name string) bool {
 // It returns a typed error when any field is missing or invalid.
 //
 // Empty Mode defaults to ModeEmbedded for backward compatibility.
+// Remote mode requires a non-nil Connection config.
 // Embedded mode requires a valid Backend.
 func (c *DatabaseConfig) Validate() error {
 	if c.Name == "" || !namePattern.MatchString(c.Name) {
@@ -576,7 +643,14 @@ func (c *DatabaseConfig) Validate() error {
 		return &InvalidModeError{Mode: string(c.Mode)}
 	}
 
-	if !c.Backend.Valid() {
+	if c.Mode == ModeRemote {
+		if c.Connection == nil {
+			return &ConnectionRequiredError{}
+		}
+		if err := c.Connection.Validate(); err != nil {
+			return err
+		}
+	} else if !c.Backend.Valid() {
 		// Embedded mode requires a valid backend.
 		return &InvalidBackendError{Backend: string(c.Backend)}
 	}
@@ -672,14 +746,15 @@ type DatabaseMeta struct {
 	// DataDirDefault records that DataDir is the default the creating node
 	// resolved under its tenant root, not an operator-set data_dir
 	// (DatabaseConfig.DataDirDefault).
-	DataDirDefault bool                   `json:"data_dir_default,omitempty"`
-	Mode           DatabaseMode           `json:"mode,omitempty"`
-	StorageCodec   string                 `json:"storage_codec,omitempty"`
-	Replicas       int                    `json:"replicas,omitempty"`
-	DedicatedWAL   bool                   `json:"dedicated_wal,omitempty"`
-	Raft           *DatabaseRaftConfig    `json:"raft,omitempty"`
-	Barrier        *DatabaseBarrierConfig `json:"barrier,omitempty"`
-	SQL            *SQLConfig             `json:"sql,omitempty"`
+	DataDirDefault bool                      `json:"data_dir_default,omitempty"`
+	Mode           DatabaseMode              `json:"mode,omitempty"`
+	StorageCodec   string                    `json:"storage_codec,omitempty"`
+	Replicas       int                       `json:"replicas,omitempty"`
+	DedicatedWAL   bool                      `json:"dedicated_wal,omitempty"`
+	Raft           *DatabaseRaftConfig       `json:"raft,omitempty"`
+	Barrier        *DatabaseBarrierConfig    `json:"barrier,omitempty"`
+	Connection     *DatabaseConnectionConfig `json:"connection,omitempty"`
+	SQL            *SQLConfig                `json:"sql,omitempty"`
 
 	// Dropping is true from the moment Manager.Drop fences this database
 	// (step 0, before it reclaims the keyspace) until the drop finishes and
@@ -721,6 +796,12 @@ type DatabaseMeta struct {
 	// node holds for itself, and for a database created where no node
 	// identity is set (a standalone node); such a record opens on any node.
 	OwnerNode string `json:"owner_node,omitempty"`
+
+	// Objstore is a `backend: objstore` database's provider, settings and
+	// credential file paths (DatabaseConfig.Objstore), so a reopen -- after a
+	// restart, on the owner node -- opens the same provider. It carries the
+	// paths of the credential files, never their contents.
+	Objstore *DatabaseObjstoreConfig `json:"objstore,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -729,21 +810,22 @@ type DatabaseMeta struct {
 
 // DatabaseInfo provides runtime information about a database instance.
 type DatabaseInfo struct {
-	TenantID     string                 `json:"tenant_id,omitempty"`
-	Name         string                 `json:"name"`
-	Backend      BackendType            `json:"backend"`
-	Status       StatusType             `json:"status"`
-	Protocol     ProtocolConfig         `json:"protocol,omitempty"`
-	DataDir      string                 `json:"data_dir,omitempty"`
-	ShardID      uint64                 `json:"shard_id,omitempty"` // only raft mode
-	Mode         DatabaseMode           `json:"mode,omitempty"`
-	StorageCodec string                 `json:"storage_codec,omitempty"`
-	Replicas     int                    `json:"replicas,omitempty"`      // only raft mode
-	DedicatedWAL bool                   `json:"dedicated_wal,omitempty"` // only raft mode
-	Raft         *DatabaseRaftConfig    `json:"raft,omitempty"`
-	Barrier      *DatabaseBarrierConfig `json:"barrier,omitempty"`
-	SQL          *SQLConfig             `json:"sql,omitempty"`
-	Compaction   *compaction.Policy     `json:"compaction,omitempty"`
+	TenantID     string                    `json:"tenant_id,omitempty"`
+	Name         string                    `json:"name"`
+	Backend      BackendType               `json:"backend"`
+	Status       StatusType                `json:"status"`
+	Protocol     ProtocolConfig            `json:"protocol,omitempty"`
+	DataDir      string                    `json:"data_dir,omitempty"`
+	ShardID      uint64                    `json:"shard_id,omitempty"` // only raft mode
+	Mode         DatabaseMode              `json:"mode,omitempty"`
+	StorageCodec string                    `json:"storage_codec,omitempty"`
+	Replicas     int                       `json:"replicas,omitempty"`      // only raft mode
+	DedicatedWAL bool                      `json:"dedicated_wal,omitempty"` // only raft mode
+	Raft         *DatabaseRaftConfig       `json:"raft,omitempty"`
+	Barrier      *DatabaseBarrierConfig    `json:"barrier,omitempty"`
+	Connection   *DatabaseConnectionConfig `json:"connection,omitempty"`
+	SQL          *SQLConfig                `json:"sql,omitempty"`
+	Compaction   *compaction.Policy        `json:"compaction,omitempty"`
 	// CompactionUnavailable reports that the database's store could not be
 	// read for its scheduled-compaction policy, so Compaction is unknown --
 	// not off. The rest of the information stands.

@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // ---------------------------------------------------------------------------
@@ -87,7 +88,7 @@ func newAuthFactorTenantHarness(t *testing.T, tenantIDs ...string) *authFactorTe
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	for _, id := range tenantIDs {
-		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

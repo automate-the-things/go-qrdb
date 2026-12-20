@@ -40,6 +40,8 @@ var targetResolvedOperations = map[string]struct{}{
 	"UpdateTenant":                    {},
 	"UpdateTenantQuotas":              {},
 	"UpdateTenantEntitlements":        {},
+	"SetTenantRegistration":           {},
+	"GetTenantRegistration":           {},
 	"TenantBarrierInit":               {},
 	"ReconcileBuiltInRolesAllTenants": {},
 	"TenantBarrierSignedInitBegin":    {},
@@ -176,6 +178,7 @@ var publicOperations = map[string]struct{}{
 	"CeremonyInitialize":      {},
 	"CeremonySignCSR":         {},
 	"RedeemInvitation":        {},
+	"Register":                {},
 }
 
 // lifecycleOperations are request-shaped methods that are not requests:
@@ -193,21 +196,24 @@ var publicOperations = map[string]struct{}{
 // (volume_pool.go), with no accessor method of that name at all, so its six
 // methods (ListPools, GetPool, CreatePool, UpdatePool, DeletePool,
 // ListPoolTenants) are bare keys in operationPermissions like any other
-// ambient-self operation.
+// ambient-self operation. HasTransactionService is a local capability
+// query on how the transport was built (no request reaches a service), as
+// Healthy is.
 var lifecycleOperations = map[string]struct{}{
-	"Connect":              {},
-	"Close":                {},
-	"Healthy":              {},
-	"Request":              {},
-	"WithDatabase":         {},
-	"RBACClient":           {},
-	"FactorClient":         {},
-	"LoginClient":          {},
-	"SessionClient":        {},
-	"AuditClient":          {},
-	"PermissionClient":     {},
-	"SQLClient":            {},
-	"UserAuthFactorClient": {},
+	"Connect":               {},
+	"Close":                 {},
+	"Healthy":               {},
+	"HasTransactionService": {},
+	"Request":               {},
+	"WithDatabase":          {},
+	"RBACClient":            {},
+	"FactorClient":          {},
+	"LoginClient":           {},
+	"SessionClient":         {},
+	"AuditClient":           {},
+	"PermissionClient":      {},
+	"SQLClient":             {},
+	"UserAuthFactorClient":  {},
 }
 
 // buildTagGatedMethods are *Transport methods that exist only under a build

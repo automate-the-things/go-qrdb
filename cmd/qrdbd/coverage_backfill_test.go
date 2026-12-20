@@ -61,21 +61,25 @@ func TestCanonicalizePath_SymlinkLoopReturnsError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// start.go: bootstrapUserRoleStores — replicaID == 0 maps to idNode = 1
+// start.go: newNodeUserIDGenerator — replicaID == 0 maps to idNode = 1
 // ---------------------------------------------------------------------------
 
-// TestBootstrapUserRoleStores_ZeroReplicaID verifies that passing replicaID = 0
-// succeeds by mapping idNode to 1, covering the idNode == 0 branch (line 1816-1818).
-func TestBootstrapUserRoleStores_ZeroReplicaID(t *testing.T) {
+// TestNewNodeUserIDGenerator_ZeroReplicaID verifies that replicaID = 0 builds
+// a generator by mapping idNode to 1, and that bootstrapUserRoleStores builds
+// its stores over it.
+func TestNewNodeUserIDGenerator_ZeroReplicaID(t *testing.T) {
+	gen, err := newNodeUserIDGenerator(0)
+	require.NoError(t, err)
+	require.NotNil(t, gen)
+
 	store := make(map[string][]byte)
 	mock := newMockKVStore(store)
 	tx := newMockTransactionServicer(store)
 
 	node := &mockRaftNode{}
-	// replicaID = 0 triggers idNode = 1 inside bootstrapUserRoleStores.
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, tx, node, testLeaderWait,
-		1, 0, // shardID=1, replicaID=0
+		1, gen,
 		&mockTenantServicer{}, false, nil, "", nil,
 		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
 	)
@@ -84,19 +88,30 @@ func TestBootstrapUserRoleStores_ZeroReplicaID(t *testing.T) {
 	require.NotNil(t, mgmt.userSvc)
 }
 
-// TestBootstrapUserRoleStores_OversizedReplicaID verifies that a replicaID
+// TestNewNodeUserIDGenerator_OversizedReplicaID verifies that a replicaID
 // that exceeds the Snowflake node range causes a SnowflakeNodeRangeError
-// wrapped in AuthBootstrapError (line 1820-1822).
-func TestBootstrapUserRoleStores_OversizedReplicaID(t *testing.T) {
+// wrapped in AuthBootstrapError.
+func TestNewNodeUserIDGenerator_OversizedReplicaID(t *testing.T) {
+	// 1024 > snowflakeMaxNode (1023) → NewSnowflakeGenerator returns error.
+	gen, err := newNodeUserIDGenerator(1024)
+	require.Error(t, err)
+	require.Nil(t, gen)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.Equal(t, "user id generator", abe.Step)
+}
+
+// TestBootstrapUserRoleStores_NilUserIDGenerator verifies that the bootstrap
+// stores refuse to build without the process's user id generator rather than
+// building a second one of their own (go-qrdb#2608).
+func TestBootstrapUserRoleStores_NilUserIDGenerator(t *testing.T) {
 	store := make(map[string][]byte)
 	mock := newMockKVStore(store)
 	tx := newMockTransactionServicer(store)
 
-	node := &mockRaftNode{}
-	// 1024 > snowflakeMaxNode (1023) → NewSnowflakeGenerator returns error.
 	_, err := bootstrapUserRoleStores(
-		context.Background(), mock, mock, tx, node, testLeaderWait,
-		1, 1024,
+		context.Background(), mock, mock, tx, &mockRaftNode{}, testLeaderWait,
+		1, nil,
 		&mockTenantServicer{}, false, nil, "", nil,
 		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
 	)
@@ -104,6 +119,7 @@ func TestBootstrapUserRoleStores_OversizedReplicaID(t *testing.T) {
 	var abe *AuthBootstrapError
 	require.True(t, errors.As(err, &abe))
 	assert.Equal(t, "user id generator", abe.Step)
+	require.ErrorIs(t, err, errNoUserIDGenerator)
 }
 
 // ---------------------------------------------------------------------------
@@ -121,7 +137,7 @@ func TestBootstrapAuthEnforcement_WithClusterTrustDomain(t *testing.T) {
 	node := &mockRaftNode{}
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, tx, node, testLeaderWait,
-		1, 1, &mockTenantServicer{}, false, nil, "", nil,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
 		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
 	)
 	require.NoError(t, err)
@@ -136,6 +152,7 @@ func TestBootstrapAuthEnforcement_WithClusterTrustDomain(t *testing.T) {
 		nil,        // no cert provider: revocation not enforced
 		nil,        // no cluster CA: issuer-tenant binding not enforced
 		nil,        // no pending tenant admins: first-init window unconfined
+		nil,        // no pending admin completer: nothing to complete
 		nil,        // no first-admin pins: no fallback once a record is consumed
 		nil,        // no cert target guard: add_cert_binding not exercised
 		"",         // revocation cache TTL: default
@@ -164,7 +181,7 @@ func TestBootstrapAuthEnforcement_NilComplianceAudit(t *testing.T) {
 	node := &mockRaftNode{}
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, tx, node, testLeaderWait,
-		1, 1, &mockTenantServicer{}, false, nil, "", nil,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
 		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
 	)
 	require.NoError(t, err)
@@ -180,6 +197,7 @@ func TestBootstrapAuthEnforcement_NilComplianceAudit(t *testing.T) {
 		nil,        // no cert provider: revocation not enforced
 		nil,        // no cluster CA: issuer-tenant binding not enforced
 		nil,        // no pending tenant admins: first-init window unconfined
+		nil,        // no pending admin completer: nothing to complete
 		nil,        // no first-admin pins: no fallback once a record is consumed
 		nil,        // no cert target guard: add_cert_binding not exercised
 		"",         // revocation cache TTL: default

@@ -127,17 +127,27 @@ func TestKVRestore_PrefixFlag(t *testing.T) {
 }
 
 func TestKVRestore_DryRunAndForcePropagate(t *testing.T) {
+	// The embedded transport's SQLite guard plans a restore with a dry run
+	// and then applies the planned keys, so the mock plans one key and the
+	// apply request is the last one it receives.
 	var captured *service.RestoreRevisionRequest
 	mvccSvc := newMockMVCCService()
 	mvccSvc.restoreFunc = func(_ context.Context, req *service.RestoreRevisionRequest) (*service.RestoreRevisionResult, error) {
 		captured = req
-		return &service.RestoreRevisionResult{Revision: req.Revision, DryRun: req.DryRun}, nil
+		return &service.RestoreRevisionResult{
+			Revision: req.Revision,
+			Changes:  []service.RestoreKeyChange{{Key: "p/k", Action: service.RestoreActionRevert}},
+			DryRun:   req.DryRun,
+		}, nil
 	}
 	root := newTestRootCmdWithOpts(mvccSvc, newMockAdminService(), embedded.WithMVCCService(mvccSvc))
 
 	_, err := executeCommand(root, "kv", "restore", "--revision", "10", "--prefix", "p", "--force")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if captured == nil {
+		t.Fatal("restore never reached the service")
 	}
 	if captured.DryRun {
 		t.Fatal("expected DryRun=false by default")

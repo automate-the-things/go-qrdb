@@ -1,0 +1,614 @@
+package tenant
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+)
+
+// AuditActionTenantDeleted is the audit action of a completed DeleteTenant.
+// Its attributes carry tenant_id, deletion_id and actor_tenant, and the
+// identities the teardown removed, users_removed and roles_removed, or
+// identities_not_counted when the tenant's home was not read (go-qrdb#1783).
+const AuditActionTenantDeleted = "tenant_deleted"
+
+// IdentityRelease counts the identity-index claims one teardown pass
+// released, per kind. A re-issued delete counts only what the earlier,
+// failed pass left behind.
+type IdentityRelease struct {
+	Users  int
+	Roles  int
+	Groups int
+}
+
+func (r *IdentityRelease) add(kind IdentityKind) {
+	switch kind {
+	case IdentityUser:
+		r.Users++
+	case IdentityRole:
+		r.Roles++
+	case IdentityGroup:
+		r.Groups++
+	}
+}
+
+// IdentityReleaser removes every identity-index claim a tenant holds.
+//
+// The identity index lives in the SYSTEM tenant's namespace
+// ("system/__sys:identity_idx/tenant/{kind}/{id}"), so the keyspace reclaim
+// of the deleted tenant's own prefix never reaches it. Left in place, a
+// claim keeps routing a by-id read of the deleted tenant's user or role to
+// a tenant that no longer exists. DeleteTenant releases them itself, so a
+// caller never pre-cleans a tenant's users or roles (go-qrdb#1783).
+type IdentityReleaser interface {
+	ReleaseTenantIdentities(ctx context.Context, tenantID string) (IdentityRelease, error)
+}
+
+// TeardownAuditor records a completed tenant teardown. It is called after
+// the teardown committed, with what the teardown removed, by every pass
+// over the deletion until the deletion record is marked audited.
+//
+// It appends tenant_deleted to each of its trails once per deletion id.
+// The ledger is the deletion's durable per-trail delivery state: a trail
+// is appended to only by the pass holding its claim, so passes on several
+// nodes over one shared store, and a retry after one trail failed, never
+// append to a trail twice and never skip one. pending names the trails that
+// do not yet hold the event because another pass holds their claim; it is
+// empty once every trail holds the event.
+type TeardownAuditor interface {
+	AuditTenantDeleted(ctx context.Context, deletion TenantDeletion, ledger TrailLedger) (pending []string, err error)
+}
+
+// TenantDeletion is one completed delete, as its tenant_deleted event
+// records it: the deleted tenant, the caller that issued the delete, and
+// the tenant's users and roles counted before anything was destroyed.
+type TenantDeletion struct {
+	TenantID string
+	// DeletionID identifies the deletion: it is minted once, with the
+	// deletion record, and every delivery of the event carries it. The
+	// auditor appends no second event with an id it already holds.
+	DeletionID  string
+	Actor       string
+	ActorTenant string
+	Users       int
+	Roles       int
+	// NotCounted, when set, is why Users and Roles were not counted
+	// (IdentitiesNotCountedSealed); the counts are then zero.
+	NotCounted string
+}
+
+// IdentitiesNotCountedSealed is TenantDeletion.NotCounted for a tenant whose
+// home was sealed or uninitialized at the delete: the delete never reads
+// it, and destroys it unread with the users and roles it holds.
+const IdentitiesNotCountedSealed = "sealed"
+
+// IdentityCounter counts the users and roles a tenant holds in its own
+// store. DeleteTenant counts them before the fence, while an isolated
+// tenant's home store still exists, and pins the counts on the tombstone.
+type IdentityCounter interface {
+	CountTenantIdentities(ctx context.Context, tenantID string) (IdentityRelease, error)
+}
+
+// UserRecordPrefix and RoleRecordPrefix are the primary-record key prefixes
+// of a user and a role in a tenant's resolved store. pkg/user and pkg/role
+// key their records with these, so the delete's count and the stores cannot
+// drift apart.
+const (
+	UserRecordPrefix = "__sys:users/id/"
+	RoleRecordPrefix = "__sys:roles/id/"
+)
+
+// resolvedIdentityCounter counts a tenant's user and role records in the
+// store a StoreResolver gives its IAM data: the confined "{tenant}/" view
+// for a prefix tenant, the home store for an isolated one.
+type resolvedIdentityCounter struct {
+	resolver StoreResolver
+}
+
+// NewIdentityCounter returns the IdentityCounter over resolver.
+func NewIdentityCounter(resolver StoreResolver) (IdentityCounter, error) {
+	if resolver == nil {
+		return nil, ErrNilIdentityIndexResolver
+	}
+	return &resolvedIdentityCounter{resolver: resolver}, nil
+}
+
+// CountTenantIdentities implements IdentityCounter.
+func (c *resolvedIdentityCounter) CountTenantIdentities(ctx context.Context, tenantID string) (IdentityRelease, error) {
+	var n IdentityRelease
+	store, err := c.resolver.Resolve(ctx, tenantID)
+	if err != nil {
+		return n, &IdentityIndexError{Op: "count", Err: err}
+	}
+	for _, p := range []struct {
+		prefix string
+		count  *int
+	}{{UserRecordPrefix, &n.Users}, {RoleRecordPrefix, &n.Roles}} {
+		if err := store.Scan(ctx, p.prefix, func(string, []byte) error {
+			*p.count++
+			return nil
+		}); err != nil {
+			return IdentityRelease{}, &IdentityIndexError{Op: "count", Err: err}
+		}
+	}
+	return n, nil
+}
+
+// IdentityTeardownWiring is implemented by both tenant services: the
+// composition root hands DeleteTenant its identity releaser and auditor
+// once the identity index and audit sink exist.
+type IdentityTeardownWiring interface {
+	SetIdentityReleaser(IdentityReleaser)
+	SetTeardownAuditor(TeardownAuditor)
+	SetIdentityCounter(IdentityCounter)
+}
+
+// IdentityReleaseError is a failed identity-claim release. It is always
+// wrapped in a *TeardownError: the tenant id stays retired, and re-issuing
+// the delete completes the release.
+type IdentityReleaseError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *IdentityReleaseError) Error() string {
+	return "tenant " + e.TenantID + ": release identities: " + e.Err.Error()
+}
+
+func (e *IdentityReleaseError) Unwrap() error { return e.Err }
+
+// SetIdentityReleaser wires the identity releaser DeleteTenant runs after
+// the keyspace reclaim.
+func (t *teardownSeams) SetIdentityReleaser(r IdentityReleaser) { t.identities = r }
+
+// SetTeardownAuditor wires the auditor of a completed DeleteTenant.
+func (t *teardownSeams) SetTeardownAuditor(a TeardownAuditor) { t.deleteAuditor = a }
+
+// SetIdentityCounter wires the counter DeleteTenant runs before the fence.
+func (t *teardownSeams) SetIdentityCounter(c IdentityCounter) { t.counter = c }
+
+// stampDeletion sets the durable deletion record on a retired tombstone:
+// the issuing actor, from ctx as pkg/role's audit takes it, and the
+// tenant's users and roles counted now, before the fence and before any
+// home store is destroyed. An undone create's tombstone gets none, so an
+// undone create is never audited as tenant_deleted. A failed count is
+// returned before anything is written or destroyed.
+func (t *teardownSeams) stampDeletion(ctx context.Context, tenantID string, ts *Tombstone) (*Tombstone, error) {
+	if ts == nil || ts.Undone() {
+		return ts, nil
+	}
+	id, err := newDeletionID()
+	if err != nil {
+		return nil, &IdentityReleaseError{TenantID: tenantID, Err: err}
+	}
+	rec := &DeletionRecord{ID: id}
+	if ident := auth.IdentityFromContext(ctx); ident != nil {
+		rec.Actor = ident.Subject
+		rec.ActorTenant = ident.TenantID
+	}
+	if t.counter != nil {
+		n, err := t.counter.CountTenantIdentities(ctx, tenantID)
+		switch {
+		case errors.Is(err, ErrTenantSealed):
+			// A sealed or uninitialized home is not read: the teardown
+			// destroys it unread, with the users and roles it holds.
+			rec.NotCounted = IdentitiesNotCountedSealed
+		case err != nil:
+			return nil, &IdentityReleaseError{TenantID: tenantID, Err: err}
+		default:
+			rec.Users, rec.Roles = n.Users, n.Roles
+		}
+	}
+	ts.Deletion = rec
+	return ts, nil
+}
+
+// newDeletionID returns a random 128-bit deletion id, hex-encoded.
+func newDeletionID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func (t *teardownSeams) releaseIdentities(ctx context.Context, tenantID string) (IdentityRelease, error) {
+	if t.identities == nil {
+		return IdentityRelease{}, nil
+	}
+	removed, err := t.identities.ReleaseTenantIdentities(ctx, tenantID)
+	if err != nil {
+		return removed, &IdentityReleaseError{TenantID: tenantID, Err: err}
+	}
+	return removed, nil
+}
+
+func (t *teardownSeams) auditDeleted(ctx context.Context, store undoStore, tenantID string) error {
+	if t.deleteAuditor == nil {
+		return nil
+	}
+	ts, _, err := readDeletion(ctx, store, tenantID)
+	if err != nil || ts == nil {
+		return err
+	}
+	rec := ts.Deletion
+	ledger, err := newTombstoneLedger(store, tenantID)
+	if err != nil {
+		return err
+	}
+	// Deliver, then mark: a crash between the two leaves every trail
+	// marked delivered in the ledger, so the re-issued delete appends
+	// nothing and only marks; marking first would lose the event.
+	// Overlapping passes, on this node or another over the same store, all
+	// read the one record written by the fence and claim each trail on it,
+	// so each trail is appended to once.
+	pending, err := t.deleteAuditor.AuditTenantDeleted(ctx, TenantDeletion{
+		TenantID:    tenantID,
+		DeletionID:  rec.ID,
+		Actor:       rec.Actor,
+		ActorTenant: rec.ActorTenant,
+		Users:       rec.Users,
+		Roles:       rec.Roles,
+		NotCounted:  rec.NotCounted,
+	}, ledger)
+	if err != nil {
+		return &TenantDeletedAuditError{TenantID: tenantID, Err: err}
+	}
+	if len(pending) > 0 {
+		// Another pass holds a trail's claim. It may have crashed before
+		// appending, and nothing else retries the delivery, so the delete
+		// is not reported done: the caller retries, and a retry after the
+		// claim's lease takes the trail over.
+		return &TenantDeletedAuditPendingError{TenantID: tenantID, Trails: pending, RetryAfter: AuditPendingRetryAfter}
+	}
+	return markAudited(ctx, store, tenantID)
+}
+
+// readDeletion returns the tenant's retired tombstone and its raw bytes
+// when it carries a deletion record not yet audited, else nil.
+func readDeletion(ctx context.Context, store undoStore, tenantID string) (*Tombstone, []byte, error) {
+	data, err := store.Get(ctx, tombstoneKey(tenantID))
+	if err != nil && !isAbsent(err) {
+		return nil, nil, &StoreError{Op: "tombstone-get", Err: err}
+	}
+	if err != nil || data == nil {
+		return nil, nil, nil
+	}
+	var ts Tombstone
+	if json.Unmarshal(data, &ts) != nil || ts.Undone() || ts.Deletion == nil || ts.Deletion.Audited {
+		return nil, nil, nil
+	}
+	return &ts, data, nil
+}
+
+// markAudited sets the deletion record's Audited flag, so no later pass
+// emits the event again. A lost swap re-reads and retries the mark only.
+func markAudited(ctx context.Context, store undoStore, tenantID string) error {
+	key := tombstoneKey(tenantID)
+	for attempt := 0; attempt < maxTeardownFenceAttempts; attempt++ {
+		ts, data, err := readDeletion(ctx, store, tenantID)
+		if err != nil || ts == nil {
+			return err
+		}
+		ts.Deletion.Audited = true
+		next, err := json.Marshal(ts)
+		if err != nil {
+			return &StoreError{Op: "marshal-tombstone", Err: err}
+		}
+		cas, ok := store.(compareAndSwapper)
+		if !ok {
+			// A retired tombstone is only written by a guarded write
+			// (putDeletionTombstone); a plain put could undo another
+			// pass's ledger.
+			return ErrTombstoneStoreNotAtomic
+		}
+		swapped, err := cas.CompareAndSwap(ctx, key, data, next)
+		if err != nil {
+			return &StoreError{Op: "tombstone-audited", Err: err}
+		}
+		if swapped {
+			return nil
+		}
+	}
+	return &StoreError{Op: "tombstone-audited", Err: errTombstoneContended}
+}
+
+// errTombstoneContended is a deletion record whose mark lost every swap.
+var errTombstoneContended = errors.New("tenant: tombstone rewritten during every attempt to mark it audited")
+
+// TenantDeletedAuditError is a tenant_deleted event the audit sink did not
+// take. It is wrapped in a *TeardownError: the deletion record is not
+// marked, so re-issuing the delete emits it.
+type TenantDeletedAuditError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *TenantDeletedAuditError) Error() string {
+	return "tenant: audit tenant_deleted for " + e.TenantID + ": " + e.Err.Error()
+}
+
+func (e *TenantDeletedAuditError) Unwrap() error { return e.Err }
+
+// ErrTenantDeletedAuditPending is what a *TenantDeletedAuditPendingError
+// matches with errors.Is.
+var ErrTenantDeletedAuditPending = errors.New("tenant: tenant_deleted audit delivery pending")
+
+// AuditPendingRetryAfter is the TenantDeletedAuditPendingError.RetryAfter a
+// delete reports: about one delivery by the pass holding the trail.
+const AuditPendingRetryAfter = 5 * time.Second
+
+// TenantDeletedAuditPendingError is a DeleteTenant whose teardown committed
+// but whose tenant_deleted event not every audit trail holds yet, because
+// another pass holds the claim on those trails. The delete is retryable: a
+// re-issued delete finds the record unaudited and delivers what is missing,
+// taking over a claim whose holder crashed once its lease has run out.
+type TenantDeletedAuditPendingError struct {
+	TenantID string
+	// Trails names the destinations whose delivery is pending.
+	Trails []string
+	// RetryAfter is how long a caller should wait before it retries.
+	RetryAfter time.Duration
+}
+
+func (e *TenantDeletedAuditPendingError) Error() string {
+	return "tenant: tenant_deleted for " + e.TenantID + " awaits delivery to audit trail(s) " +
+		strings.Join(e.Trails, ", ") + "; retry"
+}
+
+// Is reports ErrTenantDeletedAuditPending.
+func (e *TenantDeletedAuditPendingError) Is(target error) bool {
+	return target == ErrTenantDeletedAuditPending
+}
+
+// ReleaseTenantIdentities deletes every claim the tenant holds, of every
+// kind. Each delete is guarded on the token it read, so a claim another
+// tenant took on the id in the meantime is left alone. Claims already gone
+// are not an error, so a re-issued delete finishes what a failed pass left.
+func (i *kvIdentityIndex) ReleaseTenantIdentities(ctx context.Context, tenantID string) (IdentityRelease, error) {
+	var removed IdentityRelease
+	if tenantID == "" || tenantid.IsSystem(tenantID) {
+		return removed, nil
+	}
+	store, err := i.store(ctx)
+	if err != nil {
+		return removed, &IdentityIndexError{Op: "release", Err: err}
+	}
+	atomicStore, ok := store.(kvstore.AtomicKVStore)
+	if !ok {
+		return removed, &IdentityIndexError{Op: "release", Err: ErrIdentityStoreNotAtomic}
+	}
+	normalized := tenantid.Normalize(tenantID)
+	for _, kind := range []IdentityKind{IdentityUser, IdentityRole, IdentityGroup} {
+		prefix := identityIndexKeyPrefix + string(kind) + "/"
+		owned := map[string]string{}
+		if err := store.Scan(ctx, prefix, func(key string, value []byte) error {
+			holder := tenantFromClaimToken(string(value))
+			if holder == tenantID || holder == normalized {
+				owned[key] = string(value)
+			}
+			return nil
+		}); err != nil {
+			return removed, &IdentityIndexError{Op: "release", Kind: kind, Err: err}
+		}
+		for key, token := range owned {
+			deleted, err := atomicStore.CompareAndDelete(ctx, key, []byte(token))
+			if err != nil {
+				return removed, &IdentityIndexError{Op: "release", Kind: kind, ID: strings.TrimPrefix(key, prefix), Err: err}
+			}
+			if deleted {
+				removed.add(kind)
+			}
+		}
+	}
+	return removed, nil
+}
+
+// auditTeardown is the TeardownAuditor over an audit sink. It delivers to
+// each of the sink's destinations (audit.Destinations) on its own: an
+// aggregate's Emit fails when any child fails after the others appended,
+// and its Query answers from the first child holding anything, so neither
+// says which trail still lacks the event.
+type auditTeardown struct {
+	// trails are the sink's destinations, keyed by their stable id.
+	trails map[string]audit.AuditLogger
+	// ids are the destinations' ids in sink order.
+	ids []string
+}
+
+// NewTeardownAuditor returns a TeardownAuditor that appends one
+// AuditActionTenantDeleted event per deletion to each destination of sink.
+// A nil sink, or one with no destination, returns nil, which DeleteTenant
+// treats as no auditor.
+func NewTeardownAuditor(sink audit.AuditLogger) TeardownAuditor {
+	trails := audit.Destinations(sink)
+	if len(trails) == 0 {
+		return nil
+	}
+	ids := audit.DestinationIDs(trails)
+	byID := make(map[string]audit.AuditLogger, len(trails))
+	for i, id := range ids {
+		byID[id] = trails[i]
+	}
+	return &auditTeardown{trails: byID, ids: ids}
+}
+
+// errNoTrailLedger refuses a delivery without a ledger: without the durable
+// per-trail claim, an overlapping pass or a retry could append twice.
+var errNoTrailLedger = errors.New("tenant: tenant_deleted delivery needs a trail ledger")
+
+func (a *auditTeardown) AuditTenantDeleted(ctx context.Context, d TenantDeletion, ledger TrailLedger) ([]string, error) {
+	if ledger == nil {
+		return nil, errNoTrailLedger
+	}
+	// The first pass records the destination set the event is owed to;
+	// every later pass, on any node and under any sink configuration,
+	// delivers to that recorded set, keyed by stable destination id.
+	recorded, err := ledger.RecordDestinations(ctx, a.ids)
+	if err != nil {
+		return nil, err
+	}
+	ev := tenantDeletedEvent(d)
+	var pending []string
+	var errs []error
+	// Every trail is tried even when an earlier one fails, so one failing
+	// destination never holds the others back; the failed trail's claim is
+	// released and the re-issued delete delivers to it alone.
+	for _, id := range recorded {
+		var busy bool
+		var err error
+		if trail, ok := a.trails[id]; ok {
+			busy, err = deliverToTrail(ctx, id, trail, d, ev, ledger)
+		} else {
+			busy, err = unconfiguredTrail(ctx, id, ledger)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("audit trail %s: %w", id, err))
+		}
+		if busy {
+			pending = append(pending, id)
+		}
+	}
+	return pending, errors.Join(errs...)
+}
+
+// ErrAuditTrailNotConfigured is a destination the deletion's tenant_deleted
+// is recorded as owed to that this node's audit sink does not carry. The
+// record stays unaudited until a pass that carries the destination
+// delivers to it.
+var ErrAuditTrailNotConfigured = errors.New("tenant: audit trail recorded for the deletion is not configured on this node")
+
+// unconfiguredTrail answers for a recorded destination this pass cannot
+// deliver to: nothing to do once it holds the event, pending while another
+// pass delivers it, and ErrAuditTrailNotConfigured otherwise.
+func unconfiguredTrail(ctx context.Context, id string, ledger TrailLedger) (busy bool, err error) {
+	claim, err := ledger.ClaimTrail(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	switch claim {
+	case TrailHeld:
+		return false, nil
+	case TrailBusy:
+		return true, nil
+	}
+	return false, errors.Join(ErrAuditTrailNotConfigured, ledger.ReleaseTrail(ctx, id))
+}
+
+// deliverToTrail appends ev to one trail under the ledger's claim on it. It
+// reports busy, with a nil error, when another pass holds the claim.
+func deliverToTrail(ctx context.Context, name string, trail audit.AuditLogger, d TenantDeletion, ev audit.AuditEvent, ledger TrailLedger) (busy bool, err error) {
+	claim, err := ledger.ClaimTrail(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	switch claim {
+	case TrailHeld:
+		return false, nil
+	case TrailBusy:
+		return true, nil
+	}
+	// An expired claim holder must not append after a takeover. A trail
+	// that can dedupe by deletion_id under its own lock goes straight to
+	// EmitOnce: it reports an event it already holds only once that event
+	// is durable, which a query of the trail cannot confirm. Any other
+	// trail is checked with a query -- a pass that appended and then lost
+	// its mark left the event in a trail that answers queries -- and then
+	// fenced by re-checking the claim in the ledger right before the
+	// append.
+	if once, ok := trail.(audit.OnceEmitter); ok {
+		_, err = once.EmitOnce(ctx, ev, "deletion_id")
+	} else {
+		var held bool
+		held, err = holds(ctx, trail, d)
+		if err == nil && !held {
+			var fence TrailClaim
+			fence, err = ledger.FenceTrail(ctx, name)
+			switch {
+			case err != nil:
+			case fence == TrailHeld:
+				return false, nil
+			case fence == TrailBusy:
+				return true, nil
+			default:
+				err = trail.Emit(ctx, ev)
+			}
+		}
+	}
+	if err != nil {
+		return false, errors.Join(err, ledger.ReleaseTrail(ctx, name))
+	}
+	if err := ledger.TrailDelivered(ctx, name); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// tenantDeletedEvent is the tenant_deleted event of d.
+func tenantDeletedEvent(d TenantDeletion) audit.AuditEvent {
+	attrs := map[string]any{
+		"tenant_id":    d.TenantID,
+		"deletion_id":  d.DeletionID,
+		"actor_tenant": d.ActorTenant,
+	}
+	if d.NotCounted != "" {
+		attrs["identities_not_counted"] = d.NotCounted
+	} else {
+		attrs["users_removed"] = d.Users
+		attrs["roles_removed"] = d.Roles
+	}
+	// The platform (system tenant) trail: the deleted tenant's own record
+	// is gone by now, so an entitlement lookup keyed on it would fall back
+	// to the defaults and a tenant entitled to a replicated trail would
+	// lose the event. The deleted tenant is the Resource and an attribute.
+	return audit.AuditEvent{
+		Actor:      d.Actor,
+		TenantID:   tenantid.System,
+		Resource:   "tenant:" + d.TenantID,
+		Action:     AuditActionTenantDeleted,
+		Outcome:    audit.OutcomeSuccess,
+		Attributes: attrs,
+	}
+}
+
+// holds reports whether trail already holds tenant_deleted for d's
+// deletion id. A trail that answers no queries (a log sink) holds nothing.
+func holds(ctx context.Context, trail audit.AuditLogger, d TenantDeletion) (bool, error) {
+	if d.DeletionID == "" {
+		return false, nil
+	}
+	f := audit.Filter{
+		TenantID: tenantid.System,
+		Resource: "tenant:" + d.TenantID,
+		Action:   AuditActionTenantDeleted,
+		Limit:    1000,
+	}
+	for {
+		page, err := trail.Query(ctx, f)
+		if err != nil {
+			return false, err
+		}
+		if page == nil {
+			return false, nil
+		}
+		for _, ev := range page.Events {
+			if id, _ := ev.Attributes["deletion_id"].(string); id == d.DeletionID {
+				return true, nil
+			}
+		}
+		if page.Next == "" || page.Next == f.Cursor {
+			return false, nil
+		}
+		f.Cursor = page.Next
+	}
+}

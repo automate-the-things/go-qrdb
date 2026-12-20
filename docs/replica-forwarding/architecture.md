@@ -185,6 +185,15 @@ HTTP/3 connection to this node, so it is served where it lands.
 
 ## Trust boundaries
 
+- **The forwarding node reads the request.** It terminates the caller's TLS,
+  authenticates and authorizes the caller, and re-sends the request body over
+  node mTLS, so the request and its answer are in plaintext on that node. For
+  an isolated tenant the forwarding node is therefore inside the tenant's
+  serving set only: a node outside it relays the still-encrypted connection
+  unterminated (layer-4 passthrough,
+  [../multi-tenancy/architecture.md](../multi-tenancy/architecture.md)) and
+  never forwards on behalf (SPEC rows strict-tenant-isolation and
+  serving-set-placement).
 - **Only a cluster node may assert on a caller's behalf.** The assertion is
   honored only when the mTLS peer presents a node-scoped SPIFFE certificate
   issued by the cluster CA: every transport's on-behalf path passes one gate

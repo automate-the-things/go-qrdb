@@ -660,8 +660,10 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  resp.GetPostgresql(),
 		Etcd:        resp.GetEtcd(),
 		FTS:         resp.GetFts(),
+		RAG:         resp.GetRag(),
 
 		UnencryptedAtRest: resp.GetUnencryptedAtRest(),
+		ActiveFeatures:    resp.GetActiveFeatures(),
 	}, nil
 }
 
@@ -978,6 +980,18 @@ func applyReadMetadata(ctx context.Context, opts ...transport.ReadOption) contex
 	}
 	if ro.AllowStale {
 		ctx = metadata.AppendToOutgoingContext(ctx, "x-qrdb-allow-stale", "true")
+	}
+	return ctx
+}
+
+// tsReadContext carries a follower read of a time-series request in the
+// x-qrdb-consistency metadata, where the server looks for it. The
+// time-series requests' proto ConsistencyLevel has no follower-read value --
+// protoConsistencyFromString sends UNSPECIFIED for it -- so without the
+// metadata the server never sees the level and serves its default read.
+func tsReadContext(ctx context.Context, level string) context.Context {
+	if l, err := transport.ParseConsistencyLevel(level); err == nil && l == transport.ConsistencyFollower {
+		return metadata.AppendToOutgoingContext(ctx, "x-qrdb-consistency", l.String())
 	}
 	return ctx
 }

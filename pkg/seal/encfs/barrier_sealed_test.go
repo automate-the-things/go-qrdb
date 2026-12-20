@@ -58,10 +58,10 @@ func TestFS_BarrierSealedReportsTheBarrierState(t *testing.T) {
 	}
 }
 
-func TestFS_BarrierSealedIsFalseWhenTheBarrierCannotSay(t *testing.T) {
+func TestFS_BarrierSealedIsTrueWhenTheBarrierCannotSay(t *testing.T) {
 	fs := encfs.New(pebblestore.FromVFS(vfs.NewMem()), fakeKEK{}).(interface{ BarrierSealed() bool })
-	if fs.BarrierSealed() {
-		t.Fatal("BarrierSealed() = true for a barrier with no IsSealed")
+	if !fs.BarrierSealed() {
+		t.Fatal("BarrierSealed() = false for a barrier with no IsSealed; an unreadable state must fail closed")
 	}
 }
 

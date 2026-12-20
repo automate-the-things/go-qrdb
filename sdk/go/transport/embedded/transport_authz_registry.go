@@ -66,6 +66,7 @@ var operationPermissions = map[string]permission.Permission{
 	"Compact":           permission.MVCCCompact,
 	"CurrentRevision":   permission.MVCCCurrentRevision,
 	"RestoreToRevision": permission.MVCCRestore,
+	"MovePrefix":        permission.MVCCMovePrefix,
 
 	// Transaction / batch
 	"ExecuteTransaction": permission.TransactionExecute,
@@ -228,6 +229,11 @@ var operationPermissions = map[string]permission.Permission{
 	"CredentialRetrieveVersionBuffer":    permission.CredentialsRetrieveVersion,
 	"CredentialListVersions":             permission.CredentialsListVersions,
 	"CredentialGCExpired":                permission.CredentialsGCExpired,
+	"CredentialSoftDelete":               permission.CredentialsDelete,
+	"CredentialUndelete":                 permission.CredentialsDelete,
+	"CredentialDestroyVersions":          permission.CredentialsDelete,
+	"CredentialSetMetadata":              permission.CredentialsStore,
+	"CredentialDescribe":                 permission.CredentialsListVersions,
 	"CredentialStore":                    permission.CredentialsStore,
 	"CredentialRetrieveBuffer":           permission.CredentialsRetrieve,
 
@@ -334,6 +340,7 @@ var operationPermissions = map[string]permission.Permission{
 	"NodeCompaction":          permission.AdminNodeCompaction,
 	"SetNodeCompaction":       permission.AdminNodeCompaction,
 	"StateHashes":             permission.AdminStateHash,
+	"WithdrawFeature":         permission.AdminFeatureWithdraw,
 	"MintJoinToken":           permission.ClusterJoinToken,
 	"AddObserverMember":       permission.AdminAddMember,
 	"ListPendingJoinRequests": permission.ClusterJoinToken,

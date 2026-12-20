@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -264,7 +265,7 @@ func TestValidateConfiguredDatabases_RefusesEtcdNotCompiled(t *testing.T) {
 	f := &startFlags{
 		databases: []qrdbconfig.DatabaseConfig{
 			{Name: "orders", Backend: "memory"},
-			{Name: "locks", Backend: "memory", Etcd: &qrdbconfig.DatabaseEtcdConfig{
+			{Name: "locks", Backend: "raft", Etcd: &qrdbconfig.DatabaseEtcdConfig{
 				Enabled: true, ListenAddr: "127.0.0.1:2379",
 			}},
 		},
@@ -279,16 +280,99 @@ func TestValidateConfiguredDatabases_RefusesEtcdNotCompiled(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A configured database's etcd block carries through to provisioning.
-// provisionDatabases itself does not re-check the capability -- that is
-// validateConfiguredDatabases's job (see above), and start.go always runs
-// it first -- so this is exercised the same way on every build.
-func TestProvisionDatabases_ConfiguredEntryCarriesEtcd(t *testing.T) {
+// A databases[] entry enabling etcd on a non-raft backend is refused by
+// validateConfiguredDatabases, through the same database.RefuseEtcdWithoutRaft
+// Manager.create applies, so start.go refuses the list before
+// provisionDatabases writes its first, valid entry. The etcd entry is listed
+// second.
+func TestValidateConfiguredDatabases_RefusesEtcdWithoutRaftBeforeProvisioning(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
 	f := &startFlags{
 		databases: []qrdbconfig.DatabaseConfig{
+			{Name: "orders", Backend: "memory"},
 			{Name: "locks", Backend: "memory", Etcd: &qrdbconfig.DatabaseEtcdConfig{
+				Enabled: true, ListenAddr: "127.0.0.1:2379",
+			}},
+		},
+		smType: "memory",
+	}
+	// start.go's order: validate every entry, then provision.
+	err := validateConfiguredDatabases(f)
+	if err == nil {
+		err = provisionDatabases(context.Background(), f, mgr, electedLeader{})
+	}
+	require.Error(t, err)
+	if capabilities.Has("etcd") {
+		var raftErr *database.EtcdRequiresRaftBackendError
+		require.ErrorAs(t, err, &raftErr, "want *database.EtcdRequiresRaftBackendError, got %T: %v", err, err)
+		assert.Equal(t, "locks", raftErr.Name)
+	} else {
+		var capErr *service.CapabilityUnsupportedError
+		require.ErrorAs(t, err, &capErr, "want *service.CapabilityUnsupportedError, got %T: %v", err, err)
+	}
+	_, getErr := mgr.Get("orders")
+	require.Error(t, getErr, "the first entry was provisioned before the etcd entry was refused")
+}
+
+// A configured entry is never left to the node's default backend:
+// DatabaseConfig.Validate refuses an entry that names none, so an etcd entry
+// without a backend is refused with the rest of the list, before
+// provisionDatabases writes the first, valid entry, on any node and whether
+// or not the binary serves etcd. RefuseEtcdWithoutRaft therefore always sees
+// the backend the entry will be created with.
+func TestValidateConfiguredDatabases_RefusesDefaultBackendEtcdBeforeProvisioning(t *testing.T) {
+	entries := []qrdbconfig.DatabaseConfig{
+		{Name: "orders", Backend: "memory"},
+		{Name: "locks", Etcd: &qrdbconfig.DatabaseEtcdConfig{
+			Enabled: true, ListenAddr: "127.0.0.1:2379",
+		}},
+	}
+	for name, defaults := range map[string]database.Defaults{
+		"standalone node": {RunMode: database.RunModeStandalone, Backend: database.BackendMemory},
+		"raft node":       {RunMode: database.RunModeRaft},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mgr := databasetest.NewManager(nil, t.TempDir(), database.WithDefaults(defaults))
+			t.Cleanup(func() { _ = mgr.Close() })
+			f := &startFlags{databases: entries, smType: "memory"}
+			// start.go's order: validate every entry, then provision.
+			err := validateConfiguredDatabases(f)
+			if err == nil {
+				err = provisionDatabases(context.Background(), f, mgr, electedLeader{})
+			}
+			var invalid *database.InvalidBackendError
+			require.ErrorAs(t, err, &invalid, "want *database.InvalidBackendError, got %T: %v", err, err)
+			assert.Empty(t, invalid.Backend)
+			_, getErr := mgr.Get("orders")
+			require.Error(t, getErr, "the first entry was provisioned before the etcd entry was refused")
+		})
+	}
+}
+
+// A configured database's etcd block carries through to provisioning.
+// provisionDatabases itself does not re-check the capability -- that is
+// validateConfiguredDatabases's job (see above), and start.go always runs
+// it first -- so this is exercised the same way on every build.
+// The entry's backend is raft: the etcd protocol serves only a raft-backed
+// database, and Manager.create refuses it on any other backend.
+// countingShardClaimer issues shard IDs from a counter, standing in for the
+// replicated high-water mark BuildServices wires into the manager.
+type countingShardClaimer struct{ next atomic.Uint64 }
+
+func (c *countingShardClaimer) ClaimShardID(context.Context) (uint64, error) {
+	return 1000 + c.next.Add(1), nil
+}
+
+func TestProvisionDatabases_ConfiguredEntryCarriesEtcd(t *testing.T) {
+	mgr := databasetest.NewManager(nil, t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+	// A provisioned raft database runs on a group of its own, so the
+	// manager needs the claimer BuildServices wires before provisioning.
+	mgr.SetShardIDClaimer(&countingShardClaimer{})
+	f := &startFlags{
+		databases: []qrdbconfig.DatabaseConfig{
+			{Name: "locks", Backend: "raft", Etcd: &qrdbconfig.DatabaseEtcdConfig{
 				Enabled: true, ListenAddr: "127.0.0.1:2379",
 			}},
 		},

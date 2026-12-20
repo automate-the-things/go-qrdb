@@ -325,6 +325,24 @@ type MultiGuardedBatchKVStore interface {
 	PutAllIfAllUnchanged(ctx context.Context, guards []Guard, writes []KV) (applied bool, err error)
 }
 
+// GuardedBatchReporter is a store that reports whether its
+// PutAllIfAllUnchanged applies the batch atomically. Offering the method by
+// type is not enough: a wrapper always has it and forwards it to the store it
+// wraps, which may have none. Every wrapper reports what the store under it
+// reports, so a consumer that needs the batch refuses at construction rather
+// than failing its first write.
+type GuardedBatchReporter interface {
+	HasGuardedBatch() bool
+}
+
+// HasGuardedBatch reports whether s applies PutAllIfAllUnchanged atomically:
+// true only when s is a GuardedBatchReporter that answers true. A store that
+// cannot report is refused, not trusted.
+func HasGuardedBatch(s any) bool {
+	r, ok := s.(GuardedBatchReporter)
+	return ok && r.HasGuardedBatch()
+}
+
 // AtomicKVStore is the optional capability of performing a write whose outcome
 // is defined under concurrency.
 //

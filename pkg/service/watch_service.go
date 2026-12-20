@@ -99,7 +99,7 @@ func (s *WatchService) WatchEntity(ctx context.Context, req *WatchEntityRequest)
 		return nil, &EntityEmptyIDError{EntityType: req.EntityType}
 	}
 
-	key := entityKey(req.EntityType, req.ID)
+	key := EntityKey(req.EntityType, req.ID)
 
 	var opts []watch.WatchOption
 	if req.StartRevision > 0 {

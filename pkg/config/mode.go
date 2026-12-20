@@ -173,5 +173,9 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		MySQL:      capabilities.Has("mysql"),
 		PostgreSQL: capabilities.Has("pgsql"),
 		FTS:        capabilities.Has("fts"),
+
+		// RAG is wired exactly when buildEmbeddingAndRAG builds it: a
+		// vector build with at least one embedding provider configured.
+		RAG: capabilities.Has("vector") && len(c.Embedding.Providers) > 0,
 	}
 }

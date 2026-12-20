@@ -75,6 +75,20 @@ var vlogApplyFuncs = map[byte]vlogApplyFunc{
 		// the last event's sequence, as OpAuditAppend's is.
 		return audit.ChainOn(logs).AppendToInstance(w, id.TenantID, entries)
 	},
+	protocol.VerifiableLogSubtypeAuditAppendOnce: func(logs *vlog.Chain, r storage.Reader, w vlog.Writer, tenantID string, body []byte) (uint64, error) {
+		id, attr, entry, err := protocol.DecodeVerifiableLogAuditAppendOnce(tenantID, body)
+		if err != nil {
+			return 0, err
+		}
+		if !vlog.IsAuditLog(id) {
+			return 0, &vlog.NotAuditLogError{ID: id}
+		}
+		// The marker check reads what this Update staged before r, so the
+		// same keyed event proposed twice applies once (go-qrdb#1783). The
+		// result is the event's sequence, 0 when it was already recorded.
+		seq, _, err := audit.ChainOn(logs).AppendOnceToInstance(r, w, id.TenantID, attr, entry)
+		return seq, err
+	},
 	protocol.VerifiableLogSubtypeCheckpoint: func(logs *vlog.Chain, r storage.Reader, w vlog.Writer, tenantID string, body []byte) (uint64, error) {
 		id, size, root, signed, err := protocol.DecodeVerifiableLogCheckpoint(tenantID, body)
 		if err != nil {

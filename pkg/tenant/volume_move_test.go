@@ -35,7 +35,7 @@ func (f *fakeMoveNodes) MoveReplicaNodes(_ context.Context, tenantID string) ([]
 func newMoveVolumeService(t *testing.T) *TenantService {
 	t.Helper()
 	svc, _ := newVolumeService(t)
-	if _, err := svc.CreateTenant(context.Background(), "vtenant", "Volume Tenant", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "vtenant", "Volume Tenant", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(volume): %v", err)
 	}
 	return svc
@@ -73,7 +73,7 @@ func (m *movingAllocator) FenceForDelete(ctx context.Context, tenantID string) e
 func TestDeleteTenant_RefusedWhileMoving(t *testing.T) {
 	ctx := context.Background()
 	svc, reg := newVolumeService(t)
-	if _, err := svc.CreateTenant(ctx, "vtenant", "Volume Tenant", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vtenant", "Volume Tenant", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(volume): %v", err)
 	}
 	wrapped := &movingAllocator{Allocator: svc.volumeAllocator, move: &volume.Move{TenantID: "vtenant"}}
@@ -136,7 +136,7 @@ func (r *racingAdmitAllocator) FenceForDelete(_ context.Context, tenantID string
 func TestDeleteTenant_RacingAdmitNeverDestroysMovingTenant(t *testing.T) {
 	ctx := context.Background()
 	svc, reg := newVolumeService(t)
-	if _, err := svc.CreateTenant(ctx, "vtenant", "Volume Tenant", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vtenant", "Volume Tenant", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(volume): %v", err)
 	}
 	racing := &racingAdmitAllocator{movingAllocator: movingAllocator{Allocator: svc.volumeAllocator}}
@@ -224,7 +224,7 @@ func TestAdmitTenantMove_PrefixTenantRefused(t *testing.T) {
 	svc, _ := newVolumeService(t)
 	src := &fakeMoveNodes{nodes: []string{"1"}}
 	svc.SetMoveReplicaNodeSource(src)
-	if _, err := svc.CreateTenant(context.Background(), "ptenant", "Prefix Tenant", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "ptenant", "Prefix Tenant", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix): %v", err)
 	}
 	_, err := svc.AdmitTenantMove(context.Background(), volume.MoveTenantRequest{TenantID: "ptenant", ToPool: "default"})
@@ -302,7 +302,7 @@ func TestAdmitTenantMove_VolumeTenantAdmitted(t *testing.T) {
 
 func TestAdmitTenantMove_RaftTenantAdmitted(t *testing.T) {
 	svc, _ := newRaftService(t)
-	if _, err := svc.CreateTenant(context.Background(), "rtenant", "Raft Tenant", IsolationRaft); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "rtenant", "Raft Tenant", IsolationRaft, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(raft): %v", err)
 	}
 	svc.SetMoveReplicaNodeSource(&fakeMoveNodes{nodes: []string{"7"}})

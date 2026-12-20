@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -64,6 +65,59 @@ func barrierDatabaseService(t *testing.T) *service.DatabaseService {
 // database's barrier under that passphrase: the database is unsealed after
 // create, a reseal refuses a wrong passphrase, and the one sent unseals it.
 // The response does not carry the passphrase.
+// The desktop binding seals and unseals a database's barrier: the same
+// action a browser takes through REST, so the view needs no desktop branch.
+func TestDatabaseBinding_SealThenUnseal(t *testing.T) {
+	const passphrase = "desktop-seal-passphrase-7c2e"
+	svc := barrierDatabaseService(t)
+	b := NewDatabaseBinding(testLogger(t), newTestConnectionBinding(t, newMockKVService(), newMockAdminService(),
+		embedded.WithDatabaseService(svc)))
+	if _, err := b.Create(&transport.CreateDatabaseRequest{
+		Name:    "vaulted",
+		Backend: "pebble",
+		DataDir: t.TempDir(),
+		Barrier: &transport.DatabaseBarrierConfig{Enabled: true, Mode: "passphrase", Secret: passphrase},
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if err := b.Seal("vaulted"); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	status, err := b.BarrierStatus("vaulted")
+	if err != nil {
+		t.Fatalf("BarrierStatus after Seal: %v", err)
+	}
+	if !status.Sealed {
+		t.Fatal("BarrierStatus after Seal: sealed = false, want true")
+	}
+
+	if err := b.Unseal("vaulted", "not-the-passphrase"); err == nil {
+		t.Fatal("a wrong passphrase unsealed the database")
+	}
+	if err := b.Unseal("vaulted", passphrase); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	status, err = b.BarrierStatus("vaulted")
+	if err != nil {
+		t.Fatalf("BarrierStatus after Unseal: %v", err)
+	}
+	if status.Sealed {
+		t.Fatal("BarrierStatus after Unseal: sealed = true, want false")
+	}
+}
+
+func TestDatabaseBinding_SealUnseal_NotConnected(t *testing.T) {
+	b := NewDatabaseBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
+	var nce *NotConnectedError
+	if err := b.Seal("db"); !errors.As(err, &nce) {
+		t.Fatalf("Seal not connected = %v, want *NotConnectedError", err)
+	}
+	if err := b.Unseal("db", "secret"); !errors.As(err, &nce) {
+		t.Fatalf("Unseal not connected = %v, want *NotConnectedError", err)
+	}
+}
+
 func TestDatabaseBinding_CreateWithBarrierInitialisesIt(t *testing.T) {
 	const passphrase = "desktop-wizard-passphrase-41f9"
 	svc := barrierDatabaseService(t)

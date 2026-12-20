@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -32,8 +33,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
 // authHTTPContext authenticates the mTLS peer of an incoming MCP HTTP request
@@ -103,11 +106,27 @@ func (s *Server) authHTTPContext(ctx context.Context, r *http.Request) context.C
 
 // withSOFactor binds the SO second factor the /mcp request presented. The
 // header is read only from a TLS connection, as REST reads it.
+//
+// A presented PIN is also destroyed when the HTTP request ends, as REST
+// defers its wipe where it binds the factor: mcp-go answers some messages --
+// a notification, an unparseable message, a duplicate request ID -- before
+// any hook or tool middleware of this server sees them, so nothing else would
+// wipe the PIN those carry (#2636).
 func withSOFactor(ctx context.Context, r *http.Request) context.Context {
 	if r == nil {
 		return ctx
 	}
-	return authmw.WithSOFactor(ctx, authmw.SOFactorFromHTTPRequest(r))
+	return authmw.WithSOFactor(ctx, requestSOFactor(r))
+}
+
+// requestSOFactor is the SO factor r presented, its PIN destroyed once r's
+// context ends (withSOFactor).
+func requestSOFactor(r *http.Request) authmw.SOFactor {
+	factor := authmw.SOFactorFromHTTPRequest(r)
+	if factor.PIN != nil {
+		context.AfterFunc(r.Context(), factor.Destroy)
+	}
+	return factor
 }
 
 // withHTTPRequestCredentials binds the request's transport-level credential
@@ -211,7 +230,17 @@ var anonymousAdmission = map[string]func(s *Server, req anonymousRequest, authEr
 // could not finish checking a credential: that caller is told to retry, not
 // handed the anonymous view of a server it may be entitled to see more of.
 func admitWhenUnauthenticated(_ *Server, _ anonymousRequest, authErr error) bool {
-	return authmw.HTTPStatus(authErr, http.StatusUnauthorized) == http.StatusUnauthorized
+	return !isReleaseGap(authErr) && authmw.HTTPStatus(authErr, http.StatusUnauthorized) == http.StatusUnauthorized
+}
+
+// isReleaseGap reports whether the auth chain refused a replica forward
+// because the forwarder runs a non-adjacent release (*release.GapError) or
+// names a forwarding wire version this node does not speak
+// (*clusterkeys.WireVersionError). Neither is a failed authentication.
+func isReleaseGap(err error) bool {
+	var gap *release.GapError
+	var wire *clusterkeys.WireVersionError
+	return errors.As(err, &gap) || errors.As(err, &wire)
 }
 
 // admitPublicToolCall admits a call to a declared public tool whatever the
@@ -234,7 +263,10 @@ type anonymousAdmittedKey struct{}
 // The per-tool gate still runs on every call, so an admitted request reaches
 // nothing but the public set.
 func (s *Server) admitAnonymous(r *http.Request, authErr error) (*http.Request, bool) {
-	if !s.toolPerms.HasPublic() || r.Method != http.MethodPost || r.Body == nil {
+	// A forward refused for a release gap or its wire version is refused
+	// outright, public tool or not: a cluster serves nothing across a gap
+	// or without a common forwarding wire version.
+	if isReleaseGap(authErr) || !s.toolPerms.HasPublic() || r.Method != http.MethodPost || r.Body == nil {
 		return nil, false
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxAnonymousRequestBodyBytes+1))
@@ -268,7 +300,28 @@ func (s *Server) admitAnonymous(r *http.Request, authErr error) (*http.Request, 
 // The body is REST's JSON error ({"error": <the refusal>}), so the client
 // learns why it was refused -- a suspended or disabled account, a revoked
 // certificate -- exactly as a REST caller does.
+//
+// A replica forward across a release gap (*release.GapError,
+// rolling-upgrades clause (3)) is answered 409 with the gap as the body,
+// as REST answers it: the assertion verified, so it is neither a failed
+// authentication nor something re-authorizing can cure. A replica forward
+// whose signed assertion names a forwarding wire version this node does not
+// speak, or none (*clusterkeys.WireVersionError, channel
+// replica-forwarding), is answered 426 Upgrade Required naming the channel
+// and both sides' versions, as REST answers it.
 func writeAuthenticationRefusal(w http.ResponseWriter, err error, bearerChallenge string) {
+	var gap *release.GapError
+	if errors.As(err, &gap) {
+		slog.Warn("mcp: forward refused across a release gap", "error", err)
+		authmw.WriteJSONError(w, http.StatusConflict, gap.Error())
+		return
+	}
+	var wire *clusterkeys.WireVersionError
+	if errors.As(err, &wire) {
+		slog.Warn("mcp: forward refused for its wire version", "error", err)
+		authmw.WriteJSONError(w, http.StatusUpgradeRequired, wire.Error())
+		return
+	}
 	status := authmw.HTTPStatus(err, http.StatusUnauthorized)
 	if status == http.StatusUnauthorized {
 		// Debug: a misconfigured client is diagnosable without log spam.
@@ -463,6 +516,29 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 	return s.authMW.AuthorizeTenantBarrierSealedOp(ctx, tenantID, perm)
 }
 
+// methodRuleGateMiddleware returns the tool-handler middleware NewServer
+// installs second, directly under errorCodeMiddleware, on every server. It
+// defers the wipe of the SO factor bound for the request before anything can
+// return, so a call refused here, or by any gate below it, never leaves the
+// sealed SO PIN live. It then refuses every call while the middleware the
+// server admits through carries a method rate-limit rule (methodRuleVerdict):
+// MCP would admit every call without charging the rule (#2632). On this
+// server's own mcp-go server refuseForMethodRule refuses such a call first;
+// this gate refuses it in the chain SealedWindowTools hands a host. It sits above the
+// awaiting-admin-credential gate, so a call that gate would answer with its
+// retryable unavailable gets the permanent refusal instead (#2636).
+func (s *Server) methodRuleGateMiddleware() mcpserver.ToolHandlerMiddleware {
+	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
+		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			defer authmw.WipeSOFactor(ctx)
+			if err := s.methodRuleVerdict(); err != nil {
+				return authzToolError(err), nil
+			}
+			return next(ctx, req)
+		}
+	}
+}
+
 // toolAuthzMiddleware returns an mcp-go tool-handler middleware that authorizes
 // every tool invocation against the caller's identity and the tool's required
 // permission BEFORE the tool handler runs. The permission is resolved from
@@ -473,6 +549,11 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
 		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			// The SO PIN bound for this request is wiped once the call is
+			// done, whether or not the tool was SO-gated, on every path out of
+			// this middleware. methodRuleGateMiddleware, outermost, wipes it
+			// too; destroying twice is harmless.
+			defer authmw.WipeSOFactor(ctx)
 			// The awaiting-admin-credential gate (go-qrdb#548 review item 3),
 			// positioned before this middleware in the chain, already
 			// decided this call needs no identity at all -- there is none to
@@ -480,9 +561,6 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 			if awaitingAdminCredentialAdmitted(ctx) {
 				return next(ctx, req)
 			}
-			// The SO PIN bound for this request is wiped once the call is
-			// done, whether or not the tool was SO-gated.
-			defer authmw.WipeSOFactor(ctx)
 			if s.authMW != nil {
 				if err := s.authMW.AuthorizeMCP(ctx, s.toolPerms, req.Params.Name); err != nil {
 					slog.Warn("mcp: tool call denied",
@@ -507,6 +585,43 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 			return next(ctx, req)
 		}
 	}
+}
+
+// refuseForMethodRule is the request hook of every server. On a server
+// refused for a method rate-limit rule (methodRuleVerdict) it refuses every
+// request before mcp-go branches on its type, so no handler -- a module's
+// resource or prompt included, which no tool middleware covers -- runs on a
+// server MCPServer hands an embedder (#2632). A tools/call is refused here
+// too, ahead of mcp-go's tool lookup, so a registered and an unregistered
+// tool name get the same refusal: the lookup would otherwise answer an
+// unknown name with "tool not found" before any tool middleware ran (#2636).
+//
+// The SO factor bound for a refused request is wiped here, at once. An
+// admitted request keeps it live for its handler -- a module's resource or
+// prompt may call SOGate.Enforce -- and has it wiped once dispatch is done,
+// by wipeSOFactorOnSuccess or wipeSOFactorOnError (#2636).
+func (s *Server) refuseForMethodRule(ctx context.Context, _ any, _ any) error {
+	if err := s.methodRuleVerdict(); err != nil {
+		authmw.WipeSOFactor(ctx)
+		return err
+	}
+	return nil
+}
+
+// wipeSOFactorOnSuccess is the success hook of every server: it wipes the SO
+// factor bound for a request once its handler has returned a result. Only
+// the tool middlewares wipe it themselves; a resource read or a prompt would
+// otherwise leave the sealed SO PIN openable (#2636).
+func wipeSOFactorOnSuccess(ctx context.Context, _ any, _ mcpgo.MCPMethod, _ any, _ any) {
+	authmw.WipeSOFactor(ctx)
+}
+
+// wipeSOFactorOnError is the error hook of every server: it wipes the SO
+// factor bound for a request mcp-go refused. A tools/call mcp-go refuses
+// before the tool middlewares run -- an unknown tool, unparseable arguments --
+// reaches no wipe of theirs (#2636).
+func wipeSOFactorOnError(ctx context.Context, _ any, _ mcpgo.MCPMethod, _ any, _ error) {
+	authmw.WipeSOFactor(ctx)
 }
 
 // visibleTools is the tools/list filter installed whenever authentication is
@@ -570,10 +685,44 @@ func (s *Server) registerPublicTools() error {
 			if s.mcpSrv.GetTool(name) == nil {
 				return &UnknownPublicToolError{Tool: name}
 			}
+			if err := refuseLegacyPublicConflict(m, name); err != nil {
+				return err
+			}
 			if err := s.toolPerms.RegisterPublic(name); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// legacyMCPToolPermissioner is the method set of the removed
+// apimodule.MCPToolPermissioner. A module written against it still
+// compiles, and its table is no longer a source of grants: a tool's
+// permission comes only from the descriptor of the method it is derived
+// from. The table is still read for one thing during the migration: a tool
+// it maps to a permission that reaches data was refused as public before
+// the table was removed, and it stays refused, so dropping the table never
+// opens a protected tool to anonymous calls.
+type legacyMCPToolPermissioner interface {
+	MCPToolPermissions() map[string]permission.Permission
+}
+
+// refuseLegacyPublicConflict refuses a tool module m declares public that
+// its legacy MCPToolPermissions table maps to a permission no public tool
+// may carry, with the *middleware.PublicMCPToolRefusedError the table's
+// grant would have drawn. The check runs on a scratch registry, so the
+// legacy permission is never granted on the server.
+func refuseLegacyPublicConflict(m apimodule.ServiceModule, tool string) error {
+	legacy, ok := m.(legacyMCPToolPermissioner)
+	if !ok {
+		return nil
+	}
+	perm, mapped := legacy.MCPToolPermissions()[tool]
+	if !mapped {
+		return nil
+	}
+	scratch := authmw.NewMCPToolRegistry()
+	scratch.Register(tool, perm)
+	return scratch.RegisterPublic(tool)
 }

@@ -57,7 +57,7 @@ func TestEntityKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := entityKey(tt.entityType, tt.id)
+			got := EntityKey(tt.entityType, tt.id)
 			if got != tt.want {
 				t.Fatalf("entityKey(%q, %q) = %q, want %q", tt.entityType, tt.id, got, tt.want)
 			}

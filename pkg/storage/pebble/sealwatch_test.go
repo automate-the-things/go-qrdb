@@ -138,6 +138,11 @@ func TestSealWatch_FlushUnderSealedBarrierReturnsSealedError(t *testing.T) {
 	}
 
 	// Pebble kept retrying the flush the whole time; one line was logged.
+	// The episode begins before its log line, so the Flush it woke may
+	// return while the line is still being written.
+	for deadline := time.Now().Add(30 * time.Second); logger.sealedErrors() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if n := logger.sealedErrors(); n != 1 {
 		t.Fatalf("logged %d sealed background errors; want 1 per episode", n)
 	}

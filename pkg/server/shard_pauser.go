@@ -27,6 +27,7 @@ import (
 
 	backendraft "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/shardstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -346,6 +347,22 @@ func (p *ShardPauser) beginStart() (done func(), err error) {
 		return nil, seal.ErrSealed
 	}
 	return p.gate.RUnlock, nil
+}
+
+// init hands lifecycle, which composes the admin service, the start gate of
+// a *ShardPauser through the server tree's internal shardstart seam, so an
+// admin shard start passes the same gate as the node's other shard starts
+// (refused with seal.ErrSealed once a pause has begun, holding a pause off
+// until done is called) without an exported start method on ShardPauser.
+// A nil *ShardPauser's gate admits every start, as it pauses nothing.
+func init() {
+	shardstart.Register(func(pauser any) (shardstart.Gate, bool) {
+		p, ok := pauser.(*ShardPauser)
+		if !ok {
+			return nil, false
+		}
+		return p.beginStart, true
+	})
 }
 
 // setSealed flips sealed once every admitted start has finished.

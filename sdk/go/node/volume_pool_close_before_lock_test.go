@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -148,7 +149,7 @@ func TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume(t *testing.T)
 	require.NoError(t, err)
 
 	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err, "CreateTenant(IsolationVolume) must succeed with volume entitlements")
 
 	hostSvc, err := n.tenantHosts.Services(ctx, "acme")

@@ -21,6 +21,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // TestBuildQuotaAccountant_FlushDriveIncrementAndDecrement exercises the Flush
@@ -31,7 +32,7 @@ func TestBuildQuotaAccountant_FlushDriveIncrementAndDecrement(t *testing.T) {
 	svc, _ := newReattachFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "qacct", "Quota Acct", tenant.IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "qacct", "Quota Acct", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -81,7 +82,7 @@ func TestBuildQuotaReconciler_RunOnceDrivesClosures(t *testing.T) {
 	svc, _ := newReattachFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "qrec", "Quota Rec", tenant.IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "qrec", "Quota Rec", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -122,7 +123,7 @@ func TestBuildQuotaReconciler_RunOnceWalksVolumeDataRoot(t *testing.T) {
 	svc, reg := newReattachFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "qvol", "Quota Volume", tenant.IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "qvol", "Quota Volume", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := reg.LocalTenantDataRoot(ctx, "qvol"); err != nil {

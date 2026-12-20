@@ -226,6 +226,11 @@ func (m *mockKVService) ExistsWithConsistency(ctx context.Context, key string, _
 }
 
 type mockAdminService struct {
+	// rag is what Capabilities reports as RAG.
+	rag bool
+	// activeFeatures is what Capabilities reports as active; nil is a server
+	// that predates the list.
+	activeFeatures []string
 	// addIdentity records the member identity the last AddMember received.
 	addIdentity     atomic.Value
 	healthResult    *service.HealthStatus
@@ -310,14 +315,17 @@ func (m *mockAdminService) Drain(_ context.Context) error {
 
 func (m *mockAdminService) Capabilities(_ context.Context) (*capabilities.Capabilities, error) {
 	return &capabilities.Capabilities{
-		WireVersion: capabilities.WireVersion,
-		KV:          true,
-		MVCC:        true,
-		Transaction: true,
-		Batch:       true,
-		Watch:       true,
-		Lease:       true,
-		Index:       true,
+		WireVersion:    capabilities.WireVersion,
+		KV:             true,
+		MVCC:           true,
+		Transaction:    true,
+		Batch:          true,
+		Watch:          true,
+		Lease:          true,
+		Index:          true,
+		Vector:         m.rag,
+		RAG:            m.rag,
+		ActiveFeatures: m.activeFeatures,
 	}, nil
 }
 

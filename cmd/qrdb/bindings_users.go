@@ -274,3 +274,62 @@ func (b *UserBinding) Unsuspend(id string) error {
 	b.logger.Debug("Unsuspend completed", "id", id)
 	return nil
 }
+
+// ActivatePending activates a pending account: only a pending account
+// activates, and one whose activation window has expired is refused.
+func (b *UserBinding) ActivatePending(id string) (*transport.User, error) {
+	b.logger.Debug("ActivatePending called", "id", id)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ActivatePending failed", "error", err)
+		return nil, err
+	}
+	uid, err := parseUserID(id)
+	if err != nil {
+		b.logger.Error("ActivatePending failed", "id", id, "error", err)
+		return nil, err
+	}
+	user, err := cl.Users().ActivatePending(context.Background(), uid)
+	if err != nil {
+		b.logger.Error("ActivatePending failed", "id", id, "error", err)
+		return nil, err
+	}
+	b.logger.Debug("ActivatePending completed", "id", id)
+	return user, nil
+}
+
+// GetByUsername looks a user up by username in tenantID; an empty tenantID
+// is the caller's tenant.
+func (b *UserBinding) GetByUsername(tenantID, username string) (*transport.User, error) {
+	b.logger.Debug("GetByUsername called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("GetByUsername failed", "error", err)
+		return nil, err
+	}
+	user, err := cl.Users().GetUserByUsername(context.Background(), tenantID, username)
+	if err != nil {
+		b.logger.Error("GetByUsername failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("GetByUsername completed", "id", user.ID)
+	return user, nil
+}
+
+// GetByEmail looks a user up by email login key in tenantID; an empty
+// tenantID is the caller's tenant.
+func (b *UserBinding) GetByEmail(tenantID, email string) (*transport.User, error) {
+	b.logger.Debug("GetByEmail called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("GetByEmail failed", "error", err)
+		return nil, err
+	}
+	user, err := cl.Users().GetUserByEmail(context.Background(), tenantID, email)
+	if err != nil {
+		b.logger.Error("GetByEmail failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("GetByEmail completed", "id", user.ID)
+	return user, nil
+}

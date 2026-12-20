@@ -117,7 +117,7 @@ func TestStoreResolver_PrefixTenantUsesSharedStore(t *testing.T) {
 	shared, svc, _, resolver := newResolverFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix): %v", err)
 	}
 
@@ -167,7 +167,7 @@ func TestStoreResolver_BarrierTenantUsesOwnBarrier(t *testing.T) {
 	shared, svc, reg, resolver := newResolverFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "secure", "Secure", IsolationBarrier); err != nil {
+	if _, err := svc.CreateTenant(ctx, "secure", "Secure", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(barrier): %v", err)
 	}
 	// Self-managed is the default: the barrier comes up sealed. Initialize it
@@ -221,7 +221,7 @@ func TestStoreResolver_ReusedIDResolvesItsNewBarrier(t *testing.T) {
 	ctx := context.Background()
 	create := func() *seal.TenantBarrier {
 		t.Helper()
-		_, err := svc.CreateTenant(ctx, "secure", "Secure", IsolationBarrier)
+		_, err := svc.CreateTenant(ctx, "secure", "Secure", IsolationBarrier, testFirstAdmin())
 		require.NoError(t, err)
 		require.NoError(t, reg.InitializeTenant(ctx, "secure", seal.Credentials{}))
 		tb, err := reg.GetTenant("secure")
@@ -261,7 +261,7 @@ func TestStoreResolver_TwoBarrierTenantsAreIsolated(t *testing.T) {
 	ctx := context.Background()
 
 	for _, id := range []string{"tenant-a", "tenant-b"} {
-		if _, err := svc.CreateTenant(ctx, id, id, IsolationBarrier); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, id, IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		// Self-managed default: initialize the barrier (tenant-admin step).
@@ -303,7 +303,7 @@ func TestStoreResolver_SealedBarrierTenantFailsClosed(t *testing.T) {
 	_, svc, reg, resolver := newResolverFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "vault", "Vault", IsolationBarrier); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vault", "Vault", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(barrier): %v", err)
 	}
 	// Self-managed default: initialize the barrier so it is unsealed before the
@@ -359,7 +359,7 @@ func TestStoreResolver_VolumeTenantRoutesThroughBarrier(t *testing.T) {
 	// while the system barrier is sealed; this test is about the tenant's
 	// own barrier sealing IAM, not the system barrier's state.
 
-	if _, err := svc.CreateTenant(ctx, "vault-vol", "Volume", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vault-vol", "Volume", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(volume): %v", err)
 	}
 
@@ -417,7 +417,7 @@ func TestStoreResolver_RaftTenantRoutesThroughBarrier(t *testing.T) {
 	// while the system barrier is sealed; this test is about the tenant's
 	// own barrier sealing IAM, not the system barrier's state.
 
-	if _, err := svc.CreateTenant(ctx, "vault-raft", "Raft", IsolationRaft); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vault-raft", "Raft", IsolationRaft, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(raft): %v", err)
 	}
 
@@ -509,7 +509,7 @@ func TestStoreResolver_AdjacentTenantIDsDoNotCollide(t *testing.T) {
 	ctx := context.Background()
 
 	for _, id := range []string{"acme", "acme2"} {
-		if _, err := svc.CreateTenant(ctx, id, id, IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, id, IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
@@ -580,7 +580,7 @@ func TestStoreResolver_IdentityIsTenantWideNotPerDatabase(t *testing.T) {
 	_, svc, _, resolver := newResolverFixture(t)
 	base := context.Background()
 
-	if _, err := svc.CreateTenant(base, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(base, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -794,7 +794,7 @@ func TestStoreResolver_WithoutRegistry(t *testing.T) {
 
 	// A dedicated-isolation tenant has no barrier to route through here, so
 	// it fails CLOSED rather than being served from the shared store.
-	if _, cerr := svc.CreateTenant(ctx, "vault", "Vault", IsolationBarrier); cerr != nil {
+	if _, cerr := svc.CreateTenant(ctx, "vault", "Vault", IsolationBarrier, testFirstAdmin()); cerr != nil {
 		t.Fatalf("CreateTenant(barrier): %v", cerr)
 	}
 	if _, rerr := resolver.Resolve(ctx, "vault"); !errors.Is(rerr, ErrTenantSealed) {

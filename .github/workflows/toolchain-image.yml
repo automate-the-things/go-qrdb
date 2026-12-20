@@ -1,4 +1,12 @@
-# toolchain-image: v1 (ci-template v1.77, 2026-12-02, owner order 21:45Z via
+# toolchain-image: v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
+# 12:40Z): every publish run on main calls failure-issue.yml v1 from the new
+# `failure-issue` job: a failed publish opens or updates the workflow's ONE
+# issue, labelled `main-fix` and `task:ready`, on the milestone "Dev
+# complete", and the next green publish closes it. The issue job is not a
+# required check. The concurrency group is the event and the sha (it was the
+# ref): a push to main is never cancelled, not even while pending behind
+# another push's run.
+# v1 (ci-template v1.77, 2026-12-02, owner order 21:45Z via
 # the Tenant Agent). Copy to .github/workflows/toolchain-image.yml beside
 # ci.yml v1.77 and scripts/ci-image-cache.sh v5.
 #
@@ -29,7 +37,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -62,6 +70,31 @@ jobs:
             done )
           scripts/ci-image-cache.sh publish MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
 
+      # CUSTOMIZE (go-qrdb): the BuildKit cache of the devcontainer's
+      # tree-independent stages, modules and base, which ci.yml's
+      # docker-build reads on every event (scripts/ci-base-cache.sh). Keyed
+      # on those stages' own inputs; nothing is pushed when ghcr.io holds the
+      # tag already.
+      - name: Publish the base stages' build cache when ghcr.io lacks its hash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_INDEX_SUM=$(make -s apk-index-sum)
+          export APK_INDEX_SUM
+          scripts/ci-base-cache.sh publish MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+  # v2 (ci-template v1.81): the workflow's ONE failure issue, opened or
+  # updated by a failed publish on main and closed by a green one.
+  failure-issue:
+    name: Failure issue
+    needs: [publish]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}

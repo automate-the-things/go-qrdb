@@ -52,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/rowlock"
@@ -322,6 +323,9 @@ var dataPlaneRules = []rule{
 	// A seal-disabled node's barrier is protection none: a verb that would
 	// change it is refused for the node's configuration, not retried.
 	as(&service.SealDisabledError{}, FailedPrecondition),
+	// A tenant without a dedicated barrier keeps no credential store: a
+	// state of the tenant, not a missing node capability (go-qrdb#2081).
+	as(&service.NoTenantCredentialStoreError{}, FailedPrecondition),
 	// A request the protocol cannot encode was never proposed (go-qrdb#52).
 	as(&service.EncodeRequestError{}, InvalidArgument),
 	// A guard that could not be built or applied to a command -- a compare
@@ -428,6 +432,7 @@ var vlogRules = []rule{
 	// A kv key or delete range inside the verifiable log's reserved
 	// keyspace: only the log service reads or writes it.
 	as(&service.ReservedKeyError{}, InvalidArgument),
+	as(&service.SQLiteKeyError{}, InvalidArgument),
 	as(&vlog.CheckpointRootMismatchError{}, FailedPrecondition),
 	as(&vlog.InvalidSigningKeyError{}, FailedPrecondition),
 	// Another rotation applied first: the caller retries against the new key.
@@ -521,6 +526,11 @@ var restoreRules = []rule{
 	as(&service.CompactRevisionFutureError{}, InvalidArgument),
 	as(&service.RestoreNilRequestError{}, InvalidArgument),
 	as(&service.RestoreRevisionInvalidError{}, InvalidArgument),
+	// A MovePrefix that is not a well-formed move (empty or overlapping
+	// prefixes, a negative count, an op or compare outside both), and one
+	// served by a wrapper whose inner servicer cannot move a prefix.
+	as(&service.PrefixMoveInvalidError{}, InvalidArgument),
+	as(&service.PrefixMoveUnsupportedError{}, Unimplemented),
 	as(&service.RestoreRevisionFutureError{}, InvalidArgument),
 	as(&service.RestoreScopeEmptyError{}, InvalidArgument),
 	as(&service.RestoreScopeAmbiguousError{}, InvalidArgument),
@@ -544,11 +554,24 @@ var databaseRules = []rule{
 	// rather than serve the tenant from the shared store.
 	as(&service.IsolationBackendUnavailableError{}, Unavailable),
 	as(&database.AlreadyExistsError{}, AlreadyExists),
+	// The object-storage namespace is claimed by another database: the
+	// bucket is taken, as a name is; retried once the holder is dropped.
+	as(&database.NamespaceClaimedError{}, AlreadyExists),
+	// No namespace to claim: the node has no namespacer wired, or the
+	// settings name none. Not retryable as sent.
+	as(&database.NamespaceClaimUnknownError{}, FailedPrecondition),
 	as(&database.NotFoundError{}, NotFound),
 	as(&database.AmbiguousNameError{}, FailedPrecondition),
 	as(&database.InvalidNameError{}, InvalidArgument),
 	as(&database.ReservedNameError{}, InvalidArgument),
 	as(&database.InvalidBackendError{}, InvalidArgument),
+	// An object-storage database asked of a seal-enabled node: this node's
+	// configuration refuses the backend for as long as it is seal-enabled,
+	// which the caller cannot change -- not a fault of the server.
+	as(&database.SealedNodeBackendError{}, FailedPrecondition),
+	// A database on a single-writer backend (objstore) that this node is not
+	// the writer for: a deployment precondition, not a server fault.
+	as(&database.SingleWriterBackendError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as
@@ -556,6 +579,14 @@ var databaseRules = []rule{
 	// caller can restore.
 	as(&database.SharedStoreBarrierUnsupportedError{}, Unprocessable),
 	as(&database.BarrierOffDataPathError{}, Unprocessable),
+	// A backend the tenant's isolation cannot hold (OD-7: an objstore or
+	// file backend names its data outside a volume- or raft-isolated
+	// tenant's root): the request's choice against the tenant's
+	// configuration, refused on its content, not a fault.
+	as(&database.BackendIsolationConflictError{}, Unprocessable),
+	// A backend "objstore" database on a node with no object storage
+	// opener: the node's configuration, not the request, must change.
+	as(&database.ObjstoreOpenerRequiredError{}, FailedPrecondition),
 	as(&database.InvalidConcurrencyError{}, InvalidArgument),
 	// A database configuration that fails validation is the caller's error,
 	// not the server's: each of these used to reach REST as a 500.
@@ -688,6 +719,17 @@ var placementRules = []rule{
 	// uses: the request is well formed and conflicts with the node's release,
 	// which the operator resolves by upgrading it (go-qrdb#482).
 	as(&featuregate.UnsupportedReplicaError{}, FailedPrecondition),
+	// A system-shard candidate with no live advertisement: the operator enrols the node first.
+	as(&featuregate.UnannouncedCandidateError{}, FailedPrecondition),
+	// A withdrawal of a feature whose activation committed: the decision is
+	// the point past which rollback is refused, not a request to retry.
+	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
+	// A withdrawal naming a feature this node's binary does not gate.
+	as(&featuregate.UnknownFeatureError{}, InvalidArgument),
+	// A peer runs a release that is not adjacent to this node's (SPEC row
+	// rolling-upgrades): the request is well formed and the operator
+	// resolves it by running an adjacent release.
+	as(&release.GapError{}, FailedPrecondition),
 	// A promote names a replica that is not a committed observer: absent,
 	// already a voter, or a witness.
 	as(&service.MemberNotObserverError{}, FailedPrecondition),
@@ -879,6 +921,7 @@ var clusterJoinTokenRules = []rule{
 	as(&service.ClusterJoinTokenNotConfiguredError{}, Unimplemented),
 	as(&service.MemberPromotionUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateHashesUnsupportedError{}, Unimplemented),
+	as(&service.FeatureWithdrawUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateReadUnsupportedError{}, Unimplemented),
 	as(&service.StateMachineHashUnsupportedError{}, Unimplemented),
@@ -973,6 +1016,7 @@ var identityRules = []rule{
 	// RoleNotFoundError, so it must precede that row.
 	as(&role.ReferenceError{}, InvalidArgument),
 	as(&role.NotAssignableError{}, InvalidArgument),
+	as(&role.TenantAgentScopeError{}, InvalidArgument),
 	// The role exists but its delete has begun: it can no longer be granted.
 	as(&role.RoleDeletingError{}, InvalidArgument),
 	// A role-assignment write named a role and the node has no role service
@@ -986,11 +1030,16 @@ var identityRules = []rule{
 	as(&role.RoleNotFoundError{}, NotFound),
 	as(&role.RoleNameExistsError{}, AlreadyExists),
 	as(&role.RoleIDExistsError{}, AlreadyExists),
+	// A built-in name held by a role with another id: the tenant is not in
+	// a state the reconcile can converge until an operator renames or
+	// deletes that role.
+	as(&role.BuiltInRoleIDConflictError{}, FailedPrecondition),
 	// Reserved whether or not anything holds it: malformed, not a collision.
 	as(&role.ReservedRoleNameError{}, InvalidArgument),
 	as(&role.SystemRoleImmutableError{}, PermissionDenied),
 	// A grantor may grant only permissions it holds (go-qrdb#1278).
 	as(&role.GrantExceedsHolderError{}, PermissionDenied),
+	as(&role.TenantAgentBuiltInRoleError{}, PermissionDenied),
 	as(&role.ValidationError{}, InvalidArgument),
 	// IAM groups map like their role equivalents.
 	as(&group.GroupNotFoundError{}, NotFound),
@@ -1155,6 +1204,11 @@ var onboardingRules = []rule{
 	as(&service.InvitationFieldError{}, InvalidArgument),
 	as(&service.InvitationKeyInUseError{}, AlreadyExists),
 	as(&service.InvitationAccountActiveError{}, FailedPrecondition),
+	// Self-registration (SPEC row registration-policy). A closed tenant
+	// (unknown, inactive or invite_only) is one indistinguishable denial;
+	// a RegistrationGate denial is a denial too.
+	is(service.ErrRegistrationClosed, PermissionDenied),
+	as(&service.RegistrationDeniedError{}, PermissionDenied),
 }
 
 // tenantRules are the tenant-lifecycle conditions.
@@ -1189,6 +1243,8 @@ var tenantRules = []rule{
 	is(tenant.ErrSystemTenantMustBePrefix, InvalidArgument),
 	is(tenant.ErrNilQuotas, InvalidArgument),
 	is(tenant.ErrNilEntitlements, InvalidArgument),
+	is(tenant.ErrInvalidRegistrationMode, InvalidArgument),
+	is(tenant.ErrSystemTenantRegistrationOpen, InvalidArgument),
 	as(&tenant.InvalidStrategyError{}, InvalidArgument),
 	as(&tenant.InitStatementRequiredError{}, InvalidArgument),
 	// A signed init's statement reference that was never begun, was spent or
@@ -1213,6 +1269,9 @@ var tenantRules = []rule{
 	// has acknowledged its cleanup, so the create is retried after the
 	// delay the error names.
 	as(&tenant.TenantUndoPendingError{}, Unavailable),
+	// A delete whose tenant_deleted another pass is still delivering:
+	// retryable, the re-issued delete finishes the delivery.
+	as(&tenant.TenantDeletedAuditPendingError{}, Unavailable),
 	// Satisfiable by dropping the databases the error names.
 	as(&tenant.TenantHasDatabasesError{}, FailedPrecondition),
 	is(tenant.ErrTenantHasData, FailedPrecondition),
@@ -1230,6 +1289,20 @@ var tenantRules = []rule{
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
 	is(credentials.ErrCredentialNotFound, NotFound),
+	// A soft-deleted credential exists and keeps its versions; reads are
+	// refused until it is undeleted or stored again.
+	is(credentials.ErrCredentialDeleted, FailedPrecondition),
+	// A destroyed version's data is gone for good, like an expired one.
+	is(credentials.ErrVersionDestroyed, NotFound),
+	is(credentials.ErrInvalidMetadata, InvalidArgument),
+	is(credentials.ErrStrategyNotSupported, Unimplemented),
+	// A lifecycle mutation waits for the credential-sealed-values gate; it
+	// succeeds once every cluster member reads lifecycle records.
+	is(credentials.ErrLifecycleInactive, FailedPrecondition),
+	// The configured key-wrap strategy does not match the stored data key.
+	is(credentials.ErrKeyWrapStrategyMismatch, FailedPrecondition),
+	is(credentials.ErrDataKeyMissing, DataLoss),
+	is(credentials.ErrSealedValueCorrupt, DataLoss),
 	// Expired and never-existed are one documented answer: the version the
 	// caller named is not there.
 	is(credentials.ErrVersionNotFound, NotFound),

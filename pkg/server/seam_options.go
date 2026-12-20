@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -52,7 +53,10 @@ type seamOptions struct {
 	dekProvider             dek.Provider
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
+	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	nodeAttributeSource     placementpolicy.NodeAttributeSource
+	nodeAdmission           placementpolicy.NodeAdmission
 	webTransportPath        string
 	webTransportHandler     rest.WebTransportHandler
 	// webTransportSet records that WithWebTransportHandler was supplied, so
@@ -115,6 +119,15 @@ func WithInvitationRedeemLimiter(l ratelimit.Limiter) ServerOption {
 	return func(o *serverOptions) { o.invitationRedeemLimiter = l }
 }
 
+// WithRegistrationGate installs the composer's RegistrationGate, which the
+// public Register verb consults before it creates an account: it can deny
+// the request or make the account pending (email verification, CAPTCHA,
+// billing), but cannot open a tenant whose registration mode is
+// invite_only. Nil admits every request an open tenant allows.
+func WithRegistrationGate(g service.RegistrationGate) ServerOption {
+	return func(o *serverOptions) { o.registrationGate = g }
+}
+
 // WithWebTransportHandler serves WebTransport sessions
 // (draft-ietf-webtrans-http3-16) on path of the REST HTTP/3 listener, handing
 // each to h after the REST authentication and tenant-binding chain has
@@ -134,4 +147,39 @@ func WithWebTransportHandler(path string, h rest.WebTransportHandler) ServerOpti
 // bucket. The limiter's owner closes it.
 func WithHolderActLimiter(l ratelimit.Limiter) ServerOption {
 	return func(o *serverOptions) { o.holderActLimiter = l }
+}
+
+// WithNodeAttributeSource installs the composer's source of attested node
+// attributes (go-xkms), which a tenant's selector placement policy matches
+// and its spread keys name (row serving-set-placement). Nil -- the default --
+// is no source: every node is refused for a tenant whose policy has a
+// selector.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) ServerOption {
+	return func(o *serverOptions) { o.nodeAttributeSource = src }
+}
+
+// WithNodeAdmission installs the composer's per-tenant node appraisal
+// (go-xkms). When set it answers for every tenant group; a tenant whose
+// policy requires attestation is served by no node without it. Nil -- the
+// default -- appraises nothing.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAdmission(a placementpolicy.NodeAdmission) ServerOption {
+	return func(o *serverOptions) { o.nodeAdmission = a }
+}
+
+// PlacementEvaluator returns the evaluator every placement path asks whether
+// a node may serve a tenant, over policies -- each verified against trust
+// before it is used -- and the WithNodeAttributeSource and WithNodeAdmission
+// seams these options carry.
+func (c CryptoOptions) PlacementEvaluator(policies placementpolicy.PolicySource, trust placementpolicy.TrustSource) *placementpolicy.Evaluator {
+	return placementpolicy.NewEvaluator(policies, trust, c.NodeAttributeSource, c.NodeAdmission)
 }

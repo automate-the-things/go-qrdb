@@ -16,6 +16,7 @@ package grpc
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"google.golang.org/grpc"
@@ -216,13 +217,45 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 			MaxTsMetrics:          req.Quotas.MaxTSMetrics,
 			SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
 			MaxDedicatedWalGroups: req.Quotas.MaxDedicatedWALGroups,
+			MaxSqliteDatabases:    req.Quotas.MaxSQLiteDatabases,
 		},
 	})
 	if err != nil {
 		return nil, mapGRPCError("UpdateTenantQuotas", err)
 	}
 
-	return &transport.UpdateTenantQuotasResponse{Tenant: tenantconv.ToTenantInfo(resp)}, nil
+	info := tenantconv.ToTenantInfo(resp)
+	if err := sqliteQuotaApplied(req.Quotas, info.Quotas); err != nil {
+		return nil, err
+	}
+	return &transport.UpdateTenantQuotasResponse{Tenant: info}, nil
+}
+
+// sqliteQuotaApplied refuses a quota update whose max_sqlite_databases the
+// server did not store. A server without the sqlite-vfs row drops the field
+// as unknown and answers the tenant without it, so its reply is the only
+// capability signal: the update succeeding is not.
+func sqliteQuotaApplied(want transport.TenantQuotas, got *transport.TenantQuotas) error {
+	if want.MaxSQLiteDatabases == 0 || (got != nil && got.MaxSQLiteDatabases == want.MaxSQLiteDatabases) {
+		return nil
+	}
+	return &transport.CapabilityUnsupportedError{
+		Message: "server ignored max_sqlite_databases " + strconv.FormatInt(want.MaxSQLiteDatabases, 10) +
+			": it has no sqlite-vfs quota, and the rest of the update may have applied; upgrade the server",
+	}
+}
+
+// sqliteEntitlementApplied refuses an entitlement update whose
+// allow_sqlite_vfs grant the server did not store, for the reason
+// sqliteQuotaApplied gives.
+func sqliteEntitlementApplied(want transport.TenantEntitlements, got *transport.TenantEntitlements) error {
+	if !want.AllowSQLiteVFS || (got != nil && got.AllowSQLiteVFS) {
+		return nil
+	}
+	return &transport.CapabilityUnsupportedError{
+		Message: "server ignored allow_sqlite_vfs: it has no sqlite-vfs entitlement, " +
+			"and the rest of the update may have applied; upgrade the server",
+	}
 }
 
 // UpdateTenantEntitlements sets the feature entitlements for a tenant via the
@@ -244,6 +277,7 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 			AllowSystemManagedBarrier: req.Entitlements.AllowSystemManagedBarrier,
 			AllowedBarrierModes:       req.Entitlements.AllowedBarrierModes,
 			AllowDedicatedWal:         req.Entitlements.AllowDedicatedWAL,
+			AllowSqliteVfs:            req.Entitlements.AllowSQLiteVFS,
 			AllowedVolumePools:        req.Entitlements.AllowedVolumePools,
 		},
 	})
@@ -251,7 +285,38 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 		return nil, mapGRPCError("UpdateTenantEntitlements", err)
 	}
 
-	return &transport.UpdateTenantEntitlementsResponse{Tenant: tenantconv.ToTenantInfo(resp)}, nil
+	info := tenantconv.ToTenantInfo(resp)
+	if err := sqliteEntitlementApplied(req.Entitlements, info.Entitlements); err != nil {
+		return nil, err
+	}
+	return &transport.UpdateTenantEntitlementsResponse{Tenant: info}, nil
+}
+
+// SetTenantRegistration sets a tenant's account registration mode.
+func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
+	}
+	resp, err := t.client.TenantSetRegistration(ctx, &pb.TenantSetRegistrationRequest{Id: req.TenantID, Mode: req.Mode})
+	if err != nil {
+		return nil, mapGRPCError("SetTenantRegistration", err)
+	}
+	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
+// GetTenantRegistration reads a tenant's account registration mode.
+func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := t.client.TenantGetRegistration(ctx, &pb.TenantGetRegistrationRequest{Id: tenantID})
+	if err != nil {
+		return nil, mapGRPCError("GetTenantRegistration", err)
+	}
+	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -420,6 +485,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		ClusterSeal:     sealconv.FromProto(resp.GetClusterSeal()),
 		KeyFingerprint:  resp.GetKeyFingerprint(),
 		Nodes:           holderconv.TenantBarrierNodesFromPB(resp.GetNodes()),
+		KeyProvider:     holderconv.TenantBarrierKeyProviderFromPB(resp.GetKeyProvider()),
 	}, nil
 }
 

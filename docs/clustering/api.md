@@ -32,6 +32,7 @@ and refuses in standalone with `requires mode: raft`.
 | Shard state | `GET /admin/shards/{id}/state` | `GetShardState` | `admin.GetShardState` | `qrdb_shard_state` | `GetShardState` | `admin:shard_state` |
 | Topology | `GET /admin/topology` | `GetTopology` | `admin.GetTopology` | `qrdb_topology` | `GetTopology` | `admin:topology` |
 | Replica state hashes | `GET /admin/state-hashes` | `GetStateHashes` | `admin.GetStateHashes` | `qrdb_state_hashes` | `StateHashes` | `admin:state_hash` |
+| Withdraw a cluster feature | `POST /admin/features/withdraw` | `WithdrawFeature` | `admin.WithdrawFeature` | `qrdb_feature_withdraw` | `WithdrawFeature` | `admin:feature_withdraw` |
 | Replica states (applied index + state-machine hash) | `GET /admin/replica-states` | `GetReplicaStates` | `admin.GetReplicaStates` | `qrdb_replica_states` | `ReplicaStates` | `admin:replica_state` |
 | Node-keyspace compaction policy | `GET /admin/node-compaction` | `GetNodeCompaction` | `admin.GetNodeCompaction` | `qrdb_node_compaction` | `NodeCompaction` | `admin:node_compaction` |
 | Set node-keyspace compaction policy | `PUT /admin/node-compaction` | `SetNodeCompaction` | `admin.SetNodeCompaction` | `qrdb_update_node_compaction` | `SetNodeCompaction` | `admin:node_compaction` |
@@ -119,7 +120,7 @@ admission-vs-signing split: `ApproveJoinRequest` only records a decision,
 and never itself calls the cluster CA.
 
 **Drain, snapshot, add/remove member, leadership transfer, start/stop shard, shard state,
-topology, replica state hashes, replica states and the node-keyspace compaction policy are system-tenant only** (cross-scope), as is every `rebalance:*`
+topology, replica state hashes, replica states, the node-keyspace compaction policy and cluster feature withdrawal are system-tenant only** (cross-scope), as is every `rebalance:*`
 route: they act on, or describe, shards every tenant shares, and name no
 tenant. A tenant's Admin or SO -- whose built-in roles carry several of these
 grants -- is refused with `403` / `PermissionDenied` on every transport.
@@ -254,6 +255,67 @@ same way the system host's are. The read never starts a tenant's host: a
 tenant whose host is not running on this node has no entries. A digest and a
 record count disclose no record content, which is why a cross-scope read may
 carry them for every tenant.
+
+## Cluster feature withdrawal
+
+The operator's rollback of a cluster feature activation that has not
+committed. In a mixed-release cluster the gate activates a feature only once
+every system-shard member's binary supports it; while one member will not
+upgrade, the round waits. Withdrawing the feature records its decision as
+`withdrawn`, so it never turns on, every member drops its `prepared` ledger
+entry, and the cluster can roll back to a release without the feature. The
+answering node's system-shard replica withdraws on its own behalf through its
+feature gate (`featuregate.Gate.Withdraw`); the decision record's states, and
+the withdrawal's automatic clear once every member that withdrew has left the
+system shard, are in
+[rolling-upgrades/engineering.md](../rolling-upgrades/engineering.md).
+The CLI is `qrdb cluster features withdraw <feature>`; see
+[cli.md](cli.md#withdrawing-a-cluster-feature-qrdb-cluster-features-withdraw).
+
+Server-side it is `service.FeatureWithdrawer`, a capability interface
+separate from `AdminServicer` for the reason `MemberPromoter` is one; the
+transports type-assert for it. Client-side it is `transport.FeatureWithdrawer`,
+implemented by all six SDK transports, and `ClusterClient.WithdrawFeature`
+(`client.Cluster().WithdrawFeature(ctx, feature)`) calls it.
+
+| Transport | Binding |
+|---|---|
+| REST | `POST /admin/features/withdraw`, body `{"feature": "<feature>"}` |
+| gRPC | `QRDBService.WithdrawFeature(WithdrawFeatureRequest{string feature})` |
+| Unix | served by the same `qrdbServiceServer` gRPC implementation the TCP gRPC listener uses |
+| QUIC | `admin.WithdrawFeature`, the gRPC request and response messages as its payload |
+| MCP | the `qrdb_feature_withdraw` tool, required `feature` string argument |
+| Embedded | `WithdrawFeature(ctx, feature)`, a direct in-process call |
+
+Response (`WithdrawFeatureResponse`), the feature's decision record after the
+withdrawal:
+
+```json
+{ "node_id": "node3", "feature": "upgrade-probe",
+  "decision": "withdrawn", "withdrawn_by": [3] }
+```
+
+| Field | Meaning |
+|---|---|
+| `node_id` | the answering node's host ID |
+| `feature` | the withdrawn feature |
+| `decision` | the decision record's state: `withdrawn` |
+| `withdrawn_by` | the system-shard replicas that withdrew the feature, in the order they did; it names the answering node's replica |
+
+A repeat withdrawal through the same node changes nothing and answers the same
+record; one through another member adds its replica to `withdrawn_by`.
+
+| Refusal | REST | gRPC / QUIC | Reason | SDK error |
+|---|---|---|---|---|
+| The feature's activation committed: an activation is permanent | `409` | `FAILED_PRECONDITION` | `FEATURE_WITHDRAW_ACTIVATED` | `*featuregate.WithdrawActivatedError` |
+| The answering node's binary does not gate the feature (an N member asked for an N+1 feature, or no such feature) | `400` | `INVALID_ARGUMENT` | `FEATURE_UNKNOWN` | `*featuregate.UnknownFeatureError` |
+| The node runs no feature gate (standalone), or its admin service lacks the capability; the SDK reports a client transport without `WithdrawFeature` with the same type | `501` | `UNIMPLEMENTED` | -- | `*transport.CapabilityUnsupportedError` |
+| A caller bound to any tenant but `system` | `403` | `PERMISSION_DENIED` | -- | -- |
+
+Both typed refusals carry the feature in the refusal metadata (`feature`), and
+`ClusterClient.WithdrawFeature` rebuilds `*featuregate.WithdrawActivatedError`
+and `*featuregate.UnknownFeatureError` from them on every transport, so a
+caller matches them with `errors.As`.
 
 ## Replica states
 
@@ -492,8 +554,10 @@ member-side CSR approval path (`req.Token == ""`; see
 three require permission `cluster:join_token` (`ScopeCross`,
 platform-only) — the identical whole-cluster admission decision minting a
 join token already requires. Available whenever an admin service is
-configured; reports `501` when member-side CSR join itself is not
-configured on this node, exactly as the join-token verb above does.
+configured. When member-side CSR join is not configured on this node
+the list is empty (`200`, `{"requests": []}`): such a node holds no join
+requests. Approve and reject report `501` then, exactly as the join-token
+verb above does.
 
 | Request | Response |
 |---|---|
@@ -502,7 +566,7 @@ configured on this node, exactly as the join-token verb above does.
 | `POST .../reject` `{"id", "reason"}` | `200` → `{"status":"ok"}` — a terminal refusal |
 | `node_id` already admitted or reserved | `409` — `*clusterenroll.ExistingMemberError`, the identical refusal `join-token mint` reports for the same condition |
 | `id` absent, expired, or already decided | `404` — `*clusterenroll.PendingJoinRequestNotFoundError` |
-| member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
+| approve or reject with member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
 
 Implemented on all six transports (`transport.JoinRequestReviewer`,
 consumed by the `qrdb admin join-request` CLI — see [cli.md](cli.md)):

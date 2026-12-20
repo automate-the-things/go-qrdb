@@ -61,3 +61,63 @@ describe('WailsClient seal', () => {
         await expect(new WailsClient().seal.seal('wrong')).rejects.toThrow('pin: invalid PIN');
     });
 });
+
+describe('WailsClient recovery keys', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('passes threshold, policy and SO PIN to GenerateRecoveryKeys and camel-cases the result', async () => {
+        const gen = vi.fn<BindingFn>(async () => ({ threshold: 2, total: 3, share_count: 3 }));
+        installSealBinding({ GenerateRecoveryKeys: gen });
+
+        const res = await new WailsClient().seal.generateRecoveryKeys({ threshold: 2, policy: 'designated', soPin: 'SO123' });
+        expect(gen).toHaveBeenCalledWith(2, 'designated', 'SO123');
+        expect(res).toEqual({ threshold: 2, total: 3, shareCount: 3 });
+    });
+
+    it('passes empty strings for an omitted policy and PIN', async () => {
+        const gen = vi.fn<BindingFn>(async () => ({ threshold: 2, total: 2, share_count: 2 }));
+        installSealBinding({ GenerateRecoveryKeys: gen });
+
+        await new WailsClient().seal.generateRecoveryKeys({ threshold: 2 });
+        expect(gen).toHaveBeenCalledWith(2, '', '');
+    });
+
+    it('propagates a refusal from GenerateRecoveryKeys', async () => {
+        installSealBinding({
+            GenerateRecoveryKeys: vi.fn<BindingFn>(async () => {
+                throw new Error('pin: invalid PIN');
+            }),
+        });
+
+        await expect(new WailsClient().seal.generateRecoveryKeys({ threshold: 2, soPin: 'wrong' })).rejects.toThrow('pin: invalid PIN');
+    });
+
+    it('maps RecoveryStatus has_keys', async () => {
+        installSealBinding({ RecoveryStatus: vi.fn<BindingFn>(async () => ({ has_keys: true })) });
+        await expect(new WailsClient().seal.recoveryStatus()).resolves.toEqual({ hasKeys: true });
+
+        installSealBinding({ RecoveryStatus: vi.fn<BindingFn>(async () => ({ has_keys: false })) });
+        await expect(new WailsClient().seal.recoveryStatus()).resolves.toEqual({ hasKeys: false });
+    });
+
+    it('passes the SO PIN to DeleteRecoveryKeys', async () => {
+        const del = vi.fn<BindingFn>(async () => undefined);
+        installSealBinding({ DeleteRecoveryKeys: del });
+
+        await new WailsClient().seal.deleteRecoveryKeys('SO123');
+        expect(del).toHaveBeenCalledWith('SO123');
+    });
+
+    it('passes an empty PIN to DeleteRecoveryKeys when none is given', async () => {
+        const del = vi.fn<BindingFn>(async () => undefined);
+        installSealBinding({ DeleteRecoveryKeys: del });
+
+        await new WailsClient().seal.deleteRecoveryKeys();
+        expect(del).toHaveBeenCalledWith('');
+    });
+});

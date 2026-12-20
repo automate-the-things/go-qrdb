@@ -62,7 +62,7 @@ func bootstrapForBindingPolicy(t *testing.T) *mgmtBootstrapResult {
 	mock := newMockKVStore(store)
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, newMockTransactionServicer(store), &mockRaftNode{}, testLeaderWait,
-		1, 1, &mockTenantServicer{}, false, nil, "", nil,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
 		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
 	)
 	require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestBootstrapUserRoleStores_RequiredWithNoCertPathBootsIntoAwaiting(t *test
 	mock := newMockKVStore(store)
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, newMockTransactionServicer(store), &mockRaftNode{}, testLeaderWait,
-		1, 1, &mockTenantServicer{}, false, nil, "", nil,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
 		auth.MTLSBindingRequired, nil, nil, nil, soTrustSeams{},
 	)
 	require.NoError(t, err, "a timed-out pending-credential wait must boot into awaiting, not refuse")
@@ -108,7 +108,7 @@ func runAuthBootstrapWithPolicy(t *testing.T, mgmt *mgmtBootstrapResult, policy 
 	return bootstrapAuthEnforcement(
 		context.Background(), mgmt, t.TempDir(), &mockRaftNode{},
 		audit.NewNoopLogger(), false, "", qrdbconfig.AuthABACConfig{},
-		nil, nil, nil, nil, nil, "", "", policy,
+		nil, nil, nil, nil, nil, nil, "", "", policy,
 		firstboot.NewAwaitingAdminCredentialProbe(), nil, nil,
 	)
 }

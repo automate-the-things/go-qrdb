@@ -19,6 +19,8 @@ import (
 	"context"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
@@ -139,14 +141,30 @@ func (b *StandaloneBackend) DeleteRange(_ context.Context, start, end []byte) er
 // cross-process write lock as well, so no writer in another process can land
 // between the read and the write. The store hands fn a ReadWriter that does not
 // take the lock a second time; for a store that is not shared, fn gets the
-// store itself and writeMu is the whole of the exclusion.
+// store itself and writeMu is the whole of the exclusion. Before fn reads, it
+// settles any commit the store left pending (settlePending), so fn's read sees
+// the state its own write lands on.
 func (b *StandaloneBackend) guarded(fn func(storage.ReadWriter) error) error {
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
+	if err := b.settlePending(); err != nil {
+		return err
+	}
 	if x, ok := b.store.(storage.Exclusive); ok {
 		return x.Exclusive(fn)
 	}
 	return fn(b.store)
+}
+
+// settlePending settles a commit the store left pending, when the store can
+// have one (it implements storage.PendingSettler); for any other store it does
+// nothing. The caller holds writeMu, so no write of this backend lands between
+// the settle and the caller's read.
+func (b *StandaloneBackend) settlePending() error {
+	if s, ok := b.store.(storage.PendingSettler); ok {
+		return s.SettlePending()
+	}
+	return nil
 }
 
 // PutIfAbsent stores value under key only when the key is absent, reporting
@@ -218,6 +236,86 @@ func (b *StandaloneBackend) CompareAndSwap(_ context.Context, key, expected, nex
 		return nil
 	})
 	return swapped && err == nil, err
+}
+
+// HasGuardedBatch reports whether PutAllIfAllUnchanged can apply here. A
+// store shared between processes (storage.Exclusive, the file engine) is
+// refused: its cross-process lock hands the caller a ReadWriter with no
+// batch, so the guards and a multi-key commit cannot be made one operation.
+func (b *StandaloneBackend) HasGuardedBatch() bool {
+	_, shared := b.store.(storage.Exclusive)
+	return !shared
+}
+
+// PutAllIfAllUnchanged applies every write in one store batch, and only while
+// every guard holds. The guards are read and the batch is built and committed
+// under writeMu, which every write on this backend takes, so no writer lands
+// between the check and the commit; the batch's own commit makes the writes
+// all-or-nothing. A guard that does not hold leaves the store untouched.
+//
+// Before the first guard is read, a commit the store left pending (the
+// object-store engine's journal after a failed batch) is settled, so the
+// guards are judged against the state this batch's commit lands on, not the
+// state before the pending commit replays. The settle, the guard reads and the
+// commit all run under writeMu, and this backend is the store's sole owner, so
+// no commit can fail and leave a new commit pending between the settle and
+// batch.Commit. A settle that fails returns its error with the store
+// untouched.
+//
+// A crash is all-or-nothing too. The writes reach the engine only as the one
+// batch commit, never key by key, so a process that stops at any point in the
+// call, before, during or after the commit, leaves a store that, reopened on
+// the same directory, holds every write of the batch or none of them, never
+// part of it. Once the call returns applied=true the batch is durable: the
+// engine has synced its commit (the Pebble store syncs its WAL before it
+// acknowledges a write), so a reopen after a crash holds every write.
+func (b *StandaloneBackend) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if !b.HasGuardedBatch() {
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: seal.ErrGuardedBatchUnsupported}
+	}
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	if err := b.settlePending(); err != nil {
+		return false, err
+	}
+
+	for _, g := range guards {
+		current, err := b.store.Get([]byte(g.Key))
+		if err != nil {
+			return false, err
+		}
+		if g.Value == nil {
+			if current != nil {
+				return false, nil
+			}
+			continue
+		}
+		if current == nil || !bytes.Equal(current, g.Value) {
+			return false, nil
+		}
+	}
+	if len(writes) == 0 {
+		return true, nil
+	}
+	// Closing an uncommitted batch discards it, so an early return below
+	// leaves the store untouched.
+	batch := b.store.Batch()
+	defer func() { _ = batch.Close() }()
+	for _, w := range writes {
+		var err error
+		if w.Delete {
+			err = batch.Delete([]byte(w.Key))
+		} else {
+			err = batch.Set([]byte(w.Key), w.Value)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := batch.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // List returns all keys matching the given prefix as strings. The context
@@ -311,4 +409,62 @@ func (b *StandaloneBackend) Batch(_ context.Context, ops []BatchOp) error {
 // Close releases all resources held by the underlying storage.
 func (b *StandaloneBackend) Close() error {
 	return b.store.Close()
+}
+
+// backendReclaimer is a Backend whose store may hold data outside the node's
+// data directory; a drop reclaims it (Manager.drop, step 2).
+type backendReclaimer interface {
+	Reclaim() error
+}
+
+// Reclaim deletes the data the store holds outside the node's data directory
+// when it keeps any there (storage.Reclaimer: the object-storage engine). A
+// store held wholly inside that directory has nothing to reclaim: the drop
+// that removes the directory removes its data. A store from the factory's
+// WithObjectStorage opener is always a Reclaimer: openStorage refuses one
+// that is not (*ObjectStorageNotReclaimableError).
+func (b *StandaloneBackend) Reclaim() error {
+	r, ok := b.store.(storage.Reclaimer)
+	if !ok {
+		return nil
+	}
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	return r.Reclaim()
+}
+
+// backendReleaser is a store or Backend that owns a provider namespace
+// outside the node's data directory (the object-storage engine, and the
+// backends that forward to it): ReleaseOwner gives the namespace up, and
+// ReleaseClaim gives back what an open claimed. A drop releases the
+// namespace after the catalog delete (Manager.drop), and a failed create
+// gives back its open's claim (createUndo.run), which releases the namespace
+// whole: an owned open claims only an empty namespace.
+type backendReleaser interface {
+	ReleaseOwner() error
+	ReleaseClaim() error
+}
+
+// ReleaseOwner forwards backendReleaser.ReleaseOwner; a store with no
+// namespace of its own has nothing to release.
+func (b *StandaloneBackend) ReleaseOwner() error {
+	r, ok := b.store.(backendReleaser)
+	if !ok {
+		return nil
+	}
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	return r.ReleaseOwner()
+}
+
+// ReleaseClaim forwards backendReleaser.ReleaseClaim; a store with no
+// namespace of its own has no claim to give back.
+func (b *StandaloneBackend) ReleaseClaim() error {
+	r, ok := b.store.(backendReleaser)
+	if !ok {
+		return nil
+	}
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	return r.ReleaseClaim()
 }

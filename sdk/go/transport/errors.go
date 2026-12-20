@@ -854,6 +854,23 @@ func (e *InvalidWriteModeError) Error() string {
 	return "transport: invalid write mode: " + e.Mode
 }
 
+// UnknownEnumError is returned when a request carries an enum value
+// the SDK does not know, such as an operation type or a compare target
+// or result outside the declared constants. The request is refused
+// before it is sent, so an unknown value never reaches the wire as the
+// protocol's zero value.
+type UnknownEnumError struct {
+	// Field names the request field, e.g. "ops[2].type".
+	Field string
+	// Value is the unknown value.
+	Value int
+}
+
+// Error returns a human-readable description.
+func (e *UnknownEnumError) Error() string {
+	return "transport: unknown " + e.Field + " value " + strconv.Itoa(e.Value)
+}
+
 // InvalidConsistencyLevelError is returned when an unrecognized
 // consistency level string is provided.
 type InvalidConsistencyLevelError struct {

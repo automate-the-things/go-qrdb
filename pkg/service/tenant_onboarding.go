@@ -16,9 +16,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -94,6 +97,11 @@ type OnboardTenantRequest struct {
 	// SOChainPEM holds intermediates for SOCertPEM. Optional.
 	SOChainPEM []byte
 	SOPIN      []byte
+
+	// beforeActivate runs while the created tenant is still provisioning,
+	// after its first admin is bound (bootstrap.TenantProvisionConfig's
+	// BeforeActivate): a tenant import restores its databases there.
+	beforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
 }
 
 // so is the request's SO, or nil when it names none. The PIN is sealed into
@@ -407,6 +415,7 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		SOPINs:             s.SOPINs(),
 		SeparationOfDuties: s.strictSoD,
 		Logger:             s.logger,
+		HostClosed:         raftHostClosed,
 	}
 	// The service bounds the provisioning; the caller's sooner deadline still
 	// applies. The audit outcome is settled on its own bound, so an
@@ -431,6 +440,7 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		AdminEnrollment: bootstrap.AdminEnrollCert,
 		Exclusive:       true,
 		SO:              soCfg,
+		BeforeActivate:  req.beforeActivate,
 	}, deps)
 	if err != nil {
 		settle(err)
@@ -488,9 +498,18 @@ func (s *TenantOnboardingService) refreshClientTrust(ctx context.Context, tenant
 	}
 }
 
+// raftHostClosed reports whether err came from a closed Raft host, which
+// never reopens. It is the go-quicraft check bootstrap is handed rather than
+// importing go-quicraft itself.
+func raftHostClosed(err error) bool {
+	return errors.Is(err, quicraft.ErrClosed)
+}
+
 // completeAdmin creates the account of a tenant admin whose barrier was
 // serving when the tenant was committed (bootstrap's AdminCompletionDue),
-// retried within bootstrap's default bounds, and logs how it ended.
+// retried within bootstrap's default bounds, and logs how it ended. It stops
+// at once when the Raft host closes under it: the node is stopping, and the
+// record left pending completes at the tenant's next barrier unseal.
 func (s *TenantOnboardingService) completeAdmin(ctx context.Context, tenantID string, deps bootstrap.Dependencies) {
 	done, err := bootstrap.CompletePendingTenantAdminWithin(ctx, tenantID, deps, bootstrap.AdminCompletionBounds{})
 	switch {

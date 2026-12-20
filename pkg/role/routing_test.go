@@ -476,11 +476,10 @@ func TestRoutingRoleService_SameTenantRoutesToSelf(t *testing.T) {
 	}
 }
 
-// A system-tenant caller MAY target another tenant.
 // A system-tenant caller may NOT target another tenant by name: the
 // system-tenant lift was removed (owner ruling, 2026-10-01). This is now
 // symmetric with TestRoutingRoleService_CrossTenantDenied's non-system case.
-func TestRoutingRoleService_SystemCallerMayTargetTenant(t *testing.T) {
+func TestRoutingRoleService_SystemCallerMayNotTargetTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -497,6 +496,77 @@ func TestRoutingRoleService_SystemCallerMayTargetTenant(t *testing.T) {
 	}
 	if _, err := svc.ListRoles(sctx, &ListRolesRequest{TenantID: "b"}); !errors.As(err, &denied) {
 		t.Fatalf("ListRoles(system->b) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+}
+
+// An auth-off request runs as the system tenant (issue #2113). Its role CRUD
+// works when the request names no tenant, or names the system tenant: the
+// role lands in the system tenant and is listed there. Naming any other
+// tenant, "default" included, is refused before a store is touched.
+func TestRoutingRoleService_SystemCallerOwnTenantRoundTrip(t *testing.T) {
+	// An auth-off REST request reaches routing with no tenant bound, and
+	// tenant.FromContext resolves it to the system tenant. The unbound case
+	// is that auth-off path; the bound case is a system caller with a binding.
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"unbound", context.Background()},
+		{"bound-system", tenant.WithTenantID(context.Background(), tenantid.System)},
+	} {
+		t.Run(tc.name, func(t *testing.T) { systemCallerRoleRoundTrip(t, tc.ctx) })
+	}
+}
+
+// systemCallerRoleRoundTrip creates, reads and lists roles as the system caller sctx: an omitted or
+// `system` tenant lands in the system tenant, and `default` is refused.
+func systemCallerRoleRoundTrip(t *testing.T, sctx context.Context) {
+	svc, storeA, storeB := crossTenantSetup(t)
+
+	var denied *tenant.CrossTenantDeniedError
+	if _, err := svc.CreateRole(sctx, &CreateRoleRequest{Name: "nodefault", TenantID: "default"}); !errors.As(err, &denied) {
+		t.Fatalf("CreateRole(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+	if _, err := svc.ListRoles(sctx, &ListRolesRequest{TenantID: "default"}); !errors.As(err, &denied) {
+		t.Fatalf("ListRoles(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+
+	for _, requested := range []string{"", tenantid.System} {
+		name := "sysunnamed"
+		if requested != "" {
+			name = "sysnamed"
+		}
+		created, err := svc.CreateRole(sctx, &CreateRoleRequest{Name: name, TenantID: requested})
+		if err != nil {
+			t.Fatalf("CreateRole(system, tenant %q): %v", requested, err)
+		}
+		if created.TenantID != tenantid.System {
+			t.Fatalf("CreateRole(system, tenant %q) TenantID = %q, want %q", requested, created.TenantID, tenantid.System)
+		}
+		got, err := svc.GetRole(sctx, created.ID)
+		if err != nil {
+			t.Fatalf("GetRole(%s): %v", created.ID, err)
+		}
+		if got.Name != name {
+			t.Fatalf("GetRole(%s) Name = %q, want %q", created.ID, got.Name, name)
+		}
+	}
+
+	list, err := svc.ListRoles(sctx, &ListRolesRequest{})
+	if err != nil {
+		t.Fatalf("ListRoles(system): %v", err)
+	}
+	listed := map[string]bool{}
+	for _, r := range list.Roles {
+		listed[r.Name] = true
+	}
+	for _, want := range []string{"sysunnamed", "sysnamed"} {
+		if !listed[want] {
+			t.Fatalf("ListRoles(system) misses %q: %v", want, listed)
+		}
+	}
+	if len(storeA.m) != 0 || len(storeB.m) != 0 {
+		t.Fatal("system-tenant roles leaked into a tenant store")
 	}
 }
 
@@ -815,6 +885,9 @@ type faultStore struct {
 	// onPut runs before each Put, so a test can interleave another writer at
 	// the moment this one is mid-create.
 	onPut func(key string)
+	// commitThenFailPut APPLIES the write and then reports an error: a raft
+	// proposal that timed out at the caller but committed anyway (#1911).
+	commitThenFailPut map[string]int
 }
 
 func newFaultStore() *faultStore {
@@ -823,6 +896,7 @@ func newFaultStore() *faultStore {
 		failPut:              map[string]int{},
 		failDelete:           map[string]int{},
 		failCompareAndDelete: map[string]int{},
+		commitThenFailPut:    map[string]int{},
 	}
 }
 
@@ -832,6 +906,13 @@ func (f *faultStore) Put(ctx context.Context, k string, v []byte) error {
 	}
 	if n := f.failPut[k]; n > 0 {
 		f.failPut[k] = n - 1
+		return errInjected
+	}
+	if n := f.commitThenFailPut[k]; n > 0 {
+		f.commitThenFailPut[k] = n - 1
+		if err := f.fakeKVStore.Put(ctx, k, v); err != nil {
+			return err
+		}
 		return errInjected
 	}
 	return f.fakeKVStore.Put(ctx, k, v)
@@ -928,6 +1009,61 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 			}
 			if got, gerr := svc.GetRole(ctx, chosenID); gerr != nil || got.Name != "chosen" {
 				t.Fatalf("GetRole after retry = (%+v, %v)", got, gerr)
+			}
+		})
+	}
+}
+
+// TestRoutingRoleService_AnAmbiguousWriteIsRolledBack is #1911: a raft put
+// that timed out at the caller may still have committed. The rollback must
+// remove a write that landed despite its error, or the primary record stays
+// behind without its name index, and every retry of the same create is
+// refused "id already exists" while a lookup by name never finds the role.
+func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
+	const chosenID = "chosen-role-id"
+
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{"primary record", "__sys:roles/id/" + chosenID},
+		{"tenant index", "__sys:roles/tenant/acme/" + chosenID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tenantStore := newFaultStore()
+			resolver := &fakeResolver{
+				shared:  newFakeKVStore(),
+				tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+			}
+			svc, err := NewRoutingService(resolver)
+			if err != nil {
+				t.Fatalf("NewRoutingService: %v", err)
+			}
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+			tenantStore.commitThenFailPut[tc.key] = 1
+
+			req := &CreateRoleRequest{
+				ID: chosenID, Name: "chosen", TenantID: "acme",
+				Permissions: []permission.Permission{permission.KVGet},
+			}
+			if _, err := svc.CreateRole(ctx, req); !errors.Is(err, errInjected) {
+				t.Fatalf("CreateRole = %v, want the injected fault", err)
+			}
+
+			if raw, gerr := tenantStore.Get(ctx, tc.key); gerr != nil || raw != nil {
+				t.Fatalf("%s after the ambiguous write rolled back = (%q, %v), "+
+					"want removed", tc.name, raw, gerr)
+			}
+
+			retried, rerr := svc.CreateRole(ctx, req)
+			if rerr != nil {
+				t.Fatalf("retry after an ambiguous write: %v", rerr)
+			}
+			if retried.ID != chosenID {
+				t.Fatalf("retry produced id %q, want %q", retried.ID, chosenID)
+			}
+			if got, gerr := svc.GetRoleByName(ctx, "acme", "chosen"); gerr != nil || got.ID != chosenID {
+				t.Fatalf("GetRoleByName after retry = (%+v, %v)", got, gerr)
 			}
 		})
 	}

@@ -132,14 +132,14 @@ func (f *fakeKV) ExistsWithConsistency(_ context.Context, key string, _ consiste
 }
 
 func (f *fakeKV) PutEntity(ctx context.Context, req *PutEntityRequest) (*PutEntityResponse, error) {
-	if err := f.Put(ctx, entityKey(req.EntityType, req.ID), req.Data); err != nil {
+	if err := f.Put(ctx, EntityKey(req.EntityType, req.ID), req.Data); err != nil {
 		return nil, err
 	}
 	return &PutEntityResponse{}, nil
 }
 
 func (f *fakeKV) GetEntity(ctx context.Context, req *GetEntityRequest) (*GetEntityResponse, error) {
-	data, err := f.Get(ctx, entityKey(req.EntityType, req.ID))
+	data, err := f.Get(ctx, EntityKey(req.EntityType, req.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func (f *fakeKV) GetEntity(ctx context.Context, req *GetEntityRequest) (*GetEnti
 }
 
 func (f *fakeKV) DeleteEntity(ctx context.Context, req *DeleteEntityRequest) (*DeleteEntityResponse, error) {
-	if err := f.Delete(ctx, entityKey(req.EntityType, req.ID)); err != nil {
+	if err := f.Delete(ctx, EntityKey(req.EntityType, req.ID)); err != nil {
 		return nil, err
 	}
 	return &DeleteEntityResponse{Deleted: true}, nil

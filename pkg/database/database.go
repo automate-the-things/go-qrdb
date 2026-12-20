@@ -107,6 +107,11 @@ type Database struct {
 	// served: its placement is written after the database opens, so the
 	// nodes cannot be fixed with binding. Nil for every other binding.
 	bindingNodes func() []string
+	// openRefusal is the refusal the database was registered with instead
+	// of an open store (Manager.registerRefused). Set once, like
+	// incarnation, before the database is published; nil for every
+	// database whose store was opened. See OpenRefusal.
+	openRefusal error
 }
 
 // NewDatabase creates a Database from the given config and backend.
@@ -117,6 +122,7 @@ func NewDatabase(config DatabaseConfig, backend Backend, dataDir string) *Databa
 		dataDir:    dataDir,
 	}
 	db.activeBackend.Store(&backendHolder{backend: backend})
+	config.Objstore = config.Objstore.Clone()
 	db.config.Store(&config)
 	db.status.Store(StatusOpen)
 	open := make(chan struct{})
@@ -151,7 +157,9 @@ func (d *Database) BackendType() BackendType {
 
 // Config returns a copy of the database configuration.
 func (d *Database) Config() DatabaseConfig {
-	return *d.config.Load()
+	config := *d.config.Load()
+	config.Objstore = config.Objstore.Clone()
+	return config
 }
 
 // Backend returns the database backend actually used for data operations.
@@ -264,6 +272,17 @@ func (d *Database) Unserved() <-chan struct{} {
 // live while the marker is absent.
 func (d *Database) Incarnation() string {
 	return d.incarnation
+}
+
+// OpenRefusal returns the refusal this node registered the database with
+// instead of opening its store: a catalog record whose backend this node does
+// not serve, such as an object-storage database with no owning node on a
+// clustered node (*SingleWriterBackendError). Such a database is listed, with
+// status error, and droppable, and every request to it is refused with this
+// error before any store is resolved or opened (the server's request
+// resolver). It returns nil for every database whose store was opened.
+func (d *Database) OpenRefusal() error {
+	return d.openRefusal
 }
 
 // Dropping reports whether Manager.Drop has fenced this database ahead of
@@ -384,18 +403,19 @@ func (d *Database) updateSQL(sqlCfg *SQLConfig) {
 // adoptSettings makes the database's protocol and SQL settings those of its
 // catalog record, which a settings update through another node rewrites
 // without touching this node's entry. An entry already holding them is left
-// as it is, so a lookup that finds nothing changed allocates nothing.
-func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) {
+// as it is, so a lookup that finds nothing changed allocates nothing. It
+// reports whether the etcd setting changed, for the listener to follow it.
+func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) (etcdChanged bool) {
 	for {
 		old := d.config.Load()
 		if sameProtocol(old.Protocol, protocol) && sameSQL(old.SQL, sqlCfg) {
-			return
+			return false
 		}
 		updated := *old
 		updated.Protocol = protocol
 		updated.SQL = sqlCfg
 		if d.config.CompareAndSwap(old, &updated) {
-			return
+			return !sameEtcd(old.Protocol.Etcd, protocol.Etcd)
 		}
 	}
 }
@@ -407,6 +427,18 @@ func sameProtocol(a, b ProtocolConfig) bool {
 	}
 	return a.Etcd == nil || (a.Etcd.Enabled == b.Etcd.Enabled && a.Etcd.ListenAddr == b.Etcd.ListenAddr &&
 		slices.Equal(a.Etcd.AdvertiseClientURLs, b.Etcd.AdvertiseClientURLs))
+}
+
+// updateConnection atomically replaces the connection configuration.
+func (d *Database) updateConnection(conn *DatabaseConnectionConfig) {
+	for {
+		old := d.config.Load()
+		updated := *old
+		updated.Connection = conn
+		if d.config.CompareAndSwap(old, &updated) {
+			return
+		}
+	}
 }
 
 // sameSQL reports whether a and b are the same SQL settings.
@@ -447,6 +479,7 @@ func (d *Database) Info() DatabaseInfo {
 		DedicatedWAL: cfg.DedicatedWAL,
 		Raft:         cfg.Raft,
 		Barrier:      cfg.Barrier,
+		Connection:   cfg.Connection,
 		SQL:          cfg.SQL,
 		OwnerNode:    d.ownerNode,
 		Binding:      d.binding,

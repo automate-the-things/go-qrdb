@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // restartedAutoUnsealVolumeTenant creates an auto-unseal volume tenant, then
@@ -36,7 +37,7 @@ func restartedAutoUnsealVolumeTenant(t *testing.T, id string) (*freshRegistryFix
 		AllowedVolumePools:        []string{"default"},
 	})
 	ctx := context.Background()
-	if _, err := fx.svc.CreateTenant(ctx, id, id, tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := fx.svc.CreateTenant(ctx, id, id, tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := perTenantReg1.CloseAll(ctx); err != nil {

@@ -32,6 +32,7 @@ import (
 	"context"
 	"crypto/fips140"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -116,11 +117,19 @@ func resolveStrictSeparation(fipsMode, configured bool) bool {
 // caller that intends to enforce authorization fails loudly rather than
 // silently admitting every request.
 func BuildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, error) {
+	authz, _, err := buildAuthorizer(cfg)
+	return authz, err
+}
+
+// buildAuthorizer is BuildAuthorizer that also returns the RBAC authorizer
+// it built, nil when the embedder supplied the authorizer: a tenant's
+// teardown invalidates its decision cache.
+func buildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, *rbac.RBACAuthorizer, error) {
 	if cfg.Authorizer != nil {
-		return cfg.Authorizer, nil
+		return cfg.Authorizer, nil, nil
 	}
 	if cfg.RoleService == nil {
-		return nil, &MissingServiceError{Service: "role"}
+		return nil, nil, &MissingServiceError{Service: "role"}
 	}
 
 	rbacOpts := []rbac.Option{rbac.WithStrictSeparation(cfg.StrictSeparation)}
@@ -129,7 +138,8 @@ func BuildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, error) {
 	}
 	rbacAuthz := rbac.New(cfg.RoleService, rbacOpts...)
 
-	return DecorateABAC(rbacAuthz, cfg.ABACEnabled, cfg.ABACPolicyDir, cfg.ABACPolicies)
+	authz, err := DecorateABAC(rbacAuthz, cfg.ABACEnabled, cfg.ABACPolicyDir, cfg.ABACPolicies)
+	return authz, rbacAuthz, err
 }
 
 // DecorateABAC wraps inner with the ABAC policy decorator (abac.Decorate)
@@ -253,6 +263,13 @@ type AuthMiddlewareConfig struct {
 	// it initialized by any certificate. qrdb's composers pass the node's
 	// lifecycle.Node.PendingAdmins -- the store tenant onboarding writes.
 	PendingTenantAdmins middleware.PendingTenantAdmins
+
+	// PendingAdminCompleter, when non-nil beside PendingTenantAdmins, lets a
+	// dedicated tenant's first admin authenticate on the request right after
+	// the tenant create answered, before onboarding has written its account
+	// (middleware.WithPendingAdminCompleter, go-qrdb#1851). qrdb's composers
+	// pass the node's *lifecycle.Node.
+	PendingAdminCompleter middleware.PendingAdminCompleter
 
 	// FirstAdminPins, when non-nil, keeps that window confined once the
 	// pending record is consumed (middleware.WithFirstAdminPins): a node
@@ -414,6 +431,9 @@ func revocationChecker(provider cert.CertProvider, ttl time.Duration) auth.Revoc
 // When cfg.Enabled is false, BuildAuthMiddleware returns (nil, nil): the
 // caller must skip installing the middleware, matching qrdbd's own
 // --auth-enabled=false posture (auth explicitly disabled by the operator).
+// A method rule in cfg.RateLimitPolicies is then refused with
+// *ratelimit.UnenforcedMethodRuleError, naming no listener: without the
+// middleware no call would charge it. The registry is read, not frozen.
 // When cfg.Enabled is true, UserService is always REQUIRED, and RoleService
 // is required unless cfg.Authorizer is set: their absence returns a
 // *MissingServiceError so an embedder (e.g. an SDK node whose service graph
@@ -449,8 +469,35 @@ func (d tenantDirectory) TenantExists(ctx context.Context, tenantID string) (boo
 	return info != nil, nil
 }
 
+// unauthenticatedMethodRuleError returns the refusal of the first method rule,
+// in name order, in policies, and nil when it declares none. The rules are
+// read through ratelimit.Registry.MethodEntries, which does not freeze them:
+// building the middleware starts no server, so the caller's registry stays
+// open (the node fixes it when its server starts). A nil policies declares
+// none.
+func unauthenticatedMethodRuleError(policies *ratelimit.Registry) error {
+	rules := policies.MethodEntries()
+	if len(rules) == 0 {
+		return nil
+	}
+	methods := make([]string, 0, len(rules))
+	for m := range rules {
+		methods = append(methods, m)
+	}
+	slices.Sort(methods)
+	// No Transport: with authentication disabled no listener admits through
+	// the middleware, so none enforces the rule.
+	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0]}
+}
+
 func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, error) {
 	if !cfg.Enabled {
+		// No middleware runs without authentication, so a method rule the
+		// caller supplied would be dropped with it and never charged: it is
+		// refused, not discarded (#2632).
+		if err := unauthenticatedMethodRuleError(cfg.RateLimitPolicies); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	}
 	// The role store is required even when an embedder supplies its own
@@ -464,7 +511,7 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		return nil, &MissingServiceError{Service: "user"}
 	}
 
-	authorizer, err := BuildAuthorizer(AuthorizerConfig{
+	authorizer, rbacAuthz, err := buildAuthorizer(AuthorizerConfig{
 		Authorizer:          cfg.Authorizer,
 		RoleService:         cfg.RoleService,
 		RoleServiceFallback: cfg.RoleServiceFallback,
@@ -562,12 +609,22 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	if cfg.PendingTenantAdmins != nil {
 		opts = append(opts, middleware.WithPendingTenantAdmins(cfg.PendingTenantAdmins))
 	}
+	if cfg.PendingAdminCompleter != nil {
+		opts = append(opts, middleware.WithPendingAdminCompleter(cfg.PendingAdminCompleter))
+	}
 	if cfg.FirstAdminPins != nil {
 		opts = append(opts, middleware.WithFirstAdminPins(cfg.FirstAdminPins))
 	}
 	if cfg.TenantStatusReader != nil {
-		opts = append(opts, middleware.WithTenantStatusReader(
-			middleware.NewTenantStatusCache(cfg.TenantStatusReader, middleware.TenantStatusTTL)))
+		status := middleware.NewTenantStatusCache(cfg.TenantStatusReader, middleware.TenantStatusTTL)
+		opts = append(opts, middleware.WithTenantStatusReader(status))
+		// The tenant service this gate reads revokes through it: a deleted
+		// tenant's credentials are refused at once (go-qrdb#1788).
+		var decisions any
+		if rbacAuthz != nil {
+			decisions = rbacAuthz
+		}
+		wireCredentialTeardown(cfg.TenantStatusReader, status, decisions)
 		// A cross-tenant read reaches only an operator-access tenant, decided
 		// against the tenant servicer itself (uncached); without it every
 		// cross read is refused.
