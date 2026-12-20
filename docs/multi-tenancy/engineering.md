@@ -589,8 +589,17 @@ not report an atomic guarded batch (`kvstore.HasGuardedBatch`) is refused
 for a deletable tenant's claim (`tenant.ErrIdentityStoreNotAtomic`). A claim
 write that returns an error is read back: a claim holding the attempt's token
 committed, and is checked against the tombstone like any other (a live tenant's
-create succeeds, a deleted tenant's claim and entry are taken back); an absent
-claim returns the error; another token's claim is a conflict. The read-back
+create succeeds, a deleted tenant's claim and entry are taken back). An absent
+claim of a deletable tenant (whose write is a guarded batch) is proposed again
+with the same token and the same guards, so a create can succeed after a
+storage timeout: the first proposal was dropped, or it lands later and the two
+cannot both apply. A claim settled that way gets its token's release marker
+(a `released/<token>` key in the identity index keyspace) at once, so the proposal still in flight can
+never restore the claim after a later delete; the marker is permanent and
+harmless. The system tenant's claim, a single `PutIfAbsent`, is only read back,
+and an absent claim returns the error. Another token's claim is a conflict,
+and before it is reported the attempt's own token is released the same way,
+so its proposal cannot land once that holder lets the id go. The read-back
 runs on a context the caller cannot cancel, bounded at five seconds, so a
 caller that gave up does not leave its claim unread; a claim holding the
 attempt's token when the caller's context is done is taken back, claim and
