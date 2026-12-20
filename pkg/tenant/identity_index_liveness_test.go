@@ -101,3 +101,75 @@ func TestNewIdentityIndex_LivenessReaderRefusesTombstonedTenant(t *testing.T) {
 		t.Fatalf("Record(system) err = %v, want nil", err)
 	}
 }
+
+// A nil *TenantService passed as a reader is no reader: it is skipped for a
+// later valid one, and alone leaves the index refusing a deletable tenant's
+// claim, never panicking in deletedAt (Codex round 4 on #2075).
+func TestNewIdentityIndex_TypedNilLivenessReaderSkipped(t *testing.T) {
+	ctx := context.Background()
+	var nilSvc *TenantService
+
+	store := kvstoretest.NewGuardedMemoryStore()
+	index, err := NewIdentityIndex(store, nilSvc)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	if _, err := index.Record(ctx, IdentityUser, "u-acme", "acme"); !errors.Is(err, errIdentityIndexNoLiveness) {
+		t.Fatalf("Record(acme) with a nil service err = %v, want errIdentityIndexNoLiveness", err)
+	}
+	requireAbsent(t, ctx, store, identityIndexKey(IdentityUser, "u-acme"))
+
+	live, err := NewKVTenantService(store, nil)
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	index, err = NewIdentityIndex(store, nilSvc, live)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	if _, err := index.Record(ctx, IdentityUser, "u-acme", "acme"); err != nil {
+		t.Fatalf("Record(acme) with a nil then a valid service err = %v, want nil", err)
+	}
+
+	resolver, err := NewStoreResolver(kvstoretest.NewGuardedMemoryStore(), nil, nilSvc)
+	if err != nil {
+		t.Fatalf("NewStoreResolver: %v", err)
+	}
+	if l := resolver.(tombstoneSource).liveness(); l != nil {
+		t.Fatalf("resolver over a nil service has reader %T, want none", l)
+	}
+}
+
+// A resolved index over NewStoreResolver with a tenant service that cannot
+// read tombstones (a foreign one) refuses a shared tenant's claim, which a
+// writer starting after RemoveTenantClaims would otherwise commit past the
+// teardown's listing; the system tenant is still served (Codex round 4 on
+// #2075).
+func TestNewResolvedIdentityIndex_NoLivenessReaderRefusesSharedTenant(t *testing.T) {
+	ctx := context.Background()
+	shared := kvstoretest.NewGuardedMemoryStore()
+	resolver, err := NewStoreResolver(shared, nil, foreignTenantServicer{})
+	if err != nil {
+		t.Fatalf("NewStoreResolver: %v", err)
+	}
+	store, err := resolver.Resolve(ctx, tenantid.System)
+	if err != nil {
+		t.Fatalf("Resolve(system): %v", err)
+	}
+	index, err := NewResolvedIdentityIndex(resolver)
+	if err != nil {
+		t.Fatalf("NewResolvedIdentityIndex: %v", err)
+	}
+
+	_, err = index.Record(ctx, IdentityUser, "u-acme", "acme")
+	var ie *IdentityIndexError
+	if !errors.Is(err, errIdentityIndexNoLiveness) || !errors.As(err, &ie) {
+		t.Fatalf("Record(acme) err = %v, want errIdentityIndexNoLiveness in *IdentityIndexError", err)
+	}
+	requireAbsent(t, ctx, store, identityIndexKey(IdentityUser, "u-acme"))
+	requireAbsent(t, ctx, store, identityTenantEntryKey("acme", IdentityUser, "u-acme"))
+
+	if _, err := index.Record(ctx, IdentityUser, "u-system", tenantid.System); err != nil {
+		t.Fatalf("Record(system) err = %v, want nil", err)
+	}
+}
