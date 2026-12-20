@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -138,12 +139,16 @@ type Server struct {
 	// dispatches through rules MCP never charges (#2632).
 	methodRuleErr error
 
-	// methodRuleMW is the middleware NewServer decided methodRuleErr for. A
-	// ServerOption is a plain function, so WithAuthMiddleware can still be
-	// applied to the built server; a middleware that is not this one is
-	// checked again where the refusal is read (methodRuleVerdict), so a
-	// replacement carrying a method rule is refused too (#2636).
-	methodRuleMW *authmw.AuthMiddleware
+	// methodRuleMW and methodRuleLimits are the middleware, and the rule
+	// registry it held, that NewServer decided methodRuleErr for. A
+	// ServerOption, like an authmw.Option, is a plain function, so
+	// WithAuthMiddleware can still be applied to the built server and
+	// WithRateLimitPolicies to its middleware; methodRuleErr answers only for
+	// exactly this pair, and any other is checked again where the refusal is
+	// read (methodRuleVerdict), so a rule applied later is refused and a
+	// refusal replaced by a rule-free middleware is lifted (#2636).
+	methodRuleMW     *authmw.AuthMiddleware
+	methodRuleLimits *ratelimit.Registry
 
 	// toolMiddlewares is the tool handler middleware chain, outermost first,
 	// installed on mcpSrv and applied by SealedWindowTools to the tools it
@@ -781,8 +786,9 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	// The middleware's method rules are checked, and frozen, before a tool
 	// handler exists to dispatch through it (#2632).
-	s.methodRuleErr = unenforcedMethodRuleError(s.authMW)
 	s.methodRuleMW = s.authMW
+	s.methodRuleLimits = s.authMW.RateLimitPolicies()
+	s.methodRuleErr = unenforcedMethodRuleError(s.authMW)
 	if s.sealedWindowDispatch != nil {
 		s.sealedPath = NewSealedWindowServer(s.addr, s.barrierSvc, s.ceremonySvc, s.credentialSvc, s.sealedWindowDispatch, func(sealed *Server) {
 			// What the sealed tools themselves read, as this server's
@@ -863,6 +869,9 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// (#2632). Installed on every server, as the method-rule gate is, so a
 	// middleware applied after NewServer is covered too (#2636).
 	hooks.AddOnRequestInitialization(s.refuseForMethodRule)
+	// A request mcp-go refuses before the tool middlewares run has the SO
+	// factor bound for it wiped (#2636).
+	hooks.AddOnError(wipeSOFactorOnError)
 	mcpOpts = append(mcpOpts, mcpserver.WithHooks(hooks))
 	s.mcpSrv = mcpserver.NewMCPServer(
 		"qrdb",

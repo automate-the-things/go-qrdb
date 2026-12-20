@@ -106,11 +106,27 @@ func (s *Server) authHTTPContext(ctx context.Context, r *http.Request) context.C
 
 // withSOFactor binds the SO second factor the /mcp request presented. The
 // header is read only from a TLS connection, as REST reads it.
+//
+// A presented PIN is also destroyed when the HTTP request ends, as REST
+// defers its wipe where it binds the factor: mcp-go answers some messages --
+// a notification, an unparseable message, a duplicate request ID -- before
+// any hook or tool middleware of this server sees them, so nothing else would
+// wipe the PIN those carry (#2636).
 func withSOFactor(ctx context.Context, r *http.Request) context.Context {
 	if r == nil {
 		return ctx
 	}
-	return authmw.WithSOFactor(ctx, authmw.SOFactorFromHTTPRequest(r))
+	return authmw.WithSOFactor(ctx, requestSOFactor(r))
+}
+
+// requestSOFactor is the SO factor r presented, its PIN destroyed once r's
+// context ends (withSOFactor).
+func requestSOFactor(r *http.Request) authmw.SOFactor {
+	factor := authmw.SOFactorFromHTTPRequest(r)
+	if factor.PIN != nil {
+		context.AfterFunc(r.Context(), factor.Destroy)
+	}
+	return factor
 }
 
 // withHTTPRequestCredentials binds the request's transport-level credential
@@ -570,26 +586,46 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 	}
 }
 
-// refuseForMethodRule is the request hook of a server refused for a method
-// rate-limit rule (methodRuleVerdict): it refuses every request before mcp-go
-// branches on its type, so no handler -- a module's resource or prompt
-// included, which no tool middleware covers -- runs on a server MCPServer
-// hands an embedder. A tools/call passes to methodRuleGateMiddleware, which
-// answers it with the same refusal as its tool error (#2632).
-func (s *Server) refuseForMethodRule(_ context.Context, _ any, message any) error {
-	err := s.methodRuleVerdict()
-	if err == nil {
+// refuseForMethodRule is the request hook of every server. On a server
+// refused for a method rate-limit rule (methodRuleVerdict) it refuses every
+// request before mcp-go branches on its type, so no handler -- a module's
+// resource or prompt included, which no tool middleware covers -- runs on a
+// server MCPServer hands an embedder. A tools/call passes to
+// methodRuleGateMiddleware, which answers it with the same refusal as its tool
+// error (#2632).
+//
+// Every request that is not a tools/call has the SO factor bound for it wiped
+// here, whether this hook refuses it or not: only the tool middlewares read
+// the factor, and they wipe it on every path out of them, so a resource read
+// or a prompt -- refused here or served -- would otherwise leave the sealed SO
+// PIN openable (#2636).
+func (s *Server) refuseForMethodRule(ctx context.Context, _ any, message any) error {
+	if isToolCallMessage(message) {
 		return nil
 	}
-	if raw, ok := message.(json.RawMessage); ok {
-		var req struct {
-			Method string `json:"method"`
-		}
-		if json.Unmarshal(raw, &req) == nil && req.Method == string(mcpgo.MethodToolsCall) {
-			return nil
-		}
+	authmw.WipeSOFactor(ctx)
+	return s.methodRuleVerdict()
+}
+
+// isToolCallMessage reports whether message, as mcp-go hands it to a request
+// hook, is a tools/call request.
+func isToolCallMessage(message any) bool {
+	raw, ok := message.(json.RawMessage)
+	if !ok {
+		return false
 	}
-	return err
+	var req struct {
+		Method string `json:"method"`
+	}
+	return json.Unmarshal(raw, &req) == nil && req.Method == string(mcpgo.MethodToolsCall)
+}
+
+// wipeSOFactorOnError is the error hook of every server: it wipes the SO
+// factor bound for a request mcp-go refused. A tools/call mcp-go refuses
+// before the tool middlewares run -- an unknown tool, unparseable arguments --
+// reaches no wipe of theirs (#2636).
+func wipeSOFactorOnError(ctx context.Context, _ any, _ mcpgo.MCPMethod, _ any, _ error) {
+	authmw.WipeSOFactor(ctx)
 }
 
 // visibleTools is the tools/list filter installed whenever authentication is

@@ -153,30 +153,7 @@ func (m *resourcePromptModule) RegisterMCP(s *mcpserver.MCPServer) {
 // JSON-RPC error message, or "" when the request was answered with a result.
 func dispatchThroughServer(t *testing.T, s *Server, method string, params map[string]any) string {
 	t.Helper()
-	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	raw, err := json.Marshal(s.MCPServer().HandleMessage(context.Background(), msg))
-	if err != nil {
-		t.Fatalf("marshal reply: %v", err)
-	}
-	var envelope struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		t.Fatalf("unmarshal reply %s: %v", raw, err)
-	}
-	if envelope.Error != nil {
-		return envelope.Error.Message
-	}
-	if len(envelope.Result) == 0 {
-		t.Fatalf("%s answered neither a result nor an error: %s", method, raw)
-	}
-	return ""
+	return dispatchWithContext(context.Background(), t, s, method, params)
 }
 
 // TestNewServer_MethodRuleRefusesModuleResourcesAndPrompts: a server refused
