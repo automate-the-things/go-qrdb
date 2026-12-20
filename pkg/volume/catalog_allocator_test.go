@@ -163,7 +163,6 @@ func TestCatalog_CheckReserve_JudgesAsReserve(t *testing.T) {
 	}
 }
 
-
 // embedderAllocator is an allocator written against volume.Allocator as an
 // embedder passes it to sdk.WithVolumeAllocator, with no method beyond the
 // interface's historical set.

@@ -569,7 +569,6 @@ func (r *BarrierRegistry) registrationDataRoot(ctx context.Context, allocator vo
 	return placementRoot(ctx, resolver, tenantID, pool, tenantID)
 }
 
-
 // reserveChecker is the read-only reservation check an allocator may offer
 // beside volume.Allocator: Reserve's judgement of the same arguments,
 // writing nothing (*volume.Catalog offers it). It is not part of
