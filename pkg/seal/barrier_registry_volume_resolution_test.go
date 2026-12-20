@@ -11,6 +11,8 @@ package seal
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -332,6 +334,41 @@ func TestAdmitBarrierRegistration_ProbesOnlyTheSelectedPool(t *testing.T) {
 			if pool != tc.pool {
 				t.Errorf("AdmitBarrierRegistration(%s) resolved pool %q %d time(s), want only %q resolved", tc.tenant, pool, n, tc.pool)
 			}
+		}
+	}
+}
+
+// TestAdmitBarrierRegistration_RefusesRegularFileAtTenantPath proves
+// admission refuses, with *TenantPathIsSymlinkError, a regular file at the
+// path registration would open as the tenant's directory, for a tenant with
+// no placement and a placed one, and admits an existing directory there
+// (#2469 round 5 finding 4).
+func TestAdmitBarrierRegistration_RefusesRegularFileAtTenantPath(t *testing.T) {
+	ctx := context.Background()
+	resolver := newFakeVolumeResolver()
+	resolver.roots["a"] = t.TempDir()
+	allocator := newFakeAllocator()
+	if _, err := allocator.Reserve(ctx, "placed", "a", "placed", 0); err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	r := newAdmitRegistry(t, allocator, resolver)
+	for _, tenant := range []string{"fresh", "placed"} {
+		path := filepath.Join(resolver.roots["a"], tenant)
+		if err := os.WriteFile(path, []byte("not a directory"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		var notDir *TenantPathIsSymlinkError
+		if err := r.AdmitBarrierRegistration(ctx, tenant); !errors.As(err, &notDir) || notDir.TenantID != tenant {
+			t.Errorf("AdmitBarrierRegistration(%s, regular file) = %v, want *TenantPathIsSymlinkError", tenant, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		if err := r.AdmitBarrierRegistration(ctx, tenant); err != nil {
+			t.Errorf("AdmitBarrierRegistration(%s, existing directory) = %v, want nil", tenant, err)
 		}
 	}
 }

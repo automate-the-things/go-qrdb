@@ -513,7 +513,8 @@ func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool,
 //
 // The pools are judged before the registry, unlike registration, so that a
 // node with no volume pool answers ErrPoolNotConfigured whatever else it
-// lacks. It does not judge the seal: a sealed node refuses the registration
+// lacks. A tenant path that exists and is not a directory (a regular file)
+// is refused with *TenantPathIsSymlinkError, as a symlink there is. It does not judge the seal: a sealed node refuses the registration
 // itself, and the refusal is retryable.
 func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID string) error {
 	if tenantID == "" {
@@ -525,11 +526,15 @@ func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID
 	}
 	// Only the pool the placement opens is resolved first; the others are
 	// probed only once it fails, for the node none of whose pools resolves.
+	var dir string
 	var placeErr error
 	if p.placed {
-		_, placeErr = r.RequireInsideLocalPool(ctx, tenantID)
+		dir, placeErr = r.RequireInsideLocalPool(ctx, tenantID)
 	} else {
-		_, placeErr = r.registrationDataRoot(ctx, p.allocator, p.resolver, tenantID)
+		dir, placeErr = r.registrationDataRoot(ctx, p.allocator, p.resolver, tenantID)
+	}
+	if placeErr == nil {
+		placeErr = requireTenantDirectory(tenantID, dir)
 	}
 	if placeErr != nil {
 		if unresolved := poolsUnresolved(ctx, p.resolver); unresolved != nil {
@@ -540,6 +545,24 @@ func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID
 		return ErrPerTenantRegistryNotConfigured
 	}
 	return placeErr
+}
+
+// requireTenantDirectory refuses, with *TenantPathIsSymlinkError, a tenant
+// path that exists and is not a directory (a regular file, say): the
+// registration it admits could never open it as the tenant's directory. A
+// path that does not exist yet is the directory registration creates. The
+// path has passed placementRoot, so it is no symlink.
+func requireTenantDirectory(tenantID, path string) error {
+	fi, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return &TenantPathIsSymlinkError{TenantID: tenantID, Path: path, Err: err}
+	case !fi.IsDir():
+		return &TenantPathIsSymlinkError{TenantID: tenantID, Path: path}
+	}
+	return nil
 }
 
 // poolsUnresolved returns *PoolsUnresolvedError when resolver lists pools
