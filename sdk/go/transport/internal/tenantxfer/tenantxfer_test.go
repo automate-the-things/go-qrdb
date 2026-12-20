@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestReadAll(t *testing.T) {
@@ -75,5 +76,38 @@ func TestImportRun_AppendFailureAborts(t *testing.T) {
 	x.Begin = func(context.Context) (string, error) { return "", boom }
 	if _, err := x.Run(context.Background(), []byte("x")); !errors.Is(err, boom) {
 		t.Fatalf("Run with failed begin = %v", err)
+	}
+}
+
+// A cancelled import whose server never answers the abort returns the
+// append's error once AbortTimeout passes, rather than blocking on cleanup.
+func TestImportRun_AbortIsBoundedAfterCancel(t *testing.T) {
+	old := AbortTimeout
+	AbortTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { AbortTimeout = old })
+	ctx, cancel := context.WithCancel(context.Background())
+	sawDeadline := false
+	x := Import[string]{
+		Begin: func(context.Context) (string, error) { return "t", nil },
+		Append: func(context.Context, string, uint64, []byte) error {
+			cancel()
+			return context.Canceled
+		},
+		Commit: func(context.Context, string) (string, error) { t.Fatal("commit after failed append"); return "", nil },
+		Abort: func(actx context.Context, _ string) error {
+			_, sawDeadline = actx.Deadline()
+			<-actx.Done() // a server that never answers
+			return actx.Err()
+		},
+	}
+	done := make(chan error, 1)
+	go func() { _, err := x.Run(ctx, []byte("x")); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || !sawDeadline {
+			t.Fatalf("Run = %v, abort deadline %v; want the append's context.Canceled and a deadline", err, sawDeadline)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run blocked on an abort the server never answered")
 	}
 }
