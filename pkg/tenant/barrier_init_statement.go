@@ -462,17 +462,37 @@ func (s *TenantService) claimPlatformInit(ctx context.Context, info *TenantInfo)
 // restart unseals it unattended (seal.BarrierRegistry.RestoreVolumeTenants),
 // and sealed under this node's own system barrier. A tenant whose owner keeps
 // custody is refused (ErrNotPlatformCustody) whatever statement names it.
-func (s *TenantService) platformSelfInit(ctx context.Context, info *TenantInfo) error {
+// config is the delivered statement's strategy, key reference and epoch.
+func (s *TenantService) platformSelfInit(ctx context.Context, info *TenantInfo, config barrierKeyConfig) error {
 	if !info.BarrierAutoUnseal {
 		return &BarrierError{TenantID: info.ID, Op: "initialize", Err: ErrNotPlatformCustody}
 	}
 	defer s.lockInit(info.ID)()
+	// The delivered statement is checked again under the lock an owner init
+	// claims under: a marker that no longer matches the stored statement
+	// keeps the barrier as it is, and a delivery the stored statement no
+	// longer names -- one the book advanced past to a referenced
+	// configuration, say -- registers and initializes nothing, so the system
+	// barrier never keys a barrier its current provider was not asked about.
+	if err := s.requireMarkedStatement(ctx, info.ID); err != nil {
+		return err
+	}
+	stated, names, err := s.statementNames(ctx, info.ID, config, nil)
+	if err != nil {
+		return err
+	}
+	if !names {
+		s.logger.Info("tenant barrier platform init statement superseded; nothing initialized",
+			slog.String("tenant_id", info.ID),
+			slog.Bool("statement_stored", stated != nil))
+		return nil
+	}
 	if _, err := s.registry.GetTenant(info.ID); err != nil {
 		if _, _, regErr := s.registry.RegisterVolumeTenant(ctx, info.ID, true); regErr != nil {
 			return &BarrierError{TenantID: info.ID, Op: "register", Err: regErr}
 		}
 	}
-	err := s.registry.InitializeTenant(ctx, info.ID, seal.Credentials{})
+	err = s.registry.InitializeTenant(ctx, info.ID, seal.Credentials{})
 	switch {
 	case errors.Is(err, seal.ErrAlreadyInitialized):
 		return nil
@@ -529,7 +549,7 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 		return err
 	}
 	if strategyID == seal.StrategySystemBarrier {
-		return s.platformSelfInit(ctx, info)
+		return s.platformSelfInit(ctx, info, barrierKeyConfig{strategy: strategyID, keyRef: keyRef, epoch: epoch})
 	}
 	resolved, attempt, err := s.resolveStrategy(ctx, tenantID, strategyID, keyRef, epoch)
 

@@ -99,6 +99,54 @@ func TestTenantBarrierInit_RootKeyReadFailureClaimsNothing(t *testing.T) {
 	requireNoMarker(t, svc, "acme")
 }
 
+// TestTenantBarrierSelfInit_StalePlatformStatementInitializesNothing: a
+// platform statement delivered after the stored statement advanced to a
+// referenced configuration registers and initializes nothing, with or
+// without a marker that matches the stored statement.
+func TestTenantBarrierSelfInit_StalePlatformStatementInitializesNothing(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unmarked", true: "marked"}[marked], func(t *testing.T) {
+			book := &bookDouble{}
+			svc, reg := newPlatformService(t, book, &platformSignerDouble{raw: []byte("signed")})
+			ctx := context.Background()
+			_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, WithBarrierAutoUnseal(true), testFirstAdmin())
+			require.NoError(t, err)
+			joinWithoutBarrier(t, reg, "acme")
+			advanced := BarrierInitTerms{StrategyID: keyStatusStrategy, KeyRef: providerUnsealKeyRef, Epoch: 2}
+			book.mu.Lock()
+			book.recorded = map[string]BarrierInitTerms{"acme": advanced}
+			book.mu.Unlock()
+			if marked {
+				putMarker(t, svc, "acme", barrierKeyRefMarker{StrategyID: advanced.StrategyID, KeyRef: advanced.KeyRef})
+			}
+
+			require.NoError(t, svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, "", 1))
+			_, err = reg.GetTenant("acme")
+			require.ErrorIs(t, err, seal.ErrTenantNotFound, "the stale statement registered a barrier")
+		})
+	}
+}
+
+// TestTenantBarrierSelfInit_PlatformStatementReadFailureInitializesNothing:
+// a stored statement that cannot be read under the lock refuses the
+// platform self-init with the read failure.
+func TestTenantBarrierSelfInit_PlatformStatementReadFailureInitializesNothing(t *testing.T) {
+	book := &bookDouble{}
+	svc, reg := newPlatformService(t, book, &platformSignerDouble{raw: []byte("signed")})
+	ctx := context.Background()
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, WithBarrierAutoUnseal(true), testFirstAdmin())
+	require.NoError(t, err)
+	joinWithoutBarrier(t, reg, "acme")
+	readErr := errors.New("init book unreadable")
+	book.mu.Lock()
+	book.readErr = readErr
+	book.mu.Unlock()
+
+	require.ErrorIs(t, svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, "", 1), readErr)
+	_, err = reg.GetTenant("acme")
+	require.ErrorIs(t, err, seal.ErrTenantNotFound)
+}
+
 // TestTenantBarrierInit_ColdBarrierWithoutRootKeyInitializes: the check
 // refuses only a barrier holding a key; an empty registered shell is keyed.
 func TestTenantBarrierInit_ColdBarrierWithoutRootKeyInitializes(t *testing.T) {
