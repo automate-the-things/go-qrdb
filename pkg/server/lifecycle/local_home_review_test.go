@@ -25,6 +25,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -443,5 +444,24 @@ func TestAttachLocalTenantHomes_HomeHonorsMaxIndexes(t *testing.T) {
 	var le *service.IndexLimitError
 	if !errors.As(err, &le) || le.Max != 1 {
 		t.Fatalf("CreateIndex past the limit = %v, want *service.IndexLimitError{Max: 1}", err)
+	}
+}
+
+// TestLocalHome_IndexCheckRefusesUnencodableDefinition: the home's index
+// check refuses, at registration, a definition the index-create command
+// cannot carry (a field name past its uint16 wire length), so an admitted
+// home store never queues a declaration that would fail every later
+// operation.
+func TestLocalHome_IndexCheckRefusesUnencodableDefinition(t *testing.T) {
+	f := encryptedHomeFixture(t)
+	homes := f.newHomesOn(t, database.BackendMemory)
+	long := string(make([]byte, 70000))
+	err := homes.checkHomeIndexes("users", []kvstore.EntityIndex{{FieldName: "Email", JSONFieldName: long}})
+	var reg *kvstore.IndexRegistrationError
+	if !errors.As(err, &reg) {
+		t.Fatalf("checkHomeIndexes(field of %d bytes) = %v, want *kvstore.IndexRegistrationError", len(long), err)
+	}
+	if err := homes.checkHomeIndexes("users", []kvstore.EntityIndex{{FieldName: "Email", JSONFieldName: "email"}}); err != nil {
+		t.Fatalf("checkHomeIndexes(valid) = %v", err)
 	}
 }

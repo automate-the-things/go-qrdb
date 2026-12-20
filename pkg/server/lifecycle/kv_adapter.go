@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -469,8 +470,22 @@ func checkEntityIndexDefs(entityType string, indexes []kvstore.EntityIndex) erro
 		if ei.IsCompound() {
 			return kvstore.ErrIndexUnsupported
 		}
-		if !strings.HasPrefix(ei.ResolvedPrefix(entityType), engine.IndexNamespace(ei.ResolvedName(entityType))) {
+		name := ei.ResolvedName(entityType)
+		absolute, ns := ei.ResolvedPrefix(entityType), engine.IndexNamespace(name)
+		if !strings.HasPrefix(absolute, ns) {
 			return kvstore.ErrIndexUnsupported
+		}
+		// A definition the index-create command cannot carry (a name or
+		// field past its wire length) is refused here, at registration, as
+		// the create would refuse it: a deferred declaration of it would
+		// fail every later operation on the home and never succeed.
+		if _, err := protocol.EncodeIndexCreateOpts(name, ei.JSONFieldName, protocol.IndexCreateOptions{
+			Unique:    ei.Unique,
+			Sparse:    ei.Sparse,
+			Numeric:   ei.Numeric,
+			KeyPrefix: absolute[len(ns):],
+		}); err != nil {
+			return &kvstore.IndexRegistrationError{EntityType: entityType, Err: err}
 		}
 	}
 	return nil
