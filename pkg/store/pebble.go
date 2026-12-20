@@ -683,9 +683,11 @@ func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 // and the binding a put, delete or lease-detaching write records (bindLease)
 // -- is applied in memory as it is staged in the apply batch, and the failed
 // Update abandons the batch: the lessor is restored from committed storage
-// read for adm, so a retry on this open store finds the leases and bindings
-// a replica that never ran the failed Update holds, and persists a binding
-// the lessor would otherwise believe unchanged. A restore that fails is
+// read for adm, so until the shard stops and a reopen restores every
+// in-memory table, the lessor holds the leases and bindings a replica that
+// never ran the failed Update holds. It is no promise that the Update can be
+// retried on this open store: the failed Update's other in-memory changes
+// are not all restored (unbindIndexes), so a failed Update stays fail-stop. A restore that fails is
 // recorded in indexRestoreErr, refusing every later Update until a reopen
 // restores the lessor. The CALLER MUST HOLD s.mu for writing.
 func (s *PebbleStateMachine) restoreLessorAfterFailure(failed bool, adm *pebbleStorage.Admission) error {
@@ -786,8 +788,9 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	}()
 	// The lessor changes a failed Update made in memory -- a revoke, a grant,
 	// a put's binding -- were staged in the abandoned batch alone: the
-	// lessor is restored from committed storage, so a retry applies as on a
-	// replica that never ran the failed Update.
+	// lessor is restored from committed storage, so it matches what a
+	// replica that never ran the failed Update holds until the shard stops
+	// and a reopen restores the rest (restoreLessorAfterFailure).
 	defer func() {
 		if rerr := s.restoreLessorAfterFailure(err != nil, adm); rerr != nil {
 			err = errors.Join(err, rerr)
@@ -2901,6 +2904,10 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// is the retained definition's (indexdef.RebuildOptions), not the
 	// request's. A create whose applied definition is not unique has no
 	// uniqueness to check, so it applies as one without the flag.
+	// The catalog record of such a create is encoded again without the
+	// flag (strictDropped), so no record a decoder from before the flag
+	// refuses is kept for an index the flag does not apply to.
+	strictDropped := opts.UniqueStrict && !opts.Unique
 	if !opts.Unique {
 		opts.UniqueStrict = false
 	}
@@ -3001,7 +3008,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// reads committed storage and removes a record an earlier create under
 	// the name left, so no stale definition is restored.
 	if ordered || (!revised && opts.KeyOrder && batch != nil) {
-		if redefined {
+		if redefined || strictDropped {
 			rebuilt, err := indexdef.Record(name, fieldName, opts)
 			if err != nil {
 				return sm.Result{}, nil, err
@@ -3286,6 +3293,13 @@ func pebbleIndexCreatePayload(cmd []byte) ([]byte, bool) {
 // stays dropped. When it failed, the batch and everything staged in it are
 // abandoned, and the name serves again the index it served before the
 // Update, under that index's definition, or none when it served none.
+// Only names bound to the batch are restored: an index the failed Update
+// dropped and no later entry re-bound, a create built outside the batch and
+// their key-order marks stay as the failed Update left them. A failed Update
+// is fail-stop -- the shard stops, and a reopen restores the index set from
+// committed storage (restoreIndexes) -- so this restore keeps reads of the
+// names it covers consistent until then, and promises no retry on this open
+// store.
 //
 // A prior index that cannot be opened again is returned, and recorded in
 // indexRestoreErr so every later Update is refused until a reopen restores
@@ -3325,9 +3339,9 @@ func (s *PebbleStateMachine) unbindIndexes(failed bool) error {
 		s.forgetIndex(name)
 		// The failed batch staged nothing, so committed storage still holds
 		// the entries of the index the name served before the Update: it is
-		// served again under its prior definition, so a retry on this open
-		// store applies over the index a replica that never ran the failed
-		// Update holds -- an index without a catalog record included, whose
+		// served again under its prior definition, so until the shard stops
+		// and a reopen restores the index set, reads find the index a replica
+		// that never ran the failed Update holds -- an index without a catalog record included, whose
 		// definition nothing else keeps (go-qrdb#2660, go-qrdb#2675).
 		if b.prior != nil {
 			if err := s.restorePriorIndex(name, b.prior); err != nil {

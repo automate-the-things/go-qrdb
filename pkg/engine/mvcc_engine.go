@@ -3589,10 +3589,14 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// is the retained definition's (indexdef.RebuildOptions), not the
 	// request's. A create whose applied definition is not unique has no
 	// uniqueness to check, so it applies as one without the flag.
+	// The catalog record of such a create is encoded again without the
+	// flag (strictDropped), so no record a decoder from before the flag
+	// refuses is kept for an index the flag does not apply to.
+	strictDropped := opts.UniqueStrict && !opts.Unique
 	if !opts.Unique {
 		opts.UniqueStrict = false
 	}
-	if redefined {
+	if redefined || strictDropped {
 		rebuilt, err := indexdef.Record(name, fieldName, opts)
 		if err != nil {
 			e.indexMu.Unlock()
