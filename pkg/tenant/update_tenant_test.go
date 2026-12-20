@@ -119,6 +119,58 @@ func TestUpdateTenant_BarrierWithoutVolumePoolRefused(t *testing.T) {
 	}
 }
 
+
+// TestCreateTenant_BarrierWithoutVolumePoolRefused proves a barrier create on
+// a seal-enabled registry with no volume pool, and no per-tenant Pebble
+// registry either, is refused with seal.ErrPoolNotConfigured inside the
+// register *BarrierError (the 422 errclass maps it to), not with
+// seal.ErrPerTenantRegistryNotConfigured (a 500), and creates nothing
+// (#2469 round 5 finding 3).
+func TestCreateTenant_BarrierWithoutVolumePoolRefused(t *testing.T) {
+	allocator, _, _ := sealtest.ShareableVolumeComponents(t)
+	cases := []struct {
+		name string
+		opts []seal.Option
+	}{
+		{name: "no volume options"},
+		{name: "allocator and resolver with no pool", opts: []seal.Option{
+			seal.WithVolumeAllocator(allocator),
+			seal.WithVolumeResolver(noPoolsResolver{}),
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			system, err := seal.NewStorageBarrier(testLogger(), seal.NewMemoryBackend(), seal.BarrierConfig{
+				RootKeyPath: "system/root-key",
+			}, testSoftwareStrategy(t))
+			if err != nil {
+				t.Fatalf("NewStorageBarrier: %v", err)
+			}
+			if err := system.Initialize(ctx, seal.Credentials{}); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			reg, err := seal.NewBarrierRegistry(testLogger(), system, tc.opts...)
+			if err != nil {
+				t.Fatalf("NewBarrierRegistry: %v", err)
+			}
+			svc, err := NewTenantService(seal.NewMemoryBackend(), reg, testLogger())
+			if err != nil {
+				t.Fatalf("NewTenantService: %v", err)
+			}
+			_, err = svc.CreateTenant(ctx, "t-nopool", "No Pool", IsolationBarrier, testFirstAdmin())
+			var berr *BarrierError
+			if !errors.As(err, &berr) || berr.Op != "register" || !errors.Is(err, seal.ErrPoolNotConfigured) ||
+				errors.Is(err, seal.ErrPerTenantRegistryNotConfigured) {
+				t.Fatalf("CreateTenant(barrier) without a volume pool = %v, want a register *BarrierError wrapping seal.ErrPoolNotConfigured", err)
+			}
+			if _, err := svc.GetTenant(ctx, "t-nopool"); !errors.Is(err, ErrTenantNotFound) {
+				t.Fatalf("GetTenant after the refused create = %v, want ErrTenantNotFound", err)
+			}
+		})
+	}
+}
+
 // noPoolsResolver is a seal.VolumeResolver with no open pool, as a node with
 // no storage.volume_pools resolves; only Pools is reached.
 type noPoolsResolver struct{ seal.VolumeResolver }
