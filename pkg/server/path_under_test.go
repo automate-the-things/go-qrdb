@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -37,5 +38,25 @@ func TestPathUnder(t *testing.T) {
 		if under && (rel == ".." || len(rel) >= 3 && rel[:3] == ".."+sep) {
 			t.Errorf("pathUnder(%q, %q) answered under with a climbing path %q", tc.path, tc.root, rel)
 		}
+	}
+}
+
+// TestRestoreBootstrapAfterFailedStart pins that a bootstrap record a move
+// rewrote and could not put back after a failed start is reported with the
+// start's error, not only logged: both stay matchable.
+func TestRestoreBootstrapAfterFailedStart(t *testing.T) {
+	startErr := errors.New("start refused")
+	restoreErr := errors.New("logdb write failed")
+
+	ran := false
+	got := restoreBootstrapAfterFailedStart(func() error { ran = true; return nil }, startErr)
+	if !ran || got != startErr {
+		t.Fatalf("restore ok: ran=%v err=%v; want the start error alone", ran, got)
+	}
+
+	got = restoreBootstrapAfterFailedStart(func() error { return restoreErr }, startErr)
+	var bre *BootstrapRestoreError
+	if !errors.Is(got, startErr) || !errors.Is(got, restoreErr) || !errors.As(got, &bre) {
+		t.Fatalf("restore failed: err = %v; want the start error joined with a *BootstrapRestoreError", got)
 	}
 }

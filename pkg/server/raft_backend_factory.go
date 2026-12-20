@@ -1432,11 +1432,10 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 	}
 	if err != nil {
 		// A record the move rewrote goes back to the directory it named, so
-		// a start that failed leaves go-quicraft's check as it found it.
-		if rerr := restoreBootstrap(); rerr != nil {
-			f.logger.Warn("restore the raft shard's bootstrap record after a failed start",
-				slog.String("tenant", tenantID), slog.Uint64("shard_id", shardID), slog.Any("error", rerr))
-		}
+		// a start that failed leaves go-quicraft's check as it found it. A
+		// restore that fails is returned with the start's error: the record
+		// still names the destination, which changes the next start's check.
+		err = restoreBootstrapAfterFailedStart(restoreBootstrap, err)
 		unregisterWAL()
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "start-shard", Err: err}
 	}
@@ -1582,6 +1581,29 @@ func (f *RaftBackendFactory) followRootMoveLocked(tenantID, db string, shardID, 
 		rec.DataDir = moved
 		return f.walMux.SaveBootstrap(shardID, replicaID, rec)
 	}, nil
+}
+
+// BootstrapRestoreError reports that a raft shard's bootstrap record, which
+// a volume move rewrote for a start that then failed, could not be put back:
+// it still names the move's destination directory.
+type BootstrapRestoreError struct {
+	Err error
+}
+
+func (e *BootstrapRestoreError) Error() string {
+	return "restore the raft shard's bootstrap record after a failed start: " + e.Err.Error()
+}
+
+func (e *BootstrapRestoreError) Unwrap() error { return e.Err }
+
+// restoreBootstrapAfterFailedStart runs restore after a shard start failed
+// with startErr and returns startErr, joined with a *BootstrapRestoreError
+// when the restore failed too.
+func restoreBootstrapAfterFailedStart(restore func() error, startErr error) error {
+	if rerr := restore(); rerr != nil {
+		return errors.Join(startErr, &BootstrapRestoreError{Err: rerr})
+	}
+	return startErr
 }
 
 // dedicatedWALSubdir is the subdirectory under a dedicated-raft database's
