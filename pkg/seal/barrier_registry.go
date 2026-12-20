@@ -493,10 +493,13 @@ func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool,
 // registration would refuse before recording it (pkg/tenant.UpdateTenant,
 // before an isolation change to barrier: go-qrdb#2108). It judges, in turn:
 //
-//   - the node's volume pools: no allocator and resolver, or no pool open,
-//     is ErrPoolNotConfigured; pools none of which resolves (every volume
-//     locked, say) is *PoolsUnresolvedError, which is ErrPoolNotConfigured
-//     and keeps each pool's own failure;
+//   - the node's volume pools: no allocator and resolver is
+//     ErrPoolNotConfigured, as is no pool open for a tenant with no catalog
+//     Assignment (registrationPool: a placed tenant opens its Assignment's
+//     pool, so a node that skipped it at boot answers the 503
+//     *volume.PoolUnavailableError registration does); pools none of which
+//     resolves (every volume locked, say) is *PoolsUnresolvedError, which
+//     is ErrPoolNotConfigured and keeps each pool's own failure;
 //   - the per-tenant Pebble registry the barrier's store opens through:
 //     ErrPerTenantRegistryNotConfigured without one, as registration;
 //   - the placement registration opens: a tenant with a catalog Assignment
@@ -516,32 +519,62 @@ func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
-	allocator, resolver := r.volumeResources()
-	if allocator == nil || resolver == nil {
-		return ErrPoolNotConfigured
+	p, err := r.registrationPool(ctx, tenantID)
+	if err != nil {
+		return err
 	}
-	roots, pools, err := poolRoots(ctx, resolver)
-	if len(pools) == 0 {
-		return ErrPoolNotConfigured
-	}
-	if len(roots) == 0 {
+	roots, pools, err := poolRoots(ctx, p.resolver)
+	if len(pools) > 0 && len(roots) == 0 {
 		return &PoolsUnresolvedError{Pools: pools, Err: err}
 	}
 	if r.perTenantRegistry() == nil {
 		return ErrPerTenantRegistryNotConfigured
 	}
-	_, err = allocator.Resolve(ctx, tenantID)
+	if p.placed {
+		_, err = r.RequireInsideLocalPool(ctx, tenantID)
+		return err
+	}
+	_, err = r.registrationDataRoot(ctx, p.allocator, p.resolver, tenantID)
+	return err
+}
+
+// barrierPlacement is where registrationPool finds a pool-name-free
+// registration of a tenant opening: its catalog Assignment (placed), or,
+// with none, the pool genericPool selects for one.
+type barrierPlacement struct {
+	allocator volume.Allocator
+	resolver  VolumeResolver
+	placed    bool
+	pool      string
+}
+
+// registrationPool judges, writing nothing, where a pool-name-free
+// registration of tenantID opens: ErrPoolNotConfigured without an allocator
+// and resolver; the tenant's catalog Assignment when it has one, whatever
+// pool this node has open, so a retried create whose first attempt reserved
+// one answers what opening it answers (RequireInsideLocalPool: the 503
+// *volume.PoolUnavailableError of a pool this node skipped at boot, say),
+// not the 422 of a node configured with no pool (go-qrdb#2108); with none,
+// genericPool's pool, ErrPoolNotConfigured when this node has none open.
+func (r *BarrierRegistry) registrationPool(ctx context.Context, tenantID string) (barrierPlacement, error) {
+	allocator, resolver := r.volumeResources()
+	if allocator == nil || resolver == nil {
+		return barrierPlacement{}, ErrPoolNotConfigured
+	}
+	p := barrierPlacement{allocator: allocator, resolver: resolver}
+	_, err := allocator.Resolve(ctx, tenantID)
 	var notFound *volume.AssignmentNotFoundError
 	switch {
 	case err == nil:
-		_, err = r.RequireInsideLocalPool(ctx, tenantID)
-		return err
-	case errors.As(err, &notFound):
-		_, err = r.registrationDataRoot(ctx, allocator, resolver, tenantID)
-		return err
-	default:
-		return fmt.Errorf("seal: resolve placement of tenant %s: %w", tenantID, err)
+		p.placed = true
+		return p, nil
+	case !errors.As(err, &notFound):
+		return barrierPlacement{}, fmt.Errorf("seal: resolve placement of tenant %s: %w", tenantID, err)
 	}
+	if p.pool, err = genericPool(resolver); err != nil {
+		return barrierPlacement{}, err
+	}
+	return p, nil
 }
 
 // registrationDataRoot resolves, writing nothing, the directory a
@@ -957,28 +990,16 @@ func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID st
 // pool and real quota) before registering; for it this is a no-op, because
 // Resolve already succeeds.
 func (r *BarrierRegistry) ensureGenericPoolAssignment(ctx context.Context, tenantID string) error {
-	allocator, resolver := r.volumeResources()
-	if allocator == nil || resolver == nil {
-		return ErrPoolNotConfigured
-	}
-	// A node with no local pool can open no registration, whatever the
-	// catalog holds: judged before the catalog lookup, so a retried create
-	// whose first attempt reserved an Assignment is refused with
-	// ErrPoolNotConfigured too, not with the 503 RequireInsideLocalPool would
-	// answer for a pool this node does not have (go-qrdb#2108).
-	pool, err := genericPool(resolver)
-	if err != nil {
+	// The catalog is read before this node's open pools are: a retried
+	// create whose first attempt reserved an Assignment opens that
+	// placement, answering its own pool's failure (the 503 of a pool this
+	// node skipped at boot), not the 422 of a node with no pool
+	// (registrationPool, go-qrdb#2108).
+	p, err := r.registrationPool(ctx, tenantID)
+	if err != nil || p.placed {
 		return err
 	}
-	if _, err := allocator.Resolve(ctx, tenantID); err == nil {
-		return nil
-	} else {
-		var notFound *volume.AssignmentNotFoundError
-		if !errors.As(err, &notFound) {
-			return err
-		}
-	}
-	_, err = allocator.Reserve(ctx, tenantID, pool, tenantID, 0)
+	_, err = p.allocator.Reserve(ctx, tenantID, p.pool, tenantID, 0)
 	return err
 }
 

@@ -460,12 +460,14 @@ func TestUpdateTenant_BarrierOverCapacityPoolRefused(t *testing.T) {
 }
 
 // TestUpdateTenant_BarrierWithAssignmentNoLocalPool proves a tenant the
-// catalog already placed is refused on a node with no storage.volume_pools
-// with seal.ErrPoolNotConfigured (422), as the API documents, not its pool's
-// *volume.PoolUnavailableError (503): no pool is configured here at all; a
-// node whose every pool is locked has no usable pool either and answers the
-// same (#2469 finding 3). A locked assigned pool on a node with another pool
-// that resolves keeps the 503, and a healthy one admits the change.
+// catalog already placed, on a node with its pool wiring and no pool open
+// (its pool skipped at boot under --allow-degraded-volume-boot), is refused
+// with its pool's *volume.PoolUnavailableError (503), as registration
+// answers it, not the 422 of a node configured with no pool (#2469 round 5
+// finding 2); a node whose every pool is locked answers
+// *seal.PoolsUnresolvedError, a seal.ErrPoolNotConfigured (#2469 finding 3).
+// A locked assigned pool on a node with another pool that resolves keeps the
+// 503, and a healthy one admits the change.
 func TestUpdateTenant_BarrierWithAssignmentNoLocalPool(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -473,7 +475,7 @@ func TestUpdateTenant_BarrierWithAssignmentNoLocalPool(t *testing.T) {
 		roots      []string
 		wantNoPool bool
 	}{
-		{name: "no local pool", wantNoPool: true},
+		{name: "no local pool open"},
 		{name: "every pool locked", pools: []string{"default"}, wantNoPool: true},
 		{name: "assigned pool locked, another resolves", pools: []string{"a-other", "default"}, roots: []string{"a-other"}},
 		{name: "assigned pool healthy", pools: []string{"default"}, roots: []string{"default"}},
