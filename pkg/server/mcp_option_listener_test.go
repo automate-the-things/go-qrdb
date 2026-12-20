@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"strconv"
@@ -44,19 +45,35 @@ func listenerPort(t *testing.T, ln net.Listener) int {
 }
 
 // servesWithin reports whether the MCP listener on addr serves within wait:
-// it must complete a TLS handshake with a client trusting the node CA
-// (mcpHandshake). A connection that is accepted and then closed or reset, a
+// it must complete a TLS handshake with a client trusting the node CA.
+// A refused or reset dial, a connection that is accepted and then closed or reset, a
 // write error, an EOF or a timeout is not serving: a held Accept leaves the
 // connection in the backlog, and a listener something else closes answers
 // nothing (#2636).
 func servesWithin(t *testing.T, addr string, wait time.Duration) bool {
 	t.Helper()
-	conn, err := mcpHandshake(t, addr, wait)
+	// The dial is this function's own, not mcpHandshake's: a listener that
+	// resets an accepted connection can reset it before connect returns, and
+	// that refused dial is "not serving", not a test failure.
+	raw, err := net.DialTimeout("tcp", addr, wait)
 	if err != nil {
+		t.Logf("dial %s: %v", addr, err)
+		return false
+	}
+	defer func() { _ = raw.Close() }()
+	conn := tls.Client(raw, &tls.Config{
+		RootCAs:    testServerCAPool(t),
+		ServerName: "localhost",
+		MinVersion: tls.VersionTLS13,
+	})
+	if err := conn.SetDeadline(time.Now().Add(wait)); err != nil {
+		t.Logf("set deadline on %s: %v", addr, err)
+		return false
+	}
+	if err := conn.Handshake(); err != nil {
 		t.Logf("TLS handshake with %s: %v", addr, err)
 		return false
 	}
-	_ = conn.Close()
 	return true
 }
 
