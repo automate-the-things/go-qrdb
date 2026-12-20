@@ -302,3 +302,30 @@ func TestPebbleStateMachine_StrictCreateChecksKeysFromByteFF(t *testing.T) {
 		t.Fatal("the refused create marked the index strict")
 	}
 }
+
+
+// TestPebbleStateMachine_StrictCreateChecksTheEmptyKey pins that an unscoped
+// strict create reads the record stored under the zero-length key: a
+// duplicate of its value is refused, and without one the strict build holds
+// its value (Codex round 11, PR #2711).
+func TestPebbleStateMachine_StrictCreateChecksTheEmptyKey(t *testing.T) {
+	r := newStrictReviewStore(t)
+	r.apply(putRaw(t, 1, "doc/0", "a"), putRaw(t, 2, "", "a"))
+	got := applyExtEntries(t, r.s, []sm.Entry{strictCreate(3, "")})[0]
+	if want := indexdef.UniqueConflict("by_n"); !bytes.Equal(got.Data, want) {
+		t.Fatalf("strict create over a duplicate under the empty key = %+v, want the conflict refusal %q", got, want)
+	}
+	if r.s.indexUniqueStrict["by_n"] {
+		t.Fatal("the refused create marked the index strict")
+	}
+
+	r2 := newStrictReviewStore(t)
+	r2.apply(putRaw(t, 1, "", "e"))
+	if got := applyExtEntries(t, r2.s, []sm.Entry{strictCreate(2, "")})[0]; len(got.Data) != 0 {
+		t.Fatalf("strict create without a duplicate = %+v, want success", got)
+	}
+	r2.wantStrict("strict create over the empty key", true)
+	if keys, want := uniqueStrictKeys(t, r2.s), []string{""}; !slices.Equal(keys, want) {
+		t.Fatalf("indexed keys of the strict build = %v, want %v", keys, want)
+	}
+}

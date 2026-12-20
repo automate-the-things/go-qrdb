@@ -79,6 +79,34 @@ func TestMVCCEngine_StrictRebuildKeepsKeysFromByteFF(t *testing.T) {
 	}
 }
 
+
+// TestMVCCEngine_StrictRebuildKeepsTheEmptyKey pins that an unscoped strict
+// rebuild reads the record stored under the zero-length key: its entry is
+// kept, and a second record of its value is refused (Codex round 11, PR
+// #2711).
+func TestMVCCEngine_StrictRebuildKeepsTheEmptyKey(t *testing.T) {
+	eng, _ := newStrictReviewEngine(t)
+	applyUnrefused(t, eng, [][]sm.Entry{
+		{mvccPutEntry(1, []byte{}, []byte(`{"email":"e@example.com"}`), 0)},
+		{mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
+		{catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})},
+	})
+	if !eng.indexUniqueStrict[catalogIdx] {
+		t.Fatal("the strict build did not mark the index strict")
+	}
+	wantEmailKeys(t, eng, "e@example.com", "")
+
+	results := make([]sm.Result, 1)
+	if err := eng.Update(context.Background(), []sm.Entry{
+		mvccPutEntry(4, []byte("user/2"), []byte(`{"email":"e@example.com"}`), 0),
+	}, results); err != nil {
+		t.Fatalf("put of the empty-key record's value: %v", err)
+	}
+	if _, refused := protocol.DecodeAppError(results[0].Data); !refused {
+		t.Fatalf("put of the empty-key record's value = %+v, want a unique refusal", results[0])
+	}
+}
+
 // A rescope proposed before index-unique-strict was enabled -- no
 // UniqueStrict -- that commits after a strict create keeps the index strict:
 // the mark and the catalog record's flag stay, so a lease revoke later
