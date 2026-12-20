@@ -355,23 +355,20 @@ func TestNewStandaloneNode_CallerLimiterOutlivesClose(t *testing.T) {
 	limiter := ratelimit.NewTokenBucketLimiter()
 	t.Cleanup(func() { _ = limiter.Close() })
 	// A limiter reaps from its first charge on: charge it so a Close that
-	// stopped it would show.
+	// stopped it would show, and wait, bounded, for its reaper to run before
+	// the node exists, so the count below is the caller's reaper and nothing
+	// still starting.
 	limiter.Allow("k", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	waitLimiterReapers(t, before+1, "after the caller's limiter charged")
 	n, err := NewStandaloneNode(context.Background(), authenticatedLimiterConfig(t), nil,
 		WithRateLimiter(limiter), WithRateLimitPolicies(ratelimit.NewRegistry()))
 	require.NoError(t, err)
 	require.Nil(t, n.ownedRateLimiter, "the node built a limiter of its own beside the caller's")
 	require.NoError(t, n.Close())
 
-	// Close returns only once a limiter it closes has stopped reaping; give
-	// the goroutine the same time to leave the scheduler as above.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if got := tokenBucketReapers(); got != before+1 {
-			t.Fatalf("%d limiter reap goroutines after Close, want %d: Close stopped the caller's limiter", got, before+1)
-		}
-		runtime.Gosched()
-	}
+	// Close returns only once a limiter it closes has stopped reaping, so one
+	// count after it shows whether it stopped the caller's.
+	require.Equal(t, before+1, tokenBucketReapers(), "limiter reap goroutines after Close: Close stopped the caller's limiter")
 	require.NoError(t, limiter.Close())
 	waitLimiterReapers(t, before, "after the caller closed its limiter")
 }
