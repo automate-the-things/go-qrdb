@@ -2670,7 +2670,16 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			redefined = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
-			conflict, err := s.rescopeHasDuplicates(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			// The check reads the view the backfill below reads: the apply
+			// batch for a value-ordered text create, so a duplicate an
+			// earlier entry of the same Update staged refuses the rescope
+			// as it does on a member that applied that entry in its own
+			// Update; committed storage otherwise, as before the flag.
+			var view pebble.Reader = s.db
+			if pebbleOrderedCreate(batch, opts) {
+				view = batch
+			}
+			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
 			if err != nil {
 				return sm.Result{}, nil, err
 			}
@@ -2742,7 +2751,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// flag, or a rebuild that keeps an ordered index ordered
 	// (engine.IndexKeepTextEncoding), changes nothing about how a numeric
 	// index is backfilled or restored.
-	if opts.KeyOrder && engine.IndexCreateValueType(opts) != index.IndexValueTypeNumeric && batch != nil {
+	if pebbleOrderedCreate(batch, opts) {
 		if redefined {
 			rebuilt, err := engine.IndexCreateRecord(name, fieldName, opts)
 			if err != nil {
@@ -2811,6 +2820,14 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 // name in batch, if the batch's view holds one. Only a value-ordered create
 // writes a record (pebbleHandleIndexCreate), so a store where none was ever
 // written stages nothing here, as a member that predates the record does.
+// pebbleOrderedCreate reports whether a create applying opts takes the
+// value-ordered path of pebbleHandleIndexCreate: a text definition carrying
+// the key-order flag, applied with an apply batch. Its uniqueness check and
+// backfill read the batch and its definition is recorded in it.
+func pebbleOrderedCreate(batch *pebble.Batch, opts protocol.IndexCreateOptions) bool {
+	return batch != nil && opts.KeyOrder && engine.IndexCreateValueType(opts) != index.IndexValueTypeNumeric
+}
+
 func deleteCatalogRecord(batch *pebble.Batch, name string) error {
 	if batch == nil {
 		return nil
@@ -2956,9 +2973,9 @@ func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, f
 }
 
 // rescopeHasDuplicates reports whether two keys of scope hold the same normalized value of fieldName, over the keys backfillIndex reads.
-func (s *PebbleStateMachine) rescopeHasDuplicates(fieldName string, scope []byte, cfg index.IndexConfig) (bool, error) {
+func (s *PebbleStateMachine) rescopeHasDuplicates(src pebble.Reader, fieldName string, scope []byte, cfg index.IndexConfig) (bool, error) {
 	start, end := pebbleBackfillRange(scope)
-	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
 		return false, err
 	}
