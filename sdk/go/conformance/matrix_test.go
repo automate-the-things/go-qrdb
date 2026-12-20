@@ -511,6 +511,19 @@ func assertGuardedBatchCarriesBinaryValues(t *testing.T, c cell, cl clients) {
 			t.Fatalf("binary create over REST = (%v, %v), want (false, ErrAtomicWriteUnsupported wrapping CapabilityUnsupportedError)", applied, err)
 		}
 		assertKeyAbsent(t, cl, key, "after the refused binary create over REST")
+
+		// A key that is not UTF-8 would travel as other bytes (encoding/json
+		// writes U+FFFD for each invalid byte), so the guard and the write
+		// would land on another record: refused before dispatch instead.
+		const binaryKey = "binary-guarded/\xffkey"
+		const lossyKey = "binary-guarded/\ufffdkey"
+		applied, err = guarded.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: binaryKey, Value: nil}},
+			[]kvstore.KV{{Key: binaryKey, Value: []byte("text")}})
+		if applied || !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) || !errors.As(err, &unsupported) {
+			t.Fatalf("guarded create on a non-UTF-8 key over REST = (%v, %v), want (false, ErrAtomicWriteUnsupported wrapping CapabilityUnsupportedError)", applied, err)
+		}
+		assertKeyAbsent(t, cl, lossyKey, "after the refused non-UTF-8 key create over REST")
 		return
 	}
 

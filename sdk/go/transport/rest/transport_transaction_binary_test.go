@@ -78,6 +78,18 @@ func TestExecuteTransaction_BinaryValueRefusedBeforeDispatch(t *testing.T) {
 			Compares:   []transport.Compare{{Key: []byte("k"), Target: transport.CompareValue, Result: transport.CompareEqual, Value: bin}},
 			SuccessOps: []transport.Op{{Type: transport.OpPut, Key: []byte("k"), Value: []byte("text")}},
 		},
+		"binary compare key": {
+			Compares:   []transport.Compare{{Key: bin, Target: transport.CompareVersion, Result: transport.CompareEqual}},
+			SuccessOps: []transport.Op{{Type: transport.OpPut, Key: []byte("k"), Value: []byte("text")}},
+		},
+		"binary op key": {
+			Compares:   []transport.Compare{{Key: []byte("k"), Target: transport.CompareVersion, Result: transport.CompareEqual}},
+			SuccessOps: []transport.Op{{Type: transport.OpPut, Key: bin, Value: []byte("text")}},
+		},
+		"binary delete range end": {
+			Compares:   []transport.Compare{{Key: []byte("k"), Target: transport.CompareVersion, Result: transport.CompareEqual}},
+			SuccessOps: []transport.Op{{Type: transport.OpDelete, Key: []byte("k"), RangeEnd: bin}},
+		},
 		"binary failure op": {
 			Compares:   []transport.Compare{{Key: []byte("k"), Target: transport.CompareVersion, Result: transport.CompareEqual}},
 			FailureOps: []transport.Op{{Type: transport.OpPut, Key: []byte("k"), Value: bin}},

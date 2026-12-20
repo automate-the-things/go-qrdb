@@ -21,9 +21,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	mcptransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
 )
 
@@ -61,9 +63,47 @@ func newNoTransactionServiceREST(t *testing.T) *rest.Transport {
 // with the transport's refusal as its cause, so a DAO unit of work's commit
 // reports *sdk.DAOAtomicBatchUnsupportedError (#2568).
 func TestKVStoreAdapter_GuardedBatch_RemoteWithoutTransactionService(t *testing.T) {
+	t.Run("rest", func(t *testing.T) {
+		tr := newNoTransactionServiceREST(t)
+		assertGuardedBatchRefusedWithoutTransactionService(t, tr, tr)
+	})
+	// An MCP server built without WithTransaction registers no
+	// qrdb_tx_execute tool, so the call is answered as an unknown tool.
+	t.Run("mcp", func(t *testing.T) {
+		srv := mcpapi.NewServer(nil, nil, ":0")
+		tr, err := mcptransport.NewInProcess(srv.MCPServer())
+		if err != nil {
+			t.Fatalf("NewInProcess: %v", err)
+		}
+		if err := tr.Connect(context.Background()); err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		// The server has no index service either; the DAO's index setup is
+		// not what this test is about, so it is acknowledged here.
+		assertGuardedBatchRefusedWithoutTransactionService(t, tr, indexCreateAcknowledged{tr})
+	})
+}
+
+// indexCreateAcknowledged is an IndexClient whose IndexCreate succeeds
+// without a call, for a server that has no index service.
+type indexCreateAcknowledged struct {
+	transport.IndexClient
+}
+
+func (indexCreateAcknowledged) IndexCreate(context.Context, string, string, transport.IndexConfig) error {
+	return nil
+}
+
+// assertGuardedBatchRefusedWithoutTransactionService checks that a guarded
+// batch over kv, a remote store without a transaction service, is refused as
+// an unsupported atomic batch with the transport's capability refusal as its
+// cause, and that a DAO unit of work's commit reports it as
+// *sdk.DAOAtomicBatchUnsupportedError.
+func assertGuardedBatchRefusedWithoutTransactionService(t *testing.T, kv transport.KVClient, idx transport.IndexClient) {
+	t.Helper()
 	ctx := context.Background()
-	tr := newNoTransactionServiceREST(t)
-	adapter, err := sdk.NewKVStoreAdapter(tr, tr)
+	adapter, err := sdk.NewKVStoreAdapter(kv, idx)
 	if err != nil {
 		t.Fatalf("NewKVStoreAdapter: %v", err)
 	}
