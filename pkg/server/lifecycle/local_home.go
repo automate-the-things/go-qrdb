@@ -384,9 +384,17 @@ func (l *LocalTenantHomes) HoldHome(tenantID string) (string, func(), error) {
 	return dir, func() {
 		once.Do(func() {
 			l.mu.Lock()
-			defer l.mu.Unlock()
-			if l.held[tenantID]--; l.held[tenantID] <= 0 {
+			l.held[tenantID]--
+			free := l.held[tenantID] <= 0
+			if free {
 				delete(l.held, tenantID)
+			}
+			l.mu.Unlock()
+			// The migration unsealed the tenant's new barrier while the home
+			// was held, so no unseal will open it: open it now, so its lease
+			// sweeper runs without waiting for a request.
+			if tb, gerr := l.registry.GetTenant(tenantID); free && gerr == nil && !tb.IsSealed() {
+				l.openOnUnseal(context.Background(), tenantID)
 			}
 		})
 	}, nil

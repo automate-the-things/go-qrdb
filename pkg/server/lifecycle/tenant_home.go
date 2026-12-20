@@ -216,6 +216,13 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	n.addCloser(opener.Close)
 	n.localHomes = opener
 	registry.OnTenantUnsealed(opener.openOnUnseal)
+	// A tenant the boot restore unsealed before this observer was set gets
+	// its home, and so its lease sweeper, now.
+	for _, id := range registry.ListTenants() {
+		if tb, gerr := registry.GetTenant(id); gerr == nil && !tb.IsSealed() {
+			opener.openOnUnseal(context.Background(), id)
+		}
+	}
 	// An encryption migration holds a tenant's home closed while it
 	// re-encrypts the home's files.
 	if c, ok := gate.(localHomeHolderSetter); ok {
