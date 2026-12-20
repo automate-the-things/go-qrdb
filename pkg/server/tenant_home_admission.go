@@ -109,7 +109,12 @@ type LocalHomeHolder interface {
 
 // SetLocalHomeHolder sets the holder of the node's standalone homes, which
 // MigrateEncryption closes and re-encrypts with the tenant's other stores.
+// A nil registry, which admits every home operation, has no migration to
+// hold homes for, so it ignores the holder.
 func (r *TenantHostRegistry) SetLocalHomeHolder(h LocalHomeHolder) {
+	if r == nil {
+		return
+	}
 	r.localHomesMu.Lock()
 	defer r.localHomesMu.Unlock()
 	r.localHomes = h

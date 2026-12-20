@@ -401,6 +401,40 @@ func TestLocalHomes_RecordsLiveInTheTenantHome(t *testing.T) {
 	}
 }
 
+// TestLocalHomes_ConcurrentFirstLookupsShareOneHandle pins that concurrent
+// first HomeStore calls for one barrier all get the same store, so an index
+// declared through one constrains writes through every other.
+func TestLocalHomes_ConcurrentFirstLookupsShareOneHandle(t *testing.T) {
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	for round := 0; round < 50; round++ {
+		homes := newTestLocalHomes(t, f.reg)
+		const callers = 16
+		stores := make([]kvstore.KVStore, callers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				s, err := homes.HomeStore(context.Background(), "vault")
+				if err != nil {
+					t.Errorf("HomeStore: %v", err)
+				}
+				stores[i] = s
+			}()
+		}
+		close(start)
+		wg.Wait()
+		for i := 1; i < callers; i++ {
+			if stores[i] != stores[0] {
+				t.Fatalf("round %d: caller %d got a store of its own", round, i)
+			}
+		}
+	}
+}
+
 func TestLocalHomes_UnregisteredTenantFails(t *testing.T) {
 	_, _, reg, _ := newResolverFixture(t)
 	homes := newTestLocalHomes(t, reg)

@@ -167,6 +167,14 @@ func TestTenantHostRegistry_AdmitHome_NilRegistryAdmits(t *testing.T) {
 	release()
 }
 
+// TestTenantHostRegistry_SetLocalHomeHolder_NilRegistry pins that a nil
+// registry, passed as the gate AttachLocalTenantHomes sets its holder on,
+// takes the holder without dereferencing itself.
+func TestTenantHostRegistry_SetLocalHomeHolder_NilRegistry(t *testing.T) {
+	var r *TenantHostRegistry
+	r.SetLocalHomeHolder(nil)
+}
+
 func TestTenantHostRegistryHolder_AdmitHome(t *testing.T) {
 	t.Run("nil holder admits", func(t *testing.T) {
 		var h *TenantHostRegistryHolder

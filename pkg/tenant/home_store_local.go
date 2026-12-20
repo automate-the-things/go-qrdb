@@ -138,14 +138,22 @@ func (h *LocalHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVSt
 	// The handle is matched on the barrier instance: a reused id (an undone
 	// create made again) gets a store of its own, never the one handed out
 	// over the barrier the undo closed.
-	if cached, ok := h.handles.Load(tenantID); ok {
-		if hd, ok := cached.(homeHandle); ok && hd.barrier == tb {
+	// One handle is published per barrier, atomically: concurrent first
+	// lookups all get the store that won, so the index declarations made
+	// through any of them constrain writes through all of them.
+	hd := homeHandle{barrier: tb, store: &admittedHomeStore{homes: h, tenantID: tenantID}}
+	for {
+		cached, loaded := h.handles.LoadOrStore(tenantID, hd)
+		if !loaded {
+			return hd.store, nil
+		}
+		if c, ok := cached.(homeHandle); ok && c.barrier == tb {
+			return c.store, nil
+		}
+		if h.handles.CompareAndSwap(tenantID, cached, hd) {
 			return hd.store, nil
 		}
 	}
-	hd := homeHandle{barrier: tb, store: &admittedHomeStore{homes: h, tenantID: tenantID}}
-	h.handles.Store(tenantID, hd)
-	return hd.store, nil
 }
 
 // homeHandle is the store HomeStore handed out for a tenant, with the
