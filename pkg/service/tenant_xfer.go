@@ -1393,7 +1393,8 @@ func (e *TenantTransferChunkError) Error() string {
 }
 
 // TenantTransferTooLargeError refuses an append that takes the staged
-// bundle over the size cap; the transfer is released.
+// bundle over the size cap, and the transfer is released; or an export
+// whose bundle would exceed it, refused before it is finished.
 type TenantTransferTooLargeError struct{ Max int64 }
 
 func (e *TenantTransferTooLargeError) Error() string {
@@ -1440,6 +1441,10 @@ type tenantTransferSession struct {
 type tenantTransferSessions struct {
 	mu   sync.Mutex
 	open map[string]*tenantTransferSession
+	// building counts the exports being built: each holds a slot from
+	// before its first read until its bundle is answered inline or
+	// registered, so concurrent builds are bounded by TenantTransferMaxOpen.
+	building int
 }
 
 func (s *BackupService) transferClock() time.Time {
@@ -1478,7 +1483,7 @@ func (s *BackupService) sweepLocked(now time.Time) {
 // openLocked registers t under a fresh ID, or refuses at the limit.
 func (s *BackupService) openLocked(t *tenantTransferSession) (string, error) {
 	s.sweepLocked(t.lastUsed)
-	if len(s.sessions.open) >= TenantTransferMaxOpen {
+	if len(s.sessions.open)+s.sessions.building >= TenantTransferMaxOpen {
 		return "", &TenantTransferLimitError{Max: TenantTransferMaxOpen}
 	}
 	var raw [16]byte
@@ -1505,7 +1510,33 @@ func (s *BackupService) lookupLocked(ctx context.Context, id string, export bool
 }
 
 // BeginTenantExport implements TenantTransferSessionServicer.
+// reserveTenantExport takes a transfer slot for an export about to be
+// built, or refuses one when TenantTransferMaxOpen are open or building.
+func (s *BackupService) reserveTenantExport() error {
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	s.sweepLocked(s.transferClock())
+	if len(s.sessions.open)+s.sessions.building >= TenantTransferMaxOpen {
+		return &TenantTransferLimitError{Max: TenantTransferMaxOpen}
+	}
+	s.sessions.building++
+	return nil
+}
+
 func (s *BackupService) BeginTenantExport(ctx context.Context, opts ExportTenantOptions) (*TenantExportBegin, error) {
+	// The slot is taken before anything is read: a node at its limit
+	// refuses the export before building it.
+	if err := s.reserveTenantExport(); err != nil {
+		return nil, err
+	}
+	reserved := true
+	defer func() {
+		if reserved {
+			s.sessions.mu.Lock()
+			s.sessions.building--
+			s.sessions.mu.Unlock()
+		}
+	}()
 	res, err := s.ExportTenantBundle(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -1517,6 +1548,9 @@ func (s *BackupService) BeginTenantExport(ctx context.Context, opts ExportTenant
 	}
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
+	// The build's slot becomes the transfer's.
+	s.sessions.building--
+	reserved = false
 	id, err := s.openLocked(&tenantTransferSession{owner: transferOwner(ctx), export: true, lastUsed: s.transferClock(), data: res.Bundle})
 	if err != nil {
 		return nil, err
@@ -2156,6 +2190,7 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 		KeyRef:          bundle.KeyRef,
 		Databases:       make([]tenantBundleDatabase, 0, len(names)),
 	}
+	var built int64
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
@@ -2168,6 +2203,11 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 		stored, err := encryptShard(env.gcm, aad, data)
 		if err != nil {
 			return nil, &TenantExportError{TenantID: opts.TenantID, Database: name, Err: err}
+		}
+		// The build stops at the transfer cap: a bundle over it is one no
+		// client reads, and holding it costs the node its memory.
+		if built += int64(len(stored)); built > s.transferCap() {
+			return nil, &TenantExportError{TenantID: opts.TenantID, Database: name, Err: &TenantTransferTooLargeError{Max: s.transferCap()}}
 		}
 		bundle.Databases = append(bundle.Databases, tenantBundleEntry{Name: name, Stored: stored})
 		manifest.Databases = append(manifest.Databases, tenantBundleDatabase{Name: name, Digest: shardDigest(stored)})
@@ -2192,6 +2232,9 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 	encoded, err := EncodeTenantBundle(bundle)
 	if err != nil {
 		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+	}
+	if int64(len(encoded)) > s.transferCap() {
+		return nil, &TenantExportError{TenantID: opts.TenantID, Err: &TenantTransferTooLargeError{Max: s.transferCap()}}
 	}
 	return &TenantExportResult{
 		BundleID:  bundle.BundleID,
