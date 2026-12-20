@@ -216,3 +216,41 @@ func TestNewStandaloneNode_LateBootFailureStopsChargedRateLimiter(t *testing.T) 
 	require.Eventually(t, func() bool { return tokenBucketReapers() <= before }, 5*time.Second, 50*time.Millisecond,
 		"the failed boot left the charged token bucket reaper running: %d before, %d after", before, tokenBucketReapers())
 }
+
+// chargeOnRegisterModule charges the node's auth middleware from RegisterGRPC,
+// which the server calls to collect the module methods while it checks the
+// method rules -- after it hands the module that middleware
+// (SetTenantTargetAuthorizer), before it refuses a rule: a boot refused on a
+// method rule after a request charged the node's token bucket (#2636).
+type chargeOnRegisterModule struct {
+	apimodule.BaseModule
+	mw            *authmw.AuthMiddleware
+	before        int
+	charged       bool
+	reaperStarted bool
+	chargeErr     error
+}
+
+func (*chargeOnRegisterModule) Name() string { return "charge-on-register" }
+
+func (m *chargeOnRegisterModule) SetTenantTargetAuthorizer(a apimodule.TenantTargetAuthorizer) {
+	m.mw, _ = a.(*authmw.AuthMiddleware)
+}
+
+func (m *chargeOnRegisterModule) RegisterGRPC(grpc.ServiceRegistrar) {
+	if m.charged {
+		return
+	}
+	m.charged = true
+	if m.mw == nil {
+		m.chargeErr = errors.New("the module was handed no *middleware.AuthMiddleware before the method-rule check")
+		return
+	}
+	m.chargeErr = m.mw.CheckLoginRateLimit(context.Background(), tenantid.System, "af2636a-refused-boot", permission.AdminStatus)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if tokenBucketReapers() > m.before {
+			m.reaperStarted = true
+			return
+		}
+	}
+}

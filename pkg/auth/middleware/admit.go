@@ -166,16 +166,17 @@ func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 // permission. A call no rule throttles needs no source key, so its source is
 // never looked up.
 func (m *AuthMiddleware) throttlesPublic(call Call) bool {
-	if m.limiter == nil || m.limits == nil {
+	limits := m.limits.Load()
+	if m.limiter == nil || limits == nil {
 		return false
 	}
 	if call.Method != "" {
-		if _, ok := m.limits.LookupMethod(call.Method); ok {
+		if _, ok := limits.LookupMethod(call.Method); ok {
 			return true
 		}
 	}
 	if call.Permission != "" {
-		if _, ok := m.limits.Lookup(call.Permission); ok {
+		if _, ok := limits.Lookup(call.Permission); ok {
 			return true
 		}
 	}
