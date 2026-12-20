@@ -371,6 +371,47 @@ func TestUnitOfWork_GuardedRegistrationAfterDerivedSaveRefused(t *testing.T) {
 	requireName(t, users, 42, "alice")
 }
 
+// TestUnitOfWork_PlainRegistrationAfterDerivedSaveRefused proves an
+// ordinary RegisterSave or RegisterDelete on the key a RegisterSave derived
+// is refused when it is registered: the derived save's own condition is
+// evaluated against the record stored before the batch, so a later write
+// to that key would replace the record the condition was checked for.
+func TestUnitOfWork_PlainRegistrationAfterDerivedSaveRefused(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
+		WithIDGenerator(&collidingGenerator{fieldName: "Email", id: 42}))
+	if err != nil {
+		t.Fatalf("New(users): %v", err)
+	}
+
+	uow := NewUnitOfWork(store)
+	if err := RegisterSave(uow, users, &TestEntity{Name: "alice", Email: "alice@example.com"}); err != nil {
+		t.Fatalf("RegisterSave(alice): %v", err)
+	}
+	bob := &TestEntity{ID: 42, Name: "bob", Email: "bob@example.com"}
+	second := map[string]error{
+		"RegisterSave":   RegisterSave(uow, users, bob),
+		"RegisterDelete": RegisterDelete(uow, users, &TestEntity{ID: 42}),
+	}
+	for name, err := range second {
+		var invalid InvalidConditionError
+		if !errors.As(err, &invalid) {
+			t.Errorf("%s on a derived save's key = %v (%T), want InvalidConditionError", name, err, err)
+		}
+	}
+	if bob.ID != 42 {
+		t.Fatalf("bob.ID after the refused RegisterSave = %d, want 42 (the ID it was registered with)", bob.ID)
+	}
+	if uow.Len() != 1 {
+		t.Fatalf("Len = %d, want 1 (refused operations are not queued)", uow.Len())
+	}
+	if err := uow.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	requireName(t, users, 42, "alice")
+}
+
 // TestUnitOfWork_RefusedSaveKeepsItsID proves a save refused at
 // registration gives the entity back the ID it was registered with, so a
 // retry derives the ID again and is checked for a collision instead of
