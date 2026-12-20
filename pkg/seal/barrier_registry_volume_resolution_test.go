@@ -14,6 +14,7 @@ import (
 	"sort"
 	"testing"
 
+	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -62,6 +63,12 @@ func (a *fakeAllocator) ListAll(_ context.Context) ([]volume.Assignment, error) 
 		out = append(out, asn)
 	}
 	return out, nil
+}
+
+// GetPool gives fakeAllocator the catalog pool lookup registrationDataRoot
+// requires (poolRecords): every pool is known.
+func (a *fakeAllocator) GetPool(_ context.Context, name string) (*volume.PoolDetail, error) {
+	return &volume.PoolDetail{}, nil
 }
 
 // fakeVolumeResolver is a minimal VolumeResolver double.
@@ -246,6 +253,82 @@ func TestBarrierRegistry_PlacementDataRoot_Refusals(t *testing.T) {
 	}
 	if _, err := r.PlacementDataRoot(ctx, "acme", "fast", "acme"); !errors.Is(err, ErrPoolNotConfigured) {
 		t.Fatalf("PlacementDataRoot(unconfigured) error = %v, want ErrPoolNotConfigured", err)
+	}
+}
+
+// TestBarrierRegistry_PlacementDataRoot_EmptyPoolRefusedForAPlacedTenant
+// proves the public PlacementDataRoot never answers a placed tenant's live
+// directory for an empty pool: an empty pool names no placement, so a
+// tenant with a catalog Assignment is refused, while the named pool still
+// resolves (#2469 finding 1).
+func TestBarrierRegistry_PlacementDataRoot_EmptyPoolRefusedForAPlacedTenant(t *testing.T) {
+	ctx := context.Background()
+	allocator := newFakeAllocator()
+	resolver := newFakeVolumeResolver()
+	resolver.roots["fast"] = t.TempDir()
+	if _, err := allocator.Reserve(ctx, "acme", "fast", "acme", 0); err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	r, err := NewBarrierRegistry(testLogger(), newSystemBarrier(t),
+		WithVolumeAllocator(allocator), WithVolumeResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	live := resolver.roots["fast"] + "/acme"
+
+	if got, err := r.PlacementDataRoot(ctx, "acme", "", "acme"); err == nil || got != "" {
+		t.Fatalf("PlacementDataRoot(placed tenant, empty pool) = (%q, %v), want a refusal, never the live directory %q", got, err, live)
+	}
+	if got, err := r.PlacementDataRoot(ctx, "acme", "fast", "acme"); err != nil || got != live {
+		t.Fatalf("PlacementDataRoot(placed tenant, its pool) = (%q, %v), want (%q, nil)", got, err, live)
+	}
+}
+
+// TestBarrierRegistry_PlacementDataRoot_EmptyPoolNeedsThePoolLookup proves an
+// allocator that does not offer the catalog pool lookup (a volume.Allocator
+// wrapper, say) refuses the pool-name-free admission instead of skipping
+// the catalog check and admitting it unchecked (#2469 finding 4).
+func TestBarrierRegistry_PlacementDataRoot_EmptyPoolNeedsThePoolLookup(t *testing.T) {
+	resolver := newFakeVolumeResolver()
+	resolver.roots["a"] = t.TempDir()
+	wrapped := struct{ volume.Allocator }{newFakeAllocator()}
+	r, err := NewBarrierRegistry(testLogger(), newSystemBarrier(t),
+		WithVolumeAllocator(wrapped), WithVolumeResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	if got, err := r.PlacementDataRoot(context.Background(), "acme", "", "acme"); err == nil {
+		t.Fatalf("PlacementDataRoot(empty pool) through an allocator with no pool lookup = (%q, nil), want a refusal", got)
+	}
+}
+
+// TestRegisterBarrierTenant_RetryWithAssignmentNoLocalPool proves a retried
+// create, whose first attempt reserved the tenant's Assignment, is refused
+// with ErrPoolNotConfigured on a node with no local pool, judged before the
+// existing Assignment ends the generic-pool step, not with the
+// *volume.PoolUnavailableError of a pool this node does not have
+// (#2469 finding 2).
+func TestRegisterBarrierTenant_RetryWithAssignmentNoLocalPool(t *testing.T) {
+	ctx := context.Background()
+	system := newPoolSystemBarrier(t)
+	if err := system.Initialize(ctx, MustCredentials(ctx, []byte("pool-test-pass"))); err != nil {
+		t.Fatalf("system barrier Initialize: %v", err)
+	}
+	perTenantReg := pebblestore.NewPerTenantRegistry()
+	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+	allocator := newFakeAllocator()
+	if _, err := allocator.Reserve(ctx, "retry", "fast", "retry", 0); err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	reg, err := NewBarrierRegistry(poolTestLogger(), system, WithPerTenantRegistry(perTenantReg),
+		WithVolumeAllocator(allocator), WithVolumeResolver(newFakeVolumeResolver()))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	_, err = reg.RegisterBarrierTenant(ctx, "retry", true)
+	var unavailable *volume.PoolUnavailableError
+	if !errors.Is(err, ErrPoolNotConfigured) || errors.As(err, &unavailable) {
+		t.Fatalf("RegisterBarrierTenant(reserved tenant, no local pool) = %v, want ErrPoolNotConfigured", err)
 	}
 }
 

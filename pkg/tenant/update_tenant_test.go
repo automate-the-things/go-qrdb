@@ -127,19 +127,21 @@ func (noPoolsResolver) Pools() []string { return nil }
 // TestUpdateTenant_BarrierRefusedWhenSelectedPoolUnavailable proves the
 // barrier change is judged on the pool RegisterBarrierTenant would select,
 // this node's first open pool, with that pool's own error kept: a locked
-// first pool refuses although a second is healthy, and every pool locked
-// refuses with the first's *volume.PoolUnavailableError, never a bare
-// seal.ErrPoolNotConfigured. A healthy first pool admits the change.
+// first pool refuses with its *volume.PoolUnavailableError although a second
+// is healthy. A node none of whose pools resolves has no usable pool at all
+// and refuses with seal.ErrPoolNotConfigured (422), not the first pool's 503
+// (#2469 finding 3). A healthy first pool admits the change.
 func TestUpdateTenant_BarrierRefusedWhenSelectedPoolUnavailable(t *testing.T) {
 	healthy := t.TempDir()
 	cases := []struct {
-		name     string
-		pools    []string
-		roots    map[string]string
-		wantPool string
+		name       string
+		pools      []string
+		roots      map[string]string
+		wantPool   string
+		wantNoPool bool
 	}{
 		{name: "locked first, healthy second", pools: []string{"a-locked", "b-healthy"}, roots: map[string]string{"b-healthy": healthy}, wantPool: "a-locked"},
-		{name: "every pool locked", pools: []string{"a-locked", "b-locked"}, wantPool: "a-locked"},
+		{name: "every pool locked", pools: []string{"a-locked", "b-locked"}, wantNoPool: true},
 		{name: "healthy first", pools: []string{"a-healthy", "b-locked"}, roots: map[string]string{"a-healthy": healthy}},
 	}
 	for _, tc := range cases {
@@ -152,13 +154,18 @@ func TestUpdateTenant_BarrierRefusedWhenSelectedPoolUnavailable(t *testing.T) {
 
 			_, err := svc.UpdateTenant(ctx, "t-pool", TenantPatch{IsolationType: IsolationBarrier})
 			want := IsolationPrefix
-			if tc.wantPool == "" {
+			var unavailable *volume.PoolUnavailableError
+			switch {
+			case tc.wantNoPool:
+				if !errors.Is(err, seal.ErrPoolNotConfigured) || errors.As(err, &unavailable) {
+					t.Fatalf("UpdateTenant(barrier) with every pool locked = %v, want seal.ErrPoolNotConfigured alone", err)
+				}
+			case tc.wantPool == "":
 				if err != nil {
 					t.Fatalf("UpdateTenant(barrier) on a healthy first pool = %v, want nil", err)
 				}
 				want = IsolationBarrier
-			} else {
-				var unavailable *volume.PoolUnavailableError
+			default:
 				if !errors.As(err, &unavailable) || unavailable.Pool != tc.wantPool {
 					t.Fatalf("UpdateTenant(barrier) = %v, want *volume.PoolUnavailableError for pool %q", err, tc.wantPool)
 				}
@@ -308,24 +315,27 @@ func TestUpdateTenant_BarrierPoolMustBeInTheCatalog(t *testing.T) {
 // TestUpdateTenant_BarrierWithAssignmentNoLocalPool proves a tenant the
 // catalog already placed is refused on a node with no storage.volume_pools
 // with seal.ErrPoolNotConfigured (422), as the API documents, not its pool's
-// *volume.PoolUnavailableError (503): no pool is configured here at all. A
-// node that has its pool configured but locked keeps the 503, and a healthy
-// one admits the change.
+// *volume.PoolUnavailableError (503): no pool is configured here at all; a
+// node whose every pool is locked has no usable pool either and answers the
+// same (#2469 finding 3). A locked assigned pool on a node with another pool
+// that resolves keeps the 503, and a healthy one admits the change.
 func TestUpdateTenant_BarrierWithAssignmentNoLocalPool(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		pools []string
-		roots bool
+		name       string
+		pools      []string
+		roots      []string
+		wantNoPool bool
 	}{
-		{name: "no local pool"},
-		{name: "assigned pool locked", pools: []string{"default"}},
-		{name: "assigned pool healthy", pools: []string{"default"}, roots: true},
+		{name: "no local pool", wantNoPool: true},
+		{name: "every pool locked", pools: []string{"default"}, wantNoPool: true},
+		{name: "assigned pool locked, another resolves", pools: []string{"a-other", "default"}, roots: []string{"a-other"}},
+		{name: "assigned pool healthy", pools: []string{"default"}, roots: []string{"default"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			resolver := &scriptedPools{pools: tc.pools}
-			if tc.roots {
-				resolver.roots = map[string]string{"default": t.TempDir()}
+			resolver := &scriptedPools{pools: tc.pools, roots: map[string]string{}}
+			for _, name := range tc.roots {
+				resolver.roots[name] = t.TempDir()
 			}
 			svc, allocator := newPoolTestService(t, resolver)
 			if _, err := svc.CreateTenant(ctx, "t-placed", "Placed", "", testFirstAdmin()); err != nil {
@@ -339,11 +349,11 @@ func TestUpdateTenant_BarrierWithAssignmentNoLocalPool(t *testing.T) {
 			want := IsolationPrefix
 			var unavailable *volume.PoolUnavailableError
 			switch {
-			case len(tc.pools) == 0:
+			case tc.wantNoPool:
 				if !errors.Is(err, seal.ErrPoolNotConfigured) || errors.As(err, &unavailable) {
-					t.Fatalf("UpdateTenant(barrier) with no local pool = %v, want seal.ErrPoolNotConfigured alone", err)
+					t.Fatalf("UpdateTenant(barrier) with no usable local pool = %v, want seal.ErrPoolNotConfigured alone", err)
 				}
-			case !tc.roots:
+			case !slices.Contains(tc.roots, "default"):
 				if !errors.As(err, &unavailable) || unavailable.Pool != "default" {
 					t.Fatalf("UpdateTenant(barrier) on a locked pool = %v, want *volume.PoolUnavailableError for default", err)
 				}
