@@ -2327,6 +2327,25 @@ func (s *DatabaseService) GetForTenant(ctx context.Context, name string) (*datab
 	return s.withCompactionPolicy(ctx, &info)
 }
 
+// PlacedReplicas returns the replication factor the replicated placement
+// table holds for tenantID's database name: the authoritative factor of a
+// dedicated-raft database after a ScaleForTenant on any node. placed is
+// false when the node has no placement subsystem or the database has no
+// placement entry; a failed read is returned, never treated as either.
+func (s *DatabaseService) PlacedReplicas(ctx context.Context, tenantID, name string) (replicas int, placed bool, err error) {
+	if s.placementStore == nil {
+		return 0, false, nil
+	}
+	p, err := s.placementStore.Get(ctx, tenantID, name)
+	if err != nil {
+		if errors.Is(err, placement.ErrPlacementNotFound) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("read placement of database %s of tenant %s: %w", name, tenantID, err)
+	}
+	return p.RF, true, nil
+}
+
 // ListForTenant returns runtime information about databases owned by the
 // context's tenant, sorted by name. Each dedicated-raft database's Replicas
 // is refreshed from the placement table; see refreshReplicasFromPlacement.

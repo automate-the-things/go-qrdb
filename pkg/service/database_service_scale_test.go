@@ -1497,6 +1497,25 @@ func TestGetForTenant_ReplicasSourcedFromPlacementWhenManagerStale(t *testing.T)
 	}
 }
 
+// TestPlacedReplicas_ReadsThePlacementTable: PlacedReplicas answers the
+// placement table's RF after a scale the manager copy never saw, and
+// reports a database without a placement entry as not placed.
+func TestPlacedReplicas_ReadsThePlacementTable(t *testing.T) {
+	t.Parallel()
+
+	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
+		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+	createScaleDB(t, svc, "db1", 2)
+	bumpPlacementRF(t, store, "db1", 5)
+
+	if rf, placed, err := svc.PlacedReplicas(scaleCtx(), scaleTenantID, "db1"); err != nil || !placed || rf != 5 {
+		t.Fatalf("PlacedReplicas(db1) = %d, %v, %v; want 5 placed", rf, placed, err)
+	}
+	if rf, placed, err := svc.PlacedReplicas(scaleCtx(), scaleTenantID, "absent"); err != nil || placed || rf != 0 {
+		t.Fatalf("PlacedReplicas(absent) = %d, %v, %v; want not placed", rf, placed, err)
+	}
+}
+
 // TestListForTenant_ReplicasSourcedFromPlacementWhenManagerStale is the
 // ListForTenant counterpart of
 // TestGetForTenant_ReplicasSourcedFromPlacementWhenManagerStale.
