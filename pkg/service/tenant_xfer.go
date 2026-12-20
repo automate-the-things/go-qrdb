@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
@@ -169,28 +170,52 @@ func (s *TenantTransferStore) SetDatabaseViews(views TenantDatabaseViews) {
 // databaseView returns (tenantID, name)'s MVCC view, or (nil, kv) with
 // its KV view when the serving state machine is not MVCC. It refuses
 // (TenantTransferViewsNotInstalledError) when no resolver is installed.
-func (s *TenantTransferStore) databaseView(tenantID, name string) (MVCCKVServicer, KVServicer, error) {
+func (s *TenantTransferStore) databaseView(ctx context.Context, tenantID, name string) (MVCCKVServicer, KVServicer, error) {
+	mvcc, kv, _, err := s.databaseViewAt(ctx, tenantID, name)
+	return mvcc, kv, err
+}
+
+// databaseViewAt is databaseView, with the revision the MVCC view answered
+// its probe at (0 for a KV view): a snapshot pins it.
+func (s *TenantTransferStore) databaseViewAt(ctx context.Context, tenantID, name string) (MVCCKVServicer, KVServicer, int64, error) {
 	box := s.views.Load()
 	if box == nil || box.views == nil {
-		return nil, nil, &TenantTransferViewsNotInstalledError{}
+		return nil, nil, 0, &TenantTransferViewsNotInstalledError{}
 	}
 	name = viewDatabase(name)
 	view, err := box.views.MVCCService(tenantID, name)
-	var notMVCC *MVCCBackendRequiredError
-	switch {
-	case err == nil && view != nil:
-		return view, view, nil
-	case err != nil && !errors.As(err, &notMVCC):
-		return nil, nil, err
+	if err == nil && view != nil {
+		// A node whose state machine is not MVCC still installs the MVCC
+		// handle; it is the handle's first read that refuses.
+		rev, err := view.CurrentRevision(tenant.WithTenantID(ctx, tenantID))
+		if err == nil {
+			return view, view, rev, nil
+		}
+		if !mvccNotServed(err) {
+			return nil, nil, 0, err
+		}
+	}
+	if err != nil && !mvccNotServed(err) {
+		return nil, nil, 0, err
 	}
 	kv, err := box.views.KVService(tenantID, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if kv == nil {
-		return nil, nil, &TenantTransferViewsNotInstalledError{}
+		return nil, nil, 0, &TenantTransferViewsNotInstalledError{}
 	}
-	return nil, kv, nil
+	return nil, kv, 0, nil
+}
+
+// mvccNotServed reports the answer of a database whose store keeps no MVCC
+// history: *MVCCBackendRequiredError from a read through the MVCC handle a
+// non-MVCC node installs, or *CapabilityUnsupportedError from a dedicated
+// KV-only store asked for the handle.
+func mvccNotServed(err error) bool {
+	var notMVCC *MVCCBackendRequiredError
+	var unsupported *CapabilityUnsupportedError
+	return errors.As(err, &notMVCC) || errors.As(err, &unsupported)
 }
 
 // leaseView returns (tenantID, name)'s lease view.
@@ -360,7 +385,7 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 	// names no database writes it. It is listed when it holds a key or any
 	// engine content (engineContent), so an export never drops it whole:
 	// one holding engine content is then refused by SnapshotTenantDatabase.
-	_, kv, err := s.databaseView(tenantID, tenant.DefaultDatabase)
+	_, kv, err := s.databaseView(ctx, tenantID, tenant.DefaultDatabase)
 	if err != nil {
 		return nil, err
 	}
@@ -749,7 +774,7 @@ func (s *TenantTransferStore) restorePairs(tctx context.Context, tenantID, name 
 	if len(pairs) == 0 {
 		return nil, nil
 	}
-	mvcc, kv, err := s.databaseView(tenantID, name)
+	mvcc, kv, err := s.databaseView(tctx, tenantID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -779,7 +804,7 @@ func (s *TenantTransferStore) deletePairs(tctx context.Context, tenantID, name s
 	if len(keys) == 0 {
 		return nil
 	}
-	_, kv, err := s.databaseView(tenantID, name)
+	_, kv, err := s.databaseView(tctx, tenantID, name)
 	if err != nil {
 		return err
 	}
@@ -833,7 +858,7 @@ func (s *TenantTransferStore) grantSnapshotLeases(ctx context.Context, tenantID,
 // The internal records (time-series indexes, collection documents) are
 // the database's data too, so nothing is filtered.
 func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name string) ([]tenantDatabasePair, map[int64]int64, error) {
-	mvcc, kv, err := s.databaseView(tenantID, name)
+	mvcc, kv, rev, err := s.databaseViewAt(ctx, tenantID, name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -842,20 +867,9 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 		pairs, err := snapshotKVPairs(tctx, kv, tenantID, name)
 		return pairs, nil, err
 	}
-	rev, err := mvcc.CurrentRevision(tctx)
+	kvs, _, _, err := mvcc.Range(tctx, nil, tenantSnapshotKeyEnd, WithRevision(rev))
 	if err != nil {
 		return nil, nil, err
-	}
-	kvs, _, _, err := mvcc.Range(tctx, nil, []byte{tenantSnapshotKeyBound}, WithRevision(rev))
-	if err != nil {
-		return nil, nil, err
-	}
-	// The range's upper bound must be finite inside a namespace; a key
-	// at or past it would be silently left behind.
-	if beyond, err := mvcc.ListAll(tctx, string([]byte{tenantSnapshotKeyBound})); err != nil {
-		return nil, nil, err
-	} else if len(beyond) > 0 {
-		return nil, nil, &TenantDatabaseSnapshotError{Reason: "a key begins with byte 0xff, past the snapshot's key range"}
 	}
 	pairs := make([]tenantDatabasePair, 0, len(kvs))
 	var leases map[int64]int64
@@ -888,9 +902,14 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 	return pairs, leases, nil
 }
 
-// tenantSnapshotKeyBound is the exclusive upper bound of the key range an
-// MVCC snapshot reads.
-const tenantSnapshotKeyBound = 0xff
+// tenantSnapshotKeyEnd is the exclusive upper bound of the key range an
+// MVCC snapshot reads: MaxClientKeyLength+1 bytes of 0xff, which sorts after
+// every key the store can hold (no stored key, namespace prefix included,
+// is longer than MaxClientKeyLength). A nil end would read one key, and a
+// shorter bound would leave a long key beginning with 0xff behind on a
+// dedicated shard, whose namespace prefix is empty. Inside a namespace the
+// view prefixes it, and it still sorts before the next namespace.
+var tenantSnapshotKeyEnd = bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength+1)
 
 // snapshotKVPairs reads every key of a KV-only view.
 func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string) ([]tenantDatabasePair, error) {
