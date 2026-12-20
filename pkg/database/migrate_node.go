@@ -670,8 +670,9 @@ const (
 	ownerEntryOther
 )
 
-// readOwnerEntry reads the owner entry at path when, and only when, it is a
-// regular file of at most limit bytes. It never follows a symbolic link and
+// readOwnerEntry reads the owner entry name in the directory r holds (reached
+// at dir, used only in messages) when, and only when, it is a regular file of
+// at most limit bytes. It never follows a symbolic link and
 // never blocks on a FIFO or device: the entry is inspected with Lstat, opened
 // without following a link and without blocking, checked to be the same
 // regular file, and read through a bound of limit+1 bytes.
@@ -755,6 +756,9 @@ var stagingPurgeHook = func(string) {}
 // that is already absent has its parent synced, so a removal whose unlink
 // succeeded but whose parent sync failed is durable before the caller
 // retires its record. One that is not this migration's is left in place.
+// claimed reports that the journal proves the claim finished (a completed
+// copy or a recorded swap): an ownerless directory is then a replacement,
+// left in place, not a claim a crash cut short.
 func removeOwnedStaging(dir, id string, claimed bool) error {
 	root := stagingRoot(dir, id)
 	isolated := stagingIsolated(dir, id)
@@ -786,8 +790,10 @@ func removeOwnedStaging(dir, id string, claimed bool) error {
 }
 
 // purgeIsolated removes the staging directory removeOwnedStaging isolated at
-// isolated once its identity is verified there. The copy goes first and the
-// owner file last, so a removal that fails part way keeps the identity that
+// isolated once its identity is verified there. The owner check and every
+// removal resolve inside the one directory opened at isolated, so a
+// directory renamed into that path after the check is never reached. The
+// copy goes first and the owner file last, so a removal that fails part way keeps the identity that
 // lets a retry remove the rest; the emptied directory is removed without
 // recursion, so an entry that is not the migration's is never deleted. An
 // isolated entry that is not this migration's is returned to root when root
@@ -899,13 +905,16 @@ func removeRecordedStaging(j *seal.MigrationJournal) []error {
 
 // swapStaged swaps dir's staging copy recorded in j into place. A copy with
 // a staging identity is swapped only when its staging directory is proven
-// this migration's; the swap is then recorded in j.Swapped and persisted
+// this migration's and the store in it (or, once swapped, the live
+// directory) is the very directory j.StoreIdentity records; the swap is then
+// recorded in j.Swapped and persisted
 // before the emptied staging directory is removed, so a later pass accepts
 // an absent or replaced staging directory as a completed swap only on that
 // record. Without it, a staging directory that is absent, cut short or not
 // this migration's is refused with ErrMigrationStagingUnverified and nothing
-// is swapped: the caller keeps the journal and adopts no key. A journal
-// without a staging identity for dir swaps the fixed <dir>.keyed.
+// is swapped: the caller keeps the journal and adopts no key. An older
+// journal (not StagingOwned) without a staging identity for dir swaps the
+// fixed <dir>.keyed; an ownership-aware one without it is refused.
 func swapStaged(j *seal.MigrationJournal, dir string, persist func() error) error {
 	id := j.Staging[dir]
 	if id == "" {

@@ -149,7 +149,6 @@ func removeTree(p string) error {
 	return nil
 }
 
-
 // RemoveAllIn removes name and everything under it from the directory r
 // holds, one entry at a time and children before their directory, then syncs
 // that directory so the removal is durable. Every lookup resolves inside the

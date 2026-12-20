@@ -43,7 +43,6 @@ func putIdentityJournal(t *testing.T, backend seal.StorageBackend, j *seal.Migra
 	}
 }
 
-
 // identityOf returns the identity of the directory at path.
 func identityOf(t *testing.T, path string) seal.DirIdentity {
 	t.Helper()
