@@ -454,12 +454,10 @@ func guardedKeyError(op, entityType string, id uint64) error {
 // the batch applies. If the batch is refused
 // because of a confirmed collision, Commit returns *IDCollisionError and
 // NOTHING in the batch applies -- not even the operations that carried no
-// guard of their own. A confirmed collision in a batch that also carried
-// a condition joins the two: the error matches *IDCollisionError,
-// *GuardRefusedError and kvstore.ErrNotApplied. The *GuardRefusedError
-// names the condition a read after the refusal shows failing, and names
-// none when no read can tell: a condition that reads as holding now may
-// have failed when the store evaluated the batch.
+// guard of their own. A confirmed collision in a batch whose condition
+// also failed is still reported as *IDCollisionError alone: no retry
+// clears a collision. A *GuardRefusedError names the condition a read
+// after the refusal shows failing, and names none when no read can tell.
 //
 // After Commit (success or failure), the UnitOfWork is closed and cannot
 // be reused.
@@ -505,9 +503,9 @@ func (uow *UnitOfWork) commitAtomic(ctx context.Context, store kvstore.MultiGuar
 // evaluated against); each deterministic save adds the create/update/
 // collision guard described on deterministicSaveInfo. A refused batch
 // reports *IDCollisionError when a deterministic save met a DIFFERENT
-// entity (joined with *GuardRefusedError when a read also names a failed
-// RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch
-// condition, or cannot read one of their keys), *GuardRefusedError when only a condition failed, and
+// entity (alone, even when a RegisterSaveIfAbsent, RegisterCompareAndSwap
+// or RegisterDeleteIfMatch condition failed too), *GuardRefusedError when
+// only a condition failed, and
 // kvstore.ErrNotApplied otherwise; a store that turns the
 // batch away reports *AtomicBatchUnsupportedError. UnitOfWork.Commit and
 // daoTransaction.Commit both commit through here.
@@ -566,23 +564,14 @@ func commitGuardedOps(ctx context.Context, store kvstore.MultiGuardedBatchKVStor
 		return err
 	}
 	if !applied {
-		collisionErr := detectDeterministicCollision(ctx, store, ops)
-		refusal := detectGuardRefusal(ctx, store, ops)
-		if collisionErr != nil {
-			// A confirmed collision is reported with the refusal of any
-			// condition the batch carried: a caller matching
-			// *GuardRefusedError or kvstore.ErrNotApplied must not lose the
-			// condition it queued behind the collision. A read after the
-			// refusal cannot show that a condition held when the store
-			// evaluated it (a concurrent writer may have restored the record
-			// since), so a condition that reads as holding is still joined,
-			// naming none.
-			if refusal != nil {
-				return errors.Join(collisionErr, refusal)
-			}
+		// A confirmed collision is reported alone, even when a condition the
+		// batch carried failed too: no retry clears a collision, so a caller
+		// that matched *GuardRefusedError and retried would only meet it
+		// again (docs/SPEC.md, dao-guarded-unit-of-work).
+		if collisionErr := detectDeterministicCollision(ctx, store, ops); collisionErr != nil {
 			return collisionErr
 		}
-		if refusal != nil {
+		if refusal := detectGuardRefusal(ctx, store, ops); refusal != nil {
 			return refusal
 		}
 		// Refused by contention alone (a concurrent writer winning the race

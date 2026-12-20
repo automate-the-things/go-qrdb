@@ -12,9 +12,13 @@ Fixed:
   (cause kept), so a DAO unit of work's commit reports
   `DAOAtomicBatchUnsupportedError`. Over MCP, a server without the
   `qrdb_tx_execute` tool is that capability refusal too.
-- **A unit of work keeps a guard refusal beside a confirmed ID collision.**
-  The joined error matches `GuardRefusedError` and `ErrKVNotApplied` even
-  when every condition reads as holding after the refusal, naming none then.
+- **A unit of work reports a confirmed ID collision alone.** A commit in
+  which both a hash-derived ID collision and a condition fail returns
+  `IDCollisionError`, not `GuardRefusedError`: no retry clears a collision.
+- **A unit of work refuses a second operation on a derived save's key.** A
+  `RegisterSave` whose ID a deterministic generator derived carries a
+  condition, so a later `RegisterSave` or `RegisterDelete` on that key is
+  refused at registration with `InvalidConditionError`, as a guarded one is.
 - **`sdk/go`'s KV adapter refuses a guarded batch its transport cannot run.**
   `PutAllIfAllUnchanged` over an embedded transport built without
   `WithTransactionService` returns `ErrKVAtomicWriteUnsupported` before
