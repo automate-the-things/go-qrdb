@@ -13,6 +13,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -289,6 +290,49 @@ func TestAdmitBarrierRegistration_NeedsPerTenantRegistry(t *testing.T) {
 	}
 	if _, err := r.RegisterBarrierTenant(context.Background(), "acme", true); !errors.Is(err, ErrPerTenantRegistryNotConfigured) {
 		t.Fatalf("RegisterBarrierTenant(no per-tenant registry) = %v, want ErrPerTenantRegistryNotConfigured", err)
+	}
+}
+
+// rootCountingResolver counts the Root calls made per pool on the
+// resolver it wraps.
+type rootCountingResolver struct {
+	VolumeResolver
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (c *rootCountingResolver) Root(ctx context.Context, pool string) (string, error) {
+	c.mu.Lock()
+	c.calls[pool]++
+	c.mu.Unlock()
+	return c.VolumeResolver.Root(ctx, pool)
+}
+
+// TestAdmitBarrierRegistration_ProbesOnlyTheSelectedPool proves admission
+// on a healthy placement resolves only the pool it opens, a placed tenant's
+// Assignment pool or an unplaced one's generic pool, and probes no other
+// pool on the node (#2469 round 5 P2).
+func TestAdmitBarrierRegistration_ProbesOnlyTheSelectedPool(t *testing.T) {
+	ctx := context.Background()
+	inner := newFakeVolumeResolver()
+	for _, name := range []string{"a", "b", "c"} {
+		inner.roots[name] = t.TempDir()
+	}
+	allocator := newFakeAllocator()
+	if _, err := allocator.Reserve(ctx, "placed", "b", "placed", 0); err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	for _, tc := range []struct{ tenant, pool string }{{"placed", "b"}, {"fresh", "a"}} {
+		resolver := &rootCountingResolver{VolumeResolver: inner, calls: map[string]int{}}
+		r := newAdmitRegistry(t, allocator, resolver)
+		if err := r.AdmitBarrierRegistration(ctx, tc.tenant); err != nil {
+			t.Fatalf("AdmitBarrierRegistration(%s) = %v, want nil", tc.tenant, err)
+		}
+		for pool, n := range resolver.calls {
+			if pool != tc.pool {
+				t.Errorf("AdmitBarrierRegistration(%s) resolved pool %q %d time(s), want only %q resolved", tc.tenant, pool, n, tc.pool)
+			}
+		}
 	}
 }
 

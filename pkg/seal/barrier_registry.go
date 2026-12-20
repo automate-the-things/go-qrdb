@@ -523,19 +523,34 @@ func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID
 	if err != nil {
 		return err
 	}
-	roots, pools, err := poolRoots(ctx, p.resolver)
-	if len(pools) > 0 && len(roots) == 0 {
-		return &PoolsUnresolvedError{Pools: pools, Err: err}
+	// Only the pool the placement opens is resolved first; the others are
+	// probed only once it fails, for the node none of whose pools resolves.
+	var placeErr error
+	if p.placed {
+		_, placeErr = r.RequireInsideLocalPool(ctx, tenantID)
+	} else {
+		_, placeErr = r.registrationDataRoot(ctx, p.allocator, p.resolver, tenantID)
+	}
+	if placeErr != nil {
+		if unresolved := poolsUnresolved(ctx, p.resolver); unresolved != nil {
+			return unresolved
+		}
 	}
 	if r.perTenantRegistry() == nil {
 		return ErrPerTenantRegistryNotConfigured
 	}
-	if p.placed {
-		_, err = r.RequireInsideLocalPool(ctx, tenantID)
-		return err
+	return placeErr
+}
+
+// poolsUnresolved returns *PoolsUnresolvedError when resolver lists pools
+// none of which resolves, keeping each one's failure, and nil otherwise
+// (no pool listed, or one resolving).
+func poolsUnresolved(ctx context.Context, resolver VolumeResolver) error {
+	roots, pools, err := poolRoots(ctx, resolver)
+	if len(pools) == 0 || len(roots) > 0 {
+		return nil
 	}
-	_, err = r.registrationDataRoot(ctx, p.allocator, p.resolver, tenantID)
-	return err
+	return &PoolsUnresolvedError{Pools: pools, Err: err}
 }
 
 // barrierPlacement is where registrationPool finds a pool-name-free
