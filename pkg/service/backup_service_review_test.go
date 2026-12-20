@@ -90,7 +90,7 @@ func TestNewBackupService_DuplicateKeyWrapProviderReturnsTypedError(t *testing.T
 // current working directory).
 func TestBackupService_CreateBackup_NoKeyDirConfigured_Refused(t *testing.T) {
 	provider := newMockSnapshotProvider()
-	svc, err := NewBackupService(provider) // deliberately NOT mustNewBackupService: no WithKeyDir
+	svc, err := NewBackupService(provider, WithStrictShardResolver(noStrictShards{})) // deliberately NOT mustNewBackupService: no WithKeyDir
 	if err != nil {
 		t.Fatalf("NewBackupService: %v", err)
 	}

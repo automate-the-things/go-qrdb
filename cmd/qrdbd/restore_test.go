@@ -127,6 +127,7 @@ func seedPlaintextBackup(t *testing.T, dir, backupID string, shardID uint64, dat
 	defer func() { _ = store.Close() }()
 	svc, err := service.NewBackupService(&fixtureSnapshotProvider{shardID: shardID, data: data},
 		service.WithBackupSink(backupsink.New(store)),
+		service.WithStrictShardResolver(noStrictShards{}),
 		service.WithIDGenerator(func() string { return backupID }),
 	)
 	if err != nil {
@@ -202,6 +203,7 @@ func TestRestoreShardFromBackup_DecryptFailureIsNotMisreportedAsShardMissing(t *
 	backupSvc, err := service.NewBackupService(provider,
 		service.WithBackupSink(sink),
 		service.WithKeyDir(keyDir),
+		service.WithStrictShardResolver(noStrictShards{}),
 		service.WithIDGenerator(func() string { return "fixture-backup" }),
 	)
 	if err != nil {
@@ -289,6 +291,7 @@ func TestRestoreShardFromBackup_PlaintextRestoreAudited(t *testing.T) {
 	provider := &fixtureSnapshotProvider{shardID: shardID, data: []byte("plaintext-shard")}
 	seedSvc, err := service.NewBackupService(provider,
 		service.WithBackupSink(sink),
+		service.WithStrictShardResolver(noStrictShards{}),
 		service.WithIDGenerator(func() string { return "fixture-backup" }),
 	)
 	if err != nil {
@@ -366,6 +369,7 @@ func TestRestoreShardFromBackup_PlaintextRefusedWithoutOptIn(t *testing.T) {
 	provider := &fixtureSnapshotProvider{shardID: shardID, data: []byte("plaintext-shard")}
 	seedSvc, err := service.NewBackupService(provider,
 		service.WithBackupSink(sink),
+		service.WithStrictShardResolver(noStrictShards{}),
 		service.WithIDGenerator(func() string { return "fixture-backup-no-optin" }),
 	)
 	if err != nil {
@@ -401,6 +405,15 @@ func TestRestoreShardFromBackup_PlaintextRefusedWithoutOptIn(t *testing.T) {
 	if len(ring.Snapshot()) != 0 {
 		t.Fatalf("refused before the gate ran: expected 0 audit events, got %d", len(ring.Snapshot()))
 	}
+}
+
+// noStrictShards is a service.StrictShardResolver for a composition with no
+// strict tenant: it names no shard. A BackupService without a resolver
+// refuses every platform backup, so the seed services here wire this one.
+type noStrictShards struct{}
+
+func (noStrictShards) StrictTenantShards(context.Context) (map[uint64]string, error) {
+	return map[uint64]string{}, nil
 }
 
 // fakeInjectedProvider is a same-shaped keywrap.Provider test double
@@ -462,6 +475,7 @@ func TestRestoreShardFromBackup_UsesInjectedKeyWrapProvider(t *testing.T) {
 	seedSvc, err := service.NewBackupService(provider,
 		service.WithBackupSink(sink),
 		service.WithKeyWrapProvider(fake),
+		service.WithStrictShardResolver(noStrictShards{}),
 		service.WithIDGenerator(func() string { return "fixture-backup" }),
 	)
 	if err != nil {
@@ -526,6 +540,7 @@ func TestRestoreShardFromBackup_UsesInjectedKeyWrapRegistry(t *testing.T) {
 	seedSvc, err := service.NewBackupService(&fixtureSnapshotProvider{shardID: shardID, data: []byte("shard-plaintext-via-injected-registry")},
 		service.WithBackupSink(backupsink.New(backupStore)),
 		service.WithKeyWrapRegistry(reg),
+		service.WithStrictShardResolver(noStrictShards{}),
 		service.WithIDGenerator(func() string { return "fixture-backup" }),
 	)
 	if err != nil {

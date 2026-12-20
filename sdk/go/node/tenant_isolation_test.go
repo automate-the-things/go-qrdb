@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -60,6 +61,11 @@ func awaitReadIndexReady(ctx context.Context, t *testing.T, kv service.KVService
 // after the migration.
 func TestNode_TenantIsolation_EnableEncryption(t *testing.T) {
 	ctx := context.Background()
+	// An auth-disabled node serves no tenant but the system tenant under a
+	// strict cluster floor, and a FIPS-140 build sets that floor at boot
+	// (tenant.StrictIsolationAuthDisabledError): this test of tenant data on
+	// an auth-disabled node runs as a non-FIPS build would.
+	withoutFIPSFloor(t)
 	cfg := newTenantIsolationConfig(t)
 
 	n, err := NewStandaloneNode(ctx, cfg, nil,
@@ -139,6 +145,10 @@ func TestNode_TenantIsolation_EnableEncryption(t *testing.T) {
 func TestNode_TenantIsolation_RestartSurvival(t *testing.T) {
 	ctx := context.Background()
 	cfg := newTenantIsolationConfig(t)
+	// A FIPS build applies a strict cluster floor, and a node with
+	// authentication disabled refuses at boot a tenant that inherits it.
+	authEnabled := true
+	cfg.Auth.Enabled = &authEnabled
 
 	// --- First boot: create tenant and write data. ---------------------------
 	n, err := NewStandaloneNode(ctx, cfg, nil,
@@ -208,13 +218,21 @@ func TestNode_TenantIsolation_RestartSurvival(t *testing.T) {
 // all back. This exercises BuildTenantInfra's RaftBackendFactory.Services (lazy
 // shard start on the shared quicraft.Host) and the per-shard Pebble state
 // machine stack.
+// strictRaftEntitlements is raftEntitlements plus the dedicated WAL: a
+// strict-isolation tenant's databases must each have their own WAL.
+func strictRaftEntitlements() *quota.Entitlements {
+	e := raftEntitlements()
+	e.AllowDedicatedWAL = true
+	return e
+}
+
 func TestNode_ClusteredIsolationRaft_KV(t *testing.T) {
 	ctx := context.Background()
 	cfg := newRaftIsolationConfig(t)
 
 	n, err := NewClusteredNode(ctx, cfg, raftMembers(), nil,
 		WithTenantIsolation(),
-		WithDefaultTenantEntitlements(raftEntitlements()),
+		WithDefaultTenantEntitlements(strictRaftEntitlements()),
 		WithNoSyncWrites(),
 	)
 	require.NoError(t, err)
@@ -236,7 +254,7 @@ func TestNode_ClusteredIsolationRaft_KV(t *testing.T) {
 	// the tenant record without requiring explicit backend flags in the call.
 	_, err = n.Services().Database.CreateForTenant(
 		tenant.WithTenantID(ctx, "acme"),
-		database.DatabaseConfig{Name: "orders"},
+		database.DatabaseConfig{Name: "orders", DedicatedWAL: true},
 	)
 	require.NoError(t, err, "CreateForTenant(orders) must succeed for IsolationRaft tenant")
 
@@ -286,7 +304,7 @@ func TestNode_ClusteredIsolationRaft_EnableEncryption(t *testing.T) {
 
 	n, err := NewClusteredNode(ctx, cfg, raftMembers(), nil,
 		WithTenantIsolation(),
-		WithDefaultTenantEntitlements(raftEntitlements()),
+		WithDefaultTenantEntitlements(strictRaftEntitlements()),
 		WithNoSyncWrites(),
 	)
 	require.NoError(t, err)
@@ -302,7 +320,7 @@ func TestNode_ClusteredIsolationRaft_EnableEncryption(t *testing.T) {
 
 	_, err = n.Services().Database.CreateForTenant(
 		tenant.WithTenantID(ctx, "beta"),
-		database.DatabaseConfig{Name: "sales"},
+		database.DatabaseConfig{Name: "sales", DedicatedWAL: true},
 	)
 	require.NoError(t, err)
 

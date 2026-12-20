@@ -16,6 +16,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -233,9 +234,22 @@ func (s *qrdbServiceServer) TenantUpdate(ctx context.Context, req *pb.TenantUpda
 			patch.Metadata = map[string]string{}
 		}
 	}
+	if req.IsolationPolicy != nil {
+		patch.IsolationPolicy = tenant.TenantIsolationPolicy(req.GetIsolationPolicy())
+	}
 
 	if err := s.authorizeTenantUpdate(ctx, req.GetId(), patch); err != nil {
 		return nil, err
+	}
+	if req.IsolationPolicy != nil {
+		if err := tenant.RequireStrictIsolation(s.tenantSvc); err != nil {
+			return nil, mapServiceError(err)
+		}
+	}
+	if req.IsolationPolicy != nil && patch.IsolationPolicy == tenant.TenantIsolationPolicyInherit {
+		if err := refuseIsolationPolicyLoosening(ctx, s.tenantSvc, req.GetId()); err != nil {
+			return nil, mapServiceError(err)
+		}
 	}
 
 	info, err := s.tenantSvc.UpdateTenant(ctx, req.GetId(), patch)
@@ -244,6 +258,52 @@ func (s *qrdbServiceServer) TenantUpdate(ctx context.Context, req *pb.TenantUpda
 	}
 
 	return tenantToProto(info), nil
+}
+
+// refuseIsolationPolicyLoosening refuses an explicit request to move tenant
+// id back to inherit once it is strict. tenant.TenantPatch reads an empty
+// IsolationPolicy as "unchanged", so the inherit request is checked here.
+func refuseIsolationPolicyLoosening(ctx context.Context, svc tenant.TenantServicer, id string) error {
+	info, err := svc.GetTenant(ctx, id)
+	if err != nil {
+		return err
+	}
+	if info.IsolationPolicy == tenant.TenantIsolationPolicyStrict {
+		return &tenant.IsolationPolicyChangeError{From: string(tenant.TenantIsolationPolicyStrict), To: "inherit"}
+	}
+	return nil
+}
+
+// GetClusterIsolationPolicy returns the cluster-wide isolation floor; an
+// unset floor reads as operator-access.
+func (s *qrdbServiceServer) GetClusterIsolationPolicy(ctx context.Context, _ *pb.GetClusterIsolationPolicyRequest) (*pb.ClusterIsolationPolicyResponse, error) {
+	if s.tenantSvc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant"})
+	}
+	if err := tenant.RequireStrictIsolation(s.tenantSvc); err != nil {
+		return nil, mapServiceError(err)
+	}
+	policy, err := s.tenantSvc.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.ClusterIsolationPolicyResponse{Policy: string(policy)}, nil
+}
+
+// SetClusterIsolationPolicy sets the cluster-wide isolation floor. It is
+// tighten-only: a loosening is *tenant.IsolationPolicyChangeError,
+// FAILED_PRECONDITION.
+func (s *qrdbServiceServer) SetClusterIsolationPolicy(ctx context.Context, req *pb.SetClusterIsolationPolicyRequest) (*pb.ClusterIsolationPolicyResponse, error) {
+	if s.tenantSvc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant"})
+	}
+	if err := tenant.RequireStrictIsolation(s.tenantSvc); err != nil {
+		return nil, mapServiceError(err)
+	}
+	if err := tenant.SetClusterIsolationPolicyVerb(ctx, s.tenantSvc, tenant.ClusterIsolationPolicy(req.GetPolicy())); err != nil {
+		return nil, mapServiceError(err)
+	}
+	return s.GetClusterIsolationPolicy(ctx, nil)
 }
 
 // TenantDelete removes a tenant and its metadata.
@@ -391,15 +451,16 @@ func tenantToProto(info *tenant.TenantInfo) *pb.TenantResponse {
 		return nil
 	}
 	resp := &pb.TenantResponse{
-		Id:            info.ID,
-		Name:          info.Name,
-		IsolationType: string(info.EffectiveIsolationType()),
-		CreatedAt:     info.CreatedAt.Format(time.RFC3339),
-		UpdatedAt:     info.UpdatedAt.Format(time.RFC3339),
-		VolumePool:    info.VolumePool,
-		Description:   info.Description,
-		Metadata:      info.Metadata,
-		Status:        string(info.Status),
+		Id:              info.ID,
+		Name:            info.Name,
+		IsolationType:   string(info.EffectiveIsolationType()),
+		CreatedAt:       info.CreatedAt.Format(time.RFC3339),
+		UpdatedAt:       info.UpdatedAt.Format(time.RFC3339),
+		VolumePool:      info.VolumePool,
+		Description:     info.Description,
+		Metadata:        info.Metadata,
+		Status:          string(info.Status),
+		IsolationPolicy: string(info.IsolationPolicy),
 	}
 	if info.Quotas != nil {
 		resp.Quotas = quotaToProto(info.Quotas)
@@ -493,4 +554,38 @@ func (s *qrdbServiceServer) authorizeTenantRequest(tenantID string, decide func(
 		return authmw.GRPCError(err, codes.PermissionDenied)
 	}
 	return nil
+}
+
+// operatorTenantContext is the tenant qualifier of an identity-record RPC
+// (users, roles, credentials): when tenantID names another tenant than the
+// caller's, the caller is the platform operator acting on that tenant's
+// records, admitted by authmw.AuthorizeOperatorIdentityAccess under perm and
+// the tenant's isolation policy, and audited in both trails. It returns the
+// context the RPC runs under. A target tenant that does not exist answers
+// codes.NotFound through mapServiceError, as on REST, MCP and QUIC; any
+// other refusal goes through authmw.GRPCError.
+func (s *qrdbServiceServer) operatorTenantContext(ctx context.Context, tenantID string, perm permission.Permission) (context.Context, error) {
+	if tenantID == "" {
+		return ctx, nil
+	}
+	if err := tenant.ValidateTenantIDShape(tenantID); err != nil {
+		return nil, mapServiceError(err)
+	}
+	if s.authMW == nil {
+		// No auth chain: no operator identity to admit; the identity
+		// service's own tenant check decides.
+		return ctx, nil
+	}
+	out, err := s.authMW.AuthorizeOperatorIdentityAccess(ctx, tenantID, perm)
+	if err != nil {
+		// A missing tenant and a policy lookup cut short by its deadline
+		// or cancellation are not authorization verdicts: they keep
+		// their own status (NotFound, DeadlineExceeded, Canceled).
+		if errors.Is(err, tenant.ErrTenantNotFound) ||
+			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, mapServiceError(err)
+		}
+		return nil, authmw.GRPCError(err, codes.PermissionDenied)
+	}
+	return out, nil
 }

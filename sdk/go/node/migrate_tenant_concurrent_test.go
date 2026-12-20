@@ -70,6 +70,10 @@ import (
 func TestNode_EnableEncryption_TenantScope_DuringSystemShamirSealedWindow(t *testing.T) {
 	ctx := context.Background()
 	cfg := newTenantIsolationConfig(t)
+	// A FIPS build applies a strict cluster floor, and a node with
+	// authentication disabled refuses at boot a tenant that inherits it.
+	authEnabled := true
+	cfg.Auth.Enabled = &authEnabled
 
 	n, err := NewStandaloneNode(ctx, cfg, nil,
 		WithTenantIsolation(),

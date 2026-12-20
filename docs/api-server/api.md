@@ -205,8 +205,6 @@ holding the `Node` directly reaches the identical capability through
 | `GET /health` | registered when admin is enabled |
 | `GET /v1/config/initialized` | always |
 | `GET /v1/ca/bootstrap` | only when exactly one bundle source is configured: the cluster CA (`WithCABootstrap`) or a host bundle (`WithBootstrapCABundle`); both is a startup error |
-| `GET /v1/cluster/nodekey` | only when a cluster key receiver is wired |
-| `POST /v1/cluster/keydelivery` | only when a cluster key receiver is wired |
 
 `GET /metrics` requires an authenticated caller but no specific permission. It
 is registered by default and absent only when the embedder passed

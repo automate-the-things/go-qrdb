@@ -126,16 +126,14 @@ way. The one identity serves every consumer:
 - the Raft transport presents it (go-quicraft signs handshakes through the
   signer);
 - the local member identity is derived from its leaf;
-- the cluster key plane's sender presents it, through
-  `lifecycle.RaftTenantClusterConfig.Identity`, and its receiver publishes the
-  leaf for peers to seal tenant keys to;
+- the platform signs a raft tenant's init statement with it, through
+  `lifecycle.RaftTenantClusterConfig.Identity`;
 - the member-side cluster join reads the node certificate from it.
 
-The key plane also needs the node's HPKE decrypter. A device key that agrees
-keys itself (`ecdh.KeyExchanger`) serves as the default decrypter. Otherwise
-the composer supplies one with `WithKeyDeliveryDecrypter` (see
-`docs/multi-tenancy/engineering.md`); without one the key plane is off, with a
-warning. `qrdbd` builds the identity from its TLS bundle's software key.
+No barrier key travels between nodes, so the node needs no HPKE decrypter and
+serves no key route: each replica makes its own tenant barrier key from the
+barrier owner's signed init statement. `qrdbd` builds the identity from its TLS
+bundle's software key.
 
 Both binaries turn their identity into the node certificate through
 `lifecycle.NodeIdentity`, and compose the platform-init signer and the
@@ -1356,3 +1354,26 @@ suite is not served there — the listener still opens, for the P-256 suite — 
 ## Integration Target
 
 Run `make integration-test-clustering` for this feature. The per-transport accounting row is `test/integration/COVERAGE.md` under `clustering`.
+
+## First-boot feature activation order
+
+On the first boot of a new cluster the activating node writes one
+activation record per cluster feature, in the order of
+`featuregate.Supported()`. A feature is marked active only after its
+record is written, and activation is permanent.
+
+- guarded-writes is written, and active, before strict-isolation. No node
+  can observe strict-isolation active while guarded-writes is not.
+- A single-node cluster activates every feature inside `Gate.Start`.
+- A multi-node cluster activates once every member advertises the
+  feature; the order above still holds.
+- A standalone node (no Raft) has every feature active at once.
+
+Under FIPS-140, `lifecycle.ApplyFIPSIsolationFloor` waits, bounded by the
+start-up context, until both strict-isolation and guarded-writes are
+active before it writes the strict isolation floor. If the context ends
+first, start-up is refused with `ErrFIPSFloorNotStrict` naming the
+feature that is not active. A floor that is already strict needs no wait.
+
+`TestGate_FirstBootActivationOrder` in `pkg/cluster/featuregate` asserts
+this order.

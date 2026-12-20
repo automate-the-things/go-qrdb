@@ -21,7 +21,6 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -80,6 +79,3 @@ func (v *stubVolume) Close(context.Context) error {
 }
 
 var _ volume.Volume = (*stubVolume)(nil)
-
-// stubDecrypter is a keydelivery.Decrypter that is never asked to decrypt.
-type stubDecrypter struct{ keydelivery.Decrypter }

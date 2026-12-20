@@ -120,10 +120,10 @@ routes (`POST /v1/barrier/officers/{username}/claim/begin` and
 `sdk/go/server.SealedWindowRESTEntryMatches` beside
 `SealedWindowRESTAllowlist`). REST additionally allowlists one
 transport-specific prefix with no transport-neutral verb
-(`sealedwindow.RESTExtra`): `/v1/cluster/`, the cluster peer key transport.
-Its receiver authorizes itself with the node certificate and a placement
-check, and the auth middleware also exempts its two routes,
-`/v1/cluster/keydelivery` and `/v1/cluster/nodekey`. gRPC entries are fully-qualified
+(`sealedwindow.RESTExtra`): `/v1/cluster/`, the cluster membership paths
+(join tokens, join requests, join identities). No barrier key travels between
+nodes, since each replica makes its own key, so nothing under this prefix
+carries key material. gRPC entries are fully-qualified
 `/qrdb.v1.QRDBService/<Method>` paths, so a method of the same name on
 another service is not admitted.
 

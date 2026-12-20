@@ -17,6 +17,8 @@ package replicaforward
 import (
 	"crypto/x509"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // DefaultTimeout bounds one forward, connection included, when Config sets
@@ -54,4 +56,16 @@ func (c Config) ForwardTimeout() time.Duration {
 // until it passes.
 func (c Config) ConnectTimeout() time.Duration {
 	return c.ForwardTimeout() / 2
+}
+
+// LeaderForwardTimeout returns the bound on one forward of an admin write
+// to the shard's leader. The leader may hold a membership change (a
+// database scale) for up to service.MembershipLeaderWait while the
+// dedicated shard elects before it answers, so the forward allows that
+// wait on top of ForwardTimeout: with ForwardTimeout alone the forwarding
+// node gave up first and relayed a transport failure, not the leader's
+// retryable answer. The lookup of the leader's member record has no
+// election wait and stays bounded by ForwardTimeout.
+func (c Config) LeaderForwardTimeout() time.Duration {
+	return c.ForwardTimeout() + service.MembershipLeaderWait
 }

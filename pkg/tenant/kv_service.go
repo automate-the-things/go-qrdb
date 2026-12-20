@@ -73,6 +73,13 @@ type kvTenantService struct {
 	// change; see WithIsolationFloorGate.
 	isolationFloorGate
 
+	// strictIsolationGate refuses the isolation-policy verbs until
+	// strict-isolation is active; see SetStrictIsolationGate.
+	strictIsolationGate
+	// authPosture refuses an explicit strict policy on a node with
+	// authentication disabled; see WithAuthenticationDisabled.
+	authPosture
+
 	// undoNode is this node's identity in its undo cleanup acknowledgements;
 	// see SetUndoCleanupRoster.
 	undoNode string
@@ -110,14 +117,22 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 // and cannot honor barrier isolation. Failing closed here prevents persisting
 // a barrier-isolated tenant whose barrier never exists.
 func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error) {
-	// Only the first-admin binder applies here: the no-seal service has no
-	// barrier, volume pool or isolation policy to honour.
+	// The first-admin binder and the isolation policy apply here: the no-seal
+	// service has no barrier or volume pool to honour. An explicit policy is
+	// validated and persisted in the initial record, never dropped, so a
+	// tenant created strict is strict from its first commit.
 	cfg := resolveCreateTenantOptions(opts)
 	if id == "" {
 		return nil, ErrEmptyTenantID
 	}
 	if name == "" {
 		return nil, ErrEmptyTenantName
+	}
+	if cfg.isolationPolicy != "" && !cfg.isolationPolicy.Valid() {
+		return nil, &InvalidIsolationPolicyError{Value: string(cfg.isolationPolicy)}
+	}
+	if err := s.refuseStrictPolicyWithoutAuth(ctx, "create", id, cfg.isolationPolicy, s.ClusterIsolationPolicy); err != nil {
+		return nil, err
 	}
 	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
 		return nil, err
@@ -158,12 +173,13 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 
 	now := time.Now().UTC()
 	info := &TenantInfo{
-		ID:            id,
-		Name:          name,
-		IsolationType: isolationType,
-		CreatedAt:     now,
-		Status:        initialStatus(cfg.firstAdmin),
-		UpdatedAt:     now,
+		ID:              id,
+		Name:            name,
+		IsolationType:   isolationType,
+		IsolationPolicy: cfg.isolationPolicy,
+		CreatedAt:       now,
+		Status:          initialStatus(cfg.firstAdmin),
+		UpdatedAt:       now,
 	}
 
 	data, err := json.Marshal(info)
@@ -205,13 +221,26 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 	if err := validateDescriptive(patch); err != nil {
 		return nil, err
 	}
+	// Before any tightening probe: a node with authentication disabled holds
+	// no strict tenant (see StrictIsolationAuthDisabledError).
+	if err := s.refuseStrictPolicyWithoutAuth(ctx, "update", tenantID, patch.IsolationPolicy, s.ClusterIsolationPolicy); err != nil {
+		return nil, err
+	}
 	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
 		return nil, err
 	}
 
-	swapper, _ := s.store.(tenantRecordSwapper)
-	info, err := updateTenantRecord(ctx, s, swapper, tenantID, patch)
+	_, current, err := s.readTenantRecord(ctx, tenantID)
 	if err != nil {
+		return nil, err
+	}
+	swapper, _ := s.store.(tenantRecordSwapper)
+	var info *TenantInfo
+	if err := s.guardedUpdate(ctx, s.store, current, patch, func(ctx context.Context) error {
+		var uerr error
+		info, uerr = updateTenantRecord(ctx, s, swapper, tenantID, patch)
+		return uerr
+	}); err != nil {
 		return nil, err
 	}
 

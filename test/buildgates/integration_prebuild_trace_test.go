@@ -39,7 +39,6 @@ var integrationSpecializedBuilds = map[string]struct {
 	"etcd_test.go":                        {1, "qrdbd under DefaultBuildTags plus qrdb_etcd"},
 	"objstore_credentials_cli_test.go":    {2, "qrdbd under DefaultBuildTags plus awss3 (storage engine)"},
 	"rolling_upgrade_helpers_test.go":     {2, "qrdbd at release N, and qrdbd-next under qrdb_upgrade_probe at release N+1"},
-	"rolling_upgrade_mixed_cli_test.go":   {1, "the key-delivery peer package at each release version"},
 	"rolling_upgrade_version_cli_test.go": {1, "qrdbd at a release version (-ldflags -X)"},
 	"seal_drain_cli_test.go":              {1, "qrdbd-sealtest under DefaultBuildTags plus qrdb_sealtest"},
 }

@@ -35,6 +35,9 @@ import (
 // that the authorizer's ordinary checks refuse every other tenant and every
 // permission outside the fixed ceiling, even when the principal holds it.
 func TestTenantServiceContext_ActsInOneTenantUnderTheCeiling(t *testing.T) {
+	// The ceremony context acts only in a non-strict tenant (owner ruling
+	// 1807 item 1), which a FIPS-140 build's strict floor never leaves.
+	node.WithoutFIPSFloorForTest(t)
 	principal := uniquePrincipal("tenant-ceremony")
 	permission.RegisterRoleGrant(principal,
 		permission.UsersRead, permission.UsersUpdate, permission.UsersEnable,
@@ -163,6 +166,9 @@ func TestTenantServiceContext_Refused(t *testing.T) {
 // TestTenantServiceContext_NoCeilingGrantRefused proves a principal holding
 // none of the ceiling's permissions gets no context.
 func TestTenantServiceContext_NoCeilingGrantRefused(t *testing.T) {
+	// A non-strict tenant, so the refusal is the missing ceiling grant and
+	// not a FIPS-140 build's strict floor.
+	node.WithoutFIPSFloorForTest(t)
 	principal := uniquePrincipal("tenant-ceremony-ungranted")
 	permission.RegisterRoleGrant(principal, permission.UsersDelete, permission.AdminStatus)
 	n, _, _ := newDelegatingNodeWithTrail(t, principal)

@@ -115,7 +115,9 @@ func ValidateGrantable(ctx context.Context, authz auth.Authorizer, tenantID stri
 	if authz == nil || identity == nil || len(perms) == 0 {
 		return nil
 	}
-	targetCtx := tenant.WithTenantID(ctx, tenantID)
+	// An operator admitted to write tenantID's identity records is judged by
+	// what it holds in its own tenant (auth.GrantAuthorityTenant).
+	targetCtx := tenant.WithTenantID(ctx, auth.GrantAuthorityTenant(ctx, tenantID))
 	// The grants the role's permissions imply (admin:capabilities with
 	// users:create, internal/impliedgrant) reach its holder as surely as
 	// the permissions themselves, so the grantor must be authorized for them

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -49,19 +50,33 @@ var errAuditSetRefused = errors.New("audit table write refused by test")
 type auditWriteFailingStorage struct {
 	storage.Storage
 	failPrefix []byte
+	// failGetPrefix, when set, fails a batch Get of a key under it: a
+	// log-table read fault on this replica.
+	failGetPrefix []byte
 }
 
 func (s *auditWriteFailingStorage) Batch() storage.Batch {
-	return &auditWriteFailingBatch{Batch: s.Storage.Batch(), failPrefix: s.failPrefix}
+	return &auditWriteFailingBatch{Batch: s.Storage.Batch(), failPrefix: s.failPrefix, failGetPrefix: s.failGetPrefix}
 }
 
 type auditWriteFailingBatch struct {
 	storage.Batch
-	failPrefix []byte
+	failPrefix    []byte
+	failGetPrefix []byte
+}
+
+// errAuditGetRefused is the injected log-table read fault.
+var errAuditGetRefused = errors.New("injected audit table read fault")
+
+func (b *auditWriteFailingBatch) Get(key []byte) ([]byte, error) {
+	if b.failGetPrefix != nil && bytes.HasPrefix(key, b.failGetPrefix) {
+		return nil, errAuditGetRefused
+	}
+	return b.Batch.Get(key)
 }
 
 func (b *auditWriteFailingBatch) Set(key, value []byte) error {
-	if bytes.HasPrefix(key, b.failPrefix) {
+	if b.failPrefix != nil && bytes.HasPrefix(key, b.failPrefix) {
 		return errAuditSetRefused
 	}
 	return b.Batch.Set(key, value)
@@ -86,6 +101,42 @@ func TestMVCCEngine_AuditAppend_TableWriteFaultHaltsApply(t *testing.T) {
 	err = eng.Update(context.Background(), []sm.Entry{entry}, results)
 	if !errors.Is(err, errAuditSetRefused) {
 		t.Fatalf("Update = %v, want it to wrap the injected table-write fault", err)
+	}
+}
+
+// TestMVCCEngine_AuditAppend_TableReadFaultHaltsApply is the read-fault
+// twin: an append-once onboarding event looks the tenant's chain up for an
+// earlier copy, and a replica whose read of that chain fails must halt apply
+// (a Go error), never answer a refusal its peers did not make and so skip
+// a committed append.
+func TestMVCCEngine_AuditAppend_TableReadFaultHaltsApply(t *testing.T) {
+	stg := &auditWriteFailingStorage{Storage: memory.NewStorage()}
+	eng, err := NewMVCCEngine(stg, WithMVCCLogs(vlog.NewChain()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// A non-empty chain, so the append-once lookup reads an event record.
+	results := make([]sm.Result, 1)
+	if err := eng.Update(ctx, []sm.Entry{auditAppendEntry(t, 1, "acme", tenantEvent("acme", "barrier", "unseal"))}, results); err != nil {
+		t.Fatalf("Update (seed) = %v", err)
+	}
+	if results[0].Value != 1 {
+		t.Fatalf("seed sequence = %d, want 1", results[0].Value)
+	}
+
+	stg.failGetPrefix = []byte(vlog.TablePrefix)
+	ev := tenantEvent("acme", "tenant", audit.ActionTenantOnboard)
+	ev.RequestID = "onboard-1"
+	ev.AppendOnce = true
+	results = make([]sm.Result, 1)
+	err = eng.Update(ctx, []sm.Entry{auditAppendEntry(t, 2, "acme", ev)}, results)
+	if !errors.Is(err, errAuditGetRefused) {
+		t.Fatalf("Update = %v, want it to wrap the injected table-read fault", err)
+	}
+	if _, refused := protocol.DecodeAppError(results[0].Data); refused || results[0].Value != 0 {
+		t.Fatalf("result = %+v, want no refusal and no sequence (apply halted)", results[0])
 	}
 }
 

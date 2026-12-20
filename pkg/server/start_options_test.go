@@ -39,8 +39,7 @@ import (
 
 // The tests in this file are the only pkg/server tests that reach the
 // option-driven branches of Start on every protocol and the stores of
-// WithClusterKeyReceiver, WithBackupService, WithRebalanceService and
-// WithEmbedding. The doubles below exist for them.
+// WithBackupService, WithRebalanceService and WithEmbedding. The doubles below exist for them.
 
 // extraSealedWindowProbe implements SealedWindowProbe with a configurable
 // sealed state.
@@ -490,16 +489,6 @@ func TestStart_REST_WithSOAuthenticator(t *testing.T) {
 	}
 }
 
-func TestWithClusterKeyReceiver_NonNil(t *testing.T) {
-	t.Parallel()
-	rcv := &stubClusterKeyReceiver{}
-	var opts serverOptions
-	WithClusterKeyReceiver(rcv)(&opts)
-	if opts.clusterKeyReceiver != rcv {
-		t.Error("WithClusterKeyReceiver did not store provided receiver")
-	}
-}
-
 func TestWithBackupService_NonNil(t *testing.T) {
 	t.Parallel()
 	svc := &stubBackupService{}
@@ -563,15 +552,6 @@ func (m *mockRAGService) ListDocuments(_ context.Context, _ *service.ListRAGDocu
 	return nil, nil
 }
 func (m *mockRAGService) Close() error { return nil }
-
-type stubClusterKeyReceiver struct{}
-
-func (s *stubClusterKeyReceiver) Handler() http.HandlerFunc {
-	return func(http.ResponseWriter, *http.Request) {}
-}
-func (s *stubClusterKeyReceiver) NodeKeyHandler() http.HandlerFunc {
-	return func(http.ResponseWriter, *http.Request) {}
-}
 
 // stubBackupService satisfies service.BackupServicer.
 type stubBackupService struct{ service.BackupServicer }

@@ -148,6 +148,57 @@ func TestLookupScope_SelfScopePermissionsRemainSelf(t *testing.T) {
 	}
 }
 
+// TestAll_NoDataPlanePermissionIsCrossScope walks the whole permission
+// registry: every permission in a "Data Services" category, and every
+// registered permission of a data resource family, reaches tenant data, so
+// none may be ScopeCross. A cross-scope data-plane permission would let a
+// holder in one tenant act on another tenant's data.
+func TestAll_NoDataPlanePermissionIsCrossScope(t *testing.T) {
+	registered := make(map[Permission]bool)
+	for _, p := range All() {
+		registered[p] = true
+	}
+	dataPlane := make(map[Permission]string)
+	for _, c := range Categories() {
+		if c.Group != "Data Services" {
+			continue
+		}
+		for _, p := range c.Permissions {
+			dataPlane[p] = c.Name
+		}
+	}
+	// Not every data family is in a category (collections is not), so the
+	// data resources are also walked by name; each must have permissions.
+	dataResources := []string{
+		"kv", "mvcc", "collections", "databases", "vector", "timeseries",
+		"locks", "lease", "watch", "transaction", "batch", "index", "vlog",
+		"rag", "embedding",
+	}
+	for _, resource := range dataResources {
+		perms := ByResource(resource)
+		if len(perms) == 0 {
+			t.Errorf("data resource %q has no registered permission; the walk would miss it", resource)
+		}
+		for _, p := range perms {
+			if _, ok := dataPlane[p]; !ok {
+				dataPlane[p] = "resource " + resource
+			}
+		}
+	}
+	for p, category := range dataPlane {
+		if !registered[p] {
+			t.Errorf("%q (category %q) is not in All()", p, category)
+			continue
+		}
+		if got := mustScope(t, p); got == ScopeCross {
+			t.Errorf("data-plane permission %q (category %q) is %v", p, category, got)
+		}
+		if IsCrossScope(p) {
+			t.Errorf("IsCrossScope(%q) = true for data-plane category %q", p, category)
+		}
+	}
+}
+
 // TestLookupScope_TenantProvisioningIsCrossScope pins the platform-operator
 // tenant permissions to ScopeCross. As ScopeSelf, a tenant Admin could create
 // tenants and raise its own quotas, entitlements and isolation tier.

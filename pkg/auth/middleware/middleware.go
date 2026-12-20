@@ -120,10 +120,18 @@ type AuthMiddleware struct {
 	// tenant status.
 	tenants TenantStatusReader
 
-	// isolation resolves a target tenant's effective isolation policy for
-	// AuthorizeCrossTenantRead, uncached: a cross read reaches only an
-	// operator-access tenant. Nil refuses every cross read (fail closed).
+	// isolation is the tenant records and cluster floor a target tenant's
+	// effective isolation policy is resolved from, uncached, by the
+	// operator's access to another tenant's identity records
+	// (AuthorizeOperatorIdentityAccess) and by a cross-tenant read
+	// (AuthorizeCrossTenantRead): either reaches only an operator-access
+	// tenant. Nil refuses every such access (fail closed).
 	isolation IsolationPolicyReader
+	// operatorTenantTrail is the tenant trail an operator identity access
+	// is recorded in (WithOperatorAccessTenantTrail,
+	// BindOperatorAccessTenantTrail): the target tenant's own replicated
+	// trail, not the node-local decision log the platform record goes to.
+	operatorTenantTrail atomic.Pointer[tenantTrailRef]
 
 	// initChallenges holds the tenant barrier init nonces this node issued
 	// and has not yet seen completed (BeginTenantBarrierInit). New supplies
@@ -419,13 +427,11 @@ func WithIssuerVerifier(v auth.IssuerVerifier) Option {
 // with, or nil when revocation is not enforced.
 //
 // It exists so a certificate-authorization site OUTSIDE the middleware can
-// enforce the same policy against the same state. The cluster key plane
-// (pkg/clusterkeys) is one: its routes are on the public allowlist by design,
-// so they never reach this middleware, yet they authorize a peer certificate
-// and must refuse a revoked one. Handing that site this checker rather than a
-// second one built from the same provider means both share one bounded-TTL
-// cache, so the window in which a freshly revoked certificate still passes is
-// one number for the node instead of one per plane.
+// enforce the same policy against the same state: handing that site this
+// checker rather than a second one built from the same provider means both
+// share one bounded-TTL cache, so the window in which a freshly revoked
+// certificate still passes is one number for the node instead of one per
+// plane.
 //
 // Nil middleware answers nil: --auth-enabled=false wires no middleware at all,
 // and the whole node then enforces no revocation, which is the posture the

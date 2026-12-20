@@ -76,3 +76,52 @@ func TestKeyFingerprint_SealedAndNone(t *testing.T) {
 		t.Fatalf("none: KeyFingerprint = %q, want empty", fp)
 	}
 }
+
+// TestKeyFingerprints_DifferPerNode: no barrier key travels between nodes
+// (SPEC row barrier-key-provider), so the nodes serving one tenant barrier
+// each make their own key. Three nodes resolve the same barrier through the
+// provider and initialize it under the owner's one passphrase on their own
+// storage; the three keys differ, and each node unseals its own.
+func TestKeyFingerprints_DifferPerNode(t *testing.T) {
+	ctx := context.Background()
+	provider := NewBarrierKeyProvider(nil)
+	seen := map[string]string{}
+	for _, node := range []string{"node-1", "node-2", "node-3"} {
+		resolved, err := provider.BarrierStrategy(ctx, BarrierKeyRequest{
+			Barrier:    "tenant/acme",
+			NodeID:     node,
+			StrategyID: StrategyPassphrase,
+			Epoch:      1,
+		})
+		if err != nil {
+			t.Fatalf("%s: BarrierStrategy: %v", node, err)
+		}
+		b, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), BarrierConfig{
+			RootKeyPath: "tenant/acme/root-key",
+		}, resolved.Strategy)
+		if err != nil {
+			t.Fatalf("%s: NewStorageBarrier: %v", node, err)
+		}
+		if err := b.Initialize(ctx, MustCredentials(ctx, []byte("owner-pw"))); err != nil {
+			t.Fatalf("%s: Initialize: %v", node, err)
+		}
+		fp := keyFingerprint(t, b)
+		if fp == "" {
+			t.Fatalf("%s: empty fingerprint for a passphrase barrier", node)
+		}
+		if other, dup := seen[fp]; dup {
+			t.Fatalf("%s and %s hold the same barrier key (fingerprint %s)", other, node, fp)
+		}
+		seen[fp] = node
+
+		if err := b.Seal(); err != nil {
+			t.Fatalf("%s: Seal: %v", node, err)
+		}
+		if err := b.Unseal(ctx, MustCredentials(ctx, []byte("owner-pw"))); err != nil {
+			t.Fatalf("%s: Unseal its own key: %v", node, err)
+		}
+		if after := keyFingerprint(t, b); after != fp {
+			t.Fatalf("%s: unseal changed the fingerprint: %q then %q", node, fp, after)
+		}
+	}
+}

@@ -471,10 +471,6 @@ type serverOptions struct {
 	// clusterSeal enforces cluster seals on this node; see WithClusterSeal.
 	clusterSeal ClusterSeal
 
-	// clusterKeyReceiver handles the /v1/cluster/keydelivery and
-	// /v1/cluster/nodekey endpoints. When nil the routes are not registered.
-	clusterKeyReceiver rest.ClusterKeyReceiver
-
 	// clusterJoinProvider, clusterJoinStore and clusterJoinTrustDomain
 	// configure the member-side /v1/enroll/join route (SPKI/Direct CSR
 	// join), the plain-HTTPS twin of the Noise_NK listener
@@ -995,15 +991,6 @@ func WithBootstrapCABundle(bundle func(ctx context.Context) ([]byte, error)) Ser
 	return func(o *serverOptions) {
 		o.caBootstrapBundle = bundle
 	}
-}
-
-// WithClusterKeyReceiver wires the cluster peer key-transport receiver into
-// the REST server. When set, /v1/cluster/keydelivery and /v1/cluster/nodekey
-// are registered. Both paths are pre-exempt from the auth middleware and the
-// sealed-window middleware so they operate in every daemon state. When nil the
-// routes are omitted (single-node or non-clustered deployments).
-func WithClusterKeyReceiver(rcv rest.ClusterKeyReceiver) ServerOption {
-	return func(o *serverOptions) { o.clusterKeyReceiver = rcv }
 }
 
 // WithClusterJoin enables the /v1/enroll/join route on the REST server: the
@@ -1813,6 +1800,10 @@ func (s *Server) wireTenantDataProbe() {
 	if reg := s.buildServiceRegistry(); reg != nil {
 		w.SetTenantDataProbe(service.NewTenantDataProbe(reg))
 	}
+	// The probe a tightening to strict consults (tenant.StrictTighteningWiring)
+	// is not wired here: lifecycle.BuildServices wires it where the tenant
+	// service and the database manager are built, before any composer
+	// writes the FIPS strict floor.
 }
 
 // wireTenantStatusAudit gives the tenant service the auditor every status
@@ -2745,9 +2736,6 @@ func (s *Server) startREST() error {
 	restOpts = append(restOpts, rest.WithAuditFailurePolicy(auditFailure))
 	if reg := s.buildServiceRegistry(); reg != nil {
 		restOpts = append(restOpts, rest.WithServiceRegistry(reg))
-	}
-	if s.opts.clusterKeyReceiver != nil {
-		restOpts = append(restOpts, rest.WithClusterKeyReceiver(s.opts.clusterKeyReceiver))
 	}
 
 	if len(s.opts.modules) > 0 {

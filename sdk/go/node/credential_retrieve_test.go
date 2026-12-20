@@ -109,6 +109,11 @@ func requireTenantScopedRetrieve(t *testing.T, n *Node) {
 
 func TestNode_TenantScopedCredentialRetrieve_Standalone(t *testing.T) {
 	ctx := context.Background()
+	// An auth-disabled node serves no tenant but the system tenant under a
+	// strict cluster floor, and a FIPS-140 build sets that floor at boot
+	// (tenant.StrictIsolationAuthDisabledError): this test of tenant data on
+	// an auth-disabled node runs as a non-FIPS build would.
+	withoutFIPSFloor(t)
 	n, err := NewStandaloneNode(ctx, newTenantIsolationConfig(t), nil,
 		WithTenantIsolation(),
 		WithDefaultTenantEntitlements(&quota.Entitlements{

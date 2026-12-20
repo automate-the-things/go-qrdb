@@ -106,7 +106,6 @@ func newRouteTableServer(t *testing.T) *Server {
 		WithCertProvider(&mockCertProvider{}),
 		WithCertEnrollment(&fakeCertEnroll{}),
 		WithCABootstrap([]byte(guardCACertPEM)),
-		WithClusterKeyReceiver(&fakeClusterKeyReceiver{}),
 		WithBarrierService(&mockBarrierService{}),
 		WithEncryptionMigrator(guardEncMigrator{}),
 		WithCeremonyService(newCoverageCeremonyService()),
