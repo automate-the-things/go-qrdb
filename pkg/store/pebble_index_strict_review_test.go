@@ -107,7 +107,7 @@ func (r *strictReviewStore) strictMarked() (mark, record bool) {
 	if err != nil {
 		r.t.Fatalf("decode catalog record: %v", err)
 	}
-	return r.s.indexUniqueStrict["by_n"], opts.UniqueStrict
+	return r.s.uniqueStrictMarked("by_n"), opts.UniqueStrict
 }
 
 // wantStrict fails the test unless by_n's mark and catalog flag are both want.
@@ -339,7 +339,7 @@ func TestPebbleStateMachine_StrictCreateChecksKeysFromByteFF(t *testing.T) {
 	if want := indexdef.UniqueConflict("by_n"); !bytes.Equal(got.Data, want) {
 		t.Fatalf("strict create over a duplicate under a 0xFF key = %+v, want the conflict refusal %q", got, want)
 	}
-	if r.s.indexUniqueStrict["by_n"] {
+	if r.s.uniqueStrictMarked("by_n") {
 		t.Fatal("the refused create marked the index strict")
 	}
 }
@@ -355,7 +355,7 @@ func TestPebbleStateMachine_StrictCreateChecksTheEmptyKey(t *testing.T) {
 	if want := indexdef.UniqueConflict("by_n"); !bytes.Equal(got.Data, want) {
 		t.Fatalf("strict create over a duplicate under the empty key = %+v, want the conflict refusal %q", got, want)
 	}
-	if r.s.indexUniqueStrict["by_n"] {
+	if r.s.uniqueStrictMarked("by_n") {
 		t.Fatal("the refused create marked the index strict")
 	}
 

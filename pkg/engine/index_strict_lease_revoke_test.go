@@ -303,8 +303,8 @@ func TestMVCCEngine_LeaseRevokeStagesOnlyForStrictIndexes(t *testing.T) {
 	legacy := sm.Entry{Index: 3, Cmd: mustEncode(protocol.EncodeIndexCreateOpts(legacyIdx, "email",
 		protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true, Catalog: true}))}
 	applyUnrefused(t, eng, [][]sm.Entry{{strictUniqueCreate(t, 2), legacy}})
-	if !eng.indexUniqueStrict[catalogIdx] || eng.indexUniqueStrict[legacyIdx] {
-		t.Fatalf("strict marks %v, want %s alone", eng.indexUniqueStrict, catalogIdx)
+	if !eng.uniqueStrictMarked(catalogIdx) || eng.uniqueStrictMarked(legacyIdx) {
+		t.Fatalf("strict marks %s=%v %s=%v, want %s alone", catalogIdx, eng.uniqueStrictMarked(catalogIdx), legacyIdx, eng.uniqueStrictMarked(legacyIdx), catalogIdx)
 	}
 	applyUnrefused(t, eng, [][]sm.Entry{{
 		mvccPutEntry(4, []byte("user/1"), []byte(`{"email":"a@example.com"}`), id),

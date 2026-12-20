@@ -297,19 +297,30 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   index, its uniqueness taken from the existing definition, so a re-create
   with the API default `Unique=false` checks it too, and the rebuild records
   the flag. The duplicate check runs for exactly the creates the strict
-  backfill builds (on MVCC, `revisedStrictBackfill` gates both) and reads the
-  records through the configuration the index is opened with
-  (`indexConfigFor`, `pebbleIndexConfig`), so the strict backfill never meets
-  a conflict the check let through, and no unique create over duplicates
-  fails its `Update`. A failed `Update` on the Pebble store serves each index
-  it rebuilt under the definition the name held before the `Update` first
-  changed it; when that index cannot be opened again, every later `Update` is
-  refused until the store is reopened and restores its indexes from committed
-  storage. A failed `Update` that revoked a lease restores the lessor from
-  committed storage too, so a retry on the same open store finds the lease and
-  deletes its keys. An unscoped strict create reads the whole keyspace, the
-  record stored under the zero-length key and keys that begin with 0xFF
-  included. The index
+  backfill builds (on MVCC, `revisedStrictBackfill` gates both). A create
+  carrying `UniqueStrict` reads the records through the configuration the
+  index is opened with (`indexConfigFor`, `pebbleIndexConfig`), so the strict
+  backfill never meets a conflict the check let through, and no strict unique
+  create over duplicates fails its `Update`; every other create, a rescope
+  included, compares values through their value type and case sensitivity
+  alone, as the release before the flag does (`engine.UniqueCheckConfig`), so
+  members on either release, and a replay of an older log, refuse or accept it
+  alike. A failed `Update` on the Pebble store keeps the fail-stop contract:
+  the shard stops, and a reopen restores the index set, the catalog marks and
+  every other in-memory table from committed storage. Until then the store
+  serves each index the failed `Update` rebuilt in its apply batch under the
+  definition the name held before the `Update` first changed it, sets again
+  the strict marks its writes cleared, and restores the lessor from committed
+  storage; it restores nothing else (an index the `Update` dropped and no
+  later entry re-bound, a create built outside the batch, the key-order marks
+  of such names and the audit chain stay as the failed `Update` left them), so
+  a retry on the same open store is not supported. When an index cannot be
+  opened again, or the lessor cannot be restored, every later `Update` is
+  refused until the store is reopened. An unscoped strict create reads the
+  record stored under the zero-length key and the client keys that begin with
+  0xFF, and stops just above the longest key its scope can hold
+  (`protocol.MaxClientKeyLength`); every record a state machine keeps for
+  itself begins below 0xFF. The index
   service sets `UniqueStrict`, with `KeyOrderRecord`, on every text create
   once the cluster feature `index-unique-strict`
   (`featuregate.IndexUniqueStrict`) is enabled for the group, unique or not,

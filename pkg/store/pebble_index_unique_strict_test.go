@@ -78,7 +78,7 @@ func TestPebbleStateMachine_RevisedUniqueCreateWithoutStrictSkipsDuplicate(t *te
 			if catalogRecord(t, s) == nil {
 				t.Fatal("the create recorded no catalog definition")
 			}
-			if !s.indexKeyOrderRecord["by_n"] {
+			if !s.keyOrderRecordMarked("by_n") {
 				t.Fatal("the create did not mark the index as built by the revised form")
 			}
 			if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, want) {
@@ -168,7 +168,7 @@ func TestPebbleStateMachine_RefusedStrictUpgradeLeavesIndex(t *testing.T) {
 			if record := catalogRecord(t, s); record != nil {
 				t.Fatalf("the refused create recorded a catalog definition %q", record)
 			}
-			if s.indexKeyOrderRecord["by_n"] {
+			if s.keyOrderRecordMarked("by_n") {
 				t.Fatal("the refused create marked the index as built by the revised form")
 			}
 			if cfg, want := s.indexConfigs["by_n"], base.indexConfigs["by_n"]; !reflect.DeepEqual(cfg, want) {
@@ -218,7 +218,7 @@ func TestPebbleStateMachine_StrictCreateOverNonStrictBuildAfterReopen(t *testing
 	if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, []string{"doc/0", "doc/1"}) {
 		t.Fatalf("indexed keys of the lenient build = %v, want the later duplicate skipped", keys)
 	}
-	if s.indexUniqueStrict["by_n"] {
+	if s.uniqueStrictMarked("by_n") {
 		t.Fatal("the restored lenient build is marked strict")
 	}
 	got := applyExtEntries(t, s, []sm.Entry{strict(11)})[0]
@@ -231,8 +231,8 @@ func TestPebbleStateMachine_StrictCreateOverNonStrictBuildAfterReopen(t *testing
 	if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, []string{"doc/0", "doc/1"}) {
 		t.Fatalf("indexed keys after the refusal = %v, want the ones before it", keys)
 	}
-	if s.indexUniqueStrict["by_n"] || !s.indexKeyOrderRecord["by_n"] {
-		t.Fatalf("marks after the refusal: strict %v, revised %v; want false, true", s.indexUniqueStrict["by_n"], s.indexKeyOrderRecord["by_n"])
+	if s.uniqueStrictMarked("by_n") || !s.keyOrderRecordMarked("by_n") {
+		t.Fatalf("marks after the refusal: strict %v, revised %v; want false, true", s.uniqueStrictMarked("by_n"), s.keyOrderRecordMarked("by_n"))
 	}
 
 	applyExtEntries(t, s, []sm.Entry{keyOrderPut(t, 12, 2, "c")})
@@ -243,14 +243,14 @@ func TestPebbleStateMachine_StrictCreateOverNonStrictBuildAfterReopen(t *testing
 	if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, want) {
 		t.Fatalf("indexed keys after the strict rebuild = %v, want %v", keys, want)
 	}
-	if !s.indexUniqueStrict["by_n"] {
+	if !s.uniqueStrictMarked("by_n") {
 		t.Fatal("the strict rebuild did not mark the index strict")
 	}
 	closeStore(s)
 
 	s = open()
 	defer closeStore(s)
-	if !s.indexUniqueStrict["by_n"] {
+	if !s.uniqueStrictMarked("by_n") {
 		t.Fatal("the reopened store lost the strict mark the rebuild recorded")
 	}
 	if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, want) {
@@ -288,7 +288,7 @@ func TestPebbleStateMachine_StrictCreateWithoutUniqueChecksUniqueBuild(t *testin
 	if keys := uniqueStrictKeys(t, s); !slices.Equal(keys, []string{"doc/0", "doc/1"}) {
 		t.Fatalf("indexed keys after the refusal = %v, want the ones before it", keys)
 	}
-	if s.indexUniqueStrict["by_n"] {
+	if s.uniqueStrictMarked("by_n") {
 		t.Fatal("the refused create marked the index strict")
 	}
 
@@ -299,7 +299,7 @@ func TestPebbleStateMachine_StrictCreateWithoutUniqueChecksUniqueBuild(t *testin
 	if keys, want := uniqueStrictKeys(t, s), []string{"doc/0", "doc/1", "doc/2"}; !slices.Equal(keys, want) {
 		t.Fatalf("indexed keys after the strict rebuild = %v, want %v", keys, want)
 	}
-	if !s.indexUniqueStrict["by_n"] {
+	if !s.uniqueStrictMarked("by_n") {
 		t.Fatal("the strict rebuild did not mark the index strict")
 	}
 	_, _, opts, err := protocol.DecodeIndexCreateOpts(catalogRecord(t, s))

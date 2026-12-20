@@ -54,14 +54,14 @@ func TestMVCCEngine_StrictRebuildKeepsKeysFromByteFF(t *testing.T) {
 		{mvccPutEntry(3, high, []byte(`{"email":"z@example.com"}`), 0)},
 	})
 	wantEmailKeys(t, eng, "z@example.com", string(high))
-	if eng.indexUniqueStrict[catalogIdx] {
+	if eng.uniqueStrictMarked(catalogIdx) {
 		t.Fatal("the lenient build is marked strict")
 	}
 
 	applyUnrefused(t, eng, [][]sm.Entry{
 		{catalogCreate(t, 4, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})},
 	})
-	if !eng.indexUniqueStrict[catalogIdx] {
+	if !eng.uniqueStrictMarked(catalogIdx) {
 		t.Fatal("the strict rebuild did not mark the index strict")
 	}
 	wantEmailKeys(t, eng, "z@example.com", string(high))
@@ -90,7 +90,7 @@ func TestMVCCEngine_StrictRebuildKeepsTheEmptyKey(t *testing.T) {
 		{mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
 		{catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})},
 	})
-	if !eng.indexUniqueStrict[catalogIdx] {
+	if !eng.uniqueStrictMarked(catalogIdx) {
 		t.Fatal("the strict build did not mark the index strict")
 	}
 	wantEmailKeys(t, eng, "e@example.com", "")
@@ -118,10 +118,29 @@ func TestMVCCEngine_NonUniqueCreateWithStrictFlagAppliesAsBefore(t *testing.T) {
 		{mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0)},
 		{catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true})},
 	})
-	if eng.indexUniqueStrict[catalogIdx] {
+	if eng.uniqueStrictMarked(catalogIdx) {
 		t.Fatal("a non-unique create is marked strict")
 	}
 	wantEmailKeys(t, eng, "a@example.com", "user/1", "user/2")
+}
+
+// TestMVCCEngine_NonUniqueStrictCreateRecordsNoStrictFlag proves a
+// non-unique create carrying UniqueStrict records its definition without
+// the flag, so the catalog keeps no record a decoder from before the flag
+// refuses.
+func TestMVCCEngine_NonUniqueStrictCreateRecordsNoStrictFlag(t *testing.T) {
+	eng, stg := newStrictReviewEngine(t)
+	applyUnrefused(t, eng, [][]sm.Entry{
+		{mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
+		{catalogCreate(t, 2, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true})},
+	})
+	_, _, opts, err := protocol.DecodeIndexCreateOpts(catalogRecordOf(t, stg))
+	if err != nil {
+		t.Fatalf("decode catalog record: %v", err)
+	}
+	if opts.UniqueStrict || opts.Unique || !opts.KeyOrderRecord {
+		t.Fatalf("catalog record of a non-unique strict create = %+v, want revised, without UniqueStrict", opts)
+	}
 }
 
 // A rescope proposed before index-unique-strict was enabled -- no
@@ -138,7 +157,7 @@ func TestMVCCEngine_DelayedRescopeKeepsStrictMark(t *testing.T) {
 				{mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
 				{catalogCreate(t, 3, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true, Rescope: true, KeyPrefix: "user/"})},
 			})
-			if !eng.indexUniqueStrict[catalogIdx] {
+			if !eng.uniqueStrictMarked(catalogIdx) {
 				t.Fatal("the strict create did not mark the index strict")
 			}
 
@@ -151,7 +170,7 @@ func TestMVCCEngine_DelayedRescopeKeepsStrictMark(t *testing.T) {
 			}
 			applyUnrefused(t, eng, batches)
 
-			if !eng.indexUniqueStrict[catalogIdx] {
+			if !eng.uniqueStrictMarked(catalogIdx) {
 				t.Fatal("the delayed rescope cleared the strict mark")
 			}
 			record := catalogRecordOf(t, stg)
