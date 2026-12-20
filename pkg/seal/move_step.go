@@ -33,7 +33,7 @@ const movePhaseCopy = "copy"
 //
 // It resolves the tenant's source directory from its assignment through
 // the inside-pool guard (RequireInsideLocalPool) and its destination
-// directory on toPool at the same Assignment.Path (PlacementDataRoot,
+// directory on toPool at the same Assignment.Path (placementDataRoot,
 // which refuses a pool that is not ready on this node: the per-step
 // check of Q3 A). A destination left by an earlier, crashed attempt is
 // removed first and the copy redone from the start. It then copies the
@@ -78,7 +78,7 @@ func (r *BarrierRegistry) RunMoveCopyStep(ctx context.Context, nodeID, tenantID,
 	if err != nil {
 		return nil, copyErr(err)
 	}
-	dst, err := r.PlacementDataRoot(ctx, tenantID, toPool, assignment.Path)
+	dst, err := r.placementDataRoot(ctx, tenantID, toPool, assignment.Path)
 	if err != nil {
 		return nil, copyErr(err)
 	}

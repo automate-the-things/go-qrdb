@@ -268,7 +268,7 @@ func (m *MoveStepRunner) copyBack(ctx context.Context, step volume.MoveStep) err
 	if err != nil {
 		return stepErr(err)
 	}
-	staging, err := m.reg.PlacementDataRoot(ctx, step.TenantID, step.FromPool, copyBackStagingName(path))
+	staging, err := m.reg.placementDataRoot(ctx, step.TenantID, step.FromPool, copyBackStagingName(path))
 	if err != nil {
 		return stepErr(err)
 	}
@@ -382,10 +382,10 @@ func (m *MoveStepRunner) placements(ctx context.Context, step volume.MoveStep) (
 	if err != nil {
 		return "", "", err
 	}
-	if src, err = m.reg.PlacementDataRoot(ctx, step.TenantID, step.FromPool, path); err != nil {
+	if src, err = m.reg.placementDataRoot(ctx, step.TenantID, step.FromPool, path); err != nil {
 		return "", "", err
 	}
-	if dst, err = m.reg.PlacementDataRoot(ctx, step.TenantID, step.ToPool, path); err != nil {
+	if dst, err = m.reg.placementDataRoot(ctx, step.TenantID, step.ToPool, path); err != nil {
 		return "", "", err
 	}
 	return src, dst, nil
@@ -429,7 +429,7 @@ func (m *MoveStepRunner) removePlacement(ctx context.Context, tenantID, pool str
 	if err != nil {
 		return err
 	}
-	dir, err := m.reg.PlacementDataRoot(ctx, tenantID, pool, path)
+	dir, err := m.reg.placementDataRoot(ctx, tenantID, pool, path)
 	if err != nil {
 		return err
 	}

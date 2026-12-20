@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -459,7 +460,7 @@ func (r *BarrierRegistry) removeAbortedDestination(ctx context.Context, allocato
 	if _, rerr := resolver.Root(ctx, m.ToPool); rerr != nil {
 		return nil // this node does not map ToPool: nothing of it is here
 	}
-	dir, err := r.PlacementDataRoot(ctx, a.TenantID, m.ToPool, a.Path)
+	dir, err := r.placementDataRoot(ctx, a.TenantID, m.ToPool, a.Path)
 	if err != nil {
 		return err
 	}
@@ -475,13 +476,26 @@ func (r *BarrierRegistry) removeAbortedDestination(ctx context.Context, allocato
 // a retired tenant's Assignment, a node that missed the teardown still has
 // its own directory there, and the tombstone's pool is what names it.
 //
-// An empty pool names the pool a pool-name-free registration
-// (RegisterBarrierTenant) reserves a tenant with no Assignment a path on, so
-// a caller learns, writing nothing, whether that registration could resolve
-// its directory, and the error it would fail with (pkg/tenant.UpdateTenant,
-// before it records an isolation change to barrier).
+// An empty pool asks instead for the directory a pool-name-free registration
+// (RegisterBarrierTenant) would open for tenantID, so a caller learns,
+// writing nothing, whether that registration could resolve it, and the
+// error it would fail with (pkg/tenant.UpdateTenant, before it records an
+// isolation change to barrier): see registrationDataRoot. Only that
+// admission check passes an empty pool; a named pool is resolved exactly as
+// named, and this package's own lookups never select a pool by default.
 // Returns ErrPoolNotConfigured when this node has no volume pools.
 func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool, path string) (string, error) {
+	if pool == "" {
+		return r.registrationDataRoot(ctx, tenantID, path)
+	}
+	return r.placementDataRoot(ctx, tenantID, pool, path)
+}
+
+// placementDataRoot is PlacementDataRoot for a named pool, and nothing else:
+// a pool it is not given is never chosen for it. The move runner removes the
+// directory it answers, so an empty pool (a journal with no ToPool) must fail
+// here, never fall back to a pool that may be the move's source.
+func (r *BarrierRegistry) placementDataRoot(ctx context.Context, tenantID, pool, path string) (string, error) {
 	if tenantID == "" {
 		return "", ErrEmptyTenantID
 	}
@@ -489,9 +503,46 @@ func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool,
 	if resolver == nil {
 		return "", ErrPoolNotConfigured
 	}
-	if pool == "" {
-		var err error
-		if pool, err = genericPool(resolver); err != nil {
+	return placementRoot(ctx, resolver, tenantID, pool, path)
+}
+
+// registrationDataRoot resolves, writing nothing, the directory
+// RegisterBarrierTenant would open for tenantID, and answers the error that
+// registration would fail with. A node with no local pool answers
+// ErrPoolNotConfigured before anything else, whatever the catalog holds for
+// the tenant. A tenant with a catalog Assignment opens it (as
+// RequireInsideLocalPool resolves it, path unused). One with none is placed
+// at path on genericPool's pool, which the catalog must also know: Reserve
+// refuses a pool it has no record of with *volume.PoolNotFoundError, which
+// this answers as ErrPoolNotConfigured naming it, the node's configuration
+// refusing the barrier: a 422, not the 404 an unknown pool name in the error
+// chain would map to.
+func (r *BarrierRegistry) registrationDataRoot(ctx context.Context, tenantID, path string) (string, error) {
+	if tenantID == "" {
+		return "", ErrEmptyTenantID
+	}
+	allocator, resolver := r.volumeResources()
+	if allocator == nil || resolver == nil {
+		return "", ErrPoolNotConfigured
+	}
+	pool, err := genericPool(resolver)
+	if err != nil {
+		return "", err
+	}
+	_, err = allocator.Resolve(ctx, tenantID)
+	var notFound *volume.AssignmentNotFoundError
+	switch {
+	case err == nil:
+		return r.RequireInsideLocalPool(ctx, tenantID)
+	case !errors.As(err, &notFound):
+		return "", err
+	}
+	if svc, ok := allocator.(volume.Service); ok {
+		if _, err := svc.GetPool(ctx, pool); err != nil {
+			var missing *volume.PoolNotFoundError
+			if errors.As(err, &missing) {
+				return "", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%v)", ErrPoolNotConfigured, pool, err)
+			}
 			return "", err
 		}
 	}

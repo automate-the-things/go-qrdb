@@ -1460,24 +1460,19 @@ func (s *TenantService) barrierPlacementPool(ctx context.Context, id string) (st
 // requireBarrierPool refuses an isolation change of tenant id to barrier
 // unless this node could register the tenant's barrier: it resolves, writing
 // nothing, the directory RegisterBarrierTenant would open, on the pool that
-// registration selects. A tenant with a catalog Assignment keeps it; one with
-// none gets the pool-name-free registration's pool. No allocator, resolver or
-// pool answers seal.ErrPoolNotConfigured; a pool that will not resolve (a
-// locked volume, say) answers that pool's own error, as the registration
-// would, even when another pool on the node is healthy (go-qrdb#2108).
+// registration selects (seal.BarrierRegistry.PlacementDataRoot with no pool
+// named). A node with no local pool answers seal.ErrPoolNotConfigured, even
+// for a tenant the catalog already placed. A tenant with a catalog
+// Assignment keeps it; one with none gets the pool-name-free registration's
+// pool, which the catalog must know (*volume.PoolNotFoundError otherwise). A
+// pool that will not resolve (a locked volume, say) answers that pool's own
+// error, as the registration would, even when another pool on the node is
+// healthy (go-qrdb#2108).
 func (s *TenantService) requireBarrierPool(ctx context.Context, id string) error {
 	if s.registry == nil || !s.registry.HasVolumePool() {
 		return seal.ErrPoolNotConfigured
 	}
-	_, err := s.registry.VolumeAllocator().Resolve(ctx, id)
-	var notFound *volume.AssignmentNotFoundError
-	switch {
-	case err == nil:
-		_, err = s.registry.RequireInsideLocalPool(ctx, id)
-	case errors.As(err, &notFound):
-		_, err = s.registry.PlacementDataRoot(ctx, id, "", id)
-	}
-	if err != nil {
+	if _, err := s.registry.PlacementDataRoot(ctx, id, "", id); err != nil {
 		return fmt.Errorf("tenant: barrier pool for %s: %w", id, err)
 	}
 	return nil
