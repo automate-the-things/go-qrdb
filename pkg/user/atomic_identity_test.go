@@ -64,44 +64,99 @@ func newAtomicTestStore(t *testing.T, kv *memKVStore) UserServicer {
 	return svc
 }
 
-// fenceReadFaultStore refuses the create's batch, then fails every read of a
-// teardown fence, as a store that lost its quorum between the two does.
+// fenceReadFaultStore runs a teardown of the tenant between the create's
+// prepare and its batch (teardown, once), then lets the store evaluate the
+// batch's guards, so a refusal is the moved fence's and never the double's
+// (Codex round 5 on #2075). With failReads set it then fails every read of a
+// teardown fence, as a store that lost its quorum after the refusal does.
 type fenceReadFaultStore struct {
 	*memKVStore
-	refused bool
+	teardown  func(context.Context) error
+	failReads bool
+	refused   bool
 }
 
 var errFenceRead = errors.New("fence read failed")
 
 func (s *fenceReadFaultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	if len(writes) > 0 && !writes[0].Delete {
-		s.refused = true
-		return false, nil
+	if len(writes) > 0 && !writes[0].Delete && s.teardown != nil {
+		teardown := s.teardown
+		s.teardown = nil
+		if err := teardown(ctx); err != nil {
+			return false, err
+		}
+		applied, err := s.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+		s.refused = err == nil && !applied
+		return applied, err
 	}
 	return s.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 func (s *fenceReadFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
-	if s.refused && strings.Contains(key, "identity_idx/fence/") {
+	if s.refused && s.failReads && strings.Contains(key, "identity_idx/fence/") {
 		return nil, errFenceRead
 	}
 	return s.memKVStore.Get(ctx, key)
+}
+
+// newFenceFaultUserStore builds an atomic user store over kv whose teardown
+// hook releases tenantID's claims through the same identity index, which
+// moves the tenant's fence.
+func newFenceFaultUserStore(t *testing.T, kv *fenceReadFaultStore, tenantID string) UserServicer {
+	t.Helper()
+	idx, err := newLiveIdentityIndex(kv)
+	if err != nil {
+		t.Fatalf("tenant.NewIdentityIndex: %v", err)
+	}
+	releaser, ok := idx.(tenant.IdentityReleaser)
+	if !ok {
+		t.Fatal("the identity index is not an IdentityReleaser")
+	}
+	kv.teardown = func(ctx context.Context) error { return releaser.RemoveTenantClaims(ctx, tenantID) }
+	svc, err := NewStore(kv, newTestIDGen(t), WithIdentityIndex(idx), WithAtomicIdentity())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	return svc
+}
+
+// A teardown that moves the tenant's fence between the create's prepare and
+// its batch refuses the batch on the fence guard the store evaluates: the
+// create reports the tenant retiring and leaves no record, claim or entry.
+func TestCreateUser_Atomic_FenceMovedBetweenPrepareAndCommitRefuses(t *testing.T) {
+	kv := &fenceReadFaultStore{memKVStore: newMemKVStore()}
+	svc := newFenceFaultUserStore(t, kv, "acme")
+	ctx := context.Background()
+	_, err := svc.CreateUser(ctx, &CreateUserRequest{
+		Username:             "alice",
+		TenantID:             "acme",
+		WithoutEmailLoginKey: true,
+	})
+	if !kv.refused {
+		t.Fatalf("the store did not refuse the create's batch (err = %v)", err)
+	}
+	if !errors.Is(err, tenant.ErrIdentityTenantRetiring) {
+		t.Fatalf("CreateUser err = %v, want ErrIdentityTenantRetiring", err)
+	}
+	if _, gerr := svc.GetUserByUsername(ctx, "acme", "alice"); gerr == nil {
+		t.Fatal("the refused create left a user findable by username")
+	}
+	kv.data.Range(func(k, _ any) bool {
+		key := k.(string)
+		if !strings.Contains(key, "identity_idx/fence/") {
+			t.Errorf("the refused create left key %q", key)
+		}
+		return true
+	})
 }
 
 // A refused create whose teardown fence cannot be read returns the read
 // error, never a uniqueness conflict diagnosed over a refusal that may be
 // the teardown's (Codex round 3 on #2075).
 func TestCreateUser_Atomic_FenceReadErrorIsReturned(t *testing.T) {
-	kv := &fenceReadFaultStore{memKVStore: newMemKVStore()}
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	svc, err := NewStore(kv, newTestIDGen(t), WithIdentityIndex(idx), WithAtomicIdentity())
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	_, err = svc.CreateUser(context.Background(), &CreateUserRequest{
+	kv := &fenceReadFaultStore{memKVStore: newMemKVStore(), failReads: true}
+	svc := newFenceFaultUserStore(t, kv, "acme")
+	_, err := svc.CreateUser(context.Background(), &CreateUserRequest{
 		Username:             "alice",
 		TenantID:             "acme",
 		WithoutEmailLoginKey: true,
