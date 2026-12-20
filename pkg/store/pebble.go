@@ -3723,7 +3723,6 @@ func (s *PebbleStateMachine) removeIndexesOnDelete(key, oldValue []byte) error {
 	return nil
 }
 
-
 // dropStrictMarks clears the strict mark (indexUniqueStrict) of every strict
 // index whose scope holds key, for a write that changes key without
 // maintaining secondary indexes: an MVCC-compatible put or delete, or a
