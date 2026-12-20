@@ -25,8 +25,12 @@ var freeDiskKeptJobs = []string{
 	"integration-features",
 	"integration-image",
 	"integration-standalone",
+	// #2155: builds the arm64 integration image, then runs the stack.
+	"integration-standalone-arm64",
 	"lint",
 	"lint-gates",
+	// #2694: the toolchain image and the vet sweeps' Go build cache.
+	"lint-sweeps",
 	"publish",
 	"soak",
 	"test-tags",

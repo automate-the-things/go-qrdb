@@ -158,24 +158,15 @@ const (
 	// codeTierImageJob ran (it waited 13 minutes for an
 	// image it never loaded).
 	// ci-template v1.86.0: it also skips a pull request under the merge queue
-	// that touches neither the web nor the sdkts component (preflight's
-	// components, ",all," on every other run).
+	// that does not touch the sdkts component (preflight's components,
+	// ",all," on every other run). The web component (the console front end)
+	// moved to the qrdb-console repository (#2351).
 	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && " +
-		"(contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || " +
+		"(contains(needs.preflight.outputs.components, ',sdkts,') || " +
 		"contains(needs.preflight.outputs.components, ',all,'))"
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
-
-	// webUITierIf (#2054, the Codex review of #2322) is test-webui-e2e's
-	// `if:`: preflight's webui_e2e selects it (a changed file matches
-	// WEBUI_E2E_PATTERN, or ci:full), not the components a web-tier job
-	// reads, so a pkg/api/rest-only or a ci:full Go-only pull request runs
-	// it; every run but a held one, a docs-only pull request and a pull
-	// request webui_e2e does not select runs it, a pr-proven merge_group
-	// run and a proven push to main included.
-	webUITierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict != 'held' && " +
-		"needs.preflight.outputs.webui_e2e != 'false'"
 
 	// codeTierImageJob is the job that builds the images and whose output
 	// every code-tier `if:` tests, so every code-tier job needs it.
@@ -201,13 +192,9 @@ const (
 	// job needs it, or its `if:` reads nothing.
 	changesJob = "preflight"
 
-	tierPR   = "pr"
-	tierCode = "code"
-	tierWeb  = "web"
-	// tierWebUI (#2054) is test-webui-e2e's: ci-gate excuses its skip on a
-	// docs-only pull request and a pull request preflight's webui_e2e does
-	// not select, never as proven or pr-proven.
-	tierWebUI        = "webui"
+	tierPR           = "pr"
+	tierCode         = "code"
+	tierWeb          = "web"
 	tierFull         = "full"
 	tierNightly      = "nightly"
 	tierClusterproof = "clusterproof"
@@ -295,7 +282,18 @@ var outsideGate = map[string]string{
 	failureIssueJob:      failureIssueIf,
 	queueSweepJob:        queueSweepIf,
 	affectedAuditJob:     affectedAuditIf,
+	// #2155: the standalone suite on arm64 is not a required check; it
+	// runs on the full tier, under integration-standalone's own if:.
+	arm64IntegrationJob: arm64IntegrationIf,
 }
+
+// arm64IntegrationIf is integration-standalone-arm64's if:, integration-standalone's
+// full-tier trigger (#2155).
+const arm64IntegrationIf = "${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && " +
+	"(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && " +
+	"needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && " +
+	"needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && " +
+	"!github.event.pull_request.draft }}"
 
 // queueSweepJob and affectedAuditJob are ci-template v1.86.0's jobs outside
 // the gate; queueSweepIf and affectedAuditIf are their `if:`s: the
@@ -343,9 +341,8 @@ var scheduleAllowed = map[string]bool{
 // does a pull request preflight selects, whose skip the gate must not excuse.
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
-	webTierJobs          = []string{"test-typescript", "test-e2e-desktop"}
-	webUITierJobs        = []string{"test-webui-e2e"}
-	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
+	webTierJobs          = []string{"test-typescript"}
+	codeTierJobs         = []string{"image", "lint-sweeps", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
@@ -836,21 +833,6 @@ func ciTierProblems(wf ciWorkflow) []string {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged web: it would "+
 					"stop gating docs-only pull requests or main")
 			}
-		case tierWebUI:
-			if tierCondition(job.If) != webUITierIf {
-				problems = append(problems, "job "+name+" is tagged webui in "+ciGateJob+
-					" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not the webui condition "+strconv.Quote(webUITierIf))
-			}
-			if !slices.Contains(needsList(job.Needs), changesJob) {
-				problems = append(problems, "webui-tier job "+name+" does not need "+changesJob+
-					": its `if:` would read no webui_e2e output")
-			}
-			for _, img := range []string{codeTierImageJob, codeTierToolchainJob} {
-				if slices.Contains(needsList(job.Needs), img) {
-					problems = append(problems, "webui-tier job "+name+" needs "+img+
-						": it reads no image, so it would wait for the image build for nothing (ci-template v1.85.0)")
-				}
-			}
 		case tierNightly:
 			if tierCondition(job.If) != withoutDraftSkip(nightlyIf) {
 				problems = append(problems, "job "+name+" is tagged nightly in "+ciGateJob+
@@ -899,7 +881,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 		default:
 			problems = append(problems, "job "+name+"'s check line in "+ciGateJob+" has tier "+
-				strconv.Quote(c.tier)+"; want pr, code, web, webui, full, pull, nightly, clusterproof or publish")
+				strconv.Quote(c.tier)+"; want pr, code, web, full, pull, nightly, clusterproof or publish")
 		}
 	}
 
@@ -917,10 +899,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 	// web-tier job no code, full or nightly one and a code-tier job no full
 	// or nightly one.
 	narrower := map[string][]string{
-		tierPR:    {tierWeb, tierWebUI, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
-		tierWeb:   {tierWebUI, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
-		tierWebUI: {tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
-		tierCode:  {tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierPR:   {tierWeb, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierWeb:  {tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierCode: {tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
 	}
 	for _, name := range names {
 		for _, dep := range needsList(wf.Jobs[name].Needs) {
@@ -938,7 +919,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			continue
 		}
 		for _, dep := range needsList(wf.Jobs[name].Needs) {
-			if tierOf[dep] == tierWeb || tierOf[dep] == tierWebUI {
+			if tierOf[dep] == tierWeb {
 				problems = append(problems, "integration job "+name+" needs web-tier job "+dep+
 					": the per-feature integration jobs wait on nothing but the image (#1860)")
 			}
@@ -973,7 +954,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	for _, c := range checks {
 		tiers[c.tier]++
 	}
-	if tiers[tierPR] < len(prTierJobs) || tiers[tierCode] < len(codeTierJobs) || tiers[tierWeb] < len(webTierJobs) || tiers[tierWebUI] < len(webUITierJobs) ||
+	if tiers[tierPR] < len(prTierJobs) || tiers[tierCode] < len(codeTierJobs) || tiers[tierWeb] < len(webTierJobs) ||
 		tiers[tierFull] < len(fullTierJobs) || tiers[tierNightly] < len(nightlyTierJobs) ||
 		tiers[tierClusterproof] < len(clusterproofTierJobs) {
 		t.Fatalf("%s tags %d jobs pr, %d code, %d web, %d full, %d nightly and %d clusterproof; want at least %d, %d, %d, %d, %d and %d: either "+
@@ -981,7 +962,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 			tiers[tierCode], tiers[tierWeb], tiers[tierFull], tiers[tierNightly], tiers[tierClusterproof], len(prTierJobs), len(codeTierJobs),
 			len(webTierJobs), len(fullTierJobs), len(nightlyTierJobs), len(clusterproofTierJobs))
 	}
-	for tier, names := range map[string][]string{tierPR: prTierJobs, tierCode: codeTierJobs, tierWeb: webTierJobs, tierWebUI: webUITierJobs, tierFull: fullTierJobs,
+	for tier, names := range map[string][]string{tierPR: prTierJobs, tierCode: codeTierJobs, tierWeb: webTierJobs, tierFull: fullTierJobs,
 		tierNightly: nightlyTierJobs, tierClusterproof: clusterproofTierJobs} {
 		for _, name := range names {
 			if _, found := wf.Jobs[name]; !found {
@@ -1329,56 +1310,6 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 	}
 	t.Fatalf("run %s's script: %v\n%s", ciGateJob, err, out)
 	return -1
-}
-
-// TestCIGateWebUITier runs ci-gate's real script on test-webui-e2e (#2054,
-// the Codex review of #2322): its skip passes only on a docs-only pull
-// request or one preflight's webui_e2e does not select; a REST-only pull
-// request (no web or sdkts component, webui_e2e true), a proven push to main
-// and a pr-proven merge_group run each fail on its skip, and every run fails
-// on its failure.
-func TestCIGateWebUITier(t *testing.T) {
-	wf := readCIWorkflow(t)
-	run, env, ok := gateScript(wf)
-	if !ok {
-		t.Fatalf("ci.yml has no %s step defining check()", ciGateJob)
-	}
-	if c, found := gateChecks(run)["test-webui-e2e"]; !found || c.tier != tierWebUI {
-		t.Fatalf("%s has no %s check line for test-webui-e2e", ciGateJob, tierWebUI)
-	}
-	proven := []string{"PULL=false", "VERDICT=proven", "PROOF=12345", "WEBUI_SEL=true"}
-	prProven := []string{"PULL=false", "VERDICT=pr-proven", "PROOF=12345", "WEBUI_SEL=true", "PR_PROVEN_JOBS=" + env["PR_PROVEN_JOBS"]}
-	restOnly := []string{"VERDICT=run", "WEBUI_SEL=true", "TS_SEL=false"}
-	cases := []struct {
-		name     string
-		result   string
-		docsOnly string
-		extra    []string
-		wantExit bool
-	}{
-		{"REST-only pull request, skipped", "skipped", "false", restOnly, true},
-		{"REST-only pull request, failed", "failure", "false", restOnly, true},
-		{"REST-only pull request, green", "success", "false", restOnly, false},
-		{"pull request webui_e2e does not select, skipped", "skipped", "false", []string{"VERDICT=run", "WEBUI_SEL=false"}, false},
-		{"docs-only pull request, skipped", "skipped", "true", []string{"VERDICT=run", "WEBUI_SEL=false"}, false},
-		{"proven push, skipped", "skipped", "false", proven, true},
-		{"proven push, failed", "failure", "false", proven, true},
-		{"pr-proven merge_group, skipped", "skipped", "false", prProven, true},
-		{"pr-proven merge_group, failed", "failure", "false", prProven, true},
-		{"merge_group, WEBUI_SEL false is no excuse off a pull request", "skipped", "false", []string{"PULL=false", "VERDICT=run", "WEBUI_SEL=false"}, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			exit := runGate(t, run, env, map[string]string{"test-webui-e2e": tc.result, "soak": "skipped", "clusterproof-soak": "skipped", "publish": "skipped"},
-				"true", "false", tc.docsOnly, "false", append([]string{"CI_PUBLISH=false"}, tc.extra...)...)
-			if tc.wantExit && exit == 0 {
-				t.Fatalf("%s passed; want it to fail", ciGateJob)
-			}
-			if !tc.wantExit && exit != 0 {
-				t.Fatalf("%s failed (exit %d); want it to pass", ciGateJob, exit)
-			}
-		})
-	}
 }
 
 // TestCIGateScriptHonoursTheTiers runs ci-gate's real script: a skip passes
@@ -1736,22 +1667,34 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 	var problems []string
 	triggers := onTriggers(wf.On)
 	if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
-		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
+		problems = append(problems, name+":"+strconv.Itoa(workflowKeyLine(wf.On, "schedule"))+" runs on `schedule:` and "+name+
+			" is not in scheduleAllowed (test/buildgates/ci_tiers_test.go): only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
 			"135, 216(1) and 633; host cron and timers stay banned); keep workflow_dispatch and dispatch it by hand")
 	}
 	if !slices.Contains(triggers, "pull_request") {
 		return problems
 	}
 	var group, cancel string
+	groupLine, cancelLine := wf.Concurrency.Line, wf.Concurrency.Line
 	if wf.Concurrency.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(wf.Concurrency.Content); i += 2 {
 			switch wf.Concurrency.Content[i].Value {
 			case "group":
 				group = wf.Concurrency.Content[i+1].Value
+				groupLine = wf.Concurrency.Content[i].Line
 			case "cancel-in-progress":
 				cancel = wf.Concurrency.Content[i+1].Value
+				cancelLine = wf.Concurrency.Content[i].Line
 			}
 		}
+	}
+	// A workflow with no concurrency block points at its pull_request trigger.
+	prLine := workflowKeyLine(wf.On, "pull_request")
+	if groupLine == 0 {
+		groupLine = prLine
+	}
+	if cancelLine == 0 {
+		cancelLine = prLine
 	}
 	// ci.yml takes ci-template v1.25's group (Company Agent m701, m857) with
 	// v1.81's pull-request-only cancel; the other
@@ -1762,14 +1705,36 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 		wantGroup, wantCancel = mainKeyedGroup, cancelPROnly
 	}
 	if group != wantGroup {
-		problems = append(problems, name+" runs on pull_request but its concurrency group is "+
+		problems = append(problems, name+":"+strconv.Itoa(groupLine)+" runs on pull_request but its concurrency group is "+
 			strconv.Quote(group)+", not "+wantGroup+" (devops.md §9)")
 	}
 	if cancel != wantCancel {
-		problems = append(problems, name+" runs on pull_request but cancel-in-progress is "+
+		problems = append(problems, name+":"+strconv.Itoa(cancelLine)+" runs on pull_request but cancel-in-progress is "+
 			strconv.Quote(cancel)+", not "+wantCancel+" (devops.md §9)")
 	}
 	return problems
+}
+
+// workflowKeyLine is the 1-based line of trigger key in a workflow's on:
+// node (a mapping key, a sequence item or the scalar itself), or the on:
+// node's own line when the key is not there, so a problem names the line to
+// read.
+func workflowKeyLine(on yaml.Node, key string) int {
+	switch on.Kind {
+	case yaml.MappingNode:
+		for i := 0; i < len(on.Content); i += 2 {
+			if on.Content[i].Value == key {
+				return on.Content[i].Line
+			}
+		}
+	case yaml.SequenceNode:
+		for _, c := range on.Content {
+			if c.Value == key {
+				return c.Line
+			}
+		}
+	}
+	return on.Line
 }
 
 // ciSchedule is the one cron ci.yml may carry: 04:00 UTC every night, the
@@ -1891,7 +1856,7 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 				withPR++
 			}
 			for _, p := range workflowTriggerProblems(e.Name(), wf) {
-				t.Error(p)
+				t.Error(dir + "/" + p)
 			}
 		}
 	}
@@ -1944,6 +1909,17 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	} {
 		if p := workflowTriggerProblems(c.file, parse(c.on)); len(p) == 0 {
 			t.Errorf("%s with %q passed the schedule rule", c.file, c.on)
+		}
+	}
+	// A problem names the file and the line that disagree (#2374: the next
+	// eviction is read in one line). sweep's schedule: key is line 4; a
+	// missing concurrency block points at the pull_request: key, line 2.
+	if p := workflowTriggerProblems("release.yml", parse(sweep)); len(p) != 1 || !strings.HasPrefix(p[0], "release.yml:4 ") || !strings.Contains(p[0], "scheduleAllowed") {
+		t.Errorf("the schedule problem must start release.yml:4 and name scheduleAllowed, got %q", p)
+	}
+	for _, q := range workflowTriggerProblems("x.yml", parse("on:\n  pull_request:\n")) {
+		if !strings.HasPrefix(q, "x.yml:2 ") {
+			t.Errorf("a concurrency problem must start x.yml:2, got %q", q)
 		}
 	}
 	type fixture struct{ file, body string }

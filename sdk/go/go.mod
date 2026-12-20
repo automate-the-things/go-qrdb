@@ -13,7 +13,7 @@ require (
 	// an older go-enclave tag and resolves to it.
 	github.com/jeremyhahn/go-enclave v0.13.0-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
-	github.com/jeremyhahn/go-qrdb v0.58.0-alpha
+	github.com/jeremyhahn/go-qrdb v0.59.1-alpha
 	// go-quicraft: v1.0.0-rc.2, the newest tag, in lockstep with the root
 	// module (owner ruling 1978, #2299).
 	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2
