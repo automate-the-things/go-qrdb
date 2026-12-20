@@ -624,8 +624,9 @@ type Node struct {
 	homeBackend database.BackendType
 	homeDataDir string
 	homeStorage qrdbconfig.StorageConfig
-	// homeMaxIndexes is the node's index.max_indexes, the secondary-index
-	// limit of each standalone home's index service, as of the node's own.
+	// homeMaxIndexes is the node's secondary-index cap (index.max_indexes),
+	// which each standalone home's index service enforces as a Raft
+	// tenant's does; set by BuildServices.
 	homeMaxIndexes int
 	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
 	localHomes *LocalTenantHomes

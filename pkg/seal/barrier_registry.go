@@ -750,9 +750,14 @@ func (r *BarrierRegistry) RegisterTenant(
 		return nil, ErrTenantAlreadyExists
 	}
 
+	// pooledRoot is the data root a pooled registration resolved: it is
+	// recorded with the barrier, as registerVolumeTenant records it, so the
+	// tenant's stores (its standalone home among them) resolve under the
+	// same root now and after a restart re-attaches it.
+	var pooledRoot string
 	if base == nil {
 		var err error
-		base, err = r.allocatePooledBackend(ctx, tenantID)
+		base, pooledRoot, err = r.allocatePooledBackend(ctx, tenantID)
 		if err != nil {
 			return nil, err
 		}
@@ -774,6 +779,9 @@ func (r *BarrierRegistry) RegisterTenant(
 		_ = tb.Close()
 		return nil, ErrTenantAlreadyExists
 	}
+	if pooledRoot != "" {
+		r.volumeRoots.Store(tenantID, volumeRoot{dataRoot: pooledRoot, barrier: tb})
+	}
 	watchTenantUnsealed(tenantID, tb, r.unsealedObservers)
 
 	return tb, nil
@@ -791,30 +799,30 @@ func (r *BarrierRegistry) RegisterTenant(
 // reservation precede registration. For the generic, pool-name-free
 // registration primitives (RegisterBarrierTenant and friends, below)
 // ensureGenericPoolAssignment reserves one on demand.
-func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID string) (StorageBackend, error) {
+func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID string) (StorageBackend, string, error) {
 	// Checked before ensureGenericPoolAssignment's Reserve below: a Reserve
 	// that then can't be used because no per-tenant registry exists would
 	// leak a capacity reservation for a registration that was always going
 	// to fail.
 	perTenantReg := r.perTenantRegistry()
 	if perTenantReg == nil {
-		return nil, ErrPerTenantRegistryNotConfigured
+		return nil, "", ErrPerTenantRegistryNotConfigured
 	}
 
 	if err := r.ensureGenericPoolAssignment(ctx, tenantID); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	dataRoot, err := r.RequireInsideLocalPool(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// The same layout as a volume tenant's (registerVolumeTenant), so the
 	// boot restore finds every tenant's barrier store in one place.
 	barrierPath := filepath.Join(dataRoot, "barrier")
 	storage, err := perTenantReg.Open(ctx, tenantID, barrierPath)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if r.logger != nil {
 		r.logger.Info("barrier-mode tenant resolved through its volume pool assignment",
@@ -822,7 +830,7 @@ func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID st
 			slog.String("barrier_path", barrierPath))
 	}
 
-	return NewStorageAdapter(storage), nil
+	return NewStorageAdapter(storage), dataRoot, nil
 }
 
 // ensureGenericPoolAssignment reserves tenantID a path on this node's

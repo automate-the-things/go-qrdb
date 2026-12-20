@@ -70,7 +70,7 @@ func TestLocalHome_LegacyHomeRecordsRefused(t *testing.T) {
 	tb := f.addTenant(t, "acme")
 	writeLegacyHomeRecord(t, tb, "user/1", []byte("legacy"))
 
-	_, err := f.homes.acquire(context.Background(), tb)
+	_, err := f.homes.openUnleased(tb)
 	if !errors.Is(err, ErrLegacyHomeRecords) {
 		t.Fatalf("Open over legacy home records = %v; want ErrLegacyHomeRecords", err)
 	}
@@ -125,7 +125,6 @@ func TestLocalHome_MigrationReencryptsLegacyHomeRecords(t *testing.T) {
 // none, and while held no open can create one; a tenant with a home
 // reports its Pebble directory, wherever the home lives.
 func TestLocalHome_HoldHomeReportsStoreDirUnderHold(t *testing.T) {
-	ctx := context.Background()
 	f := encryptedHomeFixture(t)
 
 	tb := f.addTenant(t, "empty")
@@ -133,7 +132,7 @@ func TestLocalHome_HoldHomeReportsStoreDirUnderHold(t *testing.T) {
 	if err != nil || dir != "" {
 		t.Fatalf("HoldHome(no home) = %q, %v; want \"\", nil", dir, err)
 	}
-	if _, err := f.homes.acquire(ctx, tb); !errors.Is(err, ErrLocalHomeHeld) {
+	if _, err := f.homes.openUnleased(tb); !errors.Is(err, ErrLocalHomeHeld) {
 		t.Fatalf("Open while held = %v; want ErrLocalHomeHeld", err)
 	}
 	if _, serr := os.Stat(f.homes.HomeDir("empty")); !errors.Is(serr, os.ErrNotExist) {
@@ -187,7 +186,6 @@ func TestLocalHome_HoldReleaseOpensUnsealedHome(t *testing.T) {
 }
 
 func TestLocalHome_HoldHomeRefusesHomeItCannotRecode(t *testing.T) {
-	ctx := context.Background()
 	f := encryptedHomeFixture(t)
 	mem := f.newHomesOn(t, database.BackendMemory)
 	tb := f.addTenant(t, "acme")
@@ -196,13 +194,13 @@ func TestLocalHome_HoldHomeRefusesHomeItCannotRecode(t *testing.T) {
 	} else {
 		release()
 	}
-	if _, err := mem.acquire(ctx, tb); err != nil {
+	if _, err := mem.openUnleased(tb); err != nil {
 		t.Fatalf("memory Open: %v", err)
 	}
 	if _, _, err := mem.HoldHome("acme"); !errors.Is(err, ErrLocalHomeNotRecodable) {
 		t.Fatalf("memory HoldHome = %v; want ErrLocalHomeNotRecodable", err)
 	}
-	if _, err := mem.acquire(ctx, tb); err != nil {
+	if _, err := mem.openUnleased(tb); err != nil {
 		t.Fatalf("a refused hold left the memory home held: Open = %v", err)
 	}
 
@@ -238,7 +236,7 @@ func TestLocalHome_MigrationRefusesHomeItCannotRecode(t *testing.T) {
 	if _, err := hostReg.Services(ctx, "vt"); err != nil {
 		t.Fatalf("Services: %v", err)
 	}
-	h, err := mem.acquire(ctx, tb)
+	h, err := mem.openUnleased(tb)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -254,7 +252,7 @@ func TestLocalHome_MigrationRefusesHomeItCannotRecode(t *testing.T) {
 	if err := hostReg.MigrateEncryption(ctx, "vt", opts); !errors.Is(err, ErrLocalHomeNotRecodable) {
 		t.Fatalf("MigrateEncryption over a memory home = %v; want ErrLocalHomeNotRecodable", err)
 	}
-	h, err = mem.acquire(ctx, f.barrier(t, "vt"))
+	h, err = mem.openUnleased(f.barrier(t, "vt"))
 	if err != nil {
 		t.Fatalf("Open after the refused migration: %v", err)
 	}
@@ -324,7 +322,7 @@ func TestLocalHome_MemorySealKeepsRecords(t *testing.T) {
 	f := encryptedHomeFixture(t)
 	mem := f.newHomesOn(t, database.BackendMemory)
 	tb := f.addTenant(t, "acme")
-	h, err := mem.acquire(ctx, tb)
+	h, err := mem.openUnleased(tb)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -340,7 +338,7 @@ func TestLocalHome_MemorySealKeepsRecords(t *testing.T) {
 	if err := f.reg.UnsealTenant(ctx, "acme", seal.Credentials{}); err != nil {
 		t.Fatalf("UnsealTenant: %v", err)
 	}
-	h, err = mem.acquire(ctx, f.barrier(t, "acme"))
+	h, err = mem.openUnleased(f.barrier(t, "acme"))
 	if err != nil {
 		t.Fatalf("Open after unseal: %v", err)
 	}
@@ -433,7 +431,7 @@ func TestAttachLocalTenantHomes_HomeHonorsMaxIndexes(t *testing.T) {
 		t.Fatal("AttachLocalTenantHomes refused")
 	}
 	t.Cleanup(func() { _ = n.localHomes.Close() })
-	h, err := n.localHomes.acquire(ctx, f.addTenant(t, "acme"))
+	h, err := n.localHomes.openUnleased(f.addTenant(t, "acme"))
 	if err != nil {
 		t.Fatalf("acquire: %v", err)
 	}

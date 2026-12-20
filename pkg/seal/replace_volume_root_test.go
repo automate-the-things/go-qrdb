@@ -55,3 +55,46 @@ func TestReplaceTenantBarrierKeepsTheVolumeDataRoot(t *testing.T) {
 			root, got == replacement, ok, dataRoot)
 	}
 }
+
+// TestPooledRegistrationRecordsTheDataRoot: a tenant registered on its
+// assigned pool through RegisterTenantPooledWithStrategy or
+// RegisterTenantPooledShamir resolves the same data root a restart's
+// re-attach does (RequireInsideLocalPool), so its stores, its standalone
+// home among them, open the same directory before and after a restart.
+func TestPooledRegistrationRecordsTheDataRoot(t *testing.T) {
+	ctx := context.Background()
+	system, err := seal.NewStorageBarrier(slog.New(slog.DiscardHandler), seal.NewMemoryBackend(),
+		seal.BarrierConfig{RootKeyPath: "system/root-key"}, seal.NewNoneStrategy())
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	reg, _, _ := sealtest.PooledRegistry(t, system)
+	if err := system.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	register := map[string]func(string) (*seal.TenantBarrier, error){
+		"strategy": func(id string) (*seal.TenantBarrier, error) {
+			return reg.RegisterTenantPooledWithStrategy(ctx, id, seal.NewNoneStrategy())
+		},
+		"shamir": func(id string) (*seal.TenantBarrier, error) {
+			return reg.RegisterTenantPooledShamir(ctx, id, 2, 3, 0)
+		},
+	}
+	for name, fn := range register {
+		t.Run(name, func(t *testing.T) {
+			id := "pooled-" + name
+			tb, err := fn(id)
+			if err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			want, err := reg.RequireInsideLocalPool(ctx, id)
+			if err != nil {
+				t.Fatalf("RequireInsideLocalPool: %v", err)
+			}
+			root, got, ok := reg.VolumeTenantDataRoot(id)
+			if !ok || got != tb || root == "" || root != want {
+				t.Fatalf("VolumeTenantDataRoot = %q, same barrier=%v, %v; want %q", root, got == tb, ok, want)
+			}
+		})
+	}
+}
