@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/stretchr/testify/require"
 )
 
 // providerUnsealFixture is a tenant whose barrier was initialized with a
@@ -175,6 +176,28 @@ func TestTenantBarrierUnseal_StatementKeyRefWithBuiltinStrategyRefused(t *testin
 	if len(f.provider.requests) != 0 || device.Unwraps() != 0 {
 		t.Fatalf("a refused statement reached the provider (%d requests) or the device", len(f.provider.requests))
 	}
+}
+
+// A barrier initialised with a key reference, its node restarted without the
+// injected provider: the default provider cannot honor the reference, so the
+// unseal is refused, the barrier stays sealed, and the passphrase sent with
+// the unseal reaches no strategy (plan 2574 slice 1).
+func TestTenantBarrierUnseal_KeyRefWithoutInjectedProviderRefused(t *testing.T) {
+	device, err := sealtest.NewDeviceStrategy(keyStatusStrategy)
+	require.NoError(t, err)
+	f := newProviderUnsealFixture(t, device)
+	unwrapsBefore := device.Unwraps()
+	f.svc.keyProvider = seal.NewBarrierKeyProvider(nil)
+
+	err = f.unseal()
+	require.ErrorIs(t, err, seal.ErrKeyRefNotHonored)
+	require.NotErrorIs(t, err, seal.ErrBarrierKeyRefused, "a node that cannot honor a reference is not a release decision")
+	var notHonored *seal.KeyRefNotHonoredError
+	require.ErrorAs(t, err, &notHonored)
+	require.Equal(t, "tenant/acme", notHonored.Barrier)
+	require.True(t, f.barrier(t).IsSealed())
+	require.Equal(t, unwrapsBefore, device.Unwraps(), "the supplied passphrase reached a strategy")
+	require.Empty(t, f.provider.requests, "the injected provider is gone")
 }
 
 // A statement naming another strategy than the one that sealed the key is
