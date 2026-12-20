@@ -16,6 +16,7 @@ package rest
 
 import (
 	"context"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -29,30 +30,23 @@ var _ transport.TransactionClient = (*Transport)(nil)
 // ---------------------------------------------------------------------------
 
 // txWireCompare matches the JSON compare shape expected by the REST server.
-// A value travels in Value (a JSON string) when it is valid UTF-8, and in
-// ValueBase64 (encoding/json renders a []byte as base64) when it is not: a
-// JSON string replaces every invalid byte with U+FFFD, so a binary value
-// sent as one would arrive changed. See wireValue.
 type txWireCompare struct {
 	Key            string `json:"key"`
 	Target         string `json:"target"`
 	Result         string `json:"result"`
 	Value          string `json:"value,omitempty"`
-	ValueBase64    []byte `json:"value_base64,omitempty"`
 	Version        int64  `json:"version,omitempty"`
 	CreateRevision int64  `json:"create_revision,omitempty"`
 	ModRevision    int64  `json:"mod_revision,omitempty"`
 }
 
 // txWireOp matches the JSON operation shape expected by the REST server.
-// Value and ValueBase64 are filled as on txWireCompare.
 type txWireOp struct {
-	Type        string `json:"type"`
-	Key         string `json:"key"`
-	Value       string `json:"value,omitempty"`
-	ValueBase64 []byte `json:"value_base64,omitempty"`
-	RangeEnd    string `json:"range_end,omitempty"`
-	LeaseID     int64  `json:"lease_id,omitempty"`
+	Type     string `json:"type"`
+	Key      string `json:"key"`
+	Value    string `json:"value,omitempty"`
+	RangeEnd string `json:"range_end,omitempty"`
+	LeaseID  int64  `json:"lease_id,omitempty"`
 }
 
 // txWireRequest matches the JSON payload for POST /tx.
@@ -120,6 +114,9 @@ func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.Trans
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := refuseNonUTF8Values(req); err != nil {
+		return nil, err
+	}
 
 	wireReq := txWireRequest{
 		Compares:   comparesToWire(req.Compares),
@@ -163,16 +160,49 @@ func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.Trans
 // ---------------------------------------------------------------------------
 
 // comparesToWire converts a slice of transport Compares to wire format.
+// refuseNonUTF8Values refuses, before anything is sent, a transaction whose
+// compare or op value is not valid UTF-8. POST /tx carries a value as a JSON
+// string, and encoding/json replaces every invalid byte with U+FFFD, so such
+// a value would reach the server as other bytes: a binary record (MessagePack,
+// protobuf) would be stored changed, and a compare on a record's real bytes
+// would test something else. The refusal is a
+// *transport.CapabilityUnsupportedError naming the value; nothing is sent, so
+// nothing is written.
+func refuseNonUTF8Values(req *transport.TransactionRequest) error {
+	for i, c := range req.Compares {
+		if !utf8.Valid(c.Value) {
+			return nonUTF8ValueError("compare", i)
+		}
+	}
+	for i, op := range req.SuccessOps {
+		if !utf8.Valid(op.Value) {
+			return nonUTF8ValueError("success op", i)
+		}
+	}
+	for i, op := range req.FailureOps {
+		if !utf8.Valid(op.Value) {
+			return nonUTF8ValueError("failure op", i)
+		}
+	}
+	return nil
+}
+
+// nonUTF8ValueError is refuseNonUTF8Values' refusal for the value of the
+// index-th compare or op of its kind.
+func nonUTF8ValueError(kind string, index int) error {
+	return &transport.CapabilityUnsupportedError{
+		Message: "rest: POST /tx carries UTF-8 values only; " + kind + " " + strconv.Itoa(index) + " value is not valid UTF-8",
+	}
+}
+
 func comparesToWire(compares []transport.Compare) []txWireCompare {
 	wire := make([]txWireCompare, len(compares))
 	for i, c := range compares {
-		value, valueBase64 := wireValue(c.Value)
 		wire[i] = txWireCompare{
 			Key:            string(c.Key),
 			Target:         compareTargetStringMap[c.Target],
 			Result:         compareResultStringMap[c.Result],
-			Value:          value,
-			ValueBase64:    valueBase64,
+			Value:          string(c.Value),
 			Version:        c.Version,
 			CreateRevision: c.CreateRevision,
 			ModRevision:    c.ModRevision,
@@ -185,27 +215,13 @@ func comparesToWire(compares []transport.Compare) []txWireCompare {
 func opsToWire(ops []transport.Op) []txWireOp {
 	wire := make([]txWireOp, len(ops))
 	for i, op := range ops {
-		value, valueBase64 := wireValue(op.Value)
 		wire[i] = txWireOp{
-			Type:        opTypeStringMap[op.Type],
-			Key:         string(op.Key),
-			Value:       value,
-			ValueBase64: valueBase64,
-			RangeEnd:    string(op.RangeEnd),
-			LeaseID:     op.LeaseID,
+			Type:     opTypeStringMap[op.Type],
+			Key:      string(op.Key),
+			Value:    string(op.Value),
+			RangeEnd: string(op.RangeEnd),
+			LeaseID:  op.LeaseID,
 		}
 	}
 	return wire
-}
-
-// wireValue splits a compare or op value into the two wire fields: a valid
-// UTF-8 value goes in "value" as a JSON string, as it always has, and any
-// other value goes in "value_base64", so a binary value (a MessagePack or
-// protobuf record) reaches the server byte for byte instead of with its
-// invalid bytes replaced.
-func wireValue(v []byte) (string, []byte) {
-	if utf8.Valid(v) {
-		return string(v), nil
-	}
-	return "", v
 }

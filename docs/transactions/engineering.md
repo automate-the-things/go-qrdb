@@ -384,9 +384,17 @@ the writes:
   transport built without `WithTransactionService`: the KV adapter checks
   `HasGuardedBatch` before it sends the batch.
 - **No new wire call.** The conditions travel as the batch's compares on the
-  existing transaction service. Over REST `/tx` a compare or write value that
-  is not valid UTF-8 (a MessagePack record, say) travels in `value_base64`,
-  so it is compared and stored byte for byte (see [api.md](api.md)).
+  existing transaction service. REST `/tx` carries values as JSON strings,
+  UTF-8 only (see [api.md](api.md)), so over `sdk/go`'s REST transport a
+  batch with a value that is not valid UTF-8 (a MessagePack record, say) is
+  refused before it is sent: `ExecuteTransaction` returns
+  `*transport.CapabilityUnsupportedError`, and the commit reports
+  `*sdk.DAOAtomicBatchUnsupportedError` with nothing written.
+- **A remote store without a transaction service is refused the same way.**
+  When the node's `/tx` (or the RPC on another transport) answers with a
+  capability refusal, the KV adapter returns
+  `*kvstore.GuardedBatchUnsupportedError` with that refusal as its cause,
+  and the commit reports `*sdk.DAOAtomicBatchUnsupportedError`.
 
 ## Configuration
 

@@ -89,7 +89,7 @@ func assertGuardedPlaneWorks(t *testing.T, c cell, cl clients) {
 	assertGuardedBatchMoveIsAtomic(t, cl)
 	assertUnitOfWorkCollisionRefusedAtomically(t, cl)
 	assertUnitOfWorkGuardsClaimUniqueName(t, cl)
-	assertGuardedBatchCarriesBinaryValues(t, cl)
+	assertGuardedBatchCarriesBinaryValues(t, c, cl)
 	if c.mode == raft && c.smType != "" {
 		assertLeasedWriteBindsAndRefusesUnknownLease(t, c, cl)
 	}
@@ -433,16 +433,56 @@ func assertUnitOfWorkGuardsClaimUniqueName(t *testing.T, cl clients) {
 	if got, err := names.Get(ctx, aliciaName); err != nil || got.Email != owner.Email {
 		t.Fatalf("Get(new name) after a refused rename = (%+v, %v), want it unchanged", got, err)
 	}
+
+	// A rename whose only stale snapshot is the old name's is refused as a
+	// whole: the account snapshot is current and the destination is free,
+	// so only the delete's condition can refuse it, and the account, the
+	// old name and the destination all keep what they held.
+	const aliName = uint64(0xA11)
+	current, err := accounts.Get(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("Get(account) before the stale-name rename: %v", err)
+	}
+	staleName, err := names.Get(ctx, aliciaName)
+	if err != nil {
+		t.Fatalf("Get(alicia) before the stale-name rename: %v", err)
+	}
+	updatedName := &conformanceAccount{ID: aliciaName, Name: "alicia", Email: staleName.Email + "-updated"}
+	if err := names.Save(ctx, updatedName); err != nil {
+		t.Fatalf("Save(alicia): %v", err)
+	}
+	uow := sdk.NewDAOUnitOfWork(store)
+	for _, err := range []error{
+		sdk.RegisterDAOCompareAndSwap(uow, accounts, current, &conformanceAccount{ID: current.ID, Name: "ali"}),
+		sdk.RegisterDAODeleteIfMatch(uow, names, staleName),
+		sdk.RegisterDAOSaveIfAbsent(uow, names, &conformanceAccount{ID: aliName, Name: "ali", Email: staleName.Email}),
+	} {
+		if err != nil {
+			t.Fatalf("register stale-name rename: %v", err)
+		}
+	}
+	if err := uow.Commit(ctx); !errors.As(err, &refused) || !errors.Is(err, sdk.ErrKVNotApplied) {
+		t.Fatalf("stale-name rename Commit = %v (%T), want *sdk.DAOGuardRefusedError matching ErrKVNotApplied", err, err)
+	}
+	if got, err := names.Get(ctx, aliciaName); err != nil || got.Email != updatedName.Email {
+		t.Fatalf("Get(alicia) after the refused stale-name rename = (%+v, %v), want Email %s kept", got, err, updatedName.Email)
+	}
+	if got, err := accounts.Get(ctx, account.ID); err != nil || got.Name != "alicia" {
+		t.Fatalf("Get(account) after the refused stale-name rename = (%+v, %v), want Name alicia kept", got, err)
+	}
+	if got, err := names.Get(ctx, aliName); !errors.As(err, &notFound) {
+		t.Fatalf("Get(ali) after the refused stale-name rename = (%+v, %v), want DAONotFoundError", got, err)
+	}
 }
 
 // assertGuardedBatchCarriesBinaryValues proves a guarded batch's values are
-// written and compared byte for byte on every cell, a value that is not
-// valid UTF-8 included (go-qrdb#2568): a DAO with a binary codec (MessagePack,
-// protobuf) commits its records through this batch. Over REST /tx such a
-// value travels in value_base64; sent as a JSON string, its invalid bytes
-// would arrive replaced, so the write would store other bytes and a guard on
-// a record's real bytes would never hold.
-func assertGuardedBatchCarriesBinaryValues(t *testing.T, cl clients) {
+// written and compared byte for byte, a value that is not valid UTF-8
+// included (go-qrdb#2568): a DAO with a binary codec (MessagePack, protobuf)
+// stores such values. REST /tx carries a value as a JSON string, which would
+// replace every invalid byte, so on the REST cell the batch is refused before
+// it is sent (the store reports no atomic batch for it) and nothing is
+// written; every other cell stores and compares the exact bytes.
+func assertGuardedBatchCarriesBinaryValues(t *testing.T, c cell, cl clients) {
 	t.Helper()
 	ctx := boundedCtx(t)
 
@@ -461,6 +501,18 @@ func assertGuardedBatchCarriesBinaryValues(t *testing.T, cl clients) {
 	const key = "binary-guarded/record"
 	first := []byte{0x00, 0xff, 0xfe, 0x80, 'a', 0xc3}
 	next := []byte{0x81, 0xa4, 'n', 'a', 'm', 'e', 0xa5, 0xff, 0x00}
+
+	if c.transport == restTransport {
+		applied, err := guarded.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: key, Value: nil}},
+			[]kvstore.KV{{Key: key, Value: first}})
+		var unsupported *transport.CapabilityUnsupportedError
+		if applied || !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) || !errors.As(err, &unsupported) {
+			t.Fatalf("binary create over REST = (%v, %v), want (false, ErrAtomicWriteUnsupported wrapping CapabilityUnsupportedError)", applied, err)
+		}
+		assertKeyAbsent(t, cl, key, "after the refused binary create over REST")
+		return
+	}
 
 	applied, err := guarded.PutAllIfAllUnchanged(ctx,
 		[]kvstore.Guard{{Key: key, Value: nil}},
