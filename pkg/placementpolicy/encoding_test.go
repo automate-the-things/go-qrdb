@@ -89,7 +89,7 @@ func TestPolicy_UTF8SurvivesTheRecord(t *testing.T) {
 	if err := book.Claim(ctx, p, tr); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	got, found, err := book.Current(ctx, "acmé")
+	got, found, err := book.Current(ctx, "acmé", tr)
 	if err != nil || !found {
 		t.Fatalf("Current = %v, %v", found, err)
 	}
