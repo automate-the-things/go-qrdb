@@ -16,7 +16,9 @@ package service
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -185,5 +187,33 @@ func TestTenantTransferStore_ImportDeadlineCoversRestoreAndActivation(t *testing
 	}
 	if got := readTransferDatabase(t, dstMgr, "acme", "orders"); got["o/1"] != "widget" {
 		t.Fatalf("orders = %v, want the bundle's pair", got)
+	}
+}
+
+// TestDecodeTenantBundle_DoesNotAllocateFromTheDeclaredCount declares a
+// database count the bundle's length allows, of entries that are rejected
+// at the second: the decoder allocates for what it read, not the count.
+func TestDecodeTenantBundle_DoesNotAllocateFromTheDeclaredCount(t *testing.T) {
+	const count = 1 << 20
+	enc, err := EncodeTenantBundle(&TenantBundle{FormatVersion: tenantBundleFormatVersion, BundleID: "b", TenantID: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The count is the last field of a bundle with no databases; every
+	// entry after it is an empty name and an empty snapshot.
+	binary.BigEndian.PutUint32(enc[len(enc)-4:], count)
+	enc = append(enc, make([]byte, 8*count)...)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err = DecodeTenantBundle(enc)
+	runtime.ReadMemStats(&after)
+	var malformed *TenantBundleMalformedError
+	if !errors.As(err, &malformed) {
+		t.Fatalf("DecodeTenantBundle = %v, want the duplicate entry refused", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
+		t.Fatalf("decoding allocated %d bytes for a bundle refused at its second entry, want under 1 MiB", grew)
 	}
 }
