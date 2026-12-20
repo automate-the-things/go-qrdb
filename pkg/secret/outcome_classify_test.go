@@ -184,7 +184,6 @@ func TestProcess_Outcomes_KeysFormattingAlikeKeepPositions(t *testing.T) {
 	}
 }
 
-
 // localKeyA and localKeyB return keys of two distinct function-local types
 // that share a package path, a name and a shape.
 func localKeyA(s string) any { type key string; return key(s) }

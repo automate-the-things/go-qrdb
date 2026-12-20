@@ -211,7 +211,6 @@ func TestCompareMapEntries_SameNameDistinctKeyTypesIgnoreValues(t *testing.T) {
 	}
 }
 
-
 // TestCompareMapKeys_SameNameDistinctShapesByShape pins that two distinct
 // same-named types of different shapes are ordered by their shape (field A
 // before field B), never by the address of their type descriptors.
