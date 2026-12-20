@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -159,6 +160,59 @@ func TestNodeStoreMigration_RecodeFault(t *testing.T) {
 	}
 	if got := fm.persistedStrategy(); got == seal.StrategyPassphrase {
 		t.Fatal("the root key was adopted although a store failed to re-encrypt")
+	}
+}
+
+func TestNodeStoreMigration_UninspectableStagingSibling(t *testing.T) {
+	fm := newFaultMigration(t, &faultJournal{})
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	writeFile(t, file, "x")
+	bad := filepath.Join(file, "pebble")
+	fm.mig.StoreDirs = append([]string{bad}, fm.mig.StoreDirs...)
+	err := fm.run(t)
+	var dirErr *MigrateStoreDirError
+	if !errors.As(err, &dirErr) || dirErr.Dir != bad || errors.Is(err, ErrMigrationForeignStaging) {
+		t.Fatalf("Run err = %v, want an inspection MigrateStoreDirError for %s", err, bad)
+	}
+	if fm.keyedDirsExist() {
+		t.Fatal("a staging copy was created although a sibling could not be inspected")
+	}
+}
+
+func TestNodeStoreMigration_RecordsStageFault(t *testing.T) {
+	ctx := context.Background()
+	fm := newFaultMigration(t, &faultJournal{})
+	if err := fm.backend.Put(ctx, "__home/raw", []byte("not a sealed record")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	fm.mig.Records = []seal.StagedRecords{{Prefix: "__home/", StagingPrefix: fm.mig.Target.RootKeyPath() + "/records/"}}
+	err := fm.run(t)
+	if err == nil || !strings.Contains(err.Error(), "re-encrypt records") {
+		t.Fatalf("Run err = %v, want a re-encrypt records failure", err)
+	}
+	if got := fm.persistedStrategy(); got == seal.StrategyPassphrase {
+		t.Fatal("the root key was adopted although the records failed to stage")
+	}
+}
+
+func TestNodeStoreMigration_RecordsVerifyFault(t *testing.T) {
+	ctx := context.Background()
+	fm := newFaultMigration(t, &faultJournal{})
+	if err := fm.mig.Source.Put(ctx, "__home/a", []byte("alpha")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	// A staging keyspace inside the live one: the staged copy is itself a
+	// live record with no staged copy of its own, so verification fails.
+	fm.mig.Records = []seal.StagedRecords{{Prefix: "__home/", StagingPrefix: "__home/staged/"}}
+	err := fm.run(t)
+	if !errors.Is(err, seal.ErrMigrationRecordMismatch) {
+		t.Fatalf("Run err = %v, want ErrMigrationRecordMismatch", err)
+	}
+	if got := fm.persistedStrategy(); got == seal.StrategyPassphrase {
+		t.Fatal("the root key was adopted although the records failed verification")
+	}
+	if got, gerr := fm.mig.Source.Get(ctx, "__home/a"); gerr != nil || string(got) != "alpha" {
+		t.Fatalf("live record = %q, %v; want it unchanged", got, gerr)
 	}
 }
 
