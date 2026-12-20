@@ -372,10 +372,12 @@ the writes:
   when a read shows which condition failed, the error's `EntityType`, `ID`
   and `Condition` (`"absent"` or `"matches"`) name it; otherwise they are
   empty. When the same commit also met a confirmed hash-derived ID collision
-  (`*dao.IDCollisionError`) and a read names the failed condition, or the
-  read of a guarded key fails, the error joins the two (the refusal naming
-  nothing in the second case), so `errors.As` finds either and `errors.Is`
-  still matches `kvstore.ErrNotApplied`.
+  (`*dao.IDCollisionError`), the error joins the two, so `errors.As` finds
+  either and `errors.Is` still matches `kvstore.ErrNotApplied`. The refusal
+  is joined even when every condition reads as holding after the refusal,
+  naming nothing then: a concurrent writer may have restored the record
+  before the read, so the read cannot show the condition held when the
+  store evaluated the batch.
 - **A key carries at most one operation once it carries a condition.** Any
   second registration on that key is refused when it is registered
   (`dao.InvalidConditionError`) and is not queued. A `RegisterSave` whose ID
@@ -388,9 +390,10 @@ the writes:
   transport built without `WithTransactionService`: the KV adapter checks
   `HasGuardedBatch` before it sends the batch.
 - **No new wire call.** The conditions travel as the batch's compares on the
-  existing transaction service. REST `/tx` carries values as JSON strings,
-  UTF-8 only (see [api.md](api.md)), so over `sdk/go`'s REST transport a
-  batch with a value that is not valid UTF-8 (a MessagePack record, say) is
+  existing transaction service. REST `/tx` carries keys and values as JSON
+  strings, UTF-8 only (see [api.md](api.md)), so over `sdk/go`'s REST
+  transport a batch with a key or value that is not valid UTF-8 (a
+  MessagePack record, or a namespace that is not UTF-8, say) is
   refused before it is sent: `ExecuteTransaction` returns
   `*transport.CapabilityUnsupportedError`, and the commit reports
   `*sdk.DAOAtomicBatchUnsupportedError` with nothing written.

@@ -293,8 +293,9 @@ func (a *kvStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 
 	resp, err := tx.ExecuteTransaction(ctx, &transport.TransactionRequest{Compares: compares, SuccessOps: ops})
 	if err != nil {
-		// A capability refusal (a remote node without a transaction service
-		// answering 501, or a transport that cannot carry the batch's values)
+		// A capability refusal (a remote node without a transaction service:
+		// REST answering 501, an MCP server without the qrdb_tx_execute tool;
+		// or a transport that cannot carry the batch's keys or values)
 		// wrote nothing and says the batch cannot run here: report it as
 		// kvstore.GuardedBatchUnsupportedError, which pkg/dao turns into
 		// *AtomicBatchUnsupportedError, keeping the refusal as its cause.
