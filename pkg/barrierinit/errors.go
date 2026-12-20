@@ -164,10 +164,22 @@ func (e *GuardedWritesUnavailableError) Error() string {
 	return "barrierinit: guarded writes are not active on this cluster"
 }
 
-// ClaimRefused reports that a claim refused with e was decided before
-// anything was proposed: the KV refuses the guarded write rather than send
-// it, so the claim cannot commit afterward (tenant.ClaimRefusal).
-func (e *GuardedWritesUnavailableError) ClaimRefused() bool { return true }
+// unguardedClaimError is what Book.Claim's StoreError wraps when its KV
+// refused the claim with *GuardedWritesUnavailableError. The KV refuses the
+// guarded write rather than send it, so the claim was decided before anything
+// was proposed and cannot commit afterward (tenant.ClaimRefusal). It reads and
+// unwraps as the KV's error.
+type unguardedClaimError struct {
+	err error
+}
+
+func (e *unguardedClaimError) Error() string { return e.err.Error() }
+
+func (e *unguardedClaimError) Unwrap() error { return e.err }
+
+// ClaimRefused reports that the unguarded claim is a definitive refusal
+// (tenant.ClaimRefusal).
+func (e *unguardedClaimError) ClaimRefused() bool { return true }
 
 // ConfigError is returned by NewWatcher for a missing seam.
 type ConfigError struct {
