@@ -78,6 +78,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
@@ -346,6 +347,27 @@ const OrderedUniqueCheck feature.Feature = "ordered-unique-check"
 // (docs/secondary-indexes/engineering.md).
 const IndexRescope feature.Feature = "index-rescope"
 
+// IndexKeyOrder is the value-ordered text entry encoding of OpIndexCreate
+// (index.TextEncodingVersion): a command carrying the
+// protocol.IndexCreateOptions.KeyOrder flag builds, or rebuilds from its
+// records, a text index whose entries sort by value. A binary from before it
+// refuses the flag, and writes text entries as the raw value, so until every
+// member of the group advertises this feature the create is proposed without
+// the flag and every replica keeps the raw encoding
+// (docs/secondary-indexes/engineering.md).
+const IndexKeyOrder feature.Feature = "index-key-order"
+
+// IndexKeyOrderRecord is the revised form of a key-order OpIndexCreate: a
+// command carrying the protocol.IndexCreateOptions.KeyOrderRecord flag
+// rebuilds an index only one way to the ordered encoding, keeping its
+// definition, builds ordered entries only with their catalog record, and on
+// the Pebble state machine stages the rebuild with that record in the apply
+// batch. A binary from before it refuses the flag, and applies a key-order
+// create by the earlier rules, so until every member of the group advertises
+// this feature the create is proposed without the flag and every replica
+// applies those rules (docs/secondary-indexes/engineering.md).
+const IndexKeyOrderRecord feature.Feature = "index-key-order-record"
+
 // CredentialSealedValues is the sealed credential value format: a value under
 // a credential key written as the sealed magic and an AEAD body under the
 // credential data key (pkg/credentials keywrap.go). A binary without it
@@ -354,9 +376,23 @@ const IndexRescope feature.Feature = "index-rescope"
 // plaintext format; it reads both formats at all times.
 const CredentialSealedValues feature.Feature = "credential-sealed-values"
 
+// ServingSetPlacement is a tenant's signed placement policy: the record under
+// "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
+// the nodes that may hold the tenant's Raft groups. It adds no Raft command --
+// the record rides the existing guarded write -- but a node that predates it
+// neither reads the policy nor refuses a node outside it, so it would place a
+// replica the policy forbids. Like PerNodeBarrierKeys it is enforced per node,
+// so a policy is accepted only once every member supports it
+// (docs/plans/2210.md). It is not in supported yet: a binary advertises it
+// only once it enforces the policy on every placement path and delivery
+// (docs/SPEC.md row serving-set-placement), since a node that advertised it
+// without enforcing would let the gate activate it, and commit it to a
+// standalone ledger, while still placing replicas outside the signed set.
+const ServingSetPlacement feature.Feature = "serving-set-placement"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
@@ -562,6 +598,12 @@ type Config struct {
 	// ledger (LedgerFile). The gate records a feature there before it
 	// enables it; empty records nothing (a gate with no data directory).
 	LedgerDir string
+
+	// JoinAttestation, when set, makes AdmitReplica and AdmitReplicaAt
+	// refuse a replica whose node has no fresh, passing attestation (SPEC
+	// row ephemeral-replica-join), before any other check. Nil asks for no
+	// attestation.
+	JoinAttestation *joinattest.Gate
 }
 
 // viewKey identifies one advertisement: the store it came from and the node
@@ -577,9 +619,13 @@ type viewKey struct {
 type Gate struct {
 	self        Self
 	systemShard uint64
-	members     MembershipSource
-	refresh     time.Duration
-	logger      *slog.Logger
+
+	// attest is Config.JoinAttestation: nil admits without attestation.
+	attest *joinattest.Gate
+
+	members MembershipSource
+	refresh time.Duration
+	logger  *slog.Logger
 
 	// activated holds one flag per supported feature; a feature this binary
 	// does not implement has no flag and is never enabled.
@@ -735,6 +781,7 @@ func New(cfg Config) (*Gate, error) {
 		refresh:     cfg.RefreshInterval,
 		logger:      cfg.Logger,
 		ledgerDir:   cfg.LedgerDir,
+		attest:      cfg.JoinAttestation,
 		activated:   make(map[feature.Feature]*atomic.Bool, len(supported)),
 		features:    slices.Clone(supported),
 		fenceStop:   make(chan struct{}),
@@ -887,6 +934,18 @@ func (g *Gate) Supports(raftAddr string, feature feature.Feature) bool {
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error {
 	_, err := g.AdmitReplicaAt(shardID, raftAddr)
 	return err
+}
+
+// admitAttested refuses, with a *joinattest.RefusedError, a replica of
+// shardID on raftAddr whose node has no fresh, passing attestation, when the
+// gate was configured with Config.JoinAttestation. It runs before every
+// other admission check, so an unattested node is never compared, bound or
+// told anything.
+func (g *Gate) admitAttested(shardID uint64, raftAddr string) error {
+	if g.attest == nil {
+		return nil
+	}
+	return g.attest.Admit(context.Background(), joinattest.Candidate{ShardID: shardID, RaftAddr: raftAddr})
 }
 
 // ConfigBinding is the system-shard configuration an admission verdict holds
@@ -1292,6 +1351,9 @@ func parseIntents(keys []string) []releaseIntent {
 // change index is a different counter) or when no membership was compared
 // (the node itself).
 func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) {
+	if err := g.admitAttested(shardID, raftAddr); err != nil {
+		return ConfigBinding{}, err
+	}
 	binding, err := g.admitRelease(shardID, raftAddr)
 	if err != nil {
 		return ConfigBinding{}, err

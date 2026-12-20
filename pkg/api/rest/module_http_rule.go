@@ -17,12 +17,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/go-chi/chi/v5"
 	"google.golang.org/genproto/googleapis/api/annotations"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -173,6 +177,52 @@ func moduleRuleTemplate(rule *annotations.HttpRule) string {
 	return t
 }
 
+// moduleRESTMethods are the HTTP methods a derived route may answer: the
+// methods chi serves without chi.RegisterMethod, which both the serving
+// router and the permission registry's matcher are. A custom kind outside
+// them would make route registration panic, so derivation refuses it.
+var moduleRESTMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true,
+	http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true,
+	http.MethodConnect: true, http.MethodOptions: true, http.MethodTrace: true,
+}
+
+// moduleOneofConflict returns the oneof two resolved field paths set
+// different members of, or nil. The paths share a prefix up to the first
+// field they differ in; they conflict when those two fields are members of
+// one (non-synthetic) oneof of the same message.
+func moduleOneofConflict(a, b []protoreflect.FieldDescriptor) protoreflect.OneofDescriptor {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i].Number() == b[i].Number() {
+			continue
+		}
+		oa, ob := a[i].ContainingOneof(), b[i].ContainingOneof()
+		if oa != nil && !oa.IsSynthetic() && ob != nil && oa.FullName() == ob.FullName() {
+			return oa
+		}
+		return nil
+	}
+	return nil
+}
+
+// moduleJSONNotObject reports whether md is a well-known type whose protobuf
+// JSON form is not an object of its fields (a wrapper is its value, a
+// Timestamp a string, a Struct any object, an Any an object with @type), so
+// a body or response_body naming one of its fields cannot be transcoded by
+// wrapping or unwrapping that field.
+func moduleJSONNotObject(md protoreflect.MessageDescriptor) bool {
+	if md.ParentFile() == nil || md.ParentFile().Package() != "google.protobuf" {
+		return false
+	}
+	switch md.Name() {
+	case "Any", "Timestamp", "Duration", "FieldMask", "Struct", "Value", "ListValue",
+		"DoubleValue", "FloatValue", "Int64Value", "UInt64Value", "Int32Value",
+		"UInt32Value", "BoolValue", "StringValue", "BytesValue":
+		return true
+	}
+	return false
+}
+
 func deriveModuleRESTBinding(md protoreflect.MethodDescriptor, fullMethod string, rule *annotations.HttpRule) (moduleRESTBinding, error) {
 	method, template := moduleRuleVerb(rule)
 	fail := func(format string, args ...any) (moduleRESTBinding, error) {
@@ -181,8 +231,8 @@ func deriveModuleRESTBinding(md protoreflect.MethodDescriptor, fullMethod string
 	if method == "" {
 		return fail("no HTTP method")
 	}
-	if method != strings.ToUpper(method) || strings.ContainsAny(method, " \t/") {
-		return fail("custom method %q is not an upper-case HTTP method token", method)
+	if !moduleRESTMethods[method] {
+		return fail("HTTP method %q is not one the REST router and its permission registry serve", method)
 	}
 	b := moduleRESTBinding{
 		FullMethod: fullMethod,
@@ -196,12 +246,22 @@ func deriveModuleRESTBinding(md protoreflect.MethodDescriptor, fullMethod string
 		return fail("%v", err)
 	}
 	b.Pattern, b.vars = pattern, vars
-	bound := map[string]bool{}
+	// Collisions are judged on resolved descriptor paths, so a field spelled
+	// once by its proto name and once by its JSON name is still one field.
+	bound := map[string]string{}
 	for _, v := range vars {
-		if bound[v.Path] {
-			return fail("field %q is bound by two path variables", v.Path)
+		path := moduleFieldPathName(v.field)
+		if other, dup := bound[path]; dup {
+			return fail("field %s is bound by two path variables (%q and %q)", path, other, v.Path)
 		}
-		bound[v.Path] = true
+		bound[path] = v.Path
+	}
+	for i := range vars {
+		for j := i + 1; j < len(vars); j++ {
+			if od := moduleOneofConflict(vars[i].field, vars[j].field); od != nil {
+				return fail("path variables %q and %q set two members of oneof %s", vars[i].Path, vars[j].Path, od.FullName())
+			}
+		}
 	}
 	switch b.body {
 	case "":
@@ -217,9 +277,15 @@ func deriveModuleRESTBinding(md protoreflect.MethodDescriptor, fullMethod string
 		if fd == nil {
 			return fail("body field %q is not a field of %s", b.body, md.Input().FullName())
 		}
+		if moduleJSONNotObject(md.Input()) {
+			return fail("body field %q: %s has no JSON object form to bind a field of", b.body, md.Input().FullName())
+		}
 		for _, v := range vars {
-			if v.Path == b.body || strings.HasPrefix(v.Path, b.body+".") {
+			if modulePathCovers(string(fd.Name()), moduleFieldPathName(v.field)) {
 				return fail("body field %q is also bound by path variable %q", b.body, v.Path)
+			}
+			if od := moduleOneofConflict([]protoreflect.FieldDescriptor{fd}, v.field); od != nil {
+				return fail("body field %q and path variable %q set two members of oneof %s", b.body, v.Path, od.FullName())
 			}
 		}
 		b.bodyField = fd
@@ -228,6 +294,9 @@ func deriveModuleRESTBinding(md protoreflect.MethodDescriptor, fullMethod string
 		fd := md.Output().Fields().ByName(protoreflect.Name(rb))
 		if fd == nil {
 			return fail("response_body field %q is not a field of %s", rb, md.Output().FullName())
+		}
+		if moduleJSONNotObject(md.Output()) {
+			return fail("response_body field %q: %s has no JSON object form to project a field of", rb, md.Output().FullName())
 		}
 		b.responseBody = fd
 	}
@@ -318,30 +387,42 @@ func moduleResolveFieldPath(md protoreflect.MessageDescriptor, path string) ([]p
 	return fields, nil
 }
 
-// decodeRequest fills msg, a fresh request message of the binding's method,
-// from the request's body, path variables (pathParam returns the chi value
-// of a parameter) and query string. The body is decoded first; a path
-// variable then sets its field.
+// decodeRequest fills msg, a request message of the binding's method, from
+// the request's body, path variables (pathParam returns the router's value of
+// a parameter, already decoded: canonicalPathMiddleware clears RawPath, so
+// the router matches and extracts on the decoded path and the value is used
+// as it is) and query string. The parts are assembled into a fresh message,
+// with partial messages allowed while they are combined; the completed
+// message must then hold every required field, and only then is it copied
+// into msg. A request refused for any reason leaves msg as it was.
 func (b moduleRESTBinding) decodeRequest(msg proto.Message, pathParam func(string) string, query url.Values, body []byte) error {
-	m := msg.ProtoReflect()
-	if m.Descriptor().FullName() != b.input.FullName() {
+	dst := msg.ProtoReflect()
+	if dst.Descriptor().FullName() != b.input.FullName() {
 		return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "message",
-			Err: fmt.Errorf("request message is %s, the method takes %s", m.Descriptor().FullName(), b.input.FullName())}
+			Err: fmt.Errorf("request message is %s, the method takes %s", dst.Descriptor().FullName(), b.input.FullName())}
 	}
+	m := dst.New()
 	if err := b.decodeBody(m, body); err != nil {
 		return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "body", Err: err}
 	}
 	for _, v := range b.vars {
-		raw := pathParam(v.Param)
-		val, err := url.PathUnescape(raw)
-		if err != nil {
-			return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "path variable " + v.Path, Err: err}
+		if b.body == "*" && moduleJSONSupplies(body, v.field) {
+			return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "path variable " + v.Path,
+				Err: fmt.Errorf("the field %s is bound by the path and also given in the body", moduleFieldPathName(v.field))}
 		}
-		if err := moduleSetScalar(m, v.field, val); err != nil {
+		if err := moduleSetScalar(m, v.field, pathParam(v.Param)); err != nil {
 			return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "path variable " + v.Path, Err: err}
 		}
 	}
-	return b.decodeQuery(m, query)
+	if err := b.decodeQuery(m, query); err != nil {
+		return err
+	}
+	if err := proto.CheckInitialized(m.Interface()); err != nil {
+		return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "message", Err: err}
+	}
+	proto.Reset(msg)
+	proto.Merge(msg, m.Interface())
+	return nil
 }
 
 func (b moduleRESTBinding) decodeBody(m protoreflect.Message, body []byte) error {
@@ -355,7 +436,7 @@ func (b moduleRESTBinding) decodeBody(m protoreflect.Message, body []byte) error
 	case empty:
 		return nil
 	case b.body == "*":
-		return protojson.Unmarshal(body, m.Interface())
+		return protojson.UnmarshalOptions{AllowPartial: true}.Unmarshal(body, m.Interface())
 	}
 	// A body bound to one field: decode {"<field>": body} into a scratch
 	// message and move the field across, so every field kind (message,
@@ -365,7 +446,7 @@ func (b moduleRESTBinding) decodeBody(m protoreflect.Message, body []byte) error
 		return fmt.Errorf("encode body for field %s: %w", b.bodyField.Name(), err)
 	}
 	scratch := m.New()
-	if err := protojson.Unmarshal(wrapped, scratch.Interface()); err != nil {
+	if err := (protojson.UnmarshalOptions{AllowPartial: true}).Unmarshal(wrapped, scratch.Interface()); err != nil {
 		return err
 	}
 	if scratch.Has(b.bodyField) {
@@ -374,11 +455,45 @@ func (b moduleRESTBinding) decodeBody(m protoreflect.Message, body []byte) error
 	return nil
 }
 
+// moduleJSONSupplies reports whether the JSON object body names the field at
+// the end of fields, by its JSON or its proto name, at any nesting, whatever
+// its value: an explicit zero or null is a supplied value all the same, which
+// proto3 presence alone cannot tell from an absent field.
+func moduleJSONSupplies(body []byte, fields []protoreflect.FieldDescriptor) bool {
+	raw := json.RawMessage(body)
+	for _, fd := range fields {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+			return false
+		}
+		next, ok := obj[fd.JSONName()]
+		if !ok {
+			next, ok = obj[string(fd.Name())]
+		}
+		if !ok {
+			return false
+		}
+		raw = next
+	}
+	return true
+}
+
 // decodeQuery sets each query parameter's field. Only a field the body and
 // the path do not bind may be a query parameter; an unknown or bound one is
 // refused, so a caller never believes a parameter took effect that did not.
+// A field is named by its resolved descriptor path, so two keys that spell
+// one field differently (its proto and its JSON name) are refused as a
+// field given twice. Keys are visited in sorted order, so the refusal a
+// request gets does not depend on map iteration.
 func (b moduleRESTBinding) decodeQuery(m protoreflect.Message, query url.Values) error {
-	for key, values := range query {
+	keys := make([]string, 0, len(query))
+	for key := range query {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	seen := make(map[string]string, len(keys))
+	for _, key := range keys {
+		values := query[key]
 		fail := func(err error) error {
 			return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "query parameter " + key, Err: err}
 		}
@@ -390,7 +505,11 @@ func (b moduleRESTBinding) decodeQuery(m protoreflect.Message, query url.Values)
 			return fail(err)
 		}
 		path := moduleFieldPathName(fields)
-		if b.bodyField != nil && (path == string(b.bodyField.Name()) || strings.HasPrefix(path, string(b.bodyField.Name())+".")) {
+		if other, dup := seen[path]; dup {
+			return fail(fmt.Errorf("the field %s is also given as query parameter %q", path, other))
+		}
+		seen[path] = key
+		if b.bodyField != nil && modulePathCovers(string(b.bodyField.Name()), path) {
 			return fail(errors.New("the field is bound by the body"))
 		}
 		for _, v := range b.vars {
@@ -414,6 +533,30 @@ func (b moduleRESTBinding) decodeQuery(m protoreflect.Message, query url.Values)
 	return nil
 }
 
+// modulePathCovers reports whether the resolved field path outer is path or
+// one of its parents.
+func modulePathCovers(outer, path string) bool {
+	return path == outer || strings.HasPrefix(path, outer+".")
+}
+
+// readRequest decodes an HTTP request on the binding's route into msg. The
+// query string is parsed strictly at this boundary: a malformed pair refuses
+// the request, where url.URL.Query would silently drop it.
+func (b moduleRESTBinding) readRequest(req *http.Request, msg proto.Message) error {
+	query, err := url.ParseQuery(req.URL.RawQuery)
+	if err != nil {
+		return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "query", Err: err}
+	}
+	var body []byte
+	if req.Body != nil {
+		body, err = io.ReadAll(req.Body)
+		if err != nil {
+			return &ModuleRESTRequestError{FullMethod: b.FullMethod, Part: "body", Err: err}
+		}
+	}
+	return b.decodeRequest(msg, func(name string) string { return chi.URLParam(req, name) }, query, body)
+}
+
 func moduleFieldPathName(fields []protoreflect.FieldDescriptor) string {
 	names := make([]string, len(fields))
 	for i, fd := range fields {
@@ -423,10 +566,21 @@ func moduleFieldPathName(fields []protoreflect.FieldDescriptor) string {
 }
 
 // moduleSetScalar parses raw as the leaf field's kind and sets it, creating
-// the parent messages on the way. A repeated leaf gets raw appended.
+// the parent messages on the way. A repeated leaf gets raw appended. A field
+// that is a member of a oneof whose other member is already set (by the
+// body, the path or another query parameter) is refused: setting it would
+// silently clear the value supplied for the other member.
 func moduleSetScalar(m protoreflect.Message, fields []protoreflect.FieldDescriptor, raw string) error {
-	for _, fd := range fields[:len(fields)-1] {
-		m = m.Mutable(fd).Message()
+	for i, fd := range fields {
+		if od := fd.ContainingOneof(); od != nil && !od.IsSynthetic() {
+			if set := m.WhichOneof(od); set != nil && set.Number() != fd.Number() {
+				return fmt.Errorf("field %s and field %s are members of oneof %s; only one may be set",
+					moduleFieldPathName(fields[:i+1]), set.Name(), od.Name())
+			}
+		}
+		if i < len(fields)-1 {
+			m = m.Mutable(fd).Message()
+		}
 	}
 	leaf := fields[len(fields)-1]
 	val, err := moduleParseScalar(leaf, raw)
@@ -447,11 +601,20 @@ func moduleParseScalar(fd protoreflect.FieldDescriptor, raw string) (protoreflec
 	}
 	switch fd.Kind() {
 	case protoreflect.StringKind:
+		// URL decoding yields arbitrary bytes; a proto3 string must be
+		// UTF-8. Bytes fields carry arbitrary data through base64.
+		if !utf8.ValidString(raw) {
+			return protoreflect.Value{}, fmt.Errorf("value of string field %s is not valid UTF-8", fd.Name())
+		}
 		return protoreflect.ValueOfString(raw), nil
 	case protoreflect.BytesKind:
-		v, err := base64.StdEncoding.DecodeString(raw)
-		if err != nil {
-			v, err = base64.URLEncoding.DecodeString(raw)
+		// protobuf JSON accepts standard and URL-safe base64, padded or not.
+		var v []byte
+		var err error
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
+			if v, err = enc.DecodeString(raw); err == nil {
+				break
+			}
 		}
 		if err != nil {
 			return bad(err)
@@ -513,7 +676,10 @@ func moduleParseScalar(fd protoreflect.FieldDescriptor, raw string) (protoreflec
 }
 
 // encodeResponse is the JSON body of the method's response: the whole
-// message, or its response_body field alone.
+// message, or its response_body field alone. The response is checked for
+// its required fields as a whole; the projection, a scratch message holding
+// only the selected field, is then marshalled as a partial message, so a
+// required sibling outside the projection does not fail it.
 func (b moduleRESTBinding) encodeResponse(msg proto.Message) ([]byte, error) {
 	if b.responseBody == nil {
 		out, err := protojson.Marshal(msg)
@@ -522,12 +688,15 @@ func (b moduleRESTBinding) encodeResponse(msg proto.Message) ([]byte, error) {
 		}
 		return out, nil
 	}
+	if err := proto.CheckInitialized(msg); err != nil {
+		return nil, fmt.Errorf("module method %s: encode response: %w", b.FullMethod, err)
+	}
 	m := msg.ProtoReflect()
 	scratch := m.New()
 	if m.Has(b.responseBody) {
 		scratch.Set(b.responseBody, m.Get(b.responseBody))
 	}
-	whole, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(scratch.Interface())
+	whole, err := protojson.MarshalOptions{EmitUnpopulated: true, AllowPartial: true}.Marshal(scratch.Interface())
 	if err != nil {
 		return nil, fmt.Errorf("module method %s: encode response field %s: %w", b.FullMethod, b.responseBody.Name(), err)
 	}
@@ -536,6 +705,11 @@ func (b moduleRESTBinding) encodeResponse(msg proto.Message) ([]byte, error) {
 		return nil, fmt.Errorf("module method %s: encode response field %s: %w", b.FullMethod, b.responseBody.Name(), err)
 	}
 	field, ok := fields[b.responseBody.JSONName()]
+	if !ok && b.responseBody.ContainingOneof() != nil && !m.Has(b.responseBody) {
+		// EmitUnpopulated omits an unselected oneof member: the response
+		// selected another member, or none, so the projection is absent.
+		return []byte("null"), nil
+	}
 	if !ok {
 		return nil, fmt.Errorf("module method %s: encode response field %s: field missing from the encoded message", b.FullMethod, b.responseBody.Name())
 	}

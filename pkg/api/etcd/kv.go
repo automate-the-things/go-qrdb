@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sort"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
@@ -51,9 +52,13 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 	}
 
 	// One read answers keys, count and the header revision together, as
-	// etcd's does. It is unlimited: count is every key in the range at the
-	// read's revision, and more needs to know whether a key lies past the
-	// limit after the revision bounds are applied.
+	// etcd's does. Count is every key in the range at the read's revision,
+	// and more needs to know whether a key lies past the limit after the
+	// revision bounds are applied. A limited range reads its page
+	// (service.WithPage): the store answers the count, the page and the key
+	// past it from the keys' metadata and loads the page's values alone. A
+	// store that does not page answers the whole range, and the bounds and
+	// limit below cut the same page from it.
 	start, end := rangeBounds(req.Key, req.RangeEnd)
 	opts := rangeOptions(req)
 
@@ -149,6 +154,18 @@ func rangeOptions(req *pb.RangeRequest) []service.RangeOption {
 		o.SortOrder = order
 		o.SortTarget = target
 	})
+	// A limited range asks the store for its page alone: count, more, the
+	// revision bounds and the sort come from the keys' metadata, and only
+	// the page's values are loaded (etcd-range-page-memory).
+	if req.Limit > 0 && !req.CountOnly {
+		opts = append(opts, service.WithPage(service.RangePage{
+			Limit:             req.Limit,
+			MinModRevision:    req.MinModRevision,
+			MaxModRevision:    req.MaxModRevision,
+			MinCreateRevision: req.MinCreateRevision,
+			MaxCreateRevision: req.MaxCreateRevision,
+		}))
+	}
 	return opts
 }
 
@@ -497,6 +514,9 @@ type txnPlan struct {
 
 // txnBranch translates one branch of an etcd Txn.
 func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
+	if err := txnDuplicateKeys(in); err != nil {
+		return nil, err
+	}
 	p := &txnPlan{}
 	for _, op := range in {
 		step := txnStep{op: op, read: -1, write: -1}
@@ -576,6 +596,40 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 	return p, nil
 }
 
+// txnDuplicateKeys refuses a branch that writes one key twice, as etcd does
+// with its duplicate-key error: two puts of one key, or a put of a key a
+// delete-range of the same branch covers. Both writes would land at the
+// branch's one revision, where the MVCC record and the watch replay index of
+// the key hold one entry, so the second would erase the first.
+func txnDuplicateKeys(in []*pb.RequestOp) error {
+	puts := make(map[string]struct{})
+	var dels [][2][]byte
+	for _, op := range in {
+		switch o := op.Request.(type) {
+		case *pb.RequestOp_RequestPut:
+			k := string(o.RequestPut.Key)
+			if _, ok := puts[k]; ok {
+				return rpctypes.ErrGRPCDuplicateKey
+			}
+			puts[k] = struct{}{}
+		case *pb.RequestOp_RequestDeleteRange:
+			start, end := etcdRangeBounds(o.RequestDeleteRange.Key, o.RequestDeleteRange.RangeEnd)
+			if end == nil {
+				end = append(bytes.Clone(start), 0)
+			}
+			dels = append(dels, [2][]byte{start, end})
+		}
+	}
+	for k := range puts {
+		for _, d := range dels {
+			if bytes.Compare([]byte(k), d[0]) >= 0 && bytes.Compare([]byte(k), d[1]) < 0 {
+				return rpctypes.ErrGRPCDuplicateKey
+			}
+		}
+	}
+	return nil
+}
+
 // add appends op and returns its index.
 func (p *txnPlan) add(op service.Op) int {
 	p.ops = append(p.ops, op)
@@ -619,17 +673,23 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 }
 
 // txnRangeResponse answers an etcd range op from the read the transaction
-// answered: the request's limit, count_only and keys_only are applied to the
-// keys the read returned, in key order.
+// answered as the standalone Range answers it: the keys are sorted by the
+// request's order and target, then the revision bounds drop the keys outside
+// them, then the limit is applied, so a descending or bounded request gets
+// the same first keys either way. count is every key the read found, as
+// etcd's is.
 func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
-	kvs := read.Kvs
 	resp := &pb.RangeResponse{Header: header, Count: read.Count}
+	if req.CountOnly {
+		return resp
+	}
+	kvs := append([]*service.KeyValue(nil), read.Kvs...)
+	order, target := rangeSort(req.SortOrder, req.SortTarget)
+	sortKVs(kvs, order, target)
+	kvs = pruneByRevisionBounds(kvs, req)
 	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
 		kvs = kvs[:req.Limit]
 		resp.More = true
-	}
-	if req.CountOnly {
-		return resp
 	}
 	resp.Kvs = kvsToEtcd(kvs)
 	if req.KeysOnly {
@@ -638,6 +698,42 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 		}
 	}
 	return resp
+}
+
+// sortKVs sorts kvs in place by target in order, ties kept in key order, as
+// the store sorts a standalone Range.
+func sortKVs(kvs []*service.KeyValue, order service.SortOrder, target service.SortTarget) {
+	cmp := func(a, b *service.KeyValue) int {
+		switch target {
+		case service.SortByVersion:
+			return cmpInt64(a.Version, b.Version)
+		case service.SortByCreateRevision:
+			return cmpInt64(a.CreateRevision, b.CreateRevision)
+		case service.SortByModRevision:
+			return cmpInt64(a.ModRevision, b.ModRevision)
+		case service.SortByValue:
+			return bytes.Compare(a.Value, b.Value)
+		default:
+			return bytes.Compare(a.Key, b.Key)
+		}
+	}
+	sort.SliceStable(kvs, func(i, j int) bool {
+		if order == service.SortDescend {
+			return cmp(kvs[j], kvs[i]) < 0
+		}
+		return cmp(kvs[i], kvs[j]) < 0
+	})
+}
+
+// cmpInt64 compares a and b as bytes.Compare does.
+func cmpInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }
 
 // txnReadOp is the service read of an etcd key and range end: a get of one
