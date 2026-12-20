@@ -260,6 +260,73 @@ func TestBuiltInRoleSeeder_IsolatedTenantSeedsItsHomeStore(t *testing.T) {
 	}
 }
 
+// swappingTenants answers an isolated tenant's record from a pointer, so a
+// test can replace or remove it mid-call.
+type swappingTenants struct {
+	id     string
+	record *[]byte
+}
+
+func (s swappingTenants) GetTenantRecord(_ context.Context, tenantID string) ([]byte, *tenant.TenantInfo, error) {
+	if tenantID != s.id || *s.record == nil {
+		return nil, nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
+	}
+	return *s.record, &tenant.TenantInfo{ID: tenantID, IsolationType: tenant.IsolationBarrier}, nil
+}
+
+// resolveHookResolver is homeResolver with a hook that runs inside Resolve.
+type resolveHookResolver struct {
+	homeResolver
+	during func()
+}
+
+func (r resolveHookResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	if r.during != nil {
+		r.during()
+	}
+	return r.homeResolver.Resolve(ctx, tenantID)
+}
+
+// An isolated tenant whose record is replaced (its id reused after an undone
+// create) or removed while its home store resolves gets no role: the home
+// resolved may be the replacement's, which the seeder never judged, so the
+// record is read again after Resolve and must be the one checked (Codex
+// round 5 on #2075, host_role_seeder.go:328).
+func TestBuiltInRoleSeeder_IsolatedRecordChangedDuringResolveWritesNothing(t *testing.T) {
+	for name, next := range map[string][]byte{
+		"replaced": []byte(`{"id":"iso","created_at":"later"}`),
+		"removed":  nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			shared := newGuardedMemKVStore()
+			home := newGuardedMemKVStore()
+			record := recordBytes("iso")
+			seeder := &BuiltInRoleSeeder{
+				shared:  shared,
+				tenants: swappingTenants{id: "iso", record: &record},
+				resolver: resolveHookResolver{
+					homeResolver: homeResolver{shared: shared, home: home, isolated: "iso"},
+					during:       func() { record = next },
+				},
+			}
+
+			_, err := seeder.ReconcileBuiltInRoles(ctx, "iso")
+			var gone *HostRoleSeederError
+			if !errors.As(err, &gone) {
+				t.Fatalf("err = %v, want *HostRoleSeederError", err)
+			}
+			homeRoles, err := role.NewStore(home)
+			if err != nil {
+				t.Fatalf("role.NewStore: %v", err)
+			}
+			if names := roleNames(t, homeRoles, "iso"); len(names) != 0 {
+				t.Fatalf("roles seeded in a home whose record changed: %v", names)
+			}
+		})
+	}
+}
+
 // TestBuiltInRoleSeeder_CustomRoleSurvives proves a role that is not a
 // built-in is left untouched by the host's reconcile.
 func TestBuiltInRoleSeeder_CustomRoleSurvives(t *testing.T) {
