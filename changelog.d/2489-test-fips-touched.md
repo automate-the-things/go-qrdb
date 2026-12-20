@@ -1,3 +1,0 @@
-Added:
-
-- **`make test-fips-touched BASE=<sha> TIP=<sha>` runs the FIPS 140-3 tier on the packages a range touches (#2489).** It runs the lines of `make print-fips-touched-packages BASE= TIP=`, the share of `print-fips-packages` whose package directory (or its testdata) the range changes, the way `test-fips-leg` runs a shard: split packages leg by leg with their unit-leg filters, whole packages per module in one `go test`, and `test-clusterproof` when the range touches `test/clusterproof`. It sets the FIPS job's environment itself (`GOFIPS140=latest GODEBUG=fips140=only`, ci.yml's `FIPS_ENV`), so a change that only the merge queue's FIPS shards would fail fails before it is pushed. A range touching no such package passes with a line saying so.

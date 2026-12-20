@@ -72,7 +72,7 @@ func TestAdvance_ConcurrentOneWins(t *testing.T) {
 	if winner < 0 {
 		t.Fatal("no rival advanced")
 	}
-	cur, found, err := book.Current(ctx, "acme")
+	cur, found, err := book.Current(ctx, "acme", tr)
 	if err != nil || !found || !bytes.Equal(cur.Message(), policies[winner].Message()) {
 		t.Fatalf("Current = %+v, %v, %v; want rival %d", cur, found, err, winner)
 	}
@@ -123,7 +123,7 @@ func TestAdvance_OlderEpochRefused(t *testing.T) {
 	if err := book.Advance(ctx, certified(t, holder, cert, unsigned(3, "node-c")), tr); err != nil {
 		t.Fatalf("Advance retry: %v", err)
 	}
-	cur, _, err := book.Current(ctx, "acme")
+	cur, _, err := book.Current(ctx, "acme", tr)
 	if err != nil || !bytes.Equal(cur.Message(), third.Message()) {
 		t.Fatalf("Current = %+v, %v; want epoch 3", cur, err)
 	}
@@ -139,7 +139,7 @@ func TestBook_InactiveRefuses(t *testing.T) {
 	if err := book.Claim(ctx, signed(t, admin, unsigned(1)), tr); !errors.Is(err, inactive) {
 		t.Fatalf("Claim = %v, want the activation refusal", err)
 	}
-	if _, found, _ := book.Current(ctx, "acme"); found {
+	if _, found, _ := book.Current(ctx, "acme", tr); found {
 		t.Fatal("inactive Claim stored a policy")
 	}
 }
