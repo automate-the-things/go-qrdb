@@ -119,7 +119,6 @@ func TestUpdateTenant_BarrierWithoutVolumePoolRefused(t *testing.T) {
 	}
 }
 
-
 // TestCreateTenant_BarrierWithoutVolumePoolRefused proves a barrier create on
 // a seal-enabled registry with no volume pool, and no per-tenant Pebble
 // registry either, is refused with seal.ErrPoolNotConfigured inside the
