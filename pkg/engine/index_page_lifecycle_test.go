@@ -297,7 +297,6 @@ func TestIndexPage_MVCCDirectCreateRefusesSibling(t *testing.T) {
 	}
 }
 
-
 // TestIndexPage_MVCCFailedLeaseRevokeKeepsEntries: a lease revoke deletes
 // its records in the apply batch, and must remove their index entries in
 // that batch too. A revoke whose batch fails to commit leaves the records
