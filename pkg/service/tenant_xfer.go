@@ -550,8 +550,22 @@ type tenantLogInventory interface {
 }
 
 // probeTenantLogs lists tenantID's logs in database through the node's
-// inventory when logs offers one, else through ListLogs.
+// inventory when logs offers one, else through ListLogs. A dedicated
+// (volume or raft) tenant holds no log: the log route refuses it with
+// *DedicatedTenantAuditNotSupportedError, so no log of it was ever
+// created, and that refusal answers none -- the rule a database drop
+// follows (logService.databaseLogs).
 func probeTenantLogs(ctx context.Context, logs LogService, tenantID, database string) ([]vlog.LogID, error) {
+	ids, err := listTenantLogs(ctx, logs, tenantID, database)
+	if _, dedicated := errors.AsType[*DedicatedTenantAuditNotSupportedError](err); dedicated {
+		return nil, nil
+	}
+	return ids, err
+}
+
+// listTenantLogs lists tenantID's logs in database through the node's
+// inventory when logs offers one, else through ListLogs.
+func listTenantLogs(ctx context.Context, logs LogService, tenantID, database string) ([]vlog.LogID, error) {
 	if inv, ok := logs.(tenantLogInventory); ok {
 		return inv.tenantLogs(ctx, tenantID, database)
 	}

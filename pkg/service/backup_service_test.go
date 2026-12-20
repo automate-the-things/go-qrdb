@@ -4219,6 +4219,8 @@ type engineContentViews struct {
 	metrics    []string
 	namespaces []string
 	logs       []vlog.LogID
+	// logsErr, when set, is what the log engine's listing answers.
+	logsErr error
 }
 
 func (v engineContentViews) IndexService(string, string) (IndexServicer, error) {
@@ -4240,10 +4242,10 @@ func (v engineContentViews) VectorService(string, string) (VectorServicer, error
 }
 
 func (v engineContentViews) LogService(string, string) (LogService, error) {
-	if v.logs == nil {
+	if v.logs == nil && v.logsErr == nil {
 		return nil, &CapabilityUnsupportedError{Message: "verifiable logs: not implemented on this server"}
 	}
-	return listedLogs{ids: v.logs}, nil
+	return listedLogs{ids: v.logs, err: v.logsErr}, nil
 }
 
 type listedNamespaces struct {
@@ -4262,9 +4264,13 @@ func (l listedNamespaces) ListNamespaces(context.Context, *ListNamespacesRequest
 type listedLogs struct {
 	LogService
 	ids []vlog.LogID
+	err error
 }
 
 func (l listedLogs) ListLogs(context.Context, *ListLogsRequest) (*ListLogsResponse, error) {
+	if l.err != nil {
+		return nil, l.err
+	}
 	return &ListLogsResponse{Logs: l.ids}, nil
 }
 
@@ -4370,6 +4376,33 @@ func TestTenantTransferStore_RefusesVerifiableLogs(t *testing.T) {
 	putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget"})
 	if _, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, logs: []vlog.LogID{}}, "orders"); err != nil {
 		t.Fatalf("ExportTenantBundle with an empty log engine: %v", err)
+	}
+}
+
+// TestTenantTransferStore_DedicatedTenantHoldsNoLogs proves the export of
+// a dedicated (volume or raft) tenant, whose log route refuses it with
+// *DedicatedTenantAuditNotSupportedError, reads that refusal as no logs
+// and succeeds, while any other log-listing failure still fails the export.
+func TestTenantTransferStore_DedicatedTenantHoldsNoLogs(t *testing.T) {
+	for _, isolation := range []string{"volume", "raft"} {
+		t.Run(isolation, func(t *testing.T) {
+			views := newFakeDatabaseViews()
+			putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget"})
+			refusal := &DedicatedTenantAuditNotSupportedError{TenantID: "acme", IsolationType: isolation}
+			res, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, logsErr: refusal}, "orders")
+			if err != nil {
+				t.Fatalf("ExportTenantBundle of a %s tenant: %v", isolation, err)
+			}
+			if res == nil {
+				t.Fatal("ExportTenantBundle returned no bundle")
+			}
+		})
+	}
+	views := newFakeDatabaseViews()
+	putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget"})
+	failure := errors.New("log listing failed")
+	if _, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, logsErr: failure}, "orders"); !errors.Is(err, failure) {
+		t.Fatalf("ExportTenantBundle with a failing log listing = %v, want %v", err, failure)
 	}
 }
 
