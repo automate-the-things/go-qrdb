@@ -160,7 +160,9 @@ func NewUnitOfWork(store kvstore.KVStore, opts ...UnitOfWorkOption) *UnitOfWork 
 // coordinator ruling for this save at commit time: a record at that ID
 // carrying the SAME natural-key value is the SAME logical entity (an
 // update), a DIFFERENT one is a genuine collision (refused with
-// *IDCollisionError, nothing in the batch applies). See Commit.
+// *IDCollisionError, nothing in the batch applies). See Commit. That save
+// carries a condition, so any later operation registered on its key is
+// refused with InvalidConditionError and not queued.
 func RegisterSave[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error {
 	if uow.closed.Load() {
 		return UnitOfWorkClosedError{Op: "RegisterSave"}
@@ -196,6 +198,13 @@ func RegisterSave[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error 
 		isDelete:      false,
 		deterministic: det,
 	})
+	if det != nil {
+		// A derived save carries a condition of its own (see
+		// deterministicSaveInfo), evaluated against the record stored
+		// before the batch: any later operation on this key is refused at
+		// registration, as one on a guarded key is.
+		uow.markGuarded(key)
+	}
 
 	return nil
 }
@@ -390,21 +399,18 @@ func (uow *UnitOfWork) queueGuarded(op string, uop unitOp) error {
 	if err := uow.refuseGuardedKey(op, uop.guard.entityType, uop.guard.id, uop.key); err != nil {
 		return err
 	}
-	// A RegisterSave whose ID was derived carries a condition of its own
-	// (see deterministicSaveInfo), evaluated against the record stored
-	// before the batch exactly as this one would be: both could hold, both
-	// writes would run, and only the later would survive.
-	for _, queued := range uow.ops {
-		if queued.deterministic != nil && queued.key == uop.key {
-			return guardedKeyError(op, uop.guard.entityType, uop.guard.id)
-		}
-	}
+	uow.markGuarded(uop.key)
+	uow.ops = append(uow.ops, uop)
+	return nil
+}
+
+// markGuarded records that key carries a condition in this unit of work: a
+// guarded registration's, or a RegisterSave's whose ID was derived.
+func (uow *UnitOfWork) markGuarded(key string) {
 	if uow.guarded == nil {
 		uow.guarded = make(map[string]struct{})
 	}
-	uow.guarded[uop.key] = struct{}{}
-	uow.ops = append(uow.ops, uop)
-	return nil
+	uow.guarded[key] = struct{}{}
 }
 
 // refuseGuardedKey refuses a second operation on a key that already carries
