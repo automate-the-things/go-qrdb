@@ -734,11 +734,11 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 	// One deadline bounds the create, the restore and the activation: the
 	// onboarding's own budget is sized for a create, and a restore that
 	// spent it would leave the activation no time.
-	ictx, cancel := context.WithTimeout(ctx, tenantImportTimeout)
+	ictx, cancel := context.WithTimeout(ctx, TenantImportTimeout)
 	defer cancel()
 	req := *firstAdmin
 	req.ID, req.Name, req.IsolationType = tenantID, name, isolation
-	req.timeout = tenantImportTimeout
+	req.timeout = TenantImportTimeout
 	ran, restored, discarded := false, false, false
 	var created0 tenant.TenantInfo
 	req.beforeActivate = func(_ context.Context, info *tenant.TenantInfo) error {
@@ -766,7 +766,7 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 			return nil
 		}
 		discarded = true
-		dctx, dcancel := context.WithTimeout(context.WithoutCancel(hctx), tenantImportUndoTimeout)
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(hctx), TenantImportUndoTimeout)
 		defer dcancel()
 		return discard(dctx)
 	}
@@ -800,7 +800,7 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 // from the request's, whose expiry is a usual cause.
 func (s *TenantTransferStore) discardUnactivated(ctx context.Context, undoer tenantUndoer, created *tenant.TenantInfo, cause error, discard func(ctx context.Context) error) error {
 	tenantID := created.ID
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantImportUndoTimeout)
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), TenantImportUndoTimeout)
 	defer cancel()
 	current, err := s.tenants.GetTenant(dctx, tenantID)
 	switch {
@@ -1478,12 +1478,12 @@ const (
 )
 
 const (
-	// tenantImportTimeout bounds an import's create, restore and
+	// TenantImportTimeout bounds an import's create, restore and
 	// activation together; the caller's sooner deadline still applies.
-	tenantImportTimeout = 30 * time.Minute
-	// tenantImportUndoTimeout bounds the cleanup of an import whose tenant
+	TenantImportTimeout = 30 * time.Minute
+	// TenantImportUndoTimeout bounds the cleanup of an import whose tenant
 	// failed to activate after its restore.
-	tenantImportUndoTimeout = 2 * time.Minute
+	TenantImportUndoTimeout = 2 * time.Minute
 	// tenantTransferSweepInterval is how often idle transfers are swept
 	// while any is open: one is dropped within this long after its
 	// TenantTransferIdleTimeout passes.

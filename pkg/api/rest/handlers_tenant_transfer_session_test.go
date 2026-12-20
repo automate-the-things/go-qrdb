@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -25,6 +26,8 @@ type stubTransferSessions struct {
 	appendData []byte
 	committed  string
 	aborted    string
+	// commitDeadline is the deadline CommitTenantImport's context had.
+	commitDeadline time.Time
 }
 
 var _ service.TenantTransferSessionServicer = (*stubTransferSessions)(nil)
@@ -52,8 +55,9 @@ func (s *stubTransferSessions) AppendTenantImport(_ context.Context, id string, 
 	return nil
 }
 
-func (s *stubTransferSessions) CommitTenantImport(_ context.Context, id string) (*service.TenantImportResult, error) {
+func (s *stubTransferSessions) CommitTenantImport(ctx context.Context, id string) (*service.TenantImportResult, error) {
 	s.committed = id
+	s.commitDeadline, _ = ctx.Deadline()
 	return &service.TenantImportResult{BundleID: "tb-1", TenantID: "acme", Isolation: tenant.IsolationRaft, Databases: []string{"orders"}}, nil
 }
 
@@ -121,6 +125,43 @@ func TestHandleTenantTransferSessions(t *testing.T) {
 	assertStatus(t, rec, http.StatusNoContent)
 	if svc.aborted != "i-1" {
 		t.Fatalf("abort saw %q", svc.aborted)
+	}
+}
+
+// TestHandleTenantImport_WriteDeadlineCoversTheImport: both routes that
+// create a tenant from a bundle move their write deadline past the
+// server's WriteTimeout, to the service's import budget plus its failed
+// activation cleanup counted from the request's arrival, and bound the
+// service call by the same deadline, so a slow import is answered rather
+// than reset or cut short partway through its restore.
+func TestHandleTenantImport_WriteDeadlineCoversTheImport(t *testing.T) {
+	if tenantImportWriteBound <= service.TenantImportTimeout+service.TenantImportUndoTimeout || tenantImportWriteBound <= serverWriteTimeout {
+		t.Fatalf("tenantImportWriteBound %v does not cover the import budget %v and its cleanup %v past the WriteTimeout %v",
+			tenantImportWriteBound, service.TenantImportTimeout, service.TenantImportUndoTimeout, serverWriteTimeout)
+	}
+	svc := &stubTransferSessions{stubTenantTransfer: newTenantTransferStub()}
+	s := newBackupServer(t, svc)
+	arrival := time.Now().Add(-time.Second)
+	want := arrival.Add(tenantImportWriteBound)
+	for name, tc := range map[string]struct {
+		h        http.HandlerFunc
+		path     string
+		body     string
+		deadline func() time.Time
+	}{
+		"commit": {s.handleCommitTenantImport, "/v1/backups/tenant-import/commit", `{"transfer_id":"i-1"}`, func() time.Time { return svc.commitDeadline }},
+		"inline": {s.handleImportTenant, "/v1/backups/tenant-import", `{"bundle":"c2VhbGVk","isolation":"prefix"}`, func() time.Time { return svc.importDeadline }},
+	} {
+		h := requestStartMiddleware(func() time.Time { return arrival }, tc.h)
+		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+		assertStatus(t, rec.ResponseRecorder, http.StatusOK)
+		if !rec.deadline.Equal(want) {
+			t.Errorf("%s: write deadline = %v past arrival, want %v", name, rec.deadline.Sub(arrival), tenantImportWriteBound)
+		}
+		if got := tc.deadline(); !got.Equal(want) {
+			t.Errorf("%s: service deadline = %v past arrival, want %v", name, got.Sub(arrival), tenantImportWriteBound)
+		}
 	}
 }
 
