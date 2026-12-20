@@ -39,10 +39,6 @@ func (f *fakeAllocatorForStoreCloser) ListAll(context.Context) ([]volume.Assignm
 func (f *fakeAllocatorForStoreCloser) Reserve(context.Context, string, string, string, int64) (*volume.Assignment, error) {
 	panic("unused")
 }
-
-func (f *fakeAllocatorForStoreCloser) CheckReserve(context.Context, string, string, string, int64) error {
-	panic("unused")
-}
 func (f *fakeAllocatorForStoreCloser) Resolve(context.Context, string) (*volume.Assignment, error) {
 	panic("unused")
 }

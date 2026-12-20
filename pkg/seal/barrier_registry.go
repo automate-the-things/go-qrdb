@@ -502,8 +502,8 @@ func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool,
 //   - the placement registration opens: a tenant with a catalog Assignment
 //     opens it (RequireInsideLocalPool); one with none is placed at its own
 //     id on the first pool the resolver lists (ensureGenericPoolAssignment),
-//     which the allocator's read-only CheckReserve must admit exactly as its
-//     Reserve would: a pool the catalog has no record of is
+//     which the allocator's read-only CheckReserve, when it offers one
+//     (reserveChecker), must admit exactly as its Reserve would: a pool the catalog has no record of is
 //     ErrPoolNotConfigured, and a full or over-capacity pool is refused with
 //     *volume.PoolCapacityExceededError. A selected pool that does not
 //     resolve while another does answers that pool's own error.
@@ -549,8 +549,8 @@ func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID
 // registerVolumeTenant) opens for tenantID, which has no catalog Assignment:
 // path tenantID on genericPool's pool, exactly what that registration
 // reserves, and no other path, so it never answers another tenant's
-// directory. The allocator's CheckReserve judges the reservation as Reserve
-// would; a pool the catalog has no record of (*volume.PoolNotFoundError) is
+// directory. The allocator's CheckReserve, when it offers one
+// (reserveChecker), judges the reservation as Reserve would; a pool the catalog has no record of (*volume.PoolNotFoundError) is
 // answered as ErrPoolNotConfigured naming it, the node's configuration
 // refusing the barrier: a 422, not the 404 an unknown pool name in the
 // error chain would map to.
@@ -559,7 +559,7 @@ func (r *BarrierRegistry) registrationDataRoot(ctx context.Context, allocator vo
 	if err != nil {
 		return "", err
 	}
-	if err := allocator.CheckReserve(ctx, tenantID, pool, tenantID, 0); err != nil {
+	if err := checkReserve(ctx, allocator, tenantID, pool); err != nil {
 		var missing *volume.PoolNotFoundError
 		if errors.As(err, &missing) {
 			return "", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%s)", ErrPoolNotConfigured, pool, err.Error())
@@ -567,6 +567,28 @@ func (r *BarrierRegistry) registrationDataRoot(ctx context.Context, allocator vo
 		return "", fmt.Errorf("seal: admit tenant %s on pool %q: %w", tenantID, pool, err)
 	}
 	return placementRoot(ctx, resolver, tenantID, pool, tenantID)
+}
+
+
+// reserveChecker is the read-only reservation check an allocator may offer
+// beside volume.Allocator: Reserve's judgement of the same arguments,
+// writing nothing (*volume.Catalog offers it). It is not part of
+// volume.Allocator, so an allocator an embedder passes to
+// WithVolumeAllocator (sdk.WithVolumeAllocator) keeps compiling unchanged.
+type reserveChecker interface {
+	CheckReserve(ctx context.Context, tenantID, pool, path string, reserveBytes int64) error
+}
+
+// checkReserve judges, writing nothing, the zero-byte reservation of
+// tenantID at its own id on pool that ensureGenericPoolAssignment makes,
+// through allocator's CheckReserve when it offers one. An allocator without
+// it is admitted here: its Reserve, at registration, stays the authority.
+func checkReserve(ctx context.Context, allocator volume.Allocator, tenantID, pool string) error {
+	checker, ok := allocator.(reserveChecker)
+	if !ok {
+		return nil
+	}
+	return checker.CheckReserve(ctx, tenantID, pool, tenantID, 0)
 }
 
 // poolRoots resolves every pool resolver lists, answering the roots that
