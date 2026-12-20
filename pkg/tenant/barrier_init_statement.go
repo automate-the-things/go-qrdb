@@ -795,14 +795,21 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 	case !names:
 		return s.supersededAnswer(info.ID, attempt, stated, nil)
 	}
-	if err == nil && !marked {
+	if !marked {
 		// A barrier keyed under a reference before markers existed has a
 		// valid statement and no marker: its terms, just revalidated, are
-		// marked before the release is used, so a statement lost later
-		// keeps the barrier sealed.
+		// marked whatever the provider answered -- a release before it is
+		// used, a refusal or an outage all the same -- so a statement lost
+		// later keeps the barrier sealed rather than sending it to its
+		// registered strategies. A marker that cannot be written opens
+		// nothing; with a provider failure, that failure stays the answer.
 		if _, markErr := s.markKeyRef(ctx, info.ID, terms.StrategyID, terms.KeyRef); markErr != nil {
-			s.keyAttempts.abandon(attempt)
-			return markErr
+			if err == nil {
+				s.keyAttempts.abandon(attempt)
+				return markErr
+			}
+			s.logger.Warn("tenant barrier key-reference marker not written after a provider failure",
+				slog.String("tenant_id", info.ID), slog.Any("error", markErr))
 		}
 	}
 	current := s.keyAttempts.commit(attempt)
