@@ -34,22 +34,22 @@ func pruneKeyErrors(err error) error {
 	case outermostKeyError(err) == nil:
 		return err
 	}
-	return &keyPruned{err: err}
+	return &keyPrunedError{err: err}
 }
 
-// keyPruned is one error of a chain that wraps a key provider error, seen
+// keyPrunedError is one error of a chain that wraps a key provider error, seen
 // without it: it answers Is and As for err itself, never for what err wraps,
 // and unwraps to err's children pruned the same way.
-type keyPruned struct{ err error }
+type keyPrunedError struct{ err error }
 
 // Error is the sanitized outcome's text (Message), never err's own, which
 // prints the provider's cause.
-func (p *keyPruned) Error() string { return sanitizedKeyOutcome(p.err).Error() }
+func (p *keyPrunedError) Error() string { return sanitizedKeyOutcome(p.err).Error() }
 
 // Is reports whether err itself is target, by identity or by err's own Is
 // method. A target the cut-off key provider error answers is refused even
 // when err's Is method would answer it by looking through its cause.
-func (p *keyPruned) Is(target error) bool {
+func (p *keyPrunedError) Is(target error) bool {
 	if errors.Is(outermostKeyError(p.err), target) {
 		return false
 	}
@@ -63,7 +63,7 @@ func (p *keyPruned) Is(target error) bool {
 // As sets target to err itself when err's type is assignable to it, or by
 // err's own As method; a target type the cut-off key provider error answers
 // is refused to that method, which may look through err's cause.
-func (p *keyPruned) As(target any) bool {
+func (p *keyPrunedError) As(target any) bool {
 	val := reflect.ValueOf(target)
 	if target == nil || val.Kind() != reflect.Pointer || val.IsNil() {
 		return false
@@ -83,18 +83,17 @@ func (p *keyPruned) As(target any) bool {
 // Unwrap returns err's children that wrap a key provider error, each
 // pruned: the provider error itself, and every child that carries none, are
 // dropped.
-func (p *keyPruned) Unwrap() []error {
+func (p *keyPrunedError) Unwrap() []error {
 	var children []error
-	switch u := p.err.(type) {
-	case interface{ Unwrap() []error }:
+	if u, ok := p.err.(interface{ Unwrap() []error }); ok {
 		children = u.Unwrap()
-	case interface{ Unwrap() error }:
+	} else if u, ok := p.err.(interface{ Unwrap() error }); ok {
 		children = []error{u.Unwrap()}
 	}
 	pruned := make([]error, 0, len(children))
 	for _, c := range children {
 		if c != nil && !keyErrorAt(c) && outermostKeyError(c) != nil {
-			pruned = append(pruned, &keyPruned{err: c})
+			pruned = append(pruned, &keyPrunedError{err: c})
 		}
 	}
 	return pruned
