@@ -1352,6 +1352,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.DefaultPartition	field str
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.EntityPartitions	field github.com/jeremyhahn/go-qrdb/pkg/dao.EntityPartitionMapping
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.KVStoreProvider	field github.com/jeremyhahn/go-qrdb/pkg/dao.KVStoreProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.PartitionedProvider	field github.com/jeremyhahn/go-qrdb/pkg/dao.PartitionedKVStoreProvider
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/dao.GuardRefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Condition	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.EntityType	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.ID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Is	method (*T)(target error) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError	type = github.com/jeremyhahn/go-qrdb/pkg/dao.IDCollisionError
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError.EntityType	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError.Error	method (*T)() string
@@ -4684,8 +4690,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.ShareCount	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.Threshold	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.Total	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterCredentialBackend	var func(name string, factory github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendFactory) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOCompareAndSwap	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], expected E, next E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAODelete	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAODeleteIfMatch	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOSave	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOSaveIfAbsent	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest	type = github.com/jeremyhahn/go-qrdb/pkg/ceremony.RegisterOfficerRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest.CSRPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest.Designated	field string
