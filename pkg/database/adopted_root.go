@@ -109,6 +109,19 @@ func readAdoptedRoots(dbDir string) (map[string][]string, error) {
 // only when nothing is left in it. Each removal is fsynced into its parent
 // directory before this returns.
 func removeStoreRoot(dbDir, root string) error {
+	// Invariant D4 (docs/plans/923.md): the root is acted on only while it
+	// is still a directory of its own. A root swapped for a symlink is never
+	// followed: listing it would remove entries of the link's target.
+	fi, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return &StoreRootSwappedError{Root: root, Mode: fi.Mode()}
+	}
 	adopted, err := readAdoptedRoots(dbDir)
 	if err != nil {
 		return err
@@ -134,7 +147,7 @@ func removeStoreRoot(dbDir, root string) error {
 			left++
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
+		if err := fsync.RemoveAll(filepath.Join(root, e.Name())); err != nil {
 			return err
 		}
 		dropStep(dropStepStoreEntry)
@@ -152,13 +165,7 @@ func removeStoreRoot(dbDir, root string) error {
 // directory so the removal survives a power loss. A path, or a parent, that
 // is already gone is not an error.
 func removeDurably(path string) error {
-	if err := os.RemoveAll(path); err != nil {
-		return err
-	}
-	if err := fsync.Dir(filepath.Dir(filepath.Clean(path))); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return fsync.RemoveAll(filepath.Clean(path))
 }
 
 // clearDBDir removes every entry of a dropped database's catalog directory
@@ -176,7 +183,7 @@ func clearDBDir(dbDir string) error {
 		if e.Name() == adoptedRootsFile {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dbDir, e.Name())); err != nil {
+		if err := fsync.RemoveAll(filepath.Join(dbDir, e.Name())); err != nil {
 			return err
 		}
 	}
