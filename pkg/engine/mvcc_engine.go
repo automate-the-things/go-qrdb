@@ -3911,6 +3911,13 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// a scan or insert failure is returned, so the batch does not commit and
 	// the Update fails rather than committing an incomplete index with its
 	// catalog record. Every other create backfills as before the flag.
+	//
+	// The backfill other than the strict one logs and skips a scan or entry
+	// it cannot write; complete reports whether it wrote them all, and an
+	// incomplete one leaves the index marked (clearedByDrop) when it is
+	// published, so its pages are refused until a create rebuilds it whole
+	// (#2625, Codex P1 kv_engine.go:1247).
+	complete := true
 	if opts.Rescope || opts.Catalog {
 		if err := idx.ClearBatch(batch); err != nil {
 			_ = idx.Close()
@@ -3922,7 +3929,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 				return sm.Result{}, nil, err
 			}
 		} else {
-			BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+			complete = backfillIndexInBatchComplete(batch, scan, idx, fieldName, scope)
 		}
 	} else {
 		// The clear and the backfill below write committed storage directly,
@@ -3946,7 +3953,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		if err := idx.Clear(); err != nil {
 			return sm.Result{}, nil, err
 		}
-		BackfillIndex(scan, idx, fieldName, scope)
+		complete = backfillIndexComplete(scan, idx, fieldName, scope)
 		if directCreateHook != nil {
 			directCreateHook(e, name)
 		}
@@ -3979,6 +3986,12 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 
 	e.indexMu.Lock()
 	e.publishIndex(name, fieldName, idx, scope, opts)
+	if !complete {
+		if e.clearedByDrop == nil {
+			e.clearedByDrop = make(map[string]clearedIndex)
+		}
+		e.clearedByDrop[name] = clearedIndex{idx: idx, created: name, why: incompleteBackfill}
+	}
 	e.indexMu.Unlock()
 
 	return sm.Result{Value: 1}, nil, nil

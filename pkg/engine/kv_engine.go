@@ -1255,8 +1255,13 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// backfill would seed the new index with every matching key in the state
 	// machine, other databases' and other tenants' included (go-qrdb#410).
 	// A revised create backfilled in its batch above.
-	if !revised {
-		BackfillIndex(e.scanAllKVs, idx, fieldName, scope)
+	//
+	// The backfill logs and skips a scan or entry it cannot write, so an
+	// incomplete one leaves the index marked (clearedIndexes) and its pages
+	// refused until a create rebuilds it whole (#2625, Codex P1
+	// kv_engine.go:1247).
+	if !revised && !backfillIndexComplete(e.scanAllKVs, idx, fieldName, scope) {
+		e.markClearedIndex(name, clearedIndex{idx: idx, created: name, why: incompleteBackfill})
 	}
 	if commitErr != nil {
 		return sm.Result{Value: 1}, commitErr
