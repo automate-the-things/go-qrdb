@@ -200,6 +200,7 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 	// directories so recovery can roll their swaps forward or back from the
 	// journal alone.
 	j.StoreDirs = m.dirs()
+	j.StagingOwned = true
 	if m.Target != nil {
 		j.StagingRootKeyPath = m.Target.RootKeyPath()
 	}
@@ -625,7 +626,13 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 		return rerr
 	}
 	for _, dir := range dirs {
-		_ = os.RemoveAll(dir + keyedSuffix)
+		// Only a staging sibling the journal records as this migration's own
+		// is removed: one it refused as foreign (ErrMigrationForeignStaging)
+		// is not in Stores and survives recovery. An older journal format
+		// (StagingOwned unset) keeps the unconditional removal.
+		if _, owned := j.Stores[dir]; owned || !j.StagingOwned {
+			_ = os.RemoveAll(dir + keyedSuffix)
+		}
 		if _, berr := os.Stat(dir + backupSuffix); berr == nil {
 			// A backup exists (a swap began): restore it over any partial dir.
 			_ = os.RemoveAll(dir)
