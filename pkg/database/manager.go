@@ -2983,7 +2983,9 @@ func writeFileAtomic(dir, name string, data []byte) error {
 		_ = tmp.Close()
 		return &MetaWriteError{Path: path, Err: err}
 	}
-	if err := tmp.Sync(); err != nil {
+	// Synced through fsync.File, the seam a power-loss test records, so the
+	// data the rename commits is a sync boundary like the rename itself.
+	if err := fsync.File(tmp); err != nil {
 		_ = tmp.Close()
 		return &MetaWriteError{Path: path, Err: err}
 	}
