@@ -2,6 +2,7 @@ package credentials
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -275,6 +277,166 @@ func TestLifecycle_ManualStrategyUnsupported(t *testing.T) {
 	require.ErrorIs(t, svc.SetCredentialMetadata(ctx, "db", nil), ErrStrategyNotSupported)
 	_, err = svc.DescribeCredential(ctx, "db")
 	require.ErrorIs(t, err, ErrStrategyNotSupported)
+}
+
+// TestLifecycle_InvalidMetadataRefusedByStrategyAndGateFirst: invalid
+// metadata does not jump the strategy check or the gate. Under manual the
+// call returns ErrStrategyNotSupported, while the gate is inactive it
+// returns ErrLifecycleInactive and writes nothing, and only with the gate
+// active is the metadata itself refused, with ErrInvalidMetadata.
+func TestLifecycle_InvalidMetadataRefusedByStrategyAndGateFirst(t *testing.T) {
+	ctx := context.Background()
+	invalid := map[string]string{"": "v"}
+
+	manual, err := NewCredentialService(&Config{Strategy: StrategyManual}, nil, testLogger())
+	require.NoError(t, err)
+	err = manual.SetCredentialMetadata(ctx, "db", invalid)
+	require.ErrorIs(t, err, ErrStrategyNotSupported)
+	require.NotErrorIs(t, err, ErrInvalidMetadata)
+
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+	records := func() map[string][]byte {
+		out := map[string][]byte{}
+		for _, key := range []string{metaKey("db"), credentialPrefix + "db"} {
+			v, err := svc.getOptional(ctx, key)
+			require.NoError(t, err)
+			out[key] = v
+		}
+		return out
+	}
+	before := records()
+	require.NotNil(t, before[metaKey("db")])
+	svc.SetSealedFormatGate(func() bool { return false })
+	err = svc.SetCredentialMetadata(ctx, "db", invalid)
+	require.ErrorIs(t, err, ErrLifecycleInactive)
+	require.NotErrorIs(t, err, ErrInvalidMetadata)
+	var inactive *LifecycleInactiveError
+	require.ErrorAs(t, err, &inactive)
+	assert.Equal(t, "set credential metadata", inactive.Op)
+	assert.Equal(t, before, records(), "a refused metadata change writes nothing")
+
+	svc.SetSealedFormatGate(func() bool { return true })
+	require.ErrorIs(t, svc.SetCredentialMetadata(ctx, "db", invalid), ErrInvalidMetadata)
+	assert.Equal(t, before, records(), "invalid metadata writes nothing")
+}
+
+// TestLifecycle_GateInactiveOnUnmigratedStoreWritesNothing: on a store
+// whose migration has not run (the bind found the shard without a leader),
+// every lifecycle mutation sent while the gate is inactive, with valid
+// arguments, returns ErrLifecycleInactive and leaves the legacy records and
+// the destination store byte-for-byte as they were: the gate is consulted
+// before the migration, so no migration runs and no destination record is
+// created. Once the gate is active the same call migrates and applies.
+func TestLifecycle_GateInactiveOnUnmigratedStoreWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	legacy := seal.NewMemoryBackend()
+	writeLegacy(t, legacy, "db", "v2", "v1", nil)
+	shared := &leaderlessStore{Store: seal.NewMemoryBackend()}
+	shared.down.Store(true)
+	svc := newMigratingService(t, legacy)
+	require.NoError(t, svc.BindStore(ctx, shared), "a migration that cannot finish does not fail the bind")
+	shared.down.Store(false)
+	svc.SetSealedFormatGate(func() bool { return false })
+
+	legacyBefore := storeContents(t, legacy)
+	sharedBefore := storeContents(t, shared.Store)
+	require.NotEmpty(t, legacyBefore)
+
+	calls := map[string]func() error{
+		"soft delete credential":      func() error { return svc.SoftDeleteCredential(ctx, "db") },
+		"undelete credential":         func() error { return svc.UndeleteCredential(ctx, "db") },
+		"destroy credential versions": func() error { return svc.DestroyCredentialVersions(ctx, "db") },
+		"set credential metadata": func() error {
+			return svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"})
+		},
+		"set invalid credential metadata": func() error {
+			return svc.SetCredentialMetadata(ctx, "db", map[string]string{"": "v"})
+		},
+	}
+	for name, call := range calls {
+		err := call()
+		require.ErrorIs(t, err, ErrLifecycleInactive, name)
+		var inactive *LifecycleInactiveError
+		require.ErrorAs(t, err, &inactive, name)
+		assert.Equal(t, legacyBefore, storeContents(t, legacy), "%s: the legacy records are unchanged", name)
+		sharedAfter := storeContents(t, shared.Store)
+		assert.Equal(t, sharedBefore, sharedAfter, "%s: the destination store is unchanged", name)
+		for _, key := range []string{credentialPrefix + "db", metaKey("db")} {
+			assert.NotContains(t, sharedAfter, key, "%s: no destination record is created", name)
+		}
+	}
+
+	svc.SetSealedFormatGate(func() bool { return true })
+	require.NoError(t, svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"}))
+	info, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"k": "v"}, info.Metadata)
+	assert.Contains(t, storeContents(t, shared.Store), credentialPrefix+"db", "the active gate lets the migration run")
+}
+
+// TestLifecycle_ActiveGateInvalidInputOnUnmigratedStoreWritesNothing: with
+// the gate active, a lifecycle mutation whose name or metadata is invalid
+// is refused by that validation before the store's pending migration runs:
+// the legacy records and the destination store stay byte-for-byte as they
+// were and the migration is still pending. A valid call then migrates.
+func TestLifecycle_ActiveGateInvalidInputOnUnmigratedStoreWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	legacy := seal.NewMemoryBackend()
+	writeLegacy(t, legacy, "db", "v2", "v1", nil)
+	shared := &leaderlessStore{Store: seal.NewMemoryBackend()}
+	shared.down.Store(true)
+	svc := newMigratingService(t, legacy)
+	require.NoError(t, svc.BindStore(ctx, shared), "a migration that cannot finish does not fail the bind")
+	shared.down.Store(false)
+	svc.SetSealedFormatGate(func() bool { return true })
+
+	legacyBefore := storeContents(t, legacy)
+	sharedBefore := storeContents(t, shared.Store)
+	require.NotEmpty(t, legacyBefore)
+
+	calls := map[string]struct {
+		call func() error
+		want error
+	}{
+		"soft delete, empty name": {func() error { return svc.SoftDeleteCredential(ctx, " ") }, ErrEmptyCredentialName},
+		"undelete, empty name":    {func() error { return svc.UndeleteCredential(ctx, "") }, ErrEmptyCredentialName},
+		"destroy, empty name":     {func() error { return svc.DestroyCredentialVersions(ctx, "", 1) }, ErrEmptyCredentialName},
+		"metadata, empty name": {func() error {
+			return svc.SetCredentialMetadata(ctx, "", map[string]string{"k": "v"})
+		}, ErrEmptyCredentialName},
+		"metadata, empty key": {func() error {
+			return svc.SetCredentialMetadata(ctx, "db", map[string]string{"": "v"})
+		}, ErrInvalidMetadata},
+	}
+	for name, tc := range calls {
+		err := tc.call()
+		require.ErrorIs(t, err, tc.want, name)
+		var opErr *OperationError
+		assert.False(t, errors.As(err, &opErr) && opErr.Op == "migrate", "%s: no migration ran", name)
+		assert.Equal(t, legacyBefore, storeContents(t, legacy), "%s: the legacy records are unchanged", name)
+		assert.Equal(t, sharedBefore, storeContents(t, shared.Store), "%s: the destination store is unchanged", name)
+		assert.False(t, svc.migrated, "%s: the migration is still pending", name)
+	}
+
+	require.NoError(t, svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"}))
+	assert.True(t, svc.migrated, "a valid call runs the pending migration")
+	assert.Contains(t, storeContents(t, shared.Store), credentialPrefix+"db")
+}
+
+// storeContents reads every key of st and its value.
+func storeContents(t *testing.T, st Store) map[string]string {
+	t.Helper()
+	ctx := context.Background()
+	keys, err := st.List(ctx, "")
+	require.NoError(t, err)
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		v, err := st.Get(ctx, k)
+		require.NoError(t, err)
+		out[k] = string(v)
+	}
+	return out
 }
 
 // TestLifecycle_StrategyCheckedBeforeGate pins the order the credentials
