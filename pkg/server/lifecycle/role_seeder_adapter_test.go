@@ -45,6 +45,7 @@ import (
 // this test's own read-back after ReconcileBuiltInRoles depends on.
 func TestRoleSeederAdapter_ReconcileBuiltInRoles_Succeeds(t *testing.T) {
 	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
 	a := roleSeederAdapter{shared: shared}
 
 	if err := a.ReconcileBuiltInRoles(context.Background(), "acme"); err != nil {
@@ -143,6 +144,7 @@ func assertNoIdentityKeysFor(t *testing.T, shared kvstore.KVStore, tenantID stri
 func TestRoleSeederAdapter_ClaimsLandInTheSystemNamespace(t *testing.T) {
 	ctx := context.Background()
 	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
 	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "acme"); err != nil {
 		t.Fatalf("ReconcileBuiltInRoles: %v", err)
 	}
@@ -185,7 +187,10 @@ func TestCreateTenant_SeededRolesAreReleasedByDeleteTenant(t *testing.T) {
 		t.Fatalf("Initialize (system): %v", err)
 	}
 	reg, _, _ := sealtest.PooledRegistry(t, system)
-	svc, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, discardLog(),
+	// The tenant service keeps its records in the store the seeder writes
+	// through, as the node's do (both adapt n.KV): the seeder guards its
+	// writes on the record CreateTenant committed.
+	svc, err := tenant.NewTenantService(sealBackendOver{shared}, reg, discardLog(),
 		tenant.WithRoleSeeder(roleSeederAdapter{shared: shared}))
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
@@ -506,6 +511,7 @@ func TestRoleSeederAdapter_RefusesSharedStoreWithoutCompareAndSwap(t *testing.T)
 
 func TestRoleSeederAdapter_ReconcileBuiltInRoles_StoreFaultPropagates(t *testing.T) {
 	shared := &faultyGuardedStore{guardedMemKVStore: newGuardedMemKVStore(), failBatch: true}
+	storeRecord(t, shared, "acme")
 	err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(context.Background(), "acme")
 	if err == nil {
 		t.Fatal("ReconcileBuiltInRoles over a store whose guarded batches fail returned nil")
@@ -518,6 +524,7 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_StoreFaultPropagates(t *testing
 func TestRoleSeederAdapter_ReconcileBuiltInRoles_AlreadySeededIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
 	a := roleSeederAdapter{shared: shared}
 	if err := a.ReconcileBuiltInRoles(ctx, "acme"); err != nil {
 		t.Fatalf("first ReconcileBuiltInRoles: %v", err)
@@ -823,5 +830,141 @@ func TestIdentityRoutedStore_HasGuardedBatchReportsSharedStore(t *testing.T) {
 	}
 	if newRoutedForTest(t, newGuardedMemKVStore()).HasGuardedBatch() {
 		t.Error("HasGuardedBatch over a store with no reporter = true, want false")
+	}
+}
+
+// sealBackendOver lets a tenant service keep its records in the guarded
+// store the seeder writes through, as the node's tenant service and seeder
+// share n.KV.
+type sealBackendOver struct{ *guardedMemKVStore }
+
+func (sealBackendOver) Close() error { return nil }
+
+// Get reports an absent key as a seal backend does.
+func (b sealBackendOver) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := b.guardedMemKVStore.Get(ctx, key)
+	if err == nil && v == nil {
+		return nil, seal.ErrSecretNotFound
+	}
+	return v, err
+}
+
+// PutIfAllAbsent is kvstore.FencedCreator as one guarded batch.
+func (b sealBackendOver) PutIfAllAbsent(ctx context.Context, key string, data []byte, fences ...string) (bool, error) {
+	guards := []kvstore.Guard{{Key: key}}
+	for _, f := range fences {
+		guards = append(guards, kvstore.Guard{Key: f})
+	}
+	return b.PutAllIfAllUnchanged(ctx, guards, []kvstore.KV{{Key: key, Value: data}})
+}
+
+// assertSeededNothing checks a refused seed left no claim, no per-tenant
+// entry and no role record of tenantID.
+func assertSeededNothing(t *testing.T, shared kvstore.KVStore, tenantID string) {
+	t.Helper()
+	assertNoIdentityKeysFor(t, shared, tenantID)
+	keys, err := shared.List(context.Background(), tenantID+"/")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Errorf("a refused seed wrote under the tenant namespace: %v", keys)
+	}
+}
+
+// TestRoleSeederAdapter_RefusesADeletedOrMissingTenant proves the adapter
+// seeds nothing for a tenant whose tombstone is present, or whose record is
+// absent (Codex round 2 on #2075): the host seeder's two refusals.
+func TestRoleSeederAdapter_RefusesADeletedOrMissingTenant(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, kvstore.KVStore)
+	}{
+		{"tombstone present", func(t *testing.T, shared kvstore.KVStore) {
+			storeRecord(t, shared, "acme")
+			if err := shared.Put(context.Background(), tenant.TombstonePrefix+"acme", []byte("deleted")); err != nil {
+				t.Fatalf("Put tombstone: %v", err)
+			}
+		}},
+		{"no record", func(*testing.T, kvstore.KVStore) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shared := newGuardedMemKVStore()
+			tc.setup(t, shared)
+			err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(context.Background(), "acme")
+			var gone *HostRoleSeederError
+			if !errors.As(err, &gone) {
+				t.Fatalf("ReconcileBuiltInRoles = %v (%T), want *HostRoleSeederError", err, err)
+			}
+			assertSeededNothing(t, shared, "acme")
+		})
+	}
+}
+
+// interruptingStore runs interrupt once, after the first guarded batch it
+// applies, and counts the batches applied after that.
+type interruptingStore struct {
+	*guardedMemKVStore
+	interrupt func()
+	fired     bool
+	late      int
+}
+
+func (s *interruptingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	applied, err := s.guardedMemKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	if err != nil || !applied {
+		return applied, err
+	}
+	if s.fired {
+		s.late++
+		return applied, err
+	}
+	s.fired = true
+	s.interrupt()
+	return applied, err
+}
+
+// TestRoleSeederAdapter_FencesEverySeedingWrite proves every seeding write
+// is guarded on the tombstone absent and the record this create committed
+// (Codex round 2 on #2075): once a delete writes the tombstone, or the
+// create is undone (record removed), or the record is replaced, no later
+// seeding batch applies, and the seed reports the host seeder's refusal.
+func TestRoleSeederAdapter_FencesEverySeedingWrite(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		hit  func(*guardedMemKVStore) error
+	}{
+		{"tombstone written", func(m *guardedMemKVStore) error {
+			return m.Put(ctx, tenant.TombstonePrefix+"acme", []byte("deleted"))
+		}},
+		{"record removed", func(m *guardedMemKVStore) error {
+			return m.Delete(ctx, tenant.MetadataKey("acme"))
+		}},
+		{"record replaced", func(m *guardedMemKVStore) error {
+			return m.Put(ctx, tenant.MetadataKey("acme"), []byte("another create's record"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newGuardedMemKVStore()
+			storeRecord(t, m, "acme")
+			shared := &interruptingStore{guardedMemKVStore: m}
+			shared.interrupt = func() {
+				if err := tc.hit(m); err != nil {
+					t.Errorf("interrupt: %v", err)
+				}
+			}
+			err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "acme")
+			if !shared.fired {
+				t.Fatal("no seeding batch applied, so nothing was interrupted")
+			}
+			var gone *HostRoleSeederError
+			if !errors.As(err, &gone) {
+				t.Fatalf("ReconcileBuiltInRoles = %v (%T), want *HostRoleSeederError", err, err)
+			}
+			if shared.late != 0 {
+				t.Errorf("%d seeding batches applied after the interruption", shared.late)
+			}
+		})
 	}
 }
