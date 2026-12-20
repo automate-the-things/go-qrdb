@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -135,6 +136,9 @@ func (fm faultMigration) run(t *testing.T) error {
 func (fm faultMigration) keyedDirsExist() bool {
 	for _, dir := range fm.dirs {
 		if _, err := os.Stat(dir + keyedSuffix); err == nil {
+			return true
+		}
+		if roots, _ := filepath.Glob(dir + keyedSuffix + "-*"); len(roots) > 0 {
 			return true
 		}
 	}

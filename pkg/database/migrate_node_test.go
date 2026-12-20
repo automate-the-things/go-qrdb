@@ -934,29 +934,30 @@ func TestRecoverInterruptedMigration_FirstJournalWriteKeepsForeignSibling(t *tes
 // that checkpoint so Run rolls back.
 type claimRaceJournal struct {
 	*seal.StorageBarrier
-	dir     string
-	raced   bool
-	planted bool
+	dir   string
+	raced bool
+	// root is the recorded staging directory the race created first.
+	root string
 }
 
 func (f *claimRaceJournal) CheckpointMigration(ctx context.Context, j *seal.MigrationJournal) error {
 	if _, recorded := j.Stores[f.dir]; recorded && !f.raced {
 		f.raced = true
-		if err := os.Mkdir(f.dir+keyedSuffix, 0o700); err == nil {
-			f.planted = true
-			if werr := os.WriteFile(filepath.Join(f.dir+keyedSuffix, "operator-file"), []byte("keep me"), 0o600); werr != nil {
-				return werr
-			}
+		f.root = stagingRoot(f.dir, j.Staging[f.dir])
+		if err := os.Mkdir(f.root, 0o700); err != nil {
+			return err
 		}
-		return errStagingCheckpoint
+		if werr := os.WriteFile(filepath.Join(f.root, "operator-file"), []byte("keep me"), 0o600); werr != nil {
+			return werr
+		}
 	}
 	return f.StorageBarrier.CheckpointMigration(ctx, j)
 }
 
-// Run claims a store's staging sibling exclusively before it records it as
-// its own: a process racing to create the sibling after that record loses,
-// and the rollback of a failed ownership checkpoint removes only the sibling
-// the migration created.
+// Run records a store's staging identity before it claims the staging
+// directory exclusively: a directory created at the recorded path before the
+// claim makes the claim fail with ErrMigrationForeignStaging, and neither the
+// rollback nor recovery removes it.
 func TestNodeStoreMigration_StagingClaimIsExclusive(t *testing.T) {
 	ctx := context.Background()
 	backend := seal.NewMemoryBackend()
@@ -967,17 +968,21 @@ func TestNodeStoreMigration_StagingClaimIsExclusive(t *testing.T) {
 
 	race := &claimRaceJournal{StorageBarrier: source, dir: dir}
 	mig := &NodeStoreMigration{Source: source, Target: target, StoreDirs: []string{dir}, Logger: reencTestLogger(), journal: race}
-	if err := mig.Run(ctx, stagingTestOpts()); !errors.Is(err, errStagingCheckpoint) {
-		t.Fatalf("Run err = %v, want the checkpoint failure", err)
+	if err := mig.Run(ctx, stagingTestOpts()); !errors.Is(err, ErrMigrationForeignStaging) {
+		t.Fatalf("Run err = %v, want ErrMigrationForeignStaging", err)
 	}
 	if !race.raced {
 		t.Fatal("the ownership checkpoint never ran")
 	}
-	if race.planted {
-		t.Fatal("a racing process created the staging sibling after Run recorded it: the claim is not exclusive")
+	got, rerr := os.ReadFile(filepath.Join(race.root, "operator-file"))
+	if rerr != nil || string(got) != "keep me" {
+		t.Fatalf("the directory created at the recorded staging path first = %q, %v; want it untouched", got, rerr)
 	}
-	if _, err := os.Stat(dir + keyedSuffix); !os.IsNotExist(err) {
-		t.Fatalf("the migration's own claimed sibling must be rolled back, stat err = %v", err)
+	if err := RecoverInterruptedMigration(ctx, backend, "root-key", []string{dir}); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if got, rerr := os.ReadFile(filepath.Join(race.root, "operator-file")); rerr != nil || string(got) != "keep me" {
+		t.Fatalf("after recovery: %q, %v; want the foreign directory untouched", got, rerr)
 	}
 }
 

@@ -208,6 +208,13 @@ type MigrationJournal struct {
 	// any pre-existing sibling itself) keeps the old roll-back: every store
 	// directory's sibling is removed.
 	StagingOwned bool `json:"staging_owned,omitempty"`
+	// Staging maps each store directory Stores records to the per-attempt
+	// identity of its staging copy, recorded BEFORE the copy is created. The
+	// copy lives in a directory named after that identity, which holds an
+	// owner file naming it, so recovery verifies a staging copy is this
+	// migration's before it swaps or removes it. A store in Stores without
+	// an entry here names the fixed <dir>.keyed sibling of an older journal.
+	Staging map[string]string `json:"staging,omitempty"`
 	// StoreDirs lists the absolute store directories this migration stages
 	// with keyed siblings and swaps at commit. Recording them makes crash
 	// recovery scope-agnostic — a recoverer can roll the directory swaps
@@ -308,6 +315,13 @@ func (j *MigrationJournal) Committed() bool { return j.Phase.committed() }
 // Terminal reports whether the migration has reached an end state.
 func (j *MigrationJournal) Terminal() bool { return j.Phase.terminal() }
 
+// StagingOutstanding reports whether j is a failed migration's journal that
+// still records staging copies (StagingOwned with a nonempty Stores) its
+// rollback has not removed. A nil journal has none.
+func (j *MigrationJournal) StagingOutstanding() bool {
+	return j != nil && j.Phase == PhaseFailed && j.StagingOwned && len(j.Stores) > 0
+}
+
 // migrationJournalPath returns the storage key for the barrier's migration
 // journal (a sibling of the root key).
 func (b *StorageBarrier) migrationJournalPath() string {
@@ -383,6 +397,12 @@ func (b *StorageBarrier) beginMigrationJournal(ctx context.Context, opts Migrati
 	}
 	if existing != nil && !existing.Phase.terminal() {
 		return nil, ErrMigrationInProgress
+	}
+	if existing.StagingOutstanding() {
+		// A failed migration's staging copies that its rollback could not
+		// remove are recorded only in this journal: overwriting it would
+		// lose the record a later removal needs.
+		return nil, ErrMigrationStagingOutstanding
 	}
 	now := time.Now().UTC()
 	j := &MigrationJournal{

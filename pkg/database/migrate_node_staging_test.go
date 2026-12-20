@@ -174,6 +174,8 @@ type stagingLockJournal struct {
 	*seal.StorageBarrier
 	lockDir string
 	locked  bool
+	// lockedPath is the staging copy made unremovable.
+	lockedPath string
 }
 
 var errStagingCheckpoint = errors.New("injected checkpoint failure")
@@ -181,7 +183,8 @@ var errStagingCheckpoint = errors.New("injected checkpoint failure")
 func (f *stagingLockJournal) CheckpointMigration(ctx context.Context, j *seal.MigrationJournal) error {
 	if !f.locked && j.Stores[f.lockDir] {
 		f.locked = true
-		if err := os.Chmod(f.lockDir+keyedSuffix, 0o500); err != nil {
+		f.lockedPath = stagingDir(j, f.lockDir)
+		if err := os.Chmod(f.lockedPath, 0o500); err != nil {
 			return err
 		}
 		return errStagingCheckpoint
@@ -203,11 +206,16 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "pebble")
 	writeStore(t, dir, atrest.New(source), map[string]string{"a": "1"})
-	t.Cleanup(func() { _ = os.Chmod(dir+keyedSuffix, 0o700) })
+	lock := &stagingLockJournal{StorageBarrier: source, lockDir: dir}
+	t.Cleanup(func() {
+		if lock.lockedPath != "" {
+			_ = os.Chmod(lock.lockedPath, 0o700)
+		}
+	})
 
 	mig := &NodeStoreMigration{
 		Source: source, Target: target, StoreDirs: []string{dir}, Logger: reencTestLogger(),
-		journal: &stagingLockJournal{StorageBarrier: source, lockDir: dir},
+		journal: lock,
 	}
 	err := mig.Run(ctx, stagingTestOpts())
 	if !errors.Is(err, errStagingCheckpoint) {
@@ -220,7 +228,40 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 	if !errors.As(err, &dirErr) || dirErr.Dir != dir {
 		t.Fatalf("Run err = %v, want *MigrateStoreDirError naming %s", err, dir)
 	}
-	if _, serr := os.Stat(dir + keyedSuffix); serr != nil {
+	if _, serr := os.Stat(lock.lockedPath); serr != nil {
 		t.Fatalf("unremovable staging copy should remain, stat err = %v", serr)
+	}
+	recorded := func(when string) {
+		t.Helper()
+		jj, jerr := seal.LoadMigrationJournalFrom(ctx, backend, "root-key")
+		if jerr != nil || jj == nil || !jj.StagingOutstanding() {
+			t.Fatalf("%s: journal = %+v, %v; want the failed journal recording the copy", when, jj, jerr)
+		}
+		if _, ok := jj.Stores[dir]; !ok || jj.Staging[dir] == "" {
+			t.Fatalf("%s: journal records %v / %v, want %s and its staging identity", when, jj.Stores, jj.Staging, dir)
+		}
+	}
+	recorded("after the failed rollback")
+
+	// A second Run before any reboot keeps the record and refuses while the
+	// copy still cannot be removed: BeginMigration never overwrites it.
+	err = mig.Run(ctx, stagingTestOpts())
+	if !errors.Is(err, seal.ErrMigrationStagingOutstanding) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("second Run err = %v, want ErrMigrationStagingOutstanding with the removal error", err)
+	}
+	recorded("after the refused second Run")
+	if _, serr := os.Stat(lock.lockedPath); serr != nil {
+		t.Fatalf("staging copy must remain after the refused retry, stat err = %v", serr)
+	}
+
+	// Once the copy can be removed, the next Run removes it, then migrates.
+	if cerr := os.Chmod(lock.lockedPath, 0o700); cerr != nil {
+		t.Fatalf("unlock: %v", cerr)
+	}
+	if err := mig.Run(ctx, stagingTestOpts()); err != nil {
+		t.Fatalf("third Run: %v", err)
+	}
+	if _, serr := os.Stat(filepath.Dir(lock.lockedPath)); !errors.Is(serr, fs.ErrNotExist) {
+		t.Fatalf("the failed attempt's staging directory must be removed, stat err = %v", serr)
 	}
 }
