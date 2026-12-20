@@ -11,6 +11,7 @@ package seal
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -45,7 +46,8 @@ func TestSoftwareVolumeKeyProvider_NoEncryptionBarrierNamesThePool(t *testing.T)
 		t.Fatal(err)
 	}
 	rec := &recorder{}
-	vl := NewVolumeLifecycle(b, "node-1", nil)
+	logs := &levelCapture{}
+	vl := NewVolumeLifecycle(b, "node-1", slog.New(logs))
 	if err := vl.Track("fast", &fakeLockable{name: "fast", rec: rec}); err != nil {
 		t.Fatalf("Track: %v", err)
 	}
@@ -57,12 +59,21 @@ func TestSoftwareVolumeKeyProvider_NoEncryptionBarrierNamesThePool(t *testing.T)
 	}
 	denied := false
 	for _, e := range audit.Events() {
-		if e.Action == "volume_unlock" && e.Outcome == "deny" && e.Details["pool"] == "fast" {
+		if e.Action == "volume_unlock" && e.Outcome == "deny" && e.Details["pool"] == "fast" && e.Details["reason"] == "no_root_key" {
 			denied = true
 		}
 	}
 	if !denied {
-		t.Fatal("expected an audited deny for the Lockable pool on the none barrier")
+		t.Fatal("expected an audited deny with reason no_root_key for the Lockable pool on the none barrier")
+	}
+	warned := false
+	for _, msg := range logs.errorRecords() {
+		if strings.Contains(msg, "seal strategy none") && strings.Contains(msg, "earlier release") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("no error-level upgrade warning for the locked pool; error records: %q", logs.errorRecords())
 	}
 	if err := vl.unlockOne(ctx, "fast"); !errors.As(err, &noKey) {
 		t.Fatalf("unlockOne() = %v, want it to wrap *VolumeKeyNoRootKeyError", err)

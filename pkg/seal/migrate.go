@@ -16,8 +16,11 @@ package seal
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -604,7 +607,7 @@ func (b *StorageBarrier) ReopenKeyed(ctx context.Context, strategy SealingStrate
 		return nil, err
 	}
 	if !b.rootKeyAdopted.Load() {
-		nb.reopenedFrom = b
+		nb.reopenedFrom = b.id
 	}
 	if strategy.ID() == StrategyShamir {
 		if shamirStrat, ok := strategy.(*ShamirStrategy); ok {
@@ -691,6 +694,16 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 	defer releaseRecovery()
 	b.rootKeyRewrap.Lock()
 	defer b.rootKeyRewrap.Unlock()
+	// One barrier adopts one target. Once it has adopted a key, the barrier
+	// serving the migration is a reopen over that key; adopting any other
+	// target here would write a superseded root key back over it. Adopting
+	// the same target again (a retry after a later step failed) rewrites the
+	// key already in force.
+	if b.rootKeyAdopted.Load() && b.adoptedTarget.Load() != target.id {
+		emitAudit(b.config.AuditLogger, "enable_encryption", "barrier", b.config.RootKeyPath,
+			"deny", map[string]string{"error": ErrRootKeyAdopted.Error(), "to": string(targetStrategy)})
+		return ErrRootKeyAdopted
+	}
 	keepRecovery := b.rootKeyUnchangedBy(target)
 
 	sealed := target.barrier.SealedRootKeyData()
@@ -727,14 +740,16 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 
 	// The recovery keys wrap the root key this commit replaces: a recovery
 	// quorum would rebuild a key that opens nothing (for a no-encryption
-	// source, a random key no barrier ever held). They go before the commit,
-	// so a failure or crash from here on leaves at worst a source barrier
-	// without recovery keys (and HasRecoveryKeys false, so they are generated
-	// again), never a migrated barrier whose recovery holders believe they
-	// hold a working quorum. A target that carries the source's own root key
-	// leaves them in place: they still open it.
+	// source, a random key no barrier ever held). They are deleted only once
+	// the commit below is durable, so a migration that fails before it
+	// leaves the source, still on its old key, with its recovery quorum. A
+	// pending-deletion marker written first covers the window between the
+	// commit and the delete: from the commit on, it makes the recovery keys
+	// unusable, and the next unseal or recovery-key read deletes them (see
+	// settleRecoveryDeletionLocked). A target that carries the source's own
+	// root key leaves them in place: they still open it.
 	if !keepRecovery {
-		if err := b.deleteRecoveryKeysForAdoption(ctx, sourceStrategy, targetStrategy); err != nil {
+		if err := b.markRecoveryDeletionPending(ctx, sourceStrategy, targetStrategy); err != nil {
 			return err
 		}
 	}
@@ -745,6 +760,12 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 	// Shamir target it must only ever be observed alongside an already-durable
 	// wrapped blob.
 	if err := b.base.Put(ctx, b.config.RootKeyPath, blob); err != nil {
+		if !keepRecovery {
+			// The canonical blob still names the source's key, so the
+			// marker already reads as "not committed"; removing it is tidy,
+			// not needed, and a failure to is left for the next settle.
+			_ = b.base.Delete(ctx, b.recoveryDeletionPendingPath())
+		}
 		return err
 	}
 	if hook := b.rootKeyWritten; hook != nil {
@@ -753,7 +774,17 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 	// The canonical blob now names the target's key: from here on no write
 	// of this barrier's live state may reach disk. Set while rootKeyRewrap
 	// is held, so no persist lands between the write and this.
+	b.adoptedTarget.Store(target.id)
 	b.rootKeyAdopted.Store(true)
+
+	if !keepRecovery {
+		// The commit is durable; the marker keeps the stale recovery keys
+		// unusable if this delete fails, and the next settle retries it.
+		if err := b.settleRecoveryDeletionLocked(ctx); err != nil {
+			b.logger.Warn("encryption migration committed but could not delete the stale recovery keys yet; they stay unusable and the next unseal deletes them",
+				"path", b.config.RootKeyPath, "error", err.Error())
+		}
+	}
 
 	if targetStrategy == StrategyShamir {
 		if shamirStrategy := target.ShamirStrategy(); shamirStrategy != nil {
@@ -786,7 +817,7 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 // above all, holds a freshly generated key. It reads no key material: the
 // adoption may run inside a persister that holds b's barrier lock.
 func (b *StorageBarrier) rootKeyUnchangedBy(target *StorageBarrier) bool {
-	return target.reopenedFrom == b && !b.rootKeyAdopted.Load()
+	return target.reopenedFrom != 0 && target.reopenedFrom == b.id && !b.rootKeyAdopted.Load()
 }
 
 // deleteRecoveryKeysForAdoption deletes b's recovery keys during an
@@ -811,6 +842,127 @@ func (b *StorageBarrier) deleteRecoveryKeysForAdoption(ctx context.Context, from
 	emitAudit(b.config.AuditLogger, "recovery_keys_deleted", "barrier", b.config.RootKeyPath,
 		"allow", map[string]string{"from": string(from), "to": string(to), "reason": "root key replaced by encryption migration"})
 	return nil
+}
+
+// recoveryDeletionPendingSuffix is the sibling suffix of the marker an
+// adoption writes before it commits a new root key over recovery keys that
+// wrap the old one (see markRecoveryDeletionPending).
+const recoveryDeletionPendingSuffix = ".recovery.delete-pending"
+
+// recoveryDeletionPending is the marker's content. Before is the SHA-256 of
+// the canonical root-key blob the adoption replaces: while the canonical
+// blob still hashes to it the commit has not happened and the recovery keys
+// still open the key in force; any other canonical blob (the committed one,
+// or one a later rotation wrote over it) means they wrap a replaced key.
+type recoveryDeletionPending struct {
+	Before string     `json:"before"`
+	From   StrategyID `json:"from"`
+	To     StrategyID `json:"to"`
+}
+
+func (b *StorageBarrier) recoveryDeletionPendingPath() string {
+	return b.config.RootKeyPath + recoveryDeletionPendingSuffix
+}
+
+// canonicalRootKeyDigest returns the hex SHA-256 of the canonical root-key
+// blob, or "" when there is none.
+func (b *StorageBarrier) canonicalRootKeyDigest(ctx context.Context) (string, error) {
+	blob, err := b.base.Get(ctx, b.config.RootKeyPath)
+	if err != nil {
+		if isSecretNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read the canonical root-key blob %q: %w", b.config.RootKeyPath, err)
+	}
+	sum := sha256.Sum256(blob)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// markRecoveryDeletionPending durably records, before an adoption commits,
+// that b's recovery keys are to be deleted once the canonical blob changes.
+func (b *StorageBarrier) markRecoveryDeletionPending(ctx context.Context, from, to StrategyID) error {
+	before, err := b.canonicalRootKeyDigest(ctx)
+	if err != nil {
+		return err
+	}
+	marker, err := json.Marshal(recoveryDeletionPending{Before: before, From: from, To: to})
+	if err != nil {
+		return err
+	}
+	if err := b.base.Put(ctx, b.recoveryDeletionPendingPath(), marker); err != nil {
+		return fmt.Errorf("write the recovery-key deletion marker %q: %w", b.recoveryDeletionPendingPath(), err)
+	}
+	return nil
+}
+
+// pendingRecoveryDeletion reads the marker. It returns nil when there is
+// none, and stale when the recovery keys wrap a replaced root key: the
+// canonical blob no longer hashes to the marker's Before, or the marker
+// cannot be decoded (fail closed: the keys are treated as replaced).
+func (b *StorageBarrier) pendingRecoveryDeletion(ctx context.Context) (marker *recoveryDeletionPending, stale bool, err error) {
+	path := b.recoveryDeletionPendingPath()
+	exists, err := b.base.Exists(ctx, path)
+	if err != nil {
+		return nil, false, fmt.Errorf("check the recovery-key deletion marker %q: %w", path, err)
+	}
+	if !exists {
+		return nil, false, nil
+	}
+	raw, err := b.base.Get(ctx, path)
+	if err != nil {
+		if isSecretNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read the recovery-key deletion marker %q: %w", path, err)
+	}
+	marker = &recoveryDeletionPending{}
+	if jerr := json.Unmarshal(raw, marker); jerr != nil {
+		return marker, true, nil
+	}
+	current, err := b.canonicalRootKeyDigest(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return marker, marker.Before == "" || current != marker.Before, nil
+}
+
+// settleRecoveryDeletionLocked resolves a pending-deletion marker: it
+// deletes the recovery keys when they wrap a replaced root key, then the
+// marker. The caller holds rootKeyRewrap, so no adoption is mid-commit.
+func (b *StorageBarrier) settleRecoveryDeletionLocked(ctx context.Context) error {
+	marker, stale, err := b.pendingRecoveryDeletion(ctx)
+	if err != nil || marker == nil {
+		return err
+	}
+	if stale {
+		if err := b.deleteRecoveryKeysForAdoption(ctx, marker.From, marker.To); err != nil {
+			return fmt.Errorf("delete the recovery keys a committed migration replaced: %w", err)
+		}
+	}
+	if err := b.base.Delete(ctx, b.recoveryDeletionPendingPath()); err != nil && !isSecretNotFound(err) {
+		return fmt.Errorf("delete the recovery-key deletion marker %q: %w", b.recoveryDeletionPendingPath(), err)
+	}
+	return nil
+}
+
+// recoveryKeysReplaced reports whether a pending-deletion marker says b's
+// recovery keys wrap a replaced root key, so they must be treated as absent.
+// It settles the marker when rootKeyRewrap is free; when it is held (an
+// adoption, unseal or root-key rewrite is running) the answer alone is
+// returned and a later settle deletes them.
+func (b *StorageBarrier) recoveryKeysReplaced(ctx context.Context) (bool, error) {
+	marker, stale, err := b.pendingRecoveryDeletion(ctx)
+	if err != nil || marker == nil || !stale {
+		return false, err
+	}
+	if b.rootKeyRewrap.TryLock() {
+		defer b.rootKeyRewrap.Unlock()
+		if err := b.settleRecoveryDeletionLocked(ctx); err != nil {
+			b.logger.Warn("could not delete recovery keys a committed migration replaced; they stay unusable",
+				"path", b.config.RootKeyPath, "error", err.Error())
+		}
+	}
+	return true, nil
 }
 
 // shamirConfigFor returns a threshold-of-total Shamir configuration that keeps

@@ -250,11 +250,29 @@ type StorageBarrier struct {
 	// rootKeyRewrap.
 	rootKeyAdopted *atomic.Bool
 
-	// reopenedFrom is the barrier whose canonical root-key blob ReopenKeyed
-	// opened this one over, before that barrier adopted another key: this
-	// barrier holds that barrier's own root key. Set before the barrier is
-	// returned and never changed; nil for every other barrier.
-	reopenedFrom *StorageBarrier
+	// id identifies this barrier within the process (see barrierIDs). Set
+	// before the barrier is returned and never changed; never zero.
+	id uint64
+
+	// reopenedFrom is the id of the barrier whose canonical root-key blob
+	// ReopenKeyed opened this one over, before that barrier adopted another
+	// key: this barrier holds that barrier's own root key. An id rather than
+	// a pointer, so a reopened barrier does not keep its source alive. Set
+	// before the barrier is returned and never changed; zero for every other
+	// barrier.
+	reopenedFrom uint64
+
+	// adoptedTarget is the id of the migration target whose root key
+	// AdoptMigratedRootKey wrote over this barrier's; zero before any
+	// adoption. Written only while rootKeyRewrap is held. A later adoption
+	// of any other target is refused with ErrRootKeyAdopted: it would put a
+	// superseded key back over the barrier that now serves the migrated one.
+	adoptedTarget atomic.Uint64
+
+	// recoverySlotHeld, when set, runs in GenerateRecoveryKeys once it holds
+	// the recovery domain's redistribution slot, before it writes the
+	// recovery keys. A test seam only: nil in production.
+	recoverySlotHeld func()
 
 	// rootKeyPersisting, when it points at a non-nil func, runs as the state
 	// persister is entered, before it takes rootKeyRewrap. A test seam only:
@@ -292,6 +310,10 @@ type StorageBarrier struct {
 //
 // The EpochBarrier is configured with the deployment ID from the BarrierConfig.
 // If DeploymentID is 0, the default epoch barrier config is used.
+// barrierIDs numbers the barriers NewStorageBarrier makes in this process
+// (StorageBarrier.id); the first is 1, so zero means "no barrier".
+var barrierIDs atomic.Uint64
+
 func NewStorageBarrier(
 	logger *slog.Logger,
 	base StorageBackend,
@@ -385,6 +407,7 @@ func NewStorageBarrier(
 	}
 
 	b := &StorageBarrier{
+		id:                barrierIDs.Add(1),
 		logger:            logger,
 		base:              base,
 		barrier:           epochBarrier,
@@ -606,6 +629,15 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	var sealed SealedRootKey
 	if err := json.Unmarshal(blob, &sealed); err != nil {
 		return ErrCorruptRootKey
+	}
+
+	// A migration that committed a new root key and stopped before it
+	// deleted the recovery keys it replaced left a marker; resolve it before
+	// this unseal's persist can rewrite the canonical blob. A failure leaves
+	// the keys unusable (recoveryKeysReplaced) and does not stop the unseal.
+	if serr := b.settleRecoveryDeletionLocked(ctx); serr != nil {
+		b.logger.Warn("could not settle a pending recovery-key deletion; the replaced recovery keys stay unusable",
+			"path", b.config.RootKeyPath, "error", serr.Error())
 	}
 
 	strategy := chosen

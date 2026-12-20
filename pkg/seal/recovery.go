@@ -93,6 +93,30 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 	if b.rootKeyAdopted.Load() {
 		return nil, ErrRootKeyAdopted
 	}
+	if hook := b.recoverySlotHeld; hook != nil {
+		hook()
+	}
+	// A pending deletion of recovery keys a committed migration replaced
+	// must be settled first: left in place, it would delete the keys made
+	// here. Settling needs rootKeyRewrap; it is only tried, never waited
+	// for, since a holder of it may be waiting for the EpochBarrier lock
+	// that a persister adopting into this slot holds. While it is busy and
+	// a marker is pending, the generation is refused as retryable.
+	if b.rootKeyRewrap.TryLock() {
+		serr := b.settleRecoveryDeletionLocked(ctx)
+		b.rootKeyRewrap.Unlock()
+		if serr != nil {
+			return nil, serr
+		}
+	} else {
+		marker, _, perr := b.pendingRecoveryDeletion(ctx)
+		if perr != nil {
+			return nil, perr
+		}
+		if marker != nil {
+			return nil, ErrRootKeyWriteInProgress
+		}
+	}
 	exists, err := b.base.Exists(ctx, b.wrappedKeyPath(DomainRecovery))
 	if err != nil {
 		return nil, err
@@ -282,6 +306,10 @@ func (b *StorageBarrier) DeleteRecoveryKeys(ctx context.Context) error {
 
 // HasRecoveryKeys reports whether a recovery-key domain exists.
 func (b *StorageBarrier) HasRecoveryKeys(ctx context.Context) (bool, error) {
+	replaced, err := b.recoveryKeysReplaced(ctx)
+	if err != nil || replaced {
+		return false, err
+	}
 	return b.base.Exists(ctx, b.wrappedKeyPath(DomainRecovery))
 }
 

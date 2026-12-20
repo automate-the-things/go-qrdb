@@ -40,12 +40,13 @@ func TestGenerateRecoveryKeys_RefusedAfterAdoption(t *testing.T) {
 	}
 }
 
-// TestAdoptMigratedRootKey_EarlierReopenAfterAnotherAdoptionDeletesRecoveryKeys
-// drives the stale-reopen sequence: a target reopened over the source holds
-// the source's key K1; the source then adopts a minted key K2 and recovery
-// keys are generated over K2; adopting the early reopen puts K1 back. The
-// recovery keys wrap K2 and open nothing, so they are deleted, not kept.
-func TestAdoptMigratedRootKey_EarlierReopenAfterAnotherAdoptionDeletesRecoveryKeys(t *testing.T) {
+// TestAdoptMigratedRootKey_EarlierReopenAfterAnotherAdoptionIsRefused drives
+// the stale-reopen sequence: a target reopened over the source holds the
+// source's key K1; the source then adopts a minted key K2 and recovery keys
+// are generated over K2 by the barrier now serving it. Adopting the early
+// reopen would put K1 back over that barrier: it is refused, and the
+// recovery keys over K2 stay.
+func TestAdoptMigratedRootKey_EarlierReopenAfterAnotherAdoptionIsRefused(t *testing.T) {
 	ctx := context.Background()
 	src, creds, _ := newUnsealedTestBarrier(t)
 	if err := src.Unseal(ctx, creds); err != nil {
@@ -81,11 +82,11 @@ func TestAdoptMigratedRootKey_EarlierReopenAfterAnotherAdoptionDeletesRecoveryKe
 	if src.rootKeyUnchangedBy(early) {
 		t.Fatal("a reopen made before an adoption still counts as the source's own key after it")
 	}
-	if err := src.AdoptMigratedRootKey(ctx, early); err != nil {
-		t.Fatalf("AdoptMigratedRootKey(early reopen): %v", err)
+	if err := src.AdoptMigratedRootKey(ctx, early); !errors.Is(err, ErrRootKeyAdopted) {
+		t.Fatalf("AdoptMigratedRootKey(early reopen) = %v, want ErrRootKeyAdopted", err)
 	}
-	if has, err := src.HasRecoveryKeys(ctx); err != nil || has {
-		t.Fatalf("HasRecoveryKeys after adopting the early reopen = %v, %v; want false", has, err)
+	if has, err := migrated.HasRecoveryKeys(ctx); err != nil || !has {
+		t.Fatalf("HasRecoveryKeys over the migrated key after the refused adoption = %v, %v; want true", has, err)
 	}
 }
 
