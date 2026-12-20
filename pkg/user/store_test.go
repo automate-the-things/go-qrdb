@@ -91,6 +91,10 @@ type memKVStore struct {
 	afterPutIfAbsent func(key string, stored bool)
 }
 
+// HasGuardedBatch reports the guarded batch PutAllIfAllUnchanged applies
+// under the store's lock, as a production store reports its own.
+func (m *memKVStore) HasGuardedBatch() bool { return true }
+
 func newMemKVStore() *memKVStore {
 	return &memKVStore{}
 }

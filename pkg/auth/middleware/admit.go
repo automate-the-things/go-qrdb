@@ -16,6 +16,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -137,17 +138,22 @@ func (m *AuthMiddleware) Admit(ctx context.Context, call Call) error {
 // rule that names its method, when one does, and then under the call's
 // policy. An empty policy, like an unwired limiter, admits: such a method
 // throttles itself. A refusal is audited, as CheckLoginRateLimit audits one.
-// A source whose IPv6 zone cannot be resolved (*ZoneLookupError) is refused
-// before any bucket is charged.
+// A source whose IPv6 zone cannot be resolved (*zoneLookupError, classified
+// AuthFailureUnavailable) is refused before any bucket is charged, and the
+// refusal is audited under the source as reported.
 func (m *AuthMiddleware) admitPublic(ctx context.Context, call Call) error {
 	if !m.throttlesPublic(call) {
 		return nil
 	}
+	tenant := tenantid.Normalize("")
 	source, err := m.zones.publicSourceKey(call.Source)
 	if err != nil {
+		identity := &auth.Identity{Subject: call.Source, TenantID: tenant}
+		if auditErr := m.auditDecision(ctx, identity, call.Permission, err); auditErr != nil {
+			return auditErr
+		}
 		return err
 	}
-	tenant := tenantid.Normalize("")
 	if err := m.checkMethodRateLimit(tenant, source, call.Method, call.Permission); err != nil {
 		identity := &auth.Identity{Subject: source, TenantID: tenant}
 		if auditErr := m.auditDecision(ctx, identity, call.Permission, err); auditErr != nil {
@@ -183,24 +189,32 @@ func (m *AuthMiddleware) throttlesPublic(call Call) bool {
 	return false
 }
 
-// ZoneLookupError is Admit's refusal of a public call whose source's IPv6 zone
-// names an interface this host's interface table could not be read for, and
-// whose index Admit has not learned before. Keying the call by the name would
-// give a peer known by its index a second, full bucket, so the call is
-// refused before any bucket is charged instead.
-type ZoneLookupError struct {
-	// Zone is the zone name that could not be resolved.
-	Zone string
-	// Err is the failure reading the interface table.
-	Err error
+// zoneLookupError is Admit's refusal of a public call whose source's IPv6
+// zone names an interface whose index cannot be established: the interface
+// table could not be read, or it holds no interface of that name, and Admit
+// has not learned the name's index before. Keying the call by the name would
+// give a peer known by its index a second, full bucket (a removed interface
+// and a name that never existed look alike in a current table), so the call
+// is refused before any bucket is charged instead. It is private: its
+// refusal is classified AuthFailureUnavailable, which every transport maps.
+type zoneLookupError struct {
+	// zone is the zone name that could not be resolved.
+	zone string
+	// err is the failure reading the interface table, or
+	// errZoneNoInterface.
+	err error
 }
 
-func (e *ZoneLookupError) Error() string {
-	return "auth/middleware: IPv6 zone " + strconv.Quote(e.Zone) + " of a public call's source cannot be resolved: " + e.Err.Error()
+// errZoneNoInterface is a zoneLookupError's cause when the interface table
+// was read and holds no interface of the zone's name.
+var errZoneNoInterface = errors.New("no interface of that name")
+
+func (e *zoneLookupError) Error() string {
+	return "auth/middleware: IPv6 zone " + strconv.Quote(e.zone) + " of a public call's source cannot be resolved: " + e.err.Error()
 }
 
 // Unwrap returns the failure reading the interface table.
-func (e *ZoneLookupError) Unwrap() error { return e.Err }
+func (e *zoneLookupError) Unwrap() error { return e.err }
 
 // zoneTable turns the IPv6 zone of a public call's source into its one
 // spelling, and remembers the interface index it found for each name. Its
@@ -209,10 +223,23 @@ type zoneTable struct {
 	// interfaces lists this host's network interfaces. Nil reads as
 	// net.Interfaces; a test replaces it to make the lookup fail.
 	interfaces func() ([]net.Interface, error)
-	// learned maps an interface name to the decimal index it was last found
-	// with. It holds one entry per interface name a caller's zone has named
-	// that this host has had.
-	learned sync.Map
+
+	// mu guards snapshots and learned.
+	mu sync.Mutex
+	// snapshots numbers the reads of the interface table in the order
+	// they start.
+	snapshots uint64
+	// learned maps an interface name to the decimal index it was found
+	// with by the latest-started read that found it. It holds one entry per
+	// interface name a caller's zone has named that this host has had.
+	learned map[string]learnedZone
+}
+
+// learnedZone is an interface index learned for a name, and the number of
+// the read of the interface table that found it.
+type learnedZone struct {
+	index    string
+	snapshot uint64
 }
 
 // publicSourceKey is the bucket subject of a public call from source: the
@@ -251,11 +278,15 @@ func (z *zoneTable) publicSourceKey(source string) (string, error) {
 
 // canonicalZone is the one spelling of an IPv6 zone: a numeric zone is the
 // interface index in decimal; a named zone is the index of the interface of
-// that name, which is learned; a name no interface has is the index last
-// learned for it, or, never learned, the name as written. When the interface
-// table cannot be read, a name is the index last learned for it, and a name
-// never learned is a *ZoneLookupError: the name is never a second key for a
-// link already keyed by its index.
+// that name, which is learned. A name the interface table does not yield
+// (the table cannot be read, or the interface is gone) is the index last
+// learned for it, and a name never learned is a *zoneLookupError: the name is
+// never a second key for a link keyed by its index.
+//
+// Reads of the table are numbered as they start, and a learned index is
+// replaced only by a read started later than the one that found it, so a
+// delayed read from before an interface was recreated under its name never
+// overwrites the index a newer read found.
 func (z *zoneTable) canonicalZone(zone string) (string, error) {
 	if index, err := strconv.ParseUint(zone, 10, 32); err == nil {
 		return strconv.FormatUint(index, 10), nil
@@ -264,23 +295,36 @@ func (z *zoneTable) canonicalZone(zone string) (string, error) {
 	if list == nil {
 		list = net.Interfaces
 	}
+	z.mu.Lock()
+	z.snapshots++
+	snapshot := z.snapshots
+	z.mu.Unlock()
+
 	ifaces, err := list()
+
+	z.mu.Lock()
+	defer z.mu.Unlock()
 	if err == nil {
 		for _, ifi := range ifaces {
-			if ifi.Name == zone {
-				index := strconv.Itoa(ifi.Index)
-				z.learned.Store(zone, index)
-				return index, nil
+			if ifi.Name != zone {
+				continue
 			}
-		}
-	}
-	if learned, ok := z.learned.Load(zone); ok {
-		if index, ok := learned.(string); ok {
+			if prev, ok := z.learned[zone]; ok && prev.snapshot > snapshot {
+				return prev.index, nil
+			}
+			index := strconv.Itoa(ifi.Index)
+			if z.learned == nil {
+				z.learned = make(map[string]learnedZone)
+			}
+			z.learned[zone] = learnedZone{index: index, snapshot: snapshot}
 			return index, nil
 		}
 	}
-	if err != nil {
-		return "", &ZoneLookupError{Zone: zone, Err: err}
+	if prev, ok := z.learned[zone]; ok {
+		return prev.index, nil
 	}
-	return zone, nil
+	if err == nil {
+		err = errZoneNoInterface
+	}
+	return "", &zoneLookupError{zone: zone, err: err}
 }
