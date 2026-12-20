@@ -58,6 +58,12 @@ func TestStoragePebbleIndex_NumericExactness(t *testing.T) {
 	indextest.NumericExactness(t, newStoragePebbleIndex)
 }
 
+// TestStoragePebbleIndex_TextKeyOrder runs the text value-order contract
+// against StoragePebbleIndex.
+func TestStoragePebbleIndex_TextKeyOrder(t *testing.T) {
+	indextest.TextKeyOrder(t, newStoragePebbleIndex)
+}
+
 // TestCaseInsensitiveStringIndex_Scan_UnboundedUpper_Unaffected: a
 // case-insensitive index normalizes to lowercase on Put; scan bounds are
 // normalized the same way. Mixed-case input plus a nil upper bound
