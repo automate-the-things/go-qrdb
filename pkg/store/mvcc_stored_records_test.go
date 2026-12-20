@@ -20,10 +20,16 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
 func selectsPrefix(prefix string) func([]byte) bool {
@@ -110,4 +116,118 @@ func TestMVCCStateMachine_StoredRecordsHonourContextAndOpen(t *testing.T) {
 	if err := closed.ImportStoredRecords(context.Background(), nil); !errors.As(err, &notOpen) {
 		t.Fatalf("ImportStoredRecords on an unopened engine = %v; want NotOpenError", err)
 	}
+}
+
+
+// requireNotImported fails t unless key reads as absent from s.
+func requireNotImported(t *testing.T, s *MVCCStateMachine, key []byte) {
+	t.Helper()
+	var knf *mvcc.KeyNotFoundError
+	if _, err := s.Lookup(context.Background(), service.MVCCGetQuery{Key: key}); !errors.As(err, &knf) {
+		t.Fatalf("Lookup %q after a refused import = %v; want KeyNotFoundError", key, err)
+	}
+}
+
+// TestMVCCStateMachine_ImportStoredRecordsRefusesMalformedRecords: a record
+// whose stored value does not decode is refused with a WriteError, and the
+// import's batch is not committed, so the records before it are absent too.
+func TestMVCCStateMachine_ImportStoredRecordsRefusesMalformedRecords(t *testing.T) {
+	ctx := context.Background()
+	src := newTestMVCCStateMachine(t)
+	applyMVCCEntries(t, src, []sm.Entry{mvccPutEntry(1, []byte("db1/good"), []byte("v1"), 0)})
+	good, err := src.StoredRecords(ctx, selectsPrefix("db1/"))
+	if err != nil || len(good) == 0 {
+		t.Fatalf("StoredRecords = %d, %v; want the source's records", len(good), err)
+	}
+	cases := []struct {
+		name string
+		bad  StoredRecord
+	}{
+		{"meta value", StoredRecord{Key: mvcc.EncodeMetaKey([]byte("db1/bad")), Value: []byte{0xff}}},
+		{"revision index value", StoredRecord{Key: mvcc.EncodeRevIndexKey(7, []byte("db1/bad")), Value: []byte{0xff}}},
+		{"compaction floor value", StoredRecord{Key: mvcc.CompactionFloorKey([]byte("db1/")), Value: []byte{0x01}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := newTestMVCCStateMachine(t)
+			recs := append(append([]StoredRecord(nil), good...), tc.bad)
+			var we *WriteError
+			if err := dst.ImportStoredRecords(ctx, recs); !errors.As(err, &we) {
+				t.Fatalf("ImportStoredRecords with a malformed %s = %v; want WriteError", tc.name, err)
+			}
+			requireNotImported(t, dst, []byte("db1/good"))
+		})
+	}
+}
+
+// TestMVCCStateMachine_ImportStoredRecordsRefusesARawOwnerRecordOfACarriedLease:
+// an ownership record of a lease the import carries, stored raw rather
+// than in a data, meta or revision-index form, has no name to rename to,
+// so the import is refused and writes nothing.
+func TestMVCCStateMachine_ImportStoredRecordsRefusesARawOwnerRecordOfACarriedLease(t *testing.T) {
+	ctx := context.Background()
+	src, _ := newTestMVCCWithLessor(t)
+	res := applyMVCCEntries(t, src, []sm.Entry{{Index: 1, Cmd: mustEncode(protocol.EncodeLeaseGrant(300))}})
+	id := int64(res[0].Value)
+	applyMVCCEntries(t, src, []sm.Entry{mvccPutEntry(2, []byte("db1/a"), []byte("v1"), 0)})
+	recs, err := src.StoredRecords(ctx, func(stored []byte) bool {
+		return lease.IsTableKey(stored) || selectsPrefix("db1/")(stored)
+	})
+	if err != nil {
+		t.Fatalf("StoredRecords: %v", err)
+	}
+	recs = append(recs, StoredRecord{Key: service.LeaseOwnerKey(testOwnerNS, id), Value: []byte("owner")})
+
+	dst, _ := newTestMVCCWithLessor(t)
+	var we *WriteError
+	if err := dst.ImportStoredRecords(ctx, recs); !errors.As(err, &we) {
+		t.Fatalf("ImportStoredRecords with a raw ownership record = %v; want WriteError", err)
+	}
+	requireNotImported(t, dst, []byte("db1/a"))
+}
+
+// TestMVCCStateMachine_ImportStoredRecordsRefusedWhileSealed: with the
+// barrier's gate closed the import is refused before it writes anything.
+func TestMVCCStateMachine_ImportStoredRecordsRefusedWhileSealed(t *testing.T) {
+	ctx := context.Background()
+	src := newTestMVCCStateMachine(t)
+	applyMVCCEntries(t, src, []sm.Entry{mvccPutEntry(1, []byte("db1/a"), []byte("v1"), 0)})
+	recs, err := src.StoredRecords(ctx, selectsPrefix("db1/"))
+	if err != nil {
+		t.Fatalf("StoredRecords: %v", err)
+	}
+
+	var gate quiesce.Gate
+	dst := NewMVCCStateMachine(&pebble.Options{FS: &heldWALFS{FS: vfs.NewMem(), gate: &gate}})
+	if _, err := dst.Open(ctx, "sm", nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = dst.Close(context.Background()) }()
+	gate.Close()
+	err = dst.ImportStoredRecords(ctx, recs)
+	gate.Reopen()
+	var sealed *pebbleStorage.SealedError
+	if !errors.As(err, &sealed) {
+		t.Fatalf("ImportStoredRecords with the gate closed = %v; want a *SealedError", err)
+	}
+	requireNotImported(t, dst, []byte("db1/a"))
+}
+
+// TestStoredRecordsPin_RecordsHonoursContext: a pin taken under a live
+// context still refuses to read under a cancelled one, and Close may be
+// called again.
+func TestStoredRecordsPin_RecordsHonoursContext(t *testing.T) {
+	s := newTestMVCCStateMachine(t)
+	applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(1, []byte("db1/a"), []byte("v1"), 0)})
+	pin, err := s.PinStoredRecords(context.Background())
+	if err != nil {
+		t.Fatalf("PinStoredRecords: %v", err)
+	}
+	defer pin.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if recs, err := pin.Records(ctx, selectsPrefix("")); !errors.Is(err, context.Canceled) || recs != nil {
+		t.Fatalf("Records under a cancelled context = %d records, %v; want none and context.Canceled", len(recs), err)
+	}
+	pin.Close()
 }
