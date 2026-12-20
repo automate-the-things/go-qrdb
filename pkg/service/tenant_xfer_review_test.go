@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -325,5 +326,53 @@ func TestTenantTransferStore_SnapshotCarriesReplicasAndSQLSettings(t *testing.T)
 	got := db.Config()
 	if got.Replicas != 3 || got.SQL == nil || got.SQL.Concurrency != database.ConcurrencyPessimistic {
 		t.Fatalf("restored config Replicas=%d SQL=%+v, want 3 and pessimistic", got.Replicas, got.SQL)
+	}
+}
+
+// followerLeaseViews serves the fake views with a lease service that
+// answers TimeToLive as a follower does: the lease exists, its remaining TTL
+// is the leader's to give.
+type followerLeaseViews struct{ *fakeDatabaseViews }
+
+func (v followerLeaseViews) LeaseService(string, string) (LeaseServicer, error) {
+	return followerLeases{fakeLeases{views: v.fakeDatabaseViews}}, nil
+}
+
+type followerLeases struct{ fakeLeases }
+
+func (l followerLeases) TimeToLive(ctx context.Context, id int64) (*lease.Lease, error) {
+	held, err := l.fakeLeases.TimeToLive(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return nil, &LeaseTTLNotLeaderError{NotLeaderError: NotLeaderError{ShardID: 1, LeaderAddress: "leader:7000"}, Lease: held}
+}
+
+// TestTenantTransferStore_FollowerLeaseLookupIsNotAChangedDatabase: an
+// export on a follower whose lease lookup must be answered by the leader
+// returns that not-leader refusal, which the transports forward, rather than
+// reporting a live lease as expired and the database as changed.
+func TestTenantTransferStore_FollowerLeaseLookupIsNotAChangedDatabase(t *testing.T) {
+	ctx := context.Background()
+	src := newFakeDatabaseViews()
+	mgr := newTransferManager(t)
+	seedTransferDatabase(t, mgr, "acme", "orders", nil)
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants())
+	store.SetDatabaseViews(followerLeaseViews{src})
+	l, err := fakeLeases{views: src}.Grant(ctx, 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.view("acme", "orders").PutWithLease(ctx, "session", []byte("s"), l.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.SnapshotTenantDatabase(ctx, "acme", "orders")
+	var changed *TenantDatabaseChangedError
+	if errors.As(err, &changed) {
+		t.Fatalf("SnapshotTenantDatabase on a follower = %v, want the not-leader refusal", err)
+	}
+	var notLeader *NotLeaderError
+	if !errors.As(err, &notLeader) || notLeader.LeaderAddress != "leader:7000" {
+		t.Fatalf("SnapshotTenantDatabase on a follower = %v, want *NotLeaderError naming the leader", err)
 	}
 }
