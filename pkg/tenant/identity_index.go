@@ -390,16 +390,15 @@ type kvIdentityIndex struct {
 	// torn down, or an undone create. Record refuses a claim for such a
 	// tenant (go-qrdb#1786). See Record for why the check follows the write.
 	live tombstoneLookup
-	// requireLive is set by both constructors: an index that cannot read
-	// tombstones refuses a deletable tenant's shared claim, because nothing
-	// else stops a claim written after the tenant's teardown listed its
-	// entries. A resolver over a foreign or nil tenant service has an empty
-	// tombstone reader slot, and a resolver from outside this package (one
-	// that wraps NewStoreResolver's included) has none: each serves lookups
-	// and its isolated tenants but writes no shared tenant's claim (Codex
-	// rounds 4 and 5 on #2075). The fence alone does not suffice: a create
-	// that starts after RemoveTenantClaims reads the fence that teardown
-	// wrote, and only the tombstone refuses it.
+	// requireLive is set by NewIdentityIndex, and by NewResolvedIdentityIndex
+	// over a resolver that carries a tombstone reader slot (the one
+	// NewStoreResolver returns): an index that cannot read tombstones then
+	// refuses a deletable tenant's shared claim, because nothing else stops a
+	// claim written after the tenant's teardown listed its entries. A
+	// resolver over a foreign or nil tenant service has an empty slot, and
+	// serves lookups and its isolated tenants but writes no shared tenant's
+	// claim (Codex round 4 on #2075). A resolver from outside this package
+	// has no slot and keeps the fence-only behaviour.
 	requireLive bool
 	// afterClaim is a test seam: it runs between Record's claim write and its
 	// liveness check, so a test can land a DeleteTenant in that window.
@@ -467,16 +466,16 @@ func NewIdentityIndex(store kvstore.KVStore, liveness ...TenantServicer) (Identi
 // errIdentityIndexNoLiveness, as NewIdentityIndex does without a reader; an
 // isolated tenant, which takes no claim, is still served (Codex round 4 on
 // #2075). A nil pointer passed as a reader is no reader. A resolver from
-// outside this package, including one that wraps NewStoreResolver's, cannot
-// carry a reader, so it too writes no shared tenant's claim (Codex round 5
-// on #2075).
+// outside this package cannot carry a reader and keeps the fence alone.
 func NewResolvedIdentityIndex(resolver StoreResolver) (IdentityIndex, error) {
 	if resolver == nil {
 		return nil, ErrNilIdentityIndexResolver
 	}
 	home, ok := resolver.(HomeLocator)
 	var live tombstoneLookup
-	if src, reads := resolver.(tombstoneSource); reads && !isNilPointer(src) {
+	src, reads := resolver.(tombstoneSource)
+	reads = reads && !isNilPointer(src)
+	if reads {
 		live = usableLiveness(src.liveness())
 	}
 	return &kvIdentityIndex{
@@ -486,7 +485,7 @@ func NewResolvedIdentityIndex(resolver StoreResolver) (IdentityIndex, error) {
 		home:        home,
 		noHome:      !ok,
 		live:        live,
-		requireLive: true,
+		requireLive: reads,
 	}, nil
 }
 
