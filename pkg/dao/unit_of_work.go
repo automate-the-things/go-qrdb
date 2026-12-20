@@ -45,8 +45,9 @@ type unitOp struct {
 	// RegisterCompareAndSwap or RegisterDeleteIfMatch: the condition the
 	// store evaluates in the same proposal as the batch's writes.
 	guard *unitGuard
-	// restoreID is non-nil for a save whose ID RegisterSave derived: it
-	// gives the entity back the ID it was registered with when the batch is
+	// restoreID is non-nil for a save whose ID RegisterSave derived, or
+	// whose ID RegisterSaveIfAbsent generated: it gives the entity back the
+	// ID it was registered with when the batch is
 	// known not to have been written (a refused or failed commit, a
 	// rollback), so a caller that retries with the same entity derives the
 	// ID again and keeps the collision check instead of reading as an
@@ -298,7 +299,10 @@ func RegisterDelete[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) erro
 // refused even when it carries the same natural-key value, which
 // RegisterSave treats as an update. The condition is evaluated by the store
 // in the same proposal as every write of the batch: when it fails, Commit
-// writes nothing and returns *GuardRefusedError.
+// writes nothing and returns *GuardRefusedError. An ID it generated is given
+// back to the entity (set to 0 again) when the registration is refused, on
+// Rollback, and when Commit knows nothing was written, as RegisterSave does
+// for a derived ID.
 func RegisterSaveIfAbsent[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E) error {
 	if uow.closed.Load() {
 		return UnitOfWorkClosedError{Op: "RegisterSaveIfAbsent"}
@@ -309,10 +313,16 @@ func RegisterSaveIfAbsent[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E
 		return err
 	}
 
-	// As in RegisterSave, a refused save gives the entity back its ID.
+	// As in RegisterSave, a refused save gives the entity back its ID, and
+	// so do a Rollback and a Commit known to have written nothing
+	// (restoreID): a retry with the same entity, perhaps after its natural
+	// key changed, generates its ID again instead of keeping one derived
+	// from the old key.
 	originalID := entity.EntityID()
+	var restoreID func()
 	if originalID == 0 {
 		entity.SetEntityID(gDAO.idGen.NextID(entity))
+		restoreID = func() { entity.SetEntityID(originalID) }
 	}
 
 	data, marshalErr := gDAO.codec.Marshal(entity)
@@ -322,9 +332,10 @@ func RegisterSaveIfAbsent[E Entity](uow *UnitOfWork, dao GenericDAO[E], entity E
 	}
 
 	if err := uow.queueGuarded("RegisterSaveIfAbsent", unitOp{
-		key:   gDAO.makeKey(entity.EntityID()),
-		value: data,
-		guard: &unitGuard{entityType: gDAO.entityType, id: entity.EntityID(), condition: guardConditionAbsent},
+		key:       gDAO.makeKey(entity.EntityID()),
+		value:     data,
+		guard:     &unitGuard{entityType: gDAO.entityType, id: entity.EntityID(), condition: guardConditionAbsent},
+		restoreID: restoreID,
 	}); err != nil {
 		entity.SetEntityID(originalID)
 		return err
@@ -488,8 +499,8 @@ func guardedKeyError(op, entityType string, id uint64) error {
 // kvstore.ErrNotApplied, not *GuardRefusedError. When Commit knows nothing
 // was written (every error except a failed write whose outcome is unknown;
 // a write error matching kvstore.ErrNotApplied proves nothing was written),
-// each save whose ID RegisterSave derived gets back the ID it was
-// registered with, so a retry with the same entity derives it again and is
+// each save whose ID RegisterSave derived, or RegisterSaveIfAbsent
+// generated, gets back the ID it was registered with, so a retry with the same entity derives it again and is
 // checked for a collision.
 //
 // After Commit (success or failure), the UnitOfWork is closed and cannot
@@ -535,9 +546,11 @@ func (uow *UnitOfWork) commitAtomic(ctx context.Context, store kvstore.MultiGuar
 	return err
 }
 
-// restoreDerivedIDs gives every queued save whose ID RegisterSave derived
-// back the ID it was registered with. It is called only when the batch is
-// known not to have been written.
+// restoreDerivedIDs gives every queued save whose ID RegisterSave derived,
+// or RegisterSaveIfAbsent generated, back the ID it was registered with. It
+// is called only when the batch is known not to have been written: every
+// such path (a Rollback, a refused or unsupported Commit, a write proven not
+// applied) goes through here.
 func (uow *UnitOfWork) restoreDerivedIDs() {
 	for _, op := range uow.ops {
 		if op.restoreID != nil {
@@ -732,8 +745,8 @@ func guardHolds(ctx context.Context, store kvstore.KVStore, g kvstore.Guard) (he
 }
 
 // Rollback discards all queued operations without applying them, and gives
-// every queued save whose ID RegisterSave derived back the ID it was
-// registered with.
+// every queued save whose ID RegisterSave derived, or RegisterSaveIfAbsent
+// generated, back the ID it was registered with.
 // After Rollback, the UnitOfWork is closed and cannot be reused.
 // It is safe to call Rollback multiple times or after Commit.
 func (uow *UnitOfWork) Rollback() {
