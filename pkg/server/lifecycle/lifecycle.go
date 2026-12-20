@@ -624,6 +624,9 @@ type Node struct {
 	homeBackend database.BackendType
 	homeDataDir string
 	homeStorage qrdbconfig.StorageConfig
+	// homeMaxIndexes is the node's index.max_indexes, the secondary-index
+	// limit of each standalone home's index service, as of the node's own.
+	homeMaxIndexes int
 	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
 	localHomes *LocalTenantHomes
 
@@ -1198,6 +1201,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 	n.dbManager = dbManager
 	n.homeBackend, n.homeDataDir, n.homeStorage = infra.Backend, infra.DataDir, infra.Storage
+	n.homeMaxIndexes = infra.Index.MaxIndexes
 	// An isolated tenant's catalog records live in its home, which the
 	// system catalog does not list: the catalog pass asks every tenant with
 	// a barrier here for its records, and re-runs when one unseals.

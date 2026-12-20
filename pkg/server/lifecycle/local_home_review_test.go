@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -68,7 +69,7 @@ func TestLocalHome_LegacyHomeRecordsRefused(t *testing.T) {
 	tb := f.addTenant(t, "acme")
 	writeLegacyHomeRecord(t, tb, "user/1", []byte("legacy"))
 
-	_, err := f.homes.Open(context.Background(), tb)
+	_, err := f.homes.acquire(context.Background(), tb)
 	if !errors.Is(err, ErrLegacyHomeRecords) {
 		t.Fatalf("Open over legacy home records = %v; want ErrLegacyHomeRecords", err)
 	}
@@ -131,7 +132,7 @@ func TestLocalHome_HoldHomeReportsStoreDirUnderHold(t *testing.T) {
 	if err != nil || dir != "" {
 		t.Fatalf("HoldHome(no home) = %q, %v; want \"\", nil", dir, err)
 	}
-	if _, err := f.homes.Open(ctx, tb); !errors.Is(err, ErrLocalHomeHeld) {
+	if _, err := f.homes.acquire(ctx, tb); !errors.Is(err, ErrLocalHomeHeld) {
 		t.Fatalf("Open while held = %v; want ErrLocalHomeHeld", err)
 	}
 	if _, serr := os.Stat(f.homes.HomeDir("empty")); !errors.Is(serr, os.ErrNotExist) {
@@ -194,13 +195,13 @@ func TestLocalHome_HoldHomeRefusesHomeItCannotRecode(t *testing.T) {
 	} else {
 		release()
 	}
-	if _, err := mem.Open(ctx, tb); err != nil {
+	if _, err := mem.acquire(ctx, tb); err != nil {
 		t.Fatalf("memory Open: %v", err)
 	}
 	if _, _, err := mem.HoldHome("acme"); !errors.Is(err, ErrLocalHomeNotRecodable) {
 		t.Fatalf("memory HoldHome = %v; want ErrLocalHomeNotRecodable", err)
 	}
-	if _, err := mem.Open(ctx, tb); err != nil {
+	if _, err := mem.acquire(ctx, tb); err != nil {
 		t.Fatalf("a refused hold left the memory home held: Open = %v", err)
 	}
 
@@ -236,7 +237,7 @@ func TestLocalHome_MigrationRefusesHomeItCannotRecode(t *testing.T) {
 	if _, err := hostReg.Services(ctx, "vt"); err != nil {
 		t.Fatalf("Services: %v", err)
 	}
-	h, err := mem.Open(ctx, tb)
+	h, err := mem.acquire(ctx, tb)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -252,7 +253,7 @@ func TestLocalHome_MigrationRefusesHomeItCannotRecode(t *testing.T) {
 	if err := hostReg.MigrateEncryption(ctx, "vt", opts); !errors.Is(err, ErrLocalHomeNotRecodable) {
 		t.Fatalf("MigrateEncryption over a memory home = %v; want ErrLocalHomeNotRecodable", err)
 	}
-	h, err = mem.Open(ctx, f.barrier(t, "vt"))
+	h, err = mem.acquire(ctx, f.barrier(t, "vt"))
 	if err != nil {
 		t.Fatalf("Open after the refused migration: %v", err)
 	}
@@ -322,7 +323,7 @@ func TestLocalHome_MemorySealKeepsRecords(t *testing.T) {
 	f := encryptedHomeFixture(t)
 	mem := f.newHomesOn(t, database.BackendMemory)
 	tb := f.addTenant(t, "acme")
-	h, err := mem.Open(ctx, tb)
+	h, err := mem.acquire(ctx, tb)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -338,7 +339,7 @@ func TestLocalHome_MemorySealKeepsRecords(t *testing.T) {
 	if err := f.reg.UnsealTenant(ctx, "acme", seal.Credentials{}); err != nil {
 		t.Fatalf("UnsealTenant: %v", err)
 	}
-	h, err = mem.Open(ctx, f.barrier(t, "acme"))
+	h, err = mem.acquire(ctx, f.barrier(t, "acme"))
 	if err != nil {
 		t.Fatalf("Open after unseal: %v", err)
 	}
@@ -417,5 +418,30 @@ func TestAttachLocalTenantHomes_PassesStorageSection(t *testing.T) {
 	}
 	if got.WALDir != "" {
 		t.Fatalf("homes storage WALDir = %q; want none (a home keeps its log beside its data)", got.WALDir)
+	}
+}
+
+// TestAttachLocalTenantHomes_HomeHonorsMaxIndexes: a standalone home's index
+// service refuses an index past the node's index.max_indexes, as the node's
+// own and a raft home's do.
+func TestAttachLocalTenantHomes_HomeHonorsMaxIndexes(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory, homeMaxIndexes: 1}
+	if !AttachLocalTenantHomes(n, f.reg, nil) {
+		t.Fatal("AttachLocalTenantHomes refused")
+	}
+	t.Cleanup(func() { _ = n.localHomes.Close() })
+	h, err := n.localHomes.acquire(ctx, f.addTenant(t, "acme"))
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := h.Services().Index.CreateIndex(ctx, "a", "f", service.IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex at the limit: %v", err)
+	}
+	err = h.Services().Index.CreateIndex(ctx, "b", "f", service.IndexConfig{})
+	var le *service.IndexLimitError
+	if !errors.As(err, &le) || le.Max != 1 {
+		t.Fatalf("CreateIndex past the limit = %v, want *service.IndexLimitError{Max: 1}", err)
 	}
 }

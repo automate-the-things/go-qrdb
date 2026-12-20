@@ -165,6 +165,9 @@ type LocalTenantHomes struct {
 	storage  qrdbconfig.StorageConfig
 	registry *seal.BarrierRegistry
 	logger   *slog.Logger
+	// maxIndexes is the secondary-index limit of each home's index service
+	// (index.max_indexes, as the node's own); zero is the service default.
+	maxIndexes int
 
 	mu    sync.Mutex
 	homes map[string]*LocalTenantHome
@@ -287,9 +290,12 @@ func (l *LocalTenantHomes) checkHomeIndexes(entityType string, indexes []kvstore
 	return checkEntityIndexDefs(entityType, indexes)
 }
 
-// Open returns the home of tb's tenant open over tb, opening it when it is
-// not open or is open over another barrier (which it closes first).
-func (l *LocalTenantHomes) Open(_ context.Context, tb *seal.TenantBarrier) (*LocalTenantHome, error) {
+// acquire returns the home of tb's tenant open over tb, opening it when it
+// is not open or is open over another barrier (which it closes first). It
+// leases nothing: it is the package's own accessor (the background open on
+// unseal, tests); every caller outside the package goes through OpenHome,
+// whose lease keeps a seal or migration from closing the home under it.
+func (l *LocalTenantHomes) acquire(_ context.Context, tb *seal.TenantBarrier) (*LocalTenantHome, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.openLocked(tb)
@@ -505,7 +511,7 @@ func (l *LocalTenantHomes) openOnUnseal(ctx context.Context, tenantID string) {
 		if err != nil {
 			return
 		}
-		_, _ = l.Open(context.WithoutCancel(ctx), tb)
+		_, _ = l.acquire(context.WithoutCancel(ctx), tb)
 	}()
 }
 
@@ -575,7 +581,7 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 	svcs := LocalTenantHomeServices{
 		KV:          service.NewKVService(host, 0),
 		MVCC:        service.NewMVCCKVService(host, 0),
-		Index:       service.NewIndexService(host, 0),
+		Index:       service.NewIndexService(host, 0, service.WithMaxIndexes(l.maxIndexes)),
 		Transaction: service.NewTransactionService(host, 0),
 		Lease:       service.NewLeaseService(host, 0),
 		Watch:       service.NewWatchService(hub),
