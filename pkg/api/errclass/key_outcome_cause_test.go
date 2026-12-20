@@ -14,7 +14,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // TestClassify_OutageBeforeAClassifiedCause answers an outage whose cause
@@ -116,8 +115,8 @@ func TestRefusal_KeyOutcomeEncodesNothingOfItsCause(t *testing.T) {
 			&ceremony.QuorumRateLimitedError{RetryAfter: 3 * time.Second}),
 	})
 	reason, md, ok := errclass.Refusal(err)
-	if !ok || reason != transport.ReasonBarrierKeyUnavailable {
-		t.Fatalf("Refusal reason = %q, %v; want %q", reason, ok, transport.ReasonBarrierKeyUnavailable)
+	if !ok || reason != barrierkeywire.ReasonUnavailable {
+		t.Fatalf("Refusal reason = %q, %v; want %q", reason, ok, barrierkeywire.ReasonUnavailable)
 	}
 	if want := barrierkeywire.Metadata("tenant/t"); !reflect.DeepEqual(md, want) {
 		t.Fatalf("Refusal metadata = %v, want %v", md, want)

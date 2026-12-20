@@ -78,20 +78,6 @@ func BarrierRefusal(err error) (string, bool) {
 	return "", false
 }
 
-// Structured-refusal reasons of a barrier key provider's typed outcomes. A
-// remote client rebuilds *seal.BarrierKeyRefusedError and
-// *seal.BarrierKeyUnavailableError, so errors.Is with
-// seal.ErrBarrierKeyRefused and seal.ErrBarrierKeyUnavailable, and
-// seal.BarrierKeyOutcomeOf, answer on every transport as they do in-process.
-const (
-	// ReasonBarrierKeyRefused names *seal.BarrierKeyRefusedError: the
-	// barrier's key provider decided not to release the key.
-	ReasonBarrierKeyRefused = "BARRIER_KEY_REFUSED"
-	// ReasonBarrierKeyUnavailable names *seal.BarrierKeyUnavailableError:
-	// the barrier's key provider could not answer.
-	ReasonBarrierKeyUnavailable = "BARRIER_KEY_UNAVAILABLE"
-)
-
 // barrierSentinel returns the barrier sentinel reason names, or nil.
 func barrierSentinel(reason string) error {
 	for _, r := range barrierRefusals {
@@ -155,10 +141,10 @@ var refusalErrors = map[string]func(md map[string]string) error{
 		return vlog.ExpireNotAllowedFromMetadata(md)
 	},
 	ReasonEmbeddedOnly: EmbeddedOnlyFromMetadata,
-	ReasonBarrierKeyRefused: func(md map[string]string) error {
+	barrierkeywire.ReasonRefused: func(md map[string]string) error {
 		return &seal.BarrierKeyRefusedError{Barrier: barrierkeywire.Barrier(md)}
 	},
-	ReasonBarrierKeyUnavailable: func(md map[string]string) error {
+	barrierkeywire.ReasonUnavailable: func(md map[string]string) error {
 		return &seal.BarrierKeyUnavailableError{Barrier: barrierkeywire.Barrier(md)}
 	},
 }

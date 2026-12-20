@@ -34,8 +34,8 @@ func TestBarrierKeyOutcome_RemoteRefusalMatchesSDKNames(t *testing.T) {
 		sentinel error
 		want     BarrierKeyOutcome
 	}{
-		{transport.ReasonBarrierKeyRefused, ErrBarrierKeyRefused, BarrierKeyRefused},
-		{transport.ReasonBarrierKeyUnavailable, ErrBarrierKeyUnavailable, BarrierKeyUnavailable},
+		{barrierkeywire.ReasonRefused, ErrBarrierKeyRefused, BarrierKeyRefused},
+		{barrierkeywire.ReasonUnavailable, ErrBarrierKeyUnavailable, BarrierKeyUnavailable},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			typed := transport.RefusalError(tc.reason, barrierkeywire.Metadata("acme"))
