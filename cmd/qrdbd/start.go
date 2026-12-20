@@ -42,6 +42,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -1495,6 +1496,20 @@ func runStart(f *startFlags) (err error) {
 		return err
 	}
 
+	// ONE user id generator for the process (useridgen.For): BuildServices'
+	// user stores take the same one for this replica id (Infra.ReplicaID
+	// below), and the bootstrap stores draw from it too. Two generators
+	// seeded with the same replica id gave two users one id when both created
+	// in the same millisecond (go-qrdb#2608). It is built here, before
+	// anything with a side effect: a replica id outside the Snowflake node
+	// range is refused before the data plane (Raft host or standalone
+	// storage) is opened, so the refusal leaves no listener or data-directory
+	// lock behind (go-qrdb#2628).
+	userIDGen, err := newNodeUserIDGenerator(f.replicaID)
+	if err != nil {
+		return err
+	}
+
 	budgetMiB := f.secureMemoryBudgetMiB
 	resolved, rerr := resolveSecureMemoryBudget(budgetMiB)
 	if rerr != nil {
@@ -2021,7 +2036,7 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				host = h
-				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV, f.dataDir)
+				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV, f.dataDir, nil)
 				if gerr != nil {
 					_ = shutdownNode(host)
 					return gerr
@@ -2209,7 +2224,12 @@ func runStart(f *startFlags) (err error) {
 			}
 
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
-			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
+			svcNode, err := buildNodeServices(sigCtx, lifecycle.Infra{
+				// The replica id seeds BuildServices' user stores' id
+				// generator: useridgen.For(f.replicaID), the one userIDGen
+				// above is. Left zero, it resolved to replica 1, so on any
+				// other replica the two stores' ids could collide (#2628).
+				ReplicaID:            f.replicaID,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
@@ -2372,6 +2392,13 @@ func runStart(f *startFlags) (err error) {
 					return nil
 				}
 				return err
+			}
+			// Follow the database catalog only now that boot has opened
+			// the databases it provisions: the watch's first pass opens
+			// every recorded database, and node2's boot must not find its
+			// own system database mid-open by that pass (go-qrdb#2311).
+			if err := lifecycle.StartCatalogWatch(sigCtx, svcNode); err != nil {
+				slog.Warn("database catalog watch failed to start", slog.Any("error", err))
 			}
 
 			// Refuse to run under a cluster that has activated a feature this
@@ -2578,7 +2605,7 @@ func runStart(f *startFlags) (err error) {
 			// node path; the reaper below waits on the same check.
 			pendingTTLGate, pendingTTLOpt := daemonPendingTTLGate(svcHost)
 			userOpts = append(userOpts, pendingTTLOpt)
-			mgmtResult, err := bootstrapUserRoleStores(sigCtx, bootKVSvc, authKVSvc, txSvc, rnode, leaderWaitBudget(f), shard.ShardKV, f.replicaID, tenantSvcInst, strictSoD, bootBarriers, bootStrategy, complianceAudit, mtlsBindingPolicy, ceremonyCoreSvc, ceremonyCA, bundle.CACertPEM, soTrustSeamsOf(svcNode), userOpts...)
+			mgmtResult, err := bootstrapUserRoleStores(sigCtx, bootKVSvc, authKVSvc, txSvc, rnode, leaderWaitBudget(f), shard.ShardKV, userIDGen, tenantSvcInst, strictSoD, bootBarriers, bootStrategy, complianceAudit, mtlsBindingPolicy, ceremonyCoreSvc, ceremonyCA, bundle.CACertPEM, soTrustSeamsOf(svcNode), userOpts...)
 			if err != nil {
 				_ = shutdownNode(nodeCloser)
 				if sigCtx.Err() != nil {
@@ -3326,7 +3353,7 @@ func runStart(f *startFlags) (err error) {
 				serverOpts = append(serverOpts, server.WithRAG(svcNode.RAG))
 			}
 			if h := webUIHandler(); h != nil {
-				serverOpts = append(serverOpts, server.WithWebUI(h))
+				serverOpts = append(serverOpts, server.WithBundledWebUI(h))
 			}
 
 			// Build per-database service registry for multi-database routing.
@@ -4595,17 +4622,34 @@ const (
 	pendingSystemSOClearAttempts = 60
 )
 
-func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc service.KVServicer, txSvc service.TransactionServicer, node raftNode, leaderWait time.Duration, shardID, replicaID uint64, tenantSvc tenant.TenantServicer, strictSoD bool, barriers *seal.BarrierRegistry, sealStrategy seal.StrategyID, auditLogger audit.AuditLogger, mtlsBindingPolicy auth.MTLSBindingPolicy, ceremonyCoreSvc *ceremony.CeremonyService, ceremonyCA ceremony.CeremonyCA, clientCACertPEM []byte, soTrust soTrustSeams, userOpts ...user.Option) (*mgmtBootstrapResult, error) {
-	// User IDs are Snowflake-assigned by the user store; map the Raft
-	// ReplicaID onto the Snowflake node field (zero maps to node 1 per the
-	// standalone convention).
-	idNode := replicaID
-	if idNode == 0 {
-		idNode = 1
-	}
-	userIDGen, err := dao.NewSnowflakeGenerator(idNode)
+// buildNodeServices is the lifecycle.BuildServices runStart composes the
+// node's services with; a seam so a test can read the lifecycle.Infra the
+// daemon wires (go-qrdb#2628).
+var buildNodeServices = lifecycle.BuildServices
+
+// errNoUserIDGenerator is bootstrapUserRoleStores' refusal of a nil
+// generator: the stores it builds cannot create a user without one.
+var errNoUserIDGenerator = errors.New("no user id generator")
+
+// newNodeUserIDGenerator returns the process's one user id generator for
+// replicaID (useridgen.For), the one lifecycle.BuildServices' user stores take
+// too. User IDs are Snowflake-assigned; the Raft ReplicaID maps onto the
+// Snowflake node field (zero maps to node 1 per the standalone convention).
+// Every user store in the process draws from this generator (go-qrdb#2608).
+func newNodeUserIDGenerator(replicaID uint64) (dao.IDGenerator, error) {
+	gen, err := useridgen.For(replicaID)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user id generator", Err: err}
+	}
+	return gen, nil
+}
+
+func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc service.KVServicer, txSvc service.TransactionServicer, node raftNode, leaderWait time.Duration, shardID uint64, userIDGen dao.IDGenerator, tenantSvc tenant.TenantServicer, strictSoD bool, barriers *seal.BarrierRegistry, sealStrategy seal.StrategyID, auditLogger audit.AuditLogger, mtlsBindingPolicy auth.MTLSBindingPolicy, ceremonyCoreSvc *ceremony.CeremonyService, ceremonyCA ceremony.CeremonyCA, clientCACertPEM []byte, soTrust soTrustSeams, userOpts ...user.Option) (*mgmtBootstrapResult, error) {
+	// User IDs are Snowflake-assigned by the user store from the process's
+	// ONE generator (newNodeUserIDGenerator), the one lifecycle.BuildServices'
+	// stores use too: a second generator with the same node seed repeats ids.
+	if userIDGen == nil {
+		return nil, &AuthBootstrapError{Step: "user id generator", Err: errNoUserIDGenerator}
 	}
 
 	// A leader must be known before the capability probe below can mean

@@ -334,6 +334,7 @@ func TestClassify_ServiceConditionsTheTableOnceMissed(t *testing.T) {
 		{"shard snapshot export timed out", &service.ShardSnapshotTimeoutError{ShardID: 1}, Unavailable},
 		{"factor migration left records behind", &service.FactorMigrationRefusedError{}, FailedPrecondition},
 		{"barrier verb on a seal-disabled node", &service.SealDisabledError{Op: "barrier seal"}, FailedPrecondition},
+		{"credential store for a tenant without a dedicated barrier", &service.NoTenantCredentialStoreError{TenantID: "t"}, FailedPrecondition},
 		{"database store keeps no compaction policy", &service.CompactionPolicyUnavailableError{Database: "d"}, Unprocessable},
 		{"node keyspace compaction not composed", &service.NodeCompactionUnavailableError{}, Unprocessable},
 	} {
@@ -511,6 +512,25 @@ func TestClassify_CorruptMigrationClaimIsDataLoss(t *testing.T) {
 	}
 	if got := Classify(err); got != DataLoss {
 		t.Fatalf("Classify = %v, want DataLoss", got)
+	}
+}
+
+// TestClassify_CredentialLifecycleRefusals pins the class of each refusal a
+// lifecycle mutation returns before it writes: an inactive gate is a
+// precondition, not an internal fault, and stays one when wrapped.
+func TestClassify_CredentialLifecycleRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want Class
+	}{
+		"inactive gate":         {&credentials.LifecycleInactiveError{Op: "soft delete"}, FailedPrecondition},
+		"wrapped inactive gate": {fmt.Errorf("tenant acme: %w", &credentials.LifecycleInactiveError{Op: "destroy"}), FailedPrecondition},
+		"strategy":              {credentials.ErrStrategyNotSupported, Unimplemented},
+		"metadata":              {credentials.ErrInvalidMetadata, InvalidArgument},
+	} {
+		if got := Classify(tc.err); got != tc.want {
+			t.Errorf("%s: Classify = %v, want %v", name, got, tc.want)
+		}
 	}
 }
 

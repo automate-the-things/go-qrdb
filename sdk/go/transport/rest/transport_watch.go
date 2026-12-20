@@ -153,7 +153,10 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 			if err := scanner.Err(); err != nil && ctx.Err() == nil {
 				// A line past the limit, or a broken read: the watch ends
 				// with the reason, never silently mid-revision.
-				ch <- transport.WatchResponse{Canceled: true, CancelReason: "watch stream read: " + err.Error()}
+				select {
+				case ch <- transport.WatchResponse{Canceled: true, CancelReason: "watch stream read: " + err.Error()}:
+				case <-ctx.Done():
+				}
 			}
 			return
 		}
@@ -169,9 +172,12 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 
 		var wireResp watchWireResponse
 		if err := json.Unmarshal([]byte(jsonData), &wireResp); err != nil {
-			ch <- transport.WatchResponse{
+			select {
+			case ch <- transport.WatchResponse{
 				Canceled:     true,
 				CancelReason: (&jsonDecodeError{Err: err}).Error(),
+			}:
+			case <-ctx.Done():
 			}
 			return
 		}

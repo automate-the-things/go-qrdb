@@ -21,158 +21,161 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
-// ownsLeases owns exactly the leases in its set.
-type ownsLeases map[int64]bool
-
-func (o ownsLeases) requireOwned(_ context.Context, id int64) error {
-	if o[id] {
-		return nil
-	}
-	return &service.LeaseNotFoundError{LeaseID: id}
-}
-
-// leaseCountingTxn counts the transactions it is handed and stands in for
-// the store's lease check: with no compares the success branch runs (a
-// nested transaction's success branch too), and a put there naming a lease
-// the store does not hold (a negative one) refuses the transaction, as the
-// engine does, with nothing applied. It records every lease it was handed.
-type leaseCountingTxn struct {
+// leaseCountTxn counts the transactions that reach it: a refused one must
+// not, so it writes nothing.
+type leaseCountTxn struct {
 	service.TransactionServicer
-	calls  int
-	leases []int64
+	calls int
 }
 
-func (c *leaseCountingTxn) Execute(_ context.Context, _ []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+func (c *leaseCountTxn) Execute(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
 	c.calls++
-	c.record(success)
-	c.record(failure)
-	if id := unheldLease(success); id != 0 {
-		return nil, &service.LeaseNotFoundError{LeaseID: id}
-	}
 	return &service.TransactionResponse{Succeeded: true}, nil
 }
 
-func (c *leaseCountingTxn) record(ops []service.Op) {
-	for _, op := range ops {
-		if op.Type == service.OpTxn && op.Txn != nil {
-			c.record(op.Txn.Success)
-			c.record(op.Txn.Failure)
-		} else if op.LeaseID != 0 {
-			c.leases = append(c.leases, op.LeaseID)
-		}
-	}
+func (c *leaseCountTxn) ExecuteWithMode(context.Context, []service.Compare, []service.Op, []service.Op, writemode.Mode) (*service.TransactionResponse, error) {
+	c.calls++
+	return &service.TransactionResponse{Succeeded: true}, nil
 }
 
-// unheldLease returns the first negative lease a put of the branch that runs
-// names, nested success branches included, or 0.
-func unheldLease(ops []service.Op) int64 {
-	for _, op := range ops {
-		if op.Type == service.OpTxn && op.Txn != nil {
-			if id := unheldLease(op.Txn.Success); id != 0 {
-				return id
-			}
-		} else if op.Type == service.OpPut && op.LeaseID < 0 {
-			return op.LeaseID
-		}
-	}
-	return 0
-}
+// errOwnership is a lease ownership check that fails with something other
+// than a missing lease.
+type errOwnership struct{ err error }
 
-// TestNamespacedTransaction_PutLeaseMustBeOwned: a transactional put, in
-// either branch or a nested one, may attach only a lease the namespace
-// owns, as namespacedMVCCService.PutWithLease requires. Any other lease
-// never reaches the store: it is replaced by a sentinel the store holds no
-// lease for, so the transaction is refused as *service.LeaseNotFoundError
-// for that lease, marked not stored, only when the branch that runs puts
-// it; in a branch that does not run it changes nothing.
-func TestNamespacedTransaction_PutLeaseMustBeOwned(t *testing.T) {
-	put := func(lease int64) service.Op {
-		return service.Op{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: lease}
+func (e errOwnership) requireOwned(context.Context, int64) error { return e.err }
+
+// Database A grants a lease; a transaction of database B naming it, in
+// either branch or inside a nested transaction, is refused with
+// *service.LeaseNotFoundError before anything is proposed, as B's
+// PutWithLease is. A's own transaction attaches it.
+func TestNamespacedTransaction_LeaseOfAnotherDatabaseRefused(t *testing.T) {
+	lessor := newSharedLessor()
+	leasesA := newNamespacedLeaseService(lessor, lessor, "acme/a/")
+	leasesB := newNamespacedLeaseService(lessor, lessor, "acme/b/")
+	ctx := context.Background()
+	granted, err := leasesA.Grant(ctx, 30)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
 	}
-	nested := func(op service.Op) service.Op {
-		return service.Op{Type: service.OpTxn, Txn: &service.TxnOp{Failure: []service.Op{op}}}
-	}
-	nestedRun := func(op service.Op) service.Op {
-		return service.Op{Type: service.OpTxn, Txn: &service.TxnOp{Success: []service.Op{op}}}
-	}
-	for name, tc := range map[string]struct {
+	id := granted.ID
+
+	innerB := &leaseCountTxn{}
+	txnB := newNamespacedTransactionService(innerB, "acme/b/")
+	txnB.leases = leasesB
+	put := service.Op{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: id}
+	nested := service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
+		Failure: []service.Op{{Type: service.OpTxn}, put},
+	}}
+	cases := []struct {
+		name             string
 		success, failure []service.Op
-		leases           leaseOwnership
-		refused          int64
 	}{
-		"no lease":                     {success: []service.Op{put(0)}},
-		"owned lease":                  {success: []service.Op{put(1)}, leases: ownsLeases{1: true}},
-		"foreign lease success":        {success: []service.Op{put(2)}, leases: ownsLeases{1: true}, refused: 2},
-		"foreign lease unrun failure":  {failure: []service.Op{put(2)}, leases: ownsLeases{1: true}},
-		"foreign lease unrun nested":   {success: []service.Op{nested(put(2))}, leases: ownsLeases{1: true}},
-		"foreign lease run nested":     {success: []service.Op{nestedRun(put(3))}, leases: ownsLeases{1: true}, refused: 3},
-		"second foreign lease success": {success: []service.Op{put(1), put(4)}, failure: []service.Op{put(2)}, leases: ownsLeases{1: true}, refused: 4},
-		"no lease ownership kept":      {success: []service.Op{put(1)}, refused: 1},
-	} {
-		inner := &leaseCountingTxn{}
-		w := newNamespacedTransactionService(inner, "t/db/")
-		w.leases = tc.leases
-		_, err := w.Execute(context.Background(), nil, tc.success, tc.failure)
-		if inner.calls != 1 {
-			t.Errorf("%s: %d proposals, want 1", name, inner.calls)
-			continue
-		}
-		for _, id := range inner.leases {
-			if owned, _ := tc.leases.(ownsLeases); id > 0 && !owned[id] {
-				t.Errorf("%s: unowned lease %d reached the store", name, id)
-			}
-		}
+		{"success", []service.Op{{Type: service.OpDelete, Key: []byte("x")}, put}, nil},
+		{"failure", nil, []service.Op{put}},
+		{"nested", []service.Op{nested}, nil},
+	}
+	for _, tc := range cases {
 		var notFound *service.LeaseNotFoundError
-		if tc.refused != 0 {
-			if !errors.As(err, &notFound) || notFound.LeaseID != tc.refused || !errors.Is(err, service.ErrNotStored) {
-				t.Errorf("%s: err = %v; want LeaseNotFoundError{%d} marked not stored", name, err, tc.refused)
-			}
-			continue
+		_, err := txnB.Execute(ctx, nil, tc.success, tc.failure)
+		if !errors.As(err, &notFound) || notFound.LeaseID != id {
+			t.Errorf("%s: Execute = %v, want *service.LeaseNotFoundError for lease %d", tc.name, err, id)
 		}
-		if err != nil {
-			t.Errorf("%s: err = %v; want the transaction applied", name, err)
+		if !errors.Is(err, service.ErrNotStored) {
+			t.Errorf("%s: Execute = %v, want it proven not stored", tc.name, err)
 		}
+		_, err = txnB.ExecuteWithMode(ctx, nil, tc.success, tc.failure, writemode.Mode(0))
+		if !errors.As(err, &notFound) {
+			t.Errorf("%s: ExecuteWithMode = %v, want *service.LeaseNotFoundError", tc.name, err)
+		}
+	}
+	if innerB.calls != 0 {
+		t.Fatalf("database B's refused transactions reached the store %d times, want 0", innerB.calls)
+	}
+	if _, err := lessor.TimeToLive(ctx, id); err != nil {
+		t.Fatalf("A's lease is gone after B's attempts: %v", err)
+	}
+	if got := len(lessor.kv); got != 1 {
+		t.Fatalf("store holds %d keys after B's refused transactions, want only A's ownership record", got)
+	}
+
+	innerA := &leaseCountTxn{}
+	txnA := newNamespacedTransactionService(innerA, "acme/a/")
+	txnA.leases = leasesA
+	if _, err := txnA.Execute(ctx, nil, []service.Op{put}, nil); err != nil {
+		t.Fatalf("A's own transaction naming its lease: %v", err)
+	}
+	if innerA.calls != 1 {
+		t.Fatalf("A's transaction reached the store %d times, want 1", innerA.calls)
 	}
 }
 
-// revokedLeases answers every lease as the raft lease service answers a
-// revoked one: the lessor's *lease.NotFoundError inside a read error.
-type revokedLeases struct{}
-
-func (revokedLeases) requireOwned(_ context.Context, id int64) error {
-	return &service.ReadError{Err: &lease.NotFoundError{ID: id}}
-}
-
-// failingLeases answers every lookup with a fault that says nothing of the
-// lease.
-type failingLeases struct{ err error }
-
-func (f failingLeases) requireOwned(context.Context, int64) error { return f.err }
-
-// TestNamespacedTransaction_RevokedLeaseIsNotFound: a Txn put of a revoked
-// lease is refused as *service.LeaseNotFoundError for that lease, marked not
-// stored, not as the read error the lookup wrapped it in (which every
-// transport answers Internal); a lookup fault passes through unchanged.
-func TestNamespacedTransaction_RevokedLeaseIsNotFound(t *testing.T) {
-	put := []service.Op{{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: 2}}
-	inner := &leaseCountingTxn{}
-	w := newNamespacedTransactionService(inner, "t/db/")
-	w.leases = revokedLeases{}
-	_, err := w.Execute(context.Background(), nil, put, nil)
+// A view with no lease ownership attaches no lease, as PutWithLease does,
+// and a put with no lease needs none. Another ownership failure is passed
+// through as it is.
+func TestNamespacedTransaction_LeaseWithoutOwnership(t *testing.T) {
+	ctx := context.Background()
+	inner := &leaseCountTxn{}
+	txn := newNamespacedTransactionService(inner, "acme/b/")
 	var notFound *service.LeaseNotFoundError
-	var readErr *service.ReadError
-	if !errors.As(err, &notFound) || notFound.LeaseID != 2 || errors.As(err, &readErr) ||
-		!errors.Is(err, service.ErrNotStored) || inner.calls != 1 || len(inner.leases) != 1 || inner.leases[0] >= 0 {
-		t.Fatalf("revoked lease: err = %v (%T), calls %d, leases %v; want LeaseNotFoundError{2} marked not stored, no read error, the lease never proposed", err, err, inner.calls, inner.leases)
+	_, err := txn.Execute(ctx, nil, []service.Op{{Type: service.OpPut, Key: []byte("k"), LeaseID: 7}}, nil)
+	if !errors.As(err, &notFound) {
+		t.Fatalf("Execute with a lease and no ownership = %v, want *service.LeaseNotFoundError", err)
+	}
+	if err.Error() != notFound.Error() {
+		t.Fatalf("refusal reads %q, want the lease error's %q", err.Error(), notFound.Error())
+	}
+	if _, err := txn.Execute(ctx, nil, []service.Op{{Type: service.OpPut, Key: []byte("k")}}, nil); err != nil {
+		t.Fatalf("Execute with no lease: %v", err)
+	}
+	if inner.calls != 1 {
+		t.Fatalf("store reached %d times, want 1 (the unleased put)", inner.calls)
 	}
 
-	boom := errors.New("lease table unreachable")
-	inner.calls = 0
-	w.leases = failingLeases{err: boom}
-	_, err = w.Execute(context.Background(), nil, put, nil)
-	if !errors.Is(err, boom) || errors.As(err, &notFound) || !errors.Is(err, service.ErrNotStored) || inner.calls != 0 {
-		t.Fatalf("lookup fault: err = %v; want the fault itself, marked not stored", err)
+	boom := errors.New("ownership unavailable")
+	txn.leases = errOwnership{err: boom}
+	if _, err := txn.Execute(ctx, nil, []service.Op{{Type: service.OpPut, Key: []byte("k"), LeaseID: 7}}, nil); !errors.Is(err, boom) || !errors.Is(err, service.ErrNotStored) {
+		t.Fatalf("Execute = %v, want the ownership error kept and proven not stored", err)
+	}
+	if inner.calls != 1 {
+		t.Fatalf("store reached %d times after the failed check, want 1", inner.calls)
+	}
+}
+
+// raftMissLeases is a Raft shard's lease service for a lease its lessor does
+// not hold: TimeToLive answers the lessor's *lease.NotFoundError inside a
+// *service.ReadError, as service.LeaseService does.
+type raftMissLeases struct{ service.LeaseServicer }
+
+func (raftMissLeases) TimeToLive(_ context.Context, id int64) (*lease.Lease, error) {
+	return nil, &service.ReadError{Err: &lease.NotFoundError{ID: id}}
+}
+
+// A transaction naming a lease a Raft shard no longer holds is refused with
+// *service.LeaseNotFoundError, as a standalone shard refuses it, so the
+// transports answer not-found rather than an internal read failure.
+func TestNamespacedTransaction_RaftLeaseMissIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	inner := &leaseCountTxn{}
+	txn := newNamespacedTransactionService(inner, "acme/b/")
+	txn.leases = newNamespacedLeaseService(raftMissLeases{}, nil, "acme/b/")
+	put := service.Op{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: 2}
+
+	_, err := txn.Execute(ctx, nil, []service.Op{put}, nil)
+	var notFound *service.LeaseNotFoundError
+	if !errors.As(err, &notFound) || notFound.LeaseID != 2 {
+		t.Fatalf("Execute = %v, want *service.LeaseNotFoundError for lease 2", err)
+	}
+	var read *service.ReadError
+	if errors.As(err, &read) {
+		t.Fatalf("Execute = %v, want no *service.ReadError around the lease miss", err)
+	}
+	if !errors.Is(err, service.ErrNotStored) {
+		t.Fatalf("Execute = %v, want it proven not stored", err)
+	}
+	if inner.calls != 0 {
+		t.Fatalf("refused transaction reached the store %d times, want 0", inner.calls)
 	}
 }

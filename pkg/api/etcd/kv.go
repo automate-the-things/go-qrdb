@@ -23,11 +23,14 @@ import (
 	"sort"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -50,60 +53,176 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
-	rev, _ := s.mvccSvc.CurrentRevision(ctx)
+	// One read answers keys, count and the header revision together, as
+	// etcd's does. Count is every key in the range at the read's revision,
+	// and more needs to know whether a key lies past the limit after the
+	// revision bounds are applied. A limited range reads its page
+	// (service.WithPage): the store answers the count, the page and the key
+	// past it from the keys' metadata and loads the page's values alone. A
+	// store that does not page answers the whole range, and the bounds and
+	// limit below cut the same page from it.
+	start, end := rangeBounds(req.Key, req.RangeEnd)
+	opts := rangeOptions(req)
 
-	// Single-key get: no RangeEnd.
-	if len(req.RangeEnd) == 0 {
-		kv, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
-		if err != nil {
-			// Key not found returns an empty result, not an error in etcd semantics.
-			return &pb.RangeResponse{
-				Header: responseHeader(s.clusterID, s.memberID, rev, 0),
-				Count:  0,
-			}, nil
+	var (
+		kvs   []*service.KeyValue
+		count int64
+		rev   int64
+		err   error
+	)
+	if req.Serializable {
+		// A serializable range is answered by the local replica, without
+		// a round of consensus.
+		kvs, count, rev, err = s.mvccSvc.RangeWithConsistency(ctx, start, end,
+			consistency.ReadOptions{Consistency: consistency.Eventual}, opts...)
+	} else {
+		kvs, count, rev, err = s.mvccSvc.Range(ctx, start, end, opts...)
+	}
+	if err != nil {
+		return nil, revisionStatus("range", err)
+	}
+	if req.Revision > rev {
+		return nil, rpctypes.ErrGRPCFutureRev
+	}
+
+	resp := &pb.RangeResponse{
+		Header: responseHeader(s.clusterID, s.memberID, rev, 0),
+		Count:  count,
+	}
+	if req.CountOnly {
+		return resp, nil
+	}
+
+	kvs = pruneByRevisionBounds(kvs, req)
+	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
+		kvs = kvs[:req.Limit]
+		resp.More = true
+	}
+	resp.Kvs = kvsToEtcd(kvs)
+	if req.KeysOnly {
+		for _, kv := range resp.Kvs {
+			kv.Value = nil
 		}
-		return &pb.RangeResponse{
-			Header: responseHeader(s.clusterID, s.memberID, rev, 0),
-			Kvs:    kvsToEtcd([]*service.KeyValue{kv}),
-			Count:  1,
-		}, nil
 	}
+	return resp, nil
+}
 
-	// Build range options.
-	var opts []service.RangeOption
-	if req.Limit > 0 {
-		opts = append(opts, service.WithLimit(req.Limit))
+// rangeBounds maps an etcd key and range_end onto the store's half-open
+// interval. An empty range_end is the single key, sent as [key, key+"\x00"):
+// a nil end means the single key to the store but every key to the end of
+// the namespace to a namespaced service, so the explicit successor is the
+// one bound both read as exactly one key. A range_end of "\x00" is every key
+// from key on, and key "\x00" with it is every key.
+func rangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
+	switch {
+	case len(rangeEnd) == 0:
+		return key, append(bytes.Clone(key), 0)
+	case isAllKeys(key, rangeEnd):
+		return []byte{0}, rangeUpperBound()
+	case bytes.Equal(rangeEnd, []byte{0}):
+		return key, rangeUpperBound()
+	default:
+		return key, rangeEnd
 	}
+}
+
+// rangeUpperBound is the end of a range with no upper key: allKeysEnd, which
+// sorts above every key the protocol admits, a key of 0xff bytes included.
+func rangeUpperBound() []byte {
+	return bytes.Clone(allKeysEnd)
+}
+
+// rangeOptions are the store options of an etcd range: its revision, count-
+// and keys-only, and its sort. No limit: the limit is applied after the
+// revision bounds, so count and more are etcd's. The sort is always given,
+// because etcd answers in ascending key order when none is asked for, and a
+// sort target other than the key with no order sorts ascending.
+func rangeOptions(req *pb.RangeRequest) []service.RangeOption {
+	var opts []service.RangeOption
 	if req.Revision > 0 {
 		opts = append(opts, service.WithRevision(req.Revision))
 	}
 	if req.CountOnly {
 		opts = append(opts, service.WithCountOnly())
 	}
-	if req.KeysOnly {
+	// A sort by value needs the values: the store clears them under
+	// keys-only before it sorts, so Range clears them after the sort and
+	// the limit instead.
+	if req.KeysOnly && req.SortTarget != pb.RangeRequest_VALUE {
 		opts = append(opts, service.WithKeysOnly())
 	}
-
-	// Determine start/end keys.
-	start := req.Key
-	end := req.RangeEnd
-
-	// Handle all-keys range: key="\x00", rangeEnd="\x00".
-	if isAllKeys(start, end) {
-		start = []byte{0}
-		end = []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	order, target := rangeSort(req.SortOrder, req.SortTarget)
+	opts = append(opts, func(o *service.RangeOptions) {
+		o.SortOrder = order
+		o.SortTarget = target
+	})
+	// A limited range asks the store for its page alone: count, more, the
+	// revision bounds and the sort come from the keys' metadata, and only
+	// the page's values are loaded (etcd-range-page-memory).
+	if req.Limit > 0 && !req.CountOnly {
+		opts = append(opts, service.WithPage(service.RangePage{
+			Limit:             req.Limit,
+			MinModRevision:    req.MinModRevision,
+			MaxModRevision:    req.MaxModRevision,
+			MinCreateRevision: req.MinCreateRevision,
+			MaxCreateRevision: req.MaxCreateRevision,
+		}))
 	}
+	return opts
+}
 
-	kvs, count, _, err := s.mvccSvc.Range(ctx, start, end, opts...)
-	if err != nil {
-		return nil, revisionStatus("range", err)
+// rangeSort maps etcd's sort order and target onto the store's.
+func rangeSort(order pb.RangeRequest_SortOrder, target pb.RangeRequest_SortTarget) (service.SortOrder, service.SortTarget) {
+	var t service.SortTarget
+	switch target {
+	case pb.RangeRequest_VERSION:
+		t = service.SortByVersion
+	case pb.RangeRequest_CREATE:
+		t = service.SortByCreateRevision
+	case pb.RangeRequest_MOD:
+		t = service.SortByModRevision
+	case pb.RangeRequest_VALUE:
+		t = service.SortByValue
+	default:
+		t = service.SortByKey
 	}
+	if order == pb.RangeRequest_DESCEND {
+		return service.SortDescend, t
+	}
+	return service.SortAscend, t
+}
 
-	return &pb.RangeResponse{
-		Header: responseHeader(s.clusterID, s.memberID, rev, 0),
-		Kvs:    kvsToEtcd(kvs),
-		Count:  count,
-	}, nil
+// pruneByRevisionBounds drops the keys outside the request's minimum and
+// maximum mod-revision and create-revision bounds; a zero bound is unset.
+func pruneByRevisionBounds(kvs []*service.KeyValue, req *pb.RangeRequest) []*service.KeyValue {
+	if req.MinModRevision == 0 && req.MaxModRevision == 0 &&
+		req.MinCreateRevision == 0 && req.MaxCreateRevision == 0 {
+		return kvs
+	}
+	kept := kvs[:0:0]
+	for _, kv := range kvs {
+		if req.MinModRevision != 0 && kv.ModRevision < req.MinModRevision {
+			continue
+		}
+		if req.MaxModRevision != 0 && kv.ModRevision > req.MaxModRevision {
+			continue
+		}
+		if req.MinCreateRevision != 0 && kv.CreateRevision < req.MinCreateRevision {
+			continue
+		}
+		if req.MaxCreateRevision != 0 && kv.CreateRevision > req.MaxCreateRevision {
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	return kept
+}
+
+// RangeStream answers Unimplemented: the listener serves a long range by
+// paging Range with limit and more, and an etcd client that gets
+// Unimplemented from RangeStream falls back to exactly that.
+func (s *kvServer) RangeStream(*pb.RangeRequest, grpc.ServerStreamingServer[pb.RangeStreamResponse]) error {
+	return status.Error(codes.Unimplemented, "etcd: RangeStream is not served; page with Range limit and more")
 }
 
 // Put handles etcd Put requests.
@@ -111,35 +230,111 @@ func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse
 	if len(req.Key) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
-
-	// Get previous key-value if requested.
-	var prevKV *service.KeyValue
-	if req.PrevKv {
-		prevKV, _ = s.mvccSvc.GetRevision(ctx, string(req.Key))
+	if req.IgnoreValue && len(req.Value) != 0 {
+		return nil, rpctypes.ErrGRPCValueProvided
 	}
-
+	if req.IgnoreLease && req.Lease != 0 {
+		return nil, rpctypes.ErrGRPCLeaseProvided
+	}
 	// An etcd put answers with the write's revision; a store without
 	// revision history has none, and answering revision 0 would tell the
 	// client its write is older than every other.
 	if !keepsRevisionHistory(s.mvccSvc) {
 		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
+	if s.txSvc == nil {
+		// A server built without a transaction service still serves a
+		// plain put: one MVCC write, at one revision. Keeping the current
+		// value or lease needs the compare only a transaction gives.
+		if req.IgnoreValue || req.IgnoreLease {
+			return nil, status.Error(codes.Unimplemented, "put: ignore_value and ignore_lease need transactions, which are not available")
+		}
+		return s.putMVCC(ctx, req)
+	}
+	if !req.IgnoreValue && !req.IgnoreLease {
+		resp, _, err := s.putTxn(ctx, req, nil)
+		return resp, err
+	}
+	// ignore_value and ignore_lease keep the key's current value or lease.
+	// The current key is read, then written under a compare that its
+	// mod_revision is unchanged, so the value or lease kept is the one the
+	// write replaces; a write in between fails the compare and the put is
+	// tried again.
+	for attempt := 0; attempt < putKeepRetries; attempt++ {
+		cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
+		if err != nil {
+			var notFound interface{ KeyNotFound() string }
+			if errors.As(err, &notFound) {
+				return nil, rpctypes.ErrGRPCKeyNotFound
+			}
+			return nil, revisionStatus("put", err)
+		}
+		put := &pb.PutRequest{Key: req.Key, Value: req.Value, Lease: req.Lease, PrevKv: req.PrevKv}
+		if req.IgnoreValue {
+			put.Value = cur.Value
+		}
+		if req.IgnoreLease {
+			put.Lease = cur.LeaseID
+		}
+		unchanged := &pb.Compare{
+			Key: req.Key, Target: pb.Compare_MOD, Result: pb.Compare_EQUAL,
+			TargetUnion: &pb.Compare_ModRevision{ModRevision: cur.ModRevision},
+		}
+		resp, ok, err := s.putTxn(ctx, put, unchanged)
+		if err != nil || ok {
+			return resp, err
+		}
+	}
+	return nil, status.Errorf(codes.Aborted, "put: key %q changed on each of %d attempts", req.Key, putKeepRetries)
+}
 
-	// Use PutWithLease for all puts (lease 0 = no lease).
-	kv, err := s.mvccSvc.PutWithLease(ctx, string(req.Key), req.Value, req.Lease)
+// putKeepRetries bounds the attempts of a put with ignore_value or
+// ignore_lease whose key keeps changing between its read and its write.
+const putKeepRetries = 16
+
+// putTxn runs one put as a one-op transaction, guarded by cmp when it is not
+// nil: the write and its prev_kv read are one entry at one revision, and the
+// response header carries that revision. ok is false when cmp failed and
+// nothing was written.
+func (s *kvServer) putTxn(ctx context.Context, req *pb.PutRequest, cmp *pb.Compare) (*pb.PutResponse, bool, error) {
+	txn := &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestPut{RequestPut: req}},
+	}}
+	if cmp != nil {
+		txn.Compare = []*pb.Compare{cmp}
+	}
+	resp, err := s.Txn(ctx, txn)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "put: %v", err)
+		return nil, false, err
 	}
-
-	rev := kv.ModRevision
-
-	resp := &pb.PutResponse{
-		Header: responseHeader(s.clusterID, s.memberID, rev, 0),
+	if !resp.Succeeded {
+		return nil, false, nil
 	}
-	if req.PrevKv && prevKV != nil {
-		resp.PrevKv = kvToEtcd(prevKV)
-	}
+	return resp.Responses[0].GetResponsePut(), true, nil
+}
 
+// putMVCC writes a plain put straight through the MVCC service, for a
+// server that has no transaction service. prev_kv is read just before the
+// write, so it is the key's previous entry unless another write lands in
+// between.
+func (s *kvServer) putMVCC(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, error) {
+	resp := &pb.PutResponse{}
+	if req.PrevKv {
+		cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
+		if err == nil {
+			resp.PrevKv = kvToEtcd(cur)
+		} else {
+			var notFound interface{ KeyNotFound() string }
+			if !errors.As(err, &notFound) {
+				return nil, revisionStatus("put", err)
+			}
+		}
+	}
+	written, err := s.mvccSvc.PutWithLease(ctx, string(req.Key), req.Value, req.Lease)
+	if err != nil {
+		return nil, revisionStatus("put", err)
+	}
+	resp.Header = responseHeader(s.clusterID, s.memberID, written.ModRevision, 0)
 	return resp, nil
 }
 
@@ -148,55 +343,53 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 	if len(req.Key) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
-
-	// Single key delete.
-	if len(req.RangeEnd) == 0 {
-		var prevKV *service.KeyValue
-		if req.PrevKv {
-			prevKV, _ = s.mvccSvc.GetRevision(ctx, string(req.Key))
+	if s.txSvc == nil {
+		// Without a transaction service a single key is still deleted
+		// through the MVCC service; a range in one entry needs a
+		// transaction.
+		if len(req.RangeEnd) != 0 {
+			return nil, status.Error(codes.Unimplemented, "delete range: a key range needs transactions, which are not available")
 		}
-
-		err := s.mvccSvc.Delete(ctx, string(req.Key))
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "delete: %v", err)
-		}
-
-		rev, _ := s.mvccSvc.CurrentRevision(ctx)
-		resp := &pb.DeleteRangeResponse{
-			Header:  responseHeader(s.clusterID, s.memberID, rev, 0),
-			Deleted: 1,
-		}
-		if req.PrevKv && prevKV != nil {
-			resp.PrevKvs = kvsToEtcd([]*service.KeyValue{prevKV})
-		}
-		return resp, nil
+		return s.deleteMVCC(ctx, req)
 	}
-
-	// Range delete: first get all keys in range, then delete each.
-	kvs, _, _, err := s.mvccSvc.Range(ctx, req.Key, req.RangeEnd)
+	// A delete is a one-op transaction: the engine deletes every live key in
+	// the range in one entry at one revision and answers how many it
+	// removed; an absent key writes nothing and answers 0. prev_kvs is a
+	// read in that same entry.
+	resp, err := s.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: req}},
+	}})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "delete range scan: %v", err)
+		return nil, err
 	}
+	return resp.Responses[0].GetResponseDeleteRange(), nil
+}
 
-	var prevKvs []*service.KeyValue
-	if req.PrevKv {
-		prevKvs = kvs
-	}
-
-	for _, kv := range kvs {
-		if err := s.mvccSvc.Delete(ctx, string(kv.Key)); err != nil {
-			return nil, status.Errorf(codes.Internal, "delete range: %v", err)
+// deleteMVCC deletes one key straight through the MVCC service, for a
+// server that has no transaction service. An absent key writes nothing and
+// answers 0 deleted, as the transaction path does.
+func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (*pb.DeleteRangeResponse, error) {
+	resp := &pb.DeleteRangeResponse{}
+	cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
+	if err != nil {
+		var notFound interface{ KeyNotFound() string }
+		if !errors.As(err, &notFound) {
+			return nil, revisionStatus("delete", err)
+		}
+	} else {
+		if err := s.mvccSvc.Delete(ctx, string(req.Key)); err != nil {
+			return nil, revisionStatus("delete", err)
+		}
+		resp.Deleted = 1
+		if req.PrevKv {
+			resp.PrevKvs = []*mvccpb.KeyValue{kvToEtcd(cur)}
 		}
 	}
-
-	rev, _ := s.mvccSvc.CurrentRevision(ctx)
-	resp := &pb.DeleteRangeResponse{
-		Header:  responseHeader(s.clusterID, s.memberID, rev, 0),
-		Deleted: int64(len(kvs)),
+	rev, err := s.mvccSvc.CurrentRevision(ctx)
+	if err != nil {
+		return nil, revisionStatus("delete", err)
 	}
-	if req.PrevKv {
-		resp.PrevKvs = kvsToEtcd(prevKvs)
-	}
+	resp.Header = responseHeader(s.clusterID, s.memberID, rev, 0)
 	return resp, nil
 }
 
@@ -206,12 +399,16 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 // lands between a compare and the ops it guards, and the response header
 // carries the revision the branch wrote at (or, for a branch that wrote
 // nothing, the revision it read at). A compare on an absent key reads its
-// version, create and mod revision as 0 and its value as empty, as etcd's
-// does.
+// version, create and mod revision as 0, and a value compare on it fails, as
+// etcd's does.
 //
-// What the translation cannot carry is refused with Unimplemented, never run
-// outside the transaction: a compare with a range end, a compare on a lease,
-// a range op at a past revision, and a nested txn.
+// Compares may carry a range end, and branches may hold nested txns (up to
+// protocol.MaxTxnDepth), all evaluated in the one proposal; no two ops of a
+// branch, nested txns included, may touch one key as etcd refuses them
+// (rpctypes.ErrGRPCDuplicateKey). What the translation cannot carry is
+// refused with Unimplemented, never run outside the transaction: a compare
+// on a lease, a range op at a past revision, and a put with ignore_value or
+// ignore_lease.
 func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse, error) {
 	if s.txSvc == nil {
 		return nil, status.Error(codes.Unimplemented, "transactions not available")
@@ -251,6 +448,12 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		// The unshaped plan cannot express an op without the read options
 		// (readOptionsUnavailable): retryable, as it stands.
 		return nil, err
+	}
+	var inactive *feature.NotActiveError
+	if errors.As(err, &inactive) {
+		// A gate the cluster has not activated yet (EtcdTxn during a rolling
+		// upgrade): nothing was proposed, and it clears once it activates.
+		return nil, status.Error(codes.Unavailable, "txn: "+err.Error())
 	}
 	if err != nil {
 		return nil, revisionStatus("txn", err)
@@ -368,7 +571,17 @@ type txnPlan struct {
 	// shaped: an op carries read options (a limit, keys-only, count-only
 	// or an open end), which need featuregate.EtcdTxnReadOptions.
 	shaped bool
+	// puts and dels are every key the branch may put and every range it may
+	// delete, its nested transactions' branches included, for the duplicate
+	// key check of the branch that holds it (refuseNestedDuplicateKeys).
+	puts map[string]struct{}
+	dels [][2][]byte
 }
+
+// maxTxnOps is the most compares, and the most ops of either branch, one Txn
+// may carry: etcd's default --max-txn-ops, answered over it as etcd answers
+// (rpctypes.ErrGRPCTooManyOps), before anything is planned.
+const maxTxnOps = 128
 
 // readOptionsInactive reports whether err is the transaction service's
 // refusal of read options the cluster has not activated, made before
@@ -378,11 +591,6 @@ type txnPlan struct {
 // options' own, so a cluster that has activated neither reports EtcdTxn: a
 // refusal of either gate retries the unshaped plan, which then meets
 // whichever gate the features it still needs require.
-// maxTxnOps is the most compares, and the most ops of either branch, one Txn
-// may carry: etcd's default --max-txn-ops, answered over it as etcd answers
-// (rpctypes.ErrGRPCTooManyOps), before anything is planned.
-const maxTxnOps = 128
-
 func readOptionsInactive(err error) bool {
 	var inactive *feature.NotActiveError
 	return errors.As(err, &inactive) && (inactive.Feature == featuregate.EtcdTxnReadOptions || inactive.Feature == featuregate.EtcdTxn)
@@ -428,13 +636,68 @@ func refuseDuplicateTxnKeys(puts [][]byte, dels [][2][]byte) error {
 			return rpctypes.ErrGRPCDuplicateKey
 		}
 		seen[string(k)] = true
-		// The last interval starting at or below k is the only one that
-		// can cover it.
-		i := sort.Search(len(covered), func(i int) bool { return bytes.Compare(covered[i][0], k) > 0 }) - 1
-		if i >= 0 && (covered[i][1] == nil || bytes.Compare(k, covered[i][1]) < 0) {
+		if txnKeyCovered(covered, k) {
 			return rpctypes.ErrGRPCDuplicateKey
 		}
 	}
+	return nil
+}
+
+// txnKeyCovered reports whether k is inside one of covered, the sorted
+// disjoint intervals mergeTxnDeleteRanges returns.
+func txnKeyCovered(covered [][2][]byte, k []byte) bool {
+	// The last interval starting at or below k is the only one that can
+	// cover it.
+	i := sort.Search(len(covered), func(i int) bool { return bytes.Compare(covered[i][0], k) > 0 }) - 1
+	return i >= 0 && (covered[i][1] == nil || bytes.Compare(k, covered[i][1]) < 0)
+}
+
+// refuseNestedDuplicateKeys extends refuseDuplicateTxnKeys to the nested
+// transactions of p, as etcd's interval check does: a nested branch runs in
+// the same apply, at the same revision, as the branch that holds it, so each
+// of its puts must not be a key the outer branch, or another nested
+// transaction of it, puts, nor one their deletes cover, and none of its
+// deletes may cover such a put. The success and failure branches of one
+// nested transaction are never checked against each other: only one of them
+// runs. levelPuts and levelDels are p's own writes, already checked against
+// each other; on success p.puts and p.dels hold every write p may make, for
+// the check of the branch that holds p.
+func (p *txnPlan) refuseNestedDuplicateKeys(levelPuts [][]byte, levelDels [][2][]byte) error {
+	puts := make(map[string]struct{}, len(levelPuts))
+	for _, k := range levelPuts {
+		puts[string(k)] = struct{}{}
+	}
+	dels := append([][2][]byte(nil), levelDels...)
+	for _, step := range p.steps {
+		if step.txn < 0 {
+			continue
+		}
+		covered := mergeTxnDeleteRanges(dels)
+		branches := []*txnPlan{step.success, step.failure}
+		for _, branch := range branches {
+			for k := range branch.puts {
+				if _, dup := puts[k]; dup || txnKeyCovered(covered, []byte(k)) {
+					return rpctypes.ErrGRPCDuplicateKey
+				}
+			}
+			if len(branch.dels) == 0 {
+				continue
+			}
+			nestedCovered := mergeTxnDeleteRanges(branch.dels)
+			for k := range puts {
+				if txnKeyCovered(nestedCovered, []byte(k)) {
+					return rpctypes.ErrGRPCDuplicateKey
+				}
+			}
+		}
+		for _, branch := range branches {
+			for k := range branch.puts {
+				puts[k] = struct{}{}
+			}
+			dels = append(dels, branch.dels...)
+		}
+	}
+	p.puts, p.dels = puts, dels
 	return nil
 }
 
@@ -489,16 +752,19 @@ func txnBranchAt(in []*pb.RequestOp, shaped bool, depth int) (*txnPlan, error) {
 			if err := refuseReservedTxnKey("range", r.Key, r.RangeEnd); err != nil {
 				return nil, err
 			}
-			if err := refuseUnsupportedTxnRange(r); err != nil {
-				return nil, err
-			}
 			read, err := txnReadOp(r.Key, r.RangeEnd, shaped)
 			if err != nil {
 				return nil, err
 			}
 			if shaped {
-				read.Limit = r.Limit
-				read.KeysOnly = r.KeysOnly
+				if !txnRangeReorders(r) {
+					// A range in key order without revision bounds takes
+					// its first keys at the engine; one sorted otherwise,
+					// or bounded, is read whole and txnRangeResponse
+					// sorts, bounds and limits it, as Range does.
+					read.Limit = r.Limit
+					read.KeysOnly = r.KeysOnly
+				}
 				read.CountOnly = r.CountOnly
 				p.shaped = p.shaped || read.Limit > 0 || read.KeysOnly || read.CountOnly || read.OpenEnd
 			}
@@ -608,6 +874,9 @@ func txnBranchAt(in []*pb.RequestOp, shaped bool, depth int) (*txnPlan, error) {
 	if err := refuseDuplicateTxnKeys(puts, dels); err != nil {
 		return nil, err
 	}
+	if err := p.refuseNestedDuplicateKeys(puts, dels); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -645,7 +914,7 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 		case *pb.RequestOp_RequestDeleteRange:
 			del := &pb.DeleteRangeResponse{Header: header}
 			for _, i := range step.deletes {
-				del.Deleted += resp.Responses[i].Deleted
+				del.Deleted += deletedCount(resp, i)
 			}
 			if o.RequestDeleteRange.PrevKv {
 				// The key-values the delete removed, as its own answer
@@ -681,29 +950,44 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 }
 
 // txnRangeResponse answers an etcd range op from the read the transaction
-// answered: the request's limit, count_only and keys_only are applied to the
-// keys the read returned, in key order. The engine visits a range's keys by
-// length and then by bytes, so they are put in byte order before the limit
-// is applied: a limit takes the first keys in etcd's order, and a client
-// paging on from the last key it saw skips none.
+// answered, as the standalone Range answers it: the keys are sorted by the
+// request's order and target (key order by default), then the revision
+// bounds drop the keys outside them, then the limit is applied, so a
+// descending or bounded request gets the same first keys either way. The
+// engine visits a range's keys by length and then by bytes, so even key
+// order is restored here: a limit takes the first keys in etcd's order, and a
+// client paging on from the last key it saw skips none. count is every key
+// the read found, as etcd's is; count_only and keys_only shape the rest.
 func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
 	kvs := append([]*service.KeyValue(nil), read.Kvs...)
-	sort.SliceStable(kvs, func(i, j int) bool { return bytes.Compare(kvs[i].Key, kvs[j].Key) < 0 })
+	order, target := rangeSort(req.SortOrder, req.SortTarget)
+	sortKVs(kvs, order, target)
 	resp := &pb.RangeResponse{Header: header, Count: read.Count}
 	if resp.Count < int64(len(kvs)) {
 		// A get of one key (OpGet) reports no count; the count is the
 		// keys it found.
 		resp.Count = int64(len(kvs))
 	}
-	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
-		kvs = kvs[:req.Limit]
-	}
-	// A read sent with its limit answers the first keys already and counts
-	// every match.
-	// A count-only answer holds no keys and so has none more, as etcd's.
-	resp.More = req.Limit > 0 && !req.CountOnly && resp.Count > int64(len(kvs))
 	if req.CountOnly {
+		// A count-only answer holds no keys and so has none more, as
+		// etcd's.
 		return resp
+	}
+	if txnRangeReorders(req) {
+		// The read was sent whole (txnBranchAt): the bounds and the limit
+		// apply to the sorted keys here.
+		kvs = pruneByRevisionBounds(kvs, req)
+		if req.Limit > 0 && int64(len(kvs)) > req.Limit {
+			kvs = kvs[:req.Limit]
+			resp.More = true
+		}
+	} else {
+		if req.Limit > 0 && int64(len(kvs)) > req.Limit {
+			kvs = kvs[:req.Limit]
+		}
+		// A read sent with its limit answers the first keys already and
+		// counts every match.
+		resp.More = req.Limit > 0 && resp.Count > int64(len(kvs))
 	}
 	resp.Kvs = kvsToEtcd(kvs)
 	if req.KeysOnly {
@@ -740,19 +1024,15 @@ func txnReadOp(key, rangeEnd []byte, shaped bool) (service.Op, error) {
 	return service.Op{Type: service.OpRange, Key: start, RangeEnd: []byte{0}, OpenEnd: true}, nil
 }
 
-// refuseUnsupportedTxnRange refuses a transaction range read whose answer the
-// planned read cannot shape: a sort other than ascending by key (the order
-// the read answers in), or a create or mod revision filter. The read applies
-// limit, keys_only and count_only; the rest would be dropped silently, so the
-// request is refused before anything is proposed.
-func refuseUnsupportedTxnRange(r *pb.RangeRequest) error {
+// txnRangeReorders reports whether a transaction range read's answer is not
+// its range's first keys in ascending key order: a sort by another order or
+// target, or a create or mod revision bound, which txnRangeResponse applies
+// before the limit, so the read is sent without the limit.
+func txnRangeReorders(r *pb.RangeRequest) bool {
 	if r.SortTarget != pb.RangeRequest_KEY || (r.SortOrder != pb.RangeRequest_NONE && r.SortOrder != pb.RangeRequest_ASCEND) {
-		return status.Error(codes.Unimplemented, "txn range: only ascending key order is supported")
+		return true
 	}
-	if r.MinModRevision != 0 || r.MaxModRevision != 0 || r.MinCreateRevision != 0 || r.MaxCreateRevision != 0 {
-		return status.Error(codes.Unimplemented, "txn range: create and mod revision filters are not supported")
-	}
-	return nil
+	return r.MinModRevision != 0 || r.MaxModRevision != 0 || r.MinCreateRevision != 0 || r.MaxCreateRevision != 0
 }
 
 // readOptionsUnavailable refuses, as Unavailable, an op only the read
@@ -762,6 +1042,42 @@ func refuseUnsupportedTxnRange(r *pb.RangeRequest) error {
 // and the client retries once every member runs the release.
 func readOptionsUnavailable(op string) error {
 	return status.Errorf(codes.Unavailable, "txn %s: the cluster has not activated the etcd transaction read options yet; retry", op)
+}
+
+// sortKVs sorts kvs in place by target in order, ties kept in key order, as
+// the store sorts a standalone Range.
+func sortKVs(kvs []*service.KeyValue, order service.SortOrder, target service.SortTarget) {
+	cmp := func(a, b *service.KeyValue) int {
+		switch target {
+		case service.SortByVersion:
+			return cmpInt64(a.Version, b.Version)
+		case service.SortByCreateRevision:
+			return cmpInt64(a.CreateRevision, b.CreateRevision)
+		case service.SortByModRevision:
+			return cmpInt64(a.ModRevision, b.ModRevision)
+		case service.SortByValue:
+			return bytes.Compare(a.Value, b.Value)
+		default:
+			return bytes.Compare(a.Key, b.Key)
+		}
+	}
+	sort.SliceStable(kvs, func(i, j int) bool {
+		if order == service.SortDescend {
+			return cmp(kvs[j], kvs[i]) < 0
+		}
+		return cmp(kvs[i], kvs[j]) < 0
+	})
+}
+
+// cmpInt64 compares a and b as bytes.Compare does.
+func cmpInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }
 
 // etcdRangeBounds maps an etcd key and range end to the [start, end) the
@@ -783,6 +1099,17 @@ func etcdRangeBounds(key, rangeEnd []byte) (start, end []byte, open bool) {
 		return key, bytes.Clone(allKeysEnd), true
 	}
 	return key, rangeEnd, false
+}
+
+// deletedCount is the number of keys the delete at index i of a transaction
+// response removed. An etcd-txn entry (protocol.CmdFlagTxnExtended) answers it
+// in Deleted and says so with DeletedCounted; an entry in the plain format
+// answers it in Count.
+func deletedCount(resp *service.TransactionResponse, i int) int64 {
+	if resp.DeletedCounted {
+		return resp.Responses[i].Deleted
+	}
+	return resp.Responses[i].Count
 }
 
 // Compact handles etcd Compact requests. The listener's MVCC service is its
@@ -826,6 +1153,11 @@ func revisionStatus(op string, err error) error {
 	var future *service.CompactRevisionFutureError
 	if errors.As(err, &future) {
 		return rpctypes.ErrGRPCFutureRev
+	}
+	// A missing or foreign lease is etcd's lease-not-found, which a client
+	// recognises as rpctypes.ErrLeaseNotFound and renews or replaces.
+	if isLeaseNotFound(err) {
+		return rpctypes.ErrGRPCLeaseNotFound
 	}
 	var inactive *feature.NotActiveError
 	if errors.As(err, &inactive) {

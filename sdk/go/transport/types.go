@@ -210,6 +210,13 @@ type CapabilitiesResponse struct {
 	// UnencryptedAtRest lists, when seal is enabled, where the node keeps
 	// data on disk outside the barrier's at-rest encryption. Empty otherwise.
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`
+
+	// ActiveFeatures lists the gated cluster features activated on every
+	// member of the server's cluster. A request field that needs a gated
+	// feature is sent only when the feature is listed: a server that does
+	// not list it would drop the field (docs/rolling-upgrades/engineering.md,
+	// Q5).
+	ActiveFeatures []string `json:"activeFeatures"`
 }
 
 // ---------------------------------------------------------------------------
@@ -270,6 +277,29 @@ type TopologyResponse struct {
 
 	// Shards contains per-shard topology information.
 	Shards []ShardInfo `json:"shards"`
+}
+
+// FeatureWithdrawal is a cluster feature's decision record after a
+// withdrawal.
+type FeatureWithdrawal struct {
+	// NodeID is the answering node's host ID.
+	NodeID string `json:"node_id" yaml:"node_id"`
+
+	// Feature is the withdrawn feature.
+	Feature string `json:"feature" yaml:"feature"`
+
+	// Decision is the state of the feature's decision record: "withdrawn".
+	Decision string `json:"decision" yaml:"decision"`
+
+	// WithdrawnBy lists the system-shard replicas that withdrew the feature,
+	// in the order they did; it names the answering node's replica.
+	WithdrawnBy []uint64 `json:"withdrawn_by" yaml:"withdrawn_by"`
+}
+
+// FeatureWithdrawRequest is the REST body of POST /admin/features/withdraw.
+type FeatureWithdrawRequest struct {
+	// Feature names the cluster feature to withdraw.
+	Feature string `json:"feature"`
 }
 
 // StateHashesResponse is one node's replica state hashes.
@@ -372,4 +402,18 @@ type ErrorResponse struct {
 	// otherwise.
 	Code     string            `json:"code,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Domain is the google.rpc.ErrorInfo domain of a module method's
+	// refusal from outside qrdb's own, which the server leaves out. A Code
+	// with a Domain other than RefusalDomain is that domain's reason, never
+	// qrdb's: it rebuilds no qrdb error and fills no RequestError.Reason
+	// (IsRefusal).
+	Domain string `json:"domain,omitempty"`
+}
+
+// IsRefusal reports whether Code and Metadata are qrdb's structured
+// refusal: the body carries a Code, and names no domain or names
+// RefusalDomain. A body with only an error message is no refusal.
+func (e *ErrorResponse) IsRefusal() bool {
+	return e.Code != "" && (e.Domain == "" || e.Domain == RefusalDomain)
 }

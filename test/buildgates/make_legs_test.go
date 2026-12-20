@@ -41,7 +41,7 @@ func (j makeLegsJob) stepText() string {
 }
 
 var makeLegsJobs = []makeLegsJob{
-	{"test-tags", "print-test-tags-legs", "print-test-tags-sets", "make -k test-tags", "TEST_TAGS_LEG"},
+	{"test-tags", "print-test-tags-legs", "print-test-tags-parts", "make -k test-tags", "TEST_TAGS_LEG"},
 	{"lint-gates", "print-lint-gates-legs", "print-lint-gates", "make lint-gates", "LINT_GATES_LEG"},
 }
 
@@ -99,23 +99,68 @@ func TestMakeLegs_MatchTheMakefile(t *testing.T) {
 			// The leg variable is cleared on the command line: inside a CI leg
 			// the environment names that job's own leg.
 			all := strings.Fields(makeOutput(t, root, spec.partsTarget, spec.legVar+"="))
-			var union []string
-			for _, l := range legs {
-				parts := strings.Fields(makeOutput(t, root, spec.partsTarget, spec.legVar+"="+l))
-				if len(parts) == 0 {
-					t.Errorf("leg %s runs nothing", l)
-				}
-				for _, p := range parts {
-					if slices.Contains(union, p) {
-						t.Errorf("%s runs in more than one leg", p)
-					}
-					union = append(union, p)
-				}
+			legParts := make([][]string, len(legs))
+			for i, l := range legs {
+				legParts[i] = strings.Fields(makeOutput(t, root, spec.partsTarget, spec.legVar+"="+l))
 			}
-			slices.Sort(all)
-			slices.Sort(union)
-			if !slices.Equal(all, union) {
-				t.Errorf("the legs run %v, want `make -s %s` %v", union, spec.partsTarget, all)
+			for _, p := range legPartsProblems(spec.partsTarget, all, legs, legParts) {
+				t.Error(p)
+			}
+		})
+	}
+}
+
+// legPartsProblems checks a split of a make target into legs: legParts[i] is
+// what leg legs[i] runs. Every leg runs something, no part runs in two legs,
+// and the legs together run all, what the target runs unsplit.
+func legPartsProblems(partsTarget string, all, legs []string, legParts [][]string) []string {
+	var problems, union []string
+	for i, l := range legs {
+		if len(legParts[i]) == 0 {
+			problems = append(problems, "leg "+l+" runs nothing")
+		}
+		for _, p := range legParts[i] {
+			if slices.Contains(union, p) {
+				problems = append(problems, p+" runs in more than one leg")
+			}
+			union = append(union, p)
+		}
+	}
+	for _, p := range all {
+		if !slices.Contains(union, p) {
+			problems = append(problems, p+" runs in no leg; fix: add it to one leg")
+		}
+	}
+	for _, p := range union {
+		if !slices.Contains(all, p) {
+			problems = append(problems, p+" runs in a leg, but `make -s "+partsTarget+"` does not print it")
+		}
+	}
+	return problems
+}
+
+// TestLegPartsProblems_CanFail proves the split check fails on a part in no
+// leg, a part in two legs, a leg that runs nothing and a part the unsplit
+// target does not run.
+func TestLegPartsProblems_CanFail(t *testing.T) {
+	all := []string{"a", "b", "c"}
+	legs := []string{"1", "2"}
+	if p := legPartsProblems("print-x", all, legs, [][]string{{"a", "b"}, {"c"}}); len(p) != 0 {
+		t.Fatalf("valid split: %v", p)
+	}
+	for name, c := range map[string]struct {
+		parts [][]string
+		want  string
+	}{
+		"a part in no leg":         {[][]string{{"a"}, {"c"}}, "b runs in no leg"},
+		"a part in two legs":       {[][]string{{"a", "b"}, {"b", "c"}}, "b runs in more than one leg"},
+		"a leg that runs nothing":  {[][]string{{"a", "b", "c"}, {}}, "leg 2 runs nothing"},
+		"a part not in the target": {[][]string{{"a", "b"}, {"c", "d"}}, "d runs in a leg"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := legPartsProblems("print-x", all, legs, c.parts)
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
 			}
 		})
 	}
