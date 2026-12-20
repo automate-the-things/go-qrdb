@@ -9,8 +9,11 @@
 package seal
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -272,6 +275,53 @@ func TestAdmitBarrierRegistration_NoPoolResolvesKeepsCause(t *testing.T) {
 	for _, want := range []string{`pool "a"`, `pool "b"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q does not name %s", err.Error(), want)
+		}
+	}
+}
+
+// pathLeakingResolver lists pools none of which resolves, each failing with
+// a cause that embeds a node-local mount path.
+type pathLeakingResolver struct{ pools []string }
+
+func (p pathLeakingResolver) Pools() []string { return p.pools }
+
+func (p pathLeakingResolver) Root(_ context.Context, pool string) (string, error) {
+	return "", &volume.PoolUnavailableError{Pool: pool, NodeID: "n1",
+		Err: &fs.PathError{Op: "stat", Path: "/srv/secret-mounts/" + pool, Err: fs.ErrPermission}}
+}
+
+// TestAdmitBarrierRegistration_NoPoolResolvesKeepsPathsOffTheWire proves
+// the all-pools-failed refusal names the pools but none of their causes'
+// node-local paths, which stay reachable through Unwrap and reach the
+// server log (#2469 round 6 finding 3).
+func TestAdmitBarrierRegistration_NoPoolResolvesKeepsPathsOffTheWire(t *testing.T) {
+	var logged bytes.Buffer
+	perTenantReg := pebblestore.NewPerTenantRegistry()
+	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+	r, err := NewBarrierRegistry(slog.New(slog.NewTextHandler(&logged, nil)), newSystemBarrier(t),
+		WithPerTenantRegistry(perTenantReg), WithVolumeAllocator(newFakeAllocator()),
+		WithVolumeResolver(pathLeakingResolver{pools: []string{"a", "b"}}))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	err = r.AdmitBarrierRegistration(context.Background(), "acme")
+	var unresolved *PoolsUnresolvedError
+	var pathErr *fs.PathError
+	if !errors.As(err, &unresolved) || !errors.As(err, &pathErr) {
+		t.Fatalf("AdmitBarrierRegistration(no pool resolves) = %v, want *PoolsUnresolvedError keeping the *fs.PathError cause", err)
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "/srv/secret-mounts") {
+		t.Errorf("refusal %q discloses a node-local path", msg)
+	}
+	for _, want := range []string{`pool "a"`, `pool "b"`} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal %q does not name %s", msg, want)
+		}
+	}
+	for _, want := range []string{"/srv/secret-mounts/a", "/srv/secret-mounts/b"} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("server log does not keep the cause %s: %q", want, logged.String())
 		}
 	}
 }
