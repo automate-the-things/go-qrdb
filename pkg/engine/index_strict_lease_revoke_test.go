@@ -101,3 +101,74 @@ func TestMVCCEngine_LeaseRevokeAfterStrictRebuildRetractsEntries(t *testing.T) {
 		})
 	}
 }
+
+// TestMVCCEngine_LeaseRevokeRetractsEntriesStagedEarlierInItsUpdate: a
+// leased put stages its index entries through the apply batch, so a revoke
+// of its lease later in the same Update retracts them from that batch, for
+// an index a strict create built in an earlier Update or in this one, and
+// for an index built without the flag: however the create, the put and the
+// revoke are grouped into Updates, the index ends with no entry for the
+// deleted record and a later write of its unique value succeeds.
+func TestMVCCEngine_LeaseRevokeRetractsEntriesStagedEarlierInItsUpdate(t *testing.T) {
+	creates := map[string]func(t *testing.T, entry uint64) sm.Entry{
+		"strict": func(t *testing.T, entry uint64) sm.Entry {
+			return catalogCreate(t, entry, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Unique: true})
+		},
+		"plain": func(t *testing.T, entry uint64) sm.Entry {
+			return uncataloguedCreate(t, entry, protocol.IndexCreateOptions{Unique: true})
+		},
+	}
+	for kind, create := range creates {
+		for _, grouping := range []string{"create-then-put-revoke", "all-in-one", "each-alone"} {
+			t.Run(kind+"/"+grouping, func(t *testing.T) {
+				stg := memory.NewStorage()
+				t.Cleanup(func() { _ = stg.Close() })
+				eng, err := NewMVCCEngine(stg, WithMVCCLessor(lease.NewLessor()))
+				if err != nil {
+					t.Fatalf("NewMVCCEngine: %v", err)
+				}
+				t.Cleanup(func() { _ = eng.Close(context.Background()) })
+
+				id := int64(applyLeaseCmd(t, eng, 1, mustEncode(protocol.EncodeLeaseGrant(60))).Value)
+				if err := eng.Update(context.Background(), []sm.Entry{
+					mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
+				}, make([]sm.Result, 1)); err != nil {
+					t.Fatalf("put: %v", err)
+				}
+
+				idx := create(t, 3)
+				put := mvccPutEntry(4, []byte("user/1"), []byte(`{"email":"a@example.com"}`), id)
+				revoke := sm.Entry{Index: 5, Cmd: mustEncode(protocol.EncodeLeaseRevoke(id))}
+				batches := map[string][][]sm.Entry{
+					"create-then-put-revoke": {{idx}, {put, revoke}},
+					"all-in-one":             {{idx, put, revoke}},
+					"each-alone":             {{idx}, {put}, {revoke}},
+				}[grouping]
+				for _, entries := range batches {
+					results := make([]sm.Result, len(entries))
+					if err := eng.Update(context.Background(), entries, results); err != nil {
+						t.Fatalf("Update: %v", err)
+					}
+					for i, r := range results {
+						if msg, refused := protocol.DecodeAppError(r.Data); refused {
+							t.Fatalf("entry %d refused: %s", entries[i].Index, msg)
+						}
+					}
+				}
+				wantEmailKeys(t, eng, "a@example.com")
+				wantEmailKeys(t, eng, "b@example.com", "user/2")
+
+				results := make([]sm.Result, 1)
+				if err := eng.Update(context.Background(), []sm.Entry{
+					mvccPutEntry(6, []byte("user/3"), []byte(`{"email":"a@example.com"}`), 0),
+				}, results); err != nil {
+					t.Fatalf("put of the revoked record's value: %v", err)
+				}
+				if len(results[0].Data) != 0 {
+					t.Fatalf("put of the revoked record's value = %+v, want success", results[0])
+				}
+				wantEmailKeys(t, eng, "a@example.com", "user/3")
+			})
+		}
+	}
+}
