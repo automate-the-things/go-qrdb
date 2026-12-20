@@ -131,6 +131,47 @@ func TestBuiltInRoleSeeder_SeedsFreshTenantWithoutIdentity(t *testing.T) {
 	}
 }
 
+// TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace seeds a
+// tenant through the host seeder before any other seeder runs (Codex round 3
+// finding 4 on #2075): its claims and per-tenant entries must land in the
+// system namespace, where the CreateTenant seeder finds them held by the same
+// tenant and DeleteTenant's RemoveTenantClaims frees them.
+func TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace(t *testing.T) {
+	ctx := context.Background()
+	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: stubTenants{"acme": true}}
+
+	if _, err := seeder.ReconcileBuiltInRoles(ctx, "acme"); err != nil {
+		t.Fatalf("host ReconcileBuiltInRoles: %v", err)
+	}
+	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+
+	// The CreateTenant seeder running after the host's sees every built-in
+	// claimed by acme already and converges without a conflict.
+	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "acme"); err != nil {
+		t.Fatalf("adapter ReconcileBuiltInRoles after the host seeder: %v", err)
+	}
+	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+
+	system, err := kvstore.NewNamespacedKVStore(shared, "system/")
+	if err != nil {
+		t.Fatalf("NewNamespacedKVStore: %v", err)
+	}
+	index, err := tenant.NewIdentityIndex(system)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	releaser, ok := index.(tenant.IdentityReleaser)
+	if !ok {
+		t.Fatal("the identity index is not an IdentityReleaser")
+	}
+	if err := releaser.RemoveTenantClaims(ctx, "acme"); err != nil {
+		t.Fatalf("RemoveTenantClaims: %v", err)
+	}
+	assertNoIdentityKeysFor(t, shared, "acme")
+}
+
 // TestBuiltInRoleSeeder_CustomRoleSurvives proves a role that is not a
 // built-in is left untouched by the host's reconcile.
 func TestBuiltInRoleSeeder_CustomRoleSurvives(t *testing.T) {

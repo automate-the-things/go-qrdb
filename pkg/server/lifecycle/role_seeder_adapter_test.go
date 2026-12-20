@@ -169,6 +169,66 @@ func TestRoleSeederAdapter_ClaimsLandInTheSystemNamespace(t *testing.T) {
 	assertNoIdentityKeysFor(t, shared, "acme")
 }
 
+// TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID
+// proves a tenant created later still gets its built-in roles when another
+// tenant asked first for one of their deterministic ids (Codex round 3
+// finding 5 on #2075): the custom role is refused, so the id stays free.
+// An id already held by another tenant (written before the refusal existed)
+// refuses the seeding as a conflict rather than seeding a role whose claim
+// is not the tenant's.
+func TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID(t *testing.T) {
+	ctx := context.Background()
+	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
+	routed, err := newIdentityRoutedStore(shared, "acme")
+	if err != nil {
+		t.Fatalf("newIdentityRoutedStore: %v", err)
+	}
+	idx, err := tenant.NewIdentityIndex(routed)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	acmeRoles, err := role.NewStore(routed, role.WithIdentityIndex(idx), role.WithAtomicIdentity())
+	if err != nil {
+		t.Fatalf("role.NewStore: %v", err)
+	}
+	taken := role.SystemRoleID("globex", role.RoleNameAdmin)
+	acmeCtx := tenant.WithTenantID(ctx, "acme")
+	if _, err := acmeRoles.CreateRole(acmeCtx, &role.CreateRoleRequest{ID: taken, Name: "squatter", TenantID: "acme"}); err == nil {
+		t.Fatalf("CreateRole(acme, globex's admin id) succeeded, want refused")
+	}
+
+	storeRecord(t, shared, "globex")
+	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "globex"); err != nil {
+		t.Fatalf("ReconcileBuiltInRoles(globex): %v", err)
+	}
+	assertBuiltInRolesIndexedInSystem(t, shared, "globex")
+
+	// A claim on initech's admin id held by acme, as an older node could
+	// have written it.
+	system, err := kvstore.NewNamespacedKVStore(shared, "system/")
+	if err != nil {
+		t.Fatalf("NewNamespacedKVStore: %v", err)
+	}
+	index, err := tenant.NewIdentityIndex(system)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	held := role.SystemRoleID("initech", role.RoleNameAdmin)
+	if _, err := index.Record(ctx, tenant.IdentityRole, held, "acme"); err != nil {
+		t.Fatalf("Record(initech's admin id for acme): %v", err)
+	}
+	storeRecord(t, shared, "initech")
+	err = (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "initech")
+	var exists *role.RoleIDExistsError
+	if !errors.As(err, &exists) {
+		t.Fatalf("ReconcileBuiltInRoles(initech) with its admin id held by acme = %v, want *role.RoleIDExistsError", err)
+	}
+	if claim, ok, lerr := index.Lookup(ctx, tenant.IdentityRole, held); lerr != nil || !ok || claim.Tenant != "acme" {
+		t.Errorf("initech's admin id claim = %+v, %v, %v; want still acme's", claim, ok, lerr)
+	}
+}
+
 // TestCreateTenant_SeededRolesAreReleasedByDeleteTenant runs the seeder the
 // way the node wires it, through CreateTenant, and the release through
 // DeleteTenant with the node's identity teardown wiring.
@@ -358,6 +418,10 @@ func (m *guardedMemKVStore) PutAllIfUnchanged(ctx context.Context, guardKey stri
 // exactly as the production encoding does: a nil Guard.Value requires the
 // key to be absent, and a non-nil one requires it to be present AND hold
 // exactly that value.
+// HasGuardedBatch reports the batch PutAllIfAllUnchanged applies under one
+// lock: the identity index refuses a store that does not report it.
+func (m *guardedMemKVStore) HasGuardedBatch() bool { return true }
+
 func (m *guardedMemKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -822,6 +886,18 @@ func TestIdentityRoutedStore_GuardedBatchFaultsPropagate(t *testing.T) {
 	}
 }
 
+// unreportedGuardedStore offers the guarded batch by type but has no
+// HasGuardedBatch: only the methods of the embedded interface are promoted.
+type unreportedGuardedStore struct {
+	guardedStoreMethods
+}
+
+type guardedStoreMethods interface {
+	kvstore.KVStore
+	kvstore.AtomicKVStore
+	kvstore.MultiGuardedBatchKVStore
+}
+
 func TestIdentityRoutedStore_HasGuardedBatchReportsSharedStore(t *testing.T) {
 	for _, report := range []bool{true, false} {
 		shared := &faultyGuardedStore{guardedMemKVStore: newGuardedMemKVStore(), reportGuarded: report}
@@ -829,7 +905,7 @@ func TestIdentityRoutedStore_HasGuardedBatchReportsSharedStore(t *testing.T) {
 			t.Errorf("HasGuardedBatch over a store reporting %v = %v", report, got)
 		}
 	}
-	if newRoutedForTest(t, newGuardedMemKVStore()).HasGuardedBatch() {
+	if newRoutedForTest(t, unreportedGuardedStore{newGuardedMemKVStore()}).HasGuardedBatch() {
 		t.Error("HasGuardedBatch over a store with no reporter = true, want false")
 	}
 }

@@ -180,6 +180,12 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 		if err := requireCanonicalSystemRole(tenantID, req); err != nil {
 			return nil, err
 		}
+	} else if isBuiltInRoleIDSpace(req.ID) {
+		// Every built-in role of every tenant takes a deterministic id from
+		// this space, and the id is claimed across tenants: a custom role
+		// holding one would refuse the seeding of the tenant it belongs to,
+		// a tenant that may not exist yet (Codex round 3 on #2075).
+		return nil, &ValidationError{Field: "id", Reason: "the deterministic id space of the built-in roles is reserved"}
 	}
 
 	// Check name uniqueness via the secondary index.
@@ -1489,6 +1495,17 @@ func deterministicUUID(tenantID, name string) string {
 	u[6] = (u[6] & 0x0f) | 0x80 // version 8
 	u[8] = (u[8] & 0x3f) | 0x80 // RFC 9562 variant (10xx)
 	return u.String()
+}
+
+// isBuiltInRoleIDSpace reports whether id lies in the space deterministicUUID
+// draws from: a version 8 UUID of the RFC 9562 variant. Generated role ids are
+// version 4, so only a caller-supplied id can land here.
+func isBuiltInRoleIDSpace(id string) bool {
+	if id == "" {
+		return false
+	}
+	u, err := uuid.Parse(id)
+	return err == nil && u.Version() == 8 && u.Variant() == uuid.RFC4122
 }
 
 // validatePermissions checks that every permission in the slice is either

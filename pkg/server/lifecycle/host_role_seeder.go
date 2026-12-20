@@ -313,8 +313,15 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 
 // reconcile converges tenantID's built-ins through fenced, the shared store
 // with every write guarded on the tenant's tombstone.
+//
+// The role records live in the tenant's namespace and the identity claims and
+// per-tenant entries in the system tenant's, through the same
+// identityRoutedStore the CreateTenant seeder uses (Codex round 3 on #2075):
+// an index over the tenant's namespace would put the claims where neither
+// the resolved index nor DeleteTenant's RemoveTenantClaims reads them, so a
+// tenant the host seeded first would keep claims its deletion never frees.
 func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStore, tenantID string) (*role.ReconcileReport, error) {
-	ns, err := kvstore.NewNamespacedKVStore(fenced, tenant.IdentityNamespace(tenantID))
+	ns, err := newIdentityRoutedStore(fenced, tenantID)
 	if err != nil {
 		return nil, err
 	}
