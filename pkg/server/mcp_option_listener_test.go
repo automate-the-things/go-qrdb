@@ -43,25 +43,57 @@ func listenerPort(t *testing.T, ln net.Listener) int {
 	return port
 }
 
-// servesWithin reports whether a server on addr answers a request within
-// wait: any reply, a close or a reset is an answer; a read that times out is
-// not. A held Accept leaves the connection in the backlog, unread.
+// servesWithin reports whether the MCP listener on addr serves within wait:
+// it must complete a TLS handshake with a client trusting the node CA
+// (mcpHandshake). A connection that is accepted and then closed or reset, a
+// write error, an EOF or a timeout is not serving: a held Accept leaves the
+// connection in the backlog, and a listener something else closes answers
+// nothing (#2636).
 func servesWithin(t *testing.T, addr string, wait time.Duration) bool {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	conn, err := mcpHandshake(t, addr, wait)
 	if err != nil {
-		t.Fatalf("dial %s: %v", addr, err)
+		t.Logf("TLS handshake with %s: %v", addr, err)
+		return false
 	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(wait)); err != nil {
-		t.Fatalf("deadline: %v", err)
+	_ = conn.Close()
+	return true
+}
+
+// TestServesWithin_RequiresACompletedHandshake: a listener that accepts and
+// closes or resets every connection is not serving MCP, so the listener
+// checks below cannot pass on a port that answers nothing (#2636).
+func TestServesWithin_RequiresACompletedHandshake(t *testing.T) {
+	cases := []struct {
+		name   string
+		handle func(net.Conn)
+	}{
+		{"closes", func(c net.Conn) { _ = c.Close() }},
+		{"resets", func(c net.Conn) {
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.SetLinger(0)
+			}
+			_ = c.Close()
+		}},
 	}
-	if _, err := conn.Write([]byte("POST /mcp HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
-		return true
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ln := mustListen(t)
+			defer func() { _ = ln.Close() }()
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					tc.handle(c)
+				}
+			}()
+			if servesWithin(t, ln.Addr().String(), 2*time.Second) {
+				t.Fatal("servesWithin counted a listener that completes no TLS handshake as serving")
+			}
+		})
 	}
-	_, err = conn.Read(make([]byte, 1))
-	var ne net.Error
-	return !errors.As(err, &ne) || !ne.Timeout()
 }
 
 // requirePortFree fails unless addr can be bound again at once.
