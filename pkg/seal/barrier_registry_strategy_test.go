@@ -237,7 +237,7 @@ func TestRegisterBarrierTenant_Refusals(t *testing.T) {
 	// answers first (the 422, not the per-tenant registry's 500), as
 	// UpdateTenant's admission answers it (#2469 round 5 finding 3). A
 	// registry with its pool and no per-tenant registry is covered by
-	// TestAdmitBarrierRegistration_NeedsPerTenantRegistry.
+	// TestAdmitRegistration_NeedsPerTenantRegistry.
 	t.Run("no volume pool nor per-tenant registry", func(t *testing.T) {
 		reg, err := NewBarrierRegistry(poolTestLogger(), newPoolSystemBarrier(t))
 		if err != nil {
