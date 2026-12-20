@@ -88,7 +88,6 @@ func TestTenantBarrierUnseal_KeyRefStrategyNeedsCredentialRefused(t *testing.T) 
 	require.True(t, f.barrier(t).IsSealed())
 }
 
-
 // TestTenantBarrierUnseal_KeyRefStrategyNeedsCredentialRecordedAsRefusal: a
 // barrier released by its provider once, then restarted, whose provider now
 // declares a passphrase for the same key reference is refused, and the
