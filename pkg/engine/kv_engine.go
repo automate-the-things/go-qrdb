@@ -1228,7 +1228,16 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// that clears the entries, so no failure leaves a record describing
 		// entries already erased.
 		e.markClearedRange(name)
-		if err := e.clearForRebuild(idx, name); err != nil {
+		if kept, err := e.clearForRebuild(idx, name); err != nil {
+			// The failed create leaves the index it replaces published, and
+			// a clear storage may have applied anyway (a sync failing after
+			// the write applied) took that index's entries: its pages are
+			// refused until a create rebuilds it, unless storage provably
+			// kept them (#2625, Codex P1 kv_engine.go:1231).
+			_ = idx.Close()
+			if exists && !kept {
+				e.markClearedIndex(name, clearedIndex{idx: existing, created: name})
+			}
 			return sm.Result{Value: 1}, err
 		}
 	}
@@ -1481,30 +1490,44 @@ func (e *revisedCommitError) Unwrap() error { return e.err }
 // in the same storage batch as the entries, so the catalog never holds a
 // definition whose entries were erased, nor loses one whose entries remain;
 // the mark is dropped only once the batch commits.
-func (e *KVEngine) clearForRebuild(idx *index.StoragePebbleIndex, name string) error {
+//
+// A failure reports whether storage provably kept the entries (kept): a
+// failure before the batch commits wrote nothing, and a failed commit is
+// resolved from the catalog record storage holds once any commit it left
+// pending is settled -- the batch applies whole or not at all, so a record
+// still held means the entries are too. A clear without the record, a
+// failed commit whose record is gone, and one whose outcome cannot be read
+// report kept false: the entries may be gone.
+func (e *KVEngine) clearForRebuild(idx *index.StoragePebbleIndex, name string) (kept bool, err error) {
 	if !e.indexKeyOrderRecord[name] {
-		return idx.Clear()
+		return false, idx.Clear()
 	}
 	batch := e.stg.Batch()
 	defer func() { _ = batch.Close() }()
 	if err := idx.ClearBatch(batch); err != nil {
-		return err
+		return true, err
 	}
 	if err := batch.Delete(index.CatalogKey(name)); err != nil {
-		return err
+		return true, err
 	}
 	if err := batch.Commit(); err != nil {
 		// A journaled storage can still land the batch (settlePending): the
 		// mark follows the record storage holds once that is settled.
-		if e.settlePending() == nil {
-			if held, getErr := e.stg.Get(index.CatalogKey(name)); getErr == nil && held == nil {
-				delete(e.indexKeyOrderRecord, name)
-			}
+		if e.settlePending() != nil {
+			return false, err
 		}
-		return err
+		held, getErr := e.stg.Get(index.CatalogKey(name))
+		if getErr != nil {
+			return false, err
+		}
+		if held == nil {
+			delete(e.indexKeyOrderRecord, name)
+			return false, err
+		}
+		return true, err
 	}
 	delete(e.indexKeyOrderRecord, name)
-	return nil
+	return false, nil
 }
 
 // handleIndexDrop removes a secondary index by name.
