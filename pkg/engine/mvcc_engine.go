@@ -122,6 +122,14 @@ type MVCCEngine struct {
 	// Guarded by indexMu with the maps above.
 	indexUniqueStrict map[string]bool
 
+	// indexStrictStaged names, for the Update being applied, each index a
+	// create carrying protocol.IndexCreateOptions.UniqueStrict cleared and
+	// backfilled through the apply batch: its entries for the records the
+	// Update reads are staged there, so a lease revoke later in the Update
+	// retracts them through the batch (removeRevokedIndexes). UpdateEntries
+	// resets it; only the apply goroutine reads or writes it.
+	indexStrictStaged map[string]bool
+
 	// readerIndexes is the index set readers (Lookup) see. The maps above
 	// are the apply view: a create or drop changes them as it is applied,
 	// so later entries of the same batch maintain the new set, but the
@@ -523,6 +531,8 @@ func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, resu
 	if e.logs != nil {
 		e.logs.BeginUpdate()
 	}
+	// No index is rebuilt through this update's batch yet.
+	e.indexStrictStaged = nil
 
 	for i, entry := range entries {
 		cmd, err := protocol.DecodeCommand(entry.Cmd)
@@ -3216,7 +3226,7 @@ func (e *MVCCEngine) handleLeaseRevoke(s *mvcc.Store, lr *lease.Lessor, batch st
 				// expire it, on this replica alone.
 				return sm.Result{}, nil, delErr
 			}
-			if ierr := RemoveIndexes(e.indexes, e.indexFields, e.indexScopes, key, prevKv); ierr != nil {
+			if ierr := e.removeRevokedIndexes(batch, key, prevKv); ierr != nil {
 				return sm.Result{}, nil, ierr
 			}
 			deleteKv := &service.KeyValue{
@@ -3236,6 +3246,34 @@ func (e *MVCCEngine) handleLeaseRevoke(s *mvcc.Store, lr *lease.Lessor, batch st
 	}
 
 	return sm.Result{Value: uint64(len(keys))}, notifs, nil
+}
+
+// removeRevokedIndexes retracts the secondary-index entries of a key a lease
+// revoke deleted. An index a strict create rebuilt through this Update's
+// batch (indexStrictStaged) holds the key's entries staged in that batch,
+// where a delete against committed storage cannot reach them: they would
+// commit for the deleted record, on a member that applied the create and
+// the revoke in one Update and on no other. Those entries are retracted
+// through the batch. Every other index is retracted from committed storage,
+// as the revoke always has, so an Update without such a rebuild applies
+// what every member applied before.
+func (e *MVCCEngine) removeRevokedIndexes(batch storage.Batch, key []byte, prevKv *service.KeyValue) error {
+	if len(e.indexStrictStaged) == 0 {
+		return RemoveIndexes(e.indexes, e.indexFields, e.indexScopes, key, prevKv)
+	}
+	staged := make(map[string]index.Index, len(e.indexStrictStaged))
+	committed := make(map[string]index.Index, len(e.indexes))
+	for name, idx := range e.indexes {
+		if e.indexStrictStaged[name] {
+			staged[name] = idx
+		} else {
+			committed[name] = idx
+		}
+	}
+	if err := RemoveIndexesBatch(batch, staged, e.indexFields, e.indexScopes, key, prevKv); err != nil {
+		return err
+	}
+	return RemoveIndexes(committed, e.indexFields, e.indexScopes, key, prevKv)
 }
 
 // handleLeaseKeepAlive resets a lease's TTL.
@@ -3601,6 +3639,16 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			}
 		} else {
 			BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+		}
+		// A strict create -- the tighten rebuild above among them -- is
+		// proposed only once every member applies it (go-qrdb#2677), so a
+		// revoke later in this Update retracts the entries it staged
+		// through the batch on every member (removeRevokedIndexes).
+		if opts.UniqueStrict {
+			if e.indexStrictStaged == nil {
+				e.indexStrictStaged = make(map[string]bool)
+			}
+			e.indexStrictStaged[name] = true
 		}
 	} else {
 		if exists {
