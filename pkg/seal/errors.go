@@ -11,6 +11,7 @@ package seal
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 )
@@ -607,6 +608,39 @@ func (e *DataRootOutsideLocalRootsError) Error() string {
 
 // Unwrap returns why the path could not be resolved, if that is the reason.
 func (e *DataRootOutsideLocalRootsError) Unwrap() error { return e.Err }
+
+// PoolsUnresolvedError refuses a barrier registration, or an isolation change
+// to barrier, on a node none of whose open volume pools resolves (every
+// volume locked, say): no pool can hold the tenant's barrier, the node's
+// configuration refuses it. It is ErrPoolNotConfigured (errors.Is), and
+// Err keeps why each pool failed, joined, so neither the refusal nor its
+// cause is lost (go-qrdb#2108).
+type PoolsUnresolvedError struct {
+	// Pools names the pools this node lists, none of which resolved.
+	Pools []string
+	// Err is each pool's own resolution failure, joined.
+	Err error
+}
+
+// Error returns a human-readable description.
+func (e *PoolsUnresolvedError) Error() string {
+	msg := ErrPoolNotConfigured.Error() + ": no volume pool on this node resolves"
+	if len(e.Pools) > 0 {
+		msg += " (" + strings.Join(e.Pools, ", ") + ")"
+	}
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+// Unwrap returns ErrPoolNotConfigured and, when set, the pools' own failures.
+func (e *PoolsUnresolvedError) Unwrap() []error {
+	if e.Err == nil {
+		return []error{ErrPoolNotConfigured}
+	}
+	return []error{ErrPoolNotConfigured, e.Err}
+}
 
 // TenantPathIsSymlinkError refuses a tenant directory operation (create,
 // open, reattach or delete) because the tenant's path under its pool root

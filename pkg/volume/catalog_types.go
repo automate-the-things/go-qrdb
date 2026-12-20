@@ -406,6 +406,15 @@ type Allocator interface {
 	// with *TenantAlreadyAssignedError.
 	Reserve(ctx context.Context, tenantID, pool, path string, reserveBytes int64) (*Assignment, error)
 
+	// CheckReserve reports, writing nothing, whether Reserve would succeed
+	// with these arguments now, returning the error it would refuse with:
+	// the same path, tenant, pool-record and capacity checks. It is the
+	// read-only admission a caller runs before committing a change whose
+	// later step reserves (seal.BarrierRegistry.AdmitBarrierRegistration),
+	// so every allocator offers it. A tenant already placed on pool passes,
+	// as Reserve returns its Assignment unchanged.
+	CheckReserve(ctx context.Context, tenantID, pool, path string, reserveBytes int64) error
+
 	// Resolve returns tenantID's current Assignment. Returns
 	// *AssignmentNotFoundError when the tenant has none.
 	Resolve(ctx context.Context, tenantID string) (*Assignment, error)

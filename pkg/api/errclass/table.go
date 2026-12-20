@@ -158,6 +158,12 @@ var dominantRules = []rule{
 	// own barrier errors: a removal outside this node's pool is refused as
 	// a fault.
 	as(&seal.DataRootOutsideLocalRootsError{}, Internal),
+	// A node none of whose volume pools resolves refuses a barrier: its
+	// configuration cannot hold one (seal.ErrPoolNotConfigured). Dominant,
+	// because it keeps each pool's own failure (a locked volume's 503) for
+	// the caller, and the refusal, not that cause, is the answer
+	// (go-qrdb#2108).
+	as(&seal.PoolsUnresolvedError{}, Unprocessable),
 	// A dedicated-raft database asked of a node its placement does not name:
 	// retryable against one of the replicas the refusal lists.
 	as(&placement.NotAReplicaError{}, Unavailable),

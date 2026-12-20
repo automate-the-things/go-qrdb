@@ -99,6 +99,70 @@ func TestCatalog_Reserve_CapacityExceeded(t *testing.T) {
 	}
 }
 
+// TestCatalog_CheckReserve_JudgesAsReserve proves CheckReserve answers what
+// Reserve would, writing nothing: a pool whose reservations already exceed
+// its limit (a smaller ready node lowered the derived capacity) refuses even
+// a zero-byte reservation with *PoolCapacityExceededError, as Reserve does;
+// an unknown pool is *PoolNotFoundError; a tenant placed on another pool is
+// *TenantAlreadyAssignedError; a fitting reservation passes and reserves
+// nothing (go-qrdb#2108).
+func TestCatalog_CheckReserve_JudgesAsReserve(t *testing.T) {
+	cat, kv, _ := newTestCatalog()
+	ctx := context.Background()
+	for _, name := range []string{"fast", "roomy"} {
+		if _, err := cat.CreatePool(ctx, CreatePoolRequest{Name: name}); err != nil {
+			t.Fatalf("CreatePool(%s): %v", name, err)
+		}
+	}
+	putTestNodeReport(t, kv, NodeReport{NodeID: "node-1", Pools: map[string]PoolOnNode{
+		"fast": {Mapped: true, Usage: Usage{SizeBytes: 1000}, Health: Health{State: StateReady}},
+	}})
+	if _, err := cat.Reserve(ctx, "acme", "fast", "acme", 800); err != nil {
+		t.Fatalf("Reserve(acme): %v", err)
+	}
+
+	if err := cat.CheckReserve(ctx, "beta", "fast", "beta", 0); err != nil {
+		t.Fatalf("CheckReserve(zero bytes, within capacity) = %v, want nil", err)
+	}
+	if err := cat.CheckReserve(ctx, "acme", "fast", "acme", 0); err != nil {
+		t.Fatalf("CheckReserve(tenant already on the pool) = %v, want nil", err)
+	}
+
+	// A smaller ready node lowers the derived capacity under what is reserved.
+	putTestNodeReport(t, kv, NodeReport{NodeID: "node-2", Pools: map[string]PoolOnNode{
+		"fast": {Mapped: true, Usage: Usage{SizeBytes: 500}, Health: Health{State: StateReady}},
+	}})
+	var exceeded *PoolCapacityExceededError
+	if err := cat.CheckReserve(ctx, "beta", "fast", "beta", 0); !errors.As(err, &exceeded) || exceeded.Available >= 0 {
+		t.Fatalf("CheckReserve(zero bytes, over-capacity pool) = %v, want *PoolCapacityExceededError with negative Available", err)
+	}
+	if _, err := cat.Reserve(ctx, "beta", "fast", "beta", 0); !errors.As(err, &exceeded) {
+		t.Fatalf("Reserve(zero bytes, over-capacity pool) = %v, want *PoolCapacityExceededError, as CheckReserve answered", err)
+	}
+
+	var missing *PoolNotFoundError
+	if err := cat.CheckReserve(ctx, "beta", "absent", "beta", 0); !errors.As(err, &missing) || missing.Pool != "absent" {
+		t.Fatalf("CheckReserve(unknown pool) = %v, want *PoolNotFoundError for absent", err)
+	}
+	var assigned *TenantAlreadyAssignedError
+	if err := cat.CheckReserve(ctx, "acme", "roomy", "acme", 0); !errors.As(err, &assigned) {
+		t.Fatalf("CheckReserve(tenant on another pool) = %v, want *TenantAlreadyAssignedError", err)
+	}
+	if err := cat.CheckReserve(ctx, "beta", "fast", "../acme", 0); err == nil {
+		t.Fatal("CheckReserve(path outside the tenant) = nil, want the path refusal Reserve answers")
+	}
+	if err := cat.CheckReserve(ctx, "", "fast", "beta", 0); err == nil {
+		t.Fatal("CheckReserve(empty tenant) = nil, want a refusal")
+	}
+
+	if err := cat.CheckReserve(ctx, "gamma", "roomy", "gamma", 0); err != nil {
+		t.Fatalf("CheckReserve(roomy) = %v, want nil", err)
+	}
+	if _, err := cat.Resolve(ctx, "gamma"); !errors.As(err, new(*AssignmentNotFoundError)) {
+		t.Fatalf("Resolve(gamma) after CheckReserve = %v, want *AssignmentNotFoundError: CheckReserve writes nothing", err)
+	}
+}
+
 // TestCatalog_Reserve_DerivedCapacityFromHealthReports proves decision D4:
 // a pool created with NO explicit capacity (CapacityBytes 0, the only
 // value CreatePool ever stores for "unset") is not unconstrained forever

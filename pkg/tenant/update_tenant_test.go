@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -157,8 +158,8 @@ func TestUpdateTenant_BarrierRefusedWhenSelectedPoolUnavailable(t *testing.T) {
 			var unavailable *volume.PoolUnavailableError
 			switch {
 			case tc.wantNoPool:
-				if !errors.Is(err, seal.ErrPoolNotConfigured) || errors.As(err, &unavailable) {
-					t.Fatalf("UpdateTenant(barrier) with every pool locked = %v, want seal.ErrPoolNotConfigured alone", err)
+				if !errors.Is(err, seal.ErrPoolNotConfigured) || (errors.As(err, &unavailable) && !errors.As(err, new(*seal.PoolsUnresolvedError))) {
+					t.Fatalf("UpdateTenant(barrier) with every pool locked = %v, want seal.ErrPoolNotConfigured, keeping a locked pool's error only inside *seal.PoolsUnresolvedError", err)
 				}
 			case tc.wantPool == "":
 				if err != nil {
@@ -227,13 +228,22 @@ func TestUpdateTenant_BarrierUnknownTenantNotFound(t *testing.T) {
 // The catalog knows the pool "default" and every pool in catalogPools.
 func newPoolTestService(t *testing.T, resolver seal.VolumeResolver, catalogPools ...string) (*TenantService, volume.Allocator) {
 	t.Helper()
-	ctx := context.Background()
 	allocator, _, _ := sealtest.ShareableVolumeComponents(t)
-	catalog, ok := allocator.(volume.Service)
-	if !ok {
-		t.Fatalf("allocator %T is not a volume.Service", allocator)
-	}
+	perTenantReg := pebblestore.NewPerTenantRegistry()
+	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+	return newPoolTestServiceWith(t, resolver, allocator, []seal.Option{seal.WithPerTenantRegistry(perTenantReg)}, catalogPools...)
+}
+
+// newPoolTestServiceWith is newPoolTestService over allocator, with extra
+// registry options (no per-tenant Pebble registry unless one is given).
+func newPoolTestServiceWith(t *testing.T, resolver seal.VolumeResolver, allocator volume.Allocator, extra []seal.Option, catalogPools ...string) (*TenantService, volume.Allocator) {
+	t.Helper()
+	ctx := context.Background()
 	for _, name := range catalogPools {
+		catalog, ok := allocator.(volume.Service)
+		if !ok {
+			t.Fatalf("allocator %T is not a volume.Service", allocator)
+		}
 		if _, err := catalog.CreatePool(ctx, volume.CreatePoolRequest{Name: name, Provider: "dir"}); err != nil {
 			t.Fatalf("CreatePool(%s): %v", name, err)
 		}
@@ -248,7 +258,7 @@ func newPoolTestService(t *testing.T, resolver seal.VolumeResolver, catalogPools
 		t.Fatalf("Initialize: %v", err)
 	}
 	reg, err := seal.NewBarrierRegistry(testLogger(), system,
-		seal.WithVolumeAllocator(allocator), seal.WithVolumeResolver(resolver))
+		append([]seal.Option{seal.WithVolumeAllocator(allocator), seal.WithVolumeResolver(resolver)}, extra...)...)
 	if err != nil {
 		t.Fatalf("NewBarrierRegistry: %v", err)
 	}
@@ -312,6 +322,92 @@ func TestUpdateTenant_BarrierPoolMustBeInTheCatalog(t *testing.T) {
 	}
 }
 
+// requireIsolation fails t unless tenant id's stored isolation is want.
+func requireIsolation(t *testing.T, svc *TenantService, id string, want IsolationType) {
+	t.Helper()
+	got, err := svc.GetTenant(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetTenant(%s): %v", id, err)
+	}
+	if got.IsolationType != want {
+		t.Fatalf("isolation of %s = %q, want %q", id, got.IsolationType, want)
+	}
+}
+
+// TestUpdateTenant_BarrierNoPoolResolvesKeepsCause proves a change to
+// barrier on a node none of whose pools resolves is refused with
+// seal.ErrPoolNotConfigured that keeps each pool's own failure, nothing
+// written (#2469 round 4 finding 1).
+func TestUpdateTenant_BarrierNoPoolResolvesKeepsCause(t *testing.T) {
+	ctx := context.Background()
+	resolver := &scriptedPools{pools: []string{"a", "b"}, roots: map[string]string{}}
+	svc, _ := newPoolTestService(t, resolver, "a", "b")
+	if _, err := svc.CreateTenant(ctx, "t-lock", "Locked", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	_, err := svc.UpdateTenant(ctx, "t-lock", TenantPatch{IsolationType: IsolationBarrier})
+	var unresolved *seal.PoolsUnresolvedError
+	var unavailable *volume.PoolUnavailableError
+	if !errors.Is(err, seal.ErrPoolNotConfigured) || !errors.As(err, &unresolved) || !errors.As(err, &unavailable) {
+		t.Fatalf("UpdateTenant(barrier, no pool resolves) = %v, want seal.ErrPoolNotConfigured keeping *volume.PoolUnavailableError", err)
+	}
+	requireIsolation(t, svc, "t-lock", IsolationPrefix)
+}
+
+// TestUpdateTenant_BarrierNeedsPerTenantRegistry proves a change to barrier
+// on a node with a usable pool but no per-tenant Pebble registry, which
+// RegisterBarrierTenant refuses, is refused before anything is written
+// (#2469 round 4 finding 5).
+func TestUpdateTenant_BarrierNeedsPerTenantRegistry(t *testing.T) {
+	ctx := context.Background()
+	resolver := &scriptedPools{pools: []string{"a-local"}, roots: map[string]string{"a-local": t.TempDir()}}
+	allocator, _, _ := sealtest.ShareableVolumeComponents(t)
+	svc, _ := newPoolTestServiceWith(t, resolver, allocator, nil, "a-local")
+	if _, err := svc.CreateTenant(ctx, "t-noreg", "No registry", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := svc.UpdateTenant(ctx, "t-noreg", TenantPatch{IsolationType: IsolationBarrier}); !errors.Is(err, seal.ErrPerTenantRegistryNotConfigured) {
+		t.Fatalf("UpdateTenant(barrier, no per-tenant registry) = %v, want seal.ErrPerTenantRegistryNotConfigured", err)
+	}
+	requireIsolation(t, svc, "t-noreg", IsolationPrefix)
+}
+
+// fullPoolAllocator is a volume.Allocator whose pools are all over capacity:
+// both its read-only CheckReserve and its Reserve refuse.
+type fullPoolAllocator struct{ volume.Allocator }
+
+func (f fullPoolAllocator) CheckReserve(_ context.Context, _, pool, _ string, reserveBytes int64) error {
+	return &volume.PoolCapacityExceededError{Pool: pool, Requested: reserveBytes, Available: -200}
+}
+
+func (f fullPoolAllocator) Reserve(_ context.Context, _, pool, _ string, reserveBytes int64) (*volume.Assignment, error) {
+	return nil, &volume.PoolCapacityExceededError{Pool: pool, Requested: reserveBytes, Available: -200}
+}
+
+// TestUpdateTenant_BarrierOverCapacityPoolRefused proves a change to barrier
+// whose registration pool the allocator would refuse to reserve on (already
+// over capacity) is refused with that refusal, nothing written (#2469
+// round 4 finding 4; pkg/volume tests the catalog's own over-capacity
+// answer).
+func TestUpdateTenant_BarrierOverCapacityPoolRefused(t *testing.T) {
+	ctx := context.Background()
+	resolver := &scriptedPools{pools: []string{"a-local"}, roots: map[string]string{"a-local": t.TempDir()}}
+	allocator, _, _ := sealtest.ShareableVolumeComponents(t)
+	perTenantReg := pebblestore.NewPerTenantRegistry()
+	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+	svc, _ := newPoolTestServiceWith(t, resolver, fullPoolAllocator{allocator},
+		[]seal.Option{seal.WithPerTenantRegistry(perTenantReg)})
+	if _, err := svc.CreateTenant(ctx, "t-full", "Full", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	_, err := svc.UpdateTenant(ctx, "t-full", TenantPatch{IsolationType: IsolationBarrier})
+	var exceeded *volume.PoolCapacityExceededError
+	if !errors.As(err, &exceeded) || exceeded.Pool != "a-local" {
+		t.Fatalf("UpdateTenant(barrier, over-capacity pool) = %v, want *volume.PoolCapacityExceededError for a-local", err)
+	}
+	requireIsolation(t, svc, "t-full", IsolationPrefix)
+}
+
 // TestUpdateTenant_BarrierWithAssignmentNoLocalPool proves a tenant the
 // catalog already placed is refused on a node with no storage.volume_pools
 // with seal.ErrPoolNotConfigured (422), as the API documents, not its pool's
@@ -350,8 +446,8 @@ func TestUpdateTenant_BarrierWithAssignmentNoLocalPool(t *testing.T) {
 			var unavailable *volume.PoolUnavailableError
 			switch {
 			case tc.wantNoPool:
-				if !errors.Is(err, seal.ErrPoolNotConfigured) || errors.As(err, &unavailable) {
-					t.Fatalf("UpdateTenant(barrier) with no usable local pool = %v, want seal.ErrPoolNotConfigured alone", err)
+				if !errors.Is(err, seal.ErrPoolNotConfigured) || (errors.As(err, &unavailable) && !errors.As(err, new(*seal.PoolsUnresolvedError))) {
+					t.Fatalf("UpdateTenant(barrier) with no usable local pool = %v, want seal.ErrPoolNotConfigured, keeping a locked pool's error only inside *seal.PoolsUnresolvedError", err)
 				}
 			case !slices.Contains(tc.roots, "default"):
 				if !errors.As(err, &unavailable) || unavailable.Pool != "default" {

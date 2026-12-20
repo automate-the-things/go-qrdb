@@ -41,6 +41,10 @@ func (f *fakeAllocatorForReplicaFilter) Resolve(_ context.Context, tenantID stri
 func (f *fakeAllocatorForReplicaFilter) Reserve(context.Context, string, string, string, int64) (*volume.Assignment, error) {
 	panic("unused")
 }
+
+func (f *fakeAllocatorForReplicaFilter) CheckReserve(context.Context, string, string, string, int64) error {
+	panic("unused")
+}
 func (f *fakeAllocatorForReplicaFilter) Release(context.Context, string) error { panic("unused") }
 func (f *fakeAllocatorForReplicaFilter) ListAll(context.Context) ([]volume.Assignment, error) {
 	panic("unused")
@@ -499,6 +503,10 @@ func (f *erroringAllocator) Resolve(context.Context, string) (*volume.Assignment
 	return nil, f.err
 }
 func (f *erroringAllocator) Reserve(context.Context, string, string, string, int64) (*volume.Assignment, error) {
+	panic("unused")
+}
+
+func (f *erroringAllocator) CheckReserve(context.Context, string, string, string, int64) error {
 	panic("unused")
 }
 func (f *erroringAllocator) Release(context.Context, string) error { panic("unused") }
