@@ -448,10 +448,12 @@ type BackupService struct {
 	transfer tenantTransfer
 	// sessions are the chunked tenant transfers open on this node
 	// (tenant_transfer_session.go); transferMaxBytes overrides
-	// TenantTransferMaxBundleBytes and transferNow the clock (tests).
-	sessions         tenantTransferSessions
-	transferMaxBytes int64
-	transferNow      func() time.Time
+	// TenantTransferMaxBundleBytes, transferNow the clock and
+	// transferSweepEvery tenantTransferSweepInterval (tests).
+	sessions           tenantTransferSessions
+	transferMaxBytes   int64
+	transferNow        func() time.Time
+	transferSweepEvery time.Duration
 }
 
 // Compile-time interface assertion.
