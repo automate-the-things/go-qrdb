@@ -3541,6 +3541,19 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			opts.KeyOrderRecord = true
 			redefined = true
 		}
+		// A rebuild of a unique index a strict create built keeps it strict
+		// the same way: a command without UniqueStrict -- a rescope proposed
+		// before featuregate.IndexUniqueStrict was enabled -- can commit
+		// after the strict create, and clearing the mark would send later
+		// lease revokes back to committed storage. The mark is replicated
+		// state, set only once every member applies the strict form, so
+		// every member applies this rule alike.
+		if e.indexUniqueStrict[name] && !opts.UniqueStrict && opts.Unique && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.Catalog = true
+			opts.KeyOrderRecord = true
+			opts.UniqueStrict = true
+			redefined = true
+		}
 		// A different value type (see IndexCreateValueType) or key scope
 		// rebuilds the index at the requested one: the old terms are cleared
 		// and only the new scope is backfilled. The stale index leaves the
@@ -3610,6 +3623,11 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// staged; a command without it clears committed storage and backfills
 	// directly, as every replica of the merge base does.
 	start, end := backfillRange(scope)
+	if revisedStrictBackfill(opts, valueType) {
+		// A strict unique rebuild reads the whole keyspace its scope
+		// allows, keys that begin with 0xFF included (strictBackfillRange).
+		start, end = strictBackfillRange(scope, opts.UniqueStrict)
+	}
 	scan := func() ([]*service.KeyValue, error) {
 		kvs, _, _, err := store.RangeInBatch(batch, start, end)
 		return kvs, err
@@ -3773,7 +3791,7 @@ func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, field
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
 	check := NewUniqueScopeCheck(fieldName, scope, indexConfigFor(name, opts))
-	start, end := backfillRange(scope)
+	start, end := strictBackfillRange(scope, opts.UniqueStrict)
 	conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
 		kvs, _, _, err := store.RangeInBatch(batch, start, end)
 		return kvs, err
