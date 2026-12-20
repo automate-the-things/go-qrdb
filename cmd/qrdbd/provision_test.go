@@ -523,6 +523,43 @@ func TestProvisionDatabases_RetriesTransientNotLeader(t *testing.T) {
 	require.NoError(t, err)
 }
 
+
+// settlingLookup answers the --sql-database lookup with the catalog read
+// error a node's GetOwned returns while the system shard settles -- a
+// *service.NotLeaderError naming no leader -- for its first failLookups
+// calls, then delegates. TestRollingUpgrade_RollForward_CLI's nodes failed
+// boot this way: the lookup reads the catalog record through Raft.
+type settlingLookup struct {
+	databaseProvisioner
+	lookups     int
+	failLookups int
+}
+
+func (p *settlingLookup) GetOwned(name, tenantID string) (*database.Database, error) {
+	p.lookups++
+	if p.lookups <= p.failLookups {
+		return nil, &database.CatalogReadError{Key: database.CatalogKey(tenantID, name), Err: &service.NotLeaderError{ShardID: 1}}
+	}
+	return p.databaseProvisioner.GetOwned(name, tenantID)
+}
+
+// TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling proves the
+// --sql-database lookup is retried through the settling window like the
+// writes are, so boot provisions the database instead of failing on the
+// first not-leader answer.
+func TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling(t *testing.T) {
+	mgr := databasetest.NewManager(nil, t.TempDir(),
+		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone, Backend: database.BackendMemory}))
+	t.Cleanup(func() { _ = mgr.Close() })
+	lookup := &settlingLookup{databaseProvisioner: mgr, failLookups: 2}
+
+	require.NoError(t, provisionDatabases(context.Background(), provisionFlags("shop"), lookup, electedLeader{}))
+	assert.Equal(t, 3, lookup.lookups)
+	db, err := mgr.Get("shop")
+	require.NoError(t, err)
+	assert.True(t, db.ProtocolConfig().MySQL)
+}
+
 // TestProvisionDatabases_NonLeaderErrorsDoNotRetry proves a non-transient
 // failure (anything other than *service.NotLeaderError) is returned on the
 // FIRST call, with no retry: waiting cannot fix it.

@@ -100,7 +100,13 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	if f.sqlDatabase == "" || (!f.enableMySQL && !f.enablePgSQL) {
 		return nil
 	}
-	_, err := dbs.GetOwned(f.sqlDatabase, tenantid.System)
+	// GetOwned reads the catalog record, a linearizable read of the system
+	// shard that the same settling window refuses as the writes above, so
+	// it retries the same way; NotFound and Dropping come back at once.
+	err := server.WhileSystemShardSettling(ctx, node, "look up SQL database "+f.sqlDatabase, func(context.Context) error {
+		_, err := dbs.GetOwned(f.sqlDatabase, tenantid.System)
+		return err
+	})
 	if err == nil {
 		return server.WhileSystemShardSettling(ctx, node, "update protocol of SQL database "+f.sqlDatabase, func(context.Context) error {
 			return dbs.UpdateProtocolForTenant(ctx, f.sqlDatabase, sqlDatabaseConfig(f).Protocol)
