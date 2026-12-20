@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -182,6 +183,81 @@ func TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace(t *testing.T)
 		t.Fatalf("RemoveTenantClaims: %v", err)
 	}
 	assertNoIdentityKeysFor(t, shared, "acme")
+}
+
+// isolatedTenants reports every tenant it holds as barrier-isolated.
+type isolatedTenants map[string]bool
+
+func (s isolatedTenants) GetTenantRecord(_ context.Context, tenantID string) ([]byte, *tenant.TenantInfo, error) {
+	if !s[tenantID] {
+		return nil, nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
+	}
+	return recordBytes(tenantID), &tenant.TenantInfo{ID: tenantID, IsolationType: tenant.IsolationBarrier}, nil
+}
+
+// homeResolver resolves the isolated tenant to its home store, and every
+// other tenant to its namespace of the shared store.
+type homeResolver struct {
+	shared   kvstore.KVStore
+	home     kvstore.KVStore
+	isolated string
+}
+
+func (r homeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
+	if tenantID == r.isolated {
+		return r.home, nil
+	}
+	return kvstore.NewNamespacedKVStore(r.shared, tenant.IdentityNamespace(tenantID))
+}
+
+func (r homeResolver) InHome(_ context.Context, tenantID string) (bool, error) {
+	return tenantID == r.isolated, nil
+}
+
+// An isolated tenant's built-ins are seeded in its home store, and nothing
+// of them -- no role record, claim or per-tenant entry -- lands in the
+// shared store (Codex round 4 on #2075).
+func TestBuiltInRoleSeeder_IsolatedTenantSeedsItsHomeStore(t *testing.T) {
+	ctx := context.Background()
+	shared := newGuardedMemKVStore()
+	home := newGuardedMemKVStore()
+	storeRecord(t, shared, "iso")
+	seeder := &BuiltInRoleSeeder{
+		shared:   shared,
+		tenants:  isolatedTenants{"iso": true},
+		resolver: homeResolver{shared: shared, home: home, isolated: "iso"},
+	}
+
+	if _, err := seeder.ReconcileBuiltInRoles(ctx, "iso"); err != nil {
+		t.Fatalf("host ReconcileBuiltInRoles: %v", err)
+	}
+	homeRoles, err := role.NewStore(home)
+	if err != nil {
+		t.Fatalf("role.NewStore: %v", err)
+	}
+	names := roleNames(t, homeRoles, "iso")
+	for _, r := range role.BuiltInRoles("iso") {
+		if !names[r.Name] {
+			t.Errorf("built-in role %q is not in the home store", r.Name)
+		}
+	}
+	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace); len(keys) != 0 {
+		t.Errorf("isolated tenant's keys in the system namespace: %v", keys)
+	}
+	if keys := identityKeys(t, shared, "iso"); len(keys) != 0 {
+		t.Errorf("isolated tenant's keys in the shared store: %v", keys)
+	}
+
+	// Without a resolver the isolated tenant is refused, never written to
+	// the shared store.
+	bare := &BuiltInRoleSeeder{shared: shared, tenants: isolatedTenants{"iso": true}}
+	var refused *HostRoleSeederError
+	if _, err := bare.ReconcileBuiltInRoles(ctx, "iso"); !errors.As(err, &refused) {
+		t.Fatalf("no resolver: err = %v, want *HostRoleSeederError", err)
+	}
+	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace); len(keys) != 0 {
+		t.Errorf("no resolver: keys in the system namespace: %v", keys)
+	}
 }
 
 // TestBuiltInRoleSeeder_CustomRoleSurvives proves a role that is not a
