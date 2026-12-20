@@ -56,18 +56,19 @@ func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 }
 
 // methodRuleVerdict is the refusal of a method rate-limit rule on the
-// middleware s admits through now: NewServer's verdict, methodRuleErr, for the
-// middleware it was built with, and a fresh check of any middleware
-// WithAuthMiddleware applied to s after NewServer, which the cached verdict
-// never saw (#2636).
+// middleware s admits through now. NewServer's verdict, methodRuleErr, is
+// returned only while s admits through the very middleware, holding the very
+// rule registry, it was computed for (methodRuleMW, methodRuleLimits). Any
+// other configuration is checked afresh: a middleware WithAuthMiddleware
+// applied to s after NewServer, or a registry WithRateLimitPolicies applied to
+// its middleware, may add a rule the cached verdict never saw, or drop the one
+// it refused (#2636).
 func (s *Server) methodRuleVerdict() error {
-	if s.methodRuleErr != nil {
+	mw := s.authMW
+	if mw == s.methodRuleMW && mw.RateLimitPolicies() == s.methodRuleLimits {
 		return s.methodRuleErr
 	}
-	if s.authMW != s.methodRuleMW {
-		return unenforcedMethodRuleError(s.authMW)
-	}
-	return nil
+	return unenforcedMethodRuleError(mw)
 }
 
 // methodRuleRefusal refuses a method rate-limit rule on the middleware s
