@@ -66,7 +66,9 @@ func (s *sharedTxn) Execute(_ context.Context, compares []service.Compare, succe
 	}
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
-	out := &service.TransactionResponse{Succeeded: true}
+	// An etcd Txn's entry is in the extended format, whose deletes answer
+	// the keys they removed in Deleted (DeletedCounted), as the engine's do.
+	out := &service.TransactionResponse{Succeeded: true, DeletedCounted: true}
 	for _, op := range success {
 		s.note(op.Key, op.RangeEnd)
 		var r service.OpResponse
