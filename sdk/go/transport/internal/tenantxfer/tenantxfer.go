@@ -22,6 +22,7 @@ package tenantxfer
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // ChunkBytes is the size of one transfer chunk. It matches the server's
@@ -31,6 +32,12 @@ const ChunkBytes = 1 << 20
 // MaxBundleBytes bounds the bundle a client reassembles. It matches the
 // server's service.TenantTransferMaxBundleBytes.
 const MaxBundleBytes = 1 << 30
+
+// AbortTimeout bounds the abort Run sends after a failed append. The abort
+// is detached from the caller's cancellation so a cancelled import still
+// releases its transfer, but it never outlives this deadline: a server that
+// stops answering leaves the transfer to expire there.
+var AbortTimeout = 10 * time.Second
 
 // ReadFunc reads the export transfer from offset. It returns the bytes
 // read and whether they reach the end of the bundle.
@@ -82,7 +89,8 @@ type Import[R any] struct {
 
 // Run moves bundle through an import transfer in ChunkBytes pieces and
 // commits it. An append that fails aborts the transfer; the abort's own
-// error is dropped in favour of the append's. A failed commit has already
+// error is dropped in favour of the append's, and the abort waits at most
+// AbortTimeout even when ctx is already cancelled. A failed commit has already
 // released the transfer on the server.
 func (x Import[R]) Run(ctx context.Context, bundle []byte) (R, error) {
 	var zero R
@@ -93,7 +101,9 @@ func (x Import[R]) Run(ctx context.Context, bundle []byte) (R, error) {
 	for seq := uint64(0); len(bundle) > 0; seq++ {
 		n := min(len(bundle), ChunkBytes)
 		if err := x.Append(ctx, id, seq, bundle[:n]); err != nil {
-			_ = x.Abort(context.WithoutCancel(ctx), id)
+			actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), AbortTimeout)
+			_ = x.Abort(actx, id)
+			cancel()
 			return zero, err
 		}
 		bundle = bundle[n:]
