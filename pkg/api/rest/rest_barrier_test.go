@@ -719,7 +719,6 @@ func TestBarrierHandlers_ShamirInitialize_ServiceError(t *testing.T) {
 	}
 }
 
-
 // TestBarrierHandlers_SystemInitRefused_IsConflict pins what qrdbd answers
 // a client that brings the system barrier up through POST
 // /v1/barrier/initialize or /v1/barrier/shamir/initialize (go-qrdb#2109):
