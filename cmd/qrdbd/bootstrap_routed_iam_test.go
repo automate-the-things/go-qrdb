@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -83,7 +84,7 @@ func TestBootstrapUserRoleStores_ServedIAMFailsClosedForSealedBarrierTenant(t *t
 	// A self-managed IsolationBarrier tenant: its per-tenant barrier is
 	// registered SEALED and left uninitialized (registerDedicatedBarrier).
 	const sealedTenant = "sealed-iam-tenant"
-	if _, err := svc.CreateTenant(ctx, sealedTenant, "Sealed IAM", tenant.IsolationBarrier); err != nil {
+	if _, err := svc.CreateTenant(ctx, sealedTenant, "Sealed IAM", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(barrier): %v", err)
 	}
 
@@ -92,7 +93,7 @@ func TestBootstrapUserRoleStores_ServedIAMFailsClosedForSealedBarrierTenant(t *t
 	tx := newMockTransactionServicer(store)
 	node := &mockRaftNode{} // default: leader ready
 
-	mgmt, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, 1, svc, false, reg, seal.StrategyPassphrase, nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
+	mgmt, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, testUserIDGen(t), svc, false, reg, seal.StrategyPassphrase, nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
 	if err != nil {
 		t.Fatalf("bootstrapUserRoleStores: %v", err)
 	}

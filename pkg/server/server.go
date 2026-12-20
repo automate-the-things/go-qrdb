@@ -29,13 +29,17 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc"
 
+	"github.com/jeremyhahn/go-qrdb/internal/builtinrule"
+	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	quicapi "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
@@ -61,6 +65,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
@@ -110,8 +115,9 @@ var (
 )
 
 // startEtcdFn is a function that creates and starts an etcd protocol server
-// for a specific tenant's database.
-type startEtcdFn func(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (EtcdProtocolServer, error)
+// for a specific tenant's database: db is that database when the caller has
+// already resolved it, or nil to have the function resolve it.
+type startEtcdFn func(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error)
 
 // etcdServerKey identifies a running etcd protocol server by the tenant
 // owning its database and the database's name: two tenants may each hold a
@@ -186,10 +192,46 @@ type Server struct {
 	clientLimit *clientlimit.Limiter // shared by every transport (go-qrdb#1197); nil when unset
 	quicSrv     *quicapi.Server
 	unixSrv     *unixapi.Server
-	mcpSrv      *mcpapi.Server
+	// mcpSrv is the MCP server that serves, published by startMCP once its
+	// listener is bound and cleared by stopMCP. It is published and cleared
+	// atomically: MCPAddr reads it from any goroutine, during Stop or a
+	// failed Start's rollback included (#2632).
+	mcpSrv atomic.Pointer[mcpapi.Server]
+	// mcpMu reserves the MCP lifecycle: startMCP binds and publishes mcpSrv
+	// under it only while none is published, and stopMCP and rollbackMCP
+	// clear and stop it under it. So one Server serves one MCP server at a
+	// time -- a second Start on port 0 cannot bind a second one that Stop
+	// would never reach -- and no Start binds a server a running Stop
+	// misses (#2640 review).
+	mcpMu sync.Mutex
+	// mcpClosedListeners identifies, by weak pointer (listenerID), every
+	// listener an MCP server this Server stopped
+	// was handed through WithMCPServerOptions(mcpapi.WithListener(ln)): that
+	// server owned it and closed it in Stop, in its method-rule refusal
+	// (buildMCP) or in a Start that failed (startMCP). A later Start refuses
+	// rather than serve any of them (refuseClosedMCPListener, #2632). Each is
+	// kept, not only the last: an option may hand a different listener to
+	// each Start, and a closed one handed back later is still closed (#2640
+	// review). mcpClosedMu guards it.
+	mcpClosedMu        sync.Mutex
+	mcpClosedListeners []listenerID
+	// preboundClosed is set once a failed Start closed the pre-bound
+	// sockets (closePreboundSockets): a later Start refuses rather than
+	// serve them (refuseClosedPreboundSockets, #2632).
+	preboundClosed atomic.Bool
+	// startOwner is set while a Start owns the pre-bound sockets and the
+	// client limiter: from the Start that claimed them until it fails or
+	// Stop ends it. Only the owner's failure releases them (#2640 review).
+	startOwner  atomic.Bool
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
+	// etcdMu orders applyEtcdConfig against stopAllEtcd: once etcdStopped
+	// is set under it, a notification that was already on its way (the
+	// manager loaded the observer before Stop unregistered it) starts no
+	// listener on the stopped server (go-qrdb#2015).
+	etcdMu      sync.Mutex
+	etcdStopped bool
 	wg          sync.WaitGroup
 	logger      *slog.Logger
 	opts        serverOptions
@@ -266,6 +308,7 @@ type serverOptions struct {
 	certProv           cert.CertProvider
 	certEnroll         service.CertEnrollmentServicer
 	invitations        service.InvitationServicer
+	registration       service.RegistrationServicer
 	onboarding         service.TenantOnboardingServicer
 	authMW             *authmw.AuthMiddleware
 	caBootstrapCert    []byte
@@ -341,6 +384,7 @@ type serverOptions struct {
 	raftBackend           *RaftBackendFactory
 	quotaAccountant       *quota.Accountant
 	webUI                 http.Handler
+	webUIPublic           bool
 	auditLogger           audit.AuditLogger
 	replicatedAudit       *service.OptInAuditLogger
 	authFactorSvc         service.AuthFactorServicer
@@ -731,6 +775,13 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(o *serverOptions) { o.invitations = svc }
 }
 
+// WithRegistration configures the account registration service
+// (lifecycle.Node.Registration): the public Register verb and the node
+// default GetTenantRegistrationMode reports, for every protocol server.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(o *serverOptions) { o.registration = svc }
+}
+
 // WithTenantOnboarding configures the tenant-create service for every
 // protocol server (lifecycle.Node.TenantOnboarding).
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
@@ -758,6 +809,26 @@ func WithSealedWindowProbe(probe SealedWindowProbe) ServerOption {
 		o.sealedWindowProbe = probe
 		o.sealedWindowListener = false
 	}
+}
+
+// ResolveSealedWindowProbe applies the given ServerOptions to a throwaway
+// option set and returns the sealed-window probe a WithSealedWindowProbe
+// among them installs, or nil when none does. An embedder of the node SDK
+// passes its own probe; the node reads it back here and composes it behind
+// its release quarantine, so the embedder's probe never displaces the
+// node's refusal. The ServerOption setters are pure field assignments, so
+// applying the full set has no side effects.
+func ResolveSealedWindowProbe(opts ...ServerOption) SealedWindowProbe {
+	o := &serverOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
+	}
+	if o.sealedWindowListener {
+		return nil
+	}
+	return o.sealedWindowProbe
 }
 
 // WithAwaitingAdminCredentialProbe installs the awaiting-admin-credential
@@ -1234,9 +1305,27 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 }
 
 // WithWebUI attaches an http.Handler that serves an embedded web UI from the
-// REST server. Non-API requests are forwarded to this handler.
+// REST server. Non-API requests are forwarded to this handler, behind
+// authentication like any other request. Options apply in order: WithWebUI
+// after WithBundledWebUI replaces the bundled handler and takes its public
+// bootstrap away, so the replacement stays behind authentication.
 func WithWebUI(h http.Handler) ServerOption {
-	return func(o *serverOptions) { o.webUI = h }
+	return func(o *serverOptions) {
+		o.webUI = h
+		o.webUIPublic = false
+	}
+}
+
+// WithBundledWebUI attaches the bundled web UI (qrdbd's embedded build) as
+// WithWebUI does and makes its page and assets public for GET and HEAD
+// (rest.WithPublicWebUIBootstrap), so a browser without a credential loads
+// the app. Use it only for a handler that serves static files identical for
+// every caller; any other handler goes through WithWebUI.
+func WithBundledWebUI(h http.Handler) ServerOption {
+	return func(o *serverOptions) {
+		o.webUI = h
+		o.webUIPublic = true
+	}
 }
 
 // WithAuditLogger configures a compliance-grade AuditLogger for all protocol
@@ -1500,7 +1589,10 @@ type CryptoOptions struct {
 	DEKProvider             dek.Provider
 	HeadSignerProvider      vlog.HeadSignerProvider
 	InvitationRedeemLimiter ratelimit.Limiter
+	RegistrationGate        service.RegistrationGate
 	HolderActLimiter        ratelimit.Limiter
+	NodeAttributeSource     placementpolicy.NodeAttributeSource
+	NodeAdmission           placementpolicy.NodeAdmission
 	// BackupSinkSet is true when any WithBackupSink option was applied, nil included.
 	BackupSinkSet bool
 }
@@ -1542,7 +1634,10 @@ func ResolveCryptoOptions(opts ...ServerOption) CryptoOptions {
 		DEKProvider:             o.dekProvider,
 		HeadSignerProvider:      o.headSignerProvider,
 		InvitationRedeemLimiter: o.invitationRedeemLimiter,
+		RegistrationGate:        o.registrationGate,
 		HolderActLimiter:        o.holderActLimiter,
+		NodeAttributeSource:     o.nodeAttributeSource,
+		NodeAdmission:           o.nodeAdmission,
 		BackupSinkSet:           o.backupSinkSet,
 	}
 }
@@ -1576,7 +1671,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		logger:   slog.Default(),
 	}
 
-	s.opts.gatherer = metricsGatherer()
+	s.opts.gatherer = MetricsGatherer()
 	for _, opt := range opts {
 		opt(&s.opts)
 	}
@@ -1608,6 +1703,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 	s.wireTenantStatusAudit()
 	s.wireReclaimStoreResolver()
 	s.wireCompactionPolicies()
+	s.wireSQLiteDropRelease()
 	s.wireProvisioningAuthorization()
 	s.wireRoleGrantGuard()
 	s.wireTenantReplicaHosts()
@@ -1637,6 +1733,27 @@ func (s *Server) wireTenantReplicaHosts() {
 // database_defaults (provisioningDefaults), so a create that leaves its
 // backend out is checked as the backend it will get. Without authentication
 // there is no entry check to add to, and the service is left as it is.
+// wireSQLiteDropRelease installs on the database service the drop hook that
+// gives back the sqlite_databases slots of a dropped database (row #926). It
+// runs before the provisioning wrapper hides the service's setter, and is a
+// no-op without a database registry or a tenant service.
+func (s *Server) wireSQLiteDropRelease() {
+	if s.opts.dbRegistry == nil {
+		return
+	}
+	db, ok := s.opts.databaseSvc.(interface {
+		SetDropHook(service.DatabaseDropHook)
+	})
+	if !ok {
+		return
+	}
+	reg := newRESTRegistry(s.opts.dbRegistry, s.opts.barrierRegistry, tenantid.System, s.restRegistryOptions()...)
+	if reg.sqliteAdm == nil {
+		return
+	}
+	db.SetDropHook(sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService})
+}
+
 func (s *Server) wireProvisioningAuthorization() {
 	if s.opts.databaseSvc == nil || s.opts.authMW == nil {
 		return
@@ -1771,6 +1888,7 @@ func (s *Server) wireStoreResolver() {
 	resolver := &storeResolver{
 		tenantSvc:    s.opts.tenantSvc,
 		systemTenant: tenantid.System,
+		objstore:     catalogObjstoreLookup(s.opts.dbManager),
 	}
 	if s.opts.tenantHosts != nil {
 		resolver.hosts = s.opts.tenantHosts
@@ -1780,6 +1898,29 @@ func (s *Server) wireStoreResolver() {
 		resolver.barrier = s.opts.raftBackend
 	}
 	s.opts.keyspaceReclaim.SetStoreResolver(resolver)
+}
+
+// catalogObjstoreLookup answers storeResolver.objstore from mgr's catalog
+// record of the database, not from the databases open on this node: create
+// unfences before the database is opened, and a drop can fence a database
+// this node never opened. A database the catalog does not record is not
+// objstore. Nil without a manager.
+func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tenantID, db string) (bool, error) {
+	if mgr == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID, db string) (bool, error) {
+		records, err := mgr.TenantRecords(ctx, tenantID)
+		if err != nil {
+			return false, err
+		}
+		for _, meta := range records {
+			if meta.Name == db {
+				return meta.Backend == database.BackendObjstore, nil
+			}
+		}
+		return false, nil
+	}
 }
 
 // ErrAuthFactorTenantRoutingRequired is returned by Start when a caller
@@ -1909,12 +2050,29 @@ func (s *Server) ensureUserAuthFactorService() error {
 // fails to start, all previously started servers are rolled back and the
 // error is returned.
 func (s *Server) Start() error {
+	// A Start retried after a failed one would hand its listeners the
+	// pre-bound sockets that failure closed. Some listeners (MCP among them)
+	// accept in the background, so the closed socket's error would never
+	// reach this call: it would report success on a socket nothing can
+	// reach, with that socket's address advertised (#2632).
+	if err := s.refuseClosedPreboundSockets(); err != nil {
+		return err
+	}
+	// The pre-bound sockets and the client limiter belong to the Start that
+	// claims them, the first since New or the last Stop, and keep belonging
+	// to it while it serves. A later or concurrent Start that fails releases
+	// only what it acquired: it never closes the sockets or the limiter the
+	// serving Start uses (#2640 review).
+	owner := s.startOwner.CompareAndSwap(false, true)
 	if err := s.start(); err != nil {
 		// A server that refuses to serve does not hand its pre-bound
 		// sockets back half-used: they are closed, as a caller that gave
 		// them up would otherwise leak them.
-		s.closePreboundSockets()
-		s.closeClientLimiter()
+		if owner {
+			s.closePreboundSockets()
+			s.closeClientLimiter()
+			s.startOwner.Store(false)
+		}
 		return err
 	}
 	return nil
@@ -1948,6 +2106,12 @@ func (s *Server) start() error {
 	// moment it is reachable.
 	s.wireModuleTenantTargetAuthorizers()
 
+	// Every method rate-limit rule must name a method a module serves,
+	// checked before any listener opens (plan 2357).
+	if err := s.checkMethodRateLimitRules(); err != nil {
+		return err
+	}
+
 	// The RAG pipeline resolves every record through the same
 	// per-(tenant, database) registry the transports use. A node with no
 	// database registry leaves it unbound, and RAG then refuses rather than
@@ -1966,6 +2130,19 @@ func (s *Server) start() error {
 
 	if err := s.checkGRPCWeb(); err != nil {
 		return err
+	}
+	// The MCP server is built, and its method rules checked, before any
+	// listener opens; startMCP below starts this same server (#2632). Until
+	// its listener is bound it is local to this Start, apart from mcpSrv, so
+	// MCPAddr advertises no MCP address before then, a failure before it
+	// serves drops it, and a concurrent Start can neither see nor clear it.
+	var mcpBuilt *mcpapi.Server
+	if s.config.Protocols.MCP {
+		built, err := s.buildMCP()
+		if err != nil {
+			return err
+		}
+		mcpBuilt = built
 	}
 	if s.config.Protocols.REST {
 		if err := s.startREST(); err != nil {
@@ -1998,7 +2175,7 @@ func (s *Server) start() error {
 	}
 
 	if s.config.Protocols.MCP {
-		if err := s.startMCP(); err != nil {
+		if err := s.startMCP(mcpBuilt); err != nil {
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2013,7 +2190,7 @@ func (s *Server) start() error {
 	// unauthenticated surface.
 	if s.config.Protocols.MySQL && startMySQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startMySQLFn(s); err != nil {
-			s.stopMCP()
+			s.rollbackMCP(mcpBuilt)
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2025,7 +2202,7 @@ func (s *Server) start() error {
 	if s.config.Protocols.PostgreSQL && startPgSQLFn != nil && !s.opts.sealedWindowListener {
 		if err := startPgSQLFn(s); err != nil {
 			s.stopMySQL()
-			s.stopMCP()
+			s.rollbackMCP(mcpBuilt)
 			s.stopUnix()
 			s.stopQUIC()
 			s.stopGRPC()
@@ -2041,12 +2218,24 @@ func (s *Server) start() error {
 		s.stopModules()
 		s.stopPgSQL()
 		s.stopMySQL()
-		s.stopMCP()
+		s.rollbackMCP(mcpBuilt)
 		s.stopUnix()
 		s.stopQUIC()
 		s.stopGRPC()
 		s.stopREST()
 		return err
+	}
+
+	// Every database's etcd listener follows the etcd setting the database
+	// applies on this node, on every path: the databases opened at boot are
+	// replayed now, and create, update through any transport, a setting
+	// adopted from another node, disable and drop reach it as they happen
+	// (go-qrdb#2015). The sealed-window listener serves no database.
+	if s.opts.dbManager != nil && !s.opts.sealedWindowListener {
+		s.etcdMu.Lock()
+		s.etcdStopped = false
+		s.etcdMu.Unlock()
+		s.opts.dbManager.SetEtcdObserver(s.applyEtcdConfig)
 	}
 
 	// Collections an interrupted create or drop left CREATING or DROPPING
@@ -2068,6 +2257,108 @@ func (s *Server) start() error {
 	s.startPendingUserReaper()
 
 	return nil
+}
+
+// checkMethodRateLimitRules refuses a method rate-limit rule that does not
+// name a method one of the node's modules serves. The module methods are the
+// ones each module registers through RegisterGRPC and RegisterQUIC that some
+// transport serves. A rule naming a method of a service the built-in
+// protobuf file declares is refused with *ratelimit.BuiltinMethodRuleError, naming the permission a
+// rule for it takes, whether or not a module registers the same name; any
+// other name with *ratelimit.UnknownMethodError. A valid rule on a node with
+// a listener that does not yet admit through AuthMiddleware.Admit is refused
+// with *ratelimit.UnenforcedMethodRuleError. The rules are frozen as they are
+// checked (ratelimit.Registry.FreezeMethods). With authentication disabled
+// there are no rules to check. A method rule on the middleware the MCP
+// listener admits through is refused when the MCP server is built
+// (buildMCP), also before any listener opens.
+func (s *Server) checkMethodRateLimitRules() error {
+	// The rules are frozen as they are read: admission reads the registry
+	// itself, so a rule added after this check would never be validated.
+	rules := s.opts.authMW.RateLimitPolicies().FreezeMethods()
+	if len(rules) == 0 {
+		return nil
+	}
+	capture := &moduleMethodCapture{methods: make(map[string]struct{})}
+	for _, m := range s.opts.modules {
+		capture.fromQUICHook = false
+		m.RegisterGRPC(capture)
+		capture.fromQUICHook = true
+		m.RegisterQUIC(capture)
+	}
+	methods := make([]string, 0, len(rules))
+	for method := range rules {
+		methods = append(methods, method)
+	}
+	slices.Sort(methods)
+	for _, method := range methods {
+		// A built-in is refused first: a module that registers a built-in's
+		// name does not make a rule on it a module rule.
+		if err := builtinrule.Refusal(method); err != nil {
+			return err
+		}
+		if _, ok := capture.methods[method]; !ok {
+			return &ratelimit.UnknownMethodError{Method: method}
+		}
+	}
+	if transport, ok := s.methodRuleUnenforcedTransport(); ok {
+		return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(transport)}
+	}
+	return nil
+}
+
+// methodRuleTransports are the transports whose adapter admits every call
+// through AuthMiddleware.Admit, and so charges a method rule's bucket. Each
+// adapter joins this set in the slice that wires it (plan 2357, slices 3 to
+// 6); until then a method rule on a node with that listener enabled is
+// refused at start rather than accepted and ignored (#2612).
+var methodRuleTransports = map[authmw.Transport]bool{}
+
+// methodRuleUnenforcedTransport names the first enabled listener, in start
+// order, that does not enforce method rules.
+func (s *Server) methodRuleUnenforcedTransport() (authmw.Transport, bool) {
+	enabled := []struct {
+		on        bool
+		transport authmw.Transport
+	}{
+		{s.config.Protocols.REST, authmw.TransportREST},
+		{s.config.Protocols.GRPC, authmw.TransportGRPC},
+		{s.config.Protocols.QUIC, authmw.TransportQUIC},
+		{s.config.Protocols.Unix, authmw.TransportUnix},
+		{s.config.Protocols.MCP, authmw.TransportMCP},
+	}
+	for _, l := range enabled {
+		if l.on && !methodRuleTransports[l.transport] {
+			return l.transport, true
+		}
+	}
+	return "", false
+}
+
+// moduleMethodCapture is the grpc.ServiceRegistrar checkMethodRateLimitRules
+// hands each module's RegisterGRPC and RegisterQUIC: it records the full
+// name of every method and stream some transport serves, and serves nothing.
+// A stream registered through RegisterQUIC alone is recorded only when QUIC
+// projects it (quicapi.ProjectsStream): QUIC serves no client-streaming or
+// bidirectional method, so a rule on one would name a method no transport
+// serves (#2612).
+type moduleMethodCapture struct {
+	methods map[string]struct{}
+	// fromQUICHook is set while the capture is handed to RegisterQUIC.
+	fromQUICHook bool
+}
+
+// RegisterService implements grpc.ServiceRegistrar.
+func (c *moduleMethodCapture) RegisterService(desc *grpc.ServiceDesc, _ any) {
+	for _, m := range desc.Methods {
+		c.methods["/"+desc.ServiceName+"/"+m.MethodName] = struct{}{}
+	}
+	for _, st := range desc.Streams {
+		if c.fromQUICHook && !quicapi.ProjectsStream(st) {
+			continue
+		}
+		c.methods["/"+desc.ServiceName+"/"+st.StreamName] = struct{}{}
+	}
 }
 
 // startModules runs each registered module's Start hook in registration order.
@@ -2144,6 +2435,9 @@ func (s *Server) Stop() {
 	s.stopCredentialRotationScheduler()
 	s.stopPendingUserReaper()
 	s.stopCollectionSweeper()
+	if s.opts.dbManager != nil && !s.opts.sealedWindowListener {
+		s.opts.dbManager.SetEtcdObserver(nil)
+	}
 	s.stopAllEtcd()
 	s.stopPgSQL()
 	s.stopMySQL()
@@ -2156,6 +2450,7 @@ func (s *Server) Stop() {
 	s.stopReplicaForwarder()
 	s.closeClientLimiter()
 	s.wg.Wait()
+	s.startOwner.Store(false)
 	s.logger.Info("server orchestrator stopped")
 }
 
@@ -2198,8 +2493,10 @@ func (s *Server) UnixAddr() string {
 // MCPAddr returns the MCP server's listener address, or empty string
 // if MCP is not running.
 func (s *Server) MCPAddr() string {
-	if s.mcpSrv != nil {
-		return s.mcpSrv.Addr()
+	// One load: Stop or a failed Start's rollback may clear the pointer
+	// between a check and a dereference (#2632).
+	if srv := s.mcpSrv.Load(); srv != nil {
+		return srv.Addr()
 	}
 	return ""
 }
@@ -2261,6 +2558,7 @@ func (s *Server) startREST() error {
 	if s.opts.restPacketConn != nil {
 		restOpts = append(restOpts, rest.WithPacketConn(newLifetimePacketConn(s.opts.restPacketConn)))
 	}
+	restOpts = append(restOpts, rest.WithHTTP3(s.config.Protocols.HTTP3Enabled()))
 	if s.opts.caCertPool != nil {
 		restOpts = append(restOpts, rest.WithCACertPool(s.opts.caCertPool))
 	}
@@ -2293,6 +2591,9 @@ func (s *Server) startREST() error {
 	}
 	if s.opts.invitations != nil {
 		restOpts = append(restOpts, rest.WithInvitations(s.opts.invitations))
+	}
+	if s.opts.registration != nil {
+		restOpts = append(restOpts, rest.WithRegistration(s.opts.registration))
 	}
 	if s.opts.onboarding != nil {
 		restOpts = append(restOpts, rest.WithTenantOnboarding(s.opts.onboarding))
@@ -2399,11 +2700,11 @@ func (s *Server) startREST() error {
 	if len(s.opts.caBootstrapCert) > 0 {
 		restOpts = append(restOpts, rest.WithCABootstrap(s.opts.caBootstrapCert))
 	}
-	restOpts = append(restOpts, rest.WithOnEtcdUpdated(func(tenantID, dbName string, cfg *database.EtcdConfig) error {
-		return s.StartEtcd(tenantID, dbName, cfg)
-	}))
 	if s.opts.webUI != nil {
 		restOpts = append(restOpts, rest.WithWebUI(s.opts.webUI))
+		if s.opts.webUIPublic {
+			restOpts = append(restOpts, rest.WithPublicWebUIBootstrap())
+		}
 	}
 	if s.opts.auditLogger != nil {
 		restOpts = append(restOpts, rest.WithAuditLogger(s.opts.auditLogger))
@@ -2425,7 +2726,7 @@ func (s *Server) startREST() error {
 	}
 	if s.opts.clusterJoinProvider != nil {
 		restOpts = append(restOpts, rest.WithClusterJoin(s.opts.clusterJoinProvider, s.opts.clusterJoinStore, s.opts.clusterJoinTrustDomain))
-		if a := joinadvertise.New(s.opts.leaseSvc, s.opts.mvccSvc); a != nil {
+		if a := joinadvertise.New(s.opts.leaseSvc, s.opts.mvccSvc, s.kvSvc); a != nil {
 			restOpts = append(restOpts, rest.WithClusterJoinAdvertiser(a))
 		}
 	}
@@ -2462,19 +2763,24 @@ func (s *Server) startREST() error {
 		restOpts = append(restOpts, rest.WithCORS(cors))
 	}
 
+	var srv *rest.Server
 	if s.opts.sealedWindowListener {
 		// One sealed REST surface: the listener serves exactly what a host
 		// mounts through rest.NewSealedWindowHandler.
-		s.restSrv = rest.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), restOpts...)
+		srv = rest.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), restOpts...)
 	} else {
-		s.restSrv = rest.NewServer(s.kvSvc, s.adminSvc, addr, restOpts...)
+		srv = rest.NewServer(s.kvSvc, s.adminSvc, addr, restOpts...)
 	}
 
-	if err := s.restSrv.Start(); err != nil {
+	// The server becomes restSrv only once it serves: a Start that fails to
+	// bind leaves a REST server an earlier Start runs in place, so Stop
+	// still stops it (#2640 review).
+	if err := srv.Start(); err != nil {
 		return err
 	}
+	s.restSrv = srv
 
-	s.logger.Info("REST server started", "addr", s.restSrv.Addr())
+	s.logger.Info("REST server started", "addr", srv.Addr())
 	return nil
 }
 
@@ -2546,6 +2852,9 @@ func (s *Server) restRegistryOptions() []RESTRegistryOption {
 	}
 	if s.opts.clusterSeal != nil {
 		regOpts = append(regOpts, withClusterSealRegistry(s.opts.clusterSeal))
+	}
+	if s.opts.sealedWindowProbe != nil {
+		regOpts = append(regOpts, withNodeRefusal(s.nodeRefusal))
 	}
 	if admitter := s.streamAdmitter(); admitter != nil {
 		regOpts = append(regOpts, withStreamAdmitter(admitter))
@@ -2621,6 +2930,9 @@ func (s *Server) startGRPC() error {
 	}
 	if s.opts.invitations != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithInvitations(s.opts.invitations))
+	}
+	if s.opts.registration != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithRegistration(s.opts.registration))
 	}
 	if s.opts.onboarding != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithTenantOnboarding(s.opts.onboarding))
@@ -2800,6 +3112,9 @@ func (s *Server) startQUIC() error {
 	if s.opts.invitations != nil {
 		quicOpts = append(quicOpts, quicapi.WithInvitations(s.opts.invitations))
 	}
+	if s.opts.registration != nil {
+		quicOpts = append(quicOpts, quicapi.WithRegistration(s.opts.registration))
+	}
 	if s.opts.onboarding != nil {
 		quicOpts = append(quicOpts, quicapi.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -2970,6 +3285,9 @@ func (s *Server) startUnix() error {
 	if s.opts.invitations != nil {
 		unixOpts = append(unixOpts, unixapi.WithInvitations(s.opts.invitations))
 	}
+	if s.opts.registration != nil {
+		unixOpts = append(unixOpts, unixapi.WithRegistration(s.opts.registration))
+	}
 	if s.opts.onboarding != nil {
 		unixOpts = append(unixOpts, unixapi.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -3109,15 +3427,24 @@ func (s *Server) startUnix() error {
 	return nil
 }
 
-// startMCP creates and starts the MCP server with configured options.
-func (s *Server) startMCP() error {
+// buildMCP builds the MCP server with its configured options, the embedder's
+// (WithMCPServerOptions) last, once per Start and before any listener opens,
+// and refuses a method rate-limit rule on the middleware it will admit
+// through: MCP never charges one. On that refusal the server releases the
+// listener it was handed and the node starts nothing (#2632). It also refuses
+// a listener handed through WithMCPServerOptions that an MCP server this
+// Server stopped has closed (refuseClosedMCPListener). startMCP starts the
+// returned server; until it has, the server is the caller's alone, not
+// mcpSrv, so MCPAddr reports no address for it and a concurrent Start never
+// sees it.
+func (s *Server) buildMCP() (*mcpapi.Server, error) {
 	addr := net.JoinHostPort(s.config.Server.Host, strconv.Itoa(s.config.MCP.Port))
 
 	var mcpOpts []mcpapi.ServerOption
 
 	tlsCfg, err := s.resolveTransportTLS("MCP", s.config.Server.Host)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mcpOpts = append(mcpOpts, mcpapi.WithTLS(tlsCfg))
 	if s.opts.mcpMaxConnections != 0 {
@@ -3131,7 +3458,7 @@ func (s *Server) startMCP() error {
 	if s.opts.mcpListener != nil {
 		ln, err := newLifetimeListener("mcp", s.opts.mcpListener)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		mcpOpts = append(mcpOpts, mcpapi.WithListener(ln))
 	}
@@ -3154,7 +3481,7 @@ func (s *Server) startMCP() error {
 		mcpOpts = append(mcpOpts, mcpapi.WithGroupService(s.opts.groupSvc))
 	}
 	if gate, err := s.soGate(); err != nil {
-		return err
+		return nil, err
 	} else if gate != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithSOGate(gate))
 	}
@@ -3166,6 +3493,9 @@ func (s *Server) startMCP() error {
 	}
 	if s.opts.invitations != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithInvitations(s.opts.invitations))
+	}
+	if s.opts.registration != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithRegistration(s.opts.registration))
 	}
 	if s.opts.onboarding != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithTenantOnboarding(s.opts.onboarding))
@@ -3283,19 +3613,74 @@ func (s *Server) startMCP() error {
 	}
 	mcpOpts = append(mcpOpts, s.opts.mcpServerOpts...)
 
+	var srv *mcpapi.Server
 	if s.opts.sealedWindowListener {
 		// One sealed MCP surface: the listener serves exactly the tools a
 		// host adds through mcpapi.SealedWindowTools.
-		s.mcpSrv = mcpapi.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), mcpOpts...)
+		srv = mcpapi.NewSealedWindowServer(addr, s.opts.barrierSvc, s.opts.ceremonySvc, s.opts.credentialSvc, s.listenerProbe(), mcpOpts...)
 	} else {
-		s.mcpSrv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
+		srv = mcpapi.NewServer(s.kvSvc, s.adminSvc, addr, mcpOpts...)
 	}
+	// The refusals below close the listener srv was handed. An MCP server
+	// an earlier Start bound may be serving on that same listener (an
+	// option supplies one listener to every Start), so srv is refused
+	// first, without closing it, while that server serves. mcpMu is held
+	// across the refusals, so no server binds or stops between the check
+	// and them (#2640 review).
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if err := s.refuseServedMCPListener(srv); err != nil {
+		return nil, err
+	}
+	if err := s.refuseClosedMCPListener(srv); err != nil {
+		return nil, err
+	}
+	if err := mcpstart.MethodRuleRefusal(srv); err != nil {
+		// The refusal closed the listener srv was handed. One supplied
+		// through WithMCPServerOptions comes back on every later Start, and
+		// MCP accepts in the background, so a retry whose option now passes
+		// the check would report success on it: record it, so that retry is
+		// refused (#2640 review).
+		s.noteClosedMCPListener(srv)
+		return nil, err
+	}
+	return srv, nil
+}
 
-	if err := s.mcpSrv.Start(); err != nil {
+// startMCP starts srv, the MCP server buildMCP built for this Start, and,
+// once its listener is bound, publishes it as mcpSrv: MCPAddr reports the
+// bound address from then on, never the configured one before it.
+func (s *Server) startMCP(srv *mcpapi.Server) error {
+	// The lifecycle is reserved before the listener binds: while an earlier
+	// Start's MCP server is published this one is refused before it binds,
+	// and the listener it was handed -- that server's, when they share it --
+	// stays open. A Stop reaches the one server that serves (#2640 review).
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if s.mcpSrv.Load() != nil {
+		return &mcpapi.StartError{Addr: srv.Addr(), Err: errMCPServing}
+	}
+	// The listener srv was handed is checked again here, under mcpMu: a
+	// concurrent Start may have closed it since buildMCP checked it (a
+	// refusal or a failed Start of its own MCP server on the same option
+	// listener), and MCP accepts in the background, so srv.Start would
+	// report success on it (#2640 review).
+	if err := s.refuseClosedMCPListener(srv); err != nil {
 		return err
 	}
+	if err := srv.Start(); err != nil {
+		// Every Start failure of an MCP server handed a listener closes it
+		// (a weak WithTLS, a bad public tool, no TLS): one supplied through
+		// WithMCPServerOptions comes back on every later Start, and MCP
+		// accepts in the background, so a retry whose option now passes
+		// would report success on it. Record it, so that retry is refused
+		// (#2640 review).
+		s.noteClosedMCPListener(srv)
+		return err
+	}
+	s.mcpSrv.Store(srv)
 
-	s.logger.Info("MCP server started", "addr", s.mcpSrv.Addr())
+	s.logger.Info("MCP server started", "addr", srv.Addr())
 	return nil
 }
 
@@ -3327,10 +3712,35 @@ func (s *Server) stopUnix() {
 	}
 }
 
+// errMCPServing is why startMCP refuses a Start while an MCP server an
+// earlier Start of this Server bound still serves (#2640 review).
+var errMCPServing = errors.New("an MCP server an earlier Start of this server bound is still serving")
+
 // stopMCP stops the MCP server if it was started.
 func (s *Server) stopMCP() {
-	if s.mcpSrv != nil {
-		s.mcpSrv.Stop()
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	// The stopped server is no longer published: MCPAddr reports no address
+	// once its listener is closed (#2632).
+	if srv := s.mcpSrv.Swap(nil); srv != nil {
+		srv.Stop()
+		s.noteClosedMCPListener(srv)
+	}
+}
+
+// rollbackMCP stops srv, the MCP server one Start bound, when a later step of
+// that Start fails; MCPAddr then reports no address (#2632). srv is nil when
+// that Start enabled no MCP, and no longer published when a Stop already
+// stopped it; either way there is nothing to stop.
+func (s *Server) rollbackMCP(srv *mcpapi.Server) {
+	if srv == nil {
+		return
+	}
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if s.mcpSrv.CompareAndSwap(srv, nil) {
+		srv.Stop()
+		s.noteClosedMCPListener(srv)
 	}
 }
 
@@ -3361,7 +3771,7 @@ func (s *Server) StartEtcd(tenantID, dbName string, cfg *database.EtcdConfig) er
 	if startEtcdServerFn == nil {
 		return notImplemented("etcd", "requires build tag qrdb_etcd")
 	}
-	_, err := startEtcdServerFn(s, tenantID, dbName, cfg)
+	_, err := startEtcdServerFn(s, tenantID, dbName, nil, cfg)
 	return err
 }
 
@@ -3387,6 +3797,72 @@ func (s *Server) EtcdAddr(tenantID, dbName string) string {
 	return val.(EtcdProtocolServer).Addr() //nolint:errcheck // type assertion on a value this container only ever holds
 }
 
+// errEtcdServerStopped is applyEtcdConfig's answer to a setting that enables
+// etcd once the server has stopped its etcd listeners.
+var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the server")
+
+// applyEtcdConfig brings tenantID's database dbName's etcd listener in line
+// with its etcd setting after cfg was applied: a disabled (or absent)
+// setting stops a running listener; an enabled one replaces any running
+// listener with one on its ListenAddr, so an address change moves the
+// listener and never leaves two serving the one database.
+//
+// It is the manager's EtcdObserver, and the manager calls it on paths that
+// are themselves reached from here: resolving the database (GetOwned)
+// reconciles it with its catalog record, and adopting another node's etcd
+// setting, or releasing a replaced incarnation and opening its successor,
+// notifies the observer again on this goroutine (go-qrdb#2015). So the
+// database is resolved before etcdMu is taken, never under it, and the
+// listener started under etcdMu is handed the resolved database.
+//
+// Notifications of one database can arrive out of order: a nested one runs
+// to completion inside the resolution above, and two updates on different
+// goroutines can reach etcdMu in either order. Under etcdMu, then, the
+// setting applied is the one the database holds on this node now, not the
+// one this notification carried; cfg decides only whether the database is
+// resolved first. A database no longer open on this node (dropped,
+// released, dropping) gets no listener.
+func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
+	mgr := s.opts.dbManager
+	var resolveErr error
+	if mgr != nil && cfg != nil && cfg.Enabled {
+		_, resolveErr = mgr.GetOwned(dbName, tenantID)
+	}
+
+	s.etcdMu.Lock()
+	defer s.etcdMu.Unlock()
+	var db *database.Database
+	if mgr != nil {
+		cfg = nil
+		if cur, ok := mgr.Local(dbName, tenantID); ok && !cur.Dropping() {
+			db = cur
+			cfg = cur.ProtocolConfig().Etcd
+		}
+	}
+	if s.etcdStopped {
+		// Stop has stopped every listener: a disabled setting has nothing
+		// left to stop, and an enabled one is refused.
+		if cfg == nil || !cfg.Enabled {
+			return nil
+		}
+		return errEtcdServerStopped
+	}
+	// A running listener holds its address: it stops before the new one
+	// binds, whether the address changed or not.
+	s.StopEtcd(tenantID, dbName)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if cfg == nil || !cfg.Enabled {
+		return nil
+	}
+	if startEtcdServerFn == nil {
+		return notImplemented("etcd", "requires build tag qrdb_etcd")
+	}
+	_, err := startEtcdServerFn(s, tenantID, dbName, db, cfg)
+	return err
+}
+
 // stopMySQL stops the MySQL server if it was started.
 func (s *Server) stopMySQL() {
 	if stopMySQLFn != nil {
@@ -3401,8 +3877,12 @@ func (s *Server) stopPgSQL() {
 	}
 }
 
-// stopAllEtcd stops all running etcd protocol servers.
+// stopAllEtcd stops all running etcd protocol servers, and marks the server
+// stopped for applyEtcdConfig so a notification still in flight starts none.
 func (s *Server) stopAllEtcd() {
+	s.etcdMu.Lock()
+	defer s.etcdMu.Unlock()
+	s.etcdStopped = true
 	if stopEtcdServerFn == nil {
 		return
 	}

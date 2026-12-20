@@ -62,8 +62,14 @@ is down, the database is unavailable. This holds for `pebble`, `memory`,
 **Know what the backend does today.** For most databases the backend you choose
 is recorded but is not where the data goes: the tenant's isolation mode and the
 server's own settings decide that. Vector data from every database on a node
-goes to one node-local store. `objstore` is accepted and then fails when the
-database is opened. The design below fixes all three.
+goes to one node-local store. The design below fixes both. An `objstore`
+database keeps its store in the node's object-storage bucket
+([../storage-engines/user.md](../storage-engines/user.md)), the node's one
+object-storage provider, unless its node-config entry carries an `objstore`
+block naming a provider of its own
+([../storage-engines/cli.md](../storage-engines/cli.md)). Any isolated tenant,
+the system tenant included, may create one, except a volume- or raft-isolated
+tenant, whose databases are all served from the tenant's own store.
 
 ### Coming change: every database is multi-model
 
@@ -267,15 +273,75 @@ release.
 
 ## Upgrading a node whose databases predate the catalog
 
-A release before the catalog recorded each database in a `meta.json` file in
-the database's directory under the node's data directory. This release reads
-the replicated catalog alone and never that file, so a node that still holds
-one refuses to start with `database.UnmigratedDatabasesError`, which names
-every such file, rather than starting with those databases missing from every
-listing. Move the data out with the release that wrote it, remove the old
-database directories, start the node, and create the databases again.
+Releases before the database catalog (v0.51 through v0.58.1) recorded each
+database in a `meta.json` file in the database's directory under the node's
+data directory. From v0.58.2 a node reads the replicated catalog alone and
+never that file, so a node whose data directory still holds one refuses to
+start with `database.UnmigratedDatabasesError` rather than start with those
+databases missing from every listing. The error reads:
+
+```text
+database: <n> database record(s) predate the catalog and are not read by this version (first: "<path>"); recreate those databases and remove their directories
+```
+
+where `<n>` is how many `meta.json` files were found and `<path>` is the first
+of them, in sorted order. The error value (`Records`) lists every path.
+
+No data is migrated before v1, and there is no migration between alpha
+builds: the catalog adopts nothing from an old data directory. A node given a
+data directory written before the catalog refuses to start, and the refusal
+names the directory by each `meta.json` path it found. The data stays
+untouched: the node changes nothing in that directory. To go on, export the
+data with the build that wrote it, or start the new build on an empty data
+directory.
+
+## Upgrading a standalone node: `storage.backend` picks its store
+
+A standalone node's own store (the one that holds the system tenant's catalog,
+users and the default data) is chosen by `storage.backend` in the node's
+configuration, `pebble` when it is empty. The first `databases:` entry's
+`backend` no longer chooses it. A configuration that named its store only
+there, for example `databases: [{name: default, backend: file}]` with no
+`storage:` section, now opens `pebble`.
+
+Before you upgrade, add the backend the node runs on:
+
+```yaml
+storage:
+  backend: "file"   # the backend this node's data directory holds
+```
+
+A node does not open a fresh store over an existing one: if its data
+directory holds a store of another backend, it refuses to start with
+`StoreBackendMismatchError`, naming the directory, the backend it found and the
+one configured, and leaves the store untouched. Set `storage.backend` to the
+backend it found and start again. A `databases:` entry with `backend: raft` is
+refused on a standalone node.
+
+The refusal looks only at the node store roots under the data directory
+(`pebble`, `file`, `objstore-lsm` and `objstore`). An objstore node keeps its
+write-ahead log and manifest under `objstore-lsm/` in the data directory even
+when its bucket is remote or at an explicit path outside it, so while that
+local state is there a switch to `pebble` is refused. Only when the
+`objstore-lsm/` and `objstore/` roots are absent or empty (a new data
+directory, or one cleared by hand) is such a bucket not seen: if the
+configuration no longer names it, the node opens a fresh `pebble` store with
+no mismatch error. Before you upgrade an objstore node, keep its
+`storage.objstore` provider, bucket and path settings as well as
+`storage.backend`.
 
 ## Troubleshooting
+
+**The node refuses to start with `StoreBackendMismatchError`.** Its data
+directory holds a store of another backend than `storage.backend`. Set
+`storage.backend` to the backend the error says it found (see "Upgrading a
+standalone node" above). Nothing was created or changed.
+
+**The node refuses to start with `UnmigratedDatabasesError`.** Its data
+directory holds databases written before the catalog (v0.51 through
+v0.58.1), which this release does not read or migrate. Export their data with
+the old release, remove the directories the error lists and recreate the
+databases (see "Upgrading a node whose databases predate the catalog" above).
 
 **`--barrier-enabled` was rejected.** The database would be served from a store
 the barrier does not wrap, and the error names it: the shared default store,

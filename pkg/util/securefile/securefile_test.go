@@ -470,3 +470,84 @@ func TestFileExistsError_Error(t *testing.T) {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 }
+
+// mkdirRecorder replaces the directory sync with one that records each
+// directory it is asked to sync and returns err.
+func mkdirRecorder(t *testing.T, err error) *[]string {
+	t.Helper()
+	var seen []string
+	t.Cleanup(fsync.SetForTest(func(dir string) error {
+		seen = append(seen, dir)
+		return err
+	}))
+	return &seen
+}
+
+func TestMkdirAll_CreatesMissingDirsAndSyncsEachParentTopDown(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "a")
+	b := filepath.Join(a, "b")
+	c := filepath.Join(b, "c")
+	seen := mkdirRecorder(t, nil)
+
+	if err := MkdirAll(c, 0o750); err != nil {
+		t.Fatalf("MkdirAll = %v", err)
+	}
+	for _, d := range []string{a, b, c} {
+		fi, err := os.Lstat(d)
+		if err != nil || !fi.IsDir() {
+			t.Fatalf("%s: fi=%v err=%v, want a directory", d, fi, err)
+		}
+	}
+	want := []string{root, a, b}
+	if len(*seen) != len(want) {
+		t.Fatalf("synced %q, want %q", *seen, want)
+	}
+	for i := range want {
+		if (*seen)[i] != want[i] {
+			t.Fatalf("synced %q, want %q", *seen, want)
+		}
+	}
+}
+
+func TestMkdirAll_ExistingDirectorySyncsNothing(t *testing.T) {
+	root := t.TempDir()
+	seen := mkdirRecorder(t, nil)
+	if err := MkdirAll(root, 0o750); err != nil {
+		t.Fatalf("MkdirAll of an existing directory = %v", err)
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("synced %q for a directory that already existed", *seen)
+	}
+}
+
+func TestMkdirAll_UnderAFileFailsAndSyncsNothing(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen := mkdirRecorder(t, nil)
+	if err := MkdirAll(filepath.Join(file, "sub"), 0o750); err == nil {
+		t.Fatal("MkdirAll under a regular file succeeded")
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("synced %q after a failed create", *seen)
+	}
+}
+
+func TestMkdirAll_DirectorySyncFailurePropagates(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "a", "b")
+	boom := errors.New("sync refused")
+	seen := mkdirRecorder(t, boom)
+	if err := MkdirAll(sub, 0o750); !errors.Is(err, boom) {
+		t.Fatalf("MkdirAll = %v, want %v", err, boom)
+	}
+	if len(*seen) != 1 || (*seen)[0] != root {
+		t.Fatalf("synced %q, want only [%q] before the failure stops it", *seen, root)
+	}
+	if fi, err := os.Lstat(sub); err != nil || !fi.IsDir() {
+		t.Fatalf("created directory missing after a sync failure: %v", err)
+	}
+}

@@ -198,6 +198,35 @@ type RevisionHistoryReporter interface {
 
 var _ RevisionHistoryReporter = (*MVCCKVService)(nil)
 
+// LeaderReporter is implemented by an MVCC service that can say whether
+// the Raft group behind it currently has a leader. The etcd API answers a
+// require-leader watch from it.
+type LeaderReporter interface {
+	HasLeader() bool
+}
+
+var _ LeaderReporter = (*MVCCKVService)(nil)
+
+// HasLeader reports whether the service's shard currently has a leader.
+func (s *MVCCKVService) HasLeader() bool {
+	if s == nil || s.host == nil {
+		return false
+	}
+	_, ok, err := s.host.LeaderID(s.shardID)
+	return err == nil && ok
+}
+
+// ReportsLeader reports whether svc's Raft group has a leader. Only a
+// positive report counts: a nil service, or one that cannot say, has no
+// leader to vouch for a require-leader stream.
+func ReportsLeader(svc any) bool {
+	if svc == nil {
+		return false
+	}
+	r, ok := svc.(LeaderReporter)
+	return ok && r.HasLeader()
+}
+
 // NewMVCCKVService creates a new MVCCKVServicer that operates on the specified
 // shard. The shard must be running an MVCCStateMachine for MVCC operations
 // to succeed.
@@ -224,6 +253,9 @@ func (s *MVCCKVService) KeepsRevisionHistory() bool {
 func (s *MVCCKVService) Put(ctx context.Context, key string, value []byte) error {
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, 0)
 	if encErr != nil {
+		return &EncodeRequestError{Err: encErr}
+	}
+	if cmd, encErr = upgradeProbeCommand(s.host, s.shardID, key, value, cmd); encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
@@ -786,6 +818,7 @@ func (s *MVCCKVService) Range(ctx context.Context, start, end []byte, opts ...Ra
 		KeysOnly:   ro.KeysOnly,
 		SortOrder:  ro.SortOrder,
 		SortTarget: ro.SortTarget,
+		Page:       ro.Page,
 	})
 	if err != nil {
 		return nil, 0, 0, s.translateReadError(err)
@@ -816,6 +849,7 @@ func (s *MVCCKVService) RangeWithConsistency(ctx context.Context, start, end []b
 		KeysOnly:   ro.KeysOnly,
 		SortOrder:  ro.SortOrder,
 		SortTarget: ro.SortTarget,
+		Page:       ro.Page,
 	}, opts)
 	if err != nil {
 		return nil, 0, 0, s.translateReadError(err)
@@ -849,6 +883,123 @@ type PrefixCompactor interface {
 
 // Compile-time interface check.
 var _ PrefixCompactor = (*MVCCKVService)(nil)
+
+// PrefixMover publishes a staged set of keys by moving them, server side, at
+// one revision: the sqlite-vfs staged-commit publish (Q2 A of
+// docs/decisions/sqlite-vfs-build.md, Tenant Agent ruling 1115). The
+// namespace, hard-confinement and quota wrappers rewrite it; a wrapper whose
+// inner servicer has none answers *PrefixMoveUnsupportedError rather than
+// falling back to per-key writes.
+type PrefixMover interface {
+	// MovePrefix moves every live key under req.Src to req.Dst + (the key
+	// without req.Src), deletes the source keys and applies req.Ops, all at
+	// one new revision, which it returns. A live source count that differs
+	// from req.ExpectedKeys writes nothing.
+	MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error)
+}
+
+// MovePrefixRequest is one prefix-move publish. Src and Dst are non-empty and
+// neither is a prefix of the other; ExpectedKeys is at least 1; Ops holds
+// only OpPut and OpDelete without a RangeEnd (the page store's meta update
+// and truncated-page deletes), applied after the move, so a later op on the
+// same key wins.
+type MovePrefixRequest struct {
+	Src, Dst     string
+	ExpectedKeys int64
+	Ops          []Op
+	// Compares is the publisher's read set, evaluated at apply before the
+	// source is read: the first that does not hold refuses the whole move
+	// with a *WriteGuardRefusedError naming its key, and nothing is written.
+	Compares []Compare
+}
+
+// Compile-time interface check.
+var _ PrefixMover = (*MVCCKVService)(nil)
+
+// ValidateMovePrefix refuses a request that is not a well-formed prefix move,
+// with a *PrefixMoveInvalidError, before anything is proposed.
+// allFF reports whether every byte of s is 0xff: such a prefix has no
+// exclusive end key, so no range scan can list the keys under it.
+func allFF(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != 0xff {
+			return false
+		}
+	}
+	return true
+}
+
+func ValidateMovePrefix(req *MovePrefixRequest) error {
+	if req == nil {
+		return &PrefixMoveInvalidError{Reason: "no request"}
+	}
+	invalid := func(reason string) error {
+		return &PrefixMoveInvalidError{Src: req.Src, Dst: req.Dst, Reason: reason}
+	}
+	switch {
+	case req.Src == "" || req.Dst == "":
+		return invalid("empty prefix")
+	case strings.HasPrefix(req.Src, req.Dst) || strings.HasPrefix(req.Dst, req.Src):
+		return invalid("source and destination prefixes overlap")
+	case req.ExpectedKeys < 1:
+		return invalid("expected key count below 1")
+	case allFF(req.Src):
+		return invalid("source prefix has no upper bound (every byte is 0xff)")
+	}
+	for _, op := range req.Ops {
+		if (op.Type != OpPut && op.Type != OpDelete) || len(op.RangeEnd) != 0 || len(op.Key) == 0 {
+			return invalid("an extra op must be a put or a single-key delete")
+		}
+	}
+	for _, c := range req.Compares {
+		if len(c.Key) == 0 {
+			return invalid("a compare must name a key")
+		}
+	}
+	return nil
+}
+
+// MovePrefix proposes protocol.OpMVCCMovePrefix once the request validates
+// and the group's feature gate reports every replica can apply it
+// (*feature.NotActiveError otherwise), and returns the revision it committed
+// at.
+func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error) {
+	if err := ValidateMovePrefix(req); err != nil {
+		return 0, err
+	}
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.PrefixMove) {
+		// Nothing was proposed: the refusal is proven not stored.
+		return 0, markNotStored(&feature.NotActiveError{Feature: featuregate.PrefixMove, ShardID: s.shardID})
+	}
+	ops := make([][]byte, len(req.Ops))
+	for i, op := range req.Ops {
+		encoded, err := encodeServiceOp(Op{Type: op.Type, Key: op.Key, Value: op.Value, LeaseID: op.LeaseID})
+		if err != nil {
+			return 0, &EncodeRequestError{Err: err}
+		}
+		ops[i] = encoded
+	}
+	compares := make([][]byte, len(req.Compares))
+	for i, c := range req.Compares {
+		encoded, err := protocol.EncodeCompare(c.Key, byte(c.Target), byte(c.Result), c.Value, c.Version, c.CreateRevision, c.ModRevision)
+		if err != nil {
+			return 0, &EncodeRequestError{Err: err}
+		}
+		compares[i] = encoded
+	}
+	cmd, encErr := protocol.EncodeMVCCMovePrefix([]byte(req.Src), []byte(req.Dst), req.ExpectedKeys, ops, compares)
+	if encErr != nil {
+		return 0, &EncodeRequestError{Err: encErr}
+	}
+	result, err := propose(ctx, s.host, s.shardID, cmd)
+	if err != nil {
+		return 0, translateProposeError(err)
+	}
+	if resultErr := checkResultError(result); resultErr != nil {
+		return 0, resultErr
+	}
+	return int64(result.Value), nil //nolint:gosec // G115: the engine answers a revision, a non-negative int64
+}
 
 // NodeKeyspaceCompactor compacts the node keyspace: every key outside all
 // "<tenant>/<db>/" namespaces -- the node's own internal records and the
@@ -961,7 +1112,7 @@ func (s *MVCCKVService) PutEntity(ctx context.Context, req *PutEntityRequest) (*
 		return nil, err
 	}
 
-	key := entityKey(req.EntityType, req.ID)
+	key := EntityKey(req.EntityType, req.ID)
 	if err := s.Put(ctx, key, req.Data); err != nil {
 		return nil, err
 	}
@@ -983,7 +1134,7 @@ func (s *MVCCKVService) GetEntity(ctx context.Context, req *GetEntityRequest) (*
 		return nil, &EntityEmptyIDError{EntityType: req.EntityType}
 	}
 
-	key := entityKey(req.EntityType, req.ID)
+	key := EntityKey(req.EntityType, req.ID)
 	data, err := s.Get(ctx, key)
 	if err != nil {
 		return nil, err
@@ -1007,7 +1158,7 @@ func (s *MVCCKVService) DeleteEntity(ctx context.Context, req *DeleteEntityReque
 		return nil, &EntityEmptyIDError{EntityType: req.EntityType}
 	}
 
-	key := entityKey(req.EntityType, req.ID)
+	key := EntityKey(req.EntityType, req.ID)
 	if err := s.Delete(ctx, key); err != nil {
 		return nil, err
 	}

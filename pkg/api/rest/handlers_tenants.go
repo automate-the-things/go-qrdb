@@ -146,6 +146,9 @@ type setTenantQuotasRequest struct {
 	// MaxDedicatedWALGroups caps the number of dedicated-raft groups a tenant
 	// may opt into a per-tenant-key WAL: -1 = unlimited.
 	MaxDedicatedWALGroups int64 `json:"max_dedicated_wal_groups"`
+	// MaxSQLiteDatabases caps the number of SQLite databases the tenant may
+	// hold in the sqlite-vfs page store (a soft bound): -1 or 0 = unlimited.
+	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
 }
 
 // setTenantEntitlementsRequest is the JSON payload for
@@ -156,6 +159,9 @@ type setTenantEntitlementsRequest struct {
 	AllowVolumeStorage        bool     `json:"allow_volume_storage,omitempty"`
 	AllowSystemManagedBarrier bool     `json:"allow_system_managed_barrier,omitempty"`
 	AllowDedicatedWAL         bool     `json:"allow_dedicated_wal,omitempty"`
+	// AllowSQLiteVFS grants the sqlite-vfs entitlement: the tenant may create
+	// SQLite databases in the sqlite-vfs page store.
+	AllowSQLiteVFS bool `json:"allow_sqlite_vfs,omitempty"`
 	// AllowedBarrierModes lists the dedicated-barrier sealing strategies the
 	// isolated tenant may select (none/passphrase/shamir or an xkms hardware id).
 	AllowedBarrierModes []string `json:"allowed_barrier_modes,omitempty"`
@@ -266,6 +272,13 @@ type listTenantsResponse struct {
 // Tenant handlers
 // ---------------------------------------------------------------------------
 
+// tenantCreateWriteBound is how long past its arrival a tenant create may
+// take to answer: the service's onboarding deadline
+// (service.DefaultTenantOnboardingTimeout; qrdbd does not override it), the
+// 5 s on which the service settles the onboarding's audit outcome after it,
+// and 5 s to write the answer, as tenantBarrierInitBound leaves.
+const tenantCreateWriteBound = service.DefaultTenantOnboardingTimeout + 10*time.Second
+
 // handleCreateTenant handles POST /v1/tenants -- creates a new tenant.
 func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	if s.tenantSvc == nil {
@@ -285,7 +298,10 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Onboarding is bounded by the service's own deadline, the same on every
-	// transport.
+	// transport, which is longer than the server's WriteTimeout: the
+	// handler's write deadline is moved past it so a slow onboarding is
+	// answered (503, undone) rather than reset.
+	extendWriteDeadline(w, r, tenantCreateWriteBound)
 	result, err := s.tenantOnboarding.OnboardTenant(r.Context(), &service.OnboardTenantRequest{
 		ID:                req.ID,
 		Name:              req.Name,
@@ -461,6 +477,18 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if id, found := strings.CutSuffix(suffix, "/barrier/officers"); found && id != "" {
 			s.handleTenantBarrierOfficerList(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
+			s.handleGetTenantRegistration(w, r, id)
+			return
+		}
+	}
+
+	// PUT /v1/tenants/{id}/registration.
+	if r.Method == http.MethodPut {
+		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
+			s.handleSetTenantRegistration(w, r, id)
 			return
 		}
 	}
@@ -702,6 +730,7 @@ func (s *Server) handleSetTenantQuotas(w http.ResponseWriter, r *http.Request, i
 		MaxTSMetrics:          req.MaxTSMetrics,
 		SystemBarrierQuota:    req.SystemBarrierQuota,
 		MaxDedicatedWALGroups: req.MaxDedicatedWALGroups,
+		MaxSQLiteDatabases:    req.MaxSQLiteDatabases,
 	}
 
 	ctx := r.Context()
@@ -732,6 +761,7 @@ func (s *Server) handleSetTenantEntitlements(w http.ResponseWriter, r *http.Requ
 		AllowVolumeStorage:        req.AllowVolumeStorage,
 		AllowSystemManagedBarrier: req.AllowSystemManagedBarrier,
 		AllowDedicatedWAL:         req.AllowDedicatedWAL,
+		AllowSQLiteVFS:            req.AllowSQLiteVFS,
 		AllowedBarrierModes:       req.AllowedBarrierModes,
 		AllowedVolumePools:        req.AllowedVolumePools,
 	}
@@ -747,6 +777,55 @@ func (s *Server) handleSetTenantEntitlements(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, tenantToResponse(info))
+}
+
+// setTenantRegistrationRequest is the JSON payload for
+// PUT /v1/tenants/{id}/registration.
+type setTenantRegistrationRequest struct {
+	// Mode is invite_only, open, or inherit.
+	Mode string `json:"mode"`
+}
+
+// handleSetTenantRegistration handles PUT /v1/tenants/{id}/registration --
+// sets the tenant's account registration mode through the guarded tenant
+// update (tenants:set_registration on the target).
+func (s *Server) handleSetTenantRegistration(w http.ResponseWriter, r *http.Request, id string) {
+	var req setTenantRegistrationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	if req.Mode == "" {
+		writeErrorJSON(w, http.StatusBadRequest, &MissingParameterError{Param: "mode"})
+		return
+	}
+	patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationMode(req.Mode)}
+	ctx := r.Context()
+	if !s.authorizeTenantUpdate(ctx, w, id, patch) {
+		return
+	}
+	info, err := s.tenantSvc.UpdateTenant(ctx, id, patch)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
+}
+
+// handleGetTenantRegistration handles GET /v1/tenants/{id}/registration --
+// the tenant's own registration mode and the effective mode Register
+// enforces (tenants:read on the target).
+func (s *Server) handleGetTenantRegistration(w http.ResponseWriter, r *http.Request, id string) {
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsRead) {
+		return
+	}
+	info, err := s.tenantSvc.GetTenant(ctx, id)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
 }
 
 // authorizeTenantBarrierOp enforces the tenant-scoped authorization gate for

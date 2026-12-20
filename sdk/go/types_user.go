@@ -70,7 +70,15 @@ type (
 	// LifecycleTransitionError reports a move the transition table does not
 	// connect — most importantly any move out of LifecycleDeleting.
 	LifecycleTransitionError = user.LifecycleTransitionError
+
+	// AccountNotPendingError reports an activation refused because the account
+	// is not PENDING, or already holds a credential; nothing was written.
+	AccountNotPendingError = user.AccountNotPendingError
 )
+
+// ErrActivationUnsupported reports a user service that cannot activate a
+// pending account. It is the pkg/user sentinel itself, so errors.Is matches.
+var ErrActivationUnsupported = user.ErrActivationUnsupported
 
 // NormalizeAuthMethods is THE canonical normalization for a permitted-method
 // set: trimmed, LOWERCASED, de-duplicated, first-seen order preserved. Case is

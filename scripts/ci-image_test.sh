@@ -55,6 +55,27 @@ settag() {
   : > "$s/ids/${2#sha256:}"
 }
 retag() { [ "${STUB_RETAG_ON:-}" != "$1" ] || settag "$STUB_RETAG_TAG" "$STUB_RETAG_ID"; }
+# #1856: STUB_RACE_AFTER=<ERE> is a second job on the shared daemon. Right
+# after the first call whose arguments match, it moves the tag STUB_RACE_TAG
+# to STUB_RACE_TO, and the daemon then removes every image no tag names (the
+# image the tag named, unless something else holds it).
+args="$*"
+race() {
+  [ -n "${STUB_RACE_AFTER:-}" ] && [ ! -e "$s/raced" ] || return 0
+  printf '%s\n' "$args" | grep -qE -- "$STUB_RACE_AFTER" || return 0
+  : > "$s/raced"
+  settag "$STUB_RACE_TAG" "$STUB_RACE_TO"
+  local i f named
+  for i in "$s"/ids/*; do
+    [ -e "$i" ] || continue
+    named=""
+    for f in "$s"/tags/*; do
+      if [ -f "$f" ] && [ "$(sed -n 1p "$f")" = "sha256:${i##*/}" ]; then named=1; fi
+    done
+    [ -n "$named" ] || rm -f "$i"
+  done
+}
+trap race EXIT
 case $1 in
   image)
     case $2 in
@@ -65,7 +86,19 @@ case $1 in
         # by more than one tag reference (two tags of one repository count
         # as two), is refused; otherwise the image goes with its one tag.
         retag rm
-        id=${*: -1}; [ -e "$s/ids/${id#sha256:}" ] || exit 1
+        id=${*: -1}
+        # By name (a tag or a digest reference): untagged, as rmi below.
+        case $id in
+          sha256:*) ;;
+          *)
+            f="$s/tags/$(key "$id")"; [ -f "$f" ] || exit 1
+            id=$(sed -n 1p "$f")
+            if [ -f "$s/running" ] && cut -d' ' -f2 "$s/running" | grep -qx "$id"; then exit 1; fi
+            rm -f "$f"
+            for f in "$s"/tags/*; do [ -f "$f" ] && [ "$(sed -n 1p "$f")" = "$id" ] && exit 0; done
+            rm -f "$s/ids/${id#sha256:}"; exit 0 ;;
+        esac
+        [ -e "$s/ids/${id#sha256:}" ] || exit 1
         if [ -f "$s/running" ] && cut -d' ' -f2 "$s/running" | grep -qx "$id"; then exit 1; fi
         files=()
         for f in "$s"/tags/*; do
@@ -147,19 +180,20 @@ case $1 in
     case $2 in
       version) ;;
       build)
-        img="" iid=""
+        img="" iid="" imgs=()
         shift 2
         while [ $# -gt 0 ]; do
           case $1 in
-            -t) img=$2; shift ;;
+            -t) img=$2; imgs+=("$2"); shift ;;
             --iidfile) iid=$2; shift ;;
           esac
           shift
         done
         [ -z "${STUB_BUILD_RACE:-}" ] || settag "$img" sha256:raced
         [ -z "${STUB_BUILD_FAILS:-}" ] || exit 7
-        settag "$img" sha256:built
-        [ -z "$iid" ] || printf 'sha256:built\n' > "$iid" ;;
+        # --load tags the image with every -t (STUB_BUILD_ID: the built ID).
+        for t in "${imgs[@]}"; do settag "$t" "${STUB_BUILD_ID:-sha256:built}"; done
+        [ -z "$iid" ] || printf '%s\n' "${STUB_BUILD_ID:-sha256:built}" > "$iid" ;;
       *) exit 1 ;;
     esac ;;
   *) exit 1 ;;
@@ -1030,7 +1064,60 @@ for target in docker-build-toolchain docker-build-it; do
       ok "$target: no usable lock path holds nothing and the target goes on ($lockenv)"
     else bad "$target: no usable lock path holds nothing and the target goes on ($lockenv, rc=$rc)"; cat "$D/err"; fi
   done
+
+  # 29. #1856 (run 48488583639): in CI (an ID file given) the image the
+  # target reuses or builds is held by the run's tag from the moment the job
+  # obtains it. A second job retags the shared tag and the daemon removes the
+  # image it named right after the reuse lookup (29a) or the build's load
+  # (29b); the job's later pin (ci.yml) still finds the image the ID file
+  # records, under the run's tag.
+  case $target in
+  docker-build-toolchain) iv=TOOLCHAIN_IIDFILE ;;
+  *) iv=IT_IIDFILE ;;
+  esac
+  rimg=$img-run-77-2
+  # 29a: the daemon holds the image; 29b: it does not, so the target builds.
+  id_built="sha256:$(printf '9%.0s' $(seq 64))"
+  for race in "29a reuse|^image inspect .*$img\$|$id_a" "29b build|^buildx build |$id_built"; do
+    IFS='|' read -r rname rafter rwant <<< "$race"
+    reset; fresh; rm -f "$D/hiid"
+    [ "$rname" != "29a reuse" ] || tagimg "$img" "$id_a"
+    mk "$target" "$iv=$D/hiid" GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2 \
+      STUB_RACE_AFTER="$rafter" STUB_RACE_TAG="$img" STUB_RACE_TO="$id_b" STUB_BUILD_ID="$id_built"
+    make_rc=$rc
+    pin_rc=0
+    pinned=$(env PATH="$D/bin:$PATH" STUB_STATE="$D/state" CI_IMAGE_LOCK="$D/image.lock" GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2 \
+      "$here/ci-image.sh" pin "$img" "$D/hiid" 2>> "$D/err") || pin_rc=$?
+    held=$(resolve "$rimg" || :)
+    if [ "$make_rc" = 0 ] && [ "$pin_rc" = 0 ] && [ -e "$D/state/raced" ] && [ "$(cat "$D/hiid" 2>/dev/null)" = "$pinned" ] &&
+      [ "$held" = "$pinned" ] && [ -e "$D/state/ids/${pinned#sha256:}" ] &&
+      { [ "$rname" = "29a reuse" ] || [ "$pinned" = "$rwant" ]; }; then
+      ok "$target: $rname: a concurrent retag and removal cannot take the image before its pin"
+    else bad "$target: $rname: a concurrent retag and removal cannot take the image before its pin (rc=$make_rc/$pin_rc, held=$held, pinned=$pinned)"; cat "$D/err"; fi
+  done
 done
+
+# 30. #1856, the failed run: a main job's pull step (ci-image-cache.sh pull)
+# takes main's published build for the hash, then a second job moves the
+# shared tag back to its own image and the pulled one loses its last tag. The
+# build step must still pin the image the pull took, never the other job's.
+pullref="ghcr.io/example-org/go-qrdb/toolchain@sha256:$(printf 'c%.0s' $(seq 64))"
+reset; fresh; tagimg "$tc" "$id_b"; rm -f "$D/hiid"
+pull_rc=0
+env -u MODULE_ENV_FILE -u CI_IMAGE_REGISTRY -u MAKELEVEL PATH="$D/bin:$PATH" STUB_STATE="$D/state" CI_IMAGE_LOCK="$D/image.lock" \
+  MAKEFLAGS="TOOLCHAIN_IMAGE=$tc" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example-org/go-qrdb GHCR_TOKEN=token CI_CACHE_CLASS=main \
+  IMAGE_REF="$pullref" STUB_PULL=hit STUB_PULL_ID="$id_a" GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2 \
+  STUB_RACE_AFTER="^tag ghcr\\.io/.* $tc\$" STUB_RACE_TAG="$tc" STUB_RACE_TO="$id_b" \
+  bash -c 'cd "$1" && scripts/ci-image-cache.sh pull' _ "$here/.." > "$D/pull.out" 2>&1 || pull_rc=$?
+mk docker-build-toolchain TOOLCHAIN_IIDFILE="$D/hiid" GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2
+make_rc=$rc
+pin_rc=0
+pinned=$(env PATH="$D/bin:$PATH" STUB_STATE="$D/state" CI_IMAGE_LOCK="$D/image.lock" GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=2 \
+  "$here/ci-image.sh" pin "$tc" "$D/hiid" 2>> "$D/err") || pin_rc=$?
+if [ "$pull_rc" = 0 ] && [ -e "$D/state/raced" ] && [ "$make_rc" = 0 ] && [ "$pin_rc" = 0 ] && [ "$pinned" = "$id_a" ] &&
+  [ "$(resolve "$rtc" || :)" = "$id_a" ] && [ -e "$D/state/ids/${id_a#sha256:}" ]; then
+  ok "ci-image-cache.sh pull: the pulled image stays held until the build step's pin, despite a concurrent retag"
+else bad "ci-image-cache.sh pull: the pulled image stays held until the build step's pin, despite a concurrent retag (rc=$pull_rc/$make_rc/$pin_rc, pinned=$pinned)"; cat "$D/pull.out" "$D/err"; fi
 
 # 29. docker-build-it: a build that fails because a concurrent build loaded
 # the image first succeeds, and the image is pushed.

@@ -54,7 +54,12 @@ message would exceed the pre-auth cap every other RPC is held to. See
 }
 ```
 
-Keys and values are JSON strings, sent as their bytes.
+Keys and values are JSON strings, sent as their bytes, so REST `/tx` carries
+only UTF-8 keys and values; a byte that is not valid UTF-8 does not survive.
+The MCP `qrdb_tx_execute` and `qrdb_batch_execute` tools take `value` and
+`range_end` as base64 (RFC 4648), so those carry any bytes, `0x00` and
+`0xff` included; `key` stays a JSON string sent as its bytes, so an MCP key
+is UTF-8 only.
 `target`: `version` · `create_revision` · `mod_revision` · `value`; the
 compare reads the field of the same name (`version`, `create_revision`,
 `mod_revision` or `value`).
@@ -64,10 +69,19 @@ reads `[key, range_end)`. A `get` that carries a `range_end` is refused whole
 as an invalid argument (`TransactionGetRangeEndError`) and nothing is read. A read in a transaction branch is answered inside
 the transaction, after the compares and the writes staged before it in the
 same branch, and needs an MVCC state machine (`raft.sm_type: mvcc`) and the
-cluster feature `transaction-reads`; before that feature is active the
+cluster feature `transaction-reads`; on any other state machine the
+transaction is refused whole as unimplemented (REST 501, gRPC/Unix/QUIC
+`UNIMPLEMENTED`: `service.CapabilityUnsupportedError`) and nothing is applied; before that feature is active the
 transaction is refused whole (`feature.NotActiveError`: REST 503,
-gRPC/Unix/QUIC/MCP `UNAVAILABLE`), and nothing is applied. An unrecognised
-`target` falls back to `version` and `result` to `equal`; an unrecognised op
+gRPC/Unix/QUIC/MCP `UNAVAILABLE`), and nothing is applied. On REST `/tx`, a compare that leaves `target` out (or
+sends `""`) is a `version` compare and one that leaves `result` out (or
+sends `""`) is `equal`, as an unset `CompareTarget`/`CompareResult` enum is
+on gRPC/Unix/QUIC; a non-empty `target` or `result` that is not one of the
+names above (`"Version"`, `"eq"`, `" "`) is refused before anything is
+proposed, never read as the default: REST 400
+(`UnknownCompareTargetError`, `UnknownCompareResultError`). The MCP
+`qrdb_tx_execute` tool takes no default: an empty or unknown `target` or
+`result` is a tool error. An unrecognised op
 `type`, in a transaction or a batch, is refused before anything is proposed
 rather than read as a write: REST 400 (`UnknownOpTypeError`), gRPC/Unix/QUIC
 `INVALID_ARGUMENT` for an unknown `OpType` enum value
@@ -153,6 +167,7 @@ Response is empty on success (`204`).
 | A `--transactional` import commit fails (`ImportTransactionAbortedError`) | 409 | `ABORTED` |
 | An import proposal or an expanded archive exceeds its bound (`ImportProposalTooLargeError`, `ImportArchiveExpandedTooLargeError`) | 413 | `RESOURCE_EXHAUSTED` |
 | A transaction branch's reads answer more than 4 MiB (`TxnReadResultTooLargeError`) | 413 | `RESOURCE_EXHAUSTED` |
+| A `get` or `range` op in a transaction branch on a state machine that is not `raft.sm_type: mvcc` (`service.CapabilityUnsupportedError`); the whole transaction is refused and nothing is written | 501 | `UNIMPLEMENTED` |
 | An import session's stored state is corrupt (`ImportSessionCorruptError`) | 500 | `INTERNAL` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Barrier sealed | 503 | `UNAVAILABLE` |

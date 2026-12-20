@@ -52,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -550,7 +551,7 @@ func TestBuildServices_WithBarrierRegistry_InstallsRoutingServices(t *testing.T)
 	// is unsealed and the resolver can route the tenant's IAM data to that
 	// barrier-backed store.
 	const barrierTenant = "secure-tenant"
-	if _, err := node.Tenant.CreateTenant(ctx, barrierTenant, "Secure Tenant", tenant.IsolationBarrier); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, barrierTenant, "Secure Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(barrier): %v", err)
 	}
 	if err := registry.InitializeTenant(ctx, barrierTenant, seal.Credentials{}); err != nil {
@@ -617,7 +618,7 @@ func TestBuildServices_IsolatedTenantIsGatedOnPerNodeBarrierKeys(t *testing.T) {
 	ctx := context.Background()
 	const isolated = "isolated-tenant"
 	var notActive *feature.NotActiveError
-	if _, err := node.Tenant.CreateTenant(ctx, isolated, "Isolated Tenant", tenant.IsolationBarrier); !errors.As(err, &notActive) || notActive.Feature != featuregate.PerNodeBarrierKeys {
+	if _, err := node.Tenant.CreateTenant(ctx, isolated, "Isolated Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); !errors.As(err, &notActive) || notActive.Feature != featuregate.PerNodeBarrierKeys {
 		t.Fatalf("CreateTenant(barrier) before activation = %v, want NotActiveError(%s)", err, featuregate.PerNodeBarrierKeys)
 	}
 	if _, err := node.Tenant.GetTenant(ctx, isolated); err == nil {
@@ -632,7 +633,7 @@ func TestBuildServices_StandaloneIsolatedTenantIsNotGated(t *testing.T) {
 
 	ctx := context.Background()
 	const isolated = "isolated-tenant"
-	if _, err := node.Tenant.CreateTenant(ctx, isolated, "Isolated Tenant", tenant.IsolationBarrier); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, isolated, "Isolated Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(barrier) on a standalone node: %v", err)
 	}
 	if err := registry.InitializeTenant(ctx, isolated, seal.Credentials{}); err != nil {
@@ -659,7 +660,7 @@ func TestBuildServices_IdentityClaimRefusesACrossTenantCapture(t *testing.T) {
 	const victimTenant = "victim-tenant"
 	const captorTenant = "captor-tenant"
 	for _, id := range []string{victimTenant, captorTenant} {
-		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

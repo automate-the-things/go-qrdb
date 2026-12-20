@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
@@ -228,7 +229,7 @@ func TestTenantDelete_PrefixIdIsRetired(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, true)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	written := f.populate(ctx, t, "acme")
@@ -246,7 +247,7 @@ func TestTenantDelete_PrefixIdIsRetired(t *testing.T) {
 	}
 
 	var deleted *tenant.TenantDeletedError
-	_, err := f.tenants.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationPrefix)
+	_, err := f.tenants.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationPrefix, tenanttest.FirstAdmin())
 	if !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted tenant id must be refused, got %v", err)
 	}
@@ -267,7 +268,7 @@ func TestTenantDelete_UnreclaimedKeyspaceIsStillUnreachable(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, false)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	f.populate(ctx, t, "acme")
@@ -280,7 +281,7 @@ func TestTenantDelete_UnreclaimedKeyspaceIsStillUnreachable(t *testing.T) {
 			"this test is measuring the tombstone, not the reclamation")
 	}
 	var deleted *tenant.TenantDeletedError
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationPrefix); !errors.As(err, &deleted) {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationPrefix, tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("the id must be refused even when the bytes remain, got %v", err)
 	}
 }
@@ -295,7 +296,7 @@ func TestTenantDelete_ReclamationIsScopedToTheTenant(t *testing.T) {
 
 	var globexKeys int
 	for _, id := range []string{"acme", "globex"} {
-		if _, err := f.tenants.CreateTenant(ctx, id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := f.tenants.CreateTenant(ctx, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		globexKeys = len(f.populate(ctx, t, id))
@@ -348,7 +349,7 @@ func TestTenantDelete_IsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, true)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	f.populate(ctx, t, "acme")
@@ -395,7 +396,7 @@ func TestTenantDelete_DeletedIdDoesNotResolveToAKeyspace(t *testing.T) {
 		t.Fatalf("an unknown tenant must still resolve to the shared store: %v", err)
 	}
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := resolver.Resolve(ctx, "acme"); err != nil {
@@ -423,7 +424,7 @@ func TestTenantDelete_VolumeIdIsRetiredAndTheDataRootIsGone(t *testing.T) {
 	t.Cleanup(func() { _ = hostReg.CloseAll() })
 
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationVolume,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	dataRoot, err := breg.LocalTenantDataRoot(ctx, "acme")
@@ -451,7 +452,7 @@ func TestTenantDelete_VolumeIdIsRetiredAndTheDataRootIsGone(t *testing.T) {
 
 	var deleted *tenant.TenantDeletedError
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationVolume,
-		tenant.WithBarrierAutoUnseal(true)); !errors.As(err, &deleted) {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted volume tenant id must be refused, got %v", err)
 	}
 }
@@ -465,7 +466,7 @@ func TestTenantDelete_SelfManagedVolumeIdIsRetired(t *testing.T) {
 	ctx := context.Background()
 	svc, breg := newAllIsolationTenantService(t)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	dataRoot, err := breg.LocalTenantDataRoot(ctx, "acme")
@@ -482,7 +483,7 @@ func TestTenantDelete_SelfManagedVolumeIdIsRetired(t *testing.T) {
 	assertDataRootGone(t, dataRoot)
 
 	var deleted *tenant.TenantDeletedError
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationVolume); !errors.As(err, &deleted) {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationVolume, tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted self-managed volume tenant id must be refused, got %v", err)
 	}
 }
@@ -496,7 +497,7 @@ func TestTenantDelete_RaftIdIsRetiredAndTheDataRootIsGone(t *testing.T) {
 	svc, breg := newAllIsolationTenantService(t)
 
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	dataRoot, err := breg.LocalTenantDataRoot(ctx, "acme")
@@ -512,7 +513,7 @@ func TestTenantDelete_RaftIdIsRetiredAndTheDataRootIsGone(t *testing.T) {
 
 	var deleted *tenant.TenantDeletedError
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(true)); !errors.As(err, &deleted) {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted raft tenant id must be refused, got %v", err)
 	}
 }
@@ -530,7 +531,7 @@ func TestTenantDelete_DeletedVolumeTenantDoesNotComeBackAtBoot(t *testing.T) {
 	svc, breg := newAllIsolationTenantService(t)
 
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationVolume,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svc.DeleteTenant(ctx, "acme"); err != nil {
@@ -602,7 +603,7 @@ func TestTenantDelete_RaftPlacementRecordsAreReclaimed(t *testing.T) {
 
 	// End to end: the same key, in the store the reclamation runs against.
 	f := newTenantFixture(t, true)
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := f.root.Put(ctx, placementKeys[0], []byte("{}")); err != nil {

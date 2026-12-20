@@ -77,6 +77,7 @@ config: unknown key "storage.cach_size" in /etc/qrdb/qrdb.yaml:14
 | `--advertise-host` | `server.advertise_host` |
 | `--tls-client-auth` | `tls.client_auth` |
 | `--enable-quic` | `protocols.quic` |
+| `--enable-http3` | `protocols.http3` |
 | `--quic-port` | `server.quic_port` |
 | `--enable-mcp` | `protocols.mcp` |
 | `--mcp-port` | `mcp.port` |

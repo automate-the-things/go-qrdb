@@ -334,6 +334,7 @@ func TestClassify_ServiceConditionsTheTableOnceMissed(t *testing.T) {
 		{"shard snapshot export timed out", &service.ShardSnapshotTimeoutError{ShardID: 1}, Unavailable},
 		{"factor migration left records behind", &service.FactorMigrationRefusedError{}, FailedPrecondition},
 		{"barrier verb on a seal-disabled node", &service.SealDisabledError{Op: "barrier seal"}, FailedPrecondition},
+		{"credential store for a tenant without a dedicated barrier", &service.NoTenantCredentialStoreError{TenantID: "t"}, FailedPrecondition},
 		{"database store keeps no compaction policy", &service.CompactionPolicyUnavailableError{Database: "d"}, Unprocessable},
 		{"node keyspace compaction not composed", &service.NodeCompactionUnavailableError{}, Unprocessable},
 	} {
@@ -451,6 +452,18 @@ func TestClassify_RoleBindingTenantIsInvalidArgument(t *testing.T) {
 	}
 }
 
+// TestClassify_TenantAgentScopeIsInvalidArgument pins row #1877: assigning
+// the tenant-agent role in the system tenant is a bad request, not a
+// permission denial.
+func TestClassify_TenantAgentScopeIsInvalidArgument(t *testing.T) {
+	err := &role.TenantAgentScopeError{RoleID: "r1", TenantID: "system"}
+	for name, e := range map[string]error{"bare": err, "wrapped": wrapped{err}} {
+		if got := Classify(e); got != InvalidArgument {
+			t.Errorf("%s: got %s, want %s", name, got, InvalidArgument)
+		}
+	}
+}
+
 // TestClassify_ResolveErrorDefinitiveCausesAreNotUnavailable is the re-review
 // companion to the parity sample authRule carries for a TRANSIENT
 // *rbac.ResolveError (authSamples, context.DeadlineExceeded): a DEFINITIVE
@@ -499,6 +512,25 @@ func TestClassify_CorruptMigrationClaimIsDataLoss(t *testing.T) {
 	}
 	if got := Classify(err); got != DataLoss {
 		t.Fatalf("Classify = %v, want DataLoss", got)
+	}
+}
+
+// TestClassify_CredentialLifecycleRefusals pins the class of each refusal a
+// lifecycle mutation returns before it writes: an inactive gate is a
+// precondition, not an internal fault, and stays one when wrapped.
+func TestClassify_CredentialLifecycleRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want Class
+	}{
+		"inactive gate":         {&credentials.LifecycleInactiveError{Op: "soft delete"}, FailedPrecondition},
+		"wrapped inactive gate": {fmt.Errorf("tenant acme: %w", &credentials.LifecycleInactiveError{Op: "destroy"}), FailedPrecondition},
+		"strategy":              {credentials.ErrStrategyNotSupported, Unimplemented},
+		"metadata":              {credentials.ErrInvalidMetadata, InvalidArgument},
+	} {
+		if got := Classify(tc.err); got != tc.want {
+			t.Errorf("%s: Classify = %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
@@ -568,6 +600,10 @@ func TestClassify_OnboardingRows(t *testing.T) {
 		{"invitation field", &service.InvitationFieldError{Field: "token", Reason: "is required"}, InvalidArgument},
 		{"invitation key in use", &service.InvitationKeyInUseError{}, AlreadyExists},
 		{"invitation account active", &service.InvitationAccountActiveError{Username: "bob"}, FailedPrecondition},
+		{"registration closed", service.ErrRegistrationClosed, PermissionDenied},
+		{"registration denied", &service.RegistrationDeniedError{Err: errors.New("captcha")}, PermissionDenied},
+		{"registration mode invalid", tenant.ErrInvalidRegistrationMode, InvalidArgument},
+		{"registration open on system tenant", tenant.ErrSystemTenantRegistrationOpen, InvalidArgument},
 		{"account not pending", &user.AccountNotPendingError{ID: 1, Lifecycle: string(user.LifecycleActive)}, FailedPrecondition},
 		{"account not active", fmt.Errorf("record login: %w", &user.AccountNotActiveError{ID: 1, Lifecycle: user.LifecycleSuspended}), FailedPrecondition},
 	} {

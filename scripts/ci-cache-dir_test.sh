@@ -29,7 +29,7 @@ run() {
   shift
   out=$(env -u RUNNER_ENVIRONMENT -u RUNNER_TEMP -u CI_CACHE_ROOT \
     -u CI_CACHE_MAX_GB -u CI_CACHE_RECLAIM_HOURS -u TOOLCHAIN_IMAGE \
-    -u CI_CACHE_CLEAN_IMAGE -u CI_IMAGE_IDS "${envs[@]}" "$@" 2>"$tmp/err")
+    -u CI_CACHE_CLEAN_IMAGE -u CI_IMAGE_IDS -u CI_CACHE_CLASS "${envs[@]}" "$@" 2>"$tmp/err")
   rc=$?
   err=$(cat "$tmp/err")
 }
@@ -107,9 +107,9 @@ check "no writable root: named volumes" '[ $rc = 0 ] && [ "$out" = "CI_CACHE_DIR
 r1=$tmp/r1
 mkdir -p "$r1"
 run CI_CACHE_ROOT="$r1" -- bash "$SH"
-base=$r1/go-qrdb-ci-cache
+base=$r1/go-qrdb-ci-cache/pr
 g1=$(cat "$base/current" 2>/dev/null)
-check "root: base go-qrdb-ci-cache, a gen- generation" \
+check "root: base go-qrdb-ci-cache/pr (no class: pr), a gen- generation" \
   '[ $rc = 0 ] && case $g1 in gen-*) true ;; *) false ;; esac && [ "$out" = "CI_CACHE_DIR=$base/$g1" ]'
 check "the selected generation has a last-use marker" '[ -f "$base/$g1/.last-use" ]'
 
@@ -117,7 +117,17 @@ r2=$tmp/r2
 mkdir -p "$r2/gh-runner-cache"
 run CI_CACHE_ROOT="$r2" -- bash "$SH"
 check "gh-runner-cache: base under it" \
-  '[ $rc = 0 ] && case $out in "CI_CACHE_DIR=$r2/gh-runner-cache/go-qrdb/ci-cache/gen-"*) true ;; *) false ;; esac'
+  '[ $rc = 0 ] && case $out in "CI_CACHE_DIR=$r2/gh-runner-cache/go-qrdb/ci-cache/pr/gen-"*) true ;; *) false ;; esac'
+
+# ci-template v1.85.0: one cache tree per trust class; an unknown class fails.
+run CI_CACHE_ROOT="$r1" CI_CACHE_CLASS=main -- bash "$SH"
+check "CI_CACHE_CLASS main: base go-qrdb-ci-cache/main" \
+  '[ $rc = 0 ] && case $out in "CI_CACHE_DIR=$r1/go-qrdb-ci-cache/main/gen-"*) true ;; *) false ;; esac'
+run CI_CACHE_ROOT="$r1" CI_CACHE_CLASS=mq -- bash "$SH"
+check "CI_CACHE_CLASS mq: base go-qrdb-ci-cache/mq" \
+  '[ $rc = 0 ] && case $out in "CI_CACHE_DIR=$r1/go-qrdb-ci-cache/mq/gen-"*) true ;; *) false ;; esac'
+run CI_CACHE_ROOT="$r1" CI_CACHE_CLASS=release -- bash "$SH"
+check "an unknown CI_CACHE_CLASS exits 2" '[ $rc = 2 ]'
 
 # --- reuse, rotation, reclaim ------------------------------------------------
 age 1 "$base/$g1/.last-use"
@@ -169,7 +179,7 @@ chmod +x "$fakedu/du"
 r4=$tmp/r4
 mkdir -p "$r4"
 run CI_CACHE_ROOT="$r4" -- bash "$SH"
-b4=$r4/go-qrdb-ci-cache
+b4=$r4/go-qrdb-ci-cache/pr
 h1=$(cat "$b4/current" 2>/dev/null)
 mkdir -p "$b4/$h1/gobuild"
 run CI_CACHE_ROOT="$r4" CI_CACHE_MAX_GB=5 PATH="$fakedu:$PATH" -- bash "$SH"

@@ -1501,6 +1501,31 @@ func TestHandleCapabilities_Success(t *testing.T) {
 	}
 }
 
+// TestHandleCapabilities_RAG: the body carries "rag" as the node reports it,
+// both ways.
+func TestHandleCapabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		adminSvc := &mockAdminService{
+			capabilitiesFn: func(_ context.Context) (*capabilities.Capabilities, error) {
+				return &capabilities.Capabilities{KV: true, RAG: want}, nil
+			},
+		}
+		srv := NewServer(newDefaultKVSvc(), adminSvc, "127.0.0.1:0")
+		req := httptest.NewRequest(http.MethodGet, "/capabilities", nil)
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, req)
+		assertStatus(t, rec, http.StatusOK)
+
+		var raw map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("unmarshal raw: %v", err)
+		}
+		if got, ok := raw["rag"].(bool); !ok || got != want {
+			t.Fatalf("rag = %v, want %v", raw["rag"], want)
+		}
+	}
+}
+
 func TestHandleCapabilities_ServiceError(t *testing.T) {
 	adminSvc := &mockAdminService{
 		capabilitiesFn: func(_ context.Context) (*capabilities.Capabilities, error) {

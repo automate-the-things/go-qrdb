@@ -173,9 +173,56 @@ import textwrap
 import warnings
 import zipfile
 
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 GTP_1580 = os.path.join(HERE, "gtp-1580-gosum.diff")
 YML = os.environ.get("CODE_REVIEW_TEST_YML") or os.path.join(HERE, "..", "code-review.yml")
+# designed_exit (v5.21.0): the template's own definition, read from code-review.yml.
+with open(YML) as _y:
+    DESIGNED_EXIT = "\n".join(l[10:] for l in re.search(r"\n          designed_exit\(\) \{\n.*?\n          \}\n",
+        _y.read(), re.S).group(0).strip("\n").split("\n")) + "\n"
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    # v5.21.0: the not-code split (NOT_CODE_SH, eval'd by the code steps and both gates); the commit status
+    # `Code Review` is stubbed here (code-review-v5210-tests.py runs the real one).
+    m = re.search(r"\n  NOT_CODE_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["NOT_CODE_SH"] = ("".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else "") + CR_FACTS_STUB
+    out["CR_STATUS_SH"] = "cr_status() { :; }; cr_gate_trap() { :; }"
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    # v5.21.0 (second review, A): cr_held, which every approval site runs, and cr_sensitive read these.
+    for k in ("NON_CODE_PATHS", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
+    out["CR_HELD"] = "[]"
+    return out
+
+
+HEAD_ENV = head_env(open(YML).read())
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 REAL_ZIP = os.path.join(HERE, "modzip", "josharian-intern-v1.0.0.zip")
 REAL_MV = "github.com/josharian/intern@v1.0.0"
 # cmd/go's .ziphash for that zip, and the go.sum line every consumer carries.
@@ -438,13 +485,15 @@ def part_d(tmp):
     # v5.10.8: owner_hold() and relabel() from lib.sh, which the guard calls.
     hold = block(lines, r"^\s*owner_hold\(\) \{$", "owner_hold")
     relab = block(lines, r"^\s*relabel\(\) \{$", "relabel")
+    # v5.17.0 phase 1: ci_gate_state() from lib.sh, which the guard calls.
+    relab += block(lines, r"^\s*ci_gate_state\(\) \{$", "ci_gate_state")
     rv = lambda i, c, st, bd, u="bot", **k: dict(id=i, user=dict(login=u), commit_id=c, state=st, body=bd,
                                                   submitted_at="2026-11-09T10:%02d:00Z" % i, **k)
     Pb = patch_id(DIFF.replace("b := 3", "b := 4") % (10, 10))
     Pc = patch_id(DIFF.replace("b := 3", "b := 5") % (10, 10))
 
     def run(name, reviews, diff=DIFF % (10, 10), forge="github", again="", labels=("code-review", "task:ready"),
-            action="synchronize", label="", rc=0, out=None, post=None, absent=(), live=None,
+            action="ready_for_review", label="", rc=0, out=None, post=None, absent=(), live=None,
             live_state="open", pulls=None, live_base="main", live_labels=None, timeline=(), have=None):
         w = tempfile.mkdtemp(prefix="d3-", dir=tmp)
         json.dump(list(labels if live_labels is None else live_labels), open(os.path.join(w, "have"), "w"))
@@ -468,6 +517,7 @@ def part_d(tmp):
             reusable() { echo ok; }  # v5.14.2's attempt reader: code-review-v5142-tests.py
             api_all() { case "$1" in "/issues/$PR_NUM/timeline?") printf '%s' "$TL" ;; *) printf '%s' "$R" ;; esac; }
             label_id() { printf '%s\n' "$1"; }  # Gitea's id, here the name the DELETE stub takes
+            gha() { printf '{"check_runs":[{"name":"CI Gate","status":"completed","conclusion":"success","app":{"slug":"github-actions"}}]}'; }  # v5.17.0: CI Gate green
             api() {
               if [ "$1" = GET ] && [ "$2" = "/pulls/$PR_NUM" ]; then
                 echo GET >> "$WORK/gets"
@@ -486,8 +536,8 @@ def part_d(tmp):
               jq -nc --arg st "$st" '{id: 99, user: {login: "bot"}, state: $st}'; }
             again=$AGAIN
             labels=$LABELS
-            """) + hold + relab + getdiff
-        env = dict(os.environ, WORK=w, GITHUB_OUTPUT=gho, DFILE=dfile, R=json.dumps(reviews), FORGE=forge,
+            """) + DESIGNED_EXIT + hold + relab + getdiff
+        env = dict(os.environ, **HEAD_ENV, WORK=w, GITHUB_OUTPUT=gho, DFILE=dfile, R=json.dumps(reviews), FORGE=forge,
                    REVIEWER="bot", EVENT_SHA=C, PR_NUM="7", AGAIN=again, LABELS=json.dumps(list(labels)),
                    EVENT_ACTION=action, EVENT_LABEL=label,
                    LIVE=live or C, LIVE_STATE=live_state, LIVE_BASE=live_base, BASE_REF="main",
@@ -518,13 +568,17 @@ def part_d(tmp):
         "<!-- codex-review:verdict head=%s patch=%s ctx=%s round=1 carried=%s -->\n" % (C, P1, X1, A))
         and "No findings." in sj["body"] and sj["body"].count("codex-review:verdict") == 1)
     hist1 = [rv(5, A, "APPROVED", b0), rv(6, A, "COMMENTED", "no marker")]
-    run("the same patch carries the approval on GitHub (APPROVE), no codex", hist1,
+    # v5.18.0: a push starts no round, but the carry runs before that check,
+    # so a pushed same-patch head still gets the approval.
+    run("the same patch carries the approval on GitHub (APPROVE) on a push, no codex (v5.18.0)", hist1,
+        action="synchronize", rc=0, out={"skip": "same-patch", "review_id": "99"}, post=carried("APPROVE"))
+    run("the same patch carries the approval on Gitea (APPROVED) on a push (v5.18.0)", hist1, forge="gitea",
+        action="synchronize", rc=0, out={"skip": "same-patch", "review_id": "99"}, post=carried("APPROVED"))
+    run("the same patch carries the approval on ready_for_review too", hist1,
         rc=0, out={"skip": "same-patch", "review_id": "99"}, post=carried("APPROVE"))
-    run("the same patch carries the approval on Gitea (APPROVED)", hist1, forge="gitea",
-        rc=0, out={"skip": "same-patch", "review_id": "99"}, post=carried("APPROVED"))
     rej = body("REQUEST_CHANGES", A, P1, 1, ctx=X1)
-    run("the same patch keeps a rejection: red, nothing posted", [rv(5, A, "CHANGES_REQUESTED", rej)],
-        rc=1, out={"skip": "same-patch"})
+    run("the same patch keeps a rejection on a push: red, nothing posted (v5.18.0)", [rv(5, A, "CHANGES_REQUESTED", rej)],
+        action="synchronize", rc=1, out={"skip": "same-patch"})
     # v5.10.6 (Codex's P1 at go-xkms #2026, the regression it asked for).
     Pn = patch_id(DIFF.replace("b := 3", "b := 9") % (10, 10))
     run("the live head moved to an approved head before the diff was read: the key is EVENT_SHA's "
@@ -569,8 +623,15 @@ def part_d(tmp):
         [rv(5, A, "APPROVED", body("APPROVED", A, P1, 1))], out={"round": "2"}, absent=("skip",))
     run("a dismissed approval of the same patch does not carry", [rv(5, A, "DISMISSED", b0)],
         rc=0, out={"round": "2"})
-    run("a label just added to change the route reviews the same patch again", hist1, again="1",
+    # v5.18.0: a route label no longer starts a round; the same scenario is
+    # reviewed when the PR is marked ready for review.
+    run("a route label just added starts no round on the same patch (v5.18.0): skip=not-ready, nothing posted",
+        hist1, again="1", action="labeled", label="agent:codex", out={"skip": "not-ready"}, absent=("round",))
+    run("an approval not reused (again) reviews the same patch again on ready_for_review", hist1, again="1",
         out={"round": "2"})
+    # v5.21.0: a push starts the new head's round (once per head, on a green CI Gate).
+    run("a push on a new patch starts its round (v5.21.0)", hist1,
+        diff=DIFF_MOVED % (90, 90), action="synchronize", out={"round": "2"}, absent=("skip",))
     two = [rv(5, A, "CHANGES_REQUESTED", body("REQUEST_CHANGES", A, Pb, 1)),
            rv(6, C, "CHANGES_REQUESTED", body("REQUEST_CHANGES", C, Pc, 2))]
     # v5.12.12 (ruling 1087 (3)): the latest verdict is at EVENT_SHA, so no
@@ -614,6 +675,9 @@ def part_d(tmp):
     run("needs-owner taken off by a person after the latest verdict: round 1 of 5 again (v5.10.8)", rounds(5),
         timeline=[unl("agent-example", "2026-11-09T10:30:00Z"), unl("owner", "2026-11-09T11:00:00Z")],
         out={"round": "1", "limit": "5"}, absent=("skip", "stop"))
+    run("needs-owner taken off by a person starts no round on its own event (v5.18.0): skip=not-ready", rounds(5),
+        action="unlabeled", label="needs-owner", timeline=[unl("owner", "2026-11-09T11:00:00Z")],
+        out={"skip": "not-ready"}, absent=("round", "owner_resume"))
     run("a person's needs-owner removal with a leftover needs-coordinator: round 1 again (v5.14.5)", rounds(5),
         labels=nc, timeline=[unl("owner", "2026-11-09T11:00:00Z")],
         out={"round": "1", "limit": "5"}, absent=("skip", "stop"))
@@ -802,7 +866,7 @@ def part_d(tmp):
 
     def hold8(name, snip, seq, rc, out=None, absent=(), gets=None, say=None, relabels=None, live=C8, **env8):
         w = tempfile.mkdtemp(prefix="d8-", dir=tmp)
-        env = dict(os.environ, WORK=w, GITHUB_OUTPUT=os.path.join(w, "out"), FORGE="github", PR_NUM="7",
+        env = dict(os.environ, **HEAD_ENV, WORK=w, GITHUB_OUTPUT=os.path.join(w, "out"), FORGE="github", PR_NUM="7",
                    EVENT_SHA=C8, LIVE=live, BASE_REF="main", REVIEWER="bot", LIVE_SEQ=json.dumps(seq),
                    MINE=app, LABELS=json.dumps(seq[0]), twin_waited="30", agent="codex",
                    EVENT_ACTION="synchronize", EVENT_LABEL="", event="APPROVED", REVIEW_ID="", STOP="needs-coordinator")

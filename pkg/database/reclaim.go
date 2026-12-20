@@ -117,6 +117,28 @@ func (m *Manager) SetKeyspaceReclaimer(r KeyspaceReclaimer) {
 	m.reclaimer = r
 }
 
+// DropFencedHook is called by a drop once the database is fenced -- no
+// write, including one already proposed, can land in its keyspace -- and
+// before any of its data is reclaimed, so what it reads is the database's
+// final state. ctx is the drop's own context.
+type DropFencedHook func(ctx context.Context, tenantID, name string)
+
+// SetDropFencedHook installs h on every drop; nil removes it.
+func (m *Manager) SetDropFencedHook(h DropFencedHook) {
+	if h == nil {
+		m.dropFenced.Store(nil)
+		return
+	}
+	m.dropFenced.Store(&h)
+}
+
+// runDropFenced calls the installed DropFencedHook, if any.
+func (m *Manager) runDropFenced(ctx context.Context, tenantID, name string) {
+	if h := m.dropFenced.Load(); h != nil {
+		(*h)(ctx, tenantID, name)
+	}
+}
+
 // KeyspaceReclaimer returns the configured reclaimer, or nil when none is
 // wired. A nil reclaimer means Drop reclaims the filesystem only, which is
 // correct for a Manager with no shared store behind it (a standalone

@@ -98,6 +98,12 @@ func (m *AuthMiddleware) tenantActiveFor(ctx context.Context, tenantID string) (
 	}
 	info, holds, err := leaseTenantStatus(ctx, m.tenants, tenantID)
 	if err != nil {
+		var deleted *tenant.TenantDeletedError
+		if errors.As(err, &deleted) {
+			// A deleted tenant is refused here, explicitly, not left to the
+			// store resolver: every credential it issued dies with it.
+			return 0, &TenantNotActiveError{TenantID: tenantID, Status: TenantStatusDeleted}
+		}
 		if errors.Is(err, tenant.ErrTenantNotFound) {
 			return holds, nil
 		}
@@ -112,6 +118,10 @@ func (m *AuthMiddleware) tenantActiveFor(ctx context.Context, tenantID string) (
 	return holds, nil
 }
 
+// TenantStatusDeleted is the Status a *TenantNotActiveError carries for a
+// tenant refused because it carries a deletion tombstone.
+const TenantStatusDeleted = "deleted"
+
 // leaseTenantStatus reads tenantID's record through reader, with how much
 // longer the answer is served: what is left of the status cache's entry it
 // came from, or TenantStatusTTL for a reader that does not cache and so
@@ -120,6 +130,31 @@ func leaseTenantStatus(ctx context.Context, reader TenantStatusReader, tenantID 
 	if l, ok := reader.(tenantStatusLeaser); ok {
 		return l.leaseTenant(ctx, tenantID)
 	}
-	info, err := reader.GetTenant(ctx, tenantID)
+	info, err := readTenantStatus(ctx, reader, tenantID)
 	return info, TenantStatusTTL, err
+}
+
+// readTenantStatus is reader.GetTenant, except that a tenant the reader does
+// not find is checked against its deletion tombstone when the reader can
+// tell: a deleted (or deleting) tenant answers *tenant.TenantDeletedError,
+// which the gate refuses, and only a never-registered id keeps
+// ErrTenantNotFound. A tombstone that cannot be read is returned as the
+// read error, so the gate fails closed on it.
+func readTenantStatus(ctx context.Context, reader TenantStatusReader, tenantID string) (*tenant.TenantInfo, error) {
+	info, err := reader.GetTenant(ctx, tenantID)
+	if !errors.Is(err, tenant.ErrTenantNotFound) {
+		return info, err
+	}
+	tc, ok := reader.(tenant.TombstoneChecker)
+	if !ok {
+		return nil, err
+	}
+	deleted, terr := tc.TenantTombstoned(ctx, tenantID)
+	if terr != nil {
+		return nil, terr
+	}
+	if deleted {
+		return nil, &tenant.TenantDeletedError{TenantID: tenantID}
+	}
+	return nil, err
 }

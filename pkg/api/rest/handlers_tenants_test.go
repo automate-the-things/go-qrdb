@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -732,6 +733,46 @@ func TestHandleCreateTenant_LeavesDeadlineToOnboardingService(t *testing.T) {
 	}
 }
 
+// deadlineRecorder is a ResponseRecorder whose write deadline
+// http.ResponseController can move; it records where it was moved to.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	d.deadline = deadline
+	return nil
+}
+
+// TestHandleCreateTenant_WriteDeadlineCoversOnboarding: the handler moves its
+// write deadline past the server's WriteTimeout to cover the onboarding
+// service's own deadline, counted from the request's arrival, so an HTTP/2
+// stream is not reset before the service answers.
+func TestHandleCreateTenant_WriteDeadlineCoversOnboarding(t *testing.T) {
+	if tenantCreateWriteBound <= service.DefaultTenantOnboardingTimeout || tenantCreateWriteBound <= serverWriteTimeout {
+		t.Fatalf("tenantCreateWriteBound %v does not cover the onboarding deadline %v past the WriteTimeout %v",
+			tenantCreateWriteBound, service.DefaultTenantOnboardingTimeout, serverWriteTimeout)
+	}
+	svc := &mockTenantService{
+		createTenantFn: func(_ context.Context, _, _ string, _ tenant.IsolationType) (*tenant.TenantInfo, error) {
+			return testTenantInfo(), nil
+		},
+	}
+	srv := newTenantServer(svc)
+	arrival := time.Now().Add(-time.Second)
+	h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants", strings.NewReader(`{"id":"acme","name":"Acme Corp"}`))
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(rec, req)
+
+	assertStatus(t, rec.ResponseRecorder, http.StatusCreated)
+	if want := arrival.Add(tenantCreateWriteBound); !rec.deadline.Equal(want) {
+		t.Fatalf("write deadline = %v past arrival, want %v", rec.deadline.Sub(arrival), tenantCreateWriteBound)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // GET /v1/tenants/list (ListTenants)
 // ---------------------------------------------------------------------------
@@ -983,6 +1024,9 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 			if q.MaxKeys != 1000 {
 				t.Fatalf("MaxKeys = %d, want 1000", q.MaxKeys)
 			}
+			if q.MaxSQLiteDatabases != 3 {
+				t.Fatalf("MaxSQLiteDatabases = %d, want 3", q.MaxSQLiteDatabases)
+			}
 			info := testTenantInfo()
 			info.Quotas = q
 			return info, nil
@@ -990,7 +1034,7 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 	}
 	srv := newTenantServer(svc)
 
-	body := `{"max_keys":1000}`
+	body := `{"max_keys":1000,"max_sqlite_databases":3}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/quotas", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
@@ -1004,6 +1048,62 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 	}
 	if resp.Quotas.MaxKeys != 1000 {
 		t.Fatalf("MaxKeys = %d, want 1000", resp.Quotas.MaxKeys)
+	}
+}
+
+// entitlementsRecorder captures the entitlements the PATCH handler forwards.
+type entitlementsRecorder struct {
+	*mockTenantService
+	gotID string
+	got   *quota.Entitlements
+}
+
+func (r *entitlementsRecorder) UpdateEntitlements(_ context.Context, tenantID string, e *quota.Entitlements) (*tenant.TenantInfo, error) {
+	r.gotID = tenantID
+	r.got = e
+	info := testTenantInfo()
+	info.Entitlements = e
+	return info, nil
+}
+
+func TestHandleSetTenantEntitlements_SQLiteVFS(t *testing.T) {
+	svc := &entitlementsRecorder{mockTenantService: &mockTenantService{}}
+	srv := newTenantServer(svc)
+
+	body := `{"allow_dedicated_wal":true,"allow_sqlite_vfs":true}`
+	req := httptest.NewRequest(http.MethodPatch, "/v1/tenants/acme/entitlements", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, req)
+
+	assertStatus(t, rec, http.StatusOK)
+	if svc.gotID != "acme" {
+		t.Fatalf("tenantID = %q, want acme", svc.gotID)
+	}
+	if svc.got == nil {
+		t.Fatal("UpdateEntitlements was not called")
+	}
+	if !svc.got.AllowSQLiteVFS {
+		t.Fatal("AllowSQLiteVFS = false, want true")
+	}
+	if !svc.got.AllowDedicatedWAL {
+		t.Fatal("AllowDedicatedWAL = false, want true")
+	}
+}
+
+func TestHandleSetTenantEntitlements_SQLiteVFSDefaultsFalse(t *testing.T) {
+	svc := &entitlementsRecorder{mockTenantService: &mockTenantService{}}
+	srv := newTenantServer(svc)
+
+	req := httptest.NewRequest(http.MethodPatch, "/v1/tenants/acme/entitlements", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, req)
+
+	assertStatus(t, rec, http.StatusOK)
+	if svc.got == nil {
+		t.Fatal("UpdateEntitlements was not called")
+	}
+	if svc.got.AllowSQLiteVFS {
+		t.Fatal("AllowSQLiteVFS = true for an omitted field, want false")
 	}
 }
 
@@ -2004,6 +2104,50 @@ func TestMapTenantError_TeardownRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := mapHTTPError(tc.err); got != tc.want {
 				t.Errorf("mapHTTPError(%v) = %d, want %d", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, and the key_provider object each must read as on the wire.
+var keyProviderOutcomes = []struct {
+	status tenant.BarrierKeyProviderStatus
+	wire   map[string]any
+}{
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "refused", "custody": "owner", "attempted_at": "2026-12-17T09:30:00Z"},
+	},
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "unavailable", "attempted_at": "2026-12-17T09:31:00Z"},
+	},
+}
+
+// TestHandleTenantBarrierStatus_KeyProvider pins that both outcomes of the
+// key provider's last attempt are in the response as key_provider, the same
+// as on every other transport.
+func TestHandleTenantBarrierStatus_KeyProvider(t *testing.T) {
+	for _, tc := range keyProviderOutcomes {
+		t.Run(tc.status.Outcome, func(t *testing.T) {
+			kp := tc.status
+			svc := &mockTenantService{
+				tenantBarrierStatusFn: func(_ context.Context, tenantID string) (*tenant.TenantBarrierStatus, error) {
+					return &tenant.TenantBarrierStatus{TenantID: tenantID, Sealed: true, Initialized: true, KeyProvider: &kp}, nil
+				},
+			}
+			srv := newTenantServer(svc)
+
+			req := httptest.NewRequest(http.MethodGet, "/v1/tenants/acme/barrier/status", nil)
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
+
+			assertStatus(t, rec, http.StatusOK)
+			var got map[string]any
+			decodeJSON(t, rec, &got)
+			if !reflect.DeepEqual(got["key_provider"], tc.wire) {
+				t.Fatalf("key_provider = %#v, want %#v", got["key_provider"], tc.wire)
 			}
 		})
 	}

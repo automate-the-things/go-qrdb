@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -35,7 +36,10 @@ import (
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -54,6 +58,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
@@ -66,6 +71,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secret"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -89,6 +96,26 @@ type Infra struct {
 	// host and its Raft-admin host: the node composes the admin, rebalance
 	// and snapshot services over it as well as the data services. Required.
 	Host service.AdminHost
+
+	// StateMachineFactory creates the state machine of a shard the admin
+	// service starts on request (AdminService.StartShard, through
+	// service.WithStateMachineFactory). A raft composer passes a factory of
+	// the type its system shard runs. The factory must not share per-shard
+	// subsystems (lessor, watch hub, log chain) with a running shard: the
+	// admin service opens new shards with it, and opening a state machine
+	// restores those subsystems from that shard's storage, replacing what a
+	// running shard holds. Without it StartShard refuses with
+	// *service.NoStateMachineFactoryError on every transport. A standalone
+	// (LocalBackend) node leaves it unset: its backend refuses StartShard
+	// itself.
+	StateMachineFactory sm.CreateFunc
+
+	// DefaultShardConfig is the base Raft configuration of a shard the admin
+	// service starts on request (service.WithDefaultShardConfig).
+	// AdminService.StartShard overwrites its ShardID, ReplicaID and
+	// MemberIdentities per request. Applied only with StateMachineFactory;
+	// a standalone (LocalBackend) node leaves it unset.
+	DefaultShardConfig quicraftconfig.Config
 
 	// NoRevisionHistory declares that the system shard's state machine keeps
 	// no MVCC revision history (see StateMachineKeepsRevisionHistory). The
@@ -119,6 +146,13 @@ type Infra struct {
 	// EXPLICIT database.BackendMemory opts into the in-memory vector path;
 	// leaving DataDir empty is not, on its own, a declaration of intent.
 	Backend database.BackendType
+	// StoreBackendUnproven is set when the data plane is a composer's
+	// storage-factory store whose backend nothing proves (a wrapper the
+	// node cannot name, nodestore.BackendOf): Backend is then only what
+	// storage.backend says, not evidence the store is durable. The barrier
+	// credential strategy keeps its records under the system seal barrier
+	// and never moves them onto such a store (credentialStoreOnDataPlane).
+	StoreBackendUnproven bool
 
 	// DatabaseManager is an already-open database manager. When non-nil it
 	// is used directly; when nil BuildServices creates a new manager rooted
@@ -347,6 +381,16 @@ type Infra struct {
 	// compliance profiles that must never issue a bearer-only token.
 	InvitationRequireKeyPin bool
 
+	// RegistrationMode is auth.registration_mode, the raw configured node
+	// default account registration mode of every tenant without its own
+	// (config.ParseRegistrationMode; empty is invite_only).
+	RegistrationMode string
+
+	// RegistrationGate is the composer's RegistrationGate the public
+	// Register verb consults before it creates an account; nil admits
+	// every request an open tenant allows.
+	RegistrationGate service.RegistrationGate
+
 	// Logger is used for service-level structured logging. When nil,
 	// slog.Default() is used.
 	Logger *slog.Logger
@@ -562,6 +606,18 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// dbManager is the node's database manager, which the catalog watch
+	// (StartCatalogWatch) drives; nil until BuildServices sets it.
+	dbManager *database.Manager
+	// tenantUnsealed tells the catalog watch when an isolated tenant's home
+	// becomes readable here, so its pass finds that tenant's records (see
+	// StartCatalogWatch); nil without a barrier registry.
+	tenantUnsealed tenantUnsealNotifier
+
+	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
+	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
+	hostRoleSeeder *BuiltInRoleSeeder
+
 	// Core data-plane services.
 	KV          service.KVServicer
 	Admin       service.AdminServicer
@@ -668,6 +724,11 @@ type Node struct {
 	// are behind their own not-yet-initialized barrier (pkg/tenantadmin).
 	PendingAdmins tenantadmin.Store
 
+	// adminCompletion is the hook that writes a tenant's pending first admin
+	// (completePendingTenantAdmin), kept for CompletePendingTenantAdminOnce.
+	// Nil until the tenant service is built.
+	adminCompletion tenant.BarrierReadyHook
+
 	// PendingSOs holds the security officers of those same tenants, named at
 	// tenant create, until their barrier is up (the __sys:pending-so record).
 	PendingSOs tenantadmin.Store
@@ -691,6 +752,11 @@ type Node struct {
 	// exactly when CertEnrollment is: both require CertProv, and redemption
 	// issues through the same Key B CA SignCertificate does.
 	Invitations service.InvitationServicer
+
+	// Registration is the public Register verb and the node default
+	// registration mode GetTenantRegistrationMode resolves against. Nil
+	// exactly when Invitations is: it shares its credential path.
+	Registration *service.RegistrationService
 
 	// StoreResolver maps a tenant ID to the KVStore backing its IAM data.
 	// It is non-nil only when a BarrierRegistry was supplied: barrier-mode
@@ -779,9 +845,71 @@ type Node struct {
 	// groups are attached by AttachTenantHomes.
 	logGroups *logGroups
 
+	// homeSource is the tenant home source AttachTenantHomes or
+	// AttachLocalTenantHomes attached; nil until one is. See TenantHomes.
+	homeSource atomic.Pointer[attachedHomeSource]
+
+	// credentialCore is the core credential service Credential wraps
+	// (Infra.CredentialCoreSvc); nil on a node built without one. Set
+	// before the node is published and never written after. Never
+	// exported: see TenantScopedCredentialRetrieve.
+	credentialCore *credentials.CredentialService
+
 	// work is what the node runs on its own behalf; Stop cancels it and
 	// waits for it before any closer runs.
 	work nodeWork
+}
+
+// TenantScopedCredentialRetrieve builds the tenant-scoped credential retrieve
+// for this node (secret.NewTenantScopedCredentialRetrieve) from the given
+// barrier registry, the node's attached tenant home source (TenantHomes) and
+// the core credential service its Credential service wraps. A request whose
+// context names a tenant reads that tenant's own credential store, under the
+// tenant's barrier; it never falls back to the system store.
+//
+// The builder returns secret.ErrTenantScopedRetrieveUnavailable, wrapped
+// with the missing part, when the registry, the tenant home source or the
+// core credential service is missing. The returned function resolves the
+// home source and core service on every call, so it keeps serving after the
+// home source is re-attached, and fails with the same typed error if a part
+// is gone.
+//
+// The core credential service itself is never exported: only this
+// retrieve, which routes every tenant request through the tenant's store.
+func (n *Node) TenantScopedCredentialRetrieve(
+	registry *seal.BarrierRegistry,
+	tenantIDFromCtx func(context.Context) (string, bool),
+) (secret.CredentialRetrieveFunc, error) {
+	if _, _, err := n.tenantScopedRetrieveParts(registry); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, name string) (*secure.Buffer, error) {
+		homes, core, err := n.tenantScopedRetrieveParts(registry)
+		if err != nil {
+			return nil, err
+		}
+		return secret.NewTenantScopedCredentialRetrieve(registry, homes, core, tenantIDFromCtx)(ctx, name)
+	}, nil
+}
+
+// tenantScopedRetrieveParts resolves the node's parts the tenant-scoped
+// retrieve needs, or a wrapped secret.ErrTenantScopedRetrieveUnavailable
+// naming the first missing one.
+func (n *Node) tenantScopedRetrieveParts(registry *seal.BarrierRegistry) (tenant.HomeStoreSource, *credentials.CredentialService, error) {
+	if n == nil {
+		return nil, nil, fmt.Errorf("%w: node services not built", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	if registry == nil {
+		return nil, nil, fmt.Errorf("%w: no barrier registry (seal disabled or sealed)", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	homes := n.TenantHomes()
+	if homes == nil {
+		return nil, nil, fmt.Errorf("%w: no tenant home source attached", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	if n.credentialCore == nil {
+		return nil, nil, fmt.Errorf("%w: no core credential service", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	return homes, n.credentialCore, nil
 }
 
 // addCloser registers a closer to be called during Stop.
@@ -801,6 +929,18 @@ func (n *Node) Stop(_ context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// StopWork cancels what the node runs on its own behalf -- the tenant admin
+// completions and the barrier-init watcher -- and waits for it to return.
+// Shutdown calls it before it closes the Raft hosts, so none of that work
+// goes on retrying reads and writes against a host that is closing; Stop
+// calls it again, which is a no-op. The work it cancels is retried state,
+// not durability: a pending admin record is completed at the tenant's next
+// barrier unseal or status read, and an init statement is delivered by the
+// next start's watcher.
+func (n *Node) StopWork() {
+	n.work.stop()
 }
 
 // BuildServices constructs all service-layer objects from the provided
@@ -883,7 +1023,14 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if table, ok := n.MVCC.(service.CompactionStateStore); ok && !infra.NoRevisionHistory {
 		adminOpts = append(adminOpts, service.WithNodeCompaction(table))
 	}
-	n.Admin = service.NewAdminService(infra.Host, adminOpts...)
+	if infra.StateMachineFactory != nil {
+		adminOpts = append(adminOpts,
+			service.WithStateMachineFactory(infra.StateMachineFactory),
+			service.WithDefaultShardConfig(infra.DefaultShardConfig))
+	}
+	// An admin shard start passes the same seal gate as every other start
+	// on the node, so a node seal's pause never misses the shard.
+	n.Admin = service.NewAdminService(sealGatedAdminHost(infra.Host, infra.ShardPauser), adminOpts...)
 	n.Batch = service.NewBatchService(infra.Host, shard.ShardKV, service.WithImportSessionLimits(
 		infra.ImportSession.ResolvedMaxSessionBytes(),
 		infra.ImportSession.ResolvedMaxChunksPerSession(),
@@ -969,7 +1116,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
-	userIDGen, err := dao.NewSnowflakeGenerator(resolveReplicaID(infra.ReplicaID))
+	userIDGen, err := nodeUserIDGenerator(infra)
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
@@ -1016,8 +1163,33 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if dbDefaults.RunMode == "" {
 			dbDefaults.RunMode = database.RunModeForBackend(infra.Backend)
 		}
-		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults))
+		// Infra carries no storage.objstore section: an "objstore" database
+		// is served from the "local" provider under DataDir, sealed under the
+		// node encryptor (or one over SealBarrier when only that is given);
+		// a barrier-isolated tenant's under its tenant barrier, resolved at
+		// each open (the tenant service is built after this Manager).
+		dbObjstoreEnc := infra.Encryptor
+		if dbObjstoreEnc == nil && infra.SealBarrier != nil {
+			dbObjstoreEnc = atrest.New(infra.SealBarrier)
+		}
+		// Without a barrier registry a barrier-bound tenant's store is
+		// refused; a tenant placed on the node key still opens.
+		registry := infra.BarrierRegistry
+		tenantEnc := NewNodeObjstoreTenantEncryptor(infra.DataDir,
+			func() *Node { return n }, func() *seal.BarrierRegistry { return registry })
+		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
+			database.WithSealedNode(infra.SealBarrier != nil), database.WithBackendFactory(objstoredb.NewBackendFactory()),
+			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
+				func() *atrest.Encryptor { return dbObjstoreEnc }, WithObjstoreTenantEncryptor(tenantEnc))))
 		n.addCloser(func() error { return dbManager.Close() })
+	}
+	n.dbManager = dbManager
+	// An isolated tenant's catalog records live in its home, which the
+	// system catalog does not list: the catalog pass asks every tenant with
+	// a barrier here for its records, and re-runs when one unseals.
+	if infra.BarrierRegistry != nil {
+		dbManager.SetCatalogTenants(infra.BarrierRegistry.ListTenants)
+		n.tenantUnsealed = infra.BarrierRegistry
 	}
 
 	// Wire the per-database encryption barrier manager now that the seal
@@ -1311,6 +1483,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				return nil, &UserServiceError{Err: err}
 			}
 			n.StoreResolver = resolver
+			if werr := wireIdentityTeardown(n.Tenant, resolver, infra.AuditLogger); werr != nil {
+				return nil, &UserServiceError{Err: werr}
+			}
 			// An isolated tenant's CA and certificate records follow its
 			// identity into its home store.
 			if router, ok := n.CertProv.(cert.TenantStoreRouter); ok {
@@ -1359,6 +1534,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			w.SetTenantUndoGate(tenantUndoRequired(infra.Host))
 			w.SetUndoCleanupRoster(nodeIdentity(infra.Host), undoCleanupRoster(infra.Host))
 		}
+		if w, ok := kvTenantSvc.(tenant.IsolationFloorWiring); ok {
+			w.SetIsolationFloorGate(isolationFloorRequired(infra.Host))
+		}
 		n.Tenant = kvTenantSvc
 
 		// Barrier protection none is a valid barrier, not an unconfigured
@@ -1394,6 +1572,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			return nil, &UserServiceError{Err: rerr}
 		}
 		n.StoreResolver = resolver
+		if werr := wireIdentityTeardown(kvTenantSvc, resolver, infra.AuditLogger); werr != nil {
+			return nil, &UserServiceError{Err: werr}
+		}
 
 		routedUsers, uerr := user.NewRoutingService(resolver, userIDGen, userOpts...)
 		if uerr != nil {
@@ -1762,6 +1943,9 @@ func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, log *slog.Logger) [
 	quotaSvc.RegisterCounter(quota.ResourceTotalReplicas, func(ctx context.Context, tenantID string) (int64, error) {
 		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas)
 	})
+	quotaSvc.RegisterCounter(quota.ResourceSQLiteDatabases, func(ctx context.Context, tenantID string) (int64, error) {
+		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases)
+	})
 	// ResourceReplicasPerGroup is a per-group cap evaluated against a zero
 	// current usage; the counter always reports zero so a CheckN reduces to
 	// "requested replicas <= MaxReplicasPerGroup".
@@ -1799,15 +1983,18 @@ func credentialServiceOptions(infra Infra) []service.CredentialServiceOption {
 // can hold the credential records: it must keep them encrypted at rest and
 // across a restart. Only a caller that names a persistent engine (pebble,
 // file or raft) and passes an enabled at-rest Encryptor (one bound to a
-// barrier) for those engines to write through proves both. An objstore backend writes the bytes it is given to its bucket
-// unencrypted, a memory backend keeps nothing across a restart, and a caller
+// barrier) for those engines to write through proves both. An objstore backend
+// is not admitted: its store seals what it writes under the node encryptor
+// (newObjstoreLSMStorage), but the credential records are not placed in a
+// bucket, so they stay under the system seal barrier. A memory backend keeps
+// nothing across a restart, and a caller
 // that names no backend or passes no Encryptor (the desktop embedded binding
 // opens plaintext Pebble or file storage and an unencrypted Raft node) proves
 // neither, so binding any of them would lose a credential's confidentiality
 // or the credential itself (legacy migration deletes the barrier originals
 // once copied).
 func credentialStoreOnDataPlane(infra Infra) bool {
-	if !infra.Encryptor.Enabled() {
+	if !infra.Encryptor.Enabled() || infra.StoreBackendUnproven {
 		return false
 	}
 	switch infra.Backend {
@@ -1816,6 +2003,20 @@ func credentialStoreOnDataPlane(infra Infra) bool {
 	default:
 		return false
 	}
+}
+
+// credentialStoreKeptOnUnprovenDataPlane reports whether the data plane
+// would hold the barrier credential strategy's records but for
+// StoreBackendUnproven: an encrypting node over a composer's factory store
+// whose backend nothing proves. buildSealServices then keeps the data plane
+// as the credential store only when it already holds credential records.
+func credentialStoreKeptOnUnprovenDataPlane(infra Infra) bool {
+	if !infra.StoreBackendUnproven || infra.SealBarrier == nil {
+		return false
+	}
+	proven := infra
+	proven.StoreBackendUnproven = false
+	return credentialStoreOnDataPlane(proven)
 }
 
 // sealGatedStore is the credential store bound on a data plane that
@@ -1899,6 +2100,18 @@ func (s sealGatedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvsto
 	return s.Store.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
+// IsSealed reports the system barrier's seal state, so a credential
+// backend that opens its own store keeps this gate.
+func (s sealGatedStore) IsSealed() bool {
+	return s.barrier.IsSealed()
+}
+
+// HasGuardedBatch reports what the credential store under the seal gate
+// reports (kvstore.GuardedBatchReporter).
+func (s sealGatedStore) HasGuardedBatch() bool {
+	return kvstore.HasGuardedBatch(s.Store)
+}
+
 // buildSealServices constructs the security services that depend on the
 // seal barrier: BarrierService, CredentialService, CeremonyService,
 // TenantService, and CertProvider.
@@ -1912,7 +2125,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		//
 		// The records are written to the data plane as they are, so the
 		// data plane must encrypt at rest and survive a restart. A
-		// standalone objstore backend does not encrypt, a memory backend
+		// standalone objstore backend is not admitted (its records would
+		// sit in a bucket), a memory backend
 		// does not persist, and a caller that names no backend or passes no
 		// Encryptor proves neither (credentialStoreOnDataPlane), so on any
 		// of them the system seal barrier, which
@@ -1925,9 +2139,24 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// and writes nothing to the data plane, so it binds no store and
 		// starts on any backend.
 		if infra.CredentialCoreSvc.Strategy() == credentials.StrategyBarrier {
+			// The sealed value format is written once every member reads it.
+			infra.CredentialCoreSvc.SetSealedFormatGate(CredentialSealedFormatRequired(infra.Host))
 			var credStore credentials.Store = kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
+			onDataPlane := credentialStoreOnDataPlane(infra)
+			if !onDataPlane && credentialStoreKeptOnUnprovenDataPlane(infra) {
+				// A factory store nothing proves durable never receives
+				// records moved off the barrier, but one an earlier build
+				// already bound as the credential store keeps that binding:
+				// switching to the barrier would hide the credentials and
+				// rotation policies it holds.
+				held, err := credentials.HoldsRecords(ctx, sealGatedStore{Store: credStore, barrier: infra.SealBarrier})
+				if err != nil {
+					return err
+				}
+				onDataPlane = held
+			}
 			switch {
-			case !credentialStoreOnDataPlane(infra):
+			case !onDataPlane:
 				if infra.SealBarrier == nil {
 					return &NilSealBarrierError{}
 				}
@@ -1950,6 +2179,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			}
 		}
 		n.Credential = service.NewCredentialService(infra.CredentialCoreSvc, credentialServiceOptions(infra)...)
+		n.credentialCore = infra.CredentialCoreSvc
 
 		ceremonyCoreSvc, err := ceremonyService(infra, log)
 		if err != nil {
@@ -1992,6 +2222,10 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			certOpts := []cert.ProviderOption{
 				cert.WithTrustDomain(infra.ClusterTrustDomain),
 				cert.WithNewCAHook(n.ClientTrustChanges.Notify),
+				// The CA a certificate is about to be signed under is
+				// committed: the wired pool trusts it before the signing
+				// call (a tenant create's first admin) answers.
+				cert.WithHeldCAObserver(n.admitClientTrustCA),
 				// certs:revoke has no single caller every transport funnels
 				// through the way certs:issue/certs:enroll go through
 				// CertEnrollmentService, so its own audit trail (cert.revoke)
@@ -2087,7 +2321,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		tenantOpts := buildTenantServiceOpts(infra)
 		// A tenant onboarded before its barrier existed gets its first admin's
 		// account as soon as the barrier is usable.
-		tenantOpts = append(tenantOpts, tenant.WithBarrierReadyHook(n.completePendingTenantAdmin(log)))
+		n.adminCompletion = n.completePendingTenantAdmin(log)
+		tenantOpts = append(tenantOpts, tenant.WithBarrierReadyHook(n.adminCompletion))
 		if n.Ceremony != nil {
 			if coreSvc, ok := service.CeremonyServiceCore(n.Ceremony); ok {
 				tenantOpts = append(tenantOpts, tenant.WithTenantHolderDeps(coreSvc.HolderDeps()))
@@ -2107,6 +2342,9 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// tenant's own `roles list` can never see. See tenant.RoleSeeder's
 		// doc comment.
 		tenantOpts = append(tenantOpts, tenant.WithRoleSeeder(roleSeederAdapter{shared: authStore}))
+		// The in-process host's seeder (ruling 1957) writes through the
+		// same shared store, so its reconciles match first-boot seeding.
+		n.hostRoleSeeder = &BuiltInRoleSeeder{shared: authStore, audit: infra.AuditLogger}
 		// Every node serving an isolated tenant initializes its own key from
 		// the owner's signed epoch-1 init statement (startBarrierInitWatcher,
 		// startLocalBarrierInitWatcher), so an isolated tenant is admitted, and
@@ -2117,7 +2355,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit := newBarrierInit(n.KV, infraClock(infra))
 		perNodeKeys := perNodeBarrierKeysRequired(infra.Host)
 		tenantOpts = append(tenantOpts,
-			tenant.WithPerNodeBarrierKeysGate(perNodeKeys),
+			tenant.WithPerNodeBarrierKeysGate(isolatedTenantRequired(infra.Host, perNodeKeys)),
 			tenant.WithBarrierInitBook(barrierInit.book(perNodeKeys)))
 		// Tenant metadata (TenantInfo) is replicated cluster state: back it with
 		// the REPLICATED system shard via the KV service — exactly like the
@@ -2134,6 +2372,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			return &TenantServiceError{Err: err}
 		}
 		n.Tenant = tenantSvcInst
+		// The host seeder refuses a tenant with no stored record (#2292).
+		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
 		barrierInit.tenants = tenantSvcInst
 		n.BarrierInit = barrierInit
@@ -2228,7 +2468,10 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			trustanchor.WithAnchorAuditLogger(infra.AuditLogger),
 			trustanchor.WithAnchorAuditPolicy(infra.AuditFailurePolicy))
 	}
-	n.TrustAnchors = trustanchor.Observe(anchors, n.ClientTrustChanges.Notify)
+	// Anchors an Add commits on this node join its client-trust pool before
+	// Add returns, so a tenant create's bring-your-own-CA admin authenticates
+	// here the moment the create answers (#2240), not after a rebuild.
+	n.TrustAnchors = admitAddedAnchors(trustanchor.Observe(anchors, n.ClientTrustChanges.Notify), n.admitClientTrustAnchors)
 	n.PendingAdmins = tenantadmin.NewKVStore(certStore)
 	n.PendingSOs = tenantadmin.NewSOKVStore(certStore)
 	n.CertTargets = service.NewCertTargetGuard()
@@ -2318,7 +2561,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 				n.addCloser(bucket.Close)
 				limiter = bucket
 			}
-			n.Invitations = service.NewInvitationService(service.InvitationDeps{
+			invitations := service.NewInvitationService(service.InvitationDeps{
 				RedeemLimiter:   limiter,
 				RedeemPerSource: ratelimit.Policy{RatePerSecond: perSource.RatePerSecond, Burst: perSource.Burst},
 				RedeemPerTenant: ratelimit.Policy{RatePerSecond: perTenant.RatePerSecond, Burst: perTenant.Burst},
@@ -2333,6 +2576,15 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 				AuditLogger:     infra.AuditLogger,
 				AuditPolicy:     infra.AuditFailurePolicy,
 				RequireKeyPin:   infra.InvitationRequireKeyPin,
+			})
+			n.Invitations = invitations
+			// Config.Validate already refused any other value; a mode that
+			// still fails to parse is invite_only, the closed default.
+			mode, _ := qrdbconfig.ParseRegistrationMode(infra.RegistrationMode)
+			n.Registration = service.NewRegistrationService(service.RegistrationDeps{
+				Invitations: invitations,
+				NodeDefault: tenant.RegistrationMode(mode),
+				Gate:        infra.RegistrationGate,
 			})
 		}
 	}
@@ -2372,6 +2624,7 @@ func BuildSealServicesOnly(ctx context.Context, infra Infra) (*Node, error) {
 
 	n := &Node{}
 	n.Credential = service.NewCredentialService(infra.CredentialCoreSvc, credentialServiceOptions(infra)...)
+	n.credentialCore = infra.CredentialCoreSvc
 
 	ceremonyCoreSvc, err := ceremonyService(infra, log)
 	if err != nil {
@@ -2417,6 +2670,16 @@ func resolveReplicaID(id uint64) uint64 {
 	return id
 }
 
+// nodeUserIDGenerator is the generator BuildServices' user stores share: the
+// process's one generator for the node's replica id (useridgen.For), the one
+// every other user store in the process (cmd/qrdbd's bootstrap stores) takes
+// too, so they all draw from one sequence. Two Snowflake generators seeded
+// with the same replica id each start at zero and repeat each other's ids
+// within a millisecond (go-qrdb#2608).
+func nodeUserIDGenerator(infra Infra) (dao.IDGenerator, error) {
+	return useridgen.For(resolveReplicaID(infra.ReplicaID))
+}
+
 // moveJournalReplicaRefusal is the placement store's replica-add fence
 // refusal: the stored move journal names the tenant's move, answered as the
 // same *volume.TenantMovingReplicaError the early MoveFence reads give. A
@@ -2442,6 +2705,7 @@ func buildTenantServiceOpts(infra Infra) []tenant.TenantServiceOption {
 	opts := []tenant.TenantServiceOption{
 		tenant.WithNodeID(nodeIdentity(infra.Host)),
 		tenant.WithTenantUndoGate(tenantUndoRequired(infra.Host)),
+		tenant.WithIsolationFloorGate(isolationFloorRequired(infra.Host)),
 		tenant.WithUndoCleanupRoster(undoCleanupRoster(infra.Host)),
 	}
 	// Reserve the node's own data directory so an operator-supplied dedicated

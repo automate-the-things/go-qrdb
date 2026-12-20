@@ -44,7 +44,11 @@ var ErrBarrierIsolationUnavailable = errors.New("tenant: barrier isolation requi
 // kvTenantService implements TenantServicer using a kvstore.KVStore backend.
 // It is used when the seal subsystem is not enabled and provides full tenant
 // CRUD with no-op barrier operations (TenantBarrierInit, TenantBarrierUnseal
-// return ErrBarrierNotEnabled).
+// return ErrBarrierNotEnabled). CreateTenant still requires a first admin;
+// the REST and gRPC transports create only through tenant onboarding, which a
+// node with the seal subsystem off lacks (no cluster CA), so on such a node
+// they answer 501 to a create and serve read, delete and update only, an
+// update to barrier isolation excepted (ErrBarrierIsolationUnavailable).
 type kvTenantService struct {
 	store kvstore.KVStore
 
@@ -65,6 +69,9 @@ type kvTenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see SetTenantUndoGate.
 	tenantUndoGate
+	// isolationFloorGate decides whether the cluster isolation floor may
+	// change; see WithIsolationFloorGate.
+	isolationFloorGate
 
 	// undoNode is this node's identity in its undo cleanup acknowledgements;
 	// see SetUndoCleanupRoster.
@@ -102,12 +109,18 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 // ErrBarrierIsolationUnavailable: the no-seal service has no barrier registry
 // and cannot honor barrier isolation. Failing closed here prevents persisting
 // a barrier-isolated tenant whose barrier never exists.
-func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, _ ...CreateTenantOption) (*TenantInfo, error) {
+func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error) {
+	// Only the first-admin binder applies here: the no-seal service has no
+	// barrier, volume pool or isolation policy to honour.
+	cfg := resolveCreateTenantOptions(opts)
 	if id == "" {
 		return nil, ErrEmptyTenantID
 	}
 	if name == "" {
 		return nil, ErrEmptyTenantName
+	}
+	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
+		return nil, err
 	}
 	if err := validateReservedTenantID(ctx, id); err != nil {
 		return nil, err
@@ -149,7 +162,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		Name:          name,
 		IsolationType: isolationType,
 		CreatedAt:     now,
-		Status:        StatusActive,
+		Status:        initialStatus(cfg.firstAdmin),
 		UpdatedAt:     now,
 	}
 
@@ -166,6 +179,10 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		slog.String("tenant_id", id),
 		slog.String("name", name),
 		slog.String("isolation_type", string(isolationType)))
+
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
+		return nil, err
+	}
 
 	return info, nil
 }
@@ -186,6 +203,9 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 		return nil, ErrBarrierIsolationUnavailable
 	}
 	if err := validateDescriptive(patch); err != nil {
+		return nil, err
+	}
+	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
 		return nil, err
 	}
 
@@ -324,9 +344,10 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 	// TenantService.DeleteTenant, and they hold here for the reason the
 	// teardown seams are shared at all: a node must behave identically whether
 	// or not the seal subsystem is enabled.
+	tomb := mint(&info, time.Now().UTC())
 	if s.databases != nil {
 		names, lErr := s.databases.TenantDatabases(ctx, tenantID)
-		if lErr != nil {
+		if lErr != nil && !undoWithoutHome(s.logger, &info, tomb, lErr) {
 			return &DatabaseListError{TenantID: tenantID, Err: lErr}
 		}
 		if len(names) > 0 {
@@ -336,7 +357,11 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 
 	// 2 and 3. The fence. Neither write destroys anything, so a failure in
 	//          either leaves the tenant intact.
-	if err := putTombstone(ctx, s.store, tenantID, mint(&info, time.Now().UTC())); err != nil {
+	ts, err := s.stampDeletion(ctx, tenantID, tomb)
+	if err != nil {
+		return err
+	}
+	if err := putTombstone(ctx, s.store, tenantID, ts); err != nil {
 		return err
 	}
 	if err := s.store.Delete(ctx, key); err != nil {
@@ -359,14 +384,24 @@ func (s *kvTenantService) finishTeardown(ctx context.Context, tenantID string) e
 	if destroy, err := guardTeardown(ctx, s.store, s.logger, tenantID); !destroy {
 		return err
 	}
+	// See TenantService.finishTeardown step 3a.
+	if err := s.revokeCredentials(ctx, tenantID); err != nil {
+		return err
+	}
 	if err := s.reclaim(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
-	// Last: see TenantService.finishTeardown.
+	// See TenantService.finishTeardown step 5a.
+	if _, err := s.releaseIdentities(ctx, tenantID); err != nil {
+		return &TeardownError{TenantID: tenantID, Err: err}
+	}
+	// See TenantService.finishTeardown steps 6 and 7.
 	if err := markTornDown(ctx, s.store, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
-
+	if err := s.auditDeleted(ctx, s.store, tenantID); err != nil {
+		return &TeardownError{TenantID: tenantID, Err: err}
+	}
 	s.logger.Info("tenant deleted", slog.String("tenant_id", tenantID))
 	return nil
 }

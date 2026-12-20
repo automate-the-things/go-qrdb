@@ -236,6 +236,24 @@ const (
 	// OpDeleteRange deletes keys in [start, end), or from start through the end
 	// of the keyspace when end is empty. Gated behind featuregate.RangeDelete.
 	OpDeleteRange byte = 81
+
+	// OpMVCCMovePrefix moves every live key under a source prefix to the same
+	// suffix under a destination prefix and applies a few extra puts and
+	// single-key deletes, all at ONE revision: the sqlite-vfs staged-commit
+	// publish (Q2 A of docs/decisions/sqlite-vfs-build.md, ruling 1115). The
+	// source keys are resolved at apply, as OpDeleteRange's are, and the
+	// whole move writes nothing when their live count differs from the
+	// expected count. The compares are the publisher's read set, evaluated
+	// at apply before the source is read: the first that does not hold
+	// answers a guard refusal (EncodeGuardRefusal) naming its key and the
+	// move writes nothing. Payload: [srcLen:2 LE][src][dstLen:2 LE][dst]
+	// [expected:8 LE][opCount:4 LE]([opLen:4 LE][op])*
+	// [cmpCount:4 LE]([cmpLen:4 LE][cmp])*, the ops encoded with EncodeOp as
+	// for OpBatch and the compares with EncodeCompare as for OpTransaction.
+	// MVCC engine only; gated behind
+	// featuregate.PrefixMove: a replica that does not understand this opcode
+	// must never be sent it. (82 is OpVerifiableLog, in vlog.go.)
+	OpMVCCMovePrefix byte = 83
 )
 
 // Range flags (bit mask for OpMVCCRange).
@@ -545,6 +563,68 @@ func EncodeDeleteRange(start, end []byte) ([]byte, error) {
 	return EncodeOp(OpDeleteRange, start, nil, end, 0)
 }
 
+// EncodeMVCCMovePrefix encodes an OpMVCCMovePrefix command: move every live
+// key under src to dst + (key without src), expecting exactly expectedKeys
+// of them, and apply ops (each EncodeOp-encoded, as for EncodeBatch) at the
+// same revision, only when every compare (each EncodeCompare-encoded, as for
+// EncodeTransaction) holds at apply. Both prefixes must be non-empty and within
+// MaxClientKeyLength, and expectedKeys must be at least 1; a refusal is an
+// *InvalidCommandError or a *KeyTooLongError. Gated behind
+// featuregate.PrefixMove.
+func EncodeMVCCMovePrefix(src, dst []byte, expectedKeys int64, ops, compares [][]byte) ([]byte, error) {
+	if len(src) == 0 || len(dst) == 0 {
+		return nil, &InvalidCommandError{Reason: "move prefix: empty prefix"}
+	}
+	if expectedKeys < 1 {
+		return nil, &InvalidCommandError{Reason: "move prefix: expected key count below 1"}
+	}
+	if err := CheckKeyLen(src); err != nil {
+		return nil, err
+	}
+	if err := CheckKeyLen(dst); err != nil {
+		return nil, err
+	}
+	n, err := framedSlicesSize(ops)
+	if err != nil {
+		return nil, err
+	}
+	c, err := framedSlicesSize(compares)
+	if err != nil {
+		return nil, err
+	}
+	size, err := addSize(headerSize+2+len(src)+2+len(dst)+8, n)
+	if err != nil {
+		return nil, err
+	}
+	if size, err = addSize(size, c); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, size)
+	buf[0] = OpMVCCMovePrefix
+	off := headerSize
+	if err := putUint16Len(buf[off:], len(src), "move prefix source"); err != nil {
+		return nil, err
+	}
+	off += 2
+	off += copy(buf[off:], src)
+	if err := putUint16Len(buf[off:], len(dst), "move prefix destination"); err != nil {
+		return nil, err
+	}
+	off += 2
+	off += copy(buf[off:], dst)
+	binary.LittleEndian.PutUint64(buf[off:], uint64(expectedKeys)) //nolint:gosec // G115: expectedKeys >= 1, checked above
+	off += 8
+	w, err := encodeFramedSlices(buf[off:], ops)
+	if err != nil {
+		return nil, err
+	}
+	off += w
+	if _, err := encodeFramedSlices(buf[off:], compares); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
 // EncodeMVCCRange creates a binary MVCC Range command.
 // Format: [op:1][startLen:2 LE][start][endLen:2 LE][end][revision:8 LE][limit:8 LE][flags:1].
 func EncodeMVCCRange(start, end []byte, revision, limit int64, countOnly, keysOnly bool) ([]byte, error) {
@@ -750,11 +830,50 @@ type IndexCreateOptions struct {
 	// opened over storage that outlived it restores no such index until it
 	// is created again under the feature.
 	Catalog bool
+
+	// KeyOrder builds a text index at index.TextEncodingVersion, its entries
+	// in value order (index.EncodeTextValue). Without it a text index is
+	// built at encoding 0, the raw value, as every command written before the
+	// flag meant. A flagged re-create of an index stored at an older text
+	// encoding rebuilds the index from its records, keeping the existing
+	// definition. The comparison is one-way: a create without the flag
+	// never moves an existing index off the encoding it records, since a
+	// command proposed before activation can commit after a flagged one.
+	// The proposer sets it only once featuregate.IndexKeyOrder is enabled
+	// for the group, so no replica writes the new encoding before every
+	// replica can, and only together with Catalog, so the definition that
+	// says how to read the entries commits with them. The catalog record is
+	// the create payload, so it records the encoding too.
+	KeyOrder bool
+
+	// KeyOrderRecord is the revised form of a key-order create
+	// (docs/secondary-indexes/engineering.md). An index a create carrying it
+	// builds -- or one a later create rebuilds over such an index -- follows
+	// the revised rebuild rules: a re-create moves it to the ordered encoding
+	// only one way and keeps its definition, a create without Catalog never
+	// builds ordered entries an engine could not read back, and the Pebble
+	// state machine stages the rebuilt entries with the catalog record in
+	// the apply batch. A create without it applies the rules every create
+	// applied before the flag, so a member that predates it and one that
+	// has it apply the same command alike. A binary from before the flag
+	// refuses it, so the proposer sets it, together with KeyOrder and
+	// Catalog, only once featuregate.IndexKeyOrderRecord is enabled for the
+	// group. The catalog record carries it, so a reopened engine knows an
+	// index it restores was built by the revised form.
+	KeyOrderRecord bool
 }
 
 // IndexCreateFlagRescope is the bit of the OpIndexCreate flags trailer that
 // carries IndexCreateOptions.Rescope.
 const IndexCreateFlagRescope byte = 0x01
+
+// IndexCreateFlagKeyOrder is the bit of the OpIndexCreate flags trailer that
+// carries IndexCreateOptions.KeyOrder.
+const IndexCreateFlagKeyOrder byte = 0x02
+
+// IndexCreateFlagKeyOrderRecord is the bit of the OpIndexCreate flags trailer
+// that carries IndexCreateOptions.KeyOrderRecord.
+const IndexCreateFlagKeyOrderRecord byte = 0x04
 
 // IndexDropOptions carries the properties an OpIndexDrop command encodes.
 // The zero value is an UNCONDITIONAL drop, which is what every drop command
@@ -883,11 +1002,25 @@ func EncodeIndexCreateOpts(name, fieldName string, opts IndexCreateOptions) ([]b
 	// ends at the owner, as it did before the cap existed. A rescope create
 	// always carries the cap (zero when uncapped) followed by one flags
 	// byte; without Rescope the payload is the one written before the flag.
-	if opts.MaxIndexes > 0 || opts.Rescope {
+	// A KeyOrder or KeyOrderRecord create carries the same flags byte, so a
+	// create with none of the flags is byte for byte the payload written
+	// before any existed.
+	flagged := opts.Rescope || opts.KeyOrder || opts.KeyOrderRecord
+	if opts.MaxIndexes > 0 || flagged {
 		buf = binary.LittleEndian.AppendUint32(buf, opts.MaxIndexes)
 	}
-	if opts.Rescope {
-		buf = append(buf, IndexCreateFlagRescope)
+	if flagged {
+		var trailer byte
+		if opts.Rescope {
+			trailer |= IndexCreateFlagRescope
+		}
+		if opts.KeyOrder {
+			trailer |= IndexCreateFlagKeyOrder
+		}
+		if opts.KeyOrderRecord {
+			trailer |= IndexCreateFlagKeyOrderRecord
+		}
+		buf = append(buf, trailer)
 	}
 
 	return buf, nil
@@ -1579,6 +1712,98 @@ func DecodeMVCCCompactPrefix(payload []byte) (prefix []byte, revision int64, err
 	return payload[10:], revision, nil
 }
 
+// DecodeMVCCMovePrefix decodes an OpMVCCMovePrefix payload (the bytes after
+// the opcode). A short payload, an empty prefix, an expected count below 1,
+// a truncated op or compare, or bytes after the last compare are an
+// *InvalidCommandError.
+func DecodeMVCCMovePrefix(payload []byte) (src, dst []byte, expectedKeys int64, ops []DecodedOp, compares []DecodedCompare, err error) {
+	off := 0
+	readPrefix := func(what string) ([]byte, error) {
+		if off+2 > len(payload) {
+			return nil, &InvalidCommandError{Reason: "move prefix: payload too short"}
+		}
+		n := int(binary.LittleEndian.Uint16(payload[off:]))
+		off += 2
+		if n == 0 {
+			return nil, &InvalidCommandError{Reason: "move prefix: empty " + what}
+		}
+		if off+n > len(payload) {
+			return nil, &InvalidCommandError{Reason: "move prefix: " + what + " exceeds payload"}
+		}
+		p := payload[off : off+n]
+		off += n
+		return p, nil
+	}
+	// readFrames walks one [count:4 LE]([len:4 LE][item])* section,
+	// handing each item to decode.
+	readFrames := func(what string, decode func([]byte) error) error {
+		if off+frameSize > len(payload) {
+			return &InvalidCommandError{Reason: "move prefix: payload too short"}
+		}
+		count, cerr := decodeCount(binary.LittleEndian.Uint32(payload[off:]), len(payload)-off-frameSize, "move prefix: "+what)
+		if cerr != nil {
+			return cerr
+		}
+		off += frameSize
+		for i := 0; i < count; i++ {
+			if off+frameSize > len(payload) {
+				return &InvalidCommandError{Reason: "move prefix: truncated " + what + " length"}
+			}
+			rawLen := binary.LittleEndian.Uint32(payload[off:])
+			off += frameSize
+			n, lerr := decodeLen(rawLen, len(payload)-off, "move prefix: "+what+" exceeds payload")
+			if lerr != nil {
+				return lerr
+			}
+			if derr := decode(payload[off : off+n]); derr != nil {
+				return derr
+			}
+			off += n
+		}
+		return nil
+	}
+	if src, err = readPrefix("source"); err != nil {
+		return nil, nil, 0, nil, nil, err
+	}
+	if dst, err = readPrefix("destination"); err != nil {
+		return nil, nil, 0, nil, nil, err
+	}
+	if off+8+frameSize > len(payload) {
+		return nil, nil, 0, nil, nil, &InvalidCommandError{Reason: "move prefix: payload too short"}
+	}
+	expectedKeys = int64(binary.LittleEndian.Uint64(payload[off:])) //nolint:gosec // G115: two's-complement round trip of the encoded int64
+	off += 8
+	if expectedKeys < 1 {
+		return nil, nil, 0, nil, nil, &InvalidCommandError{Reason: "move prefix: expected key count below 1"}
+	}
+	ops = []DecodedOp{}
+	if ferr := readFrames("op", func(b []byte) error {
+		op, _, derr := DecodeOp(b)
+		if derr != nil {
+			return derr
+		}
+		ops = append(ops, op)
+		return nil
+	}); ferr != nil {
+		return nil, nil, 0, nil, nil, ferr
+	}
+	compares = []DecodedCompare{}
+	if ferr := readFrames("compare", func(b []byte) error {
+		cmp, _, derr := DecodeCompare(b)
+		if derr != nil {
+			return derr
+		}
+		compares = append(compares, cmp)
+		return nil
+	}); ferr != nil {
+		return nil, nil, 0, nil, nil, ferr
+	}
+	if off != len(payload) {
+		return nil, nil, 0, nil, nil, &InvalidCommandError{Reason: "move prefix: trailing bytes after the last compare"}
+	}
+	return src, dst, expectedKeys, ops, compares, nil
+}
+
 // DecodeLeaseGrant extracts the TTL from a Lease Grant payload.
 func DecodeLeaseGrant(payload []byte) (int64, error) {
 	if len(payload) < 8 {
@@ -1714,10 +1939,12 @@ func DecodeIndexCreateOpts(payload []byte) (name, fieldName string, opts IndexCr
 	opts.MaxIndexes = binary.LittleEndian.Uint32(payload[off:])
 	if rest == 5 {
 		flags := payload[off+4]
-		if flags&^IndexCreateFlagRescope != 0 {
+		if flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder|IndexCreateFlagKeyOrderRecord) != 0 {
 			return "", "", IndexCreateOptions{}, &InvalidCommandError{Reason: "index create: unknown flags"}
 		}
 		opts.Rescope = flags&IndexCreateFlagRescope != 0
+		opts.KeyOrder = flags&IndexCreateFlagKeyOrder != 0
+		opts.KeyOrderRecord = flags&IndexCreateFlagKeyOrderRecord != 0
 	}
 	return name, fieldName, opts, nil
 }
@@ -1852,6 +2079,12 @@ type DecodedOp struct {
 	Value    []byte
 	RangeEnd []byte
 	LeaseID  int64
+	// Flags are the op's flags (OpFlagPrevKV) in an extended transaction
+	// (CmdFlagTxnExtended), 0 otherwise.
+	Flags byte
+	// Txn is the nested transaction of an OpMVCCTxn in an extended
+	// transaction, nil otherwise.
+	Txn *DecodedTransaction
 }
 
 // DecodeOp decodes a single operation from its binary representation.
@@ -1924,6 +2157,11 @@ type DecodedCompare struct {
 	Version        int64
 	CreateRevision int64
 	ModRevision    int64
+	// RangeEnd and Lease are an extended transaction's compare extension
+	// (EncodeCompareExt): the end of the compared range, nil for one key,
+	// and the operand of a CompareTargetLease compare.
+	RangeEnd []byte
+	Lease    int64
 }
 
 // DecodeCompare decodes a single compare from its binary representation.
@@ -2053,6 +2291,14 @@ func preallocSize(count int) int {
 
 // DecodeTransaction decodes a full transaction payload.
 func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
+	return decodeTransaction(payload, 0, 0)
+}
+
+// decodeTransaction decodes a transaction payload. At depth 0 it is an
+// entry's payload, ending in the entry's flag trailer; deeper, it is a nested
+// transaction's (EncodeNestedTxn), which carries no trailer and is applied
+// under inherited, its entry's flags.
+func decodeTransaction(payload []byte, inherited byte, depth int) (DecodedTransaction, error) {
 	off := 0
 
 	if off+frameSize > len(payload) {
@@ -2066,6 +2312,7 @@ func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
 	off += frameSize
 
 	compares := make([]DecodedCompare, 0, preallocSize(compareCount))
+	compareRests := make([][]byte, 0, preallocSize(compareCount))
 	for i := 0; i < compareCount; i++ {
 		if off+frameSize > len(payload) {
 			return DecodedTransaction{}, &InvalidCommandError{Reason: "txn: truncated compare length"}
@@ -2076,66 +2323,83 @@ func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
 		if lerr != nil {
 			return DecodedTransaction{}, lerr
 		}
-		c, _, err := DecodeCompare(payload[off : off+cLen])
+		frame := payload[off : off+cLen]
+		c, used, err := DecodeCompare(frame)
 		if err != nil {
 			return DecodedTransaction{}, err
 		}
 		compares = append(compares, c)
+		compareRests = append(compareRests, frame[used:])
 		off += cLen
 	}
 
-	decodeOps := func(label string) ([]DecodedOp, error) {
+	decodeOps := func(label string) ([]DecodedOp, [][]byte, error) {
 		if off+frameSize > len(payload) {
-			return nil, &InvalidCommandError{Reason: "txn: missing " + label + " count"}
+			return nil, nil, &InvalidCommandError{Reason: "txn: missing " + label + " count"}
 		}
 		count, cerr := decodeCount(binary.LittleEndian.Uint32(payload[off:]),
 			len(payload)-off-frameSize, "txn: "+label)
 		if cerr != nil {
-			return nil, cerr
+			return nil, nil, cerr
 		}
 		off += frameSize
 		ops := make([]DecodedOp, 0, preallocSize(count))
+		rests := make([][]byte, 0, preallocSize(count))
 		for i := 0; i < count; i++ {
 			if off+frameSize > len(payload) {
-				return nil, &InvalidCommandError{Reason: "txn: truncated " + label + " op length"}
+				return nil, nil, &InvalidCommandError{Reason: "txn: truncated " + label + " op length"}
 			}
 			rawLen := binary.LittleEndian.Uint32(payload[off:])
 			off += frameSize
 			oLen, lerr := decodeLen(rawLen, len(payload)-off, "txn: "+label+" op exceeds payload")
 			if lerr != nil {
-				return nil, lerr
+				return nil, nil, lerr
 			}
-			op, _, err := DecodeOp(payload[off : off+oLen])
+			frame := payload[off : off+oLen]
+			op, used, err := DecodeOp(frame)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			ops = append(ops, op)
+			rests = append(rests, frame[used:])
 			off += oLen
 		}
-		return ops, nil
+		return ops, rests, nil
 	}
 
-	successOps, err := decodeOps("success")
+	successOps, successRests, err := decodeOps("success")
 	if err != nil {
 		return DecodedTransaction{}, err
 	}
 
-	failureOps, err := decodeOps("failure")
+	failureOps, failureRests, err := decodeOps("failure")
 	if err != nil {
 		return DecodedTransaction{}, err
 	}
 
-	flags, err := decodeFlagTrailer(payload[off:], "txn")
-	if err != nil {
-		return DecodedTransaction{}, err
+	flags := inherited
+	if depth == 0 {
+		if flags, err = decodeFlagTrailer(payload[off:], "txn"); err != nil {
+			return DecodedTransaction{}, err
+		}
+	} else if off != len(payload) {
+		return DecodedTransaction{}, &InvalidCommandError{Reason: "txn: trailing bytes after nested transaction"}
 	}
 
-	return DecodedTransaction{
+	dt := DecodedTransaction{
 		Compares:   compares,
 		SuccessOps: successOps,
 		FailureOps: failureOps,
 		Flags:      flags,
-	}, nil
+	}
+	// Only an extended transaction reads the frames' extensions; any other
+	// ignores what follows a frame's fields, as it always has.
+	if flags&CmdFlagTxnExtended != 0 {
+		if err := applyTxnExt(&dt, compareRests, successRests, failureRests, depth); err != nil {
+			return DecodedTransaction{}, err
+		}
+	}
+	return dt, nil
 }
 
 // decodeFlagTrailer reads the optional one-byte flag trailer after a

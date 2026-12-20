@@ -15,17 +15,30 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // standaloneStartFlags is fullStartFlags in standalone mode: the raft-free
@@ -39,6 +52,27 @@ func standaloneStartFlags(dir string, p daemonPorts, backend string) *startFlags
 		f.databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: backend}}
 	}
 	return f
+}
+
+// TestRunStart_Standalone_RefusesAMalformedPeer: a standalone start that
+// supplies a static peer list is validated before anything is written, so a
+// malformed peer is a *cluster.PeerParseError on a fresh data directory, and
+// the enrollment resolver never persists a role or starts an advertiser.
+func TestRunStart_Standalone_RefusesAMalformedPeer(t *testing.T) {
+	dir := t.TempDir()
+	f := standaloneStartFlags(dir, daemonPorts{}, "")
+	f.peers = []string{"not-a-peer"}
+	var pe *cluster.PeerParseError
+	if err := runStart(f); !errors.As(err, &pe) {
+		t.Fatalf("runStart = %v; want a *cluster.PeerParseError", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("a refused start wrote %d entries into the data directory (first %q)", len(entries), entries[0].Name())
+	}
 }
 
 // TestRunStart_Standalone_ServesThenShutsDown boots the standalone data
@@ -213,6 +247,105 @@ func TestRunStart_Standalone_StoreFollowsStorageBackend(t *testing.T) {
 	}
 }
 
+// TestRunStart_Standalone_WriteSurvivesRestart: a value written through the
+// daemon's REST API is read back after a restart on the same data
+// directory, with storage.backend "file" and a memory databases[] entry:
+// the node store follows storage.backend, so the write lands in the durable
+// file store, not in memory.
+// daemonCAClient is an HTTPS client that trusts only the CA a daemon booted on
+// dataDir wrote there (ca.pem), so the test verifies the daemon's certificate
+// rather than skipping verification.
+func daemonCAClient(dataDir string) (*http.Client, error) {
+	pool, err := loadCACertPool(filepath.Join(dataDir, "ca.pem"))
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		},
+	}, nil
+}
+
+func TestRunStart_Standalone_WriteSurvivesRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	var client *http.Client
+	boot := func() (string, <-chan error) {
+		var base string
+		client = nil
+		done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+			f := &startFlags{
+				mode:          "standalone",
+				dataDir:       dataDir,
+				adminPort:     p.admin,
+				authEnabled:   false,
+				enableREST:    true,
+				storageConfig: qrdbconfig.StorageConfig{Backend: string(database.BackendFile)},
+				databases:     []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}},
+				host:          testBindHost,
+			}
+			base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
+			return runStartLaunch(t, f, func() bool {
+				if client == nil {
+					c, err := daemonCAClient(dataDir)
+					if err != nil {
+						return false // the daemon has not written its CA yet
+					}
+					client = c
+				}
+				resp, err := client.Get(base + "/health")
+				if err != nil {
+					return false
+				}
+				defer func() { _ = resp.Body.Close() }()
+				return resp.StatusCode == http.StatusOK
+			})
+		})
+		return base, done
+	}
+	stop := func(done <-chan error) {
+		t.Helper()
+		if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+			t.Fatalf("runStart returned an error after a clean shutdown: %v", err)
+		}
+		resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+	}
+
+	base, done := boot()
+	req, err := http.NewRequest(http.MethodPut, base+"/kv/restart-key", strings.NewReader("restart-value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("PUT /kv/restart-key = %d, want 2xx", resp.StatusCode)
+	}
+	stop(done)
+	if held := nodeStoreRootsHeld(t, dataDir); len(held) != 1 || !held["file"] {
+		t.Fatalf("node store roots held = %v, want only file", held)
+	}
+
+	base, done = boot()
+	defer stop(done)
+	resp, err = client.Get(base + "/kv/restart-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "restart-value") {
+		t.Fatalf("GET /kv/restart-key after restart = %d %q, want 200 with restart-value", resp.StatusCode, body)
+	}
+}
+
 // TestRunStart_Standalone_RefusesOtherBackendStore proves S1 on the
 // daemon: a data directory holding one backend's node store is refused
 // for every other storage.backend with *StoreBackendMismatchError before
@@ -259,6 +392,57 @@ func TestRunStart_Standalone_RefusesOtherBackendStore(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState: a
+// sealed (operator-unseal) standalone daemon on a data directory that holds
+// another backend's node store and no run-mode marker refuses at once, before
+// it claims the run mode, resolves TLS, opens the audit trail or serves the
+// sealed window, so it neither waits for an operator nor leaves files behind.
+func TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState(t *testing.T) {
+	p, err := drawDaemonPorts()
+	if err != nil {
+		t.Fatalf("draw ports: %v", err)
+	}
+	f := standaloneStartFlags(t.TempDir(), p, string(database.BackendFile))
+	f.sealConfig = qrdbconfig.SealConfig{Enabled: true, RootKeyPath: "__sys:seal/root_key"}
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, f.dataDir, nil, qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("NewLocalStorage(pebble): %v", err)
+	}
+	if err := stg.Set([]byte("s1-key"), []byte("s1-value")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := stg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	before, err := os.ReadDir(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = runStartUntilExit(t, f)
+	var mm *StoreBackendMismatchError
+	if !errors.As(err, &mm) {
+		t.Fatalf("runStart = %v (%T), want *StoreBackendMismatchError", err, err)
+	}
+	if mm.Found != database.BackendPebble || mm.Configured != database.BackendFile {
+		t.Fatalf("mismatch = %+v, want {Found:pebble Configured:file}", mm)
+	}
+	after, err := os.ReadDir(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(es []os.DirEntry) []string {
+		out := make([]string, 0, len(es))
+		for _, e := range es {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	if got, want := names(after), names(before); !slices.Equal(got, want) {
+		t.Fatalf("data directory after the refusal = %v, want it unchanged %v", got, want)
 	}
 }
 
@@ -340,5 +524,112 @@ func TestRunStart_FailsBeforeServing(t *testing.T) {
 			tt.setup(t, f)
 			tt.check(t, runStartUntilExit(t, f))
 		})
+	}
+}
+
+// fipsStart runs the start as a FIPS 140-3 node, with the floor wait
+// shortened to wait.
+func fipsStart(t *testing.T, wait time.Duration) {
+	t.Helper()
+	oldFIPS, oldWait := fipsEnabled, preBootWait
+	fipsEnabled = func() bool { return true }
+	preBootWait = wait
+	t.Cleanup(func() { fipsEnabled, preBootWait = oldFIPS, oldWait })
+}
+
+// preBootNode captures the node's services when the start order passes,
+// with the cluster floor read at that moment.
+type preBootNode struct {
+	node  atomic.Pointer[lifecycle.Node]
+	floor atomic.Value // tenant.ClusterIsolationPolicy, or error
+}
+
+func capturePreBootNode(t *testing.T) *preBootNode {
+	t.Helper()
+	captured := &preBootNode{}
+	old := preBootOrderDone
+	preBootOrderDone = func(n *lifecycle.Node) {
+		captured.node.Store(n)
+		reader, ok := n.Tenant.(tenant.ClusterIsolationPolicyReader)
+		if !ok {
+			captured.floor.Store(fmt.Errorf("tenant service %T reads no floor", n.Tenant))
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		floor, err := reader.ClusterIsolationPolicy(ctx)
+		if err != nil {
+			captured.floor.Store(err)
+			return
+		}
+		captured.floor.Store(floor)
+	}
+	t.Cleanup(func() { preBootOrderDone = old })
+	return captured
+}
+
+func TestRunStart_Standalone_FIPSFloorStrictBeforeServing(t *testing.T) {
+	fipsStart(t, 10*time.Second)
+	captured := capturePreBootNode(t)
+	serving := servingHook(t)
+	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+		return runStartLaunch(t, standaloneStartFlags(t.TempDir(), p, string(database.BackendFile)), hookFired(serving))
+	})
+	defer func() {
+		if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+			t.Errorf("runStart returned an error after a clean shutdown: %v", err)
+		}
+		resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+	}()
+
+	// The floor read when the start order passed -- before any listener
+	// was bound -- is strict.
+	if got := captured.floor.Load(); got != tenant.ClusterIsolationPolicyStrict {
+		t.Fatalf("cluster floor before serving = %v, want strict", got)
+	}
+}
+
+func TestRunStart_Standalone_FIPSFloorUnconfirmedRefusesToStart(t *testing.T) {
+	dataDir := t.TempDir()
+
+	// A first, non-FIPS start leaves a stored floor no transition leads
+	// away from, as a damaged or foreign store would: every write of the
+	// floor is then refused, below BuildServices, in the real store.
+	captured := capturePreBootNode(t)
+	serving := servingHook(t)
+	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+		return runStartLaunch(t, standaloneStartFlags(dataDir, p, string(database.BackendFile)), hookFired(serving))
+	})
+	node := captured.node.Load()
+	if node == nil {
+		t.Fatal("the start order did not pass on the first start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := node.KV.Put(ctx, "__sys:cluster/isolation_policy", []byte("bogus")); err != nil {
+		t.Fatalf("plant the stored floor: %v", err)
+	}
+	if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+		t.Fatalf("runStart returned an error after a clean shutdown: %v", err)
+	}
+	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+
+	// The FIPS start cannot confirm the strict floor and refuses to serve.
+	fipsStart(t, time.Second)
+	p, err := drawDaemonPorts()
+	if err != nil {
+		t.Fatalf("draw ports: %v", err)
+	}
+	start := time.Now()
+	err = runStartUntilExit(t, standaloneStartFlags(dataDir, p, string(database.BackendFile)))
+	var unconfirmed *lifecycle.IsolationFloorUnconfirmedError
+	if !errors.As(err, &unconfirmed) {
+		t.Fatalf("runStart = %v (%T), want *lifecycle.IsolationFloorUnconfirmedError", err, err)
+	}
+	if unconfirmed.Want != "strict" || unconfirmed.Current != "bogus" {
+		t.Fatalf("unconfirmed floor = want %q stored %q, want strict over bogus", unconfirmed.Want, unconfirmed.Current)
+	}
+	if took := time.Since(start); took > 2*time.Minute {
+		t.Fatalf("the refused start took %v; the floor wait was not bounded", took)
 	}
 }

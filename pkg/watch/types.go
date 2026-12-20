@@ -14,7 +14,20 @@
 
 package watch
 
-import "github.com/jeremyhahn/go-qrdb/pkg/kv"
+import (
+	"github.com/jeremyhahn/go-qrdb/internal/watchrev"
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+)
+
+// init hands the revision-stream option to the etcd listener through
+// internal/watchrev, so it is no part of this package's public surface.
+func init() {
+	watchrev.Stream = WatchOption(func(o *WatchOptions) { o.revisionStream = true })
+	watchrev.Asked = func(opts any) bool {
+		o, ok := opts.(WatchOptions)
+		return ok && o.revisionStream
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Event types
@@ -107,6 +120,11 @@ type WatchResponse struct {
 	// absence during a bounded collection window is itself the truncation
 	// signal a caller acts on.
 	Progress bool
+
+	// Fragment is true on every response of a split revision but the last
+	// (WithFragment): the consumer joins the events of consecutive Fragment
+	// responses with the next response that is not one.
+	Fragment bool
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +189,63 @@ type Watcher interface {
 	Err() error
 }
 
+// ProgressRequester is a Watcher that answers a progress request: it queues
+// a response with Progress set and no events behind every event it has
+// already been handed, whose Revision runs ahead of none it has yet to
+// deliver. A hub's watchers are ProgressRequesters, and a wrapping watcher
+// forwards the request to the watcher it wraps.
+type ProgressRequester interface {
+	RequestProgress()
+}
+
+// RequestProgress asks w for a progress response and reports whether w
+// answers one (it is a ProgressRequester).
+func RequestProgress(w Watcher) bool {
+	p, ok := w.(ProgressRequester)
+	if ok {
+		p.RequestProgress()
+	}
+	return ok
+}
+
+// ProgressAnswerer is a Watcher that says whether it answers a progress
+// request. A wrapping watcher is one: it is a ProgressRequester whatever it
+// wraps, and answers only when the watcher it wraps does.
+type ProgressAnswerer interface {
+	AnswersProgress() bool
+}
+
+// AnswersProgress reports whether w answers a progress request: what a
+// ProgressAnswerer says, else whether w is a ProgressRequester.
+func AnswersProgress(w Watcher) bool {
+	if a, ok := w.(ProgressAnswerer); ok {
+		return a.AnswersProgress()
+	}
+	_, ok := w.(ProgressRequester)
+	return ok
+}
+
+// CreatedRevisionReporter is a Watcher that knows the revision it was
+// created at: the hub's notified revision when it registered, so every change
+// at or below it reached the watchers before this one existed and every later
+// change reaches it. A hub's watchers report it, and a wrapping watcher
+// forwards the question to the watcher it wraps.
+type CreatedRevisionReporter interface {
+	// CreatedRevision returns the revision and whether it is known: a
+	// wrapper whose inner watcher cannot say reports false, never zero.
+	CreatedRevision() (int64, bool)
+}
+
+// CreatedRevision returns the revision w was created at and reports whether
+// w knows it (it is a CreatedRevisionReporter).
+func CreatedRevision(w Watcher) (int64, bool) {
+	r, ok := w.(CreatedRevisionReporter)
+	if !ok {
+		return 0, false
+	}
+	return r.CreatedRevision()
+}
+
 // ---------------------------------------------------------------------------
 // Watch options
 // ---------------------------------------------------------------------------
@@ -181,6 +256,22 @@ type WatchOptions struct {
 	PrevKV         bool
 	ProgressNotify bool
 	Filters        []WatchFilter
+
+	// RangeStart and RangeEnd narrow a prefix watch to a key range (see
+	// WithRange). Both are relative to the watch's prefix. HasRange marks
+	// the option as given, since an empty RangeStart is a valid range start.
+	RangeStart []byte
+	RangeEnd   []byte
+	HasRange   bool
+
+	// FragmentBytes, when positive, splits a multi-event response whose
+	// encoded size exceeds it into several responses (see WithFragment).
+	FragmentBytes int
+
+	// revisionStream makes the watch a revision stream (watchrev.Stream):
+	// each revision's live events travel in one response, and a snapshot
+	// recovery cancels the watch. Only qrdb's own listeners set it.
+	revisionStream bool
 }
 
 // WatchOption configures a watch request.
@@ -215,6 +306,32 @@ func WithProgressNotify() WatchOption {
 func WithFilters(filters ...WatchFilter) WatchOption {
 	return func(o *WatchOptions) {
 		o.Filters = append(o.Filters, filters...)
+	}
+}
+
+// WithRange narrows a prefix watch (WatchPrefix) to the keys k with
+// prefix+start <= k < prefix+end. start and end are relative to the watch's
+// prefix, so a wrapper that rewrites the prefix (a database namespace) keeps
+// the range, and every key the range covers stays under the prefix, so a
+// wrapper confining a prefix watch confines the range too. An empty end
+// means up to the end of the prefix. Watch (a single key) ignores it.
+func WithRange(start, end []byte) WatchOption {
+	return func(o *WatchOptions) {
+		o.RangeStart = append([]byte(nil), start...)
+		o.RangeEnd = append([]byte(nil), end...)
+		o.HasRange = true
+	}
+}
+
+// WithFragment splits a response carrying several events (a replayed
+// revision) whose events exceed maxBytes into consecutive responses, each
+// marked Fragment except the last; a single event is never split. The size
+// is what the response encodes to as an etcd watch response: every field of
+// each event (type, keys, values, revisions, version, lease, framing) and a
+// fixed bound for the header and flags.
+func WithFragment(maxBytes int) WatchOption {
+	return func(o *WatchOptions) {
+		o.FragmentBytes = maxBytes
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
@@ -123,6 +124,35 @@ func TestBindServerSockets_DisabledProtocolsBindNothing(t *testing.T) {
 	defer closeServerSockets(opts)
 	if got := len(server.PreboundSockets(opts...)); got != 1 {
 		t.Fatalf("bound %d sockets with only gRPC enabled, want 1", got)
+	}
+}
+
+// TestBindServerSockets_HTTP3OffBindsRESTTCPOnly pins that the start path
+// honours --enable-http3=false in both modes: the config buildServerConfig
+// makes from the flags binds the REST port on TCP alone, and the port's UDP
+// twin stays free, so the server neither serves nor advertises HTTP/3.
+func TestBindServerSockets_HTTP3OffBindsRESTTCPOnly(t *testing.T) {
+	for _, mode := range []string{capabilities.ModeRaft, capabilities.ModeStandalone} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, err := buildServerConfig(&startFlags{mode: mode, host: testBindHost, enableREST: true, disableHTTP3: true})
+			if err != nil {
+				t.Fatalf("buildServerConfig: %v", err)
+			}
+			if cfg.Protocols.HTTP3Enabled() {
+				t.Fatal("--enable-http3=false must reach the server config")
+			}
+			opts, err := bindServerSockets(cfg)
+			if err != nil {
+				t.Fatalf("bindServerSockets: %v", err)
+			}
+			addrs := boundAddrs(t, opts)
+			defer closeServerSockets(opts)
+
+			if len(addrs) != 1 || addrs[0].Network() != netport.NetworkTCP {
+				t.Fatalf("bound %v with HTTP/3 off, want the REST TCP listener alone", addrs)
+			}
+			requireBindable(t, netport.NetworkUDP, addrs[0].String())
+		})
 	}
 }
 

@@ -5,8 +5,10 @@ import (
 	"strings"
 )
 
-// Status is a tenant's operational status. A tenant is created
-// StatusActive; a system administrator may suspend or disable it and
+// Status is a tenant's operational status. A tenant with a first-admin
+// binder is created StatusProvisioning and moves to StatusActive when the
+// binder succeeds; the exempt system tenant is created StatusActive. A
+// system administrator may suspend or disable it and
 // reactivate it again. Only StatusActive reads as active: an empty or
 // unknown value — including a record written before the field existed —
 // fails closed.
@@ -23,6 +25,15 @@ const (
 	// StatusDisabled is a tenant taken out of service until a system
 	// administrator reactivates it.
 	StatusDisabled Status = "disabled"
+
+	// StatusProvisioning is a tenant whose record has committed but whose
+	// first Admin principal is not bound yet (ruling 1876, item 436, Q3 b).
+	// It is not active, so auth refuses every principal of it. Only
+	// CreateTenant leaves it, by activating the record once the binder
+	// succeeds or undoing the create when it fails; a record left in it by
+	// a create that never finished is undone by ReconcileProvisioning. No
+	// status change sets it or leaves it.
+	StatusProvisioning Status = "provisioning"
 )
 
 // statusTransitions is the authoritative transition table: for each status,
@@ -40,6 +51,9 @@ var statusTransitions = map[Status]map[Status]struct{}{
 	StatusDisabled: {
 		StatusActive: {},
 	},
+	// A provisioning tenant moves to no status by hand: CreateTenant alone
+	// activates it (activateProvisioned) or undoes it.
+	StatusProvisioning: {},
 }
 
 // Valid reports whether s is a known status.
@@ -57,10 +71,15 @@ func (s Status) IsActive() bool {
 // CanTransitionTo reports whether a tenant in status s may move to next.
 // Staying in the same known status is always allowed. A record with an empty
 // or unknown status may move only to a known status, so a system
-// administrator can repair it.
+// administrator can repair it. No status moves to StatusProvisioning, and
+// StatusProvisioning moves to no other status: only CreateTenant enters and
+// leaves it.
 func (s Status) CanTransitionTo(next Status) bool {
 	if !next.Valid() {
 		return false
+	}
+	if next == StatusProvisioning {
+		return s == next
 	}
 	if !s.Valid() || s == next {
 		return true
@@ -74,7 +93,7 @@ func (s Status) String() string { return string(s) }
 
 // knownStatuses lists every status in a stable order, for error messages.
 func knownStatuses() []Status {
-	return []Status{StatusActive, StatusSuspended, StatusDisabled}
+	return []Status{StatusActive, StatusSuspended, StatusDisabled, StatusProvisioning}
 }
 
 // applyStatus moves info to the status patch sets, if any. An absent status

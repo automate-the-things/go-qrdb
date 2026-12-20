@@ -132,6 +132,54 @@ func (c *Chain) AppendToInstance(w vlog.Writer, tenantID string, entries [][]byt
 	return seq, nil
 }
 
+// AppendOnceToInstance appends the event entry encodes to tenantID's audit
+// instance unless the instance already records an event of the same
+// resource and action whose Attributes[attr] equals this one's -- the
+// replicated form of OnceEmitter. The state machine decides it at apply
+// (vlog.Chain.AppendAuditOnce), so two proposals of the same keyed event
+// -- an expired claim holder's and its takeover's -- apply once.
+func (c *Chain) AppendOnceToInstance(r storage.Reader, w vlog.Writer, tenantID, attr string, entry []byte) (seq uint64, appended bool, err error) {
+	if err := vlog.ValidateTenantID(tenantID); err != nil {
+		return 0, false, err
+	}
+	var ev AuditEvent
+	if err := json.Unmarshal(entry, &ev); err != nil {
+		return 0, false, &MalformedEventError{Err: err}
+	}
+	if err := validateEvent(tenantID, ev); err != nil {
+		return 0, false, err
+	}
+	value, _ := ev.Attributes[attr].(string)
+	if attr == "" || value == "" {
+		return 0, false, &MissingOnceKeyError{Attr: attr}
+	}
+	return c.log.AppendAuditOnce(r, w, tenantID, OnceKey(ev, attr), linkEvent(ev))
+}
+
+// OnceKey is the once-marker key of ev keyed by Attributes[attr]: its
+// resource, action, attribute name and value, each length-prefixed so no
+// two distinct tuples share a key.
+func OnceKey(ev AuditEvent, attr string) string {
+	value, _ := ev.Attributes[attr].(string)
+	var b strings.Builder
+	for _, part := range []string{ev.Resource, ev.Action, attr, value} {
+		b.WriteString(strconv.Itoa(len(part)))
+		b.WriteByte(':')
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
+// MissingOnceKeyError refuses an append-once whose event carries no
+// non-empty string under its key attribute.
+type MissingOnceKeyError struct {
+	Attr string
+}
+
+func (e *MissingOnceKeyError) Error() string {
+	return "audit append once: event has no value for key attribute " + strconv.Quote(e.Attr)
+}
+
 // validateEvent checks ev can be appended to tenantID's chain.
 func validateEvent(tenantID string, ev AuditEvent) error {
 	if err := vlog.ValidateTenantID(tenantID); err != nil {
@@ -203,8 +251,14 @@ func (c *Chain) Query(r storage.Reader, tenantID string, f Filter) (*Page, error
 	events := make([]AuditEvent, 0, limit)
 	var next string
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		// A seal during the copy leaves Value nil with the seal on Error:
+		// that is a retryable read failure, not a corrupt record.
+		val := it.Value()
+		if err := it.Error(); err != nil {
+			return nil, &vlog.TableReadError{Err: err}
+		}
 		var ev AuditEvent
-		if err := json.Unmarshal(it.Value(), &ev); err != nil {
+		if err := json.Unmarshal(val, &ev); err != nil {
 			return nil, &vlog.CorruptTableError{Key: string(it.Key()), Reason: "malformed event record"}
 		}
 		// The existing file-sink matchesFilter(ev, f) already implements the
@@ -218,7 +272,11 @@ func (c *Chain) Query(r storage.Reader, tenantID string, f Filter) (*Page, error
 			continue
 		}
 		if len(events) == limit {
-			seq, seqOK := vlog.EventSeq(it.Key(), tenantID)
+			key := it.Key()
+			if err := it.Error(); err != nil {
+				return nil, &vlog.TableReadError{Err: err}
+			}
+			seq, seqOK := vlog.EventSeq(key, tenantID)
 			if !seqOK {
 				return nil, &vlog.CorruptTableError{Key: string(it.Key()), Reason: "malformed event key"}
 			}
@@ -299,9 +357,15 @@ func (c *Chain) Verify(r storage.Reader, tenantID string) (*ChainContinuityRepor
 	seen := uint64(0)
 	expectedSeq := head.lo
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
-		seq, seqOK := vlog.EventSeq(it.Key(), tenantID)
+		// A seal during a copy leaves Key or Value nil with the seal on
+		// Error: that is a retryable read failure, not a corrupt table.
+		key := it.Key()
+		if err := it.Error(); err != nil {
+			return nil, &vlog.TableReadError{Err: err}
+		}
+		seq, seqOK := vlog.EventSeq(key, tenantID)
 		if !seqOK {
-			return nil, &vlog.CorruptTableError{Key: string(it.Key()), Reason: "malformed event key"}
+			return nil, &vlog.CorruptTableError{Key: string(key), Reason: "malformed event key"}
 		}
 		if seq != expectedSeq {
 			return &ChainContinuityReport{
@@ -315,9 +379,12 @@ func (c *Chain) Verify(r storage.Reader, tenantID string) (*ChainContinuityRepor
 		}
 
 		body := it.Value()
+		if err := it.Error(); err != nil {
+			return nil, &vlog.TableReadError{Err: err}
+		}
 		var ev AuditEvent
 		if err := json.Unmarshal(body, &ev); err != nil {
-			return nil, &vlog.CorruptTableError{Key: string(it.Key()), Reason: "malformed event record"}
+			return nil, &vlog.CorruptTableError{Key: string(key), Reason: "malformed event record"}
 		}
 
 		if seq == head.lo {

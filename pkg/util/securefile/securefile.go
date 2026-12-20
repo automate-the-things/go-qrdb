@@ -138,16 +138,10 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 // loss. A directory that already existed is left as it is.
 func MkdirAll(dir string, perm os.FileMode) error {
 	var created []string
-	for d := filepath.Clean(dir); ; {
-		if _, err := os.Lstat(d); !errors.Is(err, os.ErrNotExist) {
-			break
-		}
+	// Walk up while the name is missing; d == prev stops at the root, whose
+	// parent is itself.
+	for d, prev := filepath.Clean(dir), ""; d != prev && missing(d); d, prev = filepath.Dir(d), d {
 		created = append(created, d)
-		parent := filepath.Dir(d)
-		if parent == d {
-			break
-		}
-		d = parent
 	}
 	if err := os.MkdirAll(dir, perm); err != nil {
 		return err
@@ -158,6 +152,12 @@ func MkdirAll(dir string, perm os.FileMode) error {
 		}
 	}
 	return nil
+}
+
+// missing reports whether nothing, not even a dangling symlink, occupies p.
+func missing(p string) bool {
+	_, err := os.Lstat(p)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // CreateExclusive writes data to path, refusing to create it if anything --

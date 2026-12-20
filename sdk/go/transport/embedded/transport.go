@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
@@ -109,10 +110,13 @@ type Transport struct {
 	certProv    cert.CertProvider
 	certEnroll  service.CertEnrollmentServicer
 	invitations service.InvitationServicer
-	onboarding  service.TenantOnboardingServicer
-	dbSvc       service.DatabaseServicer
-	barrierSvc  service.BarrierServicer
-	pinBackend  pin.PINBackend
+	// registration is the public Register verb and the node default
+	// registration mode; nil reports invite_only.
+	registration service.RegistrationServicer
+	onboarding   service.TenantOnboardingServicer
+	dbSvc        service.DatabaseServicer
+	barrierSvc   service.BarrierServicer
+	pinBackend   pin.PINBackend
 
 	// holderActLimiter throttles a share holder's claim begin and complete
 	// made with no identity on the context; see WithHolderActLimiter.
@@ -385,6 +389,14 @@ func WithInvitations(svc service.InvitationServicer) Option {
 	}
 }
 
+// WithRegistration installs the account registration service: the public
+// Register verb and the node default GetTenantRegistrationMode reports.
+func WithRegistration(svc service.RegistrationServicer) Option {
+	return func(t *Transport) {
+		t.registration = svc
+	}
+}
+
 // WithTenantOnboarding sets the tenant-create service
 // (lifecycle.Node.TenantOnboarding).
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) Option {
@@ -458,6 +470,16 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 	t.mvccSvc = service.NewHardConfinedMVCC(t.mvccSvc)
 	t.txSvc = service.NewHardConfinedTransaction(t.txSvc)
 	t.batchSvc = service.NewHardConfinedBatch(t.batchSvc)
+	// The default database's KV and batch services are not the server
+	// registry's, which the network transports reach through
+	// withSQLiteKeyGuard, so they refuse SQLite keys here: only the gated
+	// transaction service and the prefix move write a SQLite database.
+	// The MVCC service gets the same write guards, and its restore rewrites
+	// each SQLite database whole, under the database's writer lock.
+	t.kvSvc = sqlitevfs.GuardKV(t.kvSvc)
+	t.batchSvc = sqlitevfs.GuardBatch(t.batchSvc)
+	t.mvccSvc = sqlitevfs.GuardMVCC(t.mvccSvc, t.txSvc, t.sqliteRestoreLocks)
+	t.txSvc = sqlitevfs.GuardTxn(t.txSvc)
 	t.watchSvc = service.NewHardConfinedWatch(t.watchSvc)
 	if t.countWatch {
 		t.watchSvc = service.NewCountedWatch(t.watchSvc)
@@ -470,6 +492,15 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 		t.scopeDataPlane(t, transport.DefaultDatabaseScope)
 	}
 	return t, nil
+}
+
+// sqliteRestoreLocks is the lock service a restore of a SQLite database
+// takes the database's writer lock through.
+func (t *Transport) sqliteRestoreLocks() (sqlitevfs.LockServiceLocker, error) {
+	if t.lockSvc == nil {
+		return nil, &NilServiceError{Service: "LockServicer"}
+	}
+	return t.lockSvc, nil
 }
 
 // admitWatch wraps svc so every event it delivers is re-admitted through
@@ -574,6 +605,7 @@ var requestHandlers = map[string]requestHandler{
 	"Compact":                            handleCompact,
 	"CurrentRevision":                    handleCurrentRevision,
 	"RestoreToRevision":                  handleRestoreToRevision,
+	"MovePrefix":                         handleMovePrefix,
 	"ExecuteTransaction":                 handleExecuteTransaction,
 	"ExecuteBatch":                       handleExecuteBatch,
 	"Watch":                              handleWatch,
@@ -649,6 +681,11 @@ var requestHandlers = map[string]requestHandler{
 	"CredentialResolveMigrationConflict": handleCredentialResolveMigrationConflict,
 	"CredentialListVersions":             handleCredentialListVersions,
 	"CredentialGCExpired":                handleCredentialGCExpired,
+	"CredentialSoftDelete":               handleCredentialSoftDelete,
+	"CredentialUndelete":                 handleCredentialUndelete,
+	"CredentialDestroyVersions":          handleCredentialDestroyVersions,
+	"CredentialSetMetadata":              handleCredentialSetMetadata,
+	"CredentialDescribe":                 handleCredentialDescribe,
 	"IndexCreate":                        handleIndexCreate,
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,
@@ -1277,8 +1314,10 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  caps.PostgreSQL,
 		Etcd:        caps.Etcd,
 		FTS:         caps.FTS,
+		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	}, nil
 }
 
@@ -1594,6 +1633,15 @@ func (t *Transport) RestoreToRevision(ctx context.Context, req *transport.Restor
 // TransactionClient implementation
 // ---------------------------------------------------------------------------
 
+var _ transport.TransactionServiceReporter = (*Transport)(nil)
+
+// HasTransactionService reports whether the transport was built with a
+// transaction service (WithTransactionService). Without one,
+// ExecuteTransaction refuses every transaction with a NilServiceError.
+func (t *Transport) HasTransactionService() bool {
+	return t.txSvc != nil
+}
+
 // ExecuteTransaction atomically evaluates compares and executes the
 // corresponding operation set through the embedded transaction service.
 // Optional WriteOption controls the durability guarantee.
@@ -1767,6 +1815,7 @@ func (t *Transport) ImportCommit(ctx context.Context, sessionID string) (*transp
 		return nil, &NilServiceError{Service: "BatchServicer"}
 	}
 
+	// t.batchSvc is sqlitevfs.GuardBatch's: it refuses imported SQLite rows.
 	result, err := t.batchSvc.ImportCommit(ctx, sessionID)
 	if err != nil {
 		return nil, translateError(err)

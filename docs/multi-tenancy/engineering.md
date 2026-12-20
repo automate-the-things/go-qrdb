@@ -525,7 +525,13 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 `TenantService.DeleteTenant` and `kvTenantService.DeleteTenant` run the same
 steps in the same order, because keyspace isolation is not a property of
 encryption: a node with the seal subsystem off still has prefix tenants, and
-they are exactly the tenants whose data stayed readable after a delete.
+they are exactly the tenants whose data stayed readable after a delete. Such a
+node reads, deletes and updates them (except an isolation change to
+`barrier`, which it refuses with 422), but creates none over REST or gRPC: a
+create binds its first admin or creates nothing (row tenant-first-admin), and
+binding one needs the tenant onboarding a node without a cluster CA lacks, so
+the transport answers 501. Its tenants come from a node that had onboarding,
+or from a `pkg/tenant` caller that passes a first admin.
 
 ```
 refuse a RESERVED id
@@ -537,8 +543,57 @@ refuse a RESERVED id
   -> retire the home group, close the runtimes      (seal-enabled only)
   -> destroy the barrier and its durable records   (seal-enabled only)
   -> reclaim the keyspace, the tenant DEK keyring included
+  -> release the tenant's identity-index claims     (its users, roles and groups)
   -> mark the teardown complete                     (an undo acknowledgement waits on it)
+  -> audit tenant_deleted                           (system trail, once per deletion_id; tenant_id, deletion_id, actor_tenant, users_removed, roles_removed or identities_not_counted)
 ```
+
+The tenant's users and roles are removed by the delete itself; no caller lists
+and deletes them first. Their records and their name and email indexes are
+under `<tenant>/`, which the keyspace reclaim covers. The identity index that
+routes a by-id read (`system/__sys:identity_idx/tenant/{kind}/{id}`) is in the
+system tenant's namespace, so the reclaim never reaches it:
+`IdentityReleaser.ReleaseTenantIdentities` deletes each claim the tenant holds,
+each guarded on the token it read, so a claim another tenant holds is left
+alone. A failed release is a `*TeardownError` wrapping
+`*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
+only once the teardown is complete.
+
+The counts come from the tenant's own store, read before the fence. A tenant
+whose home is sealed or uninitialized on this node (the resolver's
+`ErrTenantSealed`) is not read: the deletion record says the identities were
+not counted (`identities_not_counted: sealed`) instead of carrying counts, and
+the teardown destroys the store unread, with the users and roles it holds. Any
+other failure to resolve or count the store refuses the delete.
+
+The deletion record carries a random deletion id. The fence writes the record
+once: overlapping deletes of one tenant, on one node or several, each stamp
+their own, and a pass that finds a retirement already written keeps it. Every
+pass therefore delivers `tenant_deleted` under the same `deletion_id`. A
+metadata store without put-if-absent and compare-and-swap is refused
+(`ErrTombstoneStoreNotAtomic`) before anything is written.
+
+"Once" is per trail. The teardown auditor delivers to each destination of the
+audit sink on its own (`audit.Destinations` flattens the aggregates), because
+an aggregate's `Emit` fails when any child fails after the others appended and
+its `Query` answers from the first child that holds anything. The deletion
+record keeps a per-trail ledger: a pass appends to a trail only under its
+claim on it, taken by a compare-and-swap of the tombstone, so passes on
+several nodes over one shared store append to each trail once, and a pass that
+finds a live claim leaves the mark to its holder. A failed trail's claim is
+released, and the re-issued delete delivers to that trail alone; the record is
+marked audited only once every trail holds the event. A claim older than its
+lease (two minutes) is taken over by the re-issued delete, which first checks
+the trail for the event. A trail local to a node (its chain file, ring buffer
+and log) is a trail of the node that delivered: another node's local trails do
+not receive the event. The auditor delivers before it marks, so a crash
+between the two re-delivers nothing to a trail the ledger marks delivered and
+loses no event.
+
+A tenant deleted before identity release existed left its identity-index
+claims behind. Issuing its delete again resumes the teardown, which releases
+those claims; its tombstone carries no deletion record, so no
+`tenant_deleted` is recorded for it.
 
 ### Persist the retirement before anything irreversible
 
@@ -579,6 +634,7 @@ a requirement on the seams, not an accident:
 |---|---|
 | `BarrierRegistry.DestroyTenant` | returns `ErrTenantNotFound`, which `DeleteTenant` treats as success |
 | `KeyspaceReclaimer.ReclaimTenantKeyspace` | an already-empty keyspace is success |
+| `IdentityReleaser.ReleaseTenantIdentities` | a claim already gone is success; the count is what this pass removed |
 
 So re-issuing `DeleteTenant` over a partly finished teardown completes it.
 
@@ -661,6 +717,25 @@ the security half — and which the fence commits before any is called.
 | `tenant.KeyspaceReclaimer` | `*service.KeyspaceReclaimService` | `lifecycle.BuildServices` |
 | `tenant.HomeRetirer` | `*service.DatabaseService` (`RetireTenantHome`) | `lifecycle.BuildServices` |
 | `tenant.TenantRuntimeCloser` | `server.NewTenantRuntimeCloser` | `server.WireTenantRuntimeCloser`, through `tenant.ResidueWiring` |
+| `tenant.CredentialRevoker` | the auth wiring's credential revoker (`pkg/auth/wiring/credential_teardown.go`) | `wiring.BuildAuthMiddleware`, through `tenant.CredentialTeardownWiring` |
+
+**The tenant's credentials are revoked at once, and fail closed.** The
+credential revoker runs in `finishTeardown` right after the teardown guard and
+before the keyspace reclaim and the identity release, on both services. It
+drops the tenant's entry from the auth chain's tenant status cache (a
+generation counter voids a status read already in flight) and from the RBAC
+decision cache (`RBACAuthorizer.InvalidateTenant`). The refusal itself does not
+depend on the revoker or on the tenant's users being gone: the tenant gate
+(`checkTenantActive`) reads a tenant with no record but a tombstone
+(`TenantTombstoned`) as `TenantNotActiveError{Status: "deleted"}`, and a
+tombstone read error refuses too. So every credential of the tenant is refused
+on its first use after `DeleteTenant` returns, on every transport and embedded:
+an mTLS certificate already at authentication (its trust domain names a tenant
+that no longer exists, `auth.UnknownTenantError`), and a delegation, an
+embedder's bearer token or API key, an embedded identity or an open SQL
+session's re-admission with `tenant is not active: <id> (status deleted)`
+(`test/integration/tenant_delete_credentials_cli_test.go`). A revoker failure fails the delete with a `TeardownError` wrapping
+`CredentialRevocationError`; re-issuing the delete runs it again.
 
 **Everything that runs under the tenant's barrier stops before the barrier is
 destroyed.** `RetireTenantHome` deletes the home group's placement, so every
@@ -970,7 +1045,7 @@ A tenant's `Status` (`pkg/tenant/status.go`) is enforced by the auth chain, not
 by each handler. `AuthMiddleware.finalizeIdentity` and `finalizeDelegated` call
 `checkTenantActive` (`pkg/auth/middleware/tenant_status.go`) once the identity's
 tenant is normalized, beside the account's own lifecycle gate, so every
-transport refuses a principal of a suspended or disabled tenant with
+transport refuses a principal of a suspended, disabled or provisioning tenant with
 `*TenantNotActiveError`, classed with `*UserDisabledError` (403 /
 `PermissionDenied`). The record is read through `WithTenantStatusReader` on
 every request, with no cache, so a token issued before a suspension is refused
@@ -1079,6 +1154,20 @@ entitlement and room in the `max_dedicated_wal_groups` quota; without either it
 is refused with the entitlement or quota error, never downgraded to the shared
 WAL. On any other backend the flag is ignored. A strict tenant's database
 requires one (§ "Strict isolation").
+
+A tenant creates SQLite databases in the sqlite-vfs page store only with the
+`allow_sqlite_vfs` entitlement (`TenantEntitlements` field 8, default `false`),
+and holds at most `max_sqlite_databases` of them (`TenantQuotas` field 17;
+`0` or `-1` is unlimited). An operator sets both on any transport with
+`qrdb tenant set-entitlement --allow-sqlite-vfs` and
+`qrdb tenant update-quotas --max-sqlite-databases N`; config sets the cluster
+defaults (`tenant.default_entitlements.allow_sqlite_vfs`,
+`tenant.default_quotas.max_sqlite_databases`). The database count cap is a soft
+bound ([../sqlite-vfs/architecture.md](../sqlite-vfs/architecture.md)): two
+concurrent creators can both pass at the limit minus one, so it limits growth
+and the storage quota stays the hard bound. It gates only the creation of a
+new database, and a database the tenant already
+holds opens with neither the entitlement nor a free slot.
 
 ## Deployment requirement
 
@@ -1420,9 +1509,31 @@ Store key:
   - The floor permits only `unset → strict | operator-access` and
     `operator-access → strict` (`clusterIsolationTransitionAllowed`).
   - An unset floor reads as `operator-access` (`getClusterIsolationPolicy`).
-    Each node applies `tenant.isolation_policy` to the floor before it serves
-    (`cmd/qrdbd/isolation_floor.go`); a refused change is logged and the
-    stored floor stands.
+    Each node applies `tenant.isolation_policy` to the floor after its
+    feature gate starts and before first boot and before it serves
+    (`preBootOrder.run`, `cmd/qrdbd/start_order.go`). FIPS 140-3 mode forces
+    the wanted floor to `strict` (`lifecycle.ResolveIsolationFloor`). A
+    stored floor already at the wanted value is kept without waiting, which
+    is what a restart and a joining node see. Outside FIPS a floor not
+    confirmed in time is logged and written in the background; a refused
+    change is logged and the stored floor stands.
+  - **The floor gate.** A real change of the floor is refused until every
+    feature of `lifecycle.IsolationFloorFeatures()` is active cluster-wide
+    (`tenant.WithIsolationFloorGate`, `SetIsolationFloorGate` on
+    `kvTenantService`, wired from `isolationFloorRequired` in
+    `pkg/server/lifecycle/isolation_floor.go`). The refusal is
+    `*feature.NotActiveError` naming the inactive feature, and nothing is
+    written. FIPS mode is not exempt. A write of the value already stored
+    answers nil with the gate closed. A standalone node's gate is always
+    open; a service with no gate wired gates nothing. The list holds
+    `guarded-writes` today; `strict-isolation` joins it with row #1565,
+    which defines that feature.
+  - **A FIPS node starts with the floor `strict` or does not start.** The
+    activation wait and the write share `lifecycle.IsolationFloorWait` (30
+    seconds); past it `qrdbd start` exits with
+    `*lifecycle.IsolationFloorUnconfirmedError` and never serves.
+    The embedded node returns the same error from `FirstBoot` and
+    `FirstBootWithCeremony`.
   - The tenant setting permits only `inherit → strict`:
     `checkIsolationPolicyChangeFor` refuses any change away from `strict`
     with `tenant.IsolationPolicyChangeError`.
@@ -1470,6 +1581,16 @@ Store key:
     built-in roles and creates its first admin. It is reached only through
     the `ScopeCross` `tenants:create` gate. The identity in the context is a
     separate key and is untouched, so audit records name the real caller.
+  - `ProvisionTenant` passes those steps to `CreateTenant` as the
+    `tenant.WithFirstAdmin` binder, so they run inside the create, after the
+    record commits, and a failure undoes the create. `CreateTenant` refuses a
+    create with no binder (`tenant.FirstAdminRequiredError`) unless
+    `tenant.FirstAdminExempt` holds: an internal call creating a reserved
+    tenant. A `Dependencies.Tenants` that commits without running the binder
+    is refused and its record undone (`ProvisioningUndoneError` wrapping
+    `MissingProvisioningSeamError`). A test that is not about the first admin
+    passes `tenanttest.FirstAdmin()`; a `CreateTenant` double ends with
+    `tenanttest.Bind` (`pkg/tenant/tenanttest`).
   - `AuthMiddleware.finalizeIdentity` binds the context to the authenticating
     identity's tenant before `lookupUser` runs, because the routed user
     lookup requires the binding.
@@ -1544,6 +1665,8 @@ These conditions have a typed error today:
 | An isolated tenant's home store cannot be reached on this node | `*tenant.TenantHomeUnavailableError{TenantID, Err}`; matches `tenant.ErrTenantSealed` | 503 | `UNAVAILABLE` | yes |
 | An identity acts in another tenant on a non-cross permission | `*rbac.PermissionDeniedError` at the RBAC check; `*tenant.CrossTenantDeniedError` at the routing layer | 403 | `PERMISSION_DENIED` | no |
 | Loosening the floor or a tenant's policy, or losing a concurrent change | `*tenant.IsolationPolicyChangeError{From, To}`; not yet classified in `pkg/api/errclass` | 409 | `FAILED_PRECONDITION` | no |
+| A floor change before `lifecycle.IsolationFloorFeatures()` are active | `*feature.NotActiveError{Feature}`; nothing is written | 503 | `UNAVAILABLE` | yes, after activation |
+| A FIPS node cannot confirm the `strict` floor within `lifecycle.IsolationFloorWait` | `*lifecycle.IsolationFloorUnconfirmedError{Want, Current, Cause}`; `Cause` is the `*featuregate.NotActivatedError` naming the inactive features, or the write's error | — (the node does not start) | — | after operator action: start the absent members |
 | A CSR that does not parse | `*cert.InvalidCSRError` | 400 | `INVALID_ARGUMENT` | no |
 | Init proof of possession absent, stale, from another connection or by the wrong key | `*tenant.FirstAdminProofError{TenantID, Reason, Err}` | 401 | `UNAUTHENTICATED` | with a fresh nonce |
 | An isolated tenant's barrier is initialized before `per-node-barrier-keys` is activated | `*feature.NotActiveError{Feature: featuregate.PerNodeBarrierKeys}` | 503 | `UNAVAILABLE` | yes, after activation |

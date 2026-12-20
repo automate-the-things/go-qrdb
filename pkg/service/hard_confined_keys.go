@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 )
 
 // hardConfinedPrefixes are "__sys:cluster_ca/" and "__sys:cert_ca/", the
@@ -134,6 +135,11 @@ var hardConfinedMaterialPrefixes = []string{
 // credential back. credentials.LayoutSourcePrefix holds a source store's
 // identity, which the marker keys name: a forged or replaced identity
 // would let a move pass claim another source's markers.
+// credentials.KeyringKeyPrefix holds the credential store's wrapped data
+// key and, without a configured key wrapper, the software key-encryption
+// key: a read through the embedded KV would hand out key material, and a
+// replaced or deleted record would leave every sealed credential in the
+// store unreadable.
 //
 // The two first-boot handoff records are confined the same way, as exact
 // keys (no other "system/" key is): the pending system SO record
@@ -142,6 +148,16 @@ var hardConfinedMaterialPrefixes = []string{
 // embedded caller holding only kv:put must not forge, read, replace or
 // delete either around roles:assign. First boot reads and writes them
 // through the node's raw store, never the wrapped one.
+//
+// database.CatalogKeyPrefix holds the database catalog: one record per
+// database, which every node follows as it applies a change to it
+// (pkg/server/lifecycle's catalog watch), opening the database it names,
+// moving or disabling its etcd listener, or releasing it and removing its
+// directory when the record is deleted. A record forged, replaced or deleted
+// through the embedded KV would open, reconfigure or remove a database with
+// no databases:* authorization, so the whole prefix is refused.
+// database.KVCatalog writes it through the node's own store, never through
+// the embedded decorators, and its own scans are rooted at this prefix.
 var hardConfinedWholePrefixes = []string{
 	InternalKeyPrefixSystem + "credentials/",
 	credentials.MigrationClaimPrefix,
@@ -151,9 +167,11 @@ var hardConfinedWholePrefixes = []string{
 	credentials.StagedKeyPrefix,
 	credentials.LayoutMovedPrefix,
 	credentials.LayoutSourcePrefix,
+	credentials.KeyringKeyPrefix,
 	delegationPolicyConfinedPrefix,
 	pendingSystemSOConfinedKey,
 	pendingAdminCertConfinedKey,
+	database.CatalogKeyPrefix,
 }
 
 // pendingSystemSOConfinedKey is the raw key of the ceremony -> first-boot
@@ -421,6 +439,11 @@ type HardConfinedKeyError struct {
 	// Key is the offending key or prefix.
 	Key string
 }
+
+// Is reports a confinement refusal as ErrNotStored: every decorator returns
+// it before the request reaches the inner service, so nothing was proposed
+// and a quota wrapper gives back what it reserved for the write.
+func (e *HardConfinedKeyError) Is(target error) bool { return target == ErrNotStored }
 
 // Error returns a human-readable description. A key under
 // hardConfinedWholePrefixes is reported as its confined namespace only:

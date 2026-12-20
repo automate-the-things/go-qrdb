@@ -16,7 +16,6 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -32,8 +31,18 @@ import (
 // malformed request with a real (almost certainly nonexistent) key
 // comparison, changing what the client's request means. The
 // namespace layer rejects it up front so the observed behavior matches the
-// un-namespaced case.
-var ErrEmptyCompareKey = errors.New("server: transaction compare key cannot be empty")
+// un-namespaced case. Nothing is proposed, so it is service.ErrNotStored:
+// the quota and SQLite admission wrappers above give their reservations back.
+var ErrEmptyCompareKey error = notStoredRefusalError("server: transaction compare key cannot be empty")
+
+// notStoredRefusalError is a sentinel refusal raised before anything is proposed;
+// it matches service.ErrNotStored.
+type notStoredRefusalError string
+
+func (e notStoredRefusalError) Error() string { return string(e) }
+
+// Is reports the refusal as proven not stored.
+func (e notStoredRefusalError) Is(target error) bool { return target == service.ErrNotStored }
 
 // namespacedTransactionService wraps a TransactionServicer so that the keys of
 // every compare and operation are transparently prefixed with the composite
@@ -44,6 +53,11 @@ type namespacedTransactionService struct {
 	dbGuard
 	inner  service.TransactionServicer
 	prefix string
+
+	// leases decides which leases an op may attach: the namespace's own
+	// (see namespacedMVCCService.requireOwnedLease). With none, no lease
+	// can be attached.
+	leases leaseOwnership
 }
 
 // Compile-time interface check.
@@ -77,10 +91,42 @@ func (s *namespacedTransactionService) prefixCompares(compares []service.Compare
 		if len(c.Key) == 0 {
 			return nil, ErrEmptyCompareKey
 		}
-		c.Key = prefixBytes(c.Key, s.prefix)
-		out[i] = c
+		out[i] = s.prefixCompare(c)
 	}
 	return out, nil
+}
+
+// prefixCompare places one compare inside the namespace. A range compare
+// stays inside the namespace, as a range op does.
+func (s *namespacedTransactionService) prefixCompare(c service.Compare) service.Compare {
+	if len(c.RangeEnd) > 0 {
+		c.Key = prefixStartBytes(c.Key, s.prefix)
+		c.RangeEnd = prefixEndBytes(c.RangeEnd, s.prefix)
+	} else {
+		c.Key = prefixBytes(c.Key, s.prefix)
+	}
+	return c
+}
+
+// refuseEmptyNestedCompareKeys refuses a nested transaction whose compares
+// name an empty key, as prefixCompares refuses one at the top level.
+func refuseEmptyNestedCompareKeys(opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type != service.OpTxn || op.Txn == nil {
+				continue
+			}
+			for _, c := range op.Txn.Compares {
+				if len(c.Key) == 0 {
+					return ErrEmptyCompareKey
+				}
+			}
+			if err := refuseEmptyNestedCompareKeys(op.Txn.Success, op.Txn.Failure); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // prefixOps returns a copy of ops with each key and range end namespaced.
@@ -92,6 +138,22 @@ func (s *namespacedTransactionService) prefixCompares(compares []service.Compare
 func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op {
 	out := make([]service.Op, len(ops))
 	for i, op := range ops {
+		if op.Type == service.OpTxn {
+			out[i] = op
+			if op.Txn == nil {
+				continue
+			}
+			compares := make([]service.Compare, len(op.Txn.Compares))
+			for j, c := range op.Txn.Compares {
+				compares[j] = s.prefixCompare(c)
+			}
+			out[i].Txn = &service.TxnOp{
+				Compares: compares,
+				Success:  s.prefixOps(op.Txn.Success),
+				Failure:  s.prefixOps(op.Txn.Failure),
+			}
+			continue
+		}
 		if isRangeOp(op) {
 			op.Key = prefixStartBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
@@ -102,6 +164,55 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 		out[i] = op
 	}
 	return out
+}
+
+// leaseRefusalError is a lease ownership refusal raised before anything is
+// proposed: it unwraps to its cause (a *service.LeaseNotFoundError, or the
+// lookup's own failure) and matches
+// service.ErrNotStored, so the quota wrapper above gives its reservation back.
+type leaseRefusalError struct{ err error }
+
+func (e leaseRefusalError) Error() string { return e.err.Error() }
+
+// Unwrap returns the refusal's cause.
+func (e leaseRefusalError) Unwrap() error { return e.err }
+
+// Is reports the refusal as proven not stored.
+func (e leaseRefusalError) Is(target error) bool { return target == service.ErrNotStored }
+
+// requireOwnedLeases refuses ops when a put in them, or in a nested
+// transaction's branches, names a lease this namespace does not own. The
+// engine checks only that a lease exists on the shard, so without this a
+// transaction could attach a key to another database's lease, which
+// PutWithLease and MovePrefix refuse.
+func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type == service.OpTxn {
+				if op.Txn == nil {
+					continue
+				}
+				if err := s.requireOwnedLeases(ctx, op.Txn.Success, op.Txn.Failure); err != nil {
+					return err
+				}
+				continue
+			}
+			if op.Type != service.OpPut || op.LeaseID == 0 {
+				continue
+			}
+			if s.leases == nil {
+				return leaseRefusalError{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
+			}
+			// Every failure of the check -- a lease not found, or a lookup
+			// that timed out or failed -- comes before anything is proposed,
+			// so it is proven not stored and the quota wrapper gives its
+			// reservation back; the cause is kept.
+			if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
+				return leaseRefusalError{err: err}
+			}
+		}
+	}
+	return nil
 }
 
 // stripResponse returns a copy of resp with key-value keys stripped from each
@@ -115,6 +226,8 @@ func (s *namespacedTransactionService) stripResponse(resp *service.TransactionRe
 		responses := make([]service.OpResponse, len(resp.Responses))
 		for i, r := range resp.Responses {
 			r.Kvs = stripKeyValues(r.Kvs, s.prefix)
+			r.PrevKvs = stripKeyValues(r.PrevKvs, s.prefix)
+			r.Txn = s.stripResponse(r.Txn)
 			responses[i] = r
 		}
 		out.Responses = responses
@@ -125,12 +238,20 @@ func (s *namespacedTransactionService) stripResponse(resp *service.TransactionRe
 // Execute evaluates the prefixed compares and applies the prefixed operations
 // atomically.
 func (s *namespacedTransactionService) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	ctx = s.scope(ctx)
 	prefixedCompares, err := s.prefixCompares(compares)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.inner.Execute(ctx, prefixedCompares, s.prefixOps(successOps), s.prefixOps(failureOps))
+	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	prefixedSuccess := s.prefixOps(successOps)
+	prefixedFailure := s.prefixOps(failureOps)
+	resp, err := s.inner.Execute(ctx, prefixedCompares, prefixedSuccess, prefixedFailure)
 	if err != nil {
 		return nil, err
 	}
@@ -140,12 +261,20 @@ func (s *namespacedTransactionService) Execute(ctx context.Context, compares []s
 // ExecuteWithMode evaluates the prefixed compares and applies the prefixed
 // operations atomically with the specified write durability.
 func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	ctx = s.scope(ctx)
 	prefixedCompares, err := s.prefixCompares(compares)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.inner.ExecuteWithMode(ctx, prefixedCompares, s.prefixOps(successOps), s.prefixOps(failureOps), mode)
+	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	prefixedSuccess := s.prefixOps(successOps)
+	prefixedFailure := s.prefixOps(failureOps)
+	resp, err := s.inner.ExecuteWithMode(ctx, prefixedCompares, prefixedSuccess, prefixedFailure, mode)
 	if err != nil {
 		return nil, err
 	}

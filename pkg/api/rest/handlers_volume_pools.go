@@ -158,10 +158,6 @@ func volumePoolFromCreated(p *volume.Pool) volumePoolResponse {
 
 // handleListVolumePools handles GET /v1/volume-pools/list.
 func (s *Server) handleListVolumePools(w http.ResponseWriter, r *http.Request) {
-	if s.volumeSvc == nil {
-		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "volume"})
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), volumePoolRequestTimeout)
 	defer cancel()
 	pools, err := s.volumeSvc.ListPools(ctx)
@@ -178,10 +174,6 @@ func (s *Server) handleListVolumePools(w http.ResponseWriter, r *http.Request) {
 
 // handleCreateVolumePool handles POST /v1/volume-pools.
 func (s *Server) handleCreateVolumePool(w http.ResponseWriter, r *http.Request) {
-	if s.volumeSvc == nil {
-		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "volume"})
-		return
-	}
 	var req createVolumePoolRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
@@ -218,10 +210,6 @@ func (s *Server) handleCreateVolumePool(w http.ResponseWriter, r *http.Request) 
 // handleVolumePoolMoveTenant, and GET/DELETE /v1/tenants/{tenant}/volume-move
 // by handleVolumeMove.
 func (s *Server) handleVolumePoolByName(w http.ResponseWriter, r *http.Request) {
-	if s.volumeSvc == nil {
-		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "volume"})
-		return
-	}
 	name := r.PathValue("pool")
 	if name == "" {
 		writeErrorJSON(w, http.StatusBadRequest, &MissingParameterError{Param: "pool"})
@@ -337,10 +325,6 @@ func (s *Server) handleListVolumePoolTenants(w http.ResponseWriter, r *http.Requ
 // to the destination pool {pool} and answers the admitted move journal
 // (202 Accepted: the move runs in the background).
 func (s *Server) handleVolumePoolMoveTenant(w http.ResponseWriter, r *http.Request) {
-	if s.volumeSvc == nil {
-		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "volume"})
-		return
-	}
 	pool, tenant := r.PathValue("pool"), r.PathValue("tenant")
 	if pool == "" {
 		writeErrorJSON(w, http.StatusBadRequest, &MissingParameterError{Param: "pool"})
@@ -377,10 +361,6 @@ func (s *Server) handleVolumePoolMoveTenant(w http.ResponseWriter, r *http.Reque
 // GET answers the tenant's move in progress, DELETE cancels it before cut
 // over. Both answer the move journal; no move answers 404.
 func (s *Server) handleVolumeMove(w http.ResponseWriter, r *http.Request) {
-	if s.volumeSvc == nil {
-		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "volume"})
-		return
-	}
 	tenant := r.PathValue("tenant")
 	if tenant == "" {
 		writeErrorJSON(w, http.StatusBadRequest, &MissingParameterError{Param: "tenant"})

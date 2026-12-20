@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
@@ -79,6 +81,9 @@ type mockTenantService struct {
 	barrierStatusFn   func(ctx context.Context, tenantID string) (*tenant.TenantBarrierStatus, error)
 	barrierSealFn     func(ctx context.Context, tenantID string) error
 
+	listDeletedFn      func(ctx context.Context, pageToken string, pageSize int) (*tenant.DeletedTenantsPage, error)
+	reconcileDeletedFn func(ctx context.Context) (*tenant.ReconcileReport, error)
+
 	officerRegisterFn    func(ctx context.Context, tenantID string, req *ceremony.RegisterOfficerRequest) (*ceremony.RegisterOfficerResult, error)
 	officerListFn        func(ctx context.Context, tenantID string) ([]*ceremony.OfficerStatus, error)
 	shareClaimBeginFn    func(ctx context.Context, tenantID, username, thumbprint string) (*ceremony.ChallengeResponse, error)
@@ -116,11 +121,17 @@ func (m *mockTenantService) GetTenant(ctx context.Context, tenantID string) (*te
 	return &tenant.TenantInfo{ID: tenantID, Name: "Test Tenant", CreatedAt: now, UpdatedAt: now}, nil
 }
 
-func (m *mockTenantService) ListDeletedTenants(_ context.Context, _ string, _ int) (*tenant.DeletedTenantsPage, error) {
+func (m *mockTenantService) ListDeletedTenants(ctx context.Context, pageToken string, pageSize int) (*tenant.DeletedTenantsPage, error) {
+	if m.listDeletedFn != nil {
+		return m.listDeletedFn(ctx, pageToken, pageSize)
+	}
 	return &tenant.DeletedTenantsPage{}, nil
 }
 
-func (m *mockTenantService) ReconcileDeletedTenants(_ context.Context) (*tenant.ReconcileReport, error) {
+func (m *mockTenantService) ReconcileDeletedTenants(ctx context.Context) (*tenant.ReconcileReport, error) {
+	if m.reconcileDeletedFn != nil {
+		return m.reconcileDeletedFn(ctx)
+	}
 	return &tenant.ReconcileReport{}, nil
 }
 
@@ -491,6 +502,80 @@ func TestTenantBinding_Update_Success(t *testing.T) {
 	}
 }
 
+// TestTenantBinding_Update_PassesDescriptionAndMetadata proves the desktop
+// binding carries the descriptive fields through the Go SDK client to the
+// tenant service, and the service's answer back to the page.
+func TestTenantBinding_Update_PassesDescriptionAndMetadata(t *testing.T) {
+	var gotPatch tenant.TenantPatch
+	svc := &mockTenantService{
+		updateFn: func(_ context.Context, tenantID string, patch tenant.TenantPatch) (*tenant.TenantInfo, error) {
+			gotPatch = patch
+			now := time.Now()
+			info := &tenant.TenantInfo{ID: tenantID, Name: "T", Metadata: patch.Metadata, CreatedAt: now, UpdatedAt: now}
+			if patch.Description != nil {
+				info.Description = *patch.Description
+			}
+			return info, nil
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	desc := "Billing tenant"
+	md := map[string]string{"costCenter": "cc-1", "cost_center": "cc-2"}
+	resp, err := b.Update("tenant-001", &transport.UpdateTenantRequest{Description: &desc, Metadata: md})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if gotPatch.Description == nil || *gotPatch.Description != desc {
+		t.Errorf("patch description = %v, want %q", gotPatch.Description, desc)
+	}
+	if !maps.Equal(gotPatch.Metadata, md) {
+		t.Errorf("patch metadata = %v, want %v", gotPatch.Metadata, md)
+	}
+	if resp == nil || resp.Tenant.Description != desc || !maps.Equal(resp.Tenant.Metadata, md) {
+		t.Errorf("response = %+v, want description %q and metadata %v", resp, desc, md)
+	}
+}
+
+// TestTenantBinding_Update_ClearReachesService proves the clear values, a
+// pointer to "" and a non-nil empty map, reach the service as such and not
+// as nil (nil means "unchanged" to TenantPatch).
+func TestTenantBinding_Update_ClearReachesService(t *testing.T) {
+	var gotPatch tenant.TenantPatch
+	svc := &mockTenantService{
+		updateFn: func(_ context.Context, tenantID string, patch tenant.TenantPatch) (*tenant.TenantInfo, error) {
+			gotPatch = patch
+			now := time.Now()
+			return &tenant.TenantInfo{ID: tenantID, Name: "T", CreatedAt: now, UpdatedAt: now}, nil
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	empty := ""
+	if _, err := b.Update("tenant-001", &transport.UpdateTenantRequest{Description: &empty, Metadata: map[string]string{}}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if gotPatch.Description == nil {
+		t.Error("patch description is nil, want a pointer to \"\" (the clear)")
+	} else if *gotPatch.Description != "" {
+		t.Errorf("patch description = %q, want \"\"", *gotPatch.Description)
+	}
+	if gotPatch.Metadata == nil {
+		t.Error("patch metadata is nil, want a non-nil empty map (the clear)")
+	} else if len(gotPatch.Metadata) != 0 {
+		t.Errorf("patch metadata = %v, want empty", gotPatch.Metadata)
+	}
+
+	// And a request without either field leaves both unchanged (nil).
+	gotPatch = tenant.TenantPatch{}
+	if _, err := b.Update("tenant-001", &transport.UpdateTenantRequest{Name: "Renamed"}); err != nil {
+		t.Fatalf("Update rename: %v", err)
+	}
+	if gotPatch.Description != nil || gotPatch.Metadata != nil {
+		t.Errorf("rename patch carried description %v / metadata %v, want both nil", gotPatch.Description, gotPatch.Metadata)
+	}
+}
+
 func TestTenantBinding_Update_DoesNotMutateRequest(t *testing.T) {
 	svc := &mockTenantService{
 		updateFn: func(_ context.Context, tenantID string, patch tenant.TenantPatch) (*tenant.TenantInfo, error) {
@@ -755,6 +840,203 @@ func TestTenantBinding_BarrierStatus_NotConnected(t *testing.T) {
 	}
 	var notConn *NotConnectedError
 	if !errors.As(err, &notConn) {
+		t.Fatalf("expected NotConnectedError, got %T: %v", err, err)
+	}
+}
+
+func TestTenantBinding_BarrierSeal_Success(t *testing.T) {
+	var sealed string
+	svc := &mockTenantService{
+		barrierSealFn: func(_ context.Context, tenantID string) error {
+			sealed = tenantID
+			return nil
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	if err := b.BarrierSeal("tenant-001"); err != nil {
+		t.Fatalf("BarrierSeal: %v", err)
+	}
+	if sealed != "tenant-001" {
+		t.Fatalf("expected tenant-001 sealed, got %q", sealed)
+	}
+}
+
+func TestTenantBinding_BarrierSeal_ServiceError(t *testing.T) {
+	svc := &mockTenantService{
+		barrierSealFn: func(_ context.Context, _ string) error {
+			return tenant.ErrTenantNotFound
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	err := b.BarrierSeal("notfound")
+	if !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("expected ErrTenantNotFound, got %T: %v", err, err)
+	}
+}
+
+func TestTenantBinding_BarrierSeal_NotConnected(t *testing.T) {
+	b := NewTenantBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
+
+	var notConn *NotConnectedError
+	if err := b.BarrierSeal("tenant-001"); !errors.As(err, &notConn) {
+		t.Fatalf("expected NotConnectedError, got %T: %v", err, err)
+	}
+}
+
+func TestTenantBinding_ListDeleted_Success(t *testing.T) {
+	deletedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	var gotToken string
+	var gotSize int
+	svc := &mockTenantService{
+		listDeletedFn: func(_ context.Context, pageToken string, pageSize int) (*tenant.DeletedTenantsPage, error) {
+			gotToken, gotSize = pageToken, pageSize
+			return &tenant.DeletedTenantsPage{
+				Tombstones:    []tenant.Tombstone{{ID: "gone-1", Name: "Gone", DeletedAt: deletedAt}},
+				NextPageToken: "next",
+			}, nil
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	resp, err := b.ListDeleted(&transport.ListDeletedTenantsRequest{PageSize: 5, PageToken: "tok"})
+	if err != nil {
+		t.Fatalf("ListDeleted: %v", err)
+	}
+	if gotToken != "tok" || gotSize != 5 {
+		t.Fatalf("expected page token tok size 5, got %q %d", gotToken, gotSize)
+	}
+	if len(resp.Tenants) != 1 || resp.Tenants[0].ID != "gone-1" || resp.Tenants[0].Name != "Gone" {
+		t.Fatalf("unexpected tombstones: %+v", resp.Tenants)
+	}
+	if resp.NextPageToken != "next" {
+		t.Fatalf("expected next page token, got %q", resp.NextPageToken)
+	}
+}
+
+func TestTenantBinding_ListDeleted_NilRequest(t *testing.T) {
+	b := newTestTenantBinding(t, &mockTenantService{})
+
+	resp, err := b.ListDeleted(nil)
+	if err != nil {
+		t.Fatalf("ListDeleted(nil): %v", err)
+	}
+	if len(resp.Tenants) != 0 {
+		t.Fatalf("expected no tombstones, got %+v", resp.Tenants)
+	}
+}
+
+func TestTenantBinding_ListDeleted_NotConnected(t *testing.T) {
+	b := NewTenantBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
+
+	var notConn *NotConnectedError
+	if _, err := b.ListDeleted(nil); !errors.As(err, &notConn) {
+		t.Fatalf("expected NotConnectedError, got %T: %v", err, err)
+	}
+}
+
+func TestTenantBinding_ReconcileDeleted_Success(t *testing.T) {
+	svc := &mockTenantService{
+		reconcileDeletedFn: func(_ context.Context) (*tenant.ReconcileReport, error) {
+			return &tenant.ReconcileReport{
+				Inspected: 2,
+				Reclaimed: []tenant.ReclaimedPath{{TenantID: "gone-1", Path: "/data/gone-1"}},
+				Skipped:   []tenant.SkippedPath{{TenantID: "gone-2", Reason: "live"}},
+			}, nil
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	resp, err := b.ReconcileDeleted()
+	if err != nil {
+		t.Fatalf("ReconcileDeleted: %v", err)
+	}
+	if resp.Inspected != 2 || len(resp.Reclaimed) != 1 || len(resp.Skipped) != 1 || len(resp.Failed) != 0 {
+		t.Fatalf("unexpected report: %+v", resp)
+	}
+}
+
+// A pass that failed for some ids answers its report with no error, as the
+// REST route answers 200 with it, so the desktop shows what failed.
+func TestTenantBinding_ReconcileDeleted_PartialFailureReturnsReport(t *testing.T) {
+	svc := &mockTenantService{
+		reconcileDeletedFn: func(_ context.Context) (*tenant.ReconcileReport, error) {
+			report := &tenant.ReconcileReport{
+				Inspected: 1,
+				Failed:    []tenant.FailedReclaim{{TenantID: "gone-1", Op: "remove", Path: "/data/gone-1", Error: "permission denied"}},
+			}
+			return report, &tenant.ResidueReconcileFailuresError{Errors: []*tenant.ResidueReconcileError{
+				{TenantID: "gone-1", Op: "remove", Path: "/data/gone-1", Err: errors.New("permission denied")},
+			}}
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	resp, err := b.ReconcileDeleted()
+	if err != nil {
+		t.Fatalf("ReconcileDeleted: expected report with no error, got %T: %v", err, err)
+	}
+	if len(resp.Failed) != 1 || resp.Failed[0].TenantID != "gone-1" || resp.Failed[0].Op != "remove" {
+		t.Fatalf("unexpected failed list: %+v", resp.Failed)
+	}
+}
+
+func TestTenantBinding_ReconcileDeleted_ServiceError(t *testing.T) {
+	svc := &mockTenantService{
+		reconcileDeletedFn: func(_ context.Context) (*tenant.ReconcileReport, error) {
+			return nil, errors.New("catalog unavailable")
+		},
+	}
+	b := newTestTenantBinding(t, svc)
+
+	if _, err := b.ReconcileDeleted(); err == nil {
+		t.Fatal("expected error when the pass fails outright")
+	}
+}
+
+// nilReconcileTransport is the in-process transport with one change: its
+// ReconcileDeletedTenants answers (nil, nil), the reply a defective client
+// can give.
+type nilReconcileTransport struct {
+	*embedded.Transport
+}
+
+func (nilReconcileTransport) ReconcileDeletedTenants(context.Context) (*transport.ReconcileDeletedTenantsResponse, error) {
+	return nil, nil
+}
+
+func TestTenantBinding_ReconcileDeleted_NilReportNilError(t *testing.T) {
+	trans, err := embedded.New(&noopKVService{}, newMockAdminService(), embedded.WithTenantService(&mockTenantService{}))
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	cl, err := sdk.NewClient(nilReconcileTransport{Transport: trans})
+	if err != nil {
+		t.Fatalf("sdk.NewClient: %v", err)
+	}
+	if err := cl.Connect(context.Background()); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	conn := NewConnectionBinding(testLogger(t))
+	conn.SetClient(cl)
+	b := NewTenantBinding(testLogger(t), conn)
+
+	resp, err := b.ReconcileDeleted()
+	var noReport *NoReconcileReportError
+	if !errors.As(err, &noReport) {
+		t.Fatalf("ReconcileDeleted error = %v, want *NoReconcileReportError", err)
+	}
+	if resp != nil {
+		t.Fatalf("ReconcileDeleted response = %+v, want nil", resp)
+	}
+}
+
+func TestTenantBinding_ReconcileDeleted_NotConnected(t *testing.T) {
+	b := NewTenantBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
+
+	var notConn *NotConnectedError
+	if _, err := b.ReconcileDeleted(); !errors.As(err, &notConn) {
 		t.Fatalf("expected NotConnectedError, got %T: %v", err, err)
 	}
 }

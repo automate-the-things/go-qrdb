@@ -369,6 +369,41 @@ type RestoreConflictsError struct {
 	Conflicted int
 }
 
+// SQLiteBusyError reports a `qrdb sqlite` statement refused with
+// SQLITE_BUSY: another writer holds the database's writer lock, or (in
+// optimistic mode) another commit changed what the statement read. The
+// command exits with SQLite's result code 5.
+type SQLiteBusyError struct {
+	DB  string
+	Err error
+}
+
+func (e *SQLiteBusyError) Error() string {
+	return "sqlite database " + strconv.Quote(e.DB) + " is busy: " + e.Err.Error()
+}
+
+func (e *SQLiteBusyError) Unwrap() error { return e.Err }
+
+// ExitCode is SQLITE_BUSY.
+func (e *SQLiteBusyError) ExitCode() int { return 5 }
+
+// SQLiteFullError reports a `qrdb sqlite` statement refused with
+// SQLITE_FULL: the tenant's storage quota refused the commit. The command
+// exits with SQLite's result code 13.
+type SQLiteFullError struct {
+	DB  string
+	Err error
+}
+
+func (e *SQLiteFullError) Error() string {
+	return "sqlite database " + strconv.Quote(e.DB) + " is full: " + e.Err.Error()
+}
+
+func (e *SQLiteFullError) Unwrap() error { return e.Err }
+
+// ExitCode is SQLITE_FULL.
+func (e *SQLiteFullError) ExitCode() int { return 13 }
+
 // Error returns a human-readable description.
 func (e *RestoreConflictsError) Error() string {
 	return "qrdb: restore to revision " + strconv.FormatInt(e.Revision, 10) + " left " +
@@ -427,6 +462,32 @@ type AuditPathOutsideDataDirError struct {
 func (e *AuditPathOutsideDataDirError) Error() string {
 	return "embedded: audit trail path " + strconv.Quote(e.Path) + " must be relative to the data directory and stay inside it"
 }
+
+// DEKKeyDirOutsideDataDirError is returned by StartEmbedded when
+// EmbeddedConfig.DEKKeyDir is absolute or leaves the data directory.
+type DEKKeyDirOutsideDataDirError struct {
+	Path string
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyDirOutsideDataDirError) Error() string {
+	return "embedded: DEK key directory " + strconv.Quote(e.Path) + " must be relative to the data directory and stay inside it"
+}
+
+// DEKKeyDirError is returned by StartEmbedded when the tenant DEK key
+// directory cannot be created inside the data directory.
+type DEKKeyDirError struct {
+	Path string
+	Err  error
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyDirError) Error() string {
+	return "embedded: DEK key directory " + strconv.Quote(e.Path) + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *DEKKeyDirError) Unwrap() error { return e.Err }
 
 // ExportCertNilInputError is returned by CertBinding.Export when called
 // with a nil input. Export builds its PKCS#12 archive entirely locally, so

@@ -93,7 +93,13 @@ func TestResolveBinding_IsolationByBackend(t *testing.T) {
 		return &RaftBinding{Host: host, Replicas: 1, StateStorage: BackendPebble}
 	}
 	conflict := func(b BackendType, iso tenant.IsolationType) error {
-		return &BackendIsolationConflictError{Name: "app", Backend: b, Isolation: string(iso)}
+		// OD-7: file exposes key names; objstore also places the data
+		// outside the tenant's data root.
+		reason := BackendIsolationKeyNamesVisible
+		if b == BackendObjstore {
+			reason = BackendIsolationKeyNamesVisibleDataOutsideRoot
+		}
+		return &BackendIsolationConflictError{Name: "app", Backend: b, Isolation: string(iso), Reason: reason}
 	}
 
 	type cell struct {
@@ -275,7 +281,7 @@ func TestResolveBinding_Refusals(t *testing.T) {
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendRaft},
 			tenant:  bindTenant(tenant.IsolationRaft),
 			node:    BindingNode{DataDir: bindNodeDir, RaftMode: true, Defaults: Defaults{RaftStateStorage: BackendFile}},
-			wantErr: &InvalidRaftStateStorageError{Name: "app", StateStorage: BackendFile},
+			wantErr: &BackendIsolationConflictError{Name: "app", Backend: BackendFile, Isolation: string(tenant.IsolationRaft), Reason: BackendIsolationKeyNamesVisible},
 		},
 		{
 			name:    "objstore state storage",

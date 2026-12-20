@@ -360,6 +360,22 @@ func TestInvalidModeError_TypeAssertion(t *testing.T) {
 	}
 }
 
+func TestConnectionRequiredError_Message(t *testing.T) {
+	err := &ConnectionRequiredError{}
+	want := "database: connection configuration is required for remote mode"
+	if got := err.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+func TestConnectionRequiredError_TypeAssertion(t *testing.T) {
+	var err error = &ConnectionRequiredError{}
+	var target *ConnectionRequiredError
+	if !errors.As(err, &target) {
+		t.Fatal("errors.As failed for *ConnectionRequiredError")
+	}
+}
+
 func TestInvalidRaftClusterModeError_Message(t *testing.T) {
 	tests := []struct {
 		name string
@@ -564,6 +580,7 @@ func TestAllErrorTypes_ImplementErrorInterface(t *testing.T) {
 		&DropError{Name: "x", Err: cause},
 		&StorageCreateError{Name: "x", Backend: "y", Err: cause},
 		&InvalidModeError{Mode: "x"},
+		&ConnectionRequiredError{},
 		&InvalidRaftClusterModeError{Mode: "x"},
 		&InvalidDiscoveryMethodError{Method: "x"},
 		&DiscoveryConfigRequiredError{Method: "x"},
@@ -807,6 +824,14 @@ func TestBarrierMigrationNotSupportedError_Message(t *testing.T) {
 func TestBarrierEncryptorUnavailableError_Message(t *testing.T) {
 	err := &BarrierEncryptorUnavailableError{Name: "orders"}
 	want := `database: barrier encryptor unavailable for database "orders" immediately after registration`
+	if got := err.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+func TestSingleWriterBackendError_Message(t *testing.T) {
+	err := &SingleWriterBackendError{Name: "blobs", Backend: BackendObjstore}
+	want := `database: "blobs": backend "objstore" is single-writer and needs an owning node in a cluster`
 	if got := err.Error(); got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}

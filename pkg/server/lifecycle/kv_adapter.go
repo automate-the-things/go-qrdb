@@ -191,6 +191,13 @@ func (b kvSealBackend) PutAllIfAllUnchanged(ctx context.Context, guards []kvstor
 	return ExecuteGuardedBatch(ctx, b.tx, guards, writes)
 }
 
+// HasGuardedBatch reports true when a transaction service is attached: its
+// Execute evaluates the guards and applies the writes in one proposal, so the
+// batch is atomic (kvstore.GuardedBatchReporter).
+func (b kvSealBackend) HasGuardedBatch() bool {
+	return b.tx != nil
+}
+
 // Get adapts the kvstore.KVStore missing-key convention (nil, nil) to the
 // seal.StorageBackend contract, which signals a missing key with
 // seal.ErrSecretNotFound. Services built on StorageBackend (custodian groups,
@@ -567,6 +574,13 @@ func (a *guardedKVStoreAdapter) PutAllIfUnchanged(ctx context.Context, guardKey 
 // this delegates to.
 func (a *guardedKVStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	return ExecuteGuardedBatch(ctx, a.tx, guards, writes)
+}
+
+// HasGuardedBatch reports true when a transaction service is attached: the
+// raft home store's guarded batch is one tx.Execute, whose compares and ops
+// commit in a single raft proposal (kvstore.GuardedBatchReporter).
+func (a *guardedKVStoreAdapter) HasGuardedBatch() bool {
+	return a.tx != nil
 }
 
 // ExecuteGuardedBatch is the one implementation of

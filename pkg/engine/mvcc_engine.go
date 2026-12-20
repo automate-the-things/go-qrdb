@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"sort"
@@ -33,8 +34,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
@@ -100,6 +103,13 @@ type MVCCEngine struct {
 	// IndexCreateValueType). Guarded by indexMu with the maps above.
 	indexValueTypes map[string]index.IndexValueType
 
+	// indexKeyOrderRecord marks, by name, each index a create carrying
+	// protocol.IndexCreateOptions.KeyOrderRecord built, or rebuilt over such
+	// an index: a later create of the name applies the revised rebuild rules
+	// whether or not it carries the flag. A restored index takes the mark
+	// from its catalog record. Guarded by indexMu with the maps above.
+	indexKeyOrderRecord map[string]bool
+
 	// readerIndexes is the index set readers (Lookup) see. The maps above
 	// are the apply view: a create or drop changes them as it is applied,
 	// so later entries of the same batch maintain the new set, but the
@@ -113,10 +123,22 @@ type MVCCEngine struct {
 	// once readers can no longer reach them. Guarded by indexMu.
 	readerIndexes       map[string]index.Index
 	indexPublishPending bool
-	indexRetired        []index.Index
 
-	lessor     *lease.Lessor
-	logs       *vlog.Chain
+	// movePeakBufferedBytes is the most source bytes the last prefix move
+	// (handleMovePrefix) held at once outside the storage batch and its
+	// watch events: one page of source keys, one record under validation
+	// and the writes the unique pre-check replays. It is written on the
+	// apply path only and bounds what a large publish costs a replica.
+	movePeakBufferedBytes int64
+	indexRetired          []index.Index
+
+	lessor *lease.Lessor
+	logs   *vlog.Chain
+	// applyRd is the committed-state reader of the update UpdateEntriesWith
+	// is applying, nil outside one: the update's admitted view, so a seal
+	// gate closing after the update was admitted cannot refuse its reads
+	// mid-apply (#1804). Updates apply one at a time.
+	applyRd    storage.Reader
 	auditChain *audit.Chain
 	hub        *watch.Hub
 	ts         *timeseries.Storage
@@ -160,6 +182,20 @@ func WithMVCCLogs(l *vlog.Chain) MVCCOption {
 func WithMVCCWatchHub(hub *watch.Hub) MVCCOption {
 	return func(e *MVCCEngine) {
 		e.hub = hub
+	}
+}
+
+// attachHistory attaches the engine's revision-index replayer to its watch
+// hub, if it has one.
+func (e *MVCCEngine) attachHistory() {
+	if e.hub != nil {
+		h := newMVCCHistoryAdapter(e.store)
+		// History attaches with no batch being applied (start-up, the end
+		// of a snapshot recovery): every committed change is with the
+		// watchers, so the notified watermark starts at the current
+		// revision. A recovery that moved the store past what the hub's
+		// watches were handed cancels them first (AttachHistory).
+		e.hub.AttachHistory(h, h.CurrentRevision())
 	}
 }
 
@@ -209,7 +245,8 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 		indexScopes: make(map[string][]byte),
 		indexOwners: make(map[string]string),
 
-		indexValueTypes: make(map[string]index.IndexValueType),
+		indexValueTypes:     make(map[string]index.IndexValueType),
+		indexKeyOrderRecord: make(map[string]bool),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -239,11 +276,7 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 	if err := e.restoreIndexes(); err != nil {
 		return nil, err
 	}
-	// Attach the revision-index replayer so watches created with a start
-	// revision replay durable history before switching to live delivery.
-	if e.hub != nil {
-		e.hub.SetHistory(newMVCCHistoryAdapter(e.store))
-	}
+	e.attachHistory()
 	e.updateHandlers = e.buildUpdateHandlers()
 	return e, nil
 }
@@ -314,7 +347,7 @@ func (e *MVCCEngine) update(entries []sm.Entry, results []sm.Result) error {
 	}
 	e.store.MarkCommitted(rev)
 
-	e.DeliverNotifications(notifications)
+	e.DeliverNotifications(rev, notifications)
 	e.ApplyVectorIndexEffects(vectorEffects)
 	return nil
 }
@@ -431,6 +464,7 @@ func (e *MVCCEngine) restoreIndexes() error {
 	e.indexScopes = make(map[string][]byte, len(defs))
 	e.indexOwners = make(map[string]string, len(defs))
 	e.indexValueTypes = make(map[string]index.IndexValueType, len(defs))
+	e.indexKeyOrderRecord = make(map[string]bool)
 	for _, d := range defs {
 		idx, scope, err := e.openIndex(d.name, d.opts)
 		if err != nil {
@@ -441,11 +475,31 @@ func (e *MVCCEngine) restoreIndexes() error {
 	return closeErr
 }
 
+// UpdateEntriesWith is UpdateEntries for an update whose committed-state
+// reads go through rd rather than the engine's store: MVCCStateMachine passes
+// the update's admitted view, as PebbleStateMachine's apply reads through the
+// reader its Update admitted, so a seal gate closing after the update was
+// admitted cannot refuse a read the update needs (#1804).
+func (e *MVCCEngine) UpdateEntriesWith(rd storage.Reader, batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
+	e.applyRd = rd
+	defer func() { e.applyRd = nil }()
+	return e.UpdateEntries(batch, entries, results)
+}
+
+// applyReader is the committed-state reader of the update being applied:
+// the one UpdateEntriesWith was given, else the engine's store.
+func (e *MVCCEngine) applyReader() storage.Reader {
+	if e.applyRd != nil {
+		return e.applyRd
+	}
+	return e.stg
+}
+
 // UpdateEntries dispatches entries to their handlers using the provided batch,
 // without committing the batch. Returns the accumulated notifications for
-// delivery after the caller commits the batch. This method is used by
-// MVCCStateMachine which needs to inject Raft metadata (lastApplied) into the
-// same batch before committing.
+// delivery after the caller commits the batch. MVCCStateMachine, which needs
+// to inject Raft metadata (lastApplied) into the same batch before
+// committing, calls it through UpdateEntriesWith.
 func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
 	var notifications []Notification
 	var vectorEffects []vector.IndexEffect
@@ -620,21 +674,26 @@ func (e *MVCCEngine) VectorIndex() *VectorIndexManager {
 
 // DeliverNotifications sends accumulated notifications to the watch hub.
 // Called after a batch is committed. Safe to call with nil hub or empty slice.
-func (e *MVCCEngine) DeliverNotifications(notifications []Notification) {
+func (e *MVCCEngine) DeliverNotifications(rev int64, notifications []Notification) {
 	// The batch has committed: index creates and drops it applied become
 	// visible to readers now, never ahead of their entries.
 	e.publishReaderIndexes()
-	if e.hub == nil || len(notifications) == 0 {
+	if e.hub == nil {
 		return
 	}
+	changes := make([]watch.Change, 0, len(notifications))
 	for _, n := range notifications {
 		switch n.EventType {
 		case service.EventPut:
-			e.hub.NotifyPut(n.Key, n.KV, n.PrevKV)
+			changes = append(changes, watch.Change{Type: watch.EventPut, Key: n.Key, KV: n.KV, PrevKV: n.PrevKV})
 		case service.EventDelete:
-			e.hub.NotifyDelete(n.Key, n.KV, n.PrevKV)
+			changes = append(changes, watch.Change{Type: watch.EventDelete, Key: n.Key, KV: n.KV, PrevKV: n.PrevKV})
 		}
 	}
+	// The batch's changes reach the watchers as a unit, each revision's
+	// events in one response, and only then may a progress response report
+	// rev (watch.Hub.Publish).
+	e.hub.Publish(rev, changes)
 }
 
 // ---------------------------------------------------------------------------
@@ -715,6 +774,9 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		}
 		if q.SortOrder != service.SortNone || q.SortTarget != service.SortByKey {
 			opts = append(opts, service.WithSort(q.SortOrder, q.SortTarget))
+		}
+		if q.Page != nil {
+			opts = append(opts, service.WithPage(*q.Page))
 		}
 		kvs, count, readRev, err := e.store.RangeFrom(r, rev, q.Start, q.End, opts...)
 		if err != nil {
@@ -1074,6 +1136,7 @@ func (e *MVCCEngine) buildUpdateHandlers() map[byte]mvccHandler {
 		protocol.OpGuarded:           e.handleGuarded,
 		protocol.OpBatch:             e.handleBatch,
 		protocol.OpDeleteRange:       e.handleDeleteRange,
+		protocol.OpMVCCMovePrefix:    e.handleMovePrefix,
 		protocol.OpLeaseGrant:        handleLeaseGrant,
 		protocol.OpLeaseRevoke:       e.handleLeaseRevoke,
 		protocol.OpLeaseKeepAlive:    handleLeaseKeepAlive,
@@ -1863,6 +1926,9 @@ func (e *MVCCEngine) handleTransaction(s *mvcc.Store, lr *lease.Lessor, batch st
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
+	if txn.Flags&protocol.CmdFlagTxnExtended != 0 {
+		return e.handleTxnExtended(s, lr, batch, &txn)
+	}
 	// Both sides: the write ops a branch would stage, AND the compares that
 	// decide which branch runs. pkg/store's PebbleStateMachine already
 	// refused the op side; this engine refused neither until this fix -- a
@@ -1976,6 +2042,332 @@ func (e *MVCCEngine) handleTransaction(s *mvcc.Store, lr *lease.Lessor, batch st
 		return sm.Result{}, nil, err
 	}
 	return sm.Result{Value: uint64(rev), Data: data}, notifs, nil
+}
+
+// txnStep is one op of an extended transaction's selected branch, planned
+// before anything is staged. A delete carries the live keys it removes, in
+// key order; a nested transaction carries its own plan.
+type txnStep struct {
+	op     protocol.DecodedOp
+	keys   [][]byte
+	nested *txnPlan
+}
+
+// txnPlan is one level of an extended transaction: which branch its compares
+// chose and the steps of that branch.
+type txnPlan struct {
+	succeeded bool
+	steps     []txnStep
+}
+
+// handleTxnExtended applies an extended transaction entry
+// (protocol.CmdFlagTxnExtended): ranged gets and deletes, puts with a lease,
+// range_end and lease compares, nested branches and per-op prev_kv. Every
+// compare, nested ones included, is decided against the state before the
+// entry; every write is staged at one revision; the reply answers every op
+// (protocol.EncodeTxnResult). Nothing is staged until every refusal check has
+// passed, as in handleTransaction.
+func (e *MVCCEngine) handleTxnExtended(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, txn *protocol.DecodedTransaction) (sm.Result, []Notification, error) {
+	allCompares, allOps := txnTreeKeys(txn)
+	if res, refused := statemachine.ReservedKeyRefusal(allOps...); refused {
+		return res, nil, nil
+	}
+	if res, refused := statemachine.ReservedKeyRefusal(allCompares...); refused {
+		return res, nil, nil
+	}
+	if verr := vector.RefuseForgedKeys(allCompares...); verr != nil {
+		return sm.Result{}, nil, verr
+	}
+
+	cur := s.CurrentRevision()
+	plan, err := planTxn(s, batch, cur, txn, map[string]bool{})
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	flat := plan.flatten(nil)
+	if verr := validateTxnOps(flat); verr != nil {
+		return sm.Result{}, nil, verr
+	}
+	if verr := vector.RefuseForgedKeys(statemachine.OpKeys(flat)...); verr != nil {
+		return sm.Result{}, nil, verr
+	}
+	if res, refused := statemachine.OpsLeaseRefusal(lr, flat); refused {
+		return res, nil, nil
+	}
+	if verr := checkUniqueForOps(batch, e.indexes, e.indexFields, e.indexScopes, flat, txn.Flags, mvccPriorValueReader(s, batch)); verr != nil {
+		if res, handled, err := asAppErrResult(verr); handled {
+			return res, nil, err
+		}
+		return sm.Result{}, nil, verr
+	}
+
+	rev := cur + 1
+	// A prev_kv write answers the value it replaces, so the reply budget
+	// charges it as a read of that key just before the write.
+	if res, refused, err := txnReadRefusal(s, batch, rev, withPrevKVReads(flat)); err != nil || refused {
+		return res, nil, err
+	}
+	var notifs []Notification
+	result, wrote, err := e.applyTxnPlan(s, lr, batch, rev, txn.Flags, plan, &notifs)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	if wrote {
+		s.SetRevision(rev)
+	} else {
+		rev = s.CurrentRevision()
+	}
+	data, err := protocol.EncodeTxnResult(result)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	return sm.Result{Value: uint64(rev), Data: data}, notifs, nil
+}
+
+// txnTreeKeys returns the compare keys and op keys of a transaction and of
+// every nested transaction in either branch.
+func txnTreeKeys(txn *protocol.DecodedTransaction) (compares, ops [][]byte) {
+	compares = append(compares, statemachine.CompareKeys(txn.Compares)...)
+	for _, branch := range [][]protocol.DecodedOp{txn.SuccessOps, txn.FailureOps} {
+		for _, op := range branch {
+			if op.Type == protocol.OpMVCCTxn {
+				if op.Txn != nil {
+					c, o := txnTreeKeys(op.Txn)
+					compares = append(compares, c...)
+					ops = append(ops, o...)
+				}
+				continue
+			}
+			ops = append(ops, op.Key)
+		}
+	}
+	return compares, ops
+}
+
+// planTxn decides a transaction's branch, and recursively its nested
+// transactions' branches, against the state at revision cur, and resolves
+// each delete to the live keys it removes. overlay records the keys earlier
+// steps of the entry put (true) or deleted (false).
+func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.DecodedTransaction, overlay map[string]bool) (*txnPlan, error) {
+	plan := &txnPlan{succeeded: true}
+	for _, dc := range txn.Compares {
+		ok, err := evaluateTxnCompare(s, batch, cur, dc)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			plan.succeeded = false
+			break
+		}
+	}
+	ops := txn.FailureOps
+	if plan.succeeded {
+		ops = txn.SuccessOps
+	}
+	plan.steps = make([]txnStep, len(ops))
+	for i, op := range ops {
+		step := txnStep{op: op}
+		switch op.Type {
+		case protocol.OpMVCCTxn:
+			// The extended decoder fills op.Txn for every OpMVCCTxn or
+			// rejects the command, so a nested op always has its transaction.
+			nested, err := planTxn(s, batch, cur, op.Txn, overlay)
+			if err != nil {
+				return nil, err
+			}
+			step.nested = nested
+		case protocol.OpMVCCDelete:
+			keys, err := txnDeleteKeys(s, batch, cur, op, overlay)
+			if err != nil {
+				return nil, err
+			}
+			for _, k := range keys {
+				overlay[string(k)] = false
+			}
+			step.keys = keys
+		case protocol.OpMVCCPut:
+			overlay[string(op.Key)] = true
+		}
+		plan.steps[i] = step
+	}
+	return plan, nil
+}
+
+// evaluateTxnCompare decides one compare at revision cur. A range compare
+// holds when every visible key in [key, range_end) satisfies it; an empty
+// range compares as one absent key (every field 0).
+func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protocol.DecodedCompare) (bool, error) {
+	cmp := decodedCompareToService(dc)
+	if len(dc.RangeEnd) == 0 {
+		kvResult, err := getInBatchAllowingAbsence(s, batch, dc.Key)
+		if err != nil {
+			return false, err
+		}
+		return mvcc.Evaluate(&cmp, kvResult), nil
+	}
+	kvs, err := visibleRange(s, batch, cur, dc.Key, dc.RangeEnd)
+	if err != nil {
+		return false, err
+	}
+	if len(kvs) == 0 {
+		return mvcc.Evaluate(&cmp, nil), nil
+	}
+	for _, kvResult := range kvs {
+		if !mvcc.Evaluate(&cmp, kvResult) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// visibleRange reads [key, end) at rev without the reserved and forged keys
+// no caller may see.
+func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte) ([]*service.KeyValue, error) {
+	kvs, _, _, err := s.RangeInBatchAt(batch, rev, key, end)
+	if err != nil {
+		return nil, err
+	}
+	visible := kvs[:0]
+	for _, e := range kvs {
+		if statemachine.IsReservedKey(e.Key) || vector.IsForgedKey(e.Key) {
+			continue
+		}
+		visible = append(visible, e)
+	}
+	return visible, nil
+}
+
+// txnDeleteKeys resolves a delete to the live keys it removes, in key order:
+// the keys live at cur, as changed by the entry's earlier steps (overlay). An
+// absent key deletes nothing.
+func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.DecodedOp, overlay map[string]bool) ([][]byte, error) {
+	if len(op.RangeEnd) == 0 {
+		if live, ok := overlay[string(op.Key)]; ok {
+			if live {
+				return [][]byte{op.Key}, nil
+			}
+			return nil, nil
+		}
+		kvResult, err := getInBatchAllowingAbsence(s, batch, op.Key)
+		if err != nil || kvResult == nil {
+			return nil, err
+		}
+		return [][]byte{op.Key}, nil
+	}
+	kvs, err := visibleRange(s, batch, cur, op.Key, op.RangeEnd)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]bool, len(kvs))
+	for _, kvResult := range kvs {
+		live[string(kvResult.Key)] = true
+	}
+	for k, isLive := range overlay {
+		kb := []byte(k)
+		if bytes.Compare(kb, op.Key) >= 0 && bytes.Compare(kb, op.RangeEnd) < 0 {
+			live[k] = isLive
+		}
+	}
+	keys := make([][]byte, 0, len(live))
+	for k, isLive := range live {
+		if isLive {
+			keys = append(keys, []byte(k))
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i], keys[j]) < 0 })
+	return keys, nil
+}
+
+// flatten lists the ops the plan stages and reads, in order, with each
+// delete as one single-key delete per live key and nested plans inlined.
+func (p *txnPlan) flatten(out []protocol.DecodedOp) []protocol.DecodedOp {
+	for _, step := range p.steps {
+		switch {
+		case step.nested != nil:
+			out = step.nested.flatten(out)
+		case step.op.Type == protocol.OpMVCCDelete:
+			for _, k := range step.keys {
+				out = append(out, protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: k, Flags: step.op.Flags})
+			}
+		default:
+			out = append(out, step.op)
+		}
+	}
+	return out
+}
+
+// withPrevKVReads inserts, before each prev_kv write, a read of its key, so
+// the reply budget charges the value the write answers.
+func withPrevKVReads(flat []protocol.DecodedOp) []protocol.DecodedOp {
+	out := make([]protocol.DecodedOp, 0, len(flat))
+	for _, op := range flat {
+		if op.Type != protocol.OpMVCCRange && op.Flags&protocol.OpFlagPrevKV != 0 {
+			out = append(out, protocol.DecodedOp{Type: protocol.OpMVCCRange, Key: op.Key})
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+// applyTxnPlan stages a planned branch at rev and answers each of its ops.
+func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, rev int64, flags byte, plan *txnPlan, notifs *[]Notification) (*protocol.TxnResult, bool, error) {
+	result := &protocol.TxnResult{Succeeded: plan.succeeded, Ops: make([]protocol.TxnOpResult, len(plan.steps))}
+	wrote := false
+	for i, step := range plan.steps {
+		answer := &result.Ops[i]
+		prevKV := step.op.Flags&protocol.OpFlagPrevKV != 0
+		switch {
+		case step.nested != nil:
+			nested, nestedWrote, err := e.applyTxnPlan(s, lr, batch, rev, flags, step.nested, notifs)
+			if err != nil {
+				return nil, false, err
+			}
+			answer.Txn = nested
+			wrote = wrote || nestedWrote
+		case step.op.Type == protocol.OpMVCCRange:
+			read, err := txnRead(s, batch, rev, step.op)
+			if err != nil {
+				return nil, false, err
+			}
+			answer.Kvs, answer.Count = read.Kvs, read.Count
+		case step.op.Type == protocol.OpMVCCDelete:
+			for _, k := range step.keys {
+				if prevKV {
+					prev, err := getInBatchAllowingAbsence(s, batch, k)
+					if err != nil {
+						return nil, false, err
+					}
+					if prev != nil {
+						answer.PrevKvs = append(answer.PrevKvs, prev)
+					}
+				}
+				opNotifs, err := e.executeDecodedOpWithNotify(s, lr, batch, protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: k}, rev, flags)
+				if err != nil {
+					return nil, false, err
+				}
+				*notifs = append(*notifs, opNotifs...)
+				answer.Deleted++
+				wrote = true
+			}
+		default:
+			if prevKV {
+				prev, err := getInBatchAllowingAbsence(s, batch, step.op.Key)
+				if err != nil {
+					return nil, false, err
+				}
+				if prev != nil {
+					answer.PrevKvs = []*service.KeyValue{prev}
+				}
+			}
+			opNotifs, err := e.executeDecodedOpWithNotify(s, lr, batch, step.op, rev, flags)
+			if err != nil {
+				return nil, false, err
+			}
+			*notifs = append(*notifs, opNotifs...)
+			wrote = true
+		}
+	}
+	return result, wrote, nil
 }
 
 // hasDecodedRead reports whether ops holds a read, so a transaction without
@@ -2175,10 +2567,416 @@ func (e *MVCCEngine) handleDeleteRange(s *mvcc.Store, lr *lease.Lessor, batch st
 	return e.applyDecodedBatch(s, lr, batch, deleteRangeOps(protocol.OpMVCCDelete, keys), 0)
 }
 
+// handleMovePrefix applies protocol.OpMVCCMovePrefix, the sqlite-vfs
+// staged-commit publish (Q2 A, ruling 1115): at ONE new revision it puts the
+// value of every live key under src at dst + (key without src), with no
+// lease, deletes the src key, and applies the extra puts and single-key
+// deletes after them (a later op on the same key wins, as in a batch). All
+// source deletes are staged before the destination puts, and the unique
+// pre-check is the ordered one (protocol.CmdFlagOrderedUnique), so a moved
+// record under a unique index frees its value before its destination takes
+// it and pre-validation agrees with execution order. The
+// source keys are read through the batch at apply, as handleDeleteRange's
+// are, so every replica moves the same set. A live count that differs from
+// the expected count writes nothing and answers AppErrorConflict: the move
+// names no keys, so the count is what makes a source key with no live value
+// fail the whole publish. The compares are the publisher's read set, each
+// evaluated through the batch before the source is read, as
+// handleTransaction's are (reserved and forged vector compare keys
+// refused first); the first that does not hold writes nothing and answers
+// protocol.EncodeGuardRefusal naming its key, which a proposer tells apart
+// from the count conflict. The reserved-key, vector-namespace, lease and
+// unique-index refusals, history and one watch event per key hold as
+// applyDecodedBatch's do for the same ops.
+//
+// The source is streamed, never loaded whole (#926 review round 42,
+// finding 10): a validation pass walks it key by key and decides every
+// refusal before anything is staged (scanMoveSource); the deletes are then
+// staged one page of movePrefixPageKeys keys at a time, and each put takes
+// its value from its source delete's watch event, so the apply path holds
+// one page of the source beside the storage batch and the watch events
+// every write already carries (movePeakBufferedBytes).
+func (e *MVCCEngine) handleMovePrefix(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	src, dst, expected, extra, compares, err := protocol.DecodeMVCCMovePrefix(payload)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	if res, refused := statemachine.ReservedKeyRefusal(append([][]byte{src, dst}, statemachine.OpKeys(extra)...)...); refused {
+		return res, nil, nil
+	}
+	// A compare is an existence oracle over the key it names, as in
+	// handleTransaction: reserved and forged vector keys are refused
+	// before any compare is evaluated.
+	if res, refused := statemachine.ReservedKeyRefusal(statemachine.CompareKeys(compares)...); refused {
+		return res, nil, nil
+	}
+	if verr := vector.RefuseForgedKeys(statemachine.CompareKeys(compares)...); verr != nil {
+		return sm.Result{}, nil, verr
+	}
+	if bytes.HasPrefix(src, dst) || bytes.HasPrefix(dst, src) {
+		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
+			"move prefix: source and destination prefixes overlap")}, nil, nil
+	}
+	// A source whose every byte is 0xff has no exclusive end key, and a nil
+	// range end reads one key, not the prefix: such a move could pass the
+	// count check while leaving descendant keys behind, so it is refused.
+	srcEnd := storage.PrefixEnd(src)
+	if srcEnd == nil {
+		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
+			"move prefix: source prefix has no upper bound (every byte is 0xff)")}, nil, nil
+	}
+	for _, op := range extra {
+		if (op.Type != protocol.OpMVCCPut && op.Type != protocol.OpMVCCDelete) || len(op.RangeEnd) > 0 {
+			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
+				"move prefix: an extra op must be a put or a single-key delete")}, nil, nil
+		}
+	}
+	// The read set is checked before the source is read and before
+	// anything is staged: the first compare that does not hold answers a
+	// guard refusal naming its key and the move writes nothing. A read
+	// error is returned, never treated as an absent key.
+	for _, dc := range compares {
+		cmp := decodedCompareToService(dc)
+		kvResult, getErr := getInBatchAllowingAbsence(s, batch, cmp.Key)
+		if getErr != nil {
+			return sm.Result{}, nil, getErr
+		}
+		if !mvcc.Evaluate(&cmp, kvResult) {
+			return sm.Result{Data: protocol.EncodeGuardRefusal(dc.Key)}, nil, nil
+		}
+	}
+	e.movePeakBufferedBytes = 0
+	scan, err := e.scanMoveSource(s, batch, src, dst, srcEnd, extra)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	if res, refused, err := e.moveRefusal(s, lr, batch, scan, expected, extra); err != nil || refused {
+		return res, nil, err
+	}
+	return e.stageMove(s, lr, batch, src, dst, srcEnd, scan.count, extra)
+}
+
+// movePrefixPageKeys bounds the source keys a prefix move stages at once
+// (handleMovePrefix). A var so a test can shrink it.
+var movePrefixPageKeys = 256
+
+// moveScan is what the validation pass of a prefix move learns from its
+// source without holding it.
+type moveScan struct {
+	// count is the live, non-reserved keys under the source.
+	count int64
+	// tooLong is the length of the first destination key over the client
+	// key limit, or 0 when none is.
+	tooLong int
+	// reserved and forged are the first destination keys the reserved
+	// namespace and the vector namespace refuse, or nil.
+	reserved, forged []byte
+	// deletes and puts are the source deletes and destination puts the
+	// ordered unique pre-check must replay. A write is left out only when it
+	// can neither release nor claim a unique entry (moveWriteMatters), which
+	// leaves the pre-check's answer unchanged.
+	deletes, puts []indexedWrite
+	// retained is the bytes deletes and puts hold.
+	retained int64
+}
+
+// noteMoveBuffered records n source bytes held at once by the running move.
+func (e *MVCCEngine) noteMoveBuffered(n int64) {
+	if n > e.movePeakBufferedBytes {
+		e.movePeakBufferedBytes = n
+	}
+}
+
+// movedKey is key's destination: dst + (key without src).
+func movedKey(src, dst, key []byte) []byte {
+	moved := make([]byte, 0, len(dst)+len(key)-len(src))
+	return append(append(moved, dst...), key[len(src):]...)
+}
+
+// metaIterator opens an iterator over the live-key metadata namespace of r.
+func metaIterator(r storage.Reader) storage.Iterator {
+	return r.NewIterator(&storage.IteratorOptions{LowerBound: mvcc.MetaLowerBound(), UpperBound: mvcc.MetaUpperBound()})
+}
+
+// movableKey reports whether a live key under a move's source moves: the
+// reserved and vector namespaces never do.
+func movableKey(key []byte) bool {
+	return !statemachine.IsReservedKey(key) && !vector.IsForgedKey(key)
+}
+
+// uniqueIndexCovers reports whether a unique index can hold an entry for
+// key: one whose scope admits key and whose field is known, the indexes
+// CheckUniqueViolationsBatch claims and releases entries in.
+func (e *MVCCEngine) uniqueIndexCovers(key []byte) bool {
+	for idxName, idx := range e.indexes {
+		u, ok := idx.(uniqueIndexChecker)
+		if !ok || !u.IsUnique() {
+			continue
+		}
+		if _, ok := e.indexFields[idxName]; !ok {
+			continue
+		}
+		if KeyInScope(e.indexScopes[idxName], key) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUniqueIndex reports whether any index is unique.
+func (e *MVCCEngine) hasUniqueIndex() bool {
+	for _, idx := range e.indexes {
+		if u, ok := idx.(uniqueIndexChecker); ok && u.IsUnique() {
+			return true
+		}
+	}
+	return false
+}
+
+// moveWriteMatters reports whether a write of key, whose value before the
+// write is before and after it is after (nil for a delete), can change the
+// ordered unique pre-check: it releases an entry only when before parses
+// as index fields, claims one only when after does, and both only in a
+// unique index covering key; a key an extra op writes again is kept so
+// that op sees the move's write.
+func (e *MVCCEngine) moveWriteMatters(key, before, after []byte, rewritten map[string]struct{}) bool {
+	if _, again := rewritten[string(key)]; again {
+		return true
+	}
+	if !e.uniqueIndexCovers(key) {
+		return false
+	}
+	return parseIndexFields(before) != nil || parseIndexFields(after) != nil
+}
+
+// scanMoveSource is a prefix move's validation pass: it walks the live keys
+// under src in the order the move stages them, one key at a time, and
+// records what the refusals need (moveScan). It reads a source value, and a
+// destination's prior value, only when a unique index exists.
+func (e *MVCCEngine) scanMoveSource(s *mvcc.Store, batch storage.Batch, src, dst, srcEnd []byte, extra []protocol.DecodedOp) (*moveScan, error) {
+	scan := &moveScan{}
+	unique := e.hasUniqueIndex()
+	rewritten := make(map[string]struct{}, len(extra))
+	for _, op := range extra {
+		rewritten[string(op.Key)] = struct{}{}
+	}
+	iter := metaIterator(batch)
+	defer func() { _ = iter.Close() }()
+	var readErr error
+	scanErr := mvcc.ForEachMetaKeyInRange(iter, src, srcEnd, func(key []byte) bool {
+		if !movableKey(key) {
+			return true
+		}
+		scan.count++
+		moved := movedKey(src, dst, key)
+		if scan.tooLong == 0 && len(moved) > protocol.MaxClientKeyLength {
+			scan.tooLong = len(moved)
+		}
+		if scan.reserved == nil && statemachine.IsReservedKey(moved) {
+			scan.reserved = moved
+		}
+		if scan.forged == nil && vector.IsForgedKey(moved) {
+			scan.forged = moved
+		}
+		held := int64(len(key) + len(moved))
+		if unique {
+			var err error
+			held, err = e.scanMoveUnique(s, batch, key, moved, rewritten, scan)
+			if err != nil {
+				readErr = err
+				return false
+			}
+		}
+		e.noteMoveBuffered(held + scan.retained)
+		return true
+	})
+	if scanErr != nil {
+		return nil, &mvcc.StoreError{Op: "move prefix scan", Err: scanErr}
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return scan, nil
+}
+
+// scanMoveUnique reads the source value of key and the prior value of its
+// destination moved, keeps the writes of the pair the unique pre-check must
+// replay (moveWriteMatters), and returns the bytes it read.
+func (e *MVCCEngine) scanMoveUnique(s *mvcc.Store, batch storage.Batch, key, moved []byte, rewritten map[string]struct{}, scan *moveScan) (int64, error) {
+	kv, err := getInBatchAllowingAbsence(s, batch, key)
+	if err != nil {
+		return 0, err
+	}
+	var value []byte
+	if kv != nil {
+		value = kv.Value
+	}
+	var prior []byte
+	if e.uniqueIndexCovers(moved) {
+		pkv, err := getInBatchAllowingAbsence(s, batch, moved)
+		if err != nil {
+			return 0, err
+		}
+		if pkv != nil {
+			prior = pkv.Value
+		}
+	}
+	if e.moveWriteMatters(key, value, nil, rewritten) {
+		k := append([]byte(nil), key...)
+		scan.deletes = append(scan.deletes, indexedWrite{Key: k, Delete: true})
+		scan.retained += int64(len(k))
+	}
+	if e.moveWriteMatters(moved, prior, value, rewritten) {
+		scan.puts = append(scan.puts, indexedWrite{Key: moved, Value: value})
+		scan.retained += int64(len(moved) + len(value))
+	}
+	return int64(len(key) + len(moved) + len(value) + len(prior)), nil
+}
+
+// moveRefusal answers the refusal a prefix move's validation pass found, in
+// the order applyDecodedBatch would judge the move's ops (source deletes,
+// destination puts, extra ops), or refused false when the move may stage.
+func (e *MVCCEngine) moveRefusal(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, scan *moveScan, expected int64, extra []protocol.DecodedOp) (sm.Result, bool, error) {
+	if scan.count != expected {
+		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict,
+			fmt.Sprintf("move prefix: %d live keys under the source, expected %d", scan.count, expected))}, true, nil
+	}
+	// A destination key longer than the client key limit could never be
+	// written by a client: the whole move is refused before anything is
+	// staged, so neither the source nor the destination changes.
+	if scan.tooLong > 0 {
+		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid,
+			fmt.Sprintf("move prefix: destination key of %d bytes exceeds the %d-byte key limit",
+				scan.tooLong, protocol.MaxClientKeyLength))}, true, nil
+	}
+	if scan.reserved != nil {
+		res, _ := statemachine.ReservedKeyRefusal(scan.reserved)
+		return res, true, nil
+	}
+	if res, refused := statemachine.ReservedKeyRefusal(statemachine.OpKeys(extra)...); refused {
+		return res, true, nil
+	}
+	if verr := validateDecodedOps(extra); verr != nil {
+		return sm.Result{}, true, verr
+	}
+	if scan.forged != nil {
+		return sm.Result{}, true, vector.RefuseForgedKeys(scan.forged)
+	}
+	if verr := vector.RefuseForgedKeys(statemachine.OpKeys(extra)...); verr != nil {
+		return sm.Result{}, true, verr
+	}
+	// The moved puts carry no lease: only an extra op can name one.
+	if res, refused := statemachine.OpsLeaseRefusal(lr, extra); refused {
+		return res, true, nil
+	}
+	writes := make([]indexedWrite, 0, len(scan.deletes)+len(scan.puts)+len(extra))
+	writes = append(append(append(writes, scan.deletes...), scan.puts...), writesFromOps(extra)...)
+	if verr := CheckUniqueViolationsBatch(batch, e.indexes, e.indexFields, e.indexScopes, writes, mvccPriorValueReader(s, batch)); verr != nil {
+		if res, handled, err := asAppErrResult(verr); handled {
+			return res, true, err
+		}
+		return sm.Result{}, true, verr
+	}
+	return sm.Result{}, false, nil
+}
+
+// moveSourcePage returns up to limit live, movable keys under src in the
+// order the move stages them, and the bytes they hold. A move deletes each
+// page before it reads the next, so every page starts at src again.
+func moveSourcePage(batch storage.Batch, src, srcEnd []byte, limit int) ([][]byte, int64, error) {
+	iter := metaIterator(batch)
+	defer func() { _ = iter.Close() }()
+	keys := make([][]byte, 0, limit)
+	var held int64
+	err := mvcc.ForEachMetaKeyInRange(iter, src, srcEnd, func(key []byte) bool {
+		if !movableKey(key) {
+			return true
+		}
+		keys = append(keys, append([]byte(nil), key...))
+		held += int64(len(key))
+		return len(keys) < limit
+	})
+	if err != nil {
+		return nil, 0, &mvcc.StoreError{Op: "move prefix page", Err: err}
+	}
+	return keys, held, nil
+}
+
+// MoveSourceChangedError reports a prefix move whose staging pass found a
+// source other than the one its validation pass judged in the same apply:
+// a storage fault, never a client error, so the apply fails.
+type MoveSourceChangedError struct {
+	// Key is the source key without a value, or nil for a count change.
+	Key []byte
+	// Validated and Staged are the key counts of the two passes.
+	Validated, Staged int64
+}
+
+func (e *MoveSourceChangedError) Error() string {
+	if e.Key != nil {
+		return fmt.Sprintf("move prefix: source key %q has no value to move", e.Key)
+	}
+	return fmt.Sprintf("move prefix: validated %d source keys, staged %d", e.Validated, e.Staged)
+}
+
+// stageMove stages a validated prefix move at one new revision: every
+// source delete, page by page, then every destination put, each taking its
+// value from its source delete's event, then the extra ops.
+func (e *MVCCEngine) stageMove(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, src, dst, srcEnd []byte, count int64, extra []protocol.DecodedOp) (sm.Result, []Notification, error) {
+	const flags = protocol.CmdFlagOrderedUnique
+	rev := s.CurrentRevision() + 1
+	var notifs []Notification
+	var staged int64
+	for {
+		keys, held, err := moveSourcePage(batch, src, srcEnd, movePrefixPageKeys)
+		if err != nil {
+			return sm.Result{}, nil, err
+		}
+		e.noteMoveBuffered(held)
+		for _, key := range keys {
+			n, opErr := e.executeDecodedOpWithNotify(s, lr, batch, protocol.DecodedOp{Type: protocol.OpMVCCDelete, Key: key}, rev, flags)
+			if opErr != nil {
+				return sm.Result{}, nil, opErr
+			}
+			notifs = append(notifs, n...)
+		}
+		staged += int64(len(keys))
+		if len(keys) < movePrefixPageKeys {
+			break
+		}
+	}
+	if staged != count {
+		return sm.Result{}, nil, &MoveSourceChangedError{Validated: count, Staged: staged}
+	}
+	deletes := notifs[:len(notifs):len(notifs)]
+	for _, del := range deletes {
+		if del.PrevKV == nil {
+			return sm.Result{}, nil, &MoveSourceChangedError{Key: del.Key}
+		}
+		put := protocol.DecodedOp{Type: protocol.OpMVCCPut, Key: movedKey(src, dst, del.Key), Value: del.PrevKV.Value}
+		n, opErr := e.executeDecodedOpWithNotify(s, lr, batch, put, rev, flags)
+		if opErr != nil {
+			return sm.Result{}, nil, opErr
+		}
+		notifs = append(notifs, n...)
+	}
+	for _, op := range extra {
+		n, opErr := e.executeDecodedOpWithNotify(s, lr, batch, op, rev, flags)
+		if opErr != nil {
+			return sm.Result{}, nil, opErr
+		}
+		notifs = append(notifs, n...)
+	}
+	if staged > 0 || len(extra) > 0 {
+		s.SetRevision(rev)
+	}
+	return sm.Result{Value: uint64(rev)}, notifs, nil
+}
+
 // applyDecodedBatch applies a decoded operation set atomically at one new
 // revision. Every refusal is asked before anything is staged, so a refused
-// set leaves the batch untouched. It is the single body behind OpBatch and
-// OpDeleteRange.
+// set leaves the batch untouched. It is the single body behind OpBatch,
+// OpDeleteRange and OpMVCCMovePrefix.
 func (e *MVCCEngine) applyDecodedBatch(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, ops []protocol.DecodedOp, flags byte) (sm.Result, []Notification, error) {
 	if res, refused := statemachine.ReservedKeyRefusal(statemachine.OpKeys(ops)...); refused {
 		return res, nil, nil
@@ -2236,6 +3034,8 @@ func decodedCompareToService(dc protocol.DecodedCompare) service.Compare {
 		CreateRevision: dc.CreateRevision,
 		ModRevision:    dc.ModRevision,
 		Value:          dc.Value,
+		Lease:          dc.Lease,
+		RangeEnd:       dc.RangeEnd,
 	}
 }
 
@@ -2556,7 +3356,7 @@ func (e *MVCCEngine) handleAuditAppend(_ *mvcc.Store, _ *lease.Lessor, batch sto
 // registry. Classification -- refusal versus halt -- is
 // statemachine.ApplyVerifiableLog's, shared with the pebble state machine.
 func (e *MVCCEngine) handleVerifiableLog(_ *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
-	res, err := statemachine.ApplyVerifiableLog(e.logs, e.stg, batch, payload)
+	res, err := statemachine.ApplyVerifiableLog(e.logs, e.applyReader(), batch, payload)
 	return res, nil, err
 }
 
@@ -2574,6 +3374,22 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		return sm.Result{}, nil, err
 	}
 
+	// A value-ordered create writes entries a fresh engine can read only
+	// through the definition the index catalog records, so the key-order flag
+	// takes effect only on a create that also records it (opts.Catalog): the
+	// definition and the rebuilt entries then commit together, in the apply
+	// batch. Without the catalog flag the create builds at the raw encoding,
+	// as one before the key-order flag did (go-qrdb#2601).
+	if opts.KeyOrder && !opts.Catalog {
+		opts.KeyOrder = false
+	}
+	// record is the catalog record of the definition this create applies:
+	// the payload itself, unless the definition applied differs from the
+	// command (an encoding-only rebuild keeps the existing definition, a
+	// rebuild never moves an index off the ordered encoding).
+	record := payload
+	redefined := false
+
 	valueType := IndexCreateValueType(opts)
 	// The key prefix every key this index may hold must carry: the namespace
 	// read back off the name plus the prefix the creator declared. It bounds
@@ -2583,6 +3399,14 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 
 	e.indexMu.Lock()
 	existing, exists := e.indexes[name]
+	// A create carrying KeyOrderRecord applies the revised rules below; a
+	// create without it applies the rules every member applied before the
+	// flag, whatever index it applies over, so a member that predates the
+	// flag reaches the same state. The catalog record carries the flag, so
+	// an engine that restores the index knows the revised form built it.
+	// The flag covers text indexes only: a numeric create carrying it
+	// applies the rules a create without it applies.
+	revised := opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric
 	// The shard's index cap is checked here, against the index set the create
 	// applies over, so it holds across replicas: a check in the service ahead
 	// of the proposal let two nodes each admit the last slot.
@@ -2610,9 +3434,50 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		if e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope)) {
+		// A command asking for the ordered text encoding over an index stored
+		// at an older one (indexdef.TextEncodingUpgrade) rebuilds the index
+		// from its records, keeping its definition (indexdef.RebuildOptions).
+		// Any other rebuild keeps an ordered index ordered
+		// (indexdef.KeepTextEncoding).
+		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
+		// The first revised create over an index a create without the flag
+		// built rebuilds it as an upgrade does, so the index is recorded and
+		// marked; a revised create over a marked index of its definition and
+		// encoding changes nothing.
+		adopt := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
+		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
+		}
+		if sameDefinition {
+			fieldName = e.indexFields[name]
+			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
+			redefined = true
+		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+			// The rebuild keeps the ordered encoding. Under the revised rules
+			// ordered entries are read back only through the definition the
+			// catalog records, so the rebuilt definition is recorded with
+			// them in the batch even when the command does not carry the
+			// catalog flag; a create without the flag applies what every
+			// member applied before it.
+			opts = kept
+			if revised {
+				opts.Catalog = true
+			}
+			redefined = true
+		}
+		// A rebuild of an ordered text index the revised form built keeps
+		// that form whatever the command carries: its definition is
+		// recorded with the flag in the same batch as its entries, and its
+		// record is never removed, so a fresh engine restores it marked. A
+		// command without the catalog flag that predates the revised form
+		// can commit after it, as a delayed rescope does; every member
+		// applying it runs this rule, since the revised form is proposed
+		// only once every member does (featuregate.IndexKeyOrderRecord).
+		if !revised && e.indexKeyOrderRecord[name] && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.Catalog = true
+			opts.KeyOrderRecord = true
+			redefined = true
 		}
 		// A different value type (see IndexCreateValueType) or key scope
 		// rebuilds the index at the requested one: the old terms are cleared
@@ -2635,7 +3500,22 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 				return RescopeConflictResult(name), nil, nil
 			}
 		}
+		if refusal, refused, err := revisedUniqueDuplicates(store, batch, name, fieldName, valueType, opts); err != nil || refused {
+			e.indexMu.Unlock()
+			return refusal, nil, err
+		}
 		e.unpublishIndex(name, existing)
+	} else if refusal, refused, err := revisedUniqueDuplicates(store, batch, name, fieldName, valueType, opts); err != nil || refused {
+		e.indexMu.Unlock()
+		return refusal, nil, err
+	}
+	if redefined {
+		rebuilt, err := indexdef.Record(name, fieldName, opts)
+		if err != nil {
+			e.indexMu.Unlock()
+			return sm.Result{}, nil, err
+		}
+		record = rebuilt
 	}
 
 	idx, scope, idxErr := e.openIndex(name, opts)
@@ -2678,12 +3558,26 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// clears the committed entries and writes the backfill outside it, and a
 	// put earlier in the same batch would leave the two with different
 	// entries. Without either flag, every member does what the old one does.
+	//
+	// A value-ordered text create of the revised form -- a first create, the
+	// rebuild that adopts an index built without the flag, or a rebuild that
+	// keeps the revised form -- backfills through backfillIndexInBatchStrict:
+	// a scan or insert failure is returned, so the batch does not commit and
+	// the Update fails rather than committing an incomplete index with its
+	// catalog record. Every other create backfills as before the flag.
 	if opts.Rescope || opts.Catalog {
 		if err := idx.ClearBatch(batch); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
-		BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+		if opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope); err != nil {
+				_ = idx.Close()
+				return sm.Result{}, nil, err
+			}
+		} else {
+			BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+		}
 	} else {
 		if exists {
 			e.indexMu.Lock()
@@ -2710,7 +3604,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// still clears a record an earlier create under the name left, so a
 	// fresh engine never restores a definition the log has since replaced.
 	if opts.Catalog {
-		if err := batch.Set(index.CatalogKey(name), payload); err != nil {
+		if err := batch.Set(index.CatalogKey(name), record); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
@@ -2747,6 +3641,12 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 		// current encoding; the create path's clear removes any written
 		// earlier, and a restored index was built by such a create.
 		EncodingVersion: index.NumericEncodingVersion,
+		// Text entries are written and read in the encoding the command asks
+		// for, which it asks for only once every replica can
+		// (featuregate.IndexKeyOrder). A restored index takes it from its
+		// catalog record, the create payload, so it is read in the encoding
+		// its entries were written in.
+		TextEncoding: IndexCreateTextEncoding(opts),
 		// The key scope the creator declared, relative to the namespace the
 		// name carries. Recorded on the config so the index's definition is
 		// complete; the apply path reads the composed scope out of
@@ -2778,6 +3678,85 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
 }
 
+// backfillStrictPutHook, when set, runs before each insert of
+// backfillIndexInBatchStrict and fails it with the error it returns. It is
+// nil outside tests, which use it to inject a storage failure.
+// revisedUniqueDuplicates refuses a unique value-ordered text create of the
+// revised form -- the create backfillIndexInBatchStrict builds -- when the
+// records in its scope, read through the apply batch the backfill reads,
+// hold a value twice (go-qrdb#2677). The create's index is unique, so a
+// backfill that skipped the second record would commit a unique index that
+// does not index a record in its scope, with its catalog record. The
+// refusal is an application conflict, answered before the existing index
+// leaves the apply view or anything is cleared, so the create writes
+// neither index entries nor a catalog record and the Update commits the
+// other entries. Any other create reports false and applies as before.
+func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
+	strict := (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
+	if !strict || !opts.Unique {
+		return sm.Result{}, false, nil
+	}
+	scope := ComposeIndexScope(name, opts.KeyPrefix)
+	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+	start, end := backfillRange(scope)
+	conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
+		kvs, _, _, err := store.RangeInBatch(batch, start, end)
+		return kvs, err
+	})
+	if err != nil {
+		return sm.Result{}, false, err
+	}
+	if !conflict {
+		return sm.Result{}, false, nil
+	}
+	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
+}
+
+var backfillStrictPutHook func(key []byte) error
+
+// backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
+// create of the revised form: a scan failure and an insert failure are
+// returned rather than logged, so the create fails and its batch does not
+// commit. A unique create whose records hold a value twice is refused
+// before it reaches here (revisedUniqueDuplicates); a unique violation the
+// backfill still meets is not a storage failure, and is logged and the
+// entry skipped, as BackfillIndexInBatch does.
+func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
+	PutBatch(storage.Batch, []byte, []byte) error
+}, fieldName string, scope []byte) error {
+	kvs, err := scanner()
+	if err != nil {
+		return fmt.Errorf("engine: index backfill scan of field %q: %w", fieldName, err)
+	}
+	for _, kv := range kvs {
+		if len(kv.Value) == 0 || !KeyInScope(scope, kv.Key) {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(kv.Value, &fields) != nil {
+			continue
+		}
+		raw, exists := fields[fieldName]
+		if !exists {
+			continue
+		}
+		if backfillStrictPutHook != nil {
+			if err := backfillStrictPutHook(kv.Key); err != nil {
+				return err
+			}
+		}
+		if err := idx.PutBatch(batch, kv.Key, UnquoteJSON(raw)); err != nil {
+			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
+				slog.Warn("engine: index backfill entry failed; index built without this entry",
+					"field", fieldName, "key", string(kv.Key), "error", err)
+				continue
+			}
+			return fmt.Errorf("engine: index backfill of key %q: %w", kv.Key, err)
+		}
+	}
+	return nil
+}
+
 // publishIndex records idx and its definition in the engine's five index
 // maps. The caller holds e.indexMu.
 func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope []byte, opts protocol.IndexCreateOptions) {
@@ -2787,6 +3766,13 @@ func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope
 	e.indexScopes[name] = scope
 	e.indexOwners[name] = opts.Owner
 	e.indexValueTypes[name] = IndexCreateValueType(opts)
+	// The flag covers text indexes only (handleIndexCreate): a numeric index
+	// is never marked, whether a create or a restore publishes it.
+	if opts.KeyOrderRecord && IndexCreateValueType(opts) != index.IndexValueTypeNumeric {
+		e.indexKeyOrderRecord[name] = true
+	} else {
+		delete(e.indexKeyOrderRecord, name)
+	}
 	e.indexPublishPending = true
 }
 
@@ -2807,6 +3793,7 @@ func (e *MVCCEngine) unpublishIndex(name string, idx index.Index) {
 	delete(e.indexScopes, name)
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
+	delete(e.indexKeyOrderRecord, name)
 	e.indexRetired = append(e.indexRetired, idx)
 	e.indexPublishPending = true
 }

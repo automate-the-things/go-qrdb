@@ -614,6 +614,81 @@ func TestHandleTenantUpdate_Success(t *testing.T) {
 	}
 }
 
+func TestHandleTenantSetRegistration_PatchesModeAndReportsEffective(t *testing.T) {
+	svc := newMockTenantService()
+	var got tenant.TenantPatch
+	svc.updateFn = func(_ context.Context, id string, p tenant.TenantPatch) (*tenant.TenantInfo, error) {
+		got = p
+		return &tenant.TenantInfo{ID: id, RegistrationMode: p.RegistrationMode}, nil
+	}
+	reg := service.NewRegistrationService(service.RegistrationDeps{NodeDefault: tenant.RegistrationModeInviteOnly})
+	handler := handleTenantSetRegistration(svc, reg, nil)
+
+	result, err := handler(context.Background(), buildCallToolRequest(t, "qrdb_tenant_set_registration", map[string]any{"id": "acme", "mode": "open"}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	if got.RegistrationMode != tenant.RegistrationModeOpen {
+		t.Errorf("patch RegistrationMode = %q, want open", got.RegistrationMode)
+	}
+	var s tenant.RegistrationSetting
+	if err := json.Unmarshal([]byte(resultText(t, result)), &s); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if s.TenantID != "acme" || s.Mode != tenant.RegistrationModeOpen || s.Effective != tenant.RegistrationModeOpen {
+		t.Errorf("setting = %+v, want acme open/open", s)
+	}
+}
+
+func TestHandleTenantSetRegistration_RequiresIDAndMode(t *testing.T) {
+	handler := handleTenantSetRegistration(newMockTenantService(), nil, nil)
+	for _, args := range []map[string]any{{"mode": "open"}, {"id": "acme"}} {
+		result, err := handler(context.Background(), buildCallToolRequest(t, "qrdb_tenant_set_registration", args))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !result.IsError {
+			t.Errorf("args %v: expected an error result", args)
+		}
+	}
+}
+
+func TestHandleTenantGetRegistration_InheritResolvesAgainstNodeDefault(t *testing.T) {
+	svc := newMockTenantService()
+	svc.getFn = func(_ context.Context, id string) (*tenant.TenantInfo, error) {
+		return &tenant.TenantInfo{ID: id}, nil
+	}
+	for _, tc := range []struct {
+		name string
+		reg  service.RegistrationServicer
+		want tenant.RegistrationMode
+	}{
+		{"node default open", service.NewRegistrationService(service.RegistrationDeps{NodeDefault: tenant.RegistrationModeOpen}), tenant.RegistrationModeOpen},
+		{"no registration service", nil, tenant.RegistrationModeInviteOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := handleTenantGetRegistration(svc, tc.reg, nil)
+			result, err := handler(context.Background(), buildCallToolRequest(t, "qrdb_tenant_get_registration", map[string]any{"id": "acme"}))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("unexpected error result: %s", resultText(t, result))
+			}
+			var s tenant.RegistrationSetting
+			if err := json.Unmarshal([]byte(resultText(t, result)), &s); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if s.Mode != tenant.RegistrationModeInherit || s.Effective != tc.want {
+				t.Errorf("setting = %+v, want inherit/%s", s, tc.want)
+			}
+		})
+	}
+}
+
 func TestHandleTenantUpdate_HasData(t *testing.T) {
 	svc := newMockTenantService()
 	svc.updateFn = func(_ context.Context, _ string, _ tenant.TenantPatch) (*tenant.TenantInfo, error) {
@@ -759,6 +834,8 @@ func TestHandleTenantUpdateQuotas_Success(t *testing.T) {
 		"id":            "acme",
 		"max_databases": float64(5),
 		"max_keys":      float64(1000),
+
+		"max_sqlite_databases": float64(3),
 	})
 	result, err := handler(context.Background(), req)
 	if err != nil {
@@ -775,6 +852,42 @@ func TestHandleTenantUpdateQuotas_Success(t *testing.T) {
 	}
 	if info.ID != "acme" {
 		t.Errorf("expected id 'acme', got %q", info.ID)
+	}
+	if info.Quotas == nil || info.Quotas.MaxSQLiteDatabases != 3 {
+		t.Errorf("expected MaxSQLiteDatabases 3, got %+v", info.Quotas)
+	}
+}
+
+func TestHandleTenantUpdateEntitlements_SQLiteVFS(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want bool
+	}{
+		{"granted", map[string]any{"id": "acme", "allow_sqlite_vfs": true}, true},
+		{"omitted", map[string]any{"id": "acme"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := handleTenantUpdateEntitlements(newMockTenantService(), nil)
+			req := buildCallToolRequest(t, "qrdb_tenant_update_entitlements", tc.args)
+			result, err := handler(context.Background(), req)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("unexpected error result: %s", resultText(t, result))
+			}
+			var info tenant.TenantInfo
+			if jsonErr := json.Unmarshal([]byte(resultText(t, result)), &info); jsonErr != nil {
+				t.Fatalf("unmarshal: %v", jsonErr)
+			}
+			if info.Entitlements == nil {
+				t.Fatal("entitlements should not be nil")
+			}
+			if info.Entitlements.AllowSQLiteVFS != tc.want {
+				t.Fatalf("AllowSQLiteVFS = %v, want %v", info.Entitlements.AllowSQLiteVFS, tc.want)
+			}
+		})
 	}
 }
 
@@ -836,6 +949,8 @@ func TestWithTenantService_ToolsRegistered(t *testing.T) {
 		"qrdb_tenant_update",
 		"qrdb_tenant_delete",
 		"qrdb_tenant_update_quotas",
+		"qrdb_tenant_set_registration",
+		"qrdb_tenant_get_registration",
 		"qrdb_tenant_barrier_init_begin",
 		"qrdb_tenant_barrier_init_complete",
 		"qrdb_tenant_barrier_unseal",

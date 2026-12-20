@@ -281,6 +281,39 @@ type ReplicaStateHasher interface {
 	StateHashes(ctx context.Context, shardIDs []uint64) (*StateHashesResponse, error)
 }
 
+// FeatureWithdrawer withdraws a cluster feature's activation that has not
+// committed, on behalf of the connected node's system-shard replica, so the
+// cluster can roll back to a release without the feature. It is a distinct
+// interface from AdminClient, not a method on it, for the reason
+// ReplicaStateHasher is: a caller type-asserts for it
+// (client.Admin().(transport.FeatureWithdrawer)). Every transport in this
+// module implements it.
+//
+// permission.AdminFeatureWithdraw (ScopeCross, system tenant only) gates the
+// server-side route on every transport.
+type FeatureWithdrawer interface {
+	// WithdrawFeature withdraws feature and returns its decision record. A
+	// feature whose activation committed is refused with a structured
+	// refusal of reason featuregate.ReasonWithdrawActivated, and one the
+	// node does not gate with featuregate.ReasonUnknownFeature; the SDK's
+	// ClusterClient.WithdrawFeature rebuilds both typed.
+	WithdrawFeature(ctx context.Context, feature string) (*FeatureWithdrawal, error)
+}
+
+// MetricsReader reads the connected node's Prometheus metrics as the text
+// exposition format the node serves on its /metrics endpoint. It is an
+// optional capability: a caller type-asserts for it
+// (client.Admin().(transport.MetricsReader)). The REST transport implements
+// it; a transport without it has no metrics read.
+//
+// The node serves the read to any authenticated caller; no permission
+// gates it.
+type MetricsReader interface {
+	// MetricsText returns the node's metric families in the Prometheus
+	// text exposition format, unparsed.
+	MetricsText(ctx context.Context) (string, error)
+}
+
 // JoinRequestReviewer lists, approves and rejects CSRs a joiner queued
 // through the tokenless member-side CSR approval path (see
 // pkg/clusterenroll's approval queue). It is a distinct interface from
@@ -342,6 +375,13 @@ type MVCCClient interface {
 	// logical undo, never a Raft rewind. Exactly one of req.Prefix and
 	// req.Keys must be set.
 	RestoreToRevision(ctx context.Context, req *RestoreRevisionRequest) (*RestoreRevisionResult, error)
+
+	// MovePrefix moves every live key under req.Src to req.Dst in one
+	// revision with req.Ops, once req.Compares hold and the live count
+	// under Src equals req.ExpectedKeys, and returns that revision. A
+	// count mismatch or failed compare is a CommandConflictError; a
+	// server whose scope cannot move a prefix answers Unimplemented.
+	MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -355,6 +395,15 @@ type TransactionClient interface {
 	// success ops are applied; otherwise failure ops are applied.
 	// Optional WriteOption controls the durability guarantee.
 	ExecuteTransaction(ctx context.Context, req *TransactionRequest, opts ...WriteOption) (*TransactionResponse, error)
+}
+
+// TransactionServiceReporter is implemented by a TransactionClient that may
+// be built without its server-side transaction service: it reports whether
+// ExecuteTransaction can apply a transaction at all. Having the
+// ExecuteTransaction method is not the capability; a client that implements
+// this interface and reports false refuses every transaction.
+type TransactionServiceReporter interface {
+	HasTransactionService() bool
 }
 
 // ---------------------------------------------------------------------------
@@ -986,6 +1035,13 @@ type InvitationClient interface {
 	// is activated with the binding in the same operation. No Connect is
 	// required first: an unconnected client dials for this one call.
 	RedeemInvitation(ctx context.Context, req *RedeemInvitationRequest) (*EnrolledCert, error)
+
+	// Register is UNAUTHENTICATED: a caller with no account asks for one in
+	// an open tenant, presenting a CSR for their own key (or a
+	// bring-your-own certificate over it). The tenant's registration mode
+	// decides; an invite_only, unknown or inactive tenant refuses with one
+	// indistinguishable error. No Connect is required first.
+	Register(ctx context.Context, req *RegisterRequest) (*RegisterResult, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -1212,6 +1268,34 @@ type CredentialClient interface {
 	CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error)
 }
 
+// CredentialLifecycleClient carries the credential lifecycle verbs: soft
+// delete, undelete, version destroy, metadata and describe.
+//
+// It is a separate interface from CredentialClient so that a transport built
+// before these verbs existed still satisfies CredentialClient. A caller reaches
+// it through Client.CredentialLifecycle, which returns a
+// *CapabilityUnsupportedError rather than panicking when the transport does
+// not carry it.
+type CredentialLifecycleClient interface {
+	// CredentialSoftDelete marks a credential deleted and keeps every
+	// version. Reads of it are refused until it is undeleted or stored.
+	CredentialSoftDelete(ctx context.Context, req *CredentialSoftDeleteRequest) error
+
+	// CredentialUndelete makes a soft-deleted credential live again.
+	CredentialUndelete(ctx context.Context, req *CredentialUndeleteRequest) error
+
+	// CredentialDestroyVersions wipes the data of the named versions, or of
+	// every retained version when none is named, keeping their numbers.
+	CredentialDestroyVersions(ctx context.Context, req *CredentialDestroyVersionsRequest) error
+
+	// CredentialSetMetadata replaces a credential's metadata.
+	CredentialSetMetadata(ctx context.Context, req *CredentialSetMetadataRequest) error
+
+	// CredentialDescribe returns a credential's version, delete and destroy
+	// state and metadata. No value is returned.
+	CredentialDescribe(ctx context.Context, req *CredentialDescribeRequest) (*CredentialDescribeResponse, error)
+}
+
 // ---------------------------------------------------------------------------
 // Seal store operations
 // ---------------------------------------------------------------------------
@@ -1279,6 +1363,16 @@ type TenantClient interface {
 
 	// UpdateTenantEntitlements sets the feature entitlements for a tenant.
 	UpdateTenantEntitlements(ctx context.Context, req *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error)
+
+	// SetTenantRegistration sets a tenant's account registration mode:
+	// invite_only, open, or inherit (follow the node default). It needs
+	// tenants:set_registration on the target; the system tenant is always
+	// invite_only.
+	SetTenantRegistration(ctx context.Context, req *SetTenantRegistrationRequest) (*TenantRegistration, error)
+
+	// GetTenantRegistration reads a tenant's own registration mode and the
+	// effective mode Register enforces (tenants:read on the target).
+	GetTenantRegistration(ctx context.Context, tenantID string) (*TenantRegistration, error)
 
 	// AddTrustAnchors registers CA certificates as trust anchors of
 	// req.TenantID, which must be the caller's own tenant: certificates
@@ -1382,6 +1476,7 @@ type Client interface {
 	CeremonyClient
 	CollectionClient
 	CredentialClient
+	CredentialLifecycleClient
 	BackupClient
 	RebalanceClient
 	SealStoreClient

@@ -123,37 +123,15 @@ func TestDefaultsFill(t *testing.T) {
 }
 
 func TestDatabaseRaftConfigValidateStateStorage(t *testing.T) {
-	for _, s := range []BackendType{"", BackendPebble, BackendMemory} {
+	for _, s := range []BackendType{"", BackendPebble, BackendFile, BackendMemory} {
 		if err := (&DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: s}).Validate(); err != nil {
 			t.Fatalf("Validate(state storage %q) = %v, want nil", s, err)
 		}
 	}
-	// No file-backed data-plane state machine exists, so file is refused
-	// at the boundary like any other store a group cannot run over.
-	for _, s := range []BackendType{BackendFile, BackendObjstore} {
-		err := (&DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: s}).Validate()
-		var target *InvalidRaftStateStorageError
-		if !errors.As(err, &target) || target.StateStorage != s {
-			t.Fatalf("Validate(%s) = %v, want *InvalidRaftStateStorageError", s, err)
-		}
-	}
-}
-
-func TestManagerCreateRefusesFileRaftStateStorage(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	m := newCatalogManager(logger, t.TempDir())
-	t.Cleanup(func() { _ = m.Close() })
-
-	_, err := m.Create(DatabaseConfig{
-		Name: "filestate", Backend: BackendRaft,
-		Raft: &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendFile},
-	})
+	err := (&DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendObjstore}).Validate()
 	var target *InvalidRaftStateStorageError
-	if !errors.As(err, &target) || target.StateStorage != BackendFile {
-		t.Fatalf("Provision(state storage file) = %v, want *InvalidRaftStateStorageError", err)
-	}
-	if _, gerr := m.Get("filestate"); gerr == nil {
-		t.Fatal("a refused create left a database behind")
+	if !errors.As(err, &target) || target.StateStorage != BackendObjstore {
+		t.Fatalf("Validate(objstore) = %v, want *InvalidRaftStateStorageError", err)
 	}
 }
 

@@ -223,6 +223,8 @@ func TestRunStart_StandaloneMode_ServesCoordinationFamilies(t *testing.T) {
 			adminPort:   p.admin,
 			authEnabled: false,
 			enableREST:  true,
+			// storage.backend picks the node store; databases[] never does.
+			storageConfig: qrdbconfig.StorageConfig{Backend: "memory"},
 			databases: []qrdbconfig.DatabaseConfig{
 				{Name: "default", Backend: "memory"},
 			},

@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sqltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // sniTenantAuthenticator authenticates every TLS connection as an admin of
@@ -116,7 +117,7 @@ func TestOpenCursor_TenantSuspensionClosesOnlyItsConnection(t *testing.T) {
 	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
 	require.NoError(t, err)
 	for _, id := range []string{"acme", "globex"} {
-		_, err = tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix)
+		_, err = tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin())
 		require.NoError(t, err)
 	}
 	srv := tenantCursorServer(t, tenants)

@@ -193,6 +193,42 @@ func (b *DatabaseBinding) BarrierStatus(name string) (*transport.DatabaseBarrier
 	return status, nil
 }
 
+// Seal seals one database's barrier: its data stays on disk, unreadable
+// until the database is unsealed. The node and every other database stay
+// as they are.
+func (b *DatabaseBinding) Seal(name string) error {
+	b.logger.Debug("Seal called", "name", name)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("Seal failed", "error", err)
+		return err
+	}
+	if err := cl.Database().SealDatabase(context.Background(), name); err != nil {
+		b.logger.Error("Seal failed", "name", name, "error", err)
+		return err
+	}
+	b.logger.Debug("Seal completed", "name", name)
+	return nil
+}
+
+// Unseal unseals one database's barrier with its secret: the passphrase of
+// a passphrase database, or empty for a strategy that takes none. The
+// secret is never logged.
+func (b *DatabaseBinding) Unseal(name, secret string) error {
+	b.logger.Debug("Unseal called", "name", name)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("Unseal failed", "error", err)
+		return err
+	}
+	if err := cl.Database().UnsealDatabase(context.Background(), name, secret); err != nil {
+		b.logger.Error("Unseal failed", "name", name, "error", err)
+		return err
+	}
+	b.logger.Debug("Unseal completed", "name", name)
+	return nil
+}
+
 // UpdateEtcd updates the etcd wire protocol configuration for a database.
 func (b *DatabaseBinding) UpdateEtcd(name string, req *transport.UpdateDatabaseEtcdRequest) (*transport.DatabaseInfo, error) {
 	b.logger.Debug("UpdateEtcd called", "name", name)

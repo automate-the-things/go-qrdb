@@ -31,7 +31,7 @@ import (
 
 // tenantTools returns the MCP tool registrations for tenant lifecycle
 // management: create, get, list, update, delete, and quota management.
-func tenantTools(svc tenant.TenantServicer, onboarding service.TenantOnboardingServicer, mw *authmw.AuthMiddleware) []serverTool {
+func tenantTools(svc tenant.TenantServicer, onboarding service.TenantOnboardingServicer, reg service.RegistrationServicer, mw *authmw.AuthMiddleware) []serverTool {
 	return []serverTool{
 		{Tool: toolTenantCreate(), Perm: permission.TenantsCreate, Handler: handleTenantCreate(onboarding)},
 		{Tool: toolTenantGet(), Perm: permission.TenantsRead, Handler: handleTenantGet(svc, mw)},
@@ -40,6 +40,8 @@ func tenantTools(svc tenant.TenantServicer, onboarding service.TenantOnboardingS
 		{Tool: toolTenantDelete(), Perm: permission.TenantsDelete, Handler: handleTenantDelete(svc, mw)},
 		{Tool: toolTenantUpdateQuotas(), Perm: permission.TenantsSetQuotas, Handler: handleTenantUpdateQuotas(svc, mw)},
 		{Tool: toolTenantUpdateEntitlements(), Perm: permission.TenantsSetEntitlements, Handler: handleTenantUpdateEntitlements(svc, mw)},
+		{Tool: toolTenantSetRegistration(), Perm: permission.TenantsSetRegistration, Handler: handleTenantSetRegistration(svc, reg, mw)},
+		{Tool: toolTenantGetRegistration(), Perm: permission.TenantsRead, Handler: handleTenantGetRegistration(svc, reg, mw)},
 		{Tool: toolTenantListDeleted(), Perm: permission.TenantsListDeleted, Handler: handleTenantListDeleted(svc)},
 		{Tool: toolTenantReconcileDeleted(), Perm: permission.TenantsReconcileDeleted, Handler: handleTenantReconcileDeleted(svc)},
 	}
@@ -536,6 +538,9 @@ func toolTenantUpdateQuotas() mcp.Tool {
 		mcp.WithNumber("max_dedicated_wal_groups",
 			mcp.Description("Maximum dedicated-raft groups the tenant may opt into a per-tenant-key WAL. -1 = unlimited."),
 		),
+		mcp.WithNumber("max_sqlite_databases",
+			mcp.Description("Maximum SQLite databases the tenant may hold in the sqlite-vfs page store (a soft bound). 0 or -1 = unlimited."),
+		),
 	)
 }
 
@@ -567,6 +572,7 @@ func handleTenantUpdateQuotas(svc tenant.TenantServicer, mw *authmw.AuthMiddlewa
 			MaxTSMetrics:          int64(mcp.ParseInt(req, "max_ts_metrics", 0)),
 			SystemBarrierQuota:    int64(mcp.ParseInt(req, "system_barrier_quota", 0)),
 			MaxDedicatedWALGroups: int64(mcp.ParseInt(req, "max_dedicated_wal_groups", 0)),
+			MaxSQLiteDatabases:    int64(mcp.ParseInt(req, "max_sqlite_databases", 0)),
 		}
 
 		info, err := svc.UpdateQuotas(ctx, id, q)
@@ -605,6 +611,9 @@ func toolTenantUpdateEntitlements() mcp.Tool {
 		),
 		mcp.WithBoolean("allow_dedicated_wal",
 			mcp.Description("Whether the tenant may opt a dedicated-raft database into a per-tenant-key WAL."),
+		),
+		mcp.WithBoolean("allow_sqlite_vfs",
+			mcp.Description("Whether the tenant may create SQLite databases in the sqlite-vfs page store (the sqlite-vfs entitlement)."),
 		),
 		mcp.WithString("allowed_barrier_modes",
 			mcp.Description("Comma-separated dedicated-barrier sealing strategies the tenant may select (e.g. \"none,passphrase,shamir\")."),
@@ -648,6 +657,7 @@ func handleTenantUpdateEntitlements(svc tenant.TenantServicer, mw *authmw.AuthMi
 			AllowVolumeStorage:        mcp.ParseBoolean(req, "allow_volume_storage", false),
 			AllowSystemManagedBarrier: mcp.ParseBoolean(req, "allow_system_managed_barrier", false),
 			AllowDedicatedWAL:         mcp.ParseBoolean(req, "allow_dedicated_wal", false),
+			AllowSQLiteVFS:            mcp.ParseBoolean(req, "allow_sqlite_vfs", false),
 			AllowedBarrierModes:       barrierModes,
 		}
 
@@ -663,6 +673,89 @@ func handleTenantUpdateEntitlements(svc tenant.TenantServicer, mw *authmw.AuthMi
 
 		return mcp.NewToolResultText(string(data)), nil
 	}
+}
+
+// toolTenantSetRegistration defines the qrdb_tenant_set_registration tool
+// schema.
+func toolTenantSetRegistration() mcp.Tool {
+	return mcp.NewTool("qrdb_tenant_set_registration",
+		mcp.WithDescription("Set a tenant's account registration mode: invite_only, open, or inherit (follow the node default auth.registration_mode). The system tenant is always invite_only."),
+		mcp.WithString("id",
+			mcp.Required(),
+			mcp.Description("The tenant ID."),
+		),
+		mcp.WithString("mode",
+			mcp.Required(),
+			mcp.Description("invite_only, open, or inherit."),
+		),
+	)
+}
+
+// handleTenantSetRegistration sets a tenant's registration mode through
+// the guarded tenant update (tenants:set_registration on the target).
+func handleTenantSetRegistration(svc tenant.TenantServicer, reg service.RegistrationServicer, mw *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := mcp.ParseString(req, "id", "")
+		if id == "" {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		mode := mcp.ParseString(req, "mode", "")
+		if mode == "" {
+			return mcp.NewToolResultError("mode is required"), nil
+		}
+		patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationMode(mode)}
+		if refusal := tenantRequestRefusal("qrdb_tenant_set_registration", mw, id, func(mw *authmw.AuthMiddleware) error {
+			return mw.AuthorizeTenantUpdate(ctx, id, patch)
+		}); refusal != nil {
+			return refusal, nil
+		}
+		info, err := svc.UpdateTenant(ctx, id, patch)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_tenant_set_registration", Err: err}
+		}
+		return registrationResult("qrdb_tenant_set_registration", info, reg)
+	}
+}
+
+// toolTenantGetRegistration defines the qrdb_tenant_get_registration tool
+// schema.
+func toolTenantGetRegistration() mcp.Tool {
+	return mcp.NewTool("qrdb_tenant_get_registration",
+		mcp.WithDescription("Read a tenant's account registration mode: its own value (invite_only, open or inherit) and the effective mode Register enforces."),
+		mcp.WithString("id",
+			mcp.Required(),
+			mcp.Description("The tenant ID."),
+		),
+	)
+}
+
+// handleTenantGetRegistration reads a tenant's registration mode
+// (tenants:read on the target).
+func handleTenantGetRegistration(svc tenant.TenantServicer, reg service.RegistrationServicer, mw *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := mcp.ParseString(req, "id", "")
+		if id == "" {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		if refusal := tenantTargetRefusal(ctx, "qrdb_tenant_get_registration", mw, id, permission.TenantsRead); refusal != nil {
+			return refusal, nil
+		}
+		info, err := svc.GetTenant(ctx, id)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_tenant_get_registration", Err: err}
+		}
+		return registrationResult("qrdb_tenant_get_registration", info, reg)
+	}
+}
+
+// registrationResult renders info's registration setting under reg's node
+// default.
+func registrationResult(tool string, info *tenant.TenantInfo, reg service.RegistrationServicer) (*mcp.CallToolResult, error) {
+	data, err := json.Marshal(tenant.DescribeRegistration(info, service.RegistrationNodeDefault(reg)))
+	if err != nil {
+		return nil, &ToolError{Tool: tool, Err: err}
+	}
+	return mcp.NewToolResultText(string(data)), nil
 }
 
 // tenantTargetRefusal re-checks perm against the tenant the CALL names

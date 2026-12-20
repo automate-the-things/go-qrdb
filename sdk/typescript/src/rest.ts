@@ -45,6 +45,7 @@ import type {
     AdminClient,
     AuditQueryClient,
     VlogClient,
+    EmbeddingClient,
     VlogCreateRequest,
     VlogCreateResult,
     VlogListResult,
@@ -71,12 +72,15 @@ import type {
     ConnectionClient,
     ConnectionManagerClient,
     CredentialClient,
+    DEKClient,
     DaemonClient,
     DatabaseClient,
     EmbeddedServerClient,
     IndexClient,
     InvitationClient,
     KVClient,
+    KVGetOptions,
+    KVPutOptions,
     LeaseClient,
     LockClient,
     MVCCClient,
@@ -85,6 +89,7 @@ import type {
     RedeemInvitationOptions,
     RoleClient,
     GroupClient,
+    UserAuthFactorClient,
     SealClient,
     ServerConfigClient,
     SQLClient,
@@ -93,7 +98,17 @@ import type {
     TransactionClient,
     UserClient,
     VectorClient,
+    RAGClient,
+    RAGIngestRequest,
+    RAGIngestResponse,
+    RAGQueryRequest,
+    RAGQueryResponse,
+    RAGListDocumentsRequest,
+    RAGListDocumentsResponse,
+    RAGDeleteDocumentRequest,
+    RAGDeleteDocumentResponse,
     VolumePoolClient,
+    ABACPolicyClient,
     VolumePoolMove,
     WatchClient,
     WatchHandle,
@@ -117,6 +132,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -130,6 +147,7 @@ import type {
     DatabaseConnectionConfig,
     DatabaseRaftConfig,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     UpdateDatabaseSQLRequest,
     DatabaseCompactionConfig,
@@ -145,6 +163,11 @@ import type {
     ListGroupsRequest,
     ListGroupsResponse,
     GroupMember,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     CreateRoleRequest,
     CreateUserRequest,
     CollectionInfo,
@@ -193,7 +216,12 @@ import type {
     ListCertsResponse,
     ListNamespacesRequest,
     ListNamespacesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -258,6 +286,9 @@ import type {
     ListTenantsResponse,
     TenantInfo,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -268,6 +299,7 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     CreateVolumePoolRequest,
@@ -276,6 +308,9 @@ import type {
     ListVolumePoolTenantsResponse,
     TenantAdminCredential,
     TrustAnchorList,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
     ConfigInitializedResponse,
     BackupRequest,
     BackupInfo,
@@ -296,6 +331,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -308,11 +346,21 @@ import type {
     TenantRekeyStartRequest,
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import {
     ConfigError,
     DesktopOnlyError,
     KeyNotFoundError,
+    NamespaceNotFoundError,
+    NotImplementedError,
+    RAGDocumentNotFoundError,
+    RAGIngestError,
+    DocumentTooLargeError,
     NotConnectedError,
     ShamirSplitMismatchError,
     ShamirSplitMissingError,
@@ -331,6 +379,25 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    reconcileAllTenantsRolesFromWire,
+    reconcileRolesFromWire,
+    type ReconcileAllTenantsRolesWire,
+    type ReconcileRolesWire,
+} from './role-reconcile-wire.js';
+import {
+    addUserAuthFactorResultFromWire,
+    addUserAuthFactorWire,
+    parseUserIdAsString,
+    rotateUserAuthFactorWire,
+    userAuthFactorFromWire,
+    userAuthFactorListFromWire,
+    userIdToWireNumber,
+    type AddUserAuthFactorWireResult,
+    type RotateUserAuthFactorWireResult,
+    type UserAuthFactorEnvelopeWire,
+    type UserAuthFactorListWire,
+} from './user-factor-wire.js';
 import { parsePrometheusText } from './metrics.js';
 
 // ---------------------------------------------------------------------------
@@ -561,6 +628,7 @@ const DATA_PLANE_PREFIXES: readonly string[] = [
     '/ts',
     '/vector',
     '/vlog',
+    '/v1/rag',
 ];
 
 /**
@@ -615,7 +683,7 @@ export const IMPORT_CHUNK_BYTES = 1024 * 1024;
  * The batch import file formats, "auto" first: the fixed protocol list
  * pkg/service ImportFormats holds and the desktop binding reports, so the
  * browser client lists it without a server route (the GUI adds no server
- * API, docs/desktop-gui/api.md). cmd/qrdb's TestImportFormatsParity_TypeScriptSDK
+ * API; see https://github.com/automate-the-things/qrdb-console). cmd/qrdb's TestImportFormatsParity_TypeScriptSDK
  * keeps the two lists equal.
  */
 const IMPORT_FORMATS: readonly string[] = Object.freeze(['auto', 'csv', 'json', 'ndjson', 'yaml', 'archive']);
@@ -745,17 +813,19 @@ export class RestClient implements Client {
     /** @inheritdoc */
     get kv(): KVClient {
         return {
-            put: async (key: string, value: string): Promise<void> => {
+            put: async (key: string, value: string, options?: KVPutOptions): Promise<void> => {
                 this.ensureConnected();
-                await this.fetchVoid(`/kv/${encodeURIComponent(key)}`, {
+                const q = buildQuery({ write_mode: options?.writeMode });
+                await this.fetchVoid(`/kv/${encodeURIComponent(key)}${q}`, {
                     method: 'PUT',
                     body: value,
                 });
             },
-            get: async (key: string): Promise<string> => {
+            get: async (key: string, options?: KVGetOptions): Promise<string> => {
                 this.ensureConnected();
+                const q = buildQuery({ consistency: options?.consistency });
                 try {
-                    return await this.fetchText(`/kv/${encodeURIComponent(key)}`);
+                    return await this.fetchText(`/kv/${encodeURIComponent(key)}${q}`);
                 } catch (err: unknown) {
                     if (err instanceof TransportError && err.statusCode === 404) {
                         throw new KeyNotFoundError(key);
@@ -799,6 +869,28 @@ export class RestClient implements Client {
                     pairs[k] = decodeBase64Utf8(v);
                 }
                 return pairs;
+            },
+            // The guarded verbs take Go []byte fields, which encoding/json
+            // carries as base64 (pkg/api/rest/handlers_guarded.go).
+            putIfAbsent: async (key: string, value: string): Promise<boolean> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ stored: boolean }>('/kv/put-if-absent', {
+                    method: 'POST',
+                    ...jsonBody({ key, value: encodeBase64Utf8(value) }),
+                });
+                return resp.stored === true;
+            },
+            compareAndSwap: async (key: string, expected: string, next: string): Promise<boolean> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ swapped: boolean }>('/kv/compare-and-swap', {
+                    method: 'POST',
+                    ...jsonBody({
+                        key,
+                        expected: encodeBase64Utf8(expected),
+                        next: encodeBase64Utf8(next),
+                    }),
+                });
+                return resp.swapped === true;
             },
         };
     }
@@ -1991,6 +2083,99 @@ export class RestClient implements Client {
         };
     }
 
+    get rag(): RAGClient | null {
+        // The status mapping is docs/rag/api.md "Status and error mapping".
+        // A 501 is a server built without a RAG service; a 404 on list is an
+        // unregistered route, since list never answers 404 otherwise.
+        const reason = (err: TransportError): string => err.cause?.message ?? err.message;
+        return {
+            ingestDocument: async (req: RAGIngestRequest): Promise<RAGIngestResponse> => {
+                this.ensureConnected();
+                try {
+                    return await this.fetchJSON<RAGIngestResponse>('/v1/rag/ingest',
+                        { method: 'POST', ...jsonBody(req) },
+                    );
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        switch (err.statusCode) {
+                            case 400:
+                            case 404:
+                                throw new RAGIngestError(req.documentId, reason(err));
+                            case 413:
+                                throw new DocumentTooLargeError(req.documentId, reason(err));
+                            case 501:
+                                throw new NotImplementedError('rag.ingestDocument');
+                        }
+                    }
+                    throw err;
+                }
+            },
+            query: async (req: RAGQueryRequest): Promise<RAGQueryResponse> => {
+                this.ensureConnected();
+                try {
+                    const resp = await this.fetchJSON<{ results?: RAGQueryResponse['results'] | null }>(
+                        '/v1/rag/query', { method: 'POST', ...jsonBody(req) },
+                    );
+                    return { results: resp.results ?? [] };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        if (err.statusCode === 404) {
+                            throw new NamespaceNotFoundError(req.namespace);
+                        }
+                        if (err.statusCode === 501) {
+                            throw new NotImplementedError('rag.query');
+                        }
+                    }
+                    throw err;
+                }
+            },
+            listDocuments: async (req: RAGListDocumentsRequest): Promise<RAGListDocumentsResponse> => {
+                this.ensureConnected();
+                try {
+                    const resp = await this.fetchJSON<{
+                        documents?: RAGListDocumentsResponse['documents'] | null;
+                        total?: number;
+                    }>(`/v1/rag/documents${buildQuery({
+                        namespace: req.namespace,
+                        limit: req.limit,
+                        offset: req.offset,
+                    })}`);
+                    return { documents: resp.documents ?? [], total: resp.total ?? 0 };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError && (err.statusCode === 404 || err.statusCode === 501)) {
+                        throw new NotImplementedError('rag.listDocuments');
+                    }
+                    throw err;
+                }
+            },
+            deleteDocument: async (req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse> => {
+                // docs/rag/api.md: POST /v1/rag/documents/delete with the JSON
+                // body {"document_id", "namespace"} (ruling 1888, QR-12a (a)).
+                this.ensureConnected();
+                try {
+                    const resp = await this.fetchJSON<{ documentId?: string; chunksRemoved?: number }>(
+                        '/v1/rag/documents/delete',
+                        { method: 'POST', ...jsonBody({ documentId: req.documentId, namespace: req.namespace }) },
+                    );
+                    return {
+                        documentId: resp.documentId ?? req.documentId,
+                        chunksRemoved: resp.chunksRemoved ?? 0,
+                    };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        if (err.statusCode === 404) {
+                            throw new RAGDocumentNotFoundError(req.documentId);
+                        }
+                        if (err.statusCode === 501) {
+                            throw new NotImplementedError('rag.deleteDocument');
+                        }
+                    }
+                    throw err;
+                }
+            },
+        };
+    }
+
     // -----------------------------------------------------------------------
     // Users
     // -----------------------------------------------------------------------
@@ -2042,6 +2227,38 @@ export class RestClient implements Client {
                 await this.fetchVoid(`/users/${encodeURIComponent(id)}/disable`,
                     { method: 'POST' },
                 );
+            },
+            activatePending: async (id: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>(`/users/${encodeURIComponent(id)}/activate`,
+                    { method: 'POST' },
+                );
+            },
+            suspend: async (id: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/users/${encodeURIComponent(id)}/suspend`,
+                    { method: 'POST' },
+                );
+            },
+            unsuspend: async (id: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/users/${encodeURIComponent(id)}/unsuspend`,
+                    { method: 'POST' },
+                );
+            },
+            getUserByUsername: async (username: string, tenantId?: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>(`/users/by-username/${encodeURIComponent(username)}${buildQuery({
+                        tenantID: tenantId,
+                    })}`,
+                );
+            },
+            getUserByEmail: async (email: string, tenantId?: string): Promise<User> => {
+                this.ensureConnected();
+                return this.fetchJSON<User>('/users/lookup', {
+                    method: 'POST',
+                    ...jsonBody({ email, ...(tenantId ? { tenantId } : {}) }),
+                });
             },
             getUserByCertThumbprint: async (thumbprint: string): Promise<User> => {
                 this.ensureConnected();
@@ -2184,6 +2401,66 @@ export class RestClient implements Client {
         };
     }
 
+    /**
+     * A user's authentication factors. Bodies are read and written as text so
+     * user_id, a Snowflake above 2^53 that the handlers send as a bare
+     * number, keeps every digit; metadata keys are never re-cased.
+     */
+    get authFactors(): UserAuthFactorClient {
+        const jsonBody = (wire: Record<string, unknown>): RequestInit => ({
+            headers: { 'Content-Type': 'application/json' },
+            body: userIdToWireNumber(wire),
+        });
+        return {
+            add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
+                this.ensureConnected();
+                return addUserAuthFactorResultFromWire(parseUserIdAsString<AddUserAuthFactorWireResult>(
+                    await this.fetchText('/v1/users/factors', {
+                        method: 'POST',
+                        ...jsonBody(addUserAuthFactorWire(req)),
+                    }),
+                ));
+            },
+            list: async (userId: string): Promise<UserAuthFactorList> => {
+                this.ensureConnected();
+                return userAuthFactorListFromWire(parseUserIdAsString<UserAuthFactorListWire>(
+                    await this.fetchText(`/v1/users/factors/list${buildQuery({ user_id: userId })}`),
+                ));
+            },
+            get: async (factorId: string): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<UserAuthFactorEnvelopeWire>(
+                    await this.fetchText(`/v1/users/factors/${encodeURIComponent(factorId)}`),
+                ).factor);
+            },
+            remove: async (factorId: string, opts?: { readonly force?: boolean }): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(
+                    `/v1/users/factors/${encodeURIComponent(factorId)}${buildQuery({ force: opts?.force ? true : undefined })}`,
+                    { method: 'DELETE' },
+                );
+            },
+            rotate: async (req: RotateUserAuthFactorRequest): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<RotateUserAuthFactorWireResult>(
+                    await this.fetchText('/v1/users/factors/rotate', {
+                        method: 'POST',
+                        ...jsonBody(rotateUserAuthFactorWire(req)),
+                    }),
+                ).new_factor);
+            },
+            relabel: async (factorId: string, label: string): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<UserAuthFactorEnvelopeWire>(
+                    await this.fetchText(`/v1/users/factors/${encodeURIComponent(factorId)}/label`, {
+                        method: 'PUT',
+                        ...jsonBody({ label }),
+                    }),
+                ).factor);
+            },
+        };
+    }
+
     /** @inheritdoc */
     get roles(): RoleClient {
         return {
@@ -2234,10 +2511,57 @@ export class RestClient implements Client {
                     ...jsonBody({ userId, roleId }),
                 });
             },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                this.ensureConnected();
+                const body: {
+                    identity?: { subject: string; tenant_id: string; roles?: readonly string[] };
+                    resource: string;
+                    action: string;
+                } = { resource: req.resource, action: req.action };
+                if (req.identity) {
+                    body.identity = {
+                        subject: req.identity.subject,
+                        tenant_id: req.identity.tenant_id,
+                        ...(req.identity.roles && req.identity.roles.length > 0
+                            ? { roles: req.identity.roles }
+                            : {}),
+                    };
+                }
+                const decision = await this.fetchJSON<AuthorizeDecision>('/permissions/authorize', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+                return decision.reason
+                    ? { allowed: decision.allowed === true, reason: decision.reason }
+                    : { allowed: decision.allowed === true };
+            },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 this.ensureConnected();
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
+            },
+            reconcileBuiltIn: async (tenantId?: string): Promise<ReconcileRolesResponse> => {
+                this.ensureConnected();
+                const wire = await this.fetchJSON<ReconcileRolesWire>('/roles/reconcile', {
+                    method: 'POST',
+                    ...jsonBody(tenantId ? { tenantId } : {}),
+                });
+                return reconcileRolesFromWire(wire);
+            },
+            reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
+                this.ensureConnected();
+                const wire = await this.fetchJSON<ReconcileAllTenantsRolesWire>(
+                    '/roles/reconcile/all-tenants',
+                    { method: 'POST', ...jsonBody({}) },
+                );
+                return reconcileAllTenantsRolesFromWire(wire);
+            },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ permissions?: PermissionInfo[] | null }>(
+                    '/permissions/own',
+                );
+                return resp.permissions ?? [];
             },
         };
     }
@@ -2295,6 +2619,27 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListCertsResponse>(`/certs/list${buildQuery({ tenantID: tenantId })}`,
                 );
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                this.ensureConnected();
+                // Literal wire tags (principal, scope, ttl; tenantID on the
+                // answer), sent verbatim like issueCert above.
+                return this.fetchJSON<DelegationPolicy>('/certs/delegate/policies', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }),
+                });
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                this.ensureConnected();
+                const out = await this.fetchJSON<{ policies?: DelegationPolicy[] | null }>('/certs/delegate/policies');
+                return out.policies ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/certs/delegate/policies/${encodeURIComponent(principal)}`, {
+                    method: 'DELETE',
+                });
             },
         };
     }
@@ -2359,6 +2704,37 @@ export class RestClient implements Client {
                             postgresql: protocol.postgresql ?? false,
                         }),
                     },
+                );
+            },
+            updateEtcd: async (name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo> => {
+                this.ensureConnected();
+                return this.fetchJSON<DatabaseInfo>(`/v1/databases/${encodeURIComponent(name)}/etcd`,
+                    {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            enabled: etcd.enabled,
+                            listenAddr: etcd.listenAddr,
+                            ...(etcd.advertiseClientUrls === undefined || etcd.advertiseClientUrls.length === 0
+                                ? {}
+                                : { advertiseClientUrls: etcd.advertiseClientUrls }),
+                        }),
+                    },
+                );
+            },
+            seal: async (name: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/v1/databases/${encodeURIComponent(name)}/seal`, { method: 'POST' });
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                this.ensureConnected();
+                // The server takes `secret` as a JSON string, the passphrase as
+                // typed (not base64, unlike /v1/barrier/unseal); 204 No Content.
+                // A passphrase goes only over https and never follows a
+                // redirect, as the node and tenant unseal.
+                await this.fetchSecretVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
+                    { method: 'POST', ...jsonBody({ secret }) },
+                    secret !== '',
                 );
             },
             updateSQL: async (name: string, sql?: DatabaseSQLConfig): Promise<DatabaseInfo> => {
@@ -2630,6 +3006,8 @@ export class RestClient implements Client {
                     readonly clusterSeal?: ClusterSeal;
                     // The node barrier's cluster migration while one is in progress.
                     readonly clusterMigration?: ClusterMigration;
+                    // True on a node started with seal.enabled: false.
+                    readonly sealDisabled?: boolean;
                 }
                 try {
                     const resp = await this.fetchJSON<BarrierStatusResponse>('/v1/barrier/status',
@@ -2646,6 +3024,7 @@ export class RestClient implements Client {
                         sharesTotal: resp.shamirTotal ?? 0,
                         ...(resp.clusterSeal ? { clusterSeal: resp.clusterSeal } : {}),
                         ...(resp.clusterMigration ? { clusterMigration: resp.clusterMigration } : {}),
+                        ...(resp.sealDisabled === true ? { sealDisabled: true } : {}),
                     };
                 } catch (err: unknown) {
                     if (err instanceof TransportError && err.statusCode === 404) {
@@ -2684,6 +3063,47 @@ export class RestClient implements Client {
                     { method: 'POST', ...jsonBody(payload) },
                     Boolean(req.passphrase),
                 );
+            },
+            generateRecoveryKeys: async (req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo> => {
+                this.ensureConnected();
+                // The handler reads threshold, policy and so_pin from the
+                // body; an empty policy or PIN is omitted, as the Go client's
+                // omitempty does. The PIN goes twice, as the Go REST client
+                // sends it: the SO middleware reads X-QRDB-SO-PIN, the
+                // handler's own SO gate the body's so_pin. The response is
+                // share-free.
+                const payload: Record<string, unknown> = { threshold: req.threshold };
+                if (req.policy) payload.policy = req.policy;
+                if (!req.soPin) {
+                    return this.fetchJSON<RecoveryKeysInfo>('/v1/barrier/recovery/generate',
+                        { method: 'POST', ...jsonBody(payload) });
+                }
+                payload.so_pin = req.soPin;
+                const body = jsonBody(payload);
+                return this.fetchSecretJSON<RecoveryKeysInfo>('/v1/barrier/recovery/generate', {
+                    method: 'POST',
+                    ...body,
+                    headers: { ...(body.headers as Record<string, string>), 'X-QRDB-SO-PIN': req.soPin },
+                });
+            },
+            recoveryStatus: async (): Promise<RecoveryKeyStatus> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ readonly hasKeys?: boolean }>('/v1/barrier/recovery/status');
+                return { hasKeys: resp.hasKeys === true };
+            },
+            deleteRecoveryKeys: async (soPin?: string): Promise<void> => {
+                this.ensureConnected();
+                // Deletion is seal:generate_recovery, so the SO middleware
+                // gates it on X-QRDB-SO-PIN as it gates generation; the PIN
+                // goes only over https and never follows a redirect.
+                if (soPin === undefined || soPin === '') {
+                    await this.fetchVoid('/v1/barrier/recovery', { method: 'DELETE' });
+                    return;
+                }
+                await this.fetchSecretVoid('/v1/barrier/recovery', {
+                    method: 'DELETE',
+                    headers: { 'X-QRDB-SO-PIN': soPin },
+                });
             },
         };
     }
@@ -3019,6 +3439,31 @@ export class RestClient implements Client {
                 return this.fetchJSON<TenantBarrierStatusResponse>(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/status`,
                 );
             },
+            barrierSeal: async (tenantId: string): Promise<void> => {
+                this.ensureConnected();
+                // POST /v1/tenants/{id}/barrier/seal takes no body and
+                // responds 204 No Content.
+                await this.fetchVoid(`/v1/tenants/${encodeURIComponent(tenantId)}/barrier/seal`,
+                    { method: 'POST' },
+                );
+            },
+            listDeleted: async (req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse> => {
+                this.ensureConnected();
+                const page = await this.fetchJSON<ListDeletedTenantsResponse>(`/v1/tenants/deleted/list${buildQuery({
+                    page_size: req?.pageSize,
+                    page_token: req?.pageToken,
+                })}`);
+                // The server always sends the array; an empty page may be null.
+                return { ...page, tombstones: page.tombstones ?? [] };
+            },
+            reconcileDeleted: async (): Promise<ReconcileDeletedTenantsResponse> => {
+                this.ensureConnected();
+                // A pass that failed for only some ids answers 200 with its
+                // report, whose failed list names them.
+                return this.fetchJSON<ReconcileDeletedTenantsResponse>('/v1/tenants/deleted/reconcile',
+                    { method: 'POST' },
+                );
+            },
             updateQuotas: async (req: UpdateTenantQuotasRequest): Promise<UpdateTenantQuotasResponse> => {
                 this.ensureConnected();
                 // The REST handler (POST /v1/tenants/{id}/quotas) decodes a FLAT
@@ -3069,6 +3514,45 @@ export class RestClient implements Client {
     // -----------------------------------------------------------------------
 
     /** @inheritdoc */
+    // ABAC policy documents travel verbatim (wireBody / fetchRawJSON): a
+    // key-case conversion would rename apiVersion and the user keys of the
+    // label, variable and match maps.
+    get abacPolicies(): ABACPolicyClient {
+        const one = (name: string, tenantId?: string): string =>
+            `/v1/abac/policies/${encodeURIComponent(name)}${buildQuery({ tenant_id: tenantId })}`;
+        return {
+            create: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>('/v1/abac/policies', {
+                    method: 'POST',
+                    ...wireBody(policy as unknown as Record<string, unknown>),
+                });
+            },
+            get: async (name: string, tenantId?: string): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>(one(name, tenantId));
+            },
+            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchRawJSON<{ policies: ABACPolicy[] | null }>(
+                    `/v1/abac/policies${buildQuery({ tenant_id: tenantId })}`,
+                );
+                return resp.policies ?? [];
+            },
+            update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>(
+                    `/v1/abac/policies/${encodeURIComponent(policy.metadata.name)}`,
+                    { method: 'PUT', ...wireBody(policy as unknown as Record<string, unknown>) },
+                );
+            },
+            delete: async (name: string, tenantId?: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(one(name, tenantId), { method: 'DELETE' });
+            },
+        };
+    }
+
     get volumePools(): VolumePoolClient {
         return {
             list: async (): Promise<ListVolumePoolsResponse> => {
@@ -3322,6 +3806,40 @@ export class RestClient implements Client {
         };
     }
 
+    get dek(): DEKClient {
+        return {
+            status: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>(`/v1/dek/status${buildQuery({ tenant_id: tenantId || undefined })}`);
+            },
+            rotate: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>('/v1/dek/rotate', {
+                    method: 'POST',
+                    ...jsonBody({ tenantId: tenantId || undefined }),
+                });
+            },
+            retire: async (version: number, tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>('/v1/dek/retire', {
+                    method: 'POST',
+                    ...jsonBody({ tenantId: tenantId || undefined, version }),
+                });
+            },
+            rewrap: async (req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKRewrapResult>('/v1/dek/rewrap', {
+                    method: 'POST',
+                    ...jsonBody({
+                        tenantId: req.tenantId || undefined,
+                        ciphertext: req.ciphertext,
+                        aad: req.aad || undefined,
+                    }),
+                });
+            },
+        };
+    }
+
     // -----------------------------------------------------------------------
     // Audit
     // -----------------------------------------------------------------------
@@ -3400,6 +3918,25 @@ export class RestClient implements Client {
             signHead: (log: string) => post<VlogSignHeadResult>('/vlog/head/sign', { log }),
             rotateKey: (req: VlogRotateKeyRequest) => post<VlogRotateKeyResult>('/vlog/key/rotate', req),
             expireBodies: (req: VlogExpireRequest) => post<VlogExpireResult>('/vlog/expire', req),
+        };
+    }
+
+    // ── Embedding (node-wide, no database scope) ────────────────
+
+    get embedding(): EmbeddingClient {
+        const post = async <T>(path: string, body: unknown): Promise<T> => {
+            this.ensureConnected();
+            return this.fetchJSON<T>(path, { method: 'POST', ...jsonBody(body) });
+        };
+        return {
+            embed: (req: EmbedRequest) => post<EmbedResponse>('/v1/embeddings', req),
+            batchEmbed: (req: BatchEmbedRequest) => post<BatchEmbedResponse>('/v1/embeddings/batch', req),
+            listModels: async (provider?: string) => {
+                this.ensureConnected();
+                return this.fetchJSON<ListEmbeddingModelsResponse>(
+                    `/v1/embedding/models${buildQuery({ provider })}`,
+                );
+            },
         };
     }
 

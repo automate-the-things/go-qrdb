@@ -25,7 +25,7 @@ func TestMetricsGatherer_ServesProcessAndQuicraftRegistries(t *testing.T) {
 	syncwatch.ForStorage(syncwatch.BackendPebble).Observe(time.Millisecond)
 	database.NewRaftMetrics().ObserveFsyncLatency(time.Millisecond)
 
-	g := metricsGatherer()
+	g := MetricsGatherer()
 	for _, name := range []string{walFsyncFamily, "qrdb_storage_sync_duration_seconds", "go_goroutines"} {
 		if !syncwatchtest.HasFamily(t, g, name) {
 			t.Fatalf("metricsGatherer does not expose %s", name)
@@ -34,7 +34,7 @@ func TestMetricsGatherer_ServesProcessAndQuicraftRegistries(t *testing.T) {
 }
 
 func TestMetricsGatherer_FollowsRegistrySwap(t *testing.T) {
-	g := metricsGatherer()
+	g := MetricsGatherer()
 
 	syncwatchtest.FreshRegistry(t)
 	metrics.NewCounter(metrics.CounterOpts{Namespace: "qrdb", Subsystem: "gatherer_test", Name: "swapped_total", Help: "test"}).Inc()
@@ -51,7 +51,7 @@ func TestMetricsGatherer_NoDuplicateFamilies(t *testing.T) {
 	syncwatchtest.FreshRegistry(t)
 	database.NewRaftMetrics().ObserveFsyncLatency(time.Millisecond)
 
-	families, err := metricsGatherer().Gather()
+	families, err := MetricsGatherer().Gather()
 	if err != nil {
 		t.Fatalf("gather: %v", err)
 	}

@@ -283,6 +283,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 			MaxTsMetrics:          req.Quotas.MaxTSMetrics,
 			SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
 			MaxDedicatedWalGroups: req.Quotas.MaxDedicatedWALGroups,
+			MaxSqliteDatabases:    req.Quotas.MaxSQLiteDatabases,
 		},
 	})
 	if err != nil {
@@ -321,6 +322,7 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 			AllowSystemManagedBarrier: req.Entitlements.AllowSystemManagedBarrier,
 			AllowedBarrierModes:       req.Entitlements.AllowedBarrierModes,
 			AllowDedicatedWal:         req.Entitlements.AllowDedicatedWAL,
+			AllowSqliteVfs:            req.Entitlements.AllowSQLiteVFS,
 			AllowedVolumePools:        req.Entitlements.AllowedVolumePools,
 		},
 	})
@@ -339,6 +341,45 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	}
 
 	return &transport.UpdateTenantEntitlementsResponse{Tenant: quicProtoToTenantInfo(&resp)}, nil
+}
+
+// SetTenantRegistration sets a tenant's account registration mode.
+func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
+	}
+	payload, err := proto.Marshal(&pb.TenantSetRegistrationRequest{Id: req.TenantID, Mode: req.Mode})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: err}
+	}
+	return t.callRegistration(ctx, "SetTenantRegistration", "tenant.SetRegistration", payload)
+}
+
+// GetTenantRegistration reads a tenant's account registration mode.
+func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	payload, err := proto.Marshal(&pb.TenantGetRegistrationRequest{Id: tenantID})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "GetTenantRegistration", Err: err}
+	}
+	return t.callRegistration(ctx, "GetTenantRegistration", "tenant.GetRegistration", payload)
+}
+
+func (t *Transport) callRegistration(ctx context.Context, method, wireMethod string, payload []byte) (*transport.TenantRegistration, error) {
+	respBytes, err := t.call(ctx, wireMethod, payload)
+	if err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	var resp pb.TenantRegistrationResponse
+	if err := proto.Unmarshal(respBytes, &resp); err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -437,8 +478,9 @@ type quicTenantBarrierStatusResponse struct {
 
 	ClusterSeal *transport.ClusterSeal `json:"cluster_seal,omitempty"`
 
-	KeyFingerprint string                        `json:"key_fingerprint,omitempty"`
-	Nodes          []transport.TenantBarrierNode `json:"nodes,omitempty"`
+	KeyFingerprint string                              `json:"key_fingerprint,omitempty"`
+	Nodes          []transport.TenantBarrierNode       `json:"nodes,omitempty"`
+	KeyProvider    *transport.TenantBarrierKeyProvider `json:"key_provider,omitempty"`
 }
 
 // nilTenantBarrierRequestError is returned when a per-tenant barrier method
@@ -696,6 +738,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		ClusterSeal:     wire.ClusterSeal,
 		KeyFingerprint:  wire.KeyFingerprint,
 		Nodes:           wire.Nodes,
+		KeyProvider:     wire.KeyProvider,
 	}, nil
 }
 
@@ -740,6 +783,7 @@ func quicProtoToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 			MaxTSMetrics:          pbQ.GetMaxTsMetrics(),
 			SystemBarrierQuota:    pbQ.GetSystemBarrierQuota(),
 			MaxDedicatedWALGroups: pbQ.GetMaxDedicatedWalGroups(),
+			MaxSQLiteDatabases:    pbQ.GetMaxSqliteDatabases(),
 		}
 	}
 
@@ -751,6 +795,7 @@ func quicProtoToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 			AllowSystemManagedBarrier: pbE.GetAllowSystemManagedBarrier(),
 			AllowedBarrierModes:       pbE.GetAllowedBarrierModes(),
 			AllowDedicatedWAL:         pbE.GetAllowDedicatedWal(),
+			AllowSQLiteVFS:            pbE.GetAllowSqliteVfs(),
 			AllowedVolumePools:        pbE.GetAllowedVolumePools(),
 		}
 	}

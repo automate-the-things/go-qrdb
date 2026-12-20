@@ -33,7 +33,7 @@ func TestTenantService_CreateTenant_RegistryDuplicateError(t *testing.T) {
 	// (Barrier isolation registers a per-tenant barrier; prefix isolation
 	// would not, so the duplicate-registry branch is only reachable for
 	// barrier tenants.)
-	_, err := svc.CreateTenant(ctx, "reg-dup", "Reg Dup", IsolationBarrier)
+	_, err := svc.CreateTenant(ctx, "reg-dup", "Reg Dup", IsolationBarrier, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("first CreateTenant: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestTenantService_CreateTenant_RegistryDuplicateError(t *testing.T) {
 
 	// RegisterBarrierTenant should return ErrTenantAlreadyExists, which the
 	// service maps to our typed error.
-	_, err = svc.CreateTenant(ctx, "reg-dup", "Reg Dup Again", IsolationBarrier)
+	_, err = svc.CreateTenant(ctx, "reg-dup", "Reg Dup Again", IsolationBarrier, testFirstAdmin())
 	if !errors.Is(err, ErrTenantAlreadyExists) {
 		t.Errorf("expected ErrTenantAlreadyExists from registry duplicate, got %v", err)
 	}
@@ -60,7 +60,7 @@ func TestTenantService_ListTenants_GetErrorAfterList(t *testing.T) {
 	ctx := context.Background()
 
 	// Create a real tenant so the inner store has metadata.
-	_, err := svc.CreateTenant(ctx, "list-get-err", "List Get Err", "")
+	_, err := svc.CreateTenant(ctx, "list-get-err", "List Get Err", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestTenantService_ListTenants_SkipsDisappearedKey(t *testing.T) {
 	ctx := context.Background()
 
 	// Create a valid tenant so the inner store has real metadata.
-	_, err := svc.CreateTenant(ctx, "visible", "Visible", "")
+	_, err := svc.CreateTenant(ctx, "visible", "Visible", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}

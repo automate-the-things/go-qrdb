@@ -114,7 +114,7 @@ var mcpDataPlaneExactTools = map[string]bool{
 
 // mcpDataPlanePrefixes are the name prefixes of the remaining data-plane MCP
 // tool families (MVCC, transaction, batch, lease, secondary index, time-series,
-// and vector).
+// vector, verifiable log and RAG).
 var mcpDataPlanePrefixes = []string{
 	"qrdb_mvcc_",
 	"qrdb_tx_",
@@ -124,6 +124,7 @@ var mcpDataPlanePrefixes = []string{
 	"qrdb_ts_",
 	"qrdb_vector_",
 	"qrdb_vlog_",
+	"qrdb_rag_",
 }
 
 // isDataPlaneTool reports whether the named tool targets a data-plane endpoint
@@ -763,8 +764,10 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  raw.PostgreSQL,
 		Etcd:        raw.Etcd,
 		FTS:         raw.FTS,
+		RAG:         raw.RAG,
 
 		UnencryptedAtRest: raw.UnencryptedAtRest,
+		ActiveFeatures:    raw.ActiveFeatures,
 	}, nil
 }
 
@@ -1106,8 +1109,10 @@ type serverCapabilities struct {
 	PostgreSQL  bool   `json:"postgresql"`
 	Etcd        bool   `json:"etcd"`
 	FTS         bool   `json:"fts"`
+	RAG         bool   `json:"rag"`
 
 	UnencryptedAtRest []string `json:"unencryptedAtRest"`
+	ActiveFeatures    []string `json:"activeFeatures"`
 }
 
 // serverShardState mirrors service.ShardStateResponse for JSON decoding.

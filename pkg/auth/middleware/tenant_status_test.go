@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -34,7 +35,7 @@ func statusTenants(t *testing.T) tenant.TenantServicer {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	for _, id := range []string{"acme", "globex"} {
-		if _, err := svc.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

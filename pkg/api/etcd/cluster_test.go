@@ -21,6 +21,7 @@ import (
 	"errors"
 	"testing"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -29,75 +30,82 @@ import (
 )
 
 // mockAdminServicer implements service.AdminServicer with an embedded
-// interface for methods not under test and a function field for Peers.
+// interface for methods not under test and function fields for the node
+// status and shard Raft state the etcd listener reads.
 type mockAdminServicer struct {
 	service.AdminServicer
-	peersFn func(ctx context.Context) (*service.PeersInfo, error)
+	statusFn        func(ctx context.Context) (*service.StatusInfo, error)
+	getShardStateFn func(ctx context.Context, shardID uint64) (*service.ShardStateResponse, error)
 }
 
-func (m *mockAdminServicer) Peers(ctx context.Context) (*service.PeersInfo, error) {
-	if m.peersFn != nil {
-		return m.peersFn(ctx)
+func (m *mockAdminServicer) Status(ctx context.Context) (*service.StatusInfo, error) {
+	if m.statusFn != nil {
+		return m.statusFn(ctx)
 	}
 	return nil, errors.New("not implemented")
 }
 
-func TestClusterServer_MemberList_Success(t *testing.T) {
-	mock := &mockAdminServicer{
-		peersFn: func(_ context.Context) (*service.PeersInfo, error) {
-			return &service.PeersInfo{
-				Shards: []service.ShardPeers{
-					{
-						ShardID:  1,
-						LeaderID: 100,
-						Peers: []service.PeerInfo{
-							{ReplicaID: 100, Address: "10.0.0.1:5000", IsLeader: true},
-							{ReplicaID: 200, Address: "10.0.0.2:5000", IsLeader: false},
-						},
-					},
-					{
-						ShardID:  2,
-						LeaderID: 100,
-						Peers: []service.PeerInfo{
-							{ReplicaID: 100, Address: "10.0.0.1:5000", IsLeader: true},
-							{ReplicaID: 300, Address: "10.0.0.3:5000", IsLeader: false},
-						},
-					},
-				},
-			}, nil
+func (m *mockAdminServicer) GetShardState(ctx context.Context, shardID uint64) (*service.ShardStateResponse, error) {
+	if m.getShardStateFn != nil {
+		return m.getShardStateFn(ctx, shardID)
+	}
+	return nil, errors.New("not implemented")
+}
+
+// nodeHolding returns an admin mock whose node holds the given shards.
+func nodeHolding(shards ...quicraft.ShardInfo) *mockAdminServicer {
+	return &mockAdminServicer{
+		statusFn: func(_ context.Context) (*service.StatusInfo, error) {
+			return &service.StatusInfo{Shards: shards}, nil
 		},
 	}
+}
 
-	s := &clusterServer{
-		adminSvc:  mock,
-		clusterID: 42,
-		memberID:  100,
+// twoGroupNode holds serving group 7 (replicas 100 and 200) and an unrelated
+// group 9 (replicas 100 and 300) on the same host.
+func twoGroupNode() *mockAdminServicer {
+	return nodeHolding(
+		quicraft.ShardInfo{
+			ShardID:   9,
+			ReplicaID: 100,
+			Nodes:     map[uint64]string{100: "10.0.0.1:5000", 300: "10.0.0.3:5000"},
+		},
+		quicraft.ShardInfo{
+			ShardID:   7,
+			ReplicaID: 100,
+			Nodes:     map[uint64]string{200: "10.0.0.2:5000", 100: "10.0.0.1:5000"},
+		},
+	)
+}
+
+func wantCode(t *testing.T, err error, want codes.Code) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected %v error, got nil", want)
 	}
+	st, ok := status.FromError(err)
+	if !ok {
+		t.Fatalf("expected gRPC status error, got %T: %v", err, err)
+	}
+	if st.Code() != want {
+		t.Errorf("code = %v, want %v (%v)", st.Code(), want, err)
+	}
+}
+
+func TestClusterServer_MemberList_ServingGroupOnly(t *testing.T) {
+	s := &clusterServer{adminSvc: twoGroupNode(), clusterID: 42, memberID: 1, shardID: 7}
 
 	resp, err := s.MemberList(context.Background(), &pb.MemberListRequest{})
 	if err != nil {
 		t.Fatalf("MemberList returned unexpected error: %v", err)
 	}
-	if resp == nil {
-		t.Fatal("MemberList returned nil response")
+	if got := len(resp.Members); got != 2 {
+		t.Fatalf("len(Members) = %d, want 2 (serving group 7 only)", got)
 	}
-
-	// ReplicaID 100 appears in both shards; should be deduplicated to 3 members.
-	if got := len(resp.Members); got != 3 {
-		t.Fatalf("len(Members) = %d, want 3", got)
+	// Members come back in replica-ID order; replica 300 of group 9 is absent.
+	if resp.Members[0].ID != 100 || resp.Members[1].ID != 200 {
+		t.Errorf("member IDs = [%d %d], want [100 200]", resp.Members[0].ID, resp.Members[1].ID)
 	}
-
-	memberIDs := make(map[uint64]bool)
-	for _, m := range resp.Members {
-		memberIDs[m.ID] = true
-	}
-	for _, wantID := range []uint64{100, 200, 300} {
-		if !memberIDs[wantID] {
-			t.Errorf("member ID %d not found in response", wantID)
-		}
-	}
-
-	// Verify header fields.
 	if resp.Header == nil {
 		t.Fatal("response header is nil")
 	}
@@ -105,32 +113,17 @@ func TestClusterServer_MemberList_Success(t *testing.T) {
 		t.Errorf("Header.ClusterId = %d, want 42", resp.Header.ClusterId)
 	}
 	if resp.Header.MemberId != 100 {
-		t.Errorf("Header.MemberId = %d, want 100", resp.Header.MemberId)
+		t.Errorf("Header.MemberId = %d, want the host's replica 100", resp.Header.MemberId)
 	}
 }
 
-func TestClusterServer_MemberList_SingleShard(t *testing.T) {
-	mock := &mockAdminServicer{
-		peersFn: func(_ context.Context) (*service.PeersInfo, error) {
-			return &service.PeersInfo{
-				Shards: []service.ShardPeers{
-					{
-						ShardID:  1,
-						LeaderID: 10,
-						Peers: []service.PeerInfo{
-							{ReplicaID: 10, Address: "10.0.0.1:5000", IsLeader: true},
-						},
-					},
-				},
-			}, nil
-		},
-	}
-
-	s := &clusterServer{
-		adminSvc:  mock,
-		clusterID: 1,
-		memberID:  10,
-	}
+func TestClusterServer_MemberList_MemberFields(t *testing.T) {
+	admin := nodeHolding(quicraft.ShardInfo{
+		ShardID:   1,
+		ReplicaID: 10,
+		Nodes:     map[uint64]string{10: "10.0.0.1:5000"},
+	})
+	s := &clusterServer{adminSvc: admin, clusterID: 1, memberID: 10, shardID: 1}
 
 	resp, err := s.MemberList(context.Background(), &pb.MemberListRequest{})
 	if err != nil {
@@ -154,140 +147,43 @@ func TestClusterServer_MemberList_SingleShard(t *testing.T) {
 	}
 }
 
-func TestClusterServer_MemberList_EmptyShards(t *testing.T) {
-	mock := &mockAdminServicer{
-		peersFn: func(_ context.Context) (*service.PeersInfo, error) {
-			return &service.PeersInfo{
-				Shards: []service.ShardPeers{},
-			}, nil
-		},
-	}
+func TestClusterServer_MemberList_GroupNotHeld(t *testing.T) {
+	s := &clusterServer{adminSvc: twoGroupNode(), clusterID: 1, memberID: 1, shardID: 8}
+	_, err := s.MemberList(context.Background(), &pb.MemberListRequest{})
+	wantCode(t, err, codes.Unavailable)
+}
 
-	s := &clusterServer{
-		adminSvc:  mock,
-		clusterID: 1,
-		memberID:  10,
-	}
-
-	resp, err := s.MemberList(context.Background(), &pb.MemberListRequest{})
-	if err != nil {
-		t.Fatalf("MemberList returned unexpected error: %v", err)
-	}
-	if got := len(resp.Members); got != 0 {
-		t.Fatalf("len(Members) = %d, want 0", got)
-	}
+func TestClusterServer_MemberList_NoServingGroup(t *testing.T) {
+	s := &clusterServer{adminSvc: twoGroupNode(), clusterID: 1, memberID: 1}
+	_, err := s.MemberList(context.Background(), &pb.MemberListRequest{})
+	wantCode(t, err, codes.Unavailable)
 }
 
 func TestClusterServer_MemberList_NilAdminService(t *testing.T) {
-	s := &clusterServer{
-		adminSvc:  nil,
-		clusterID: 1,
-		memberID:  10,
-	}
-
+	s := &clusterServer{adminSvc: nil, clusterID: 1, memberID: 10, shardID: 1}
 	_, err := s.MemberList(context.Background(), &pb.MemberListRequest{})
-	if err == nil {
-		t.Fatal("MemberList with nil adminSvc: expected error, got nil")
-	}
-	st, ok := status.FromError(err)
-	if !ok {
-		t.Fatalf("expected gRPC status error, got %T: %v", err, err)
-	}
-	if st.Code() != codes.Unavailable {
-		t.Errorf("code = %v, want %v", st.Code(), codes.Unavailable)
-	}
+	wantCode(t, err, codes.Unavailable)
 }
 
-func TestClusterServer_MemberList_PeersError(t *testing.T) {
-	mock := &mockAdminServicer{
-		peersFn: func(_ context.Context) (*service.PeersInfo, error) {
+func TestClusterServer_MemberList_StatusError(t *testing.T) {
+	admin := &mockAdminServicer{
+		statusFn: func(_ context.Context) (*service.StatusInfo, error) {
 			return nil, errors.New("raft timeout")
 		},
 	}
-
-	s := &clusterServer{
-		adminSvc:  mock,
-		clusterID: 1,
-		memberID:  10,
-	}
-
+	s := &clusterServer{adminSvc: admin, clusterID: 1, memberID: 10, shardID: 1}
 	_, err := s.MemberList(context.Background(), &pb.MemberListRequest{})
-	if err == nil {
-		t.Fatal("MemberList with Peers error: expected error, got nil")
-	}
-	st, ok := status.FromError(err)
-	if !ok {
-		t.Fatalf("expected gRPC status error, got %T: %v", err, err)
-	}
-	if st.Code() != codes.Internal {
-		t.Errorf("code = %v, want %v", st.Code(), codes.Internal)
-	}
-}
-
-func TestClusterServer_MemberList_DeduplicatesAcrossThreeShards(t *testing.T) {
-	mock := &mockAdminServicer{
-		peersFn: func(_ context.Context) (*service.PeersInfo, error) {
-			return &service.PeersInfo{
-				Shards: []service.ShardPeers{
-					{
-						ShardID: 1,
-						Peers: []service.PeerInfo{
-							{ReplicaID: 1, Address: "addr1"},
-							{ReplicaID: 2, Address: "addr2"},
-						},
-					},
-					{
-						ShardID: 2,
-						Peers: []service.PeerInfo{
-							{ReplicaID: 2, Address: "addr2"},
-							{ReplicaID: 3, Address: "addr3"},
-						},
-					},
-					{
-						ShardID: 3,
-						Peers: []service.PeerInfo{
-							{ReplicaID: 1, Address: "addr1"},
-							{ReplicaID: 3, Address: "addr3"},
-						},
-					},
-				},
-			}, nil
-		},
-	}
-
-	s := &clusterServer{adminSvc: mock, clusterID: 5, memberID: 1}
-	resp, err := s.MemberList(context.Background(), &pb.MemberListRequest{})
-	if err != nil {
-		t.Fatalf("MemberList returned unexpected error: %v", err)
-	}
-	if got := len(resp.Members); got != 3 {
-		t.Fatalf("len(Members) = %d, want 3 (dedup across 3 shards)", got)
-	}
+	wantCode(t, err, codes.Unavailable)
 }
 
 func TestClusterServer_MemberList_NilRequest(t *testing.T) {
-	mock := &mockAdminServicer{
-		peersFn: func(_ context.Context) (*service.PeersInfo, error) {
-			return &service.PeersInfo{
-				Shards: []service.ShardPeers{
-					{
-						ShardID: 1,
-						Peers: []service.PeerInfo{
-							{ReplicaID: 1, Address: "addr1"},
-						},
-					},
-				},
-			}, nil
-		},
-	}
-
-	s := &clusterServer{adminSvc: mock, clusterID: 1, memberID: 1}
+	s := &clusterServer{adminSvc: twoGroupNode(), clusterID: 1, memberID: 1, shardID: 9}
 	resp, err := s.MemberList(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("MemberList with nil request returned unexpected error: %v", err)
 	}
-	if got := len(resp.Members); got != 1 {
-		t.Errorf("len(Members) = %d, want 1", got)
+	if got := len(resp.Members); got != 2 {
+		t.Errorf("len(Members) = %d, want 2", got)
 	}
 }
 
