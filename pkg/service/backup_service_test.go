@@ -5305,6 +5305,55 @@ func TestTenantTransferStore_SnapshotCarriesReplicasAndSQLSettings(t *testing.T)
 	}
 }
 
+// placedProvisioner is a recordingProvisioner whose placement table holds
+// replicas for every database, or fails the read with err.
+type placedProvisioner struct {
+	*recordingProvisioner
+	replicas int
+	err      error
+}
+
+func (p *placedProvisioner) PlacedReplicas(context.Context, string, string) (int, bool, error) {
+	return p.replicas, p.err == nil && p.replicas > 0, p.err
+}
+
+// TestTenantTransferStore_SnapshotReadsReplicasFromPlacement: the snapshot
+// carries the replication factor the placement table holds, not the one
+// this node's configuration copy kept from before a scale on another
+// node; a placement read that fails fails the export.
+func TestTenantTransferStore_SnapshotReadsReplicasFromPlacement(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTransferManager(t)
+	if _, err := mgr.Create(database.DatabaseConfig{TenantID: "acme", Name: "orders", Backend: database.BackendMemory, Replicas: 3}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	prov := &placedProvisioner{recordingProvisioner: &recordingProvisioner{mgr: mgr}, replicas: 5}
+	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr), WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return prov }))
+	snap, err := store.SnapshotTenantDatabase(ctx, "acme", "orders")
+	if err != nil {
+		t.Fatalf("SnapshotTenantDatabase: %v", err)
+	}
+	cfg, _, err := decodeTenantDatabaseSnapshot(snap)
+	if err != nil || cfg.Replicas != 5 {
+		t.Fatalf("snapshot replicas = %d, %v; want the placement table's 5", cfg.Replicas, err)
+	}
+
+	prov.replicas = 0
+	if snap, err = store.SnapshotTenantDatabase(ctx, "acme", "orders"); err != nil {
+		t.Fatalf("SnapshotTenantDatabase without a placement entry: %v", err)
+	}
+	if cfg, _, err = decodeTenantDatabaseSnapshot(snap); err != nil || cfg.Replicas != 3 {
+		t.Fatalf("snapshot replicas without a placement entry = %d, %v; want the configuration's 3", cfg.Replicas, err)
+	}
+
+	boom := errors.New("placement unreachable")
+	prov.err = boom
+	if _, err := store.SnapshotTenantDatabase(ctx, "acme", "orders"); !errors.Is(err, boom) {
+		t.Fatalf("SnapshotTenantDatabase with a failed placement read = %v; want it", err)
+	}
+}
+
 // followerLeaseViews serves the fake views with a lease service that
 // answers TimeToLive as a follower does: the lease exists, its remaining TTL
 // is the leader's to give.

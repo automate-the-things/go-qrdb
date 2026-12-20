@@ -109,6 +109,13 @@ func WithTenantDatabaseProvisioner(provision func() TenantDatabaseProvisioner) T
 	}
 }
 
+// tenantDatabasePlacement reads a database's replication factor from the
+// replicated placement table. DatabaseService implements it; an export
+// through a provisioner that does not keeps the local configuration's.
+type tenantDatabasePlacement interface {
+	PlacedReplicas(ctx context.Context, tenantID, name string) (replicas int, placed bool, err error)
+}
+
 // provisioner returns the configured TenantDatabaseProvisioner, or nil.
 func (s *TenantTransferStore) provisioner() TenantDatabaseProvisioner {
 	if s.provision == nil {
@@ -483,6 +490,18 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 		return encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{ImplicitDefault: true, Leases: leases}, pairs)
 	}
 	cfg := db.Config()
+	// This node's copy of the configuration keeps the factor it opened a
+	// distributed raft database with; a scale committed on another node
+	// changed only the placement table's, which is the one exported.
+	if placed, ok := s.provisioner().(tenantDatabasePlacement); ok {
+		rf, found, err := placed.PlacedReplicas(ctx, tenantID, name)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			cfg.Replicas = rf
+		}
+	}
 	return encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{
 		Backend:      cfg.Backend,
 		Protocol:     cfg.Protocol,
