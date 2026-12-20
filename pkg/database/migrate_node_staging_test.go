@@ -118,31 +118,42 @@ func TestNodeStoreMigration_ForeignKeyedSiblingRefusedAndSurvives(t *testing.T) 
 }
 
 // A journal that records staging ownership (StagingOwned) rolls back only the
-// staging siblings its Stores names: a crash mid-copy leaves a partial copy of
-// a recorded store, which recovery removes, while a sibling of a store the
-// journal never recorded survives.
+// staging copies its Stores names, each verified by its staging identity: a
+// crash mid-copy leaves a partial copy of a recorded store, which recovery
+// removes, while a fixed <dir>.keyed sibling (of a store never recorded, or
+// recorded without an identity that proves it the migration's) survives.
 func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
 	ctx := context.Background()
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
 	dirA := filepath.Join(t.TempDir(), "pebble")
 	dirB := filepath.Join(t.TempDir(), "vector")
-	for _, d := range []string{dirA, dirB, dirA + keyedSuffix, dirB + keyedSuffix} {
+	dirC := filepath.Join(t.TempDir(), "ts") // recorded without an identity
+	for _, d := range []string{dirA, dirB, dirC} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
 	}
-	marker := filepath.Join(dirB+keyedSuffix, "operator-file")
-	if err := os.WriteFile(marker, []byte("keep me"), 0o600); err != nil {
-		t.Fatalf("seed foreign sibling: %v", err)
+	if err := claimStaging(dirA, identityTestID); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	writeIdentityFile(t, filepath.Join(stagingRoot(dirA, identityTestID), stagingStoreName, "partial"), "a")
+	keep := []string{
+		filepath.Join(dirA+keyedSuffix, "operator-file"),
+		filepath.Join(dirB+keyedSuffix, "operator-file"),
+		filepath.Join(dirC+keyedSuffix, "operator-file"),
+	}
+	for _, marker := range keep {
+		writeIdentityFile(t, marker, "keep me")
 	}
 
 	j := &seal.MigrationJournal{
 		Phase:          seal.PhaseCopying,
 		TargetStrategy: seal.StrategyPassphrase,
 		StagingOwned:   true,
-		StoreDirs:      []string{dirA, dirB},
-		Stores:         map[string]bool{dirA: false},
+		StoreDirs:      []string{dirA, dirB, dirC},
+		Stores:         map[string]bool{dirA: false, dirC: false},
+		Staging:        map[string]string{dirA: identityTestID},
 	}
 	jblob, err := json.Marshal(j)
 	if err != nil {
@@ -155,12 +166,14 @@ func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
 	if err := RecoverInterruptedMigration(ctx, backend, "root-key", nil); err != nil {
 		t.Fatalf("recover: %v", err)
 	}
-	if _, serr := os.Stat(dirA + keyedSuffix); !errors.Is(serr, fs.ErrNotExist) {
+	if _, serr := os.Stat(stagingRoot(dirA, identityTestID)); !errors.Is(serr, fs.ErrNotExist) {
 		t.Fatalf("recorded partial staging copy of %s must be removed, stat err = %v", dirA, serr)
 	}
-	got, rerr := os.ReadFile(marker)
-	if rerr != nil || string(got) != "keep me" {
-		t.Fatalf("unrecorded sibling content = %q, %v; want it untouched", got, rerr)
+	for _, marker := range keep {
+		got, rerr := os.ReadFile(marker)
+		if rerr != nil || string(got) != "keep me" {
+			t.Fatalf("%s content = %q, %v; want the unverifiable sibling untouched", marker, got, rerr)
+		}
 	}
 	if jj, _ := seal.LoadMigrationJournalFrom(ctx, backend, "root-key"); jj != nil {
 		t.Fatal("journal must be cleared after rollback")
@@ -207,9 +220,15 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "pebble")
 	writeStore(t, dir, atrest.New(source), map[string]string{"a": "1"})
 	lock := &stagingLockJournal{StorageBarrier: source, lockDir: dir}
+	// The rollback isolates the staging directory before it removes the
+	// copy, so the unremovable copy is held at the isolated path.
+	held := func() string {
+		return filepath.Join(filepath.Dir(lock.lockedPath)+".removing", stagingStoreName)
+	}
 	t.Cleanup(func() {
 		if lock.lockedPath != "" {
 			_ = os.Chmod(lock.lockedPath, 0o700)
+			_ = os.Chmod(held(), 0o700)
 		}
 	})
 
@@ -228,7 +247,7 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 	if !errors.As(err, &dirErr) || dirErr.Dir != dir {
 		t.Fatalf("Run err = %v, want *MigrateStoreDirError naming %s", err, dir)
 	}
-	if _, serr := os.Stat(lock.lockedPath); serr != nil {
+	if _, serr := os.Stat(held()); serr != nil {
 		t.Fatalf("unremovable staging copy should remain, stat err = %v", serr)
 	}
 	recorded := func(when string) {
@@ -250,18 +269,20 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 		t.Fatalf("second Run err = %v, want ErrMigrationStagingOutstanding with the removal error", err)
 	}
 	recorded("after the refused second Run")
-	if _, serr := os.Stat(lock.lockedPath); serr != nil {
+	if _, serr := os.Stat(held()); serr != nil {
 		t.Fatalf("staging copy must remain after the refused retry, stat err = %v", serr)
 	}
 
 	// Once the copy can be removed, the next Run removes it, then migrates.
-	if cerr := os.Chmod(lock.lockedPath, 0o700); cerr != nil {
+	if cerr := os.Chmod(held(), 0o700); cerr != nil {
 		t.Fatalf("unlock: %v", cerr)
 	}
 	if err := mig.Run(ctx, stagingTestOpts()); err != nil {
 		t.Fatalf("third Run: %v", err)
 	}
-	if _, serr := os.Stat(filepath.Dir(lock.lockedPath)); !errors.Is(serr, fs.ErrNotExist) {
-		t.Fatalf("the failed attempt's staging directory must be removed, stat err = %v", serr)
+	for _, gone := range []string{filepath.Dir(lock.lockedPath), filepath.Dir(held())} {
+		if _, serr := os.Stat(gone); !errors.Is(serr, fs.ErrNotExist) {
+			t.Fatalf("the failed attempt's staging directory %s must be removed, stat err = %v", gone, serr)
+		}
 	}
 }
