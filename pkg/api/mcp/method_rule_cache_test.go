@@ -20,13 +20,19 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 const cachedVerdictMethod = "/acme.v1.Widgets/Get"
@@ -78,14 +84,37 @@ func dispatchWithContext(ctx context.Context, t *testing.T, s *Server, method st
 	return ""
 }
 
-// soPINLive reports whether factor's sealed PIN can still be opened.
+// soPINLive reports whether factor's sealed PIN is still alive, that is, not
+// destroyed. It asks the secret itself: a failed Open is no proof of
+// destruction, since Open can fail on a PIN that is still live (#2636).
 func soPINLive(factor authmw.SOFactor) bool {
+	return factor.PIN.IsAlive()
+}
+
+// soPINOpens reports whether factor's sealed PIN can be opened now, as an
+// SOGate.Enforce in a handler would open it.
+func soPINOpens(factor authmw.SOFactor) bool {
 	buf, err := factor.PIN.Open(context.Background())
 	if err != nil {
 		return false
 	}
 	buf.Destroy()
 	return true
+}
+
+// toolCallRefusal sends one tools/call of tool through MCPServer with ctx and
+// returns the JSON-RPC error message it was answered with; it fails the test
+// when the call was answered with a result.
+func toolCallRefusal(ctx context.Context, t *testing.T, s *Server, tool string, args map[string]any) string {
+	t.Helper()
+	if args == nil {
+		args = map[string]any{}
+	}
+	msg := dispatchWithContext(ctx, t, s, "tools/call", map[string]any{"name": tool, "arguments": args})
+	if msg == "" {
+		t.Fatalf("tools/call %s was answered with a result, want a refusal", tool)
+	}
+	return msg
 }
 
 // boundSOFactor is a factor carrying a sealed SO PIN, destroyed at the end of
@@ -116,8 +145,8 @@ func TestMethodRuleVerdict_RechecksPoliciesAppliedToItsMiddlewareAfterNewServer(
 	policies.RegisterMethod(cachedVerdictMethod, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	authmw.WithRateLimitPolicies(policies)(mw)
 
-	if res := callToolThroughServer(t, srv, "mod_tool"); !res.IsError || !strings.Contains(resultText(t, res), cachedVerdictRefusal()) {
-		t.Fatalf("tools/call through MCPServer = %q, want the refusal %q", resultText(t, res), cachedVerdictRefusal())
+	if msg := toolCallRefusal(context.Background(), t, srv, "mod_tool", nil); !strings.Contains(msg, cachedVerdictRefusal()) {
+		t.Fatalf("tools/call through MCPServer = error %q, want the refusal %q", msg, cachedVerdictRefusal())
 	}
 	err := srv.Start()
 	if err == nil {
@@ -136,18 +165,16 @@ func TestMethodRuleVerdict_RechecksPoliciesAppliedToItsMiddlewareAfterNewServer(
 }
 
 // TestMethodRuleVerdict_LiftsARefusalARuleFreeConfigReplaces: NewServer's
-// refusal of a method rule answers only for the middleware and registry it
-// was computed for. Replaced before Start by a rule-free middleware, or by a
-// rule-free registry on the same middleware, the server serves: Start binds
-// and a request through MCPServer is dispatched (#2636).
+// refusal of a method rule answers only for the registry it was computed for.
+// Replaced before Start by a rule-free registry on the same middleware, the
+// server serves: Start binds and a request through MCPServer is dispatched
+// (#2636). A replaced middleware is refused instead
+// (TestReplacedMiddleware_RefusesATenantScopedToolCall).
 func TestMethodRuleVerdict_LiftsARefusalARuleFreeConfigReplaces(t *testing.T) {
 	cases := []struct {
 		name    string
 		replace func(srv *Server, mw *authmw.AuthMiddleware)
 	}{
-		{"middleware", func(srv *Server, _ *authmw.AuthMiddleware) {
-			WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry())))(srv)
-		}},
 		{"policies", func(_ *Server, mw *authmw.AuthMiddleware) {
 			authmw.WithRateLimitPolicies(ratelimit.NewRegistry())(mw)
 		}},
@@ -243,5 +270,134 @@ func TestRefusedToolCall_WipesTheSOFactor(t *testing.T) {
 	}
 	if soPINLive(factor) {
 		t.Fatal("the SO PIN is still live after mcp-go refused the tools/call")
+	}
+}
+
+// deleteCountingTenants is a tenant service counting DeleteTenant calls.
+type deleteCountingTenants struct {
+	tenant.TenantServicer
+	deleted atomic.Int32
+}
+
+func (d *deleteCountingTenants) DeleteTenant(ctx context.Context, tenantID string) error {
+	d.deleted.Add(1)
+	return d.TenantServicer.DeleteTenant(ctx, tenantID)
+}
+
+// TestReplacedMiddleware_RefusesATenantScopedToolCall: NewServer hands the
+// middleware it was built with to the tenant tools, which authorize a call's
+// target through it. A middleware WithAuthMiddleware applies after NewServer
+// -- here a rule-free one replacing a refused one -- would authorize the
+// caller through the replacement and the target through the original, so the
+// server is refused: qrdb_tenant_delete through MCPServer never reaches the
+// tenant service, and Start refuses and releases its listener (#2636).
+func TestReplacedMiddleware_RefusesATenantScopedToolCall(t *testing.T) {
+	ln, addr := loopbackListener(t)
+	tenants := &deleteCountingTenants{TenantServicer: authtest.NewTenants(t, "acme")}
+	srv := NewServer(nil, nil, addr, WithListener(ln), WithTLS(testTLSConfig(t)),
+		WithAuthMiddleware(methodRuleMiddleware(cachedVerdictMethod)), WithTenantService(tenants))
+	WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry())))(srv)
+
+	want := replacedMiddlewareError{}.Error()
+	ctx := auth.WithIdentity(context.Background(), authtest.AdminIdentity("acme", "acme-admin"))
+	if msg := toolCallRefusal(ctx, t, srv, "qrdb_tenant_delete", map[string]any{"id": "acme"}); !strings.Contains(msg, want) {
+		t.Fatalf("qrdb_tenant_delete through a replaced middleware = error %q, want the refusal %q", msg, want)
+	}
+	if got := tenants.deleted.Load(); got != 0 {
+		t.Fatalf("the tenant service deleted %d tenants through a replaced middleware, want 0", got)
+	}
+	err := srv.Start()
+	if err == nil {
+		srv.Stop()
+		t.Fatal("Start served a middleware replaced after NewServer")
+	}
+	if !errors.As(err, new(replacedMiddlewareError)) {
+		t.Fatalf("Start = %T(%v), want replacedMiddlewareError", err, err)
+	}
+	again, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("listener not released after the refusal: %v", err)
+	}
+	_ = again.Close()
+}
+
+// soFactorProbeModule registers a resource and a prompt whose handlers record
+// whether factor's SO PIN opens while they run.
+type soFactorProbeModule struct {
+	apimodule.BaseModule
+	factor authmw.SOFactor
+	opened []bool
+}
+
+func (m *soFactorProbeModule) Name() string { return "so-factor-probe-module" }
+
+func (m *soFactorProbeModule) RegisterMCP(s *mcpserver.MCPServer) {
+	s.AddResource(mcpgo.NewResource("acme://widgets", "widgets"), func(context.Context, mcpgo.ReadResourceRequest) ([]mcpgo.ResourceContents, error) {
+		m.opened = append(m.opened, soPINOpens(m.factor))
+		return []mcpgo.ResourceContents{mcpgo.TextResourceContents{URI: "acme://widgets", Text: "w"}}, nil
+	})
+	s.AddPrompt(mcpgo.NewPrompt("widgets"), func(context.Context, mcpgo.GetPromptRequest) (*mcpgo.GetPromptResult, error) {
+		m.opened = append(m.opened, soPINOpens(m.factor))
+		return &mcpgo.GetPromptResult{}, nil
+	})
+}
+
+// TestAdmittedNonToolRequest_KeepsTheSOFactorForItsHandler: a resource read or
+// a prompt the request hook admits reaches its handler with the SO PIN bound
+// for it still usable -- the handler may call SOGate.Enforce -- and has it
+// destroyed once the handler has returned (#2636).
+func TestAdmittedNonToolRequest_KeepsTheSOFactorForItsHandler(t *testing.T) {
+	requests := []struct {
+		method string
+		params map[string]any
+	}{
+		{"resources/read", map[string]any{"uri": "acme://widgets"}},
+		{"prompts/get", map[string]any{"name": "widgets"}},
+	}
+	for _, req := range requests {
+		t.Run(req.method, func(t *testing.T) {
+			factor := boundSOFactor(t)
+			mod := &soFactorProbeModule{factor: factor}
+			srv := NewServer(nil, nil, ":0",
+				WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))),
+				WithServiceModules([]apimodule.ServiceModule{mod}))
+
+			if msg := dispatchWithContext(authmw.WithSOFactor(context.Background(), factor), t, srv, req.method, req.params); msg != "" {
+				t.Fatalf("%s = error %q, want it served", req.method, msg)
+			}
+			if len(mod.opened) != 1 || !mod.opened[0] {
+				t.Fatalf("the SO PIN opened in the %s handler: %v, want [true]", req.method, mod.opened)
+			}
+			if soPINLive(factor) {
+				t.Fatalf("the SO PIN is still live after the served %s returned", req.method)
+			}
+		})
+	}
+}
+
+// TestMethodRuleRefusal_AnswersRegisteredAndUnknownToolsAlike: on a server
+// refused for a method rule, a tools/call naming a registered tool and one
+// naming no tool get the same method-rule refusal: the refusal is decided
+// before mcp-go looks the tool up, so the answer tells a caller nothing of
+// which tools exist. Both destroy the SO PIN bound for the request (#2636).
+func TestMethodRuleRefusal_AnswersRegisteredAndUnknownToolsAlike(t *testing.T) {
+	mod := &erroringToolModule{errs: map[string]error{"mod_tool": errors.New("the tool handler ran")}}
+	srv := NewServer(nil, nil, ":0", WithAuthMiddleware(methodRuleMiddleware(cachedVerdictMethod)),
+		WithServiceModules([]apimodule.ServiceModule{mod}))
+
+	answers := map[string]string{}
+	for _, tool := range []string{"mod_tool", "no_such_tool"} {
+		factor := boundSOFactor(t)
+		msg := toolCallRefusal(authmw.WithSOFactor(context.Background(), factor), t, srv, tool, nil)
+		if !strings.Contains(msg, cachedVerdictRefusal()) {
+			t.Fatalf("tools/call %s on a refused server = error %q, want the refusal %q", tool, msg, cachedVerdictRefusal())
+		}
+		if soPINLive(factor) {
+			t.Fatalf("the SO PIN is still live after the refused tools/call %s", tool)
+		}
+		answers[tool] = msg
+	}
+	if answers["mod_tool"] != answers["no_such_tool"] {
+		t.Fatalf("a registered and an unknown tool were refused differently: %q vs %q", answers["mod_tool"], answers["no_such_tool"])
 	}
 }
