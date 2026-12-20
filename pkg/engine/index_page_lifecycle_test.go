@@ -181,3 +181,62 @@ func TestIndexPage_MVCCLifecycleBetweenCheckAndRead(t *testing.T) {
 		})
 	}
 }
+
+
+// TestIndexPage_MVCCNonJSONOverwriteRefused: a plain put that overwrites an
+// indexed JSON object with a value that is not JSON keeps the object's
+// entries (updateIndexesBatch), as the release before applies it. A page of
+// the MVCC engine must not return such an entry as the index's own -- a
+// value the record no longer holds -- before a reopen or after it, where
+// the restored index holds the same entries: it pages the entries the
+// records give it, or is refused until a create rebuilds it (#2625, Codex P1
+// mvcc_engine.go:971).
+func TestIndexPage_MVCCNonJSONOverwriteRefused(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	entry := uint64(0)
+	apply := func(e *MVCCEngine, what string, se sm.Entry) {
+		t.Helper()
+		entry++
+		se.Index = entry
+		if err := e.Update(context.Background(), []sm.Entry{se}, make([]sm.Result, 1)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	createCmd := mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))
+	apply(eng, "create a", sm.Entry{Cmd: createCmd})
+	apply(eng, "put doc-1", mvccPutEntry(0, []byte("doc-1"), []byte(`{"n":"x"}`), 0))
+	apply(eng, "put doc-2", mvccPutEntry(0, []byte("doc-2"), []byte(`{"n":"y"}`), 0))
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); refused || !slices.Equal(keys, []string{"doc-1", "doc-2"}) {
+		t.Fatalf("page of a = %q (refused %v), want [doc-1 doc-2]", keys, refused)
+	}
+
+	apply(eng, "overwrite doc-2 with a value that is not JSON", mvccPutEntry(0, []byte("doc-2"), []byte("plain"), 0))
+	held := func(e *MVCCEngine, when string) {
+		t.Helper()
+		keys, values, refused := pageKeysOrRefusal(t, e.Lookup, "a")
+		if !refused && (!slices.Equal(keys, []string{"doc-1"}) || !slices.Equal(values, []string{"x"})) {
+			t.Fatalf("page of a %s = keys %q values %q; want [doc-1] by [x], or a refusal", when, keys, values)
+		}
+	}
+	held(eng, "after the overwrite")
+
+	reopened, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close(context.Background()) })
+	held(reopened, "reopened after the overwrite")
+
+	// A create rebuilds a from the records, and it pages them again.
+	apply(reopened, "drop a", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts("a", protocol.IndexDropOptions{Catalog: true}))})
+	apply(reopened, "create a again", sm.Entry{Cmd: createCmd})
+	if keys, _, refused := pageKeysOrRefusal(t, reopened.Lookup, "a"); refused || !slices.Equal(keys, []string{"doc-1"}) {
+		t.Fatalf("page of a created again = %q (refused %v), want [doc-1]", keys, refused)
+	}
+}
