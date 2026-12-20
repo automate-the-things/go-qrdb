@@ -18,7 +18,6 @@ package main
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -356,20 +355,9 @@ func TestValidateConfiguredDatabases_RefusesDefaultBackendEtcdBeforeProvisioning
 // it first -- so this is exercised the same way on every build.
 // The entry's backend is raft: the etcd protocol serves only a raft-backed
 // database, and Manager.create refuses it on any other backend.
-// countingShardClaimer issues shard IDs from a counter, standing in for the
-// replicated high-water mark BuildServices wires into the manager.
-type countingShardClaimer struct{ next atomic.Uint64 }
-
-func (c *countingShardClaimer) ClaimShardID(context.Context) (uint64, error) {
-	return 1000 + c.next.Add(1), nil
-}
-
 func TestProvisionDatabases_ConfiguredEntryCarriesEtcd(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
-	// A provisioned raft database runs on a group of its own, so the
-	// manager needs the claimer BuildServices wires before provisioning.
-	mgr.SetShardIDClaimer(&countingShardClaimer{})
 	f := &startFlags{
 		databases: []qrdbconfig.DatabaseConfig{
 			{Name: "locks", Backend: "raft", Etcd: &qrdbconfig.DatabaseEtcdConfig{
@@ -522,7 +510,6 @@ func TestProvisionDatabases_RetriesTransientNotLeader(t *testing.T) {
 	_, err := mgr.Get("orders")
 	require.NoError(t, err)
 }
-
 
 // settlingLookup answers the --sql-database lookup with the catalog read
 // error a node's GetOwned returns while the system shard settles -- a
