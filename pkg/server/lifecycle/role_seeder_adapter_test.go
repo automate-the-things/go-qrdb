@@ -23,6 +23,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -84,7 +85,7 @@ func seededIdentityKeys(t *testing.T, shared kvstore.KVStore, prefix string) []s
 	}
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		if strings.Contains(k, tenant.IdentityIndexKeyspace+"fence/") {
+		if strings.Contains(k, identityidx.Keyspace+"fence/") {
 			continue
 		}
 		out = append(out, k)
@@ -100,8 +101,8 @@ func assertBuiltInRolesIndexedInSystem(t *testing.T, shared kvstore.KVStore, ten
 	t.Helper()
 	ctx := context.Background()
 	for _, r := range role.BuiltInRoles(tenantID) {
-		claim := "system/" + tenant.IdentityIndexKeyspace + "tenant/role/" + r.ID
-		entry := "system/" + tenant.IdentityIndexKeyspace + "by-tenant/" + tenantID + "/role/" + r.ID
+		claim := "system/" + identityidx.Keyspace + "tenant/role/" + r.ID
+		entry := "system/" + identityidx.Keyspace + "by-tenant/" + tenantID + "/role/" + r.ID
 		for _, k := range []string{claim, entry} {
 			ok, err := shared.Exists(ctx, k)
 			if err != nil {
@@ -112,7 +113,7 @@ func assertBuiltInRolesIndexedInSystem(t *testing.T, shared kvstore.KVStore, ten
 			}
 		}
 	}
-	if keys := seededIdentityKeys(t, shared, tenantID+"/"+tenant.IdentityIndexKeyspace); len(keys) != 0 {
+	if keys := seededIdentityKeys(t, shared, tenantID+"/"+identityidx.Keyspace); len(keys) != 0 {
 		t.Errorf("identity keys under the tenant namespace: %v", keys)
 	}
 }
@@ -123,7 +124,7 @@ func assertNoIdentityKeysFor(t *testing.T, shared kvstore.KVStore, tenantID stri
 	t.Helper()
 	ctx := context.Background()
 	for _, r := range role.BuiltInRoles(tenantID) {
-		claim := "system/" + tenant.IdentityIndexKeyspace + "tenant/role/" + r.ID
+		claim := "system/" + identityidx.Keyspace + "tenant/role/" + r.ID
 		ok, err := shared.Exists(ctx, claim)
 		if err != nil {
 			t.Fatalf("Exists(%q): %v", claim, err)
@@ -132,7 +133,7 @@ func assertNoIdentityKeysFor(t *testing.T, shared kvstore.KVStore, tenantID stri
 			t.Errorf("built-in role %q: claim %q remains", r.Name, claim)
 		}
 	}
-	if keys := seededIdentityKeys(t, shared, "system/"+tenant.IdentityIndexKeyspace+"by-tenant/"+tenantID+"/"); len(keys) != 0 {
+	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace+"by-tenant/"+tenantID+"/"); len(keys) != 0 {
 		t.Errorf("per-tenant entries remain: %v", keys)
 	}
 }
@@ -459,7 +460,7 @@ func newRoutedForTest(t *testing.T, shared kvstore.KVStore) *identityRoutedStore
 }
 
 // idKey is an identity-index key (a claim) as the role store writes it.
-const idKey = tenant.IdentityIndexKeyspace + "tenant/role/r1"
+const idKey = identityidx.Keyspace + "tenant/role/r1"
 
 func mustGet(t *testing.T, store kvstore.KVStore, key string) []byte {
 	t.Helper()
@@ -516,7 +517,7 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_StoreFaultPropagates(t *testing
 	if err == nil {
 		t.Fatal("ReconcileBuiltInRoles over a store whose guarded batches fail returned nil")
 	}
-	if keys, _ := shared.guardedMemKVStore.List(context.Background(), "system/"+tenant.IdentityIndexKeyspace); len(keys) != 0 {
+	if keys, _ := shared.guardedMemKVStore.List(context.Background(), "system/"+identityidx.Keyspace); len(keys) != 0 {
 		t.Errorf("a failed seed left identity claims %v", keys)
 	}
 }
@@ -614,7 +615,7 @@ func seedRoutedFixture(t *testing.T, shared kvstore.KVStore) {
 	ctx := context.Background()
 	for _, k := range []string{
 		"acme/roles/r1",
-		"acme/" + tenant.IdentityIndexKeyspace + "stray",
+		"acme/" + identityidx.Keyspace + "stray",
 		"system/" + idKey,
 		"other/roles/r9",
 	} {
@@ -634,7 +635,7 @@ func TestIdentityRoutedStore_ListRoutesByPrefix(t *testing.T) {
 		prefix string
 		want   []string
 	}{
-		{prefix: tenant.IdentityIndexKeyspace, want: []string{idKey}},
+		{prefix: identityidx.Keyspace, want: []string{idKey}},
 		{prefix: "roles/", want: []string{"roles/r1"}},
 		{prefix: "", want: []string{idKey, "roles/r1"}},
 		{prefix: kvstore.ReservedPrefixSystem, want: []string{idKey}},
@@ -657,7 +658,7 @@ func TestIdentityRoutedStore_ListPropagatesFaults(t *testing.T) {
 		{name: "tenant namespace", failPrefix: "acme/", prefix: ""},
 		{name: "tenant namespace, not spanning", failPrefix: "acme/", prefix: "roles/"},
 		{name: "system namespace", failPrefix: "system/", prefix: ""},
-		{name: "system namespace, identity prefix", failPrefix: "system/", prefix: tenant.IdentityIndexKeyspace},
+		{name: "system namespace, identity prefix", failPrefix: "system/", prefix: identityidx.Keyspace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shared := &faultyGuardedStore{guardedMemKVStore: newGuardedMemKVStore(), failListPrefix: tc.failPrefix}
@@ -696,7 +697,7 @@ func TestIdentityRoutedStore_ScanRoutesByPrefix(t *testing.T) {
 		prefix string
 		want   []string
 	}{
-		{prefix: tenant.IdentityIndexKeyspace, want: []string{idKey}},
+		{prefix: identityidx.Keyspace, want: []string{idKey}},
 		{prefix: "roles/", want: []string{"roles/r1"}},
 		{prefix: "", want: []string{idKey, "roles/r1"}},
 	} {

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -138,7 +139,7 @@ func (a roleSeederAdapter) reconcile(ctx context.Context, fenced kvstore.KVStore
 }
 
 // identityRoutedStore is the role seeder's store for one tenant. A key under
-// tenant.IdentityIndexKeyspace (a claim, a per-tenant entry, a teardown
+// identityidx.Keyspace (a claim, a per-tenant entry, a teardown
 // fence) lives in the system tenant's namespace, where the resolved identity
 // index and DeleteTenant's RemoveTenantClaims read it; every other key lives
 // in the tenant's namespace. A guarded batch qualifies each key with its own
@@ -193,14 +194,14 @@ func newIdentityRoutedStore(shared kvstore.KVStore, tenantID string) (*identityR
 }
 
 func isIdentityKey(key string) bool {
-	return strings.HasPrefix(key, tenant.IdentityIndexKeyspace)
+	return strings.HasPrefix(key, identityidx.Keyspace)
 }
 
 // spansIdentity reports whether a listing of prefix reaches into the identity
 // keyspace without being confined to it ("" or "__sys:"): it must read both
 // namespaces.
 func spansIdentity(prefix string) bool {
-	ks := tenant.IdentityIndexKeyspace
+	ks := identityidx.Keyspace
 	return len(prefix) < len(ks) && ks[:len(prefix)] == prefix
 }
 
@@ -255,7 +256,7 @@ func (s *identityRoutedStore) List(ctx context.Context, prefix string) ([]string
 			out = append(out, k)
 		}
 	}
-	identity, err := s.system.List(ctx, tenant.IdentityIndexKeyspace)
+	identity, err := s.system.List(ctx, identityidx.Keyspace)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +281,7 @@ func (s *identityRoutedStore) Scan(ctx context.Context, prefix string, fn func(k
 	}); err != nil {
 		return err
 	}
-	return s.system.Scan(ctx, tenant.IdentityIndexKeyspace, fn)
+	return s.system.Scan(ctx, identityidx.Keyspace, fn)
 }
 
 // PutIfAbsent implements kvstore.AtomicKVStore.

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -69,7 +70,7 @@ const (
 // pkg/placement, which records where a dedicated database's Raft shard lives.
 // Two unrelated indexes under one prefix would be a collision waiting for the
 // day one of them is scanned by prefix.
-const identityIndexKeyPrefix = kvstore.ReservedPrefixSystem + "identity_idx/tenant/"
+const identityIndexKeyPrefix = identityIndexKeyspace + "tenant/"
 
 // ErrNilIdentityIndexStore is returned when an identity index is constructed
 // over a nil store.
@@ -470,7 +471,7 @@ func identityIndexKey(kind IdentityKind, id string) string {
 // (RemoveTenantClaims) instead of scanning every identity in the deployment
 // (go-qrdb#1787). The system tenant, which cannot be deleted, and a tenant
 // whose identities live in its home store, which takes no claim, write none.
-const identityTenantEntryPrefix = kvstore.ReservedPrefixSystem + "identity_idx/by-tenant/"
+const identityTenantEntryPrefix = identityIndexKeyspace + "by-tenant/"
 
 // identityTenantEntriesPrefix is the prefix of every entry of tenantID. The
 // trailing separator keeps "acme" from listing "acme2"'s entries.
@@ -507,11 +508,10 @@ func takesTenantEntry(tenantID string) bool {
 	return !tenantid.IsSystem(tenantID)
 }
 
-// IdentityIndexKeyspace is the prefix every key of the identity index lives
-// under: the claims, the per-tenant entries and the teardown fences. A store
-// that keeps a tenant's records in the tenant's namespace and the index in the
-// system tenant's (the built-in role seeder) routes on it.
-const IdentityIndexKeyspace = kvstore.ReservedPrefixSystem + "identity_idx/"
+// identityIndexKeyspace is the prefix every key of the identity index lives
+// under (identityidx.Keyspace): the claims, the per-tenant entries, the
+// teardown fences and the release markers.
+const identityIndexKeyspace = identityidx.Keyspace
 
 // identityFenceKeyPrefix holds one teardown fence per deletable tenant, at
 // "__sys:identity_idx/fence/{tenant}". Its value is a nonce RemoveTenantClaims
@@ -523,7 +523,7 @@ const IdentityIndexKeyspace = kvstore.ReservedPrefixSystem + "identity_idx/"
 // after that read refuses the batch, so a create that resolved the tenant
 // live, then paused while the teardown listed and removed the tenant's
 // entries, cannot commit a claim and an entry the teardown never saw.
-const identityFenceKeyPrefix = IdentityIndexKeyspace + "fence/"
+const identityFenceKeyPrefix = identityIndexKeyspace + "fence/"
 
 func identityFenceKey(tenantID string) string {
 	return identityFenceKeyPrefix + tenantID
@@ -934,7 +934,7 @@ var errIdentityClaimUnsettled = errors.New("tenant: identity claim outcome unkno
 // lands (Codex round 3 on #2075). A marker is written only by a take-back
 // (a canceled or refused Record), never by a normal release, and is never
 // deleted: a proposal may land at any later time.
-const identityReleasedKeyPrefix = IdentityIndexKeyspace + "released/"
+const identityReleasedKeyPrefix = identityIndexKeyspace + "released/"
 
 // identityReleasedKey is the release marker of the claim token names. The
 // token's random nonce identifies the attempt; its tenant is not needed.
