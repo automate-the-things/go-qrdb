@@ -133,6 +133,14 @@ type MVCCEngine struct {
 	// (publishReaderIndexes). Guarded by indexMu.
 	clearedByDrop map[string]clearedIndex
 
+	// pageMu pairs a page's index definition with the storage it reads
+	// (pagingIndex): a batch that creates or drops an index holds it for
+	// writing from its commit until its index set is published
+	// (commitBatch), and a page holds it for reading while it checks the
+	// definition and takes its snapshot, never while it reads. Other index
+	// reads do not take it. Taken before indexMu.
+	pageMu sync.RWMutex
+
 	// movePeakBufferedBytes is the most source bytes the last prefix move
 	// (handleMovePrefix) held at once outside the storage batch and its
 	// watch events: one page of source keys, one record under validation
@@ -352,13 +360,37 @@ func (e *MVCCEngine) update(entries []sm.Entry, results []sm.Result) error {
 		}
 	}
 
+	if err := e.commitBatch(batch, rev); err != nil {
+		return err
+	}
+
+	e.DeliverNotifications(rev, notifications)
+	e.ApplyVectorIndexEffects(vectorEffects)
+	return nil
+}
+
+// commitBatch commits batch, whose writes reach revision rev, and marks rev
+// committed. A batch that creates or drops an index commits under e.pageMu
+// and publishes its index set before it releases it, so a page, which takes
+// its definition and its snapshot under that lock (pagingIndex), never reads
+// the entries one index set holds under the definitions of another; a batch
+// that changes no index commits without it. Other index reads, which do not
+// take e.pageMu, are served from the committed set throughout.
+func (e *MVCCEngine) commitBatch(batch storage.Batch, rev int64) error {
+	e.indexMu.RLock()
+	lifecycle := e.indexPublishPending
+	e.indexMu.RUnlock()
+	if lifecycle {
+		e.pageMu.Lock()
+		defer e.pageMu.Unlock()
+	}
 	if err := batch.Commit(); err != nil {
 		return err
 	}
 	e.store.MarkCommitted(rev)
-
-	e.DeliverNotifications(rev, notifications)
-	e.ApplyVectorIndexEffects(vectorEffects)
+	if lifecycle {
+		e.publishReaderIndexes()
+	}
 	return nil
 }
 
@@ -928,11 +960,15 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if err := index.ValidatePageLimit(q.Limit); err != nil {
 			return nil, err
 		}
-		idx, err := e.pagingIndex(q.IndexName)
+		idx, rd, release, err := e.pagingIndex(q.IndexName, r)
 		if err != nil {
 			return nil, err
 		}
-		return idx.PageFrom(r, q.Start, q.End, q.After, q.Limit, IsSystemKey)
+		defer release()
+		if pageReadHook != nil {
+			pageReadHook(e, q.IndexName)
+		}
+		return idx.PageFrom(rd, q.Start, q.End, q.After, q.Limit, IsSystemKey)
 
 	case service.IndexListRequest:
 		e.indexMu.RLock()
@@ -1036,6 +1072,11 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 // storage.Reader. LookupAt reads an index through the published snapshot its
 // KV reads use, so an index answer never names a commit those reads cannot
 // see (#1287); an index that can only read live storage cannot be.
+// pageReadHook, when set by a test, runs in a page read of the index name
+// once its definition is checked, before the page is read. The read holds
+// no engine lock then.
+var pageReadHook func(e *MVCCEngine, name string)
+
 type readerBoundIndex interface {
 	GetFrom(r storage.Reader, fieldValue []byte) ([][]byte, error)
 	ScanFrom(r storage.Reader, start, end []byte) (map[string][][]byte, error)
@@ -1056,29 +1097,57 @@ var _ readerPagingIndex = (*index.StoragePebbleIndex)(nil)
 
 // pagingIndex returns the named index as a readerPagingIndex, refusing an
 // index that has no page with *index.PageUnsupportedError, or one that
-// shares a key range with another index (pageOverlapError).
-func (e *MVCCEngine) pagingIndex(name string) (readerPagingIndex, error) {
+// shares a key range with another index (pageOverlapError), with the reader
+// its page reads through and the release the caller runs once it has read.
+//
+// A page reads the entries of the definition it checked, one commit's: the
+// definition and the storage are taken together under e.pageMu, which a
+// batch that creates or drops an index holds from its commit until its
+// index set is published (commitBatch). Over live storage -- a standalone node's
+// Lookup, which reads beside Update -- the reader is a snapshot taken under
+// the lock, so a drop or a rebuild committed while the page reads changes
+// nothing it reads (#2625, Codex P1 mvcc_engine.go:935); release closes it.
+// A reader that is a snapshot already is read as given: its caller pairs it
+// with the index set (MVCCStateMachine builds a batch that changes the set
+// under the lock its Lookup holds). No lock is held while the page reads.
+func (e *MVCCEngine) pagingIndex(name string, r storage.Reader) (readerPagingIndex, storage.Reader, func(), error) {
+	e.pageMu.RLock()
+	defer e.pageMu.RUnlock()
 	e.indexMu.RLock()
 	defer e.indexMu.RUnlock()
 	indexes := e.readerIndexSet()
 	idx, ok := indexes[name]
 	if !ok {
-		return nil, &index.NotFoundError{Name: name}
+		return nil, nil, nil, &index.NotFoundError{Name: name}
 	}
 	if err := pageEncodingError(name, idx); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	pager, ok := idx.(readerPagingIndex)
 	if !ok {
-		return nil, &index.PageUnsupportedError{IndexName: name}
+		return nil, nil, nil, &index.PageUnsupportedError{IndexName: name}
 	}
 	if err := pageOverlapError(name, namesExcept(indexes, name)); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if cleared, ok := e.clearedByDrop[name]; ok && cleared.idx == idx {
-		return nil, &index.PageUnsupportedError{IndexName: name, Reason: cleared.reason()}
+		return nil, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: cleared.reason()}
 	}
-	return pager, nil
+	live, ok := r.(vlog.Snapshotter)
+	if !ok {
+		return pager, r, func() {}, nil
+	}
+	// A store that cannot read a bounded range is refused before a snapshot
+	// of it is taken: a snapshot can copy the store whole, which is the read
+	// a page promises not to make (lookupIndexPage).
+	if !storage.IteratesBounded(r) {
+		return nil, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: "its storage cannot read a bounded range"}
+	}
+	snap, err := live.Snapshot()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("engine: page of index %q: snapshot storage: %w", name, err)
+	}
+	return pager, snap, func() { _ = snap.Close() }, nil
 }
 
 // clearedIndex is an index instance whose entries were cleared in part
