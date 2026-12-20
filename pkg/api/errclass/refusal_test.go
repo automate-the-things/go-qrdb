@@ -16,6 +16,7 @@ package errclass
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -452,6 +453,34 @@ func TestPruneKeyErrors_cutsTheProviderOutcome(t *testing.T) {
 	plain := errors.New("plain")
 	if pruneKeyErrors(plain) != plain {
 		t.Fatal("an error without a key provider error is itself")
+	}
+}
+
+// TestPruneKeyErrors_unwrapsEachWrapperForm: the pruned chain reaches the
+// outer error through each wrapper form its Unwrap reads -- a single %w, and
+// a multi-%w whose Unwrap returns a slice -- and cuts what is joined beside
+// it at every depth.
+func TestPruneKeyErrors_unwrapsEachWrapperForm(t *testing.T) {
+	cause := errors.New("hsm slot 7 down")
+	key := &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: cause}
+	outer := &seal.UnsealError{Strategy: "test-kms", Err: key}
+	sibling := errors.New("wrapped beside the outcome")
+	for name, err := range map[string]error{
+		"single":            fmt.Errorf("open: %w", outer),
+		"multi":             fmt.Errorf("open: %w; %w", sibling, outer),
+		"single over multi": fmt.Errorf("init: %w", fmt.Errorf("open: %w; %w", outer, sibling)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pruned := pruneKeyErrors(err)
+			if got, ok := errors.AsType[*seal.UnsealError](pruned); !ok || got != outer {
+				t.Fatalf("errors.As(*seal.UnsealError) = %v, %v; want the outer error", got, ok)
+			}
+			for _, target := range []error{cause, key, seal.ErrBarrierKeyUnavailable, sibling} {
+				if errors.Is(pruned, target) {
+					t.Fatalf("the pruned chain reaches %v", target)
+				}
+			}
+		})
 	}
 }
 
