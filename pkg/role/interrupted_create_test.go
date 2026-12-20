@@ -744,6 +744,62 @@ func TestCreateRole_IDClashDifferentNameStillRefused(t *testing.T) {
 	}
 }
 
+// lostLeaderHomeStore is a home store whose leader is lost partway through a
+// create: the Put of failKey fails, and so does every delete after it, so a
+// create's compensation cannot undo the writes it already made.
+type lostLeaderHomeStore struct {
+	*memKVStore
+	failKey string
+}
+
+var errLostLeader = errors.New("leader lost")
+
+func (s *lostLeaderHomeStore) Put(ctx context.Context, key string, value []byte) error {
+	if key == s.failKey {
+		return errLostLeader
+	}
+	return s.memKVStore.Put(ctx, key, value)
+}
+
+func (s *lostLeaderHomeStore) Delete(context.Context, string) error { return errLostLeader }
+
+func (s *lostLeaderHomeStore) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	return false, errLostLeader
+}
+
+// A tenant whose records live in its home store takes no identity claim, so
+// CreateRole has no claim to fold its writes into. On a home store with a
+// guarded batch it still commits the name index, the primary record and the
+// tenant index as one batch: a leadership change between sequential writes
+// left a name claim and a primary with no tenant index that the failed
+// compensation could not remove, refusing the name forever (Codex round 5
+// on #2075, host_role_seeder.go:405).
+func TestCreateRole_HomeTenantCommitsItsWritesAsOneBatch(t *testing.T) {
+	ctx := context.Background()
+	want := &Role{ID: "r-iso", Name: "iso-ops", TenantID: "iso"}
+	home := &lostLeaderHomeStore{memKVStore: newMemKVStore(), failKey: tenantIndexKey(want.TenantID, want.ID)}
+	resolver := &fakeResolver{shared: newMemKVStore(), tenants: map[string]kvstore.KVStore{"iso": home}}
+	index, err := tenant.NewResolvedIdentityIndex(resolver)
+	if err != nil {
+		t.Fatalf("NewResolvedIdentityIndex: %v", err)
+	}
+	svc, err := NewStore(home, WithIdentityIndex(index))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	_, err = svc.CreateRole(tenant.WithTenantID(ctx, "iso"), &CreateRoleRequest{
+		ID:          want.ID,
+		Name:        want.Name,
+		TenantID:    want.TenantID,
+		Permissions: []permission.Permission{permission.RolesRead},
+	})
+	if err != nil {
+		t.Fatalf("CreateRole: %v (a home tenant's create must not issue its writes one by one)", err)
+	}
+	assertRoleFullyIndexed(t, svc, want)
+}
+
 // TestCreateRole_Atomic_DefiniteRefusalSkipsReconciliation pins that a
 // refusal PROVING nothing was written — kvstore.ErrNotApplied: a
 // propose-time NotLeader, an unsupported capability — returns at once with
