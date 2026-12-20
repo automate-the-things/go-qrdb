@@ -240,3 +240,60 @@ func TestIndexPage_MVCCNonJSONOverwriteRefused(t *testing.T) {
 		t.Fatalf("page of a created again = %q (refused %v), want [doc-1]", keys, refused)
 	}
 }
+
+
+// TestIndexPage_MVCCDirectCreateRefusesSibling: a create applied without
+// the index-catalog feature or Rescope clears and backfills committed
+// storage directly, before the batch that publishes it commits, and its
+// clear takes the entries an index sharing its key range holds there. A
+// page of that index read while those writes stand, and after them, must
+// page every entry its records give it or be refused -- never the part
+// cleared range as a complete page (#2625, Codex P1 mvcc_engine.go:3829).
+func TestIndexPage_MVCCDirectCreateRefusesSibling(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	entry := uint64(0)
+	apply := func(what string, se sm.Entry) {
+		t.Helper()
+		entry++
+		se.Index = entry
+		if err := eng.Update(context.Background(), []sm.Entry{se}, make([]sm.Result, 1)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	apply("create a", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))})
+	// The entry of a for "b:z" lies in the key range of a:b.
+	apply("put doc-1", mvccPutEntry(0, []byte("doc-1"), []byte(`{"n":"b:z","m":"q"}`), 0))
+	apply("put doc-2", mvccPutEntry(0, []byte("doc-2"), []byte(`{"n":"x"}`), 0))
+	want := []string{"doc-1", "doc-2"}
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); refused || !slices.Equal(keys, want) {
+		t.Fatalf("page of a = %q (refused %v), want %q", keys, refused, want)
+	}
+
+	hooked := false
+	directCreateHook = func(e *MVCCEngine, name string) {
+		if e != eng || name != "a:b" {
+			return
+		}
+		hooked = true
+		if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); !refused && !slices.Equal(keys, want) {
+			t.Errorf("page of a during the direct create of a:b = %q, want %q or a refusal", keys, want)
+		}
+	}
+	t.Cleanup(func() { directCreateHook = nil })
+	apply("create a:b without the catalog", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a:b", "m", protocol.IndexCreateOptions{KeyOrder: true}))})
+	if !hooked {
+		t.Fatal("the create of a:b did not write committed storage directly")
+	}
+
+	// Dropped again, a:b leaves a without the entry its create cleared.
+	apply("drop a:b", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDrop("a:b"))})
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); !refused && !slices.Equal(keys, want) {
+		t.Fatalf("page of a after a:b is dropped = %q, want %q or a refusal", keys, want)
+	}
+}

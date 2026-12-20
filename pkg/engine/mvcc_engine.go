@@ -1091,6 +1091,12 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 // no engine lock then.
 var pageReadHook func(e *MVCCEngine, name string)
 
+// directCreateHook, when set by a test, runs in a create of the index name
+// applied without the index-catalog feature or Rescope once it has cleared
+// and backfilled committed storage directly, before the index is published.
+// The create holds no engine lock then.
+var directCreateHook func(e *MVCCEngine, name string)
+
 type readerBoundIndex interface {
 	GetFrom(r storage.Reader, fieldValue []byte) ([][]byte, error)
 	ScanFrom(r storage.Reader, start, end []byte) (map[string][][]byte, error)
@@ -1308,6 +1314,25 @@ func (e *MVCCEngine) markClearedIndex(name, dropped string) {
 		e.clearedByDrop = make(map[string]clearedIndex)
 	}
 	e.clearedByDrop[name] = clearedIndex{idx: e.indexes[name], dropped: dropped}
+}
+
+// markClearedByCreate records, before a create of name clears its key range
+// in committed storage directly (handleIndexCreate without the index-catalog
+// feature or Rescope), every other index of the apply view, and of the set
+// readers see, whose entries lie in part in that range (clearedByDrop): the
+// backfill puts back only the entries of name. The caller holds e.indexMu
+// for writing.
+func (e *MVCCEngine) markClearedByCreate(name string) {
+	if e.clearedByDrop == nil {
+		e.clearedByDrop = make(map[string]clearedIndex)
+	}
+	for _, set := range []map[string]index.Index{e.indexes, e.readerIndexSet()} {
+		for other, idx := range set {
+			if other != name && indexNamesOverlap(name, other) {
+				e.clearedByDrop[other] = clearedIndex{idx: idx, created: name}
+			}
+		}
+	}
 }
 
 // readerIndex returns the named index as a readerBoundIndex.
@@ -3880,15 +3905,31 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
 		}
 	} else {
+		// The clear and the backfill below write committed storage directly,
+		// outside the batch whose commit (commitBatch) publishes the index
+		// under e.pageMu, and the clear takes the entries every index
+		// sharing the name's key range holds in it: no page of such an index
+		// may read that range part cleared or part rebuilt and report it
+		// whole. Each is marked cleared (clearedByDrop) before the writes,
+		// under e.pageMu, so no page is between its check and its snapshot
+		// then, and a page refuses it from then on until a create rebuilds
+		// it; the name itself is withdrawn from readers (#2625, Codex P1
+		// mvcc_engine.go:3829).
+		e.pageMu.Lock()
+		e.indexMu.Lock()
 		if exists {
-			e.indexMu.Lock()
 			e.withdrawReaderIndex(name)
-			e.indexMu.Unlock()
 		}
+		e.markClearedByCreate(name)
+		e.indexMu.Unlock()
+		e.pageMu.Unlock()
 		if err := idx.Clear(); err != nil {
 			return sm.Result{}, nil, err
 		}
 		BackfillIndex(scan, idx, fieldName, scope)
+		if directCreateHook != nil {
+			directCreateHook(e, name)
+		}
 	}
 
 	// The definition is recorded in the index catalog, in the same batch as
