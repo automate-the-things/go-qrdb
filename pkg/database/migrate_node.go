@@ -16,12 +16,16 @@ package database
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -121,6 +125,7 @@ type migrationJournalStore interface {
 	CheckpointMigration(context.Context, *seal.MigrationJournal) error
 	FinishMigration(context.Context) error
 	AdoptMigratedRootKey(context.Context, *seal.StorageBarrier) error
+	LoadMigrationJournal(context.Context) (*seal.MigrationJournal, error)
 }
 
 // Compile-time assertion that the live barrier satisfies the journal seam.
@@ -156,11 +161,16 @@ func (m *NodeStoreMigration) dirs() []string {
 
 // Run executes the migration end to end with crash-safe journalling. On
 // success every store directory holds keyed (encrypted) data and the barrier's
-// persisted root key is the keyed one. On failure before the commit point the
-// staging copies it created are removed and the originals are untouched; a
-// store whose keyed sibling (<dir>.keyed) already exists is refused with
-// ErrMigrationForeignStaging and that sibling is left in place. A staging copy
-// that cannot be removed is reported joined with the failure.
+// persisted root key is the keyed one. Each store's staging copy is built in
+// a per-attempt staging directory (<dir>.keyed-<id>) whose identity the
+// journal records before it is created. On failure before the commit point
+// the staging copies it created are durably removed and the originals are
+// untouched; a store whose keyed sibling (<dir>.keyed) already exists is
+// refused with ErrMigrationForeignStaging and that sibling is left in place.
+// A staging copy that cannot be removed is reported joined with the failure
+// and stays recorded in the failed journal; the next Run removes it before it
+// begins, and refuses with seal.ErrMigrationStagingOutstanding while it
+// cannot.
 func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions) (err error) {
 	// Select the per-store recodec by mechanism. Swap performs a logical
 	// key/value copy (Pebble rebuilds its layout); in-place performs a raw,
@@ -179,6 +189,12 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 	src := atrest.New(m.Source)
 	dst := atrest.New(m.Target)
 
+	// A failed attempt whose rollback could not remove every staging copy
+	// left them recorded in its journal: remove them first, so BeginMigration
+	// never overwrites the only record of a copy still on disk.
+	if perr := m.removeOutstandingStaging(ctx); perr != nil {
+		return perr
+	}
 	j, err := m.journalStore().BeginMigration(ctx, opts)
 	if err != nil {
 		return err
@@ -219,32 +235,48 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 		if j.Stores[s.dir] {
 			continue // already copied (resume)
 		}
-		// The keyed sibling must be this migration's own: a pre-existing one
-		// (another migration's, an operator's, or a stale copy recovery did
-		// not claim) is refused and left untouched, never deleted. The
-		// migration claims the sibling by creating it exclusively, and only
-		// then records the store as staging-owned (false = copy begun, not
-		// done): a sibling that appears between any check and the copy makes
-		// the claim fail, so rollback and recovery remove only a sibling
-		// this migration created. A crash between the claim and its
-		// checkpoint leaves an empty sibling the journal does not record,
-		// which the next run refuses rather than deletes.
+		// A pre-existing <dir>.keyed sibling (another migration's, an
+		// operator's, or a stale copy) is refused and left untouched, never
+		// deleted. The migration's own copy is built in a per-attempt staging
+		// directory whose identity the journal records (Stores[dir] = false:
+		// copy begun, not done) BEFORE claimStaging creates it exclusively,
+		// so a crash at any point leaves recovery a record it can verify:
+		// it removes only a directory whose owner file names that identity,
+		// or one a claim was cut short in.
 		keyedDir := s.dir + keyedSuffix
-		if serr := claimStaging(keyedDir); serr != nil {
-			err = &MigrateStoreDirError{Dir: s.dir, Err: serr}
+		if _, lerr := os.Lstat(keyedDir); lerr == nil {
+			err = &MigrateStoreDirError{Dir: s.dir, Err: fmt.Errorf("%w: %s", ErrMigrationForeignStaging, keyedDir)}
+			return err
+		} else if !errors.Is(lerr, fs.ErrNotExist) {
+			err = &MigrateStoreDirError{Dir: s.dir, Err: fmt.Errorf("inspect %s: %w", keyedDir, lerr)}
+			return err
+		}
+		id, ierr := newStagingID()
+		if ierr != nil {
+			err = &MigrateStoreDirError{Dir: s.dir, Err: ierr}
 			return err
 		}
 		if j.Stores == nil {
 			j.Stores = map[string]bool{}
 		}
+		if j.Staging == nil {
+			j.Staging = map[string]string{}
+		}
 		j.Stores[s.dir] = false
+		j.Staging[s.dir] = id
 		if cerr := m.journalStore().CheckpointMigration(ctx, j); cerr != nil {
-			// The sibling is this migration's (claimStaging created it): the
-			// rollback removes it and persists the journal without it.
 			err = cerr
 			return err
 		}
-		if _, cerr := s.recode(ctx, s.dir, src, keyedDir, dst); cerr != nil {
+		if serr := claimStaging(s.dir, id); serr != nil {
+			if errors.Is(serr, ErrMigrationForeignStaging) {
+				// Not this migration's: the rollback leaves it.
+				retireStaging(j, s.dir)
+			}
+			err = &MigrateStoreDirError{Dir: s.dir, Err: serr}
+			return err
+		}
+		if _, cerr := s.recode(ctx, s.dir, src, stagingDir(j, s.dir), dst); cerr != nil {
 			err = &MigrateStoreDirError{Dir: s.dir, Err: cerr}
 			return err
 		}
@@ -279,7 +311,7 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 		return err
 	}
 	for _, s := range stores {
-		if verr := s.verify(ctx, s.dir, src, s.dir+keyedSuffix, dst); verr != nil {
+		if verr := s.verify(ctx, s.dir, src, stagingDir(j, s.dir), dst); verr != nil {
 			err = &MigrateStoreDirError{Dir: s.dir, Err: verr}
 			return err
 		}
@@ -298,7 +330,7 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 	}
 	// 1. Swap each keyed copy into place, keeping a backup of the original.
 	for _, dir := range j.StoreDirs {
-		if serr := swapDir(dir); serr != nil {
+		if serr := swapStaged(j, dir); serr != nil {
 			err = &MigrateStoreDirError{Dir: dir, Err: serr}
 			return err
 		}
@@ -349,8 +381,10 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 // dir+backupSuffix. If a prior partial commit already moved the original away,
 // the backup is preserved and only the rename-in is performed (idempotent for
 // roll-forward recovery).
-func swapDir(dir string) error {
-	keyedDir := dir + keyedSuffix
+func swapDir(dir string) error { return swapInto(dir, dir+keyedSuffix) }
+
+// swapInto is swapDir with the keyed copy at keyedDir.
+func swapInto(dir, keyedDir string) error {
 	backupDir := dir + backupSuffix
 	// Idempotent for recovery: if the keyed copy is absent the swap already
 	// completed for this dir (dir holds the keyed data), so there is nothing to
@@ -392,46 +426,240 @@ func swapDir(dir string) error {
 // own; the operator removes or moves it and retries.
 var ErrMigrationForeignStaging = errors.New("qrdb/database: migration staging directory already exists and is not this migration's; refused, left untouched")
 
-// claimStaging creates keyedDir exclusively, the evidence that the staging
-// sibling is this migration's own. It returns ErrMigrationForeignStaging when
-// anything already exists at keyedDir (a directory, a file or a symlink,
-// including one created after any earlier check), and the creation error
-// otherwise: only a sibling the claim itself created lets the migration
-// stage there.
-func claimStaging(keyedDir string) error {
-	err := os.Mkdir(keyedDir, 0o700)
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, fs.ErrExist):
-		return fmt.Errorf("%w: %s", ErrMigrationForeignStaging, keyedDir)
-	default:
-		return fmt.Errorf("create staging directory %s: %w", keyedDir, err)
+// Each staging copy of a migration that records staging ownership is built
+// in its own per-attempt staging directory, <dir>.keyed-<id>, whose id the
+// journal records (MigrationJournal.Staging) BEFORE the directory is
+// created. The directory holds an owner file naming the id and the copy
+// itself (stagingStoreName), so recovery tells this migration's staging
+// copy from a directory placed at its path by anyone else.
+const (
+	stagingOwnerFile = "owner"
+	stagingOwnerTemp = "owner.tmp"
+	stagingStoreName = "store"
+)
+
+// stagingRoot names the per-attempt staging directory of dir for id.
+func stagingRoot(dir, id string) string { return dir + keyedSuffix + "-" + id }
+
+// stagingDir returns where j builds dir's staging copy: inside the attempt's
+// staging directory, or the fixed <dir>.keyed sibling of a journal that
+// records no staging identity for dir.
+func stagingDir(j *seal.MigrationJournal, dir string) string {
+	if id := j.Staging[dir]; id != "" {
+		return filepath.Join(stagingRoot(dir, id), stagingStoreName)
 	}
+	return dir + keyedSuffix
 }
 
-// rollback removes the staging copies this migration recorded as its own in
-// the journal (a store present in j.Stores) and marks the journal failed. A
-// keyed sibling the journal does not record is never touched. Each store whose
-// staging copy is removed is retired from j.Stores, so the failed journal
-// claims only the copies still on disk: a directory later placed at a removed
-// copy's path is not this migration's, and recovery leaves it. Every staging
-// copy is attempted; the removal errors (and a failure to persist the failed
-// journal) are returned joined, each removal naming its store directory, so
-// the caller reports them with the failure that caused the rollback.
-func (m *NodeStoreMigration) rollback(ctx context.Context, j *MigrationJournalRef) error {
-	var errs []error
-	for _, dir := range m.dirs() {
-		if _, owned := j.Stores[dir]; !owned {
-			continue
-		}
-		keyedDir := dir + keyedSuffix
-		if rerr := os.RemoveAll(keyedDir); rerr != nil {
-			errs = append(errs, &MigrateStoreDirError{Dir: dir, Err: fmt.Errorf("remove staging copy %s: %w", keyedDir, rerr)})
-			continue
-		}
-		delete(j.Stores, dir)
+// newStagingID returns a fresh random staging identity.
+func newStagingID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate a staging identity: %w", err)
 	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// claimStaging creates dir's per-attempt staging directory for id
+// exclusively, writes its owner file atomically (a temporary file renamed
+// into place, each step durable), and creates the empty directory the copy
+// is built in. It returns ErrMigrationForeignStaging when anything already
+// exists at the staging directory's path, and the creation error otherwise.
+func claimStaging(dir, id string) error {
+	root := stagingRoot(dir, id)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%w: %s", ErrMigrationForeignStaging, root)
+		}
+		return fmt.Errorf("create staging directory %s: %w", root, err)
+	}
+	if err := fsync.Dir(filepath.Dir(root)); err != nil {
+		return fmt.Errorf("sync the parent of staging directory %s: %w", root, err)
+	}
+	tmp := filepath.Join(root, stagingOwnerTemp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create staging owner file %s: %w", tmp, err)
+	}
+	_, werr := f.WriteString(id)
+	if werr == nil {
+		werr = fsync.File(f)
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return fmt.Errorf("write staging owner file %s: %w", tmp, werr)
+	}
+	if err := fsync.Rename(tmp, filepath.Join(root, stagingOwnerFile)); err != nil {
+		return fmt.Errorf("commit staging owner file in %s: %w", root, err)
+	}
+	store := filepath.Join(root, stagingStoreName)
+	if err := os.Mkdir(store, 0o700); err != nil {
+		return fmt.Errorf("create staging copy directory %s: %w", store, err)
+	}
+	if err := fsync.Dir(root); err != nil {
+		return fmt.Errorf("sync staging directory %s: %w", root, err)
+	}
+	return nil
+}
+
+// stagingOwnership classifies what sits at a recorded staging directory.
+type stagingOwnership int
+
+const (
+	// stagingAbsent: nothing is at the path (never created, or removed or
+	// consumed by a swap).
+	stagingAbsent stagingOwnership = iota
+	// stagingOurs: a directory whose owner file names the recorded id.
+	stagingOurs
+	// stagingClaimInterrupted: a directory holding nothing but, at most,
+	// the claim's temporary owner file: a claim a crash cut short.
+	stagingClaimInterrupted
+	// stagingForeign: anything else (another owner, no owner with other
+	// content, or not a directory): not this migration's.
+	stagingForeign
+)
+
+// inspectStaging reports what is at dir's staging directory for id. An
+// unreadable state is returned as an error, never read as this migration's.
+func inspectStaging(dir, id string) (stagingOwnership, error) {
+	root := stagingRoot(dir, id)
+	fi, err := os.Lstat(root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return stagingAbsent, nil
+	case err != nil:
+		return stagingForeign, fmt.Errorf("inspect staging directory %s: %w", root, err)
+	case !fi.IsDir():
+		return stagingForeign, nil
+	}
+	owner, err := os.ReadFile(filepath.Join(root, stagingOwnerFile))
+	switch {
+	case err == nil && string(owner) == id:
+		return stagingOurs, nil
+	case err == nil:
+		return stagingForeign, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return stagingForeign, fmt.Errorf("read staging owner file in %s: %w", root, err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return stagingForeign, fmt.Errorf("list staging directory %s: %w", root, err)
+	}
+	for _, e := range entries {
+		if e.Name() != stagingOwnerTemp {
+			return stagingForeign, nil
+		}
+	}
+	return stagingClaimInterrupted, nil
+}
+
+// removeStaging durably removes dir's staging copy recorded in j when it is
+// this migration's, and returns nil once nothing of this migration's remains
+// there: absent, removed, or a foreign directory left in place. A journal
+// without a staging identity for dir names the fixed <dir>.keyed sibling.
+func removeStaging(j *seal.MigrationJournal, dir string) error {
+	id := j.Staging[dir]
+	if id == "" {
+		keyedDir := dir + keyedSuffix
+		if err := fsync.RemoveAll(keyedDir); err != nil {
+			return fmt.Errorf("remove staging copy %s: %w", keyedDir, err)
+		}
+		return nil
+	}
+	state, err := inspectStaging(dir, id)
+	if err != nil {
+		return err
+	}
+	if state == stagingOurs || state == stagingClaimInterrupted {
+		// The copy goes first and the owner file last: a removal that fails
+		// part way keeps the identity that lets a retry remove the rest.
+		root := stagingRoot(dir, id)
+		store := filepath.Join(root, stagingStoreName)
+		if err := fsync.RemoveAll(store); err != nil {
+			return fmt.Errorf("remove staging copy %s: %w", store, err)
+		}
+		if err := fsync.RemoveAll(root); err != nil {
+			return fmt.Errorf("remove staging directory %s: %w", root, err)
+		}
+	}
+	return nil
+}
+
+// retireStaging drops dir's staging records from j.
+func retireStaging(j *seal.MigrationJournal, dir string) {
+	delete(j.Stores, dir)
+	delete(j.Staging, dir)
+}
+
+// removeRecordedStaging removes every staging copy j records (each store in
+// j.Stores) and retires the record of each only after its removal is
+// durable; a copy that cannot be removed keeps its record. It returns one
+// error per such copy, naming its store directory.
+func removeRecordedStaging(j *seal.MigrationJournal) []error {
+	dirs := make([]string, 0, len(j.Stores))
+	for dir := range j.Stores {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	var errs []error
+	for _, dir := range dirs {
+		if rerr := removeStaging(j, dir); rerr != nil {
+			errs = append(errs, &MigrateStoreDirError{Dir: dir, Err: rerr})
+			continue
+		}
+		retireStaging(j, dir)
+	}
+	return errs
+}
+
+// swapStaged swaps dir's staging copy recorded in j into place. A copy with
+// a staging identity is swapped only when its staging directory is proven
+// this migration's: an absent one was consumed by an earlier swap, and a
+// foreign one (a directory placed at a consumed copy's path) is neither
+// swapped in nor removed. The emptied staging directory is then removed. A
+// journal without a staging identity for dir swaps the fixed <dir>.keyed.
+func swapStaged(j *seal.MigrationJournal, dir string) error {
+	id := j.Staging[dir]
+	if id == "" {
+		return swapDir(dir)
+	}
+	state, err := inspectStaging(dir, id)
+	if err != nil {
+		return err
+	}
+	root := stagingRoot(dir, id)
+	switch state {
+	case stagingClaimInterrupted:
+		// An emptied staging directory whose removal a crash cut short.
+		if err := fsync.RemoveAll(root); err != nil {
+			return fmt.Errorf("remove the emptied staging directory %s: %w", root, err)
+		}
+		return nil
+	case stagingAbsent, stagingForeign:
+		return nil
+	}
+	if err := swapInto(dir, filepath.Join(root, stagingStoreName)); err != nil {
+		return err
+	}
+	if err := fsync.RemoveAll(root); err != nil {
+		return fmt.Errorf("remove the emptied staging directory %s: %w", root, err)
+	}
+	return nil
+}
+
+// rollback durably removes the staging copies this migration recorded as its
+// own in the journal (a store present in j.Stores, verified by its staging
+// identity) and marks the journal failed. A directory the journal does not
+// record, or whose owner file does not name the recorded identity, is never
+// touched. Each record is retired only after its copy's removal is durable,
+// so the failed journal claims only the copies still on disk, and the next
+// Run removes those before it begins (removeOutstandingStaging). Every copy
+// is attempted; the removal errors (and a failure to persist the failed
+// journal) are returned joined, each removal naming its store directory.
+func (m *NodeStoreMigration) rollback(ctx context.Context, j *MigrationJournalRef) error {
+	errs := removeRecordedStaging(j)
 	if len(m.Records) > 0 && m.Source != nil {
 		_ = m.Source.RollbackStagedRecords(ctx, m.Records)
 	}
@@ -440,6 +668,29 @@ func (m *NodeStoreMigration) rollback(ctx context.Context, j *MigrationJournalRe
 		errs = append(errs, fmt.Errorf("checkpoint the failed journal: %w", cerr))
 	}
 	return errors.Join(errs...)
+}
+
+// removeOutstandingStaging removes the staging copies a failed attempt's
+// journal still records (seal.MigrationJournal.StagingOutstanding), retiring
+// each record once its removal is durable, and persists what remains. A copy
+// still on disk returns seal.ErrMigrationStagingOutstanding joined with its
+// removal error, with the journal and its record kept.
+func (m *NodeStoreMigration) removeOutstandingStaging(ctx context.Context) error {
+	prior, err := m.journalStore().LoadMigrationJournal(ctx)
+	if err != nil {
+		return fmt.Errorf("load the prior migration journal: %w", err)
+	}
+	if !prior.StagingOutstanding() {
+		return nil
+	}
+	errs := removeRecordedStaging(prior)
+	if cerr := m.journalStore().CheckpointMigration(ctx, prior); cerr != nil {
+		errs = append(errs, fmt.Errorf("checkpoint the failed journal: %w", cerr))
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%w: %w", seal.ErrMigrationStagingOutstanding, errors.Join(errs...))
+	}
+	return nil
 }
 
 // MigrationJournalRef is a local alias so the rollback signature reads clearly;
@@ -545,8 +796,13 @@ func FinishCommittedMigration(ctx context.Context, b *seal.StorageBarrier, retir
 //     recover the root key. For any other target a missing or empty
 //     wrapped key means there is nothing to adopt.
 //   - Not committed (pending/copying/verifying/failed): ROLL BACK — discard the
-//     keyed staging copies and staged snapshots, and restore any pre-migration
-//     backups.
+//     staging copies and staged snapshots. A journal that records staging
+//     ownership removes only the copies its Stores records, each verified by
+//     its staging identity, and restores no backup (its migration moves no
+//     original aside before the commit point); an older journal removes every
+//     store directory's <dir>.keyed and restores any pre-migration backups.
+//     A copy that cannot be removed keeps the journal, failed and recording
+//     exactly the copies still on disk, for the next boot or Run to retry.
 //
 // In both terminal cases the journal and transient artifacts are removed.
 func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBackend, canonicalRootKeyPath string, storeDirs []string) error {
@@ -603,7 +859,7 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 		// removed.
 		swapped := committedDirs(j, dirs)
 		for _, dir := range swapped {
-			if serr := swapDir(dir); serr != nil {
+			if serr := swapStaged(j, dir); serr != nil {
 				return &MigrateStoreDirError{Dir: dir, Err: serr}
 			}
 		}
@@ -633,7 +889,12 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 		}
 		// Cleanup: drop backups + staging blobs + journal.
 		for _, dir := range swapped {
-			_ = os.RemoveAll(dir + backupSuffix)
+			// A backup is dropped only once the live store is in place: a
+			// swap skipped for a staging copy that is not this migration's
+			// keeps it.
+			if _, serr := os.Lstat(dir); serr == nil {
+				_ = os.RemoveAll(dir + backupSuffix)
+			}
 		}
 		if j.StagingRootKeyPath != "" {
 			_ = backend.Delete(ctx, seal.WrappedRootKeyPath(j.StagingRootKeyPath))
@@ -649,33 +910,54 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 		return rerr
 	}
 	var removeErrs []error
-	for _, dir := range dirs {
-		// Only a staging sibling the journal records as this migration's own
-		// is removed: one it refused as foreign (ErrMigrationForeignStaging)
-		// is not in Stores and survives recovery. A removed sibling's record
-		// is retired; one that cannot be removed keeps its record, so a
-		// later boot retries it rather than refusing it as foreign.
-		if ownsStaging(j, dir) {
-			keyedDir := dir + keyedSuffix
-			if rerr := os.RemoveAll(keyedDir); rerr != nil {
-				removeErrs = append(removeErrs, &MigrateStoreDirError{Dir: dir, Err: fmt.Errorf("remove staging copy %s: %w", keyedDir, rerr)})
-			} else if j.StagingOwned {
-				delete(j.Stores, dir)
+	if j.StagingOwned {
+		// Run checkpoints PhaseCommitting before its first backup rename, so
+		// a journal that records staging ownership and is not committed
+		// moved no original aside: a <dir>.premigrate beside a store is not
+		// this migration's, and the live store is never replaced by it. Only
+		// the staging copies the journal records, verified by their staging
+		// identity, are removed.
+		removeErrs = removeRecordedStaging(j)
+	} else {
+		// An older journal format: its migration cleared any pre-existing
+		// sibling itself, so every store directory's <dir>.keyed is its
+		// own once its copy phase began, and a swap may have begun.
+		var outstanding []string
+		for _, dir := range dirs {
+			if j.Phase != seal.PhasePending {
+				keyedDir := dir + keyedSuffix
+				if rerr := fsync.RemoveAll(keyedDir); rerr != nil {
+					removeErrs = append(removeErrs, &MigrateStoreDirError{Dir: dir, Err: fmt.Errorf("remove staging copy %s: %w", keyedDir, rerr)})
+					outstanding = append(outstanding, dir)
+				}
+			}
+			if _, berr := os.Stat(dir + backupSuffix); berr == nil {
+				// A backup exists (a swap began): restore it over any partial dir.
+				_ = os.RemoveAll(dir)
+				// Best-effort like the rest of this rollback, but durable when it
+				// does succeed: a restore whose directory entry is lost leaves the
+				// node with neither the original nor the backup.
+				_ = fsync.Rename(dir+backupSuffix, dir)
 			}
 		}
-		if _, berr := os.Stat(dir + backupSuffix); berr == nil {
-			// A backup exists (a swap began): restore it over any partial dir.
-			_ = os.RemoveAll(dir)
-			// Best-effort like the rest of this rollback, but durable when it
-			// does succeed: a restore whose directory entry is lost leaves the
-			// node with neither the original nor the backup.
-			_ = fsync.Rename(dir+backupSuffix, dir)
+		if len(outstanding) > 0 {
+			// Convert the journal into a retry that records exactly the
+			// siblings still on disk (caller-supplied directories included):
+			// a directory later placed at a sibling this pass removed is not
+			// this migration's, and the retry leaves it.
+			j.StagingOwned = true
+			j.Stores = make(map[string]bool, len(outstanding))
+			for _, dir := range outstanding {
+				j.Stores[dir] = false
+			}
+			j.Staging = nil
 		}
 	}
 	if len(removeErrs) > 0 {
-		// Keep the journal, with the records of the copies still on disk, so
-		// the next boot retries their removal; the staging root key it names
-		// is removed by that retry.
+		// Keep the journal, failed and with the records of the copies still
+		// on disk, so the next boot (or the next Run) retries their removal;
+		// the staging root key it names is removed by that retry.
+		j.Phase = seal.PhaseFailed
 		if werr := writeRecoveryJournal(ctx, backend, canonicalRootKeyPath, j); werr != nil {
 			removeErrs = append(removeErrs, fmt.Errorf("keep the migration journal for retry: %w", werr))
 		}
@@ -702,21 +984,6 @@ func writeRecoveryJournal(ctx context.Context, backend seal.StorageBackend, cano
 		return err
 	}
 	return backend.Put(ctx, canonicalRootKeyPath+migrationJournalKeySuffix, blob)
-}
-
-// ownsStaging reports whether recovery may remove dir's keyed staging sibling
-// under journal j. A journal that records staging ownership owns exactly the
-// siblings its Stores names. Otherwise (the first write BeginMigration
-// persists, or an older journal format) the phase decides: no migration path
-// creates a keyed sibling before its copy phase, so a journal still pending
-// owns none, and a later one keeps the old roll-back, which removes every
-// store directory's sibling.
-func ownsStaging(j *seal.MigrationJournal, dir string) bool {
-	if j.StagingOwned {
-		_, owned := j.Stores[dir]
-		return owned
-	}
-	return j.Phase != seal.PhasePending
 }
 
 // committedDirs returns the directories a committed journal's roll-forward

@@ -136,6 +136,11 @@ var (
 	// prior migration journal is still present in a non-terminal phase.
 	ErrMigrationInProgress = errors.New("qrdb/seal: an encryption migration is already in progress")
 
+	// ErrMigrationStagingOutstanding is returned by BeginMigration when the
+	// previous migration failed and its journal still records staging copies
+	// its rollback could not remove: the journal is kept until they are.
+	ErrMigrationStagingOutstanding = errors.New("qrdb/seal: a failed encryption migration still records staging copies to remove")
+
 	// ErrMigrationRecordMismatch is returned when a barrier record a migration
 	// re-encrypted into its staging keyspace is missing there or does not
 	// decrypt to the source record's plaintext.
