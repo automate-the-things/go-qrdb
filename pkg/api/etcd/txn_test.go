@@ -787,7 +787,6 @@ func TestTxn_RangeCompare(t *testing.T) {
 	}
 }
 
-
 // TestTxn_OpenEndCompareReachesHighestKey pins that a compare with an open
 // range end ("\x00") covers the same keys a range op with those bounds reads,
 // up to the highest key a client can write (protocol.MaxClientKeyLength bytes
