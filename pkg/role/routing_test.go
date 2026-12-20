@@ -1415,10 +1415,13 @@ func TestRoutingRoleService_AnInterruptedDeleteLeaksNoIndexEntry(t *testing.T) {
 // the loser is mid-create, then the loser fails. That is the same order a
 // real interleaving produces, deterministically.
 func TestRoutingRoleService_RollbackDeletesOnlyWhatThisCallWrote(t *testing.T) {
+	// A shared (prefix) tenant: its create claims the id and writes one key
+	// at a time, so it has a rollback. A home tenant's create commits as one
+	// batch (createRoleUnclaimed) and has none.
 	tenantStore := newFaultStore()
 	resolver := &fakeResolver{
-		shared:  newFakeKVStore(),
-		tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+		shared:   newFakeKVStore(),
+		prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 	}
 	svc, err := NewRoutingService(resolver)
 	if err != nil {
@@ -1584,21 +1587,19 @@ func TestRoutingRoleService_SystemTenantGetsAtomicIdentityWhenCapable(t *testing
 	}
 }
 
-// TestRoutingRoleService_NonSystemTenantStaysSequential is
+// TestRoutingRoleService_NonSystemTenantFoldsNoClaim is
 // TestRoutingRoleService_SystemTenantGetsAtomicIdentityWhenCapable's control:
 // a NON-system tenant's own resolved store is never offered
 // WithAtomicIdentity even when it is technically capable, because
 // tenant.NewResolvedIdentityIndex's claim store and this tenant's own store
-// are different physical objects for every tenant but the system one. The
-// SAME fault-injecting double is used as the tenant's OWN dedicated store;
-// if the router mistakenly went atomic here, PutAllIfAllUnchanged's
-// injected fault would fire and the create would fail. It must instead
-// succeed via the unaffected sequential path (Put, not PutAllIfAllUnchanged).
-func TestRoutingRoleService_NonSystemTenantStaysSequential(t *testing.T) {
+// are different physical objects for every tenant but the system one. A
+// home tenant takes no claim, so its create commits its own writes as one
+// batch on its own store (createRoleUnclaimed) with no claim key in it, and
+// nothing of the id lands in the shared store.
+func TestRoutingRoleService_NonSystemTenantFoldsNoClaim(t *testing.T) {
 	mem := newMemKVStore()
-	sentinel := errors.New("injected: atomic path was taken")
-	fkv := &faultyGuardedStore{memKVStore: mem, failNext: true, err: sentinel}
-	resolver := &fakeResolver{shared: newFakeKVStore(), tenants: map[string]kvstore.KVStore{"acme": fkv}}
+	shared := newFakeKVStore()
+	resolver := &fakeResolver{shared: shared, tenants: map[string]kvstore.KVStore{"acme": mem}}
 	svc, err := NewRoutingService(resolver)
 	if err != nil {
 		t.Fatalf("NewRoutingService: %v", err)
@@ -1607,10 +1608,23 @@ func TestRoutingRoleService_NonSystemTenantStaysSequential(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	created, err := svc.CreateRole(ctx, &CreateRoleRequest{Name: "editor", TenantID: "acme"})
 	if err != nil {
-		t.Fatalf("CreateRole: expected the sequential path to succeed untouched by the atomic-only fault, got: %v", err)
+		t.Fatalf("CreateRole: %v", err)
 	}
 	if created.Name != "editor" {
 		t.Errorf("Name = %q, want %q", created.Name, "editor")
+	}
+	if keys, _ := shared.List(ctx, ""); len(keys) != 0 {
+		t.Errorf("a home tenant's create wrote to the shared store: %v", keys)
+	}
+	var homeKeys []string
+	mem.data.Range(func(k, _ any) bool {
+		homeKeys = append(homeKeys, k.(string))
+		return true
+	})
+	for _, k := range homeKeys {
+		if strings.Contains(k, "identity_idx") {
+			t.Errorf("a claim key was folded into the home tenant's batch: %s", k)
+		}
 	}
 }
 

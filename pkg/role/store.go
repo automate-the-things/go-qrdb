@@ -257,6 +257,15 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 		return nil, &StoreError{Op: "create", Detail: "claim identity", Err: cerr}
 	}
 
+	// A tenant whose records live in its home store takes no claim (Record
+	// returned no token), so there is no claim to fold the writes into; on a
+	// store with a guarded batch they still commit as one (createRoleUnclaimed).
+	if claimToken == "" && s.identity != nil {
+		if guarded, ok := s.store.(kvstore.MultiGuardedBatchKVStore); ok && kvstore.HasGuardedBatch(s.store) {
+			return s.createRoleUnclaimed(ctx, guarded, r, tenantID, nameKey)
+		}
+	}
+
 	// EVERY failure after the claim releases it. Role ids are caller-supplied
 	// names, not generated ones, so a transient write error that left the
 	// claim behind would permanently burn an id the caller chose and cannot
@@ -495,6 +504,43 @@ func (s *kvRoleStore) createRoleAtomic(ctx context.Context, r *Role, tenantID, n
 		return nil, s.diagnoseAtomicGuardFailure(ctx, r, tenantID, claimKVs[0].Key, nameKey)
 	}
 
+	s.emitAudit(ctx, "create", "role:"+r.ID, map[string]any{
+		"name":        r.Name,
+		"tenantID":    tenantID,
+		"permissions": len(r.Permissions),
+	})
+	return r, nil
+}
+
+// createRoleUnclaimed commits a role whose id the identity index placed in
+// its tenant's home store without a claim: the primary record, the tenant
+// index and the name index go in ONE guarded batch, guarded on the primary
+// and the name being absent. Written one by one, a leadership change between
+// the name claim and the tenant index left a name claim and a primary the
+// failed compensation could not remove, refusing the name forever (Codex
+// round 5 on #2075). A refused guard and a lost response are read back as
+// createRoleAtomic reads them.
+func (s *kvRoleStore) createRoleUnclaimed(ctx context.Context, guarded kvstore.MultiGuardedBatchKVStore, r *Role, tenantID, nameKey string) (*Role, error) {
+	data, err := marshalRole(r)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "marshal", Err: err}
+	}
+	pk := primaryKey(r.ID)
+	writes := []kvstore.KV{
+		{Key: pk, Value: data},
+		{Key: tenantIndexKey(tenantID, r.ID), Value: []byte(r.ID)},
+		{Key: nameKey, Value: []byte(r.ID)},
+	}
+	applied, err := guarded.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: pk}, {Key: nameKey}}, writes)
+	if err != nil {
+		if errors.Is(err, kvstore.ErrNotApplied) {
+			return nil, &StoreError{Op: "create", Detail: "atomic create", Err: err}
+		}
+		return s.reconcileAmbiguousCreate(ctx, r, writes, err)
+	}
+	if !applied {
+		return nil, s.diagnoseAtomicGuardFailure(ctx, r, tenantID, pk, nameKey)
+	}
 	s.emitAudit(ctx, "create", "role:"+r.ID, map[string]any{
 		"name":        r.Name,
 		"tenantID":    tenantID,
