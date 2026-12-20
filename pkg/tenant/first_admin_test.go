@@ -137,7 +137,6 @@ func TestBindFirstAdmin_CancelledCallerUndoesOnLiveContext(t *testing.T) {
 	assert.True(t, undoHasDeadline, "the undo context is not bounded on its own")
 }
 
-
 // cleaningBinder binds nothing and records, through order, when its
 // activation-failure cleanup runs.
 type cleaningBinder struct {

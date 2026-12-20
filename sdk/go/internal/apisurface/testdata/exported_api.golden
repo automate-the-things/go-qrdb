@@ -672,6 +672,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.CreateOption
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.DisplayName	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.Exclusive	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.Isolation	field github.com/jeremyhahn/go-qrdb/pkg/tenant.IsolationType
+github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.OnActivateFailed	field func(ctx context.Context, info *github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantInfo) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.SO	field *github.com/jeremyhahn/go-qrdb/pkg/firstboot.SOConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.TrustAnchorsPEM	field []byte
