@@ -19,6 +19,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
@@ -1092,5 +1093,140 @@ func TestOwningTenant(t *testing.T) {
 				t.Fatalf("OwningTenant = (%q, %v), want (%q, nil)", got, err, tt.want)
 			}
 		})
+	}
+}
+
+// A claim whose first proposal errored, whose re-proposal applied, and whose
+// Record was canceled before it returned is taken back; the first proposal,
+// landing only after the take-back, is refused by the token's release marker
+// instead of resurrecting a claim and an entry no caller holds (Codex round 3
+// on #2075).
+func TestRecord_RetriedClaimTakenBackRefusesTheFirstProposal(t *testing.T) {
+	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
+	idx, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	kv.live = &tombstoneAfterClaim{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The caller goes away while the read-back runs; the re-proposal applies.
+	kv.afterReadBack = cancel
+
+	if _, err := kv.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Record err = %v, want context.Canceled", err)
+	}
+	if store.pending == nil {
+		t.Fatal("the first proposal was never held back")
+	}
+	bg := context.Background()
+	assertNoClaimOrEntry(t, bg, kv, IdentityUser, "u-1", "acme")
+	store.pending()
+	assertNoClaimOrEntry(t, bg, kv, IdentityUser, "u-1", "acme")
+}
+
+// fenceMovingLocator places every tenant outside its home store, and moves
+// the tenant's teardown fence as it answers: a teardown and an id reuse run
+// between Record's fence read and its placement read.
+type fenceMovingLocator struct {
+	store kvstore.KVStore
+	calls int
+}
+
+func (l *fenceMovingLocator) InHome(ctx context.Context, tenantID string) (bool, error) {
+	l.calls++
+	return false, writeFence(ctx, l.store, tenantID)
+}
+
+// Record reads the teardown fence BEFORE it resolves the tenant's placement:
+// a teardown that ran in between refuses the batch, so a request that
+// resolved an earlier generation's placement cannot write into the system
+// store under a fence read from the later one (Codex round 3 on #2075).
+func TestRecord_FenceReadBeforePlacementRefusesAReuseInBetween(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	idx, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	kv.live = &tombstoneAfterClaim{}
+	locator := &fenceMovingLocator{store: store}
+	kv.home = locator
+
+	_, err = kv.Record(ctx, IdentityUser, "u-1", "acme")
+	if locator.calls == 0 {
+		t.Fatal("the placement was never resolved")
+	}
+	if !errors.Is(err, ErrIdentityTenantRetiring) {
+		t.Fatalf("Record err = %v, want ErrIdentityTenantRetiring", err)
+	}
+	assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
+}
+
+// noBatchStore has the guarded batch's methods but reports, as the daemon's
+// adapter without a transaction service does, that it cannot run one.
+type noBatchStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
+
+func (noBatchStore) HasGuardedBatch() bool { return false }
+
+// ClaimFence refuses a store that reports no guarded batch, as Record does:
+// the caller would fold the claim into a batch the store would split (Codex
+// round 3 on #2075).
+func TestClaimFence_RefusesAStoreWithoutAGuardedBatch(t *testing.T) {
+	idx, err := NewIdentityIndex(noBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()})
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	if _, err := ClaimFenceGuards(context.Background(), idx, "acme"); !errors.Is(err, ErrIdentityStoreNotAtomic) {
+		t.Fatalf("ClaimFenceGuards err = %v, want ErrIdentityStoreNotAtomic", err)
+	}
+}
+
+// stallingTakeBackStore never answers a take-back batch until its context
+// ends, as a store that lost its quorum does.
+type stallingTakeBackStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
+
+func (s stallingTakeBackStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if len(writes) > 0 && writes[0].Delete {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// The take-back of a claim refused by the tenant's tombstone runs on a
+// bounded context: a store that never answers returns the refusal with the
+// bound's error instead of holding the request forever (Codex round 3 on
+// #2075).
+func TestRecord_TombstoneTakeBackIsBounded(t *testing.T) {
+	store := stallingTakeBackStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	idx, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	live := &tombstoneAfterClaim{}
+	kv.live = live
+	kv.afterClaim = func() { live.deleted = true }
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := kv.Record(context.Background(), IdentityUser, "u-1", "acme")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Record err = %v, want the take-back's bound exceeded", err)
+		}
+		assertTenantDeleted(t, err)
+	case <-time.After(4 * recordReadBackTimeout):
+		t.Fatal("the take-back of a refused claim never returned")
 	}
 }

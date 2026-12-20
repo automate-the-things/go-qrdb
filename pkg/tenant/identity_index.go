@@ -642,6 +642,12 @@ func (i *kvIdentityIndex) ClaimFence(ctx context.Context, tenantID string) ([]kv
 	if err != nil {
 		return nil, err
 	}
+	// The caller folds the claim into ONE guarded batch with its record, as
+	// Record does; a store that only claims to batch would split it, so it
+	// is refused here as Record refuses it (Codex round 3 on #2075).
+	if _, ok := store.(kvstore.MultiGuardedBatchKVStore); !ok || !kvstore.HasGuardedBatch(store) {
+		return nil, ErrIdentityStoreNotAtomic
+	}
 	fence, err := readFence(ctx, store, tenantID)
 	if err != nil {
 		return nil, err
@@ -688,6 +694,24 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	if err := i.checkEntryTenant(tenantID, true); err != nil {
 		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: err}
 	}
+	store, err := i.store(ctx)
+	if err != nil {
+		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: err}
+	}
+	// A deletable tenant's teardown fence is read BEFORE its placement is
+	// resolved, and the batch is guarded on that read (Codex round 3 on
+	// #2075). Read after the placement, a create undone and its id reused
+	// for an isolated tenant in between would leave a fence that matches the
+	// new generation, and this request, which resolved the old one's prefix
+	// placement, would write its claim into the system store.
+	var fence kvstore.Guard
+	if takesTenantEntry(tenantID) {
+		f, ferr := readFence(ctx, store, tenantID)
+		if ferr != nil {
+			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ferr}
+		}
+		fence = f
+	}
 	if i.home != nil {
 		inHome, herr := i.home.InHome(ctx, tenantID)
 		if herr != nil {
@@ -697,26 +721,20 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 			return "", nil
 		}
 	}
-	store, err := i.store(ctx)
-	if err != nil {
-		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: err}
-	}
 	atomicStore, ok := store.(kvstore.AtomicKVStore)
 	if !ok {
 		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
 	}
 	// A deletable tenant's claim carries its per-tenant entry, and the two are
 	// written in one guarded batch; a store without one is refused, never
-	// downgraded to two writes. The system tenant's claim is a single key, so
-	// PutIfAbsent is already atomic for it and a store whose state machine has
-	// no transaction plane still serves it.
+	// downgraded to two writes. The system tenant's claim is a single key: it
+	// takes the guarded batch too when the store has one, and PutIfAbsent on
+	// a store whose state machine has no transaction plane.
 	var batch kvstore.MultiGuardedBatchKVStore
-	if takesTenantEntry(tenantID) {
-		b, ok := store.(kvstore.MultiGuardedBatchKVStore)
-		if !ok || !kvstore.HasGuardedBatch(store) {
-			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
-		}
+	if b, ok := store.(kvstore.MultiGuardedBatchKVStore); ok && kvstore.HasGuardedBatch(store) {
 		batch = b
+	} else if takesTenantEntry(tenantID) {
+		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
 	}
 
 	token, terr := newClaimToken(tenantID)
@@ -736,11 +754,16 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	// one the entry can name.
 	writes := []kvstore.KV{{Key: key, Value: []byte(token)}}
 	entry := ""
-	if batch != nil {
+	if takesTenantEntry(tenantID) {
 		entry = identityTenantEntryKey(tenantID, kind, id)
 		writes = append(writes, kvstore.KV{Key: entry, Value: []byte(token)})
 	}
-	// A deletable tenant's batch is also guarded on its teardown fence being
+	// The batch is also guarded on this token's release marker being absent
+	// (identityReleasedKey): a take-back writes the marker, so a proposal of
+	// this batch still in flight when its claim was taken back can never
+	// land afterwards on the absent key (Codex round 3 on #2075).
+	//
+	// A deletable tenant's batch is guarded on its teardown fence being
 	// unchanged since Record read it (go-qrdb#1786). The fence is read, and
 	// the tombstone checked, ONCE, and every attempt carries that first
 	// fence. A teardown that rewrote the fence since may have listed the
@@ -749,12 +772,8 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	// then (a create undone and its id reused), so a refused batch whose
 	// fence moved returns ErrIdentityTenantRetiring instead of retrying
 	// (Codex round 2 on #2075).
-	guards := []kvstore.Guard{{Key: key}}
-	if batch != nil {
-		fence, ferr := readFence(ctx, store, tenantID)
-		if ferr != nil {
-			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ferr}
-		}
+	guards := []kvstore.Guard{{Key: key}, {Key: identityReleasedKey(token)}}
+	if entry != "" {
 		if terr := i.refuseIfTombstoned(ctx, tenantID); terr != nil {
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: terr}
 		}
@@ -779,7 +798,7 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		applied, perr := claim(ctx)
 		if perr != nil {
 			var serr error
-			applied, serr = i.settleClaim(ctx, store, key, token, claim, perr)
+			applied, serr = i.settleClaim(ctx, store, key, token, claim, batch != nil, perr)
 			if serr != nil {
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: serr}
 			}
@@ -805,8 +824,8 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		if held {
 			return "", &IdentityClaimConflictError{Kind: kind, ID: id}
 		}
-		if batch != nil {
-			moved, merr := ClaimFenceMoved(ctx, store, guards[1:])
+		if entry != "" {
+			moved, merr := ClaimFenceMoved(ctx, store, guards[2:])
 			if merr != nil {
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: merr}
 			}
@@ -832,14 +851,19 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 // meanwhile and is read back as ours, or the tenant's fence moved, which
 // refuses the first write too, since it carries the same fence. Either way
 // no claim with this token can appear after Record returns without Record
-// having returned the token. A definite refusal (kvstore.ErrNotApplied)
+// having returned the token. Nor after a take-back: the take-back writes
+// the token's release marker, and every proposal of the batch is guarded on
+// that marker being absent, so neither the first write nor a re-proposal
+// can land on the key once its claim was taken back (Codex round 3 on #2075).
+// A store with no guarded batch (a system-tenant PutIfAbsent) has no marker
+// guard, so its write is read back and never proposed again. A definite refusal (kvstore.ErrNotApplied)
 // wrote nothing and settles at once.
 //
 // The reads and proposals run on a bounded context the caller's cancel
 // cannot stop, since the error is often that very cancel. When the bound
 // runs out with the outcome still unknown, the error is returned with the
 // store's.
-func (i *kvIdentityIndex) settleClaim(ctx context.Context, store kvstore.KVStore, key, token string, claim func(context.Context) (bool, error), perr error) (bool, error) {
+func (i *kvIdentityIndex) settleClaim(ctx context.Context, store kvstore.KVStore, key, token string, claim func(context.Context) (bool, error), repropose bool, perr error) (bool, error) {
 	if errors.Is(perr, kvstore.ErrNotApplied) {
 		return false, perr
 	}
@@ -855,6 +879,10 @@ func (i *kvIdentityIndex) settleClaim(ctx context.Context, store kvstore.KVStore
 			last = herr
 		case held:
 			return value == token, nil
+		case !repropose:
+			// A bare PutIfAbsent carries no release-marker guard, so a
+			// second proposal of it could land after a take-back: read only.
+			last = errIdentityClaimUnsettled
 		default:
 			if i.afterReadBack != nil {
 				i.afterReadBack()
@@ -891,6 +919,29 @@ const settleRetryInterval = 10 * time.Millisecond
 // recordReadBackTimeout bounds Record's read-back, and take-back, of a claim
 // batch whose outcome the store did not report.
 const recordReadBackTimeout = 5 * time.Second
+
+// errIdentityClaimUnsettled is the cause settleClaim reports when a claim
+// it may not propose again still reads absent at the end of its bound.
+var errIdentityClaimUnsettled = errors.New("tenant: identity claim outcome unknown")
+
+// identityReleasedKeyPrefix holds one release marker per claim token a
+// take-back removed, at "__sys:identity_idx/released/{nonce}". Every claim
+// batch is guarded on its token's marker being absent, so a proposal of the
+// batch still in flight when the claim was taken back is refused when it
+// lands (Codex round 3 on #2075). A marker is written only by a take-back
+// (a canceled or refused Record), never by a normal release, and is never
+// deleted: a proposal may land at any later time.
+const identityReleasedKeyPrefix = IdentityIndexKeyspace + "released/"
+
+// identityReleasedKey is the release marker of the claim token names. The
+// token's random nonce identifies the attempt; its tenant is not needed.
+func identityReleasedKey(token string) string {
+	nonce := token
+	if i := strings.Index(token, claimTokenSeparator); i >= 0 {
+		nonce = token[i+len(claimTokenSeparator):]
+	}
+	return identityReleasedKeyPrefix + nonce
+}
 
 // refuseIfNotLive is Record's liveness check (go-qrdb#1786). It runs AFTER the
 // claim is written, and that order is what makes it atomic against a
@@ -929,7 +980,10 @@ func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.Ato
 	// the teardown has already finished or will not see this entry, so a
 	// cleanup the caller's cancel stopped halfway would leave the entry for
 	// good.
-	cleanup := context.WithoutCancel(ctx)
+	// The bound is Record's read-back bound, so a store that never answers
+	// cannot hold the request forever (Codex round 3 on #2075).
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordReadBackTimeout)
+	defer cancel()
 	if derr := takeBackClaim(cleanup, store, batch, key, entry, token); derr != nil {
 		return errors.Join(refusal, derr)
 	}
@@ -940,18 +994,31 @@ func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.Ato
 // only while it still holds token: the teardown may already have taken one of
 // them, and a later holder's claim is not ours. A deletable tenant's claim and
 // entry go in ONE guarded batch, so a stop between two writes cannot leave the
-// entry behind. When that batch is refused (one of the two is already gone or
+// entry behind. The batch also writes the token's release marker
+// (identityReleasedKey), which refuses a proposal of the claim still in
+// flight. When that batch is refused (one of the two is already gone or
 // replaced), each is removed on its own guard instead.
 func takeBackClaim(ctx context.Context, store kvstore.AtomicKVStore, batch kvstore.MultiGuardedBatchKVStore, key, entry, token string) error {
-	if entry != "" && batch != nil {
-		guards := []kvstore.Guard{{Key: key, Value: []byte(token)}, {Key: entry, Value: []byte(token)}}
-		writes := []kvstore.KV{{Key: key, Delete: true}, {Key: entry, Delete: true}}
+	released := identityReleasedKey(token)
+	if batch != nil {
+		guards := []kvstore.Guard{{Key: key, Value: []byte(token)}}
+		writes := []kvstore.KV{{Key: key, Delete: true}}
+		if entry != "" {
+			guards = append(guards, kvstore.Guard{Key: entry, Value: []byte(token)})
+			writes = append(writes, kvstore.KV{Key: entry, Delete: true})
+		}
+		writes = append(writes, kvstore.KV{Key: released, Value: []byte{1}})
 		applied, err := batch.PutAllIfAllUnchanged(ctx, guards, writes)
 		if err != nil {
 			return err
 		}
 		if applied {
 			return nil
+		}
+		// One of the two is already gone or replaced. The marker still goes
+		// first, so a proposal of this token in flight is refused from here.
+		if err := store.Put(ctx, released, []byte{1}); err != nil {
+			return err
 		}
 	}
 	if _, err := store.CompareAndDelete(ctx, key, []byte(token)); err != nil {
