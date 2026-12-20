@@ -33,29 +33,23 @@ type transactionRequest struct {
 }
 
 // compareJSON is the JSON representation of a transaction compare precondition.
-// Value is a JSON string sent as its bytes, so it carries UTF-8 only;
-// ValueBase64 carries any bytes (encoding/json decodes a []byte from base64,
-// RFC 4648). A compare sets at most one of the two.
 type compareJSON struct {
 	Key            string `json:"key"`
 	Target         string `json:"target"`
 	Result         string `json:"result"`
 	Value          string `json:"value,omitempty"`
-	ValueBase64    []byte `json:"value_base64,omitempty"`
 	Version        int64  `json:"version,omitempty"`
 	CreateRevision int64  `json:"create_revision,omitempty"`
 	ModRevision    int64  `json:"mod_revision,omitempty"`
 }
 
 // opJSON is the JSON representation of an operation in a transaction or batch.
-// Value and ValueBase64 are read as on compareJSON: at most one is set.
 type opJSON struct {
-	Type        string `json:"type"`
-	Key         string `json:"key"`
-	Value       string `json:"value,omitempty"`
-	ValueBase64 []byte `json:"value_base64,omitempty"`
-	RangeEnd    string `json:"range_end,omitempty"`
-	LeaseID     int64  `json:"lease_id,omitempty"`
+	Type     string `json:"type"`
+	Key      string `json:"key"`
+	Value    string `json:"value,omitempty"`
+	RangeEnd string `json:"range_end,omitempty"`
+	LeaseID  int64  `json:"lease_id,omitempty"`
 }
 
 // transactionResponse is the JSON payload returned by POST /tx.
@@ -102,16 +96,11 @@ func (s *Server) handleTransaction(w http.ResponseWriter, r *http.Request) {
 			writeErrorJSON(w, mapHTTPError(err), err)
 			return
 		}
-		value, err := jsonValue("compare", i, c.Value, c.ValueBase64)
-		if err != nil {
-			writeErrorJSON(w, mapHTTPError(err), err)
-			return
-		}
 		compares[i] = service.Compare{
 			Key:            []byte(c.Key),
 			Target:         target,
 			Result:         result,
-			Value:          value,
+			Value:          []byte(c.Value),
 			Version:        c.Version,
 			CreateRevision: c.CreateRevision,
 			ModRevision:    c.ModRevision,
@@ -163,33 +152,15 @@ func jsonToOps(ops []opJSON) ([]service.Op, error) {
 		if err != nil {
 			return nil, err
 		}
-		value, err := jsonValue("op", i, o.Value, o.ValueBase64)
-		if err != nil {
-			return nil, err
-		}
 		result[i] = service.Op{
 			Type:     opType,
 			Key:      []byte(o.Key),
-			Value:    value,
+			Value:    []byte(o.Value),
 			RangeEnd: []byte(o.RangeEnd),
 			LeaseID:  o.LeaseID,
 		}
 	}
 	return result, nil
-}
-
-// jsonValue returns the bytes a compare or op carries: value_base64's when
-// it is present (any bytes), otherwise value's (a JSON string, UTF-8). A
-// compare or op that sends a non-empty value beside value_base64 is refused
-// with *ConflictingValueEncodingError rather than one of them dropped.
-func jsonValue(field string, index int, value string, valueBase64 []byte) ([]byte, error) {
-	if valueBase64 == nil {
-		return []byte(value), nil
-	}
-	if value != "" {
-		return nil, &ConflictingValueEncodingError{Field: field, Index: index}
-	}
-	return valueBase64, nil
 }
 
 // compareTargetMap maps JSON string values to CompareTarget constants.

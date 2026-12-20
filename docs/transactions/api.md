@@ -54,15 +54,8 @@ message would exceed the pre-auth cap every other RPC is held to. See
 }
 ```
 
-Keys and values are JSON strings, sent as their bytes, so a REST `/tx` key
-and a `value` carry UTF-8 only; a byte that is not valid UTF-8 does not
-survive. A compare or op that needs any other bytes sends them in
-`value_base64` (base64, RFC 4648) instead of `value`, so a binary value
-(`0x00` and `0xff` included) is compared and written byte for byte; the
-same field is read on `POST /batch` ops. A compare or op that sends both a
-non-empty `value` and `value_base64` is refused before anything is proposed:
-REST 400 (`ConflictingValueEncodingError`). `sdk/go` sends a value that is
-not valid UTF-8 in `value_base64` and any other value in `value`.
+Keys and values are JSON strings, sent as their bytes, so REST `/tx` carries
+only UTF-8 keys and values; a byte that is not valid UTF-8 does not survive.
 The MCP `qrdb_tx_execute` and `qrdb_batch_execute` tools take `value` and
 `range_end` as base64 (RFC 4648), so those carry any bytes, `0x00` and
 `0xff` included; `key` stays a JSON string sent as its bytes, so an MCP key

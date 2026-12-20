@@ -226,7 +226,9 @@ func (a *kvStoreAdapter) PutAllIfUnchanged(ctx context.Context, guardKey string,
 // ExecuteTransaction but not the batch, and is refused here with
 // kvstore.ErrAtomicWriteUnsupported (which pkg/dao reports as
 // *AtomicBatchUnsupportedError) instead of with the transport's own
-// missing-service error.
+// missing-service error. A remote transport cannot know before it asks: a
+// capability refusal from ExecuteTransaction (a node whose /tx answers 501,
+// say) is returned as *kvstore.GuardedBatchUnsupportedError wrapping it.
 func (a *kvStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	tx, ok := a.kv.(transport.TransactionClient)
 	if !ok || !a.HasGuardedBatch() {
@@ -291,6 +293,15 @@ func (a *kvStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 
 	resp, err := tx.ExecuteTransaction(ctx, &transport.TransactionRequest{Compares: compares, SuccessOps: ops})
 	if err != nil {
+		// A capability refusal (a remote node without a transaction service
+		// answering 501, or a transport that cannot carry the batch's values)
+		// wrote nothing and says the batch cannot run here: report it as
+		// kvstore.GuardedBatchUnsupportedError, which pkg/dao turns into
+		// *AtomicBatchUnsupportedError, keeping the refusal as its cause.
+		var unsupported *transport.CapabilityUnsupportedError
+		if errors.As(err, &unsupported) {
+			return false, &kvstore.GuardedBatchUnsupportedError{Err: err}
+		}
 		return false, err
 	}
 	return resp.Succeeded, nil

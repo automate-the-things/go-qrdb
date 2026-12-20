@@ -15,56 +15,113 @@
 package rest
 
 import (
-	"bytes"
-	"encoding/base64"
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// TestTransactionWire_BinaryValuesTravelAsBase64 proves the REST transport
-// sends a compare's or op's value that is not valid UTF-8 in value_base64,
-// so it survives JSON byte for byte, and keeps sending a UTF-8 value in
-// value as before.
-func TestTransactionWire_BinaryValuesTravelAsBase64(t *testing.T) {
-	bin := []byte{0x00, 0xff, 0xfe, 0x80, 'a'}
-	req := txWireRequest{
-		Compares: comparesToWire([]transport.Compare{
-			{Key: []byte("k"), Target: transport.CompareValue, Result: transport.CompareEqual, Value: bin},
-			{Key: []byte("t"), Target: transport.CompareValue, Result: transport.CompareEqual, Value: []byte("text")},
-		}),
-		SuccessOps: opsToWire([]transport.Op{
-			{Type: transport.OpPut, Key: []byte("k"), Value: bin},
-			{Type: transport.OpPut, Key: []byte("t"), Value: []byte("text")},
-		}),
-	}
-	raw, err := json.Marshal(req)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
+// txSchemaServer is a POST /tx handler that reads the request with the
+// server's request schema (compares and ops carry their value as a JSON
+// string in "value"; any other field is ignored, as encoding/json does) and
+// acknowledges every transaction, recording what it read.
+type txSchemaServer struct {
+	mu       sync.Mutex
+	requests int
+	compares []string
+	ops      []string
+}
 
-	var got struct {
-		Compares   []map[string]any `json:"compares"`
-		SuccessOps []map[string]any `json:"success_ops"`
+func (s *txSchemaServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Compares []struct {
+			Value string `json:"value"`
+		} `json:"compares"`
+		SuccessOps []struct {
+			Value string `json:"value"`
+		} `json:"success_ops"`
 	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatalf("unmarshal %s: %v", raw, err)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
-	for name, fields := range map[string][]map[string]any{"compare": got.Compares, "op": got.SuccessOps} {
-		if _, ok := fields[0]["value"]; ok {
-			t.Fatalf("binary %s carries value %v; want only value_base64", name, fields[0]["value"])
-		}
-		enc, _ := fields[0]["value_base64"].(string)
-		dec, err := base64.StdEncoding.DecodeString(enc)
-		if err != nil || !bytes.Equal(dec, bin) {
-			t.Fatalf("binary %s value_base64 = %q (%x, %v), want %x", name, enc, dec, err, bin)
-		}
-		if fields[1]["value"] != "text" {
-			t.Fatalf("text %s value = %v, want %q", name, fields[1]["value"], "text")
-		}
-		if _, ok := fields[1]["value_base64"]; ok {
-			t.Fatalf("text %s carries value_base64; want only value", name)
-		}
+	s.mu.Lock()
+	s.requests++
+	for _, c := range req.Compares {
+		s.compares = append(s.compares, c.Value)
+	}
+	for _, o := range req.SuccessOps {
+		s.ops = append(s.ops, o.Value)
+	}
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"succeeded":true,"revision":1,"responses":[]}`))
+}
+
+// TestExecuteTransaction_BinaryValueRefusedBeforeDispatch proves a binary
+// write and a binary compare are refused before anything is sent: a server
+// reading the /tx request schema would otherwise store, or compare against,
+// other bytes than the caller's and acknowledge the transaction.
+func TestExecuteTransaction_BinaryValueRefusedBeforeDispatch(t *testing.T) {
+	bin := []byte{0x00, 0xff, 0xfe, 0x80, 'a'}
+	cases := map[string]*transport.TransactionRequest{
+		"binary write": {
+			Compares:   []transport.Compare{{Key: []byte("k"), Target: transport.CompareVersion, Result: transport.CompareEqual}},
+			SuccessOps: []transport.Op{{Type: transport.OpPut, Key: []byte("k"), Value: bin}},
+		},
+		"binary compare": {
+			Compares:   []transport.Compare{{Key: []byte("k"), Target: transport.CompareValue, Result: transport.CompareEqual, Value: bin}},
+			SuccessOps: []transport.Op{{Type: transport.OpPut, Key: []byte("k"), Value: []byte("text")}},
+		},
+		"binary failure op": {
+			Compares:   []transport.Compare{{Key: []byte("k"), Target: transport.CompareVersion, Result: transport.CompareEqual}},
+			FailureOps: []transport.Op{{Type: transport.OpPut, Key: []byte("k"), Value: bin}},
+		},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := &txSchemaServer{}
+			hs := httptest.NewServer(srv)
+			t.Cleanup(hs.Close)
+			rt := newWiredTransport(hs)
+
+			resp, err := rt.ExecuteTransaction(context.Background(), req)
+			var unsupported *transport.CapabilityUnsupportedError
+			if !errors.As(err, &unsupported) {
+				t.Fatalf("ExecuteTransaction = (%+v, %v), want *transport.CapabilityUnsupportedError", resp, err)
+			}
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+			if srv.requests != 0 {
+				t.Fatalf("server received %d /tx requests (compares %q, ops %q), want none", srv.requests, srv.compares, srv.ops)
+			}
+		})
+	}
+}
+
+// TestExecuteTransaction_UTF8ValuesTravelInValue proves a UTF-8 compare and
+// op value still reach the server unchanged in "value".
+func TestExecuteTransaction_UTF8ValuesTravelInValue(t *testing.T) {
+	srv := &txSchemaServer{}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+	rt := newWiredTransport(hs)
+
+	resp, err := rt.ExecuteTransaction(context.Background(), &transport.TransactionRequest{
+		Compares:   []transport.Compare{{Key: []byte("k"), Target: transport.CompareValue, Result: transport.CompareEqual, Value: []byte("før")}},
+		SuccessOps: []transport.Op{{Type: transport.OpPut, Key: []byte("k"), Value: []byte("efter ✓")}},
+	})
+	if err != nil || !resp.Succeeded {
+		t.Fatalf("ExecuteTransaction = (%+v, %v), want succeeded", resp, err)
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.compares) != 1 || srv.compares[0] != "før" || len(srv.ops) != 1 || srv.ops[0] != "efter ✓" {
+		t.Fatalf("server read compares %q ops %q, want [før] [efter ✓]", srv.compares, srv.ops)
 	}
 }
