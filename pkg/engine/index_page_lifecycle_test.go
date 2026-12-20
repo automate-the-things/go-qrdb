@@ -182,7 +182,6 @@ func TestIndexPage_MVCCLifecycleBetweenCheckAndRead(t *testing.T) {
 	}
 }
 
-
 // TestIndexPage_MVCCNonJSONOverwriteRefused: a plain put that overwrites an
 // indexed JSON object with a value that is not JSON keeps the object's
 // entries (updateIndexesBatch), as the release before applies it. A page of
@@ -240,7 +239,6 @@ func TestIndexPage_MVCCNonJSONOverwriteRefused(t *testing.T) {
 		t.Fatalf("page of a created again = %q (refused %v), want [doc-1]", keys, refused)
 	}
 }
-
 
 // TestIndexPage_MVCCDirectCreateRefusesSibling: a create applied without
 // the index-catalog feature or Rescope clears and backfills committed
