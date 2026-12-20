@@ -426,6 +426,15 @@ func (s *Server) handleAppendTenantImport(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// tenantImportWriteBound is how long, from its arrival, an import that
+// creates a tenant (inline or by committing a transfer) may run and still
+// be answered: the service's own import budget, the cleanup of a failed
+// activation after it, and room to write the answer. Both are longer than
+// the server's WriteTimeout, so the handler moves its write deadline to
+// this bound rather than lose a committed import's answer (and its first
+// admin's certificate) to a reset stream.
+const tenantImportWriteBound = service.TenantImportTimeout + service.TenantImportUndoTimeout + 10*time.Second
+
 // handleCommitTenantImport handles POST /v1/backups/tenant-import/commit --
 // verifies the staged bundle and creates its tenant.
 func (s *Server) handleCommitTenantImport(w http.ResponseWriter, r *http.Request) {
@@ -434,7 +443,8 @@ func (s *Server) handleCommitTenantImport(w http.ResponseWriter, r *http.Request
 	if sessions == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), backupRequestTimeout)
+	extendWriteDeadline(w, r, tenantImportWriteBound)
+	ctx, cancel := requestBoundContext(r, tenantImportWriteBound)
 	defer cancel()
 	result, err := sessions.CommitTenantImport(ctx, req.TransferID)
 	if err != nil {
@@ -474,7 +484,8 @@ func (s *Server) handleImportTenant(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), backupRequestTimeout)
+	extendWriteDeadline(w, r, tenantImportWriteBound)
+	ctx, cancel := requestBoundContext(r, tenantImportWriteBound)
 	defer cancel()
 	result, err := transfer.ImportTenantBundle(ctx, req.options())
 	if err != nil {

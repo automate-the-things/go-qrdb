@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -23,6 +24,8 @@ type stubTenantTransfer struct {
 	importOpts service.ImportTenantOptions
 	exportErr  error
 	importErr  error
+	// importDeadline is the deadline ImportTenantBundle's context had.
+	importDeadline time.Time
 }
 
 var _ service.TenantTransferServicer = (*stubTenantTransfer)(nil)
@@ -35,8 +38,9 @@ func (s *stubTenantTransfer) ExportTenantBundle(_ context.Context, opts service.
 	return &service.TenantExportResult{BundleID: "tb-1", Databases: []string{"orders"}, Bundle: []byte("sealed")}, nil
 }
 
-func (s *stubTenantTransfer) ImportTenantBundle(_ context.Context, opts service.ImportTenantOptions) (*service.TenantImportResult, error) {
+func (s *stubTenantTransfer) ImportTenantBundle(ctx context.Context, opts service.ImportTenantOptions) (*service.TenantImportResult, error) {
 	s.importOpts = opts
+	s.importDeadline, _ = ctx.Deadline()
 	if s.importErr != nil {
 		return nil, s.importErr
 	}
