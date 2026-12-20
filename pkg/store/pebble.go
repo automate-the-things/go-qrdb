@@ -2902,6 +2902,14 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// existing index's definition, entries and catalog record as they were
 	// (go-qrdb#2675, go-qrdb#2676). A revised create without the flag applies the rules of the release before it:
 	// no refusal, and its backfill skips a violating entry.
+	// The service proposes UniqueStrict for every text create once the
+	// feature is enabled, since the uniqueness a same-owner re-create applies
+	// is the retained definition's (indexdef.RebuildOptions), not the
+	// request's. A create whose applied definition is not unique has no
+	// uniqueness to check, so it applies as one without the flag.
+	if !opts.Unique {
+		opts.UniqueStrict = false
+	}
 	ordered := revised && pebbleOrderedCreate(batch, opts)
 	if ordered && opts.Unique && opts.UniqueStrict {
 		conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, pebbleIndexConfig(name, opts), opts.UniqueStrict)

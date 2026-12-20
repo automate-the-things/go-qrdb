@@ -3584,6 +3584,14 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		e.indexMu.Unlock()
 		return refusal, nil, err
 	}
+	// The service proposes UniqueStrict for every text create once the
+	// feature is enabled, since the uniqueness a same-owner re-create applies
+	// is the retained definition's (indexdef.RebuildOptions), not the
+	// request's. A create whose applied definition is not unique has no
+	// uniqueness to check, so it applies as one without the flag.
+	if !opts.Unique {
+		opts.UniqueStrict = false
+	}
 	if redefined {
 		rebuilt, err := indexdef.Record(name, fieldName, opts)
 		if err != nil {
