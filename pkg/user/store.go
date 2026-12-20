@@ -653,7 +653,13 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		return s.reconcileAmbiguousCreate(ctx, u, writes, err)
 	}
 	if !applied {
-		if moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence); merr == nil && moved {
+		// A fence that cannot be read is the error, not a uniqueness
+		// conflict: the refusal may be the teardown's (Codex round 3 on #2075).
+		moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence)
+		if merr != nil {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: merr}
+		}
+		if moved {
 			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: tenant.ErrIdentityTenantRetiring}
 		}
 		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKVs[0].Key, pk, usernameKey, emailKey, email)

@@ -17,6 +17,7 @@ package role
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -56,6 +57,52 @@ func newAtomicTestStore(t *testing.T, kv *memKVStore) RoleServicer {
 		t.Fatalf("NewStore: %v", err)
 	}
 	return svc
+}
+
+// fenceReadFaultStore refuses the create's batch, then fails every read of a
+// teardown fence, as a store that lost its quorum between the two does.
+type fenceReadFaultStore struct {
+	*memKVStore
+	refused bool
+}
+
+var errFenceRead = errors.New("fence read failed")
+
+func (s *fenceReadFaultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if len(writes) > 0 && !writes[0].Delete {
+		s.refused = true
+		return false, nil
+	}
+	return s.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+func (s *fenceReadFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.refused && strings.Contains(key, "identity_idx/fence/") {
+		return nil, errFenceRead
+	}
+	return s.memKVStore.Get(ctx, key)
+}
+
+// A refused create whose teardown fence cannot be read returns the read
+// error, never a uniqueness conflict diagnosed over a refusal that may be
+// the teardown's (Codex round 3 on #2075).
+func TestCreateRole_Atomic_FenceReadErrorIsReturned(t *testing.T) {
+	kv := &fenceReadFaultStore{memKVStore: newMemKVStore()}
+	idx, err := tenant.NewIdentityIndex(kv)
+	if err != nil {
+		t.Fatalf("tenant.NewIdentityIndex: %v", err)
+	}
+	svc, err := NewStore(kv, WithIdentityIndex(idx), WithAtomicIdentity())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "manager", TenantID: "acme"})
+	if !kv.refused {
+		t.Fatalf("the create's batch was never proposed (err = %v)", err)
+	}
+	if !errors.Is(err, errFenceRead) {
+		t.Fatalf("CreateRole err = %v, want the fence read error", err)
+	}
 }
 
 func assertRoleFullyIndexed(t *testing.T, svc RoleServicer, r *Role) {

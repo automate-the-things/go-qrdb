@@ -727,14 +727,17 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	}
 	// A deletable tenant's claim carries its per-tenant entry, and the two are
 	// written in one guarded batch; a store without one is refused, never
-	// downgraded to two writes. The system tenant's claim is a single key: it
-	// takes the guarded batch too when the store has one, and PutIfAbsent on
-	// a store whose state machine has no transaction plane.
+	// downgraded to two writes. The system tenant's claim is a single key, so
+	// PutIfAbsent is already atomic for it and a store whose state machine has
+	// no transaction plane still serves it; its errored write is read back,
+	// never proposed again (settleClaim).
 	var batch kvstore.MultiGuardedBatchKVStore
-	if b, ok := store.(kvstore.MultiGuardedBatchKVStore); ok && kvstore.HasGuardedBatch(store) {
+	if takesTenantEntry(tenantID) {
+		b, ok := store.(kvstore.MultiGuardedBatchKVStore)
+		if !ok || !kvstore.HasGuardedBatch(store) {
+			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
+		}
 		batch = b
-	} else if takesTenantEntry(tenantID) {
-		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
 	}
 
 	token, terr := newClaimToken(tenantID)
