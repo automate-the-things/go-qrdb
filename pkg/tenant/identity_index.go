@@ -845,7 +845,9 @@ func (i *kvIdentityIndex) settleClaim(ctx context.Context, store kvstore.KVStore
 	}
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordReadBackTimeout)
 	defer cancel()
-	last := perr
+	// last is the newest unanswered read or proposal; perr is joined in
+	// separately when the bound runs out.
+	var last error
 	for {
 		value, held, herr := i.holder(settleCtx, store, key)
 		switch {

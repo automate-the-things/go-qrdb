@@ -64,16 +64,26 @@ func claimUser(t *testing.T, owners tenant.IdentityIndex, userID uint64, tenantI
 // still route the user's legacy factors by it. Only the global claim key is
 // written: the per-tenant entry (go-qrdb#1787) postdates that layout, so a
 // legacy record never carries one.
-func legacyClaimUser(t *testing.T, h *factorTenantHarness, owners tenant.IdentityIndex, userID uint64, tenantID string) {
+//
+// The claim is prepared on an index fixed to the system tenant's store, which
+// locates no homes: the routed index refuses to prepare an isolated tenant's
+// claim, because Record writes none, and this seeds exactly the claim the old
+// layout wrote. Its keys are the routed index's, since both reach the system
+// tenant's resolved store.
+func legacyClaimUser(t *testing.T, h *factorTenantHarness, userID uint64, tenantID string) {
 	t.Helper()
 	ctx := context.Background()
-	kvs, _, err := owners.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(userID), tenantID)
-	if err != nil {
-		t.Fatalf("PrepareClaim(%d -> %s): %v", userID, tenantID, err)
-	}
 	system, err := h.res.Resolve(ctx, tenantid.System)
 	if err != nil {
 		t.Fatalf("Resolve(system): %v", err)
+	}
+	legacy, err := tenant.NewIdentityIndex(system)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex(system): %v", err)
+	}
+	kvs, _, err := legacy.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(userID), tenantID)
+	if err != nil {
+		t.Fatalf("PrepareClaim(%d -> %s): %v", userID, tenantID, err)
 	}
 	written := 0
 	for _, kv := range kvs {
@@ -586,7 +596,7 @@ func TestMigrateFactorsRefusesAnUnreachableTenantAndCompletesTheRun(t *testing.T
 	h := newFactorTenantHarness(t, "acme")
 	sealed := sealedTenant(t, h, "sealedco")
 	owners := ownersFor(t, h)
-	legacyClaimUser(t, h, owners, 900, sealed)
+	legacyClaimUser(t, h, 900, sealed)
 	claimUser(t, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("sealed-owned", 900, []byte("sealed-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("healthy", 1, []byte("healthy-cred")))
@@ -628,7 +638,7 @@ func TestRoutedServiceServesEveryOtherTenantWhenOneIsUnreachable(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
 	sealed := sealedTenant(t, h, "sealedco")
 	owners := ownersFor(t, h)
-	legacyClaimUser(t, h, owners, 900, sealed)
+	legacyClaimUser(t, h, 900, sealed)
 	claimUser(t, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("sealed-owned", 900, []byte("sealed-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("healthy", 1, []byte("healthy-cred")))
@@ -674,8 +684,7 @@ func TestRoutedServiceServesEveryOtherTenantWhenOneIsUnreachable(t *testing.T) {
 func TestRoutedServiceRetriesAfterATransientRefusal(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	sealed := sealedTenant(t, h, "sealedco")
-	owners := ownersFor(t, h)
-	legacyClaimUser(t, h, owners, 900, sealed)
+	legacyClaimUser(t, h, 900, sealed)
 	writeLegacyFactor(t, h.shared, mtlsFactor("sealed-owned", 900, []byte("sealed-cred")))
 
 	svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{
