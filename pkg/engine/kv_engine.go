@@ -1217,14 +1217,18 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 }
 
 // revisedUniqueDuplicates refuses a unique text create of the revised form
-// when the records in its scope hold a value twice (go-qrdb#2677): the
-// strict backfill would otherwise commit a unique index that does not index
-// a record in its scope, with its catalog record. The refusal is an
-// application conflict, answered before anything is cleared or written, so
-// the create leaves the index set and the catalog as they were. Any other
-// create reports false.
+// that carries protocol.IndexCreateOptions.KeyOrderUnique when the records
+// in its scope hold a value twice (go-qrdb#2677): the strict backfill would
+// otherwise commit a unique index that does not index a record in its
+// scope, with its catalog record. The refusal is an application conflict,
+// answered before anything is cleared or written, so the create leaves the
+// index set and the catalog as they were. A create without the flag --
+// every revised create of the release that introduced KeyOrderRecord --
+// reports false, and its backfill skips the second record of a duplicated
+// value as that release does (go-qrdb#2752). Any other create reports
+// false.
 func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
-	if !opts.Unique {
+	if !opts.Unique || !opts.KeyOrderUnique {
 		return sm.Result{}, false, nil
 	}
 	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
