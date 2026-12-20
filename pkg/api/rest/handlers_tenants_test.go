@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -31,6 +32,7 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -1912,6 +1914,64 @@ func TestHandleTenantBarrierUnseal_BarrierError(t *testing.T) {
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusInternalServerError)
+}
+
+// TestHandleTenantBarrier_KeyProviderOutcomes answers a barrier init or
+// unseal the key provider refused with 403 and one it could not answer with
+// 503, not as an internal fault.
+func TestHandleTenantBarrier_KeyProviderOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		want   int
+		sent   error
+		reason string
+	}{
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "tenant/acme", Reason: "pcr 7 changed on hsm-secret-9"}, http.StatusForbidden,
+			&seal.BarrierKeyRefusedError{Barrier: "tenant/acme"}, barrierkeywire.ReasonRefused},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: errors.New("dial hsm-secret-9: connection refused")}, http.StatusServiceUnavailable,
+			&seal.BarrierKeyUnavailableError{Barrier: "tenant/acme"}, barrierkeywire.ReasonUnavailable},
+	} {
+		// The service's error prints a diagnostic in an outer wrapper's own
+		// text: the body carries the sanitized outcome and its barrier
+		// alone, never err.Error().
+		failure := func(tenantID string) error {
+			return fmt.Errorf("resolve on node 10.0.0.7 via hsm-secret-9: %w",
+				&tenant.BarrierError{TenantID: tenantID, Op: "strategy", Err: tc.err})
+		}
+		if raw := failure("acme").Error(); !strings.Contains(raw, "hsm-secret-9") {
+			t.Fatalf("the service's error %q does not print its diagnostic", raw)
+		}
+		svc := &mockTenantService{
+			tenantBarrierInitFn: func(_ context.Context, tenantID string, _ []byte, _, _ int) error {
+				return failure(tenantID)
+			},
+			tenantBarrierUnsealFn: func(_ context.Context, tenantID string, _ []byte) error {
+				return failure(tenantID)
+			},
+		}
+		srv := newTenantServer(svc)
+		for _, path := range []string{"/v1/tenants/acme/barrier/init/complete", "/v1/tenants/acme/barrier/unseal"} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+				rec := httptest.NewRecorder()
+				srv.dispatch(rec, req)
+				assertStatus(t, rec, tc.want)
+				body := rec.Body.String()
+				if strings.Contains(body, "hsm-secret-9") || strings.Contains(body, "10.0.0.7") {
+					t.Fatalf("body = %s, want no diagnostic of the service's error", body)
+				}
+				var got errorResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+					t.Fatalf("decode %s: %v", body, err)
+				}
+				if got.Error != tc.sent.Error() || got.Code != tc.reason ||
+					!maps.Equal(got.Metadata, barrierkeywire.Metadata("tenant/acme")) {
+					t.Fatalf("body = %+v, want only the outcome %q, %q naming the barrier", got, tc.sent.Error(), tc.reason)
+				}
+			})
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
