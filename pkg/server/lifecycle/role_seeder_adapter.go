@@ -78,8 +78,50 @@ type roleSeederAdapter struct {
 // survive the tenant's deletion. identityRoutedStore sends each key to its
 // namespace and keeps the claim and the records in ONE guarded batch over
 // the shared store, which holds both namespaces.
+//
+// Every write is fenced as the host role seeder's are (Codex round 2 on
+// #2075): each guarded batch also requires the tenant's tombstone absent and
+// its metadata record holding the bytes read here. CreateTenant calls this
+// after committing the record and while it still holds the create's claim on
+// the id, so the record read is this create's own. A delete that writes the
+// tombstone, an undone create that removes the record, or any record
+// replacing it refuses every seeding write that follows, so no claim, entry
+// or role record lands after the tenant's teardown listed them.
 func (a roleSeederAdapter) ReconcileBuiltInRoles(ctx context.Context, tenantID string) error {
-	store, err := newIdentityRoutedStore(a.shared, tenantID)
+	if a.shared == nil {
+		return &kvstore.NilInnerStoreError{}
+	}
+	if _, ok := a.shared.(kvstore.MultiGuardedBatchKVStore); !ok {
+		return errSeederStoreNotAtomic
+	}
+	if _, ok := a.shared.(kvstore.AtomicKVStore); !ok {
+		return errSeederStoreNotAtomic
+	}
+	fenced, err := newTenantFencedKVStore(ctx, a.shared, tenantID)
+	if err != nil {
+		return err
+	}
+	record, err := a.shared.Get(ctx, tenant.MetadataKey(tenantID))
+	if err != nil {
+		return err
+	}
+	if err := fenced.guardRecord(record); err != nil {
+		return err
+	}
+	err = a.reconcile(ctx, fenced, tenantID)
+	// The fence's refusal arrives marked not applied and wrapped by the role
+	// store; the caller gets the bare *HostRoleSeederError, as from the host
+	// seeder.
+	var gone *HostRoleSeederError
+	if errors.As(err, &gone) {
+		return gone
+	}
+	return err
+}
+
+// reconcile seeds tenantID's built-in roles through the fenced shared store.
+func (a roleSeederAdapter) reconcile(ctx context.Context, fenced kvstore.KVStore, tenantID string) error {
+	store, err := newIdentityRoutedStore(fenced, tenantID)
 	if err != nil {
 		return err
 	}
