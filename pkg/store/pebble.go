@@ -181,6 +181,12 @@ type PebbleStateMachine struct {
 	// (dropStrictMarks): a failed Update marks it again (unbindIndexes).
 	strictCleared map[string]bool
 
+	// leaseRevoked is set when an entry of the running Update revoked a
+	// lease (pebbleHandleLeaseRevoke): the lessor removed it and its
+	// bindings in memory, so a failed Update restores the lessor from
+	// committed storage (restoreRevokedLeases).
+	leaseRevoked bool
+
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
 	// reader is the database's storage view, built once by Open and
@@ -678,6 +684,27 @@ func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 	return s.lessor.Restore(s.reader.Admitted(adm))
 }
 
+// restoreRevokedLeases ends the running Update's lease revokes. When the
+// Update failed after an entry revoked a lease, the abandoned batch staged
+// none of the revoke, but the lessor dropped the lease and its bindings in
+// memory: it is restored from committed storage read for adm, so a retry
+// on this open store finds the lease and deletes its keys. A restore that
+// fails is recorded in indexRestoreErr, refusing every later Update until a
+// reopen restores the lessor. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) restoreRevokedLeases(failed bool, adm *pebbleStorage.Admission) error {
+	revoked := s.leaseRevoked
+	s.leaseRevoked = false
+	if !failed || !revoked {
+		return nil
+	}
+	if err := s.restoreLessor(adm); err != nil {
+		err = fmt.Errorf("pebble: restore the lease table after a failed Update: %w", err)
+		s.indexRestoreErr = errors.Join(s.indexRestoreErr, err)
+		return err
+	}
+	return nil
+}
+
 // restoreAuditChain rebuilds the attached replicated audit Chain, if any,
 // from the audit table persisted in the database, reading for adm as
 // restoreLessor does. The CALLER MUST HOLD s.mu for writing.
@@ -759,6 +786,15 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	// the batch is abandoned, forgotten until a restart restores them.
 	defer func() {
 		if rerr := s.unbindIndexes(err != nil); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}()
+	// A lease a failed Update revoked is still in committed storage, with
+	// its bindings: the lessor is restored from it, so a retry revokes it
+	// and deletes its keys as a replica that never ran the failed Update
+	// does.
+	defer func() {
+		if rerr := s.restoreRevokedLeases(err != nil, adm); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 	}()
@@ -2369,6 +2405,9 @@ func pebbleHandleLeaseRevoke(s *PebbleStateMachine, batch *pebble.Batch, payload
 		}
 		return sm.Result{}, nil, revokeErr
 	}
+	// The lessor has dropped the lease in memory; a failed Update restores
+	// it from committed storage (restoreRevokedLeases).
+	s.leaseRevoked = true
 
 	// Delete all attached keys.
 	var notifs []pebbleNotification

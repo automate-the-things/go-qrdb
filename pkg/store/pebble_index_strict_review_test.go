@@ -215,6 +215,47 @@ func TestPebbleStateMachine_FailedUpdateRestoresStrictMark(t *testing.T) {
 	r.wantStrict("after the same write commits", false)
 }
 
+// TestPebbleStateMachine_FailedUpdateRestoresRevokedLease pins that a lease
+// revoke whose Update fails -- after the lessor dropped the lease in memory
+// and the strict mark of an index over its key was cleared -- leaves the
+// lease to a retry on the same open store, which deletes its key and clears
+// the mark (Codex round 11, PR #2711).
+func TestPebbleStateMachine_FailedUpdateRestoresRevokedLease(t *testing.T) {
+	r := newStrictReviewStore(t)
+	grant, err := protocol.EncodeLeaseGrant(60)
+	leaseID := int64(r.apply(mvccEntry(t, 1, grant, err))[0].Value)
+	leased, err := protocol.EncodeMVCCPut([]byte("doc/9"), recordOf(t, "l"), leaseID)
+	r.apply(mvccEntry(t, 2, leased, err), keyOrderPut(t, 3, 0, "a"))
+	r.apply(strictCreate(10, ""))
+	r.wantStrict("after the strict create", true)
+
+	cmd, err := protocol.EncodeLeaseRevoke(leaseID)
+	revoke := mvccEntry(t, 11, cmd, err)
+	commitFailed := errors.New("commit failed")
+	orig := commitPebbleBatch
+	commitPebbleBatch = func(*pebble.Batch) error { return commitFailed }
+	err = r.s.Update(context.Background(), []sm.Entry{revoke}, make([]sm.Result, 1))
+	commitPebbleBatch = orig
+	if !errors.Is(err, commitFailed) {
+		t.Fatalf("Update with a failing commit = %v, want %v", err, commitFailed)
+	}
+	if !r.s.lessor.Has(leaseID) {
+		t.Fatal("the failed revoke left the lease out of the lessor")
+	}
+	if got := r.s.lessor.LeaseOf([]byte("doc/9")); got != leaseID {
+		t.Fatalf("binding of doc/9 after the failed revoke = %d, want %d", got, leaseID)
+	}
+	r.wantStrict("after the failed Update", true)
+
+	if got := r.apply(revoke)[0].Value; got != 1 {
+		t.Fatalf("retried revoke deleted %d keys, want 1", got)
+	}
+	if r.s.lessor.Has(leaseID) {
+		t.Fatal("the retried revoke left the lease")
+	}
+	r.wantStrict("after the retried revoke", false)
+}
+
 // A write that does not maintain indexes leaves a strict index alone when
 // the key is outside the index's scope.
 func TestPebbleStateMachine_WriteOutsideScopeKeepsStrictMark(t *testing.T) {
