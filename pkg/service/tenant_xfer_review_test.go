@@ -217,3 +217,79 @@ func TestDecodeTenantBundle_DoesNotAllocateFromTheDeclaredCount(t *testing.T) {
 		t.Fatalf("decoding allocated %d bytes for a bundle refused at its second entry, want under 1 MiB", grew)
 	}
 }
+
+// countingTenantSource counts the database snapshots an export reads.
+type countingTenantSource struct {
+	*memTenantSource
+	snapshots int
+}
+
+func (c *countingTenantSource) SnapshotTenantDatabase(ctx context.Context, tenantID, name string) ([]byte, error) {
+	c.snapshots++
+	return c.memTenantSource.SnapshotTenantDatabase(ctx, tenantID, name)
+}
+
+// TestBeginTenantExport_RefusedAtTheLimitBeforeReading opens
+// TenantTransferMaxOpen transfers: an export begun then is refused before
+// it reads any database.
+func TestBeginTenantExport_RefusedAtTheLimitBeforeReading(t *testing.T) {
+	ctx := context.Background()
+	svc := newTenantExportService(t)
+	src := &countingTenantSource{memTenantSource: &memTenantSource{dbs: map[string]map[string][]byte{"acme": {"orders": []byte("o")}}}}
+	SetTenantTransferStore(svc, src, newMemTenantTarget())
+	for i := 0; i < TenantTransferMaxOpen; i++ {
+		if _, err := svc.BeginTenantImport(ctx, ImportTenantOptions{Isolation: tenant.IsolationPrefix}); err != nil {
+			t.Fatalf("Begin %d: %v", i, err)
+		}
+	}
+	_, err := svc.BeginTenantExport(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE3)})
+	var limit *TenantTransferLimitError
+	if !errors.As(err, &limit) {
+		t.Fatalf("BeginTenantExport at the limit = %v, want TenantTransferLimitError", err)
+	}
+	if src.snapshots != 0 {
+		t.Fatalf("export at the limit read %d database(s), want none", src.snapshots)
+	}
+}
+
+// TestBeginTenantExport_InlineReleasesItsSlot: the slot an export holds
+// while it is built is released when it is answered inline.
+func TestBeginTenantExport_InlineReleasesItsSlot(t *testing.T) {
+	ctx := context.Background()
+	svc := newTenantExportService(t)
+	src := &countingTenantSource{memTenantSource: &memTenantSource{dbs: map[string]map[string][]byte{"acme": {"orders": []byte("o")}}}}
+	SetTenantTransferStore(svc, src, newMemTenantTarget())
+	if _, err := svc.BeginTenantExport(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE4)}); err != nil {
+		t.Fatalf("BeginTenantExport: %v", err)
+	}
+	// The build's slot was released: every slot is free again.
+	for i := 0; i < TenantTransferMaxOpen; i++ {
+		if _, err := svc.BeginTenantImport(ctx, ImportTenantOptions{Isolation: tenant.IsolationPrefix}); err != nil {
+			t.Fatalf("Begin %d after an inline export: %v", i, err)
+		}
+	}
+}
+
+// TestExportTenant_RefusesABundleOverTheCap builds an export whose
+// databases exceed the transfer cap: it stops with TenantTransferTooLargeError
+// at the database that crossed it, and no transfer is registered.
+func TestExportTenant_RefusesABundleOverTheCap(t *testing.T) {
+	ctx := context.Background()
+	svc := newTenantExportService(t)
+	src := &countingTenantSource{memTenantSource: &memTenantSource{dbs: map[string]map[string][]byte{"acme": {
+		"a": make([]byte, 4096), "b": make([]byte, 4096), "c": make([]byte, 4096),
+	}}}}
+	SetTenantTransferStore(svc, src, newMemTenantTarget())
+	svc.transferMaxBytes = 6000
+	_, err := svc.BeginTenantExport(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE5)})
+	var tooLarge *TenantTransferTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Max != 6000 {
+		t.Fatalf("BeginTenantExport over the cap = %v, want TenantTransferTooLargeError{6000}", err)
+	}
+	if src.snapshots != 2 {
+		t.Fatalf("export read %d database(s), want it stopped at the second", src.snapshots)
+	}
+	if n := svc.openTenantTransfers(); n != 0 {
+		t.Fatalf("%d transfer(s) registered, want none", n)
+	}
+}
