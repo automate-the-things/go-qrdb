@@ -222,6 +222,20 @@ type MigrationJournal struct {
 	// directory as a completed swap: without it, a staging directory that is
 	// absent or not this migration's refuses the roll-forward.
 	Swapped map[string]bool `json:"swapped,omitempty"`
+	// StoreIdentity maps each store directory Staging names to the
+	// file-system identity of the copy directory the migration created (or,
+	// for a converted legacy record, of the <dir>.keyed tree it adopted). A
+	// rename keeps it, so a swap accepts the copy only while the staging path
+	// or the live directory holds that same directory: a replacement put in
+	// its place after verification is refused. An ownership-aware record
+	// without it proves no copy.
+	StoreIdentity map[string]DirIdentity `json:"store_identity,omitempty"`
+	// LegacyMove records each store whose legacy <dir>.keyed copy (named by
+	// StoreIdentity) is being moved under its staging identity. It is written
+	// BEFORE the move and cleared only once the rename is durable, so a crash
+	// in between leaves recovery the original location to finish the move
+	// from.
+	LegacyMove map[string]bool `json:"legacy_move,omitempty"`
 	// StoreDirs lists the absolute store directories this migration stages
 	// with keyed siblings and swaps at commit. Recording them makes crash
 	// recovery scope-agnostic — a recoverer can roll the directory swaps
@@ -321,6 +335,13 @@ func (j *MigrationJournal) Committed() bool { return j.Phase.committed() }
 
 // Terminal reports whether the migration has reached an end state.
 func (j *MigrationJournal) Terminal() bool { return j.Phase.terminal() }
+
+// DirIdentity identifies a directory on its file system (device and inode),
+// independent of the path it is reached by.
+type DirIdentity struct {
+	Dev uint64 `json:"dev"`
+	Ino uint64 `json:"ino"`
+}
 
 // StagingOutstanding reports whether j is a failed migration's journal that
 // still records staging copies (StagingOwned with a nonempty Stores) its

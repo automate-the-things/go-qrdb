@@ -1091,7 +1091,7 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 // Roll-forward of a committed journal that records staging ownership swaps
 // only the stores it recorded: a keyed sibling of a directory the caller
 // names but the migration never staged is not moved into place.
-func TestRecoverInterruptedMigration_CommittedSwapsOnlyRecordedStores(t *testing.T) {
+func TestRecoverInterruptedMigration_CommittedRefusesRecordWithoutIdentity(t *testing.T) {
 	ctx := context.Background()
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
@@ -1124,11 +1124,21 @@ func TestRecoverInterruptedMigration_CommittedSwapsOnlyRecordedStores(t *testing
 		t.Fatalf("write journal: %v", err)
 	}
 
-	if err := RecoverInterruptedMigration(ctx, backend, "root-key", []string{dirA, dirB}); err != nil {
-		t.Fatalf("recover: %v", err)
+	// The record of dirA's completed copy carries no staging identity, so
+	// nothing proves the fixed sibling is the migration's copy: the
+	// roll-forward is refused and neither sibling is installed.
+	err = RecoverInterruptedMigration(ctx, backend, "root-key", []string{dirA, dirB})
+	if !errors.Is(err, ErrMigrationStagingUnverified) {
+		t.Fatalf("recover err = %v; want ErrMigrationStagingUnverified", err)
 	}
-	if _, err := os.Stat(filepath.Join(dirA, "keyed")); err != nil {
-		t.Fatalf("recorded store %s must hold its keyed copy, stat err = %v", dirA, err)
+	if _, err := os.Stat(filepath.Join(dirA, "keyed")); !os.IsNotExist(err) {
+		t.Fatalf("%s must not receive the unidentified sibling, stat err = %v", dirA, err)
+	}
+	if _, err := os.Stat(filepath.Join(dirA+keyedSuffix, "keyed")); err != nil {
+		t.Fatalf("unidentified sibling of %s must be left in place, stat err = %v", dirA, err)
+	}
+	if blob, gerr := backend.Get(ctx, "root-key.migration"); gerr != nil || len(blob) == 0 {
+		t.Fatalf("journal must be kept, get = %d bytes, %v", len(blob), gerr)
 	}
 	if _, err := os.Stat(dirB); !os.IsNotExist(err) {
 		t.Fatalf("unrecorded %s must not be created from a foreign sibling, stat err = %v", dirB, err)

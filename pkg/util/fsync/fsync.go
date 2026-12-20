@@ -149,6 +149,84 @@ func removeTree(p string) error {
 	return nil
 }
 
+
+// RemoveAllIn removes name and everything under it from the directory r
+// holds, one entry at a time and children before their directory, then syncs
+// that directory so the removal is durable. Every lookup resolves inside the
+// directory r was opened on, so a directory renamed into its path afterwards
+// is never reached. dir is the path r was opened at; it names the entries
+// reported to an Observer (Removed for each removal, DirSynced for the sync)
+// and is never resolved. A name that does not exist is no error.
+func RemoveAllIn(r *os.Root, dir, name string) error {
+	if err := removeTreeIn(r, dir, name); err != nil {
+		return err
+	}
+	return SyncRoot(r, dir)
+}
+
+// removeTreeIn is removeTree resolved inside r. Symbolic links are removed,
+// never followed.
+func removeTreeIn(r *os.Root, dir, name string) error {
+	fi, err := r.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		d, err := r.Open(name)
+		if err != nil {
+			return err
+		}
+		des, err := d.ReadDir(-1)
+		if cerr := d.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+		for _, de := range des {
+			if err := removeTreeIn(r, dir, filepath.Join(name, de.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.Remove(name); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if o := observer.Load(); o != nil {
+		if ro, ok := (*o).(RemoveObserver); ok {
+			ro.Removed(filepath.Join(dir, name))
+		}
+	}
+	return nil
+}
+
+// SyncRoot fsyncs the directory r holds, so the entries in it as they stand
+// now are durable, and reports the sync of dir (the path r was opened at) to
+// the observer. The close error is reported when the sync itself succeeded.
+func SyncRoot(r *os.Root, dir string) error {
+	d, err := r.Open(".")
+	if err != nil {
+		return err
+	}
+	serr := d.Sync()
+	if cerr := d.Close(); serr == nil {
+		serr = cerr
+	}
+	if serr != nil {
+		return serr
+	}
+	if o := observer.Load(); o != nil {
+		(*o).DirSynced(dir)
+	}
+	return nil
+}
+
 // removeFn removes one file or empty directory. It is os.Remove; a test
 // replaces it through SetRemoveForTest to inject a failure.
 var removeFn = os.Remove
