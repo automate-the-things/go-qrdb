@@ -500,6 +500,28 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 	return s.authMW.AuthorizeTenantBarrierSealedOp(ctx, tenantID, perm)
 }
 
+// methodRuleGateMiddleware returns the tool-handler middleware NewServer
+// installs second, directly under errorCodeMiddleware, on every server. It
+// defers the wipe of the SO factor bound for the request before anything can
+// return, so a call refused here, or by any gate below it, never leaves the
+// sealed SO PIN live. It then refuses every call while the middleware the
+// server admits through carries a method rate-limit rule (methodRuleVerdict),
+// however the server is reached (MCPServer included): MCP would admit every
+// call without charging the rule (#2632). It sits above the
+// awaiting-admin-credential gate, so a call that gate would answer with its
+// retryable unavailable gets the permanent refusal instead (#2636).
+func (s *Server) methodRuleGateMiddleware() mcpserver.ToolHandlerMiddleware {
+	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
+		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			defer authmw.WipeSOFactor(ctx)
+			if err := s.methodRuleVerdict(); err != nil {
+				return authzToolError(err), nil
+			}
+			return next(ctx, req)
+		}
+	}
+}
+
 // toolAuthzMiddleware returns an mcp-go tool-handler middleware that authorizes
 // every tool invocation against the caller's identity and the tool's required
 // permission BEFORE the tool handler runs. The permission is resolved from
@@ -510,12 +532,11 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
 		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-			// A server refused for a method rule its middleware carries serves
-			// no call, however it is reached (MCPServer included): MCP would
-			// admit every call without charging the rule (#2632).
-			if s.methodRuleErr != nil {
-				return authzToolError(s.methodRuleErr), nil
-			}
+			// The SO PIN bound for this request is wiped once the call is
+			// done, whether or not the tool was SO-gated, on every path out of
+			// this middleware. methodRuleGateMiddleware, outermost, wipes it
+			// too; destroying twice is harmless.
+			defer authmw.WipeSOFactor(ctx)
 			// The awaiting-admin-credential gate (go-qrdb#548 review item 3),
 			// positioned before this middleware in the chain, already
 			// decided this call needs no identity at all -- there is none to
@@ -523,9 +544,6 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 			if awaitingAdminCredentialAdmitted(ctx) {
 				return next(ctx, req)
 			}
-			// The SO PIN bound for this request is wiped once the call is
-			// done, whether or not the tool was SO-gated.
-			defer authmw.WipeSOFactor(ctx)
 			if s.authMW != nil {
 				if err := s.authMW.AuthorizeMCP(ctx, s.toolPerms, req.Params.Name); err != nil {
 					slog.Warn("mcp: tool call denied",
@@ -553,12 +571,16 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 }
 
 // refuseForMethodRule is the request hook of a server refused for a method
-// rate-limit rule (methodRuleErr): it refuses every request before mcp-go
+// rate-limit rule (methodRuleVerdict): it refuses every request before mcp-go
 // branches on its type, so no handler -- a module's resource or prompt
 // included, which no tool middleware covers -- runs on a server MCPServer
-// hands an embedder. A tools/call passes to toolAuthzMiddleware, which
+// hands an embedder. A tools/call passes to methodRuleGateMiddleware, which
 // answers it with the same refusal as its tool error (#2632).
 func (s *Server) refuseForMethodRule(_ context.Context, _ any, message any) error {
+	err := s.methodRuleVerdict()
+	if err == nil {
+		return nil
+	}
 	if raw, ok := message.(json.RawMessage); ok {
 		var req struct {
 			Method string `json:"method"`
@@ -567,7 +589,7 @@ func (s *Server) refuseForMethodRule(_ context.Context, _ any, message any) erro
 			return nil
 		}
 	}
-	return s.methodRuleErr
+	return err
 }
 
 // visibleTools is the tools/list filter installed whenever authentication is

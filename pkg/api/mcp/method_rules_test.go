@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -356,5 +357,128 @@ func TestStop_UnstartedServerLeavesTheCallersListener(t *testing.T) {
 	_ = conn.Close()
 	if dialErr := <-dialed; dialErr != nil {
 		t.Fatalf("dial: %v", dialErr)
+	}
+}
+
+
+// methodRuleAwaitingProbe reports the node awaiting its admin credential.
+type methodRuleAwaitingProbe struct{}
+
+func (methodRuleAwaitingProbe) AwaitingAdminCredential() bool { return true }
+
+// methodRuleMiddleware returns a middleware carrying one method rule, on
+// method, that MCP never charges.
+func methodRuleMiddleware(method string) *authmw.AuthMiddleware {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	return authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(policies))
+}
+
+// callToolWithContext sends one tools/call through MCPServer with ctx, as an
+// embedder mounting the server would, and returns the tool result.
+func callToolWithContext(ctx context.Context, t *testing.T, s *Server, tool string) *mcpgo.CallToolResult {
+	t.Helper()
+	msg, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": tool, "arguments": map[string]any{}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	raw, err := json.Marshal(s.MCPServer().HandleMessage(ctx, msg))
+	if err != nil {
+		t.Fatalf("marshal reply: %v", err)
+	}
+	var envelope struct {
+		Result *mcpgo.CallToolResult `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Result == nil {
+		t.Fatalf("tools/call %s answered no tool result: %s (%v)", tool, raw, err)
+	}
+	return envelope.Result
+}
+
+// TestStart_RefusesMethodRuleOnAMiddlewareAppliedAfterNewServer: a
+// ServerOption is a plain function, so WithAuthMiddleware can be applied to a
+// server NewServer already built and checked. Start refuses a replacement
+// carrying a method rule, releasing its listener, and a call dispatched
+// through MCPServer is refused with the same refusal (#2636).
+func TestStart_RefusesMethodRuleOnAMiddlewareAppliedAfterNewServer(t *testing.T) {
+	const method = "/acme.v1.Widgets/Get"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	mod := &erroringToolModule{errs: map[string]error{"mod_tool": errors.New("the tool handler ran")}}
+	srv := NewServer(nil, nil, addr, WithListener(ln), WithTLS(testTLSConfig(t)),
+		WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))),
+		WithServiceModules([]apimodule.ServiceModule{mod}))
+	WithAuthMiddleware(methodRuleMiddleware(method))(srv)
+
+	err = srv.Start()
+	if err == nil {
+		srv.Stop()
+		t.Fatal("Start served a middleware applied after NewServer that carries a method rule")
+	}
+	var e *ratelimit.UnenforcedMethodRuleError
+	if !errors.As(err, &e) || e.Method != method {
+		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s", err, err, method)
+	}
+	again, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("listener not released after the refusal: %v", err)
+	}
+	_ = again.Close()
+	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
+	if res := callToolThroughServer(t, srv, "mod_tool"); !res.IsError || !strings.Contains(resultText(t, res), want) {
+		t.Fatalf("tools/call through MCPServer = %+v, want the refusal %q", res, want)
+	}
+}
+
+// TestMethodRuleRefusal_WipesTheSOFactor: a tool call refused for a method
+// rule destroys the SO PIN bound for the request, as every other path out of
+// the tool middlewares does (#2636).
+func TestMethodRuleRefusal_WipesTheSOFactor(t *testing.T) {
+	ctx := context.Background()
+	factor := authmw.NewSOFactor(ctx, []byte("so-pin-123456"), true, "127.0.0.1:1")
+	if factor.PIN == nil {
+		t.Fatal("the SO factor sealed no PIN")
+	}
+	defer factor.Destroy()
+	mod := &erroringToolModule{errs: map[string]error{"mod_tool": errors.New("the tool handler ran")}}
+	srv := NewServer(nil, nil, ":0", WithAuthMiddleware(methodRuleMiddleware("/acme.v1.Widgets/Get")),
+		WithServiceModules([]apimodule.ServiceModule{mod}))
+
+	res := callToolWithContext(authmw.WithSOFactor(ctx, factor), t, srv, "mod_tool")
+	if !res.IsError || !strings.Contains(resultText(t, res), "/acme.v1.Widgets/Get") {
+		t.Fatalf("tools/call = %+v, want the method-rule refusal", res)
+	}
+	if buf, err := factor.PIN.Open(ctx); err == nil {
+		buf.Destroy()
+		t.Fatal("the SO PIN is still live after the refused call")
+	}
+}
+
+// TestNewServer_MethodRuleRefusalPrecedesAwaitingAdminGate: while the node is
+// awaiting its admin credential, a tool outside that gate's allowlist on a
+// server refused for a method rule gets the permanent method-rule refusal, not
+// the gate's retryable unavailable, through MCPServer as through the listener
+// (#2636).
+func TestNewServer_MethodRuleRefusalPrecedesAwaitingAdminGate(t *testing.T) {
+	const method = "/acme.v1.Widgets/Get"
+	mod := &erroringToolModule{errs: map[string]error{"mod_tool": errors.New("the tool handler ran")}}
+	srv := NewServer(nil, nil, ":0", WithAuthMiddleware(methodRuleMiddleware(method)),
+		WithAwaitingAdminCredentialProbe(methodRuleAwaitingProbe{}),
+		WithServiceModules([]apimodule.ServiceModule{mod}))
+
+	res := callToolThroughServer(t, srv, "mod_tool")
+	text := resultText(t, res)
+	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
+	if !res.IsError || !strings.Contains(text, want) {
+		t.Fatalf("tools/call while awaiting the admin credential = %q, want the refusal %q", text, want)
+	}
+	if strings.Contains(text, sealedwindow.AwaitingAdminCredentialClosedMessage) {
+		t.Fatalf("tools/call answered the awaiting-admin gate's retryable refusal: %q", text)
 	}
 }

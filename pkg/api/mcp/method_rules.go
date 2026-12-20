@@ -55,15 +55,30 @@ func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(authmw.TransportMCP)}
 }
 
-// methodRuleRefusal refuses a method rate-limit rule on the middleware s
-// admits through -- NewServer's verdict, methodRuleErr -- and, on that
-// refusal, releases the listener s was handed, so s starts nothing. Start
-// runs it before it binds; the node runs it, through internal/mcpstart, on
-// the server it built, before any of its listeners opens (#2632).
-func (s *Server) methodRuleRefusal() error {
+// methodRuleVerdict is the refusal of a method rate-limit rule on the
+// middleware s admits through now: NewServer's verdict, methodRuleErr, for the
+// middleware it was built with, and a fresh check of any middleware
+// WithAuthMiddleware applied to s after NewServer, which the cached verdict
+// never saw (#2636).
+func (s *Server) methodRuleVerdict() error {
 	if s.methodRuleErr != nil {
-		s.closePrebound()
 		return s.methodRuleErr
+	}
+	if s.authMW != s.methodRuleMW {
+		return unenforcedMethodRuleError(s.authMW)
+	}
+	return nil
+}
+
+// methodRuleRefusal refuses a method rate-limit rule on the middleware s
+// admits through (methodRuleVerdict) and, on that refusal, releases the
+// listener s was handed, so s starts nothing. Start runs it before it binds;
+// the node runs it, through internal/mcpstart, on the server it built, before
+// any of its listeners opens (#2632).
+func (s *Server) methodRuleRefusal() error {
+	if err := s.methodRuleVerdict(); err != nil {
+		s.closePrebound()
+		return err
 	}
 	return nil
 }
