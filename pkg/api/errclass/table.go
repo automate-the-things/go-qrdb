@@ -1297,6 +1297,9 @@ var credentialRules = []rule{
 	is(credentials.ErrVersionDestroyed, NotFound),
 	is(credentials.ErrInvalidMetadata, InvalidArgument),
 	is(credentials.ErrStrategyNotSupported, Unimplemented),
+	// A lifecycle mutation waits for the credential-sealed-values gate; it
+	// succeeds once every cluster member reads lifecycle records.
+	is(credentials.ErrLifecycleInactive, FailedPrecondition),
 	// The configured key-wrap strategy does not match the stored data key.
 	is(credentials.ErrKeyWrapStrategyMismatch, FailedPrecondition),
 	is(credentials.ErrDataKeyMissing, DataLoss),
