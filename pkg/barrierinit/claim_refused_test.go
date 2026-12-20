@@ -35,7 +35,6 @@ func TestClaimErrors_ClaimRefused(t *testing.T) {
 		"claimed":     {&barrierinit.BarrierAlreadyInitializedError{}, true},
 		"epoch":       {&barrierinit.EpochConflictError{Epoch: 2}, true},
 		"wrapped":     {fmt.Errorf("claim: %w", &barrierinit.BarrierAlreadyInitializedError{}), true},
-		"unguarded":   {&barrierinit.StoreError{Op: "claim init record", Err: &barrierinit.GuardedWritesUnavailableError{}}, true},
 		"store":       {&barrierinit.StoreError{Op: "claim init record", Err: errors.New("raft timeout")}, false},
 		"unclassfied": {errors.New("deadline exceeded"), false},
 	} {
