@@ -3528,7 +3528,11 @@ func (e *MVCCEngine) handleLeaseRevoke(s *mvcc.Store, lr *lease.Lessor, batch st
 				// expire it, on this replica alone.
 				return sm.Result{}, nil, delErr
 			}
-			if ierr := RemoveIndexes(e.indexes, e.indexFields, e.indexScopes, key, prevKv); ierr != nil {
+			// The index entries go in the batch that tombstones the record,
+			// so a batch that fails to commit keeps both (#2625, Codex P1
+			// mvcc_engine.go:978): removed straight from storage, they would
+			// stay gone beside a record the store still holds.
+			if ierr := RemoveIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, prevKv); ierr != nil {
 				return sm.Result{}, nil, ierr
 			}
 			deleteKv := &service.KeyValue{

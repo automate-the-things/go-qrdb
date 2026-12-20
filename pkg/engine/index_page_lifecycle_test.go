@@ -23,6 +23,7 @@ import (
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -293,5 +294,49 @@ func TestIndexPage_MVCCDirectCreateRefusesSibling(t *testing.T) {
 	apply("drop a:b", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDrop("a:b"))})
 	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); !refused && !slices.Equal(keys, want) {
 		t.Fatalf("page of a after a:b is dropped = %q, want %q or a refusal", keys, want)
+	}
+}
+
+
+// TestIndexPage_MVCCFailedLeaseRevokeKeepsEntries: a lease revoke deletes
+// its records in the apply batch, and must remove their index entries in
+// that batch too. A revoke whose batch fails to commit leaves the records
+// stored, so a page must still return their entries -- never a page that
+// omits a record the store holds -- and a revoke that commits removes them
+// (#2625, Codex P1 mvcc_engine.go:978).
+func TestIndexPage_MVCCFailedLeaseRevokeKeepsEntries(t *testing.T) {
+	stg := boundedCommitFailingStorage{&commitFailingStorage{Storage: memory.NewStorage()}}
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg, WithMVCCLessor(lease.NewLessor()))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	applyMVCCEntries(t, eng, []sm.Entry{{Index: 1, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))}})
+	granted := applyMVCCEntries(t, eng, []sm.Entry{{Index: 2, Cmd: mustEncode(protocol.EncodeLeaseGrant(60))}})
+	leaseID := int64(granted[0].Value)
+	applyMVCCEntries(t, eng, []sm.Entry{
+		mvccPutEntry(3, []byte("doc-1"), []byte(`{"n":"x"}`), leaseID),
+		mvccPutEntry(4, []byte("doc-2"), []byte(`{"n":"y"}`), 0),
+	})
+	if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "a"); refused || !slices.Equal(keys, []string{"doc-1", "doc-2"}) {
+		t.Fatalf("page before the revoke = %q (refused %v), want [doc-1 doc-2]", keys, refused)
+	}
+
+	stg.fail.Store(true)
+	err = eng.Update(context.Background(), []sm.Entry{{Index: 5, Cmd: mustEncode(protocol.EncodeLeaseRevoke(leaseID))}}, make([]sm.Result, 1))
+	if !errors.Is(err, errCommitRefused) {
+		t.Fatalf("revoke: err = %v, want the commit fault", err)
+	}
+	stg.fail.Store(false)
+	keys, values, refused := pageKeysOrRefusal(t, eng.Lookup, "a")
+	if refused || !slices.Equal(keys, []string{"doc-1", "doc-2"}) || !slices.Equal(values, []string{"x", "y"}) {
+		t.Fatalf("page after the failed revoke = keys %q values %q (refused %v), want [doc-1 doc-2] by [x y]", keys, values, refused)
+	}
+
+	applyMVCCEntries(t, eng, []sm.Entry{{Index: 6, Cmd: mustEncode(protocol.EncodeLeaseRevoke(leaseID))}})
+	keys, _, refused = pageKeysOrRefusal(t, eng.Lookup, "a")
+	if refused || !slices.Equal(keys, []string{"doc-2"}) {
+		t.Fatalf("page after the revoke = %q (refused %v), want [doc-2]", keys, refused)
 	}
 }
