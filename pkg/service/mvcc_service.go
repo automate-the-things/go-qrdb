@@ -818,6 +818,7 @@ func (s *MVCCKVService) Range(ctx context.Context, start, end []byte, opts ...Ra
 		KeysOnly:   ro.KeysOnly,
 		SortOrder:  ro.SortOrder,
 		SortTarget: ro.SortTarget,
+		Page:       ro.Page,
 	})
 	if err != nil {
 		return nil, 0, 0, s.translateReadError(err)
@@ -848,6 +849,7 @@ func (s *MVCCKVService) RangeWithConsistency(ctx context.Context, start, end []b
 		KeysOnly:   ro.KeysOnly,
 		SortOrder:  ro.SortOrder,
 		SortTarget: ro.SortTarget,
+		Page:       ro.Page,
 	}, opts)
 	if err != nil {
 		return nil, 0, 0, s.translateReadError(err)

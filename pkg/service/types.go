@@ -176,6 +176,10 @@ type RangeOption = lock.RangeOption
 // WithMaxResultBytes bound.
 type RangeResultTooLargeError = lock.ResultTooLargeError
 
+// RangePage describes one page of a range; see WithPage.
+// The canonical definition lives in pkg/lock.
+type RangePage = lock.RangePage
+
 // Range option constructors — delegate to pkg/lock.
 var (
 	WithLimit          = lock.WithLimit
@@ -183,6 +187,7 @@ var (
 	WithCountOnly      = lock.WithCountOnly
 	WithKeysOnly       = lock.WithKeysOnly
 	WithMaxResultBytes = lock.WithMaxResultBytes
+	WithPage           = lock.WithPage
 	ApplyRangeOptions  = lock.ApplyRangeOptions
 )
 
