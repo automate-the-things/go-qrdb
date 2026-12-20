@@ -63,6 +63,18 @@ node refuses a `dev` peer, since `dev` does not parse. Any other peer gets a
 release "0.60.0-alpha"`. The error class table maps it to
 `FailedPrecondition` (`pkg/api/errclass`).
 
+Adjacency admits a peer; it does not carry a node's data across a format the
+new release no longer reads. One such limit stands before v1: a data
+directory written before the database catalog (v0.51 through v0.58.1) holds a
+`meta.json` per database, and a node on v0.58.2 or later refuses to start on
+it with `database.UnmigratedDatabasesError` (`Manager.OpenAll`,
+`pkg/database/manager.go`) rather than leave those databases' data on disk
+with nothing that lists them. No data is migrated before v1 and the catalog
+adopts nothing: the operator exports the data with the old release, removes
+the listed directories, starts the new release and recreates the databases
+([databases/user.md](../databases/user.md), "Upgrading a node whose databases
+predate the catalog").
+
 ## Channels
 
 | Channel | Announced / negotiated | Where the check runs | Refusal | Package |
