@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -971,16 +972,36 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 		}
 		for id := range leases {
 			l, err := view.TimeToLive(tctx, id)
-			if err != nil || l == nil || l.RemainingTTL <= 0 {
+			if leaseGone(l, err) {
 				// The lease expired after the pinned revision: its keys
 				// are gone, and the snapshot no longer matches the store.
 				return nil, nil, &TenantDatabaseChangedError{TenantID: tenantID, Database: name}
+			}
+			if err != nil {
+				// Any other refusal is returned as is: on a follower the
+				// remaining TTL is the leader's to answer
+				// (*LeaseTTLNotLeaderError), and the transports forward
+				// the request there.
+				return nil, nil, err
 			}
 			leases[id] = l.RemainingTTL
 		}
 	}
 	sort.Slice(pairs, func(i, j int) bool { return bytes.Compare(pairs[i].Key, pairs[j].Key) < 0 })
 	return pairs, leases, nil
+}
+
+// leaseGone reports whether a TimeToLive answer (l, err) says the lease no
+// longer exists: not found, expired, or no time left.
+func leaseGone(l *Lease, err error) bool {
+	if err == nil {
+		return l == nil || l.RemainingTTL <= 0
+	}
+	var notFound *lease.NotFoundError
+	var missing *LeaseNotFoundError
+	var expired *lease.ExpiredError
+	var ended *LeaseExpiredError
+	return errors.As(err, &notFound) || errors.As(err, &missing) || errors.As(err, &expired) || errors.As(err, &ended)
 }
 
 // tenantSnapshotKeyEnd is the exclusive upper bound of the key range an
