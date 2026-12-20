@@ -220,6 +220,63 @@ func TestUnitOfWork_DerivedContentionAloneIsNotApplied(t *testing.T) {
 }
 
 // requireAbsentUser fails t unless d holds no record at id.
+// notAppliedOnceStore is a guarded memory store whose next guarded batch
+// write is refused with a kvstore.NotAppliedError, as a proposal refused
+// during a leadership change is, and writes nothing.
+type notAppliedOnceStore struct {
+	*kvstoretest.GuardedMemoryStore
+	refused bool
+}
+
+func (s *notAppliedOnceStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if !s.refused {
+		s.refused = true
+		return false, &kvstore.NotAppliedError{Err: errors.New("no leader to propose to")}
+	}
+	return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// TestUnitOfWork_NotAppliedWriteRestoresDerivedID proves a Commit whose
+// write the store proves was not applied (kvstore.NotAppliedError) returns
+// that error and gives a derived save's entity back the ID it was
+// registered with, so a retry with the same entity, after another entity
+// took the derived ID, is refused as a collision and overwrites nothing.
+func TestUnitOfWork_NotAppliedWriteRestoresDerivedID(t *testing.T) {
+	ctx := context.Background()
+	store := &notAppliedOnceStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	users, err := New[*TestEntity](store, "users", func() *TestEntity { return &TestEntity{} },
+		WithIDGenerator(&collidingGenerator{fieldName: "Email", id: 42}))
+	if err != nil {
+		t.Fatalf("New(users): %v", err)
+	}
+
+	bob := &TestEntity{Name: "bob", Email: "bob@example.com"}
+	uow := NewUnitOfWork(store)
+	if err := RegisterSave(uow, users, bob); err != nil {
+		t.Fatalf("RegisterSave(bob): %v", err)
+	}
+	if err := uow.Commit(ctx); !errors.Is(err, kvstore.ErrNotApplied) {
+		t.Fatalf("Commit = %v (%T), want the store's kvstore.ErrNotApplied", err, err)
+	}
+	if bob.ID != 0 {
+		t.Fatalf("bob.ID after a write proven not applied = %d, want 0 (the ID it was registered with)", bob.ID)
+	}
+	requireAbsentUser(t, users, 42)
+
+	if err := users.Save(ctx, &TestEntity{Name: "carol", Email: "carol@example.com"}); err != nil {
+		t.Fatalf("Save(carol): %v", err)
+	}
+	retry := NewUnitOfWork(store)
+	if err := RegisterSave(retry, users, bob); err != nil {
+		t.Fatalf("RegisterSave(bob) retry: %v", err)
+	}
+	var collision *IDCollisionError
+	if err := retry.Commit(ctx); !errors.As(err, &collision) || collision.ID != 42 {
+		t.Fatalf("retry Commit = %v (%T), want *IDCollisionError{users, 42}", err, err)
+	}
+	requireName(t, users, 42, "carol")
+}
+
 func requireAbsentUser(t *testing.T, d GenericDAO[*TestEntity], id uint64) {
 	t.Helper()
 	if _, err := d.Get(context.Background(), id); err == nil {
