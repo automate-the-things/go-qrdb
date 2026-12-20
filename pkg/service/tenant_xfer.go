@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -371,50 +372,96 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 	if err != nil {
 		return nil, err
 	}
-	// A raft-isolated tenant has no default database: every database is
-	// its own shard, and none is placed under the default's empty name.
-	if info.IsolationType == tenant.IsolationRaft {
-		return names, nil
-	}
+	owned := make(map[string]bool, len(names))
 	for _, name := range names {
-		if name == tenant.DefaultDatabase {
-			return names, nil
+		owned[name] = true
+	}
+	for _, name := range s.implicitDatabases() {
+		// A raft-isolated tenant has no default database: every database
+		// is its own shard, and none is placed under the default's empty
+		// name.
+		if owned[name] || (name == tenant.DefaultDatabase && info.IsolationType == tenant.IsolationRaft) {
+			continue
+		}
+		populated, err := s.implicitPopulated(ctx, tenantID, name)
+		if err != nil {
+			return nil, err
+		}
+		if populated {
+			names = append(names, name)
 		}
 	}
-	// The tenant's default database has no catalog record: a client that
-	// names no database writes it. It is listed when it holds a key or any
-	// engine content (engineContent), so an export never drops it whole:
-	// one holding engine content is then refused by SnapshotTenantDatabase.
-	_, kv, err := s.databaseView(ctx, tenantID, tenant.DefaultDatabase)
+	return names, nil
+}
+
+// implicitDatabases names the databases the node serves every tenant
+// without a catalog record: the tenant's default database, which a client
+// that names no database writes, and each database the data-plane views
+// share with every tenant (tenantSharedDatabaseViews: the configured
+// default SQL database a MySQL or PostgreSQL client connects to).
+func (s *TenantTransferStore) implicitDatabases() []string {
+	names := []string{tenant.DefaultDatabase}
+	box := s.views.Load()
+	if box == nil {
+		return names
+	}
+	shared, ok := box.views.(tenantSharedDatabaseViews)
+	if !ok {
+		return names
+	}
+	for _, name := range shared.SharedDatabaseNames() {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// implicitDatabase reports whether name is one of implicitDatabases.
+func (s *TenantTransferStore) implicitDatabase(name string) bool {
+	return slices.Contains(s.implicitDatabases(), name)
+}
+
+// implicitPopulated reports whether tenantID's implicit database name holds
+// a key or any engine content (engineContent), so an export never drops it
+// whole: one holding engine content is then refused by
+// SnapshotTenantDatabase.
+func (s *TenantTransferStore) implicitPopulated(ctx context.Context, tenantID, name string) (bool, error) {
+	_, kv, err := s.databaseView(ctx, tenantID, name)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	keys, err := kv.ListAll(tenant.WithTenantID(ctx, tenantID), "")
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	if len(keys) > 0 {
-		return append(names, tenant.DefaultDatabase), nil
+		return true, nil
 	}
 	box := s.views.Load()
 	if box == nil {
-		return nil, &TenantTransferViewsNotInstalledError{}
+		return false, &TenantTransferViewsNotInstalledError{}
 	}
-	content, err := engineContent(ctx, box.views, tenantID, tenant.DefaultDatabase)
+	content, err := engineContent(ctx, box.views, tenantID, name)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	if content != "" {
-		names = append(names, tenant.DefaultDatabase)
-	}
-	return names, nil
+	return content != "", nil
+}
+
+// tenantSharedDatabaseViews names the databases the data-plane views serve
+// every tenant without a catalog record, each in the tenant's own
+// "<tenant>/<db>/" namespace. The server's service registry implements it
+// when the node has a SQL surface.
+type tenantSharedDatabaseViews interface {
+	SharedDatabaseNames() []string
 }
 
 // SnapshotTenantDatabase reads one of tenantID's databases whole.
 func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenantID, name string) ([]byte, error) {
 	db, err := s.dbs.GetOwned(name, tenantID)
 	var missing *database.NotFoundError
-	implicit := err != nil && name == tenant.DefaultDatabase && errors.As(err, &missing)
+	implicit := err != nil && s.implicitDatabase(name) && errors.As(err, &missing)
 	if err != nil && !implicit {
 		return nil, err
 	}
@@ -702,14 +749,14 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
 	if cfg.ImplicitDefault {
-		if name != tenant.DefaultDatabase {
-			return &TenantDatabaseSnapshotError{Reason: "only the default database is implicit"}
+		if !s.implicitDatabase(name) {
+			return &TenantDatabaseSnapshotError{Reason: "database " + name + " has no catalog record on the source, and this node serves it to no tenant without one"}
 		}
 		info, err := s.tenants.GetTenant(ctx, tenantID)
 		if err != nil {
 			return err
 		}
-		if info.IsolationType == tenant.IsolationRaft {
+		if name == tenant.DefaultDatabase && info.IsolationType == tenant.IsolationRaft {
 			return &TenantDatabaseDefaultUnsupportedError{TenantID: tenantID, Isolation: info.IsolationType}
 		}
 		written, err := s.restorePairs(tctx, tenantID, name, cfg, pairs)
@@ -948,9 +995,13 @@ func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantI
 	tctx := tenant.WithTenantID(ctx, tenantID)
 	var errs []error
 	for _, name := range names {
-		if name == tenant.DefaultDatabase {
-			// The default database has no record to drop; its restore is
-			// the last, and one that failed removed its own keys.
+		if _, err := s.dbs.GetOwned(name, tenantID); err != nil && s.implicitDatabase(name) {
+			// An implicit database has no record to drop: the keys an
+			// earlier restore wrote into it are deleted. The tenant is the
+			// import's own, so the database held nothing before it.
+			if err := s.clearImplicit(tctx, tenantID, name); err != nil {
+				errs = append(errs, err)
+			}
 			continue
 		}
 		if err := s.dropDatabase(tctx, name); err != nil {
@@ -958,6 +1009,22 @@ func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantI
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// clearImplicit deletes every key of tenantID's implicit database name.
+func (s *TenantTransferStore) clearImplicit(tctx context.Context, tenantID, name string) error {
+	if s.views.Load() == nil {
+		return nil
+	}
+	_, kv, err := s.databaseView(tctx, tenantID, name)
+	if err != nil {
+		return err
+	}
+	keys, err := kv.ListAll(tctx, "")
+	if err != nil {
+		return err
+	}
+	return s.deletePairs(tctx, tenantID, name, keys)
 }
 
 // tenantDatabaseSnapshotVersion is the format version of a tenant
