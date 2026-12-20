@@ -279,7 +279,18 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   does not know it refuses; the index service sets it only once the cluster
   feature `index-key-order-record` (`featuregate.IndexKeyOrderRecord`) is
   enabled for the group, so a group with a member of the release before
-  proposes only the earlier form. Both forms share these rules. A create over
+  proposes only the earlier form. A unique text create of the revised form
+  over records in its scope that hold a value twice is refused as a conflict
+  by `KVEngine` and `MVCCEngine`, before anything is cleared or written, only
+  when the command also carries `protocol.IndexCreateOptions.KeyOrderUnique`,
+  the flag `protocol.IndexCreateFlagKeyOrderUnique` (0x08), which the decoder
+  released with `KeyOrderRecord` refuses; the index service sets it, beside
+  `KeyOrderRecord`, only once the cluster feature `index-key-order-unique`
+  (`featuregate.IndexKeyOrderUnique`) is enabled for the group. A revised
+  create without it applies as that release applies it: the backfill indexes
+  the first record of a duplicated value and skips the second, so members of
+  both releases keep equal state (go-qrdb#2752). Both forms share these
+  rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
   encoding, or a text re-create of the same owner over an ordered index, stays
