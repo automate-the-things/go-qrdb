@@ -137,6 +137,66 @@ func TestBindFirstAdmin_CancelledCallerUndoesOnLiveContext(t *testing.T) {
 	assert.True(t, undoHasDeadline, "the undo context is not bounded on its own")
 }
 
+
+// cleaningBinder binds nothing and records, through order, when its
+// activation-failure cleanup runs.
+type cleaningBinder struct {
+	order   *[]string
+	refused error
+	bindErr error
+}
+
+func (b cleaningBinder) BindFirstAdmin(context.Context, *TenantInfo) error { return b.bindErr }
+
+func (b cleaningBinder) ActivationFailed(ctx context.Context, info *TenantInfo, cause error) error {
+	*b.order = append(*b.order, "cleanup:"+info.ID+":"+FromContext(ctx))
+	var act *TenantActivationError
+	if !errors.As(cause, &act) {
+		*b.order = append(*b.order, "cause is not the activation error")
+	}
+	return b.refused
+}
+
+// TestBindFirstAdmin_ActivationFailureCleansUpBeforeTheUndo fails the
+// activation after a successful bind: the binder's cleanup runs before the
+// undo frees the id, never after it, and a failed cleanup is reported in
+// UndoErr while the undo still runs.
+func TestBindFirstAdmin_ActivationFailureCleansUpBeforeTheUndo(t *testing.T) {
+	activationRefused := errors.New("activation refused")
+	for _, cleanupErr := range []error{nil, errors.New("drop refused")} {
+		var order []string
+		err := bindFirstAdmin(context.Background(), testLogger(), cleaningBinder{order: &order, refused: cleanupErr}, &TenantInfo{ID: "acme"},
+			func(_ context.Context, id string) error {
+				order = append(order, "undo:"+id)
+				return nil
+			},
+			func(context.Context, string) (*TenantInfo, error) { return nil, activationRefused })
+		var bindErr *FirstAdminBindError
+		require.ErrorAs(t, err, &bindErr)
+		require.ErrorIs(t, bindErr.Cause, activationRefused)
+		assert.Equal(t, []string{"cleanup:acme:acme", "undo:acme"}, order)
+		if cleanupErr == nil {
+			assert.NoError(t, bindErr.UndoErr)
+			continue
+		}
+		var ce *ActivationCleanupError
+		require.ErrorAs(t, bindErr.UndoErr, &ce)
+		assert.ErrorIs(t, ce, cleanupErr)
+	}
+
+	// A bind error is not an activation failure: the binder undid its own
+	// writes, so no cleanup runs.
+	var order []string
+	bindRefused := errors.New("bind refused")
+	_ = bindFirstAdmin(context.Background(), testLogger(), cleaningBinder{order: &order, bindErr: bindRefused}, &TenantInfo{ID: "acme"},
+		func(_ context.Context, id string) error {
+			order = append(order, "undo:"+id)
+			return nil
+		},
+		func(context.Context, string) (*TenantInfo, error) { return nil, nil })
+	assert.Equal(t, []string{"undo:acme"}, order)
+}
+
 func TestCreateTenant_Raft_BindFailureUndoesTheCreate(t *testing.T) {
 	svc, reg := newRaftService(t)
 	ctx, cancel := context.WithCancel(context.Background())

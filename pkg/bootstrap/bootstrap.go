@@ -566,6 +566,28 @@ type TenantProvisionConfig struct {
 	// failed bind does; it undoes whatever it wrote itself first. It runs
 	// only for a create this call commits.
 	BeforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
+
+	// OnActivateFailed, when set, runs when the tenant's activation fails
+	// after the binder (and BeforeActivate) succeeded, before the create is
+	// undone (tenant.ActivationFailureHandler): it removes what
+	// BeforeActivate wrote while the failed create still holds the id.
+	OnActivateFailed func(ctx context.Context, info *tenant.TenantInfo) error
+}
+
+// provisionBinder is ProvisionTenant's first-admin binder: its steps, and
+// the cleanup tenant.ActivationFailureHandler runs when the activation after
+// them fails.
+type provisionBinder struct {
+	tenant.FirstAdminBinderFunc
+	onActivateFailed func(ctx context.Context, info *tenant.TenantInfo) error
+}
+
+// ActivationFailed implements tenant.ActivationFailureHandler.
+func (b provisionBinder) ActivationFailed(ctx context.Context, info *tenant.TenantInfo, _ error) error {
+	if b.onActivateFailed == nil {
+		return nil
+	}
+	return b.onActivateFailed(ctx, info)
 }
 
 // TenantProvisionResult reports what ProvisionTenant created.
@@ -945,7 +967,8 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		boundResult *TenantProvisionResult
 		credsUndone []error
 	)
-	binder := tenant.FirstAdminBinderFunc(func(ctx context.Context, info *tenant.TenantInfo) error {
+	binder := provisionBinder{onActivateFailed: cfg.OnActivateFailed}
+	binder.FirstAdminBinderFunc = func(ctx context.Context, info *tenant.TenantInfo) error {
 		bound = true
 		deps.Logger.Info("bootstrap: tenant record created",
 			slog.String("tenant", cfg.TenantID),
@@ -964,7 +987,7 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		}
 		boundResult = result
 		return nil
-	})
+	}
 	createOpts := append(slices.Clip(cfg.CreateOptions), tenant.WithFirstAdmin(binder))
 	_, err = deps.Tenants.CreateTenant(ctx, cfg.TenantID, displayName, isolation, createOpts...)
 	var bindErr *tenant.FirstAdminBindError

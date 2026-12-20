@@ -2,6 +2,8 @@ package tenant
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -86,6 +88,31 @@ func requireFirstAdmin(ctx context.Context, id string, binder FirstAdminBinder) 
 // The binder writes into the provisioning tenant from inside the service,
 // not through the auth middleware, so the provisioning status refuses none
 // of its writes.
+// ActivationFailureHandler is implemented by a FirstAdminBinder that wrote
+// more than the first admin into the provisioning tenant (a tenant import
+// restores its databases there). When the activation after a successful
+// bind fails, bindFirstAdmin calls ActivationFailed before it undoes the
+// create, on the undo's detached context: the cleanup runs while the
+// failed create still holds the id, never after the undo has freed it for
+// another create. Its error is reported in the FirstAdminBindError's
+// UndoErr as an *ActivationCleanupError; the undo still runs.
+type ActivationFailureHandler interface {
+	ActivationFailed(ctx context.Context, info *TenantInfo, cause error) error
+}
+
+// ActivationCleanupError reports that an ActivationFailureHandler's cleanup
+// failed after a tenant's activation failed.
+type ActivationCleanupError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *ActivationCleanupError) Error() string {
+	return fmt.Sprintf("tenant %q: cleanup after a failed activation: %v", e.TenantID, e.Err)
+}
+
+func (e *ActivationCleanupError) Unwrap() error { return e.Err }
+
 func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminBinder, info *TenantInfo, undo func(context.Context, string) error, activate func(context.Context, string) (*TenantInfo, error)) error {
 	if binder == nil {
 		return nil
@@ -101,7 +128,21 @@ func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminB
 	}
 	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
 	defer cancel()
+	var cleanupErr error
+	var act *TenantActivationError
+	if h, ok := binder.(ActivationFailureHandler); ok && errors.As(bindErr, &act) {
+		// The binder's own writes are removed while this create still
+		// holds the id: after the undo below the id may be reused, and a
+		// cleanup then would act on the new tenant.
+		if cleanupErr = h.ActivationFailed(WithTenantID(undoCtx, info.ID), info, bindErr); cleanupErr != nil {
+			logger.Error("tenant create: cleaning up after a failed activation failed",
+				slog.String("tenant_id", info.ID), slog.Any("cause", bindErr), slog.Any("error", cleanupErr))
+		}
+	}
 	undoErr := undo(undoCtx, info.ID)
+	if cleanupErr != nil {
+		undoErr = errors.Join(&ActivationCleanupError{TenantID: info.ID, Err: cleanupErr}, undoErr)
+	}
 	if undoErr != nil {
 		logger.Error("tenant create: binding its first admin failed and undoing the create failed",
 			slog.String("tenant_id", info.ID), slog.Any("cause", bindErr), slog.Any("error", undoErr))
