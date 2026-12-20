@@ -2897,8 +2897,13 @@ func (s *TenantService) resolveStrategy(ctx context.Context, tenantID string, id
 		// A referenced strategy takes no credential from a caller: one that
 		// asks for a passphrase or shares would seal under what the caller
 		// sends, not under the key the reference names (plan 2574 slice 1).
-		// Refused before anything is claimed, keyed or recorded.
-		err = &seal.KeyRefNotHonoredError{Barrier: req.Barrier, Strategy: id}
+		// Refused before anything is claimed or keyed. The barrier refuses
+		// to open under what the provider answered, so the attempt is
+		// recorded as a refusal: a re-resolution of a configuration that was
+		// released before shows the refusal and its time, not the earlier
+		// release (docs/SPEC.md, barrier-key-provider).
+		return seal.BarrierKeyStrategy{}, attempt.answer(seal.BarrierKeyRefused, seal.CustodyNone),
+			&BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.KeyRefNotHonoredError{Barrier: req.Barrier, Strategy: id}}
 	}
 	if err != nil {
 		// None of the outcomes: nothing is recorded for this attempt.
