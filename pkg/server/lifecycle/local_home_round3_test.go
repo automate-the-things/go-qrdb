@@ -383,3 +383,31 @@ func TestLocalHome_IndexLimit(t *testing.T) {
 		t.Fatalf("CreateIndex past the cap = %v; want *IndexLimitError", err)
 	}
 }
+
+// TestAttachLocalTenantHomes_OpensHomeOfTenantUnsealedAtBoot: a tenant the
+// boot restore unsealed before AttachLocalTenantHomes set its unseal
+// observer gets its home (and so its lease sweeper) at attach, without
+// another unseal.
+func TestAttachLocalTenantHomes_OpensHomeOfTenantUnsealedAtBoot(t *testing.T) {
+	f := encryptedHomeFixture(t)
+	tb := f.addTenant(t, "acme")
+	if tb.IsSealed() {
+		t.Fatal("fixture tenant is sealed; want it unsealed as a boot restore leaves it")
+	}
+	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}
+	if !AttachLocalTenantHomes(n, f.reg, nil) {
+		t.Fatal("AttachLocalTenantHomes refused")
+	}
+	t.Cleanup(func() { _ = n.localHomes.Close() })
+	n.localHomes.opens.Wait()
+
+	n.localHomes.mu.Lock()
+	h, ok := n.localHomes.homes["acme"]
+	n.localHomes.mu.Unlock()
+	if !ok {
+		t.Fatal("no home open for a tenant unsealed before attach")
+	}
+	if h.barrier != tb {
+		t.Fatal("home opened over another barrier than the tenant's")
+	}
+}
