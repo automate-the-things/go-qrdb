@@ -1217,8 +1217,10 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		// An isolation change to barrier whose selected pool will not resolve
 		// (a locked volume) answers that pool's error, as UpdateTenant wraps it.
 		{"barrier pool unavailable on update", fmt.Errorf("tenant: barrier pool for t: %w", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"}), http.StatusServiceUnavailable},
-		// A node with no storage.volume_pools refuses the change for a tenant
-		// the catalog already placed as for one it has not.
+		// A node configured with no storage.volume_pools refuses the change
+		// for a tenant the catalog already placed as for one it has not; one
+		// that skipped the tenant's pool at boot answers that pool's 503
+		// (the row above), as a retried create does.
 		{"no volume pool on update, tenant already placed", fmt.Errorf("tenant: barrier pool for t: %w", seal.ErrPoolNotConfigured), http.StatusUnprocessableEntity},
 		// The selected local pool has no catalog record: the node's
 		// configuration refusing, as the registry wraps it, not the 404 of an

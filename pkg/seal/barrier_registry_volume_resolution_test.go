@@ -382,32 +382,60 @@ func TestAdmitBarrierRegistration_AllocatorBehindItsInterface(t *testing.T) {
 }
 
 // TestRegisterBarrierTenant_RetryWithAssignmentNoLocalPool proves a retried
-// create, whose first attempt reserved the tenant's Assignment, is refused
-// with ErrPoolNotConfigured on a node with no local pool, judged before the
-// existing Assignment ends the generic-pool step, not with the
-// *volume.PoolUnavailableError of a pool this node does not have
-// (#2469 finding 2).
+// create, whose first attempt reserved the tenant's Assignment, keeps the
+// two refusals of a node without its pool apart, for registration and its
+// admission alike: a node with pool wiring and no pool open (one skipped at
+// boot under --allow-degraded-volume-boot) answers the 503
+// *volume.PoolUnavailableError of the Assignment's pool, not the 422 of a
+// node configured with no pool, which a registry with no resolver still
+// answers (ErrPoolNotConfigured) (#2469 round 5 finding 2).
 func TestRegisterBarrierTenant_RetryWithAssignmentNoLocalPool(t *testing.T) {
-	ctx := context.Background()
-	system := newPoolSystemBarrier(t)
-	if err := system.Initialize(ctx, MustCredentials(ctx, []byte("pool-test-pass"))); err != nil {
-		t.Fatalf("system barrier Initialize: %v", err)
-	}
-	perTenantReg := pebblestore.NewPerTenantRegistry()
-	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
-	allocator := newFakeAllocator()
-	if _, err := allocator.Reserve(ctx, "retry", "fast", "retry", 0); err != nil {
-		t.Fatalf("Reserve: %v", err)
-	}
-	reg, err := NewBarrierRegistry(poolTestLogger(), system, WithPerTenantRegistry(perTenantReg),
-		WithVolumeAllocator(allocator), WithVolumeResolver(newFakeVolumeResolver()))
-	if err != nil {
-		t.Fatalf("NewBarrierRegistry: %v", err)
-	}
-	_, err = reg.RegisterBarrierTenant(ctx, "retry", true)
-	var unavailable *volume.PoolUnavailableError
-	if !errors.Is(err, ErrPoolNotConfigured) || errors.As(err, &unavailable) {
-		t.Fatalf("RegisterBarrierTenant(reserved tenant, no local pool) = %v, want ErrPoolNotConfigured", err)
+	for _, tc := range []struct {
+		name            string
+		resolver        bool
+		wantUnavailable bool
+	}{
+		{name: "pool skipped at boot", resolver: true, wantUnavailable: true},
+		{name: "no pool configured"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			system := newPoolSystemBarrier(t)
+			if err := system.Initialize(ctx, MustCredentials(ctx, []byte("pool-test-pass"))); err != nil {
+				t.Fatalf("system barrier Initialize: %v", err)
+			}
+			perTenantReg := pebblestore.NewPerTenantRegistry()
+			t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+			allocator := newFakeAllocator()
+			if _, err := allocator.Reserve(ctx, "retry", "fast", "retry", 0); err != nil {
+				t.Fatalf("Reserve: %v", err)
+			}
+			opts := []Option{WithPerTenantRegistry(perTenantReg), WithVolumeAllocator(allocator)}
+			if tc.resolver {
+				opts = append(opts, WithVolumeResolver(newFakeVolumeResolver()))
+			}
+			reg, err := NewBarrierRegistry(poolTestLogger(), system, opts...)
+			if err != nil {
+				t.Fatalf("NewBarrierRegistry: %v", err)
+			}
+			for name, call := range map[string]func() error{
+				"AdmitBarrierRegistration": func() error { return reg.AdmitBarrierRegistration(ctx, "retry") },
+				"RegisterBarrierTenant": func() error {
+					_, err := reg.RegisterBarrierTenant(ctx, "retry", true)
+					return err
+				},
+			} {
+				err := call()
+				var unavailable *volume.PoolUnavailableError
+				if tc.wantUnavailable {
+					if !errors.As(err, &unavailable) || unavailable.Pool != "fast" || errors.Is(err, ErrPoolNotConfigured) {
+						t.Errorf("%s(reserved tenant, pool skipped at boot) = %v, want *volume.PoolUnavailableError for fast", name, err)
+					}
+				} else if !errors.Is(err, ErrPoolNotConfigured) || errors.As(err, &unavailable) {
+					t.Errorf("%s(reserved tenant, no pool configured) = %v, want ErrPoolNotConfigured", name, err)
+				}
+			}
+		})
 	}
 }
 
