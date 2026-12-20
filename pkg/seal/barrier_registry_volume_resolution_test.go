@@ -295,6 +295,49 @@ func TestAdmitBarrierRegistration_NeedsPerTenantRegistry(t *testing.T) {
 	}
 }
 
+
+// TestAdmitBarrierRegistration_RefusesNonDirectoryBarrierPath proves
+// admission checks the path registration opens as the tenant's Pebble,
+// {tenant directory}/barrier, and not only the tenant directory: a regular
+// file there is refused before an isolation change commits, while an
+// absent or directory barrier path is admitted (#2469 round 6 finding 2).
+func TestAdmitBarrierRegistration_RefusesNonDirectoryBarrierPath(t *testing.T) {
+	resolver := newFakeVolumeResolver()
+	resolver.roots["a"] = t.TempDir()
+	r := newAdmitRegistry(t, newFakeAllocator(), resolver)
+	ctx := context.Background()
+	tenantDir := filepath.Join(resolver.roots["a"], "acme")
+	if err := os.MkdirAll(tenantDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AdmitBarrierRegistration(ctx, "acme"); err != nil {
+		t.Fatalf("AdmitBarrierRegistration(no barrier path yet) = %v, want nil", err)
+	}
+
+	barrier := filepath.Join(tenantDir, "barrier")
+	if err := os.WriteFile(barrier, []byte("not a store"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := r.AdmitBarrierRegistration(ctx, "acme")
+	var refused *TenantPathIsSymlinkError
+	if !errors.As(err, &refused) || refused.Path != barrier {
+		t.Fatalf("AdmitBarrierRegistration(regular file at barrier) = %v, want *TenantPathIsSymlinkError for %q", err, barrier)
+	}
+	if strings.Contains(err.Error(), barrier) {
+		t.Errorf("refusal %q names the node-local path", err.Error())
+	}
+
+	if err := os.Remove(barrier); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(barrier, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AdmitBarrierRegistration(ctx, "acme"); err != nil {
+		t.Fatalf("AdmitBarrierRegistration(barrier directory) = %v, want nil", err)
+	}
+}
+
 // rootCountingResolver counts the Root calls made per pool on the
 // resolver it wraps.
 type rootCountingResolver struct {

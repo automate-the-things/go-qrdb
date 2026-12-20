@@ -536,6 +536,12 @@ func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID
 	if placeErr == nil {
 		placeErr = requireTenantDirectory(tenantID, dir)
 	}
+	// Registration opens the tenant's Pebble in dir's "barrier" child
+	// (registerVolumeTenant), so that path must be a directory too, or
+	// absent for registration to create.
+	if placeErr == nil {
+		placeErr = requireTenantDirectory(tenantID, filepath.Join(dir, "barrier"))
+	}
 	if placeErr != nil {
 		if unresolved := poolsUnresolved(ctx, p.resolver); unresolved != nil {
 			return unresolved
@@ -551,7 +557,7 @@ func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID
 // path that exists and is not a directory (a regular file, say): the
 // registration it admits could never open it as the tenant's directory. A
 // path that does not exist yet is the directory registration creates. The
-// path has passed placementRoot, so it is no symlink.
+// tenant directory has passed placementRoot, so it is no symlink.
 func requireTenantDirectory(tenantID, path string) error {
 	fi, err := os.Stat(path)
 	switch {
