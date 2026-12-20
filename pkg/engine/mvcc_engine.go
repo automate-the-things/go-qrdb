@@ -123,6 +123,12 @@ type MVCCEngine struct {
 	// once readers can no longer reach them. Guarded by indexMu.
 	readerIndexes       map[string]index.Index
 	indexPublishPending bool
+	// readerIndexFields and readerIndexScopes are the field and the scope
+	// of each index of readerIndexes, taken with it (holdReaderIndexes), so
+	// a page checks its entries against the definition of the index it
+	// read (readerIndexDefinition). Guarded by indexMu.
+	readerIndexFields map[string]string
+	readerIndexScopes map[string][]byte
 
 	// clearedByDrop holds, by name, each index instance whose entries a drop
 	// cleared in part: the drop of an index sharing its key range
@@ -499,6 +505,7 @@ func (e *MVCCEngine) restoreIndexes() error {
 	// The rebuilt set is the committed one: readers see it at once.
 	defer func() {
 		e.readerIndexes = nil
+		e.readerIndexFields, e.readerIndexScopes = nil, nil
 		e.indexPublishPending = false
 	}()
 	e.indexes = make(map[string]index.Index, len(defs))
@@ -960,7 +967,7 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if err := index.ValidatePageLimit(q.Limit); err != nil {
 			return nil, err
 		}
-		idx, rd, release, err := e.pagingIndex(q.IndexName, r)
+		target, rd, release, err := e.pagingIndex(q.IndexName, r)
 		if err != nil {
 			return nil, err
 		}
@@ -968,7 +975,14 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if pageReadHook != nil {
 			pageReadHook(e, q.IndexName)
 		}
-		return idx.PageFrom(rd, q.Start, q.End, q.After, q.Limit, IsSystemKey)
+		page, err := target.pager.PageFrom(rd, q.Start, q.End, q.After, q.Limit, IsSystemKey)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.checkPageEntries(q.IndexName, target, rd, page); err != nil {
+			return nil, err
+		}
+		return page, nil
 
 	case service.IndexListRequest:
 		e.indexMu.RLock()
@@ -1110,7 +1124,7 @@ var _ readerPagingIndex = (*index.StoragePebbleIndex)(nil)
 // A reader that is a snapshot already is read as given: its caller pairs it
 // with the index set (MVCCStateMachine builds a batch that changes the set
 // under the lock its Lookup holds). No lock is held while the page reads.
-func (e *MVCCEngine) pagingIndex(name string, r storage.Reader) (readerPagingIndex, storage.Reader, func(), error) {
+func (e *MVCCEngine) pagingIndex(name string, r storage.Reader) (pageTarget, storage.Reader, func(), error) {
 	e.pageMu.RLock()
 	defer e.pageMu.RUnlock()
 	e.indexMu.RLock()
@@ -1118,36 +1132,81 @@ func (e *MVCCEngine) pagingIndex(name string, r storage.Reader) (readerPagingInd
 	indexes := e.readerIndexSet()
 	idx, ok := indexes[name]
 	if !ok {
-		return nil, nil, nil, &index.NotFoundError{Name: name}
+		return pageTarget{}, nil, nil, &index.NotFoundError{Name: name}
 	}
 	if err := pageEncodingError(name, idx); err != nil {
-		return nil, nil, nil, err
+		return pageTarget{}, nil, nil, err
 	}
 	pager, ok := idx.(readerPagingIndex)
 	if !ok {
-		return nil, nil, nil, &index.PageUnsupportedError{IndexName: name}
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name}
+	}
+	configured, ok := idx.(interface{ Config() index.IndexConfig })
+	if !ok {
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: "its entries cannot be checked against the records"}
 	}
 	if err := pageOverlapError(name, namesExcept(indexes, name)); err != nil {
-		return nil, nil, nil, err
+		return pageTarget{}, nil, nil, err
 	}
 	if cleared, ok := e.clearedByDrop[name]; ok && cleared.idx == idx {
-		return nil, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: cleared.reason()}
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: cleared.reason()}
 	}
+	field, scope := e.readerIndexDefinition(name)
+	target := pageTarget{pager: pager, cfg: configured.Config(), field: field, scope: scope}
 	live, ok := r.(vlog.Snapshotter)
 	if !ok {
-		return pager, r, func() {}, nil
+		return target, r, func() {}, nil
 	}
 	// A store that cannot read a bounded range is refused before a snapshot
 	// of it is taken: a snapshot can copy the store whole, which is the read
 	// a page promises not to make (lookupIndexPage).
 	if !storage.IteratesBounded(r) {
-		return nil, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: "its storage cannot read a bounded range"}
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: "its storage cannot read a bounded range"}
 	}
 	snap, err := live.Snapshot()
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("engine: page of index %q: snapshot storage: %w", name, err)
+		return pageTarget{}, nil, nil, fmt.Errorf("engine: page of index %q: snapshot storage: %w", name, err)
 	}
-	return pager, snap, func() { _ = snap.Close() }, nil
+	return target, snap, func() { _ = snap.Close() }, nil
+}
+
+// pageTarget is the index a page reads (pagingIndex), with the definition
+// its entries are checked against (checkPageEntries): its configuration,
+// the field it indexes and its composed key scope, all of the index set the
+// page checked.
+type pageTarget struct {
+	pager readerPagingIndex
+	cfg   index.IndexConfig
+	field string
+	scope []byte
+}
+
+// checkPageEntries refuses a page of name with *index.PageUnsupportedError
+// when an entry it returns is not one the index's definition (target) gives
+// the record it names, read through rd, the reader the page itself read:
+// a plain put that overwrites an indexed JSON object with a value that is
+// not JSON keeps the object's entries (updateIndexesBatch), so the entry
+// names a value the record no longer holds, and a page must not return it
+// as the index's own. The check is the KV engine's (pageEntryHeld), and
+// reads only the records of the entries the page returns (#2625, Codex P1
+// mvcc_engine.go:971).
+func (e *MVCCEngine) checkPageEntries(name string, target pageTarget, rd storage.Reader, page *index.Page) error {
+	for _, entry := range page.Entries {
+		var record []byte
+		kv, err := e.store.GetFrom(rd, entry.Key)
+		var absent *mvcc.KeyNotFoundError
+		switch {
+		case errors.As(err, &absent):
+		case err != nil:
+			return fmt.Errorf("engine: page of index %q: read the record of an entry: %w", name, err)
+		default:
+			record = kv.Value
+		}
+		if !pageEntryHeld(target.cfg, target.field, target.scope, entry, record) {
+			return &index.PageUnsupportedError{IndexName: name, Reason: "it holds an entry no stored record gives it, such as one a put that replaced an indexed record with a value that is not JSON left; create the index again to rebuild it"}
+		}
+	}
+	return nil
 }
 
 // clearedIndex is an index instance whose entries were cleared in part
@@ -4050,6 +4109,7 @@ func (e *MVCCEngine) publishReaderIndexes() {
 		return
 	}
 	e.readerIndexes = nil
+	e.readerIndexFields, e.readerIndexScopes = nil, nil
 	// A mark whose instance readers can no longer reach goes: the index was
 	// dropped, or a create replaced it with one rebuilt from the records.
 	for name, cleared := range e.clearedByDrop {
@@ -4072,6 +4132,8 @@ func (e *MVCCEngine) holdReaderIndexes() {
 		return
 	}
 	e.readerIndexes = maps.Clone(e.indexes)
+	e.readerIndexFields = maps.Clone(e.indexFields)
+	e.readerIndexScopes = maps.Clone(e.indexScopes)
 	e.indexPublishPending = true
 }
 
@@ -4095,6 +4157,16 @@ func (e *MVCCEngine) readerIndexSet() map[string]index.Index {
 		return e.readerIndexes
 	}
 	return e.indexes
+}
+
+// readerIndexDefinition is the field and the composed key scope of the index
+// name of the set a reader sees (readerIndexSet). The caller holds e.indexMu
+// (read or write).
+func (e *MVCCEngine) readerIndexDefinition(name string) (string, []byte) {
+	if e.indexPublishPending {
+		return e.readerIndexFields[name], e.readerIndexScopes[name]
+	}
+	return e.indexFields[name], e.indexScopes[name]
 }
 
 // handleIndexDrop removes a secondary index and clears all its entries.
