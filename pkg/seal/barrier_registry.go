@@ -1427,10 +1427,22 @@ func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID st
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
 	}
+	// A registry with no volume pool wired refuses a barrier with
+	// ErrPoolNotConfigured whatever else it lacks, reserving nothing, as
+	// AdmitBarrierRegistration judges an isolation change: through
+	// CreateTenant a 422, not the per-tenant registry's 500 (go-qrdb#2108).
+	if !r.HasVolumePool() {
+		return nil, ErrPoolNotConfigured
+	}
 	// Checked before ensureGenericPoolAssignment's Reserve, as in
 	// allocatePooledBackend: a reservation for a registration that was always
 	// going to fail would leak.
 	if r.perTenantRegistry() == nil {
+		// A node with no pool open, lacking the per-tenant registry too,
+		// still answers the pool's refusal first.
+		if _, resolver := r.volumeResources(); resolver != nil && len(resolver.Pools()) == 0 {
+			return nil, ErrPoolNotConfigured
+		}
 		return nil, ErrPerTenantRegistryNotConfigured
 	}
 	if r.system == nil || r.system.IsSealed() {
