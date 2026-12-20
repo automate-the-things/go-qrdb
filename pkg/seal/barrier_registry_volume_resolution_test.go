@@ -353,8 +353,10 @@ func TestBarrierRegistry_PlacementDataRoot_EmptyPoolNeverAnotherTenant(t *testin
 
 // TestAdmitBarrierRegistration_AllocatorBehindItsInterface proves an
 // allocator reached only through volume.Allocator, which registration can
-// reserve through, is admitted too: the read-only check is part of that
-// contract (#2469 round 4 finding 2).
+// reserve through, is admitted too, though the wrapper hides its
+// CheckReserve: the read-only check is optional (reserveChecker), so an
+// embedder's allocator needs no new method (#2469 round 4 finding 2, round 5
+// finding 1).
 func TestAdmitBarrierRegistration_AllocatorBehindItsInterface(t *testing.T) {
 	ctx := context.Background()
 	system := newPoolSystemBarrier(t)

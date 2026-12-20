@@ -163,6 +163,45 @@ func TestCatalog_CheckReserve_JudgesAsReserve(t *testing.T) {
 	}
 }
 
+
+// embedderAllocator is an allocator written against volume.Allocator as an
+// embedder passes it to sdk.WithVolumeAllocator, with no method beyond the
+// interface's historical set.
+type embedderAllocator struct{}
+
+func (embedderAllocator) Reserve(context.Context, string, string, string, int64) (*Assignment, error) {
+	return nil, errors.New("embedderAllocator: Reserve")
+}
+
+func (embedderAllocator) Resolve(_ context.Context, tenantID string) (*Assignment, error) {
+	return nil, &AssignmentNotFoundError{TenantID: tenantID}
+}
+
+func (embedderAllocator) Release(context.Context, string) error { return nil }
+
+func (embedderAllocator) ListAll(context.Context) ([]Assignment, error) { return nil, nil }
+
+func (embedderAllocator) AdjustReservation(context.Context, string, int64) (*Assignment, error) {
+	return nil, errors.New("embedderAllocator: AdjustReservation")
+}
+
+// TestAllocator_EmbedderAllocatorStillSatisfiesIt proves the Allocator
+// contract the Go SDK exposes did not grow: an allocator with only its
+// historical methods still is one, so an embedder upgrades without changing
+// it; CheckReserve stays a Catalog method a caller may look for (#2469
+// round 5 finding 1).
+func TestAllocator_EmbedderAllocatorStillSatisfiesIt(t *testing.T) {
+	var allocator Allocator = embedderAllocator{}
+	if _, err := allocator.Resolve(context.Background(), "acme"); err == nil {
+		t.Fatal("embedderAllocator.Resolve = nil error, want *AssignmentNotFoundError")
+	}
+	if _, ok := allocator.(interface {
+		CheckReserve(context.Context, string, string, string, int64) error
+	}); ok {
+		t.Fatal("embedderAllocator offers CheckReserve, want an allocator without it")
+	}
+}
+
 // TestCatalog_Reserve_DerivedCapacityFromHealthReports proves decision D4:
 // a pool created with NO explicit capacity (CapacityBytes 0, the only
 // value CreatePool ever stores for "unset") is not unconstrained forever

@@ -45,10 +45,6 @@ func (a *scriptedAllocator) Reserve(context.Context, string, string, string, int
 	return nil, errors.New("scriptedAllocator: Reserve is not used by these tests")
 }
 
-func (a *scriptedAllocator) CheckReserve(context.Context, string, string, string, int64) error {
-	return errors.New("scriptedAllocator: CheckReserve is not used by these tests")
-}
-
 func (a *scriptedAllocator) Release(context.Context, string) error { return a.releaseErr }
 
 func (a *scriptedAllocator) ListAll(context.Context) ([]volume.Assignment, error) {
