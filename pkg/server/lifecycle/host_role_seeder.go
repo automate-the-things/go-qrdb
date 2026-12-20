@@ -325,7 +325,7 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	}
 	var report *role.ReconcileReport
 	if info != nil && info.EffectiveIsolationType() != tenant.IsolationPrefix {
-		report, err = s.reconcileHome(ctx, tenantID)
+		report, err = s.reconcileHome(ctx, tenantID, record)
 	} else {
 		report, err = s.reconcile(ctx, fenced, tenantID)
 	}
@@ -390,13 +390,40 @@ func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStor
 // store. The identity index is the resolved one the routed role service
 // uses: it places the tenant in its home and writes no claim to the system
 // namespace.
-func (s *BuiltInRoleSeeder) reconcileHome(ctx context.Context, tenantID string) (*role.ReconcileReport, error) {
+//
+// record is the tenant record the caller checked. The home store is not
+// guarded on it as the shared-store writes are, so the record is read again
+// once the home has resolved and must still be those bytes, servable here,
+// with no tombstone beside it: a record replaced while Resolve ran (the id
+// reused after an undone create) may name a different home, one this call
+// never judged (Codex round 5 on #2075).
+func (s *BuiltInRoleSeeder) reconcileHome(ctx context.Context, tenantID string, record []byte) (*role.ReconcileReport, error) {
 	if s.resolver == nil {
 		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "isolated tenant: no home store is reachable on this node"}
 	}
 	home, err := s.resolver.Resolve(ctx, tenantID)
 	if err != nil {
 		return nil, err
+	}
+	again, info, err := s.tenants.GetTenantRecord(ctx, tenantID)
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return nil, errTenantGone(tenantID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(again, record) {
+		return nil, errTenantGone(tenantID)
+	}
+	if info != nil && info.Refusal != nil {
+		return nil, info.Refusal
+	}
+	tombstone, err := s.shared.Get(ctx, tenant.TombstonePrefix+tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if tombstone != nil {
+		return nil, errTenantGone(tenantID)
 	}
 	idx, err := tenant.NewResolvedIdentityIndex(s.resolver)
 	if err != nil {
