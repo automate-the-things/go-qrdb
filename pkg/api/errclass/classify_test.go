@@ -515,6 +515,25 @@ func TestClassify_CorruptMigrationClaimIsDataLoss(t *testing.T) {
 	}
 }
 
+// TestClassify_CredentialLifecycleRefusals pins the class of each refusal a
+// lifecycle mutation returns before it writes: an inactive gate is a
+// precondition, not an internal fault, and stays one when wrapped.
+func TestClassify_CredentialLifecycleRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want Class
+	}{
+		"inactive gate":         {&credentials.LifecycleInactiveError{Op: "soft delete"}, FailedPrecondition},
+		"wrapped inactive gate": {fmt.Errorf("tenant acme: %w", &credentials.LifecycleInactiveError{Op: "destroy"}), FailedPrecondition},
+		"strategy":              {credentials.ErrStrategyNotSupported, Unimplemented},
+		"metadata":              {credentials.ErrInvalidMetadata, InvalidArgument},
+	} {
+		if got := Classify(tc.err); got != tc.want {
+			t.Errorf("%s: Classify = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 type selfClassedError struct{}
 
 func (selfClassedError) Error() string     { return "self" }
