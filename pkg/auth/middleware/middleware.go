@@ -160,6 +160,10 @@ type AuthMiddleware struct {
 	limiter ratelimit.Limiter
 	limits  *ratelimit.Registry
 
+	// zones resolves the IPv6 zone of a public call's source to the
+	// interface index its bucket is keyed by (see admitPublic).
+	zones zoneTable
+
 	// publicGRPCMethods holds the gRPC full method names ("/package.Service/
 	// Method") that bypass both authentication and authorization, declared by
 	// ServiceModules that implement apimodule.GRPCPublicMethodLister via
@@ -975,7 +979,9 @@ func (k userKey) get(ctx context.Context, users user.UserServicer, tenantID stri
 // issued its certificate answers (go-qrdb#1851). When this lookup finds no
 // account, or one without a binding, for that certificate, the pending record
 // is completed here and the account read once more: the second read is of
-// the write this request just made, not a retry (completePendingAdmin).
+// the write this request just made, not a retry (completePendingAdmin). A
+// record already gone when it is read is read once more too: a completion
+// that consumed it after this lookup wrote the account first (go-qrdb#2425).
 func (m *AuthMiddleware) lookupUser(ctx context.Context, tenantID string, key userKey) (*user.User, error) {
 	lookup := func() (*user.User, error) {
 		return service.SettleLeadership(ctx, m.lookupSettle, func(attemptCtx context.Context) (*user.User, error) {
@@ -1096,7 +1102,7 @@ func (m *AuthMiddleware) authorize(ctx context.Context, identity *auth.Identity,
 			}
 			return err
 		}
-		if err := m.checkRateLimit(identity, perm); err != nil {
+		if err := m.checkRateLimits(ctx, identity, perm); err != nil {
 			if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
 				return auditErr
 			}
@@ -1349,6 +1355,11 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 		delegationMeta[auth.PrincipalKindMetadataKey] = auth.TenantServiceCeremonyKind
 	}
 
+	// A decision Admit is making names the method and the transport it was
+	// called on, so the trail says which operation was refused, not only
+	// which permission it is served under.
+	delegationMeta = withAdmittedCallMetadata(ctx, delegationMeta)
+
 	entry := &audit.Entry{
 		Timestamp: time.Now().UTC(),
 		Subject:   subject,
@@ -1382,6 +1393,24 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 		return nil
 	}
 	return &audit.GateError{Component: authorizeComponent, Err: auditErr}
+}
+
+// withAdmittedCallMetadata adds, to meta, the method and transport of the call
+// Admit is deciding, when ctx carries one, so every record a decision writes
+// (auth.authorize and auth.peer_attestation alike) names the operation and
+// not only its permission (#2612). meta may be nil; the result is nil only
+// when meta was nil and ctx carries no admitted call.
+func withAdmittedCallMetadata(ctx context.Context, meta map[string]string) map[string]string {
+	call, ok := admittedCall(ctx)
+	if !ok {
+		return meta
+	}
+	if meta == nil {
+		meta = make(map[string]string, 2)
+	}
+	meta[admitMethodAuditKey] = call.Method
+	meta[admitTransportAuditKey] = string(call.Transport)
+	return meta
 }
 
 // AuditCeremonyRefusal records the refusal of method to a tenant service
