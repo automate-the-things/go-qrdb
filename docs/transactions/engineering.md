@@ -388,7 +388,10 @@ the writes:
   except a failed write whose outcome is unknown; a write error matching
   `kvstore.ErrNotApplied`, such as a proposal refused during a leadership
   change, proves nothing was written): a retry with the same
-  entity derives its ID again and is checked for a collision.
+  entity derives its ID again and is checked for a collision. That covers a
+  `RegisterSave` whose ID was derived and a `RegisterSaveIfAbsent` whose ID
+  was generated, so a retry after the entity's natural key changed derives
+  the ID from the new key.
 - **A store without an atomic multi-key write is refused**, with
   `*dao.AtomicBatchUnsupportedError` (`*sdk.DAOAtomicBatchUnsupportedError`),
   before anything is written. Over `sdk/go` that includes an embedded

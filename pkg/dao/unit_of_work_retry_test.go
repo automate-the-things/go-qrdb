@@ -223,6 +223,63 @@ func TestUnitOfWork_DerivedContentionAloneIsNotApplied(t *testing.T) {
 // notAppliedOnceStore is a guarded memory store whose next guarded batch
 // write is refused with a kvstore.NotAppliedError, as a proposal refused
 // during a leadership change is, and writes nothing.
+// TestUnitOfWork_SaveIfAbsentRestoresGeneratedID proves a refused Commit
+// and a Rollback give a RegisterSaveIfAbsent entity back the ID it was
+// registered with, so a retry after its natural key changed derives the ID
+// from the new key, not the old one.
+func TestUnitOfWork_SaveIfAbsentRestoresGeneratedID(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		abandon func(t *testing.T, uow *UnitOfWork, names GenericDAO[*TestEntity])
+	}{
+		{name: "refused commit", abandon: func(t *testing.T, uow *UnitOfWork, names GenericDAO[*TestEntity]) {
+			if err := names.Save(context.Background(), &TestEntity{ID: 5, Name: "taken"}); err != nil {
+				t.Fatalf("Save(name 5): %v", err)
+			}
+			if err := RegisterSaveIfAbsent(uow, names, &TestEntity{ID: 5, Name: "bob"}); err != nil {
+				t.Fatalf("RegisterSaveIfAbsent(name 5): %v", err)
+			}
+			requireGuardRefused(t, uow.Commit(context.Background()))
+		}},
+		{name: "rollback", abandon: func(t *testing.T, uow *UnitOfWork, _ GenericDAO[*TestEntity]) {
+			uow.Rollback()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, users, names := guardedTestDAOs(t, WithIDGenerator(NewCryptoFieldHashGenerator("Email")))
+
+			bob := &TestEntity{Name: "bob", Email: "old@example.com"}
+			uow := NewUnitOfWork(store)
+			if err := RegisterSaveIfAbsent(uow, users, bob); err != nil {
+				t.Fatalf("RegisterSaveIfAbsent(bob): %v", err)
+			}
+			oldID := bob.ID
+			if oldID == 0 {
+				t.Fatal("RegisterSaveIfAbsent generated no ID")
+			}
+			tc.abandon(t, uow, names)
+			if bob.ID != 0 {
+				t.Fatalf("bob.ID after the unwritten unit of work = %d, want 0 (the ID it was registered with)", bob.ID)
+			}
+
+			bob.Email = "new@example.com"
+			retry := NewUnitOfWork(store)
+			if err := RegisterSaveIfAbsent(retry, users, bob); err != nil {
+				t.Fatalf("RegisterSaveIfAbsent(bob) retry: %v", err)
+			}
+			if bob.ID == 0 || bob.ID == oldID {
+				t.Fatalf("bob.ID on retry = %d, want one derived from the new natural key (old key gave %d)", bob.ID, oldID)
+			}
+			if err := retry.Commit(ctx); err != nil {
+				t.Fatalf("retry Commit: %v", err)
+			}
+			requireAbsentUser(t, users, oldID)
+			requireName(t, users, bob.ID, "bob")
+		})
+	}
+}
+
 type notAppliedOnceStore struct {
 	*kvstoretest.GuardedMemoryStore
 	refused bool
