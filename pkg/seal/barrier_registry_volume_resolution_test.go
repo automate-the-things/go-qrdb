@@ -185,6 +185,54 @@ func TestBarrierRegistry_PlacementDataRoot_ResolvesWithoutAnAssignment(t *testin
 	}
 }
 
+// TestBarrierRegistry_PlacementDataRoot_EmptyPoolIsTheGenericPool proves an
+// empty pool resolves on the pool ensureGenericPoolAssignment selects, the
+// first open pool, and answers that pool's own error when it will not
+// resolve, though a later pool would; with no pool open it answers
+// ErrPoolNotConfigured.
+func TestBarrierRegistry_PlacementDataRoot_EmptyPoolIsTheGenericPool(t *testing.T) {
+	resolver := newFakeVolumeResolver()
+	resolver.roots["a"] = t.TempDir()
+	resolver.roots["b"] = t.TempDir()
+	r, err := NewBarrierRegistry(testLogger(), newSystemBarrier(t),
+		WithVolumeAllocator(newFakeAllocator()), WithVolumeResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	ctx := context.Background()
+
+	got, err := r.PlacementDataRoot(ctx, "acme", "", "acme")
+	if err != nil {
+		t.Fatalf("PlacementDataRoot(empty pool): %v", err)
+	}
+	if want := resolver.roots["a"] + "/acme"; got != want {
+		t.Fatalf("PlacementDataRoot(empty pool) = %q, want %q", got, want)
+	}
+
+	locked := &lockedFirstResolver{fakeVolumeResolver: resolver}
+	r.Attach(WithVolumeResolver(locked))
+	var unavailable *volume.PoolUnavailableError
+	if _, err := r.PlacementDataRoot(ctx, "acme", "", "acme"); !errors.As(err, &unavailable) || unavailable.Pool != "a" {
+		t.Fatalf("PlacementDataRoot(empty pool, first locked) error = %v, want *volume.PoolUnavailableError for pool a", err)
+	}
+
+	r.Attach(WithVolumeResolver(newFakeVolumeResolver()))
+	if _, err := r.PlacementDataRoot(ctx, "acme", "", "acme"); !errors.Is(err, ErrPoolNotConfigured) {
+		t.Fatalf("PlacementDataRoot(empty pool, no pool open) error = %v, want ErrPoolNotConfigured", err)
+	}
+}
+
+// lockedFirstResolver lists every pool of its fakeVolumeResolver and refuses
+// the first one's root, as a locked volume refuses.
+type lockedFirstResolver struct{ *fakeVolumeResolver }
+
+func (l *lockedFirstResolver) Root(ctx context.Context, pool string) (string, error) {
+	if pools := l.Pools(); len(pools) > 0 && pool == pools[0] {
+		return "", &volume.PoolUnavailableError{Pool: pool}
+	}
+	return l.fakeVolumeResolver.Root(ctx, pool)
+}
+
 // TestBarrierRegistry_PlacementDataRoot_Refusals covers the empty id and a
 // node with no volume pools.
 func TestBarrierRegistry_PlacementDataRoot_Refusals(t *testing.T) {
