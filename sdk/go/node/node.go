@@ -2106,6 +2106,9 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		WatchHub: watchHub,
 		DataDir:  pending.dataDir,
 		Backend:  pending.backendType,
+		// The node store's storage section: a tenant's standalone home opens
+		// on the same objstore provider as the node store.
+		Storage: pending.cfg.Storage,
 		// An opaque factory store proves no durability: credentials stay
 		// under the seal barrier rather than move onto it.
 		StoreBackendUnproven: !backendProven,
@@ -3717,6 +3720,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		WatchHub: watchHub,
 		DataDir:  dataDir,
 		Backend:  backendType,
+		Storage:  cfg.Storage,
 		// An opaque factory store proves no durability (see
 		// completeStandaloneBoot).
 		StoreBackendUnproven: !backendProven,

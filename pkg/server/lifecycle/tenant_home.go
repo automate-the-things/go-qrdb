@@ -202,6 +202,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	if err != nil {
 		return false
 	}
+	opener.maxIndexes = n.homeMaxIndexes
 	opts := []tenant.LocalHomesOption{tenant.WithHomeIndexCheck(opener.checkHomeIndexes)}
 	if gate != nil {
 		opts = append(opts, tenant.WithHomeAdmission(gate))

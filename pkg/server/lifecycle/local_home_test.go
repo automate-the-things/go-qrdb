@@ -119,7 +119,7 @@ func (f *homeFixture) barrier(t *testing.T, id string) *seal.TenantBarrier {
 // openHome opens the tenant's home through homes.
 func openHome(t *testing.T, homes *LocalTenantHomes, tb *seal.TenantBarrier) *LocalTenantHome {
 	t.Helper()
-	h, err := homes.Open(context.Background(), tb)
+	h, err := homes.acquire(context.Background(), tb)
 	if err != nil {
 		t.Fatalf("Open(%s): %v", tb.TenantID(), err)
 	}
@@ -275,7 +275,7 @@ func TestLocalHome_SealedRefusesAndUnsealReopens(t *testing.T) {
 	if f.homeIsOpen("acme") {
 		t.Fatal("the home is still open after its barrier sealed")
 	}
-	if _, err := f.homes.Open(ctx, f.barrier(t, "acme")); !errors.Is(err, seal.ErrSealed) {
+	if _, err := f.homes.acquire(ctx, f.barrier(t, "acme")); !errors.Is(err, seal.ErrSealed) {
 		t.Fatalf("Open(sealed) = %v; want seal.ErrSealed", err)
 	}
 
