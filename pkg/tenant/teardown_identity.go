@@ -406,9 +406,16 @@ func (i *kvIdentityIndex) RemoveTenantClaims(ctx context.Context, tenantID strin
 	// its batch is refused rather than committing a claim and an entry after
 	// the listing below; a create that reads it later finds the tombstone,
 	// written before this teardown began. The fence is never deleted, and a
-	// resumed teardown writing another nonce is harmless.
-	if err := writeFence(ctx, store, tenantID); err != nil {
+	// resumed teardown writing another nonce is harmless. An isolated tenant
+	// takes no claim and gets no fence (fencesTeardown).
+	fence, err := i.fencesTeardown(ctx, tenantID)
+	if err != nil {
 		return &IdentityIndexError{Op: "release", Err: err}
+	}
+	if fence {
+		if err := writeFence(ctx, store, tenantID); err != nil {
+			return &IdentityIndexError{Op: "release", Err: err}
+		}
 	}
 	prefix := identityTenantEntriesPrefix(tenantID)
 	keys, err := store.List(ctx, prefix)
@@ -448,6 +455,53 @@ func (i *kvIdentityIndex) RemoveTenantClaims(ctx context.Context, tenantID strin
 		}
 	}
 	return nil
+}
+
+// fencesTeardown reports whether tenantID's teardown writes its identity
+// fence. A tenant whose tombstone records an isolated type (barrier, volume,
+// raft) takes no claim: Record resolves it to its home store and writes
+// nothing to the index, so no create holds a guard on its fence, and a fence
+// written for it would be a permanent key naming it in the system shard,
+// which isolation keeps it out of (docs/plans/1783.md, Codex round 2 on
+// #2075). The tombstone outlives the metadata record, so a resumed delete
+// reads the same answer. A tenant whose isolation is unknown here (no
+// tombstone reader, no tombstone, or one predating the field, which reads as
+// prefix) is fenced: fencing is the safe direction.
+func (i *kvIdentityIndex) fencesTeardown(ctx context.Context, tenantID string) (bool, error) {
+	src, ok := i.live.(tombstoneIsolation)
+	if !ok {
+		return true, nil
+	}
+	isolation, present, err := src.tombstonedIsolation(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return !present || !IAMBehindTenantBarrier(isolation), nil
+}
+
+// tombstoneIsolation reads the isolation type a tenant's tombstone records.
+// Both tenant services implement it beside tombstoneLookup.
+type tombstoneIsolation interface {
+	tombstonedIsolation(ctx context.Context, tenantID string) (IsolationType, bool, error)
+}
+
+var (
+	_ tombstoneIsolation = (*TenantService)(nil)
+	_ tombstoneIsolation = (*kvTenantService)(nil)
+)
+
+// tombstonedIsolation returns the isolation type tenantID's tombstone
+// records, and whether one exists.
+func (s *TenantService) tombstonedIsolation(ctx context.Context, tenantID string) (IsolationType, bool, error) {
+	ts, present, err := readTombstone(ctx, s.store.Get, tenantID)
+	return ts.IsolationType, present, err
+}
+
+// tombstonedIsolation returns the isolation type tenantID's tombstone
+// records, and whether one exists.
+func (s *kvTenantService) tombstonedIsolation(ctx context.Context, tenantID string) (IsolationType, bool, error) {
+	ts, present, err := readTombstone(ctx, s.store.Get, tenantID)
+	return ts.IsolationType, present, err
 }
 
 // unexpectedEntryKeyError reports a listed per-tenant entry key outside the

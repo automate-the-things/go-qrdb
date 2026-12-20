@@ -184,9 +184,36 @@ type IdentityIndex interface {
 	// operation instead of Record's own check-then-write:
 	//
 	//	claim, token, err := index.PrepareClaim(kind, id, tenantID)
-	//	// ... build the caller's own writes ...
-	//	applied, err := guarded.PutAllIfUnchanged(ctx, claim[0].Key, nil,
+	//	if err != nil {
+	//		return err
+	//	}
+	//	// A deletable tenant's claim is fenced against its teardown
+	//	// (go-qrdb#1786): a tombstoned tenant is refused here with
+	//	// *TenantDeletedError, and a teardown that runs after this read
+	//	// refuses the batch below.
+	//	fence, err := tenant.ClaimFenceGuards(ctx, index, tenantID)
+	//	if err != nil {
+	//		return err
+	//	}
+	//	guards := append([]kvstore.Guard{{Key: claim[0].Key}}, ownGuards...)
+	//	guards = append(guards, fence...)
+	//	applied, err := guarded.PutAllIfAllUnchanged(ctx, guards,
 	//		append(claim, ownWrites...))
+	//	if err != nil {
+	//		return err // outcome unknown unless errors.Is(err, kvstore.ErrNotApplied)
+	//	}
+	//	if !applied {
+	//		// Refused: nothing was written. Tell a retiring tenant from a
+	//		// held claim or a held guard of the caller's own.
+	//		moved, err := tenant.ClaimFenceMoved(ctx, store, fence)
+	//		if err != nil {
+	//			return err
+	//		}
+	//		if moved {
+	//			return tenant.ErrIdentityTenantRetiring
+	//		}
+	//		return errIDTaken // the claim key or one of ownGuards is held
+	//	}
 	//
 	// closing the exact window Record's own doc warns about: "a create which
 	// dies after claiming leaves the id claimed with no record behind it."
@@ -197,7 +224,7 @@ type IdentityIndex interface {
 	// PrepareClaim performs NO uniqueness check itself: it is pure key and
 	// token synthesis, so two concurrent callers can each prepare a claim
 	// for the same id, and only the GUARD in each one's own
-	// PutAllIfUnchanged call decides which — if either — actually commits.
+	// PutAllIfAllUnchanged call decides which — if either — actually commits.
 	// The caller is entirely responsible for guarding on this write's key
 	// being absent.
 	//
@@ -214,6 +241,11 @@ type IdentityIndex interface {
 	// caller's obligation, exactly as WithIdentityIndex's own doc already
 	// requires ("one function writes the record and its entry, so the two
 	// cannot disagree").
+	//
+	// It resolves no placement either. Record claims nothing for a tenant
+	// whose records live in its home store, and PrepareClaim cannot ask the
+	// HomeLocator, so on an index that locates homes (NewResolvedIdentityIndex
+	// over a HomeLocator) it refuses every tenant but the system tenant.
 	PrepareClaim(kind IdentityKind, id, tenantID string) ([]kvstore.KV, string, error)
 }
 
@@ -360,8 +392,12 @@ type kvIdentityIndex struct {
 	// liveness check, so a test can land a DeleteTenant in that window.
 	afterClaim func()
 	// afterFence is a test seam: it runs once Record has read the tenant's
-	// teardown fence, so a test can run a whole teardown before the batch.
+	// teardown fence and found no tombstone, so a test can run a whole
+	// teardown between the liveness check and the batch.
 	afterFence func()
+	// afterReadBack is a test seam: it runs when settleClaim has read a claim
+	// back absent, so a test can land the first write after that read.
+	afterReadBack func()
 }
 
 // NewIdentityIndex returns an IdentityIndex over a store that is ALREADY
@@ -542,6 +578,12 @@ func ClaimFenceMoved(ctx context.Context, store kvstore.KVStore, guards []kvstor
 	return false, nil
 }
 
+// errPrepareClaimPlacementUnknown refuses PrepareClaim for a deletable tenant
+// on an index that locates tenants' home stores: PrepareClaim cannot ask the
+// locator where the tenant's records live, so it cannot know whether Record
+// would claim the id at all. Record resolves the placement.
+var errPrepareClaimPlacementUnknown = errors.New("tenant: PrepareClaim cannot resolve a deletable tenant's placement on an index that locates home stores; use Record")
+
 // ErrIdentityTenantRetiring is returned when a claim's batch was refused
 // because its tenant's teardown fence moved since the claim was prepared.
 var ErrIdentityTenantRetiring = errors.New("tenant: the tenant is being torn down")
@@ -699,30 +741,29 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		writes = append(writes, kvstore.KV{Key: entry, Value: []byte(token)})
 	}
 	// A deletable tenant's batch is also guarded on its teardown fence being
-	// unchanged since this attempt read it (go-qrdb#1786): a teardown that
-	// rewrote the fence, and so may have listed the tenant's entries before
-	// this batch's entry existed, refuses it. The fence is read, and the
-	// tombstone checked, again on every attempt.
-	var guards []kvstore.Guard
-	prepare := func() error {
-		guards = []kvstore.Guard{{Key: key}}
-		if batch == nil {
-			return nil
-		}
+	// unchanged since Record read it (go-qrdb#1786). The fence is read, and
+	// the tombstone checked, ONCE, and every attempt carries that first
+	// fence. A teardown that rewrote the fence since may have listed the
+	// tenant's entries before this batch's entry existed; and a retry that
+	// read the fence afresh could write into whatever tenant holds the id by
+	// then (a create undone and its id reused), so a refused batch whose
+	// fence moved returns ErrIdentityTenantRetiring instead of retrying
+	// (Codex round 2 on #2075).
+	guards := []kvstore.Guard{{Key: key}}
+	if batch != nil {
 		fence, ferr := readFence(ctx, store, tenantID)
 		if ferr != nil {
-			return ferr
+			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ferr}
+		}
+		if terr := i.refuseIfTombstoned(ctx, tenantID); terr != nil {
+			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: terr}
 		}
 		if i.afterFence != nil {
 			i.afterFence()
 		}
-		if terr := i.refuseIfTombstoned(ctx, tenantID); terr != nil {
-			return terr
-		}
 		guards = append(guards, fence)
-		return nil
 	}
-	claim := func() (bool, error) {
+	claim := func(ctx context.Context) (bool, error) {
 		if batch == nil {
 			return atomicStore.PutIfAbsent(ctx, key, []byte(token))
 		}
@@ -730,45 +771,25 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	}
 
 	// Two attempts, not a loop: a refused claim whose holder has since been
-	// released (a concurrent delete), or whose tenant's fence moved, is
-	// retried once, rather than reported as a conflict with nobody. A second
-	// refusal with no holder is contention, and reporting that is more honest
-	// than spinning.
+	// released (a concurrent delete) is retried once, with the same token
+	// and the same fence, rather than reported as a conflict with nobody. A
+	// second refusal with no holder is contention, and reporting that is
+	// more honest than spinning.
 	for attempt := 0; attempt < 2; attempt++ {
-		if err := prepare(); err != nil {
-			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: err}
-		}
-		applied, perr := claim()
+		applied, perr := claim(ctx)
 		if perr != nil {
-			// The write's outcome is unknown: a store may report an error
-			// after the batch committed (a lost reply, a timeout racing the
-			// apply). Read the claim back rather than assume it failed: a
-			// claim holding this attempt's token is ours. The read-back runs
-			// on a bounded context the caller's cancel cannot stop, since
-			// the error is often that very cancel: a read on the expired
-			// context would fail and strand a committed claim no caller
-			// holds a token for.
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordReadBackTimeout)
-			value, held, herr := i.holder(readCtx, store, key)
-			switch {
-			case herr != nil:
-				cancel()
-				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: errors.Join(perr, herr)}
-			case held && value == token && ctx.Err() != nil:
+			var serr error
+			applied, serr = i.settleClaim(ctx, store, key, token, claim, perr)
+			if serr != nil {
+				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: serr}
+			}
+			if applied && ctx.Err() != nil {
 				// Ours, but the caller is gone and will never receive the
 				// token to release it: take the claim and its entry back.
-				derr := takeBackClaim(readCtx, atomicStore, batch, key, entry, token)
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordReadBackTimeout)
+				derr := takeBackClaim(cleanup, atomicStore, batch, key, entry, token)
 				cancel()
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: errors.Join(ctx.Err(), derr)}
-			case held && value == token:
-				cancel()
-				applied = true
-			case held:
-				cancel()
-				return "", &IdentityClaimConflictError{Kind: kind, ID: id}
-			default:
-				cancel()
-				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
 			}
 		}
 		if applied {
@@ -781,13 +802,89 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		if herr != nil {
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: herr}
 		}
-		if !held {
-			continue
+		if held {
+			return "", &IdentityClaimConflictError{Kind: kind, ID: id}
 		}
-		return "", &IdentityClaimConflictError{Kind: kind, ID: id}
+		if batch != nil {
+			moved, merr := ClaimFenceMoved(ctx, store, guards[1:])
+			if merr != nil {
+				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: merr}
+			}
+			if moved {
+				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityTenantRetiring}
+			}
+		}
 	}
 	return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityClaimContended}
 }
+
+// settleClaim learns the outcome of a claim write whose store reported an
+// error (Codex round 2 on #2075). A store may report an error for a write
+// that committed, or that is still in flight and commits later (a lost
+// reply, a timeout racing the apply), so neither the error nor one absent
+// read-back settles it: the write can land after the read.
+//
+// While the claim reads absent it proposes the SAME write again, same token
+// and same guards, until a proposal is answered. That answer fixes the
+// outcome. Applied: the key holds this token, and the first write, whenever
+// it lands, is refused by its own guard on the key being absent. Refused:
+// the key holds a claim, which is this token's when the first write landed
+// meanwhile and is read back as ours, or the tenant's fence moved, which
+// refuses the first write too, since it carries the same fence. Either way
+// no claim with this token can appear after Record returns without Record
+// having returned the token. A definite refusal (kvstore.ErrNotApplied)
+// wrote nothing and settles at once.
+//
+// The reads and proposals run on a bounded context the caller's cancel
+// cannot stop, since the error is often that very cancel. When the bound
+// runs out with the outcome still unknown, the error is returned with the
+// store's.
+func (i *kvIdentityIndex) settleClaim(ctx context.Context, store kvstore.KVStore, key, token string, claim func(context.Context) (bool, error), perr error) (bool, error) {
+	if errors.Is(perr, kvstore.ErrNotApplied) {
+		return false, perr
+	}
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordReadBackTimeout)
+	defer cancel()
+	last := perr
+	for {
+		value, held, herr := i.holder(settleCtx, store, key)
+		switch {
+		case herr != nil:
+			last = herr
+		case held:
+			return value == token, nil
+		default:
+			if i.afterReadBack != nil {
+				i.afterReadBack()
+			}
+			applied, err := claim(settleCtx)
+			if err == nil {
+				if applied {
+					return true, nil
+				}
+				// Refused: read back once more. A claim holding this token
+				// is the first write, landed since the read above.
+				value, held, herr := i.holder(settleCtx, store, key)
+				if herr != nil {
+					return false, errors.Join(perr, herr)
+				}
+				return held && value == token, nil
+			}
+			// Unanswered, or answered "not applied", which says nothing of
+			// the first write: read it back again.
+			last = err
+		}
+		select {
+		case <-settleCtx.Done():
+			return false, errors.Join(perr, last, settleCtx.Err())
+		case <-time.After(settleRetryInterval):
+		}
+	}
+}
+
+// settleRetryInterval spaces settleClaim's read-backs of a claim whose
+// outcome is still unknown.
+const settleRetryInterval = 10 * time.Millisecond
 
 // recordReadBackTimeout bounds Record's read-back, and take-back, of a claim
 // batch whose outcome the store did not report.
@@ -974,6 +1071,14 @@ func (i *kvIdentityIndex) PrepareClaim(kind IdentityKind, id, tenantID string) (
 	}
 	if err := i.checkEntryTenant(tenantID, true); err != nil {
 		return nil, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: err}
+	}
+	// Record writes no claim for a tenant whose records live in its home
+	// store (HomeLocator.InHome), and PrepareClaim has no context to ask. On
+	// an index that locates homes, a deletable tenant's placement is unknown
+	// here, so its claim is refused rather than prepared as a global claim
+	// and entry Record would never write (Codex round 2 on #2075).
+	if i.home != nil && takesTenantEntry(tenantID) {
+		return nil, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: errPrepareClaimPlacementUnknown}
 	}
 	token, err := newClaimToken(tenantID)
 	if err != nil {
