@@ -541,7 +541,7 @@ func (r *BarrierRegistry) registrationDataRoot(ctx context.Context, tenantID, pa
 		if _, err := svc.GetPool(ctx, pool); err != nil {
 			var missing *volume.PoolNotFoundError
 			if errors.As(err, &missing) {
-				return "", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%v)", ErrPoolNotConfigured, pool, err)
+				return "", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%s)", ErrPoolNotConfigured, pool, err.Error())
 			}
 			return "", err
 		}
