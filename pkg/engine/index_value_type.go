@@ -51,19 +51,6 @@ func IndexCreateTextEncoding(opts protocol.IndexCreateOptions) int {
 	return 0
 }
 
-// IndexTextEncodingChanged reports whether a same-owner re-create must
-// rebuild existing because the command asks for its text entries in another
-// encoding than existing stores them at. Like a value-type change, the
-// rebuild clears the old entries and backfills from the records, so an index
-// is never read in an encoding its entries were not written in. A numeric
-// index has no text entries.
-func IndexTextEncodingChanged(existing index.Index, opts protocol.IndexCreateOptions) bool {
-	if IndexCreateValueType(opts) == index.IndexValueTypeNumeric {
-		return false
-	}
-	return index.TextEncodingOf(existing) != IndexCreateTextEncoding(opts)
-}
-
 // indexDefinition is an index that reports the definition it was built from
 // (index.StoragePebbleIndex).
 type indexDefinition interface {

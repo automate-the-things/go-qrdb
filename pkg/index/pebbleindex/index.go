@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/index/internal/indexkey"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexbatch"
 )
 
 // entityKeyLenSize is the byte length of the uint32 big-endian length suffix
@@ -63,7 +64,68 @@ type Index struct {
 	// (index.EncodeTextValue), in value order; without it a text entry is the
 	// raw value, as an index recorded at text encoding 0 was written.
 	orderText bool
-	closed    atomic.Bool
+	// batch, when set, is the apply batch the index is bound to
+	// (pkg/internal/indexbatch): its reads see the batch and its writes are
+	// staged in it, committing with the batch or not at all.
+	batch  *pebble.Batch
+	closed atomic.Bool
+}
+
+// iterSource is the view an index reads: the store, or the apply batch the
+// index is bound to.
+type iterSource interface {
+	NewIter(o *pebble.IterOptions) (*pebble.Iterator, error)
+}
+
+func init() {
+	indexbatch.Register(func(idx index.Index, b indexbatch.Batch) (index.Index, bool) {
+		p, ok := idx.(*Index)
+		if !ok {
+			return nil, false
+		}
+		pb, ok := b.(*pebble.Batch)
+		if !ok || pb == nil {
+			return nil, false
+		}
+		return p.bound(pb), true
+	})
+}
+
+// bound returns an index with p's definition bound to b.
+func (p *Index) bound(b *pebble.Batch) *Index {
+	return &Index{
+		db:              p.db,
+		name:            p.name,
+		unique:          p.unique,
+		valueType:       p.valueType,
+		caseInsensitive: p.caseInsensitive,
+		orderText:       p.orderText,
+		batch:           b,
+	}
+}
+
+// view returns what the index reads: its bound batch, else the store.
+func (p *Index) view() iterSource {
+	if p.batch != nil {
+		return p.batch
+	}
+	return p.db
+}
+
+// set writes key, staged in the bound batch when there is one.
+func (p *Index) set(key []byte) error {
+	if p.batch != nil {
+		return p.batch.Set(key, nil, nil)
+	}
+	return p.db.Set(key, nil, pebble.Sync)
+}
+
+// remove deletes key, staged in the bound batch when there is one.
+func (p *Index) remove(key []byte) error {
+	if p.batch != nil {
+		return p.batch.Delete(key, nil)
+	}
+	return p.db.Delete(key, pebble.Sync)
 }
 
 // New creates a new PebbleDB-backed index with the given name. The caller
@@ -245,7 +307,7 @@ func (p *Index) Put(entityKey []byte, fieldValue []byte) error {
 	}
 
 	key := p.buildKey(encoded, entityKey)
-	return p.db.Set(key, nil, pebble.Sync)
+	return p.set(key)
 }
 
 // Get retrieves all entity keys associated with the given field value.
@@ -290,7 +352,7 @@ func (p *Index) Delete(entityKey []byte, fieldValue []byte) error {
 	}
 
 	key := p.buildKey(encoded, entityKey)
-	return p.db.Delete(key, pebble.Sync)
+	return p.remove(key)
 }
 
 // Scan retrieves all index entries with field values in the half-open
@@ -328,7 +390,7 @@ func (p *Index) Scan(start, end []byte) (map[string][][]byte, error) {
 		upper = indexkey.Successor(p.buildIndexPrefix())
 	}
 
-	iter, err := p.db.NewIter(&pebble.IterOptions{
+	iter, err := p.view().NewIter(&pebble.IterOptions{
 		LowerBound: lower,
 		UpperBound: upper,
 	})
@@ -363,7 +425,7 @@ func (p *Index) GetAll() ([][]byte, error) {
 	prefix := p.buildIndexPrefix()
 	upper := indexkey.Successor(prefix)
 
-	iter, err := p.db.NewIter(&pebble.IterOptions{
+	iter, err := p.view().NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: upper,
 	})
@@ -408,7 +470,7 @@ func (p *Index) Clear() error {
 	prefix := p.buildIndexPrefix()
 	upper := indexkey.Successor(prefix)
 
-	iter, err := p.db.NewIter(&pebble.IterOptions{
+	iter, err := p.view().NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: upper,
 	})
@@ -417,20 +479,34 @@ func (p *Index) Clear() error {
 	}
 	defer func() { _ = iter.Close() }()
 
-	batch := p.db.NewBatch()
-	defer func() { _ = batch.Close() }()
-
+	var keys [][]byte
 	for iter.First(); iter.Valid(); iter.Next() {
 		k := make([]byte, len(iter.Key()))
 		copy(k, iter.Key())
-		if err := batch.Delete(k, pebble.Sync); err != nil {
-			return err
-		}
+		keys = append(keys, k)
 	}
 	if err := iter.Error(); err != nil {
 		return err
 	}
 
+	// An index bound to an apply batch stages the deletions in it, so they
+	// commit with the batch or not at all.
+	if p.batch != nil {
+		for _, k := range keys {
+			if err := p.batch.Delete(k, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	batch := p.db.NewBatch()
+	defer func() { _ = batch.Close() }()
+	for _, k := range keys {
+		if err := batch.Delete(k, pebble.Sync); err != nil {
+			return err
+		}
+	}
 	return batch.Commit(pebble.Sync)
 }
 
@@ -448,7 +524,7 @@ func (p *Index) getEntityKeys(fieldValue []byte) ([][]byte, error) {
 	prefix := p.buildValuePrefix(fieldValue)
 	upper := indexkey.Successor(prefix)
 
-	iter, err := p.db.NewIter(&pebble.IterOptions{
+	iter, err := p.view().NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: upper,
 	})

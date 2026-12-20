@@ -32,11 +32,13 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 )
 
 // registerModules projects each registered capability module's gRPC
@@ -122,7 +124,7 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 	var skipped []string
 	for _, sd := range desc.Streams {
 		fullMethod := "/" + desc.ServiceName + "/" + sd.StreamName
-		if sd.ClientStreams || !sd.ServerStreams {
+		if !ProjectsStream(sd) {
 			skipped = append(skipped, fullMethod)
 			continue
 		}
@@ -137,7 +139,7 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 		}
 		r.checkFrameKey(fullMethod)
 		h := r.s.projectGRPCServerStream(fullMethod, impl, sd)
-		perm, _ := authmw.LookupGRPCFromDescriptor(fullMethod)
+		perm := descriptorPermission(fullMethod)
 		_, soGated := authmw.SOPermissions[perm]
 		// The same public carve-out, SO exception and SO PIN carrier as a
 		// unary method below: the stream path runs the same SO gate.
@@ -173,7 +175,7 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 		}
 		r.checkFrameKey(fullMethod)
 		h := projectGRPCMethod(fullMethod, impl, md)
-		perm, _ := authmw.LookupGRPCFromDescriptor(fullMethod)
+		perm := descriptorPermission(fullMethod)
 		_, soGated := authmw.SOPermissions[perm]
 		// A method the module declares public is served without
 		// authentication, read from the same GRPCPublicMethodLister the gRPC
@@ -196,6 +198,15 @@ func (r *moduleGRPCRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 		}
 		r.s.handle(fullMethod, perm, h)
 	}
+}
+
+// ProjectsStream reports whether QUIC serves the module stream sd: a
+// server-streaming method (ServerStreams and not ClientStreams) is projected
+// onto the request's stream; a client-streaming or bidirectional one is not,
+// and stays unreachable over QUIC. The node's start-time check of method
+// rate-limit rules reads the same answer (#2612).
+func ProjectsStream(sd grpc.StreamDesc) bool {
+	return sd.ServerStreams && !sd.ClientStreams
 }
 
 // checkFrameKey fails construction when a derived method's frame key, its
@@ -237,6 +248,17 @@ func (r *moduleGRPCRegistrar) registerSOPINCarrier(fullMethod string, perm permi
 // the same registry the (qrdb.v1.permission) option is read from. Nil means
 // the method is not registered there.
 func requestDescriptor(fullMethod string) protoreflect.MessageDescriptor {
+	md := methodDescriptor(fullMethod)
+	if md == nil {
+		return nil
+	}
+	return md.Input()
+}
+
+// methodDescriptor resolves the method descriptor of a full gRPC method name
+// through the global proto registry as it stands now. Nil means the method
+// is not registered there.
+func methodDescriptor(fullMethod string) protoreflect.MethodDescriptor {
 	name := strings.ReplaceAll(strings.TrimPrefix(fullMethod, "/"), "/", ".")
 	desc, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(name))
 	if err != nil {
@@ -246,7 +268,29 @@ func requestDescriptor(fullMethod string) protoreflect.MessageDescriptor {
 	if !ok {
 		return nil
 	}
-	return md.Input()
+	return md
+}
+
+// descriptorPermission reads a derived method's (qrdb.v1.permission) option
+// from its descriptor as the proto registry holds it at construction, empty
+// when the method or the option is absent. It does not go through
+// authmw.LookupGRPCFromDescriptor: that cache keeps a miss for the life of
+// the process, so a lookup made before a module registered its protobuf
+// file would hide the option from the QUIC registrar after the descriptor
+// exists, and an SO-gated method could be admitted public with no SO gate
+// (#2528). The proto option alone governs admission (docs/SPEC.md,
+// module-single-descriptor).
+func descriptorPermission(fullMethod string) permission.Permission {
+	md := methodDescriptor(fullMethod)
+	if md == nil {
+		return ""
+	}
+	opts, ok := md.Options().(*descriptorpb.MethodOptions)
+	if !ok || opts == nil || !proto.HasExtension(opts, qrdbv1.E_Permission) {
+		return ""
+	}
+	value, _ := proto.GetExtension(opts, qrdbv1.E_Permission).(string)
+	return permission.Permission(value)
 }
 
 // declaredPublic reports whether the registering module declares fullMethod
