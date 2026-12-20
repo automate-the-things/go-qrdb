@@ -305,10 +305,17 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   it rebuilt under the definition the name held before the `Update` first
   changed it; when that index cannot be opened again, every later `Update` is
   refused until the store is reopened and restores its indexes from committed
-  storage. The index
-  service sets `UniqueStrict`, with `KeyOrderRecord`, only once the cluster
-  feature `index-unique-strict` (`featuregate.IndexUniqueStrict`) is enabled
-  for the group. Both forms share
+  storage. A failed `Update` that revoked a lease restores the lessor from
+  committed storage too, so a retry on the same open store finds the lease and
+  deletes its keys. An unscoped strict create reads the whole keyspace, the
+  record stored under the zero-length key and keys that begin with 0xFF
+  included. The index
+  service sets `UniqueStrict`, with `KeyOrderRecord`, on every text create
+  once the cluster feature `index-unique-strict`
+  (`featuregate.IndexUniqueStrict`) is enabled for the group, unique or not,
+  since only the apply handler knows the definition a re-create keeps; a
+  create whose applied definition is not unique drops the flag and applies as
+  one without it. Both forms share
   these rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
