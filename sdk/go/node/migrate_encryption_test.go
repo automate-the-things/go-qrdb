@@ -696,7 +696,7 @@ func newFaultNode(t *testing.T, opts faultOptions) *stagedFaultNode {
 	// fails: the same seal store, the same barrier config.
 	fb := &failStagedDeleteBackend{
 		StorageBackend: seal.NewStorageAdapter(n.sealStore),
-		prefix:         sealretire.StagedRecords().StagingPrefix,
+		prefix:         sealretire.StagingPrefix,
 		fail:           opts.failStagedDelete,
 		failJournalGet: opts.failJournalGet,
 	}
