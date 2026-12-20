@@ -118,6 +118,7 @@ func TestRecoverInterruptedMigration_CommittedSkipsReplacementAtConsumedStaging(
 				StoreDirs:      []string{dir},
 				Stores:         map[string]bool{dir: true},
 				Staging:        map[string]string{dir: identityTestID},
+				Swapped:        map[string]bool{dir: true},
 			})
 
 			if err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil); err != nil {
@@ -285,20 +286,35 @@ func TestRecoverInterruptedMigration_LegacyRetryRecordsOnlyOutstanding(t *testin
 	if len(jj.Stores) != 1 {
 		t.Fatalf("retry records %v, want exactly %s", jj.Stores, dirB)
 	}
-	if _, ok := jj.Stores[dirB]; !ok {
-		t.Fatalf("retry records %v, want exactly %s", jj.Stores, dirB)
+	idB := jj.Staging[dirB]
+	if _, ok := jj.Stores[dirB]; !ok || idB == "" {
+		t.Fatalf("retry records %v / %v, want exactly %s with a staging identity", jj.Stores, jj.Staging, dirB)
+	}
+	// The remaining tree now lives under that identity, not at the fixed
+	// sibling path.
+	moved := filepath.Join(stagingRoot(dirB, idB), stagingStoreName, "sub")
+	t.Cleanup(func() { _ = os.Chmod(moved, 0o700) })
+	wantIdentityFile(t, filepath.Join(moved, "partial"), "b")
+	if _, err := os.Lstat(dirB + keyedSuffix); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the outstanding tree must leave the fixed sibling path, lstat err = %v", err)
 	}
 
+	// An operator places new directories at both fixed sibling paths before
+	// the retry: neither is this migration's, and both survive it.
 	writeIdentityFile(t, filepath.Join(dirA+keyedSuffix, "operator-file"), "keep me")
-	if err := os.Chmod(locked, 0o700); err != nil {
+	writeIdentityFile(t, filepath.Join(dirB+keyedSuffix, "operator-file"), "keep me too")
+	if err := os.Chmod(moved, 0o700); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
 	if err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	wantIdentityFile(t, filepath.Join(dirA+keyedSuffix, "operator-file"), "keep me")
-	if _, err := os.Stat(dirB + keyedSuffix); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("outstanding sibling must be removed by the retry, stat err = %v", err)
+	wantIdentityFile(t, filepath.Join(dirB+keyedSuffix, "operator-file"), "keep me too")
+	for _, gone := range []string{stagingRoot(dirB, idB), stagingIsolated(dirB, idB)} {
+		if _, err := os.Lstat(gone); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("outstanding tree %s must be removed by the retry, lstat err = %v", gone, err)
+		}
 	}
 	wantIdentityFile(t, filepath.Join(dirA, "live"), "a")
 	wantIdentityFile(t, filepath.Join(dirB, "live"), "b")
@@ -324,14 +340,21 @@ func (l *durabilityLog) index(event string, from int) int {
 	return -1
 }
 
-// wantDurableRemoval asserts root was removed, then its parent synced, then
-// (when retired is not empty) that event followed.
+// wantDurableRemoval asserts root was isolated and its copy removed, then
+// its parent synced with root and the isolated path both gone, then (when
+// retired is not empty) that event followed.
 func (l *durabilityLog) wantDurableRemoval(t *testing.T, root, retired string) {
 	t.Helper()
-	removed := l.index("removed:"+root, 0)
+	isolated := root + ".removing"
+	removed := l.index("removed:"+filepath.Join(isolated, stagingStoreName), 0)
 	synced := l.index("synced:"+filepath.Dir(root), removed+1)
 	if removed < 0 || synced < 0 {
-		t.Fatalf("events %v: want %s removed through fsync.RemoveAll and its parent synced", l.events, root)
+		t.Fatalf("events %v: want %s isolated, its copy removed through fsync.RemoveAll and its parent synced", l.events, root)
+	}
+	for _, p := range []string{root, isolated} {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s must be removed, lstat err = %v", p, err)
+		}
 	}
 	if retired != "" {
 		if at := l.index(retired, 0); at < synced {

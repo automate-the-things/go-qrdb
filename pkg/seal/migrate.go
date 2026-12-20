@@ -215,6 +215,13 @@ type MigrationJournal struct {
 	// migration's before it swaps or removes it. A store in Stores without
 	// an entry here names the fixed <dir>.keyed sibling of an older journal.
 	Staging map[string]string `json:"staging,omitempty"`
+	// Swapped records each store whose verified staging copy (named by
+	// Staging) has been moved into its live directory. It is written after
+	// the swap and BEFORE the emptied staging directory is removed, so it is
+	// the durable evidence a roll-forward needs to accept an absent staging
+	// directory as a completed swap: without it, a staging directory that is
+	// absent or not this migration's refuses the roll-forward.
+	Swapped map[string]bool `json:"swapped,omitempty"`
 	// StoreDirs lists the absolute store directories this migration stages
 	// with keyed siblings and swaps at commit. Recording them makes crash
 	// recovery scope-agnostic — a recoverer can roll the directory swaps

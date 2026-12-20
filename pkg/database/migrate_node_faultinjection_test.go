@@ -198,6 +198,15 @@ func TestNodeStoreMigration_BeginMigrationFault(t *testing.T) {
 // defer is registered. No staging copy exists yet.
 func TestNodeStoreMigration_CheckpointPendingFault(t *testing.T) {
 	fm := newFaultMigration(t, &faultJournal{failCheckAt: seal.PhasePending, failCheckErr: errInjected})
+	// A <dir>.premigrate this migration never made, with contents distinct
+	// from the live store's.
+	live := fm.dirs[0]
+	backupMarker := filepath.Join(live+backupSuffix, "stale-backup")
+	writeIdentityFile(t, backupMarker, "not the live store")
+	liveBefore, lerr := os.ReadDir(live)
+	if lerr != nil || len(liveBefore) == 0 {
+		t.Fatalf("live store entries = %v, %v; want the seeded store", liveBefore, lerr)
+	}
 	err := fm.run(t)
 	if !errors.Is(err, errInjected) {
 		t.Fatalf("Run err = %v, want %v", err, errInjected)
@@ -207,6 +216,31 @@ func TestNodeStoreMigration_CheckpointPendingFault(t *testing.T) {
 	}
 	if got := fm.persistedStrategy(); got != seal.StrategyNone {
 		t.Fatalf("source strategy = %q, want none", got)
+	}
+
+	// A crash instead of Run's failure path leaves BeginMigration's first
+	// write from an older binary: a PhasePending journal without staging
+	// ownership. Boot recovery must keep the live store and leave the backup
+	// it never made.
+	ctx := context.Background()
+	putIdentityJournal(t, fm.backend, &seal.MigrationJournal{
+		Phase:          seal.PhasePending,
+		TargetStrategy: seal.StrategyPassphrase,
+		StoreDirs:      fm.dirs,
+	})
+	if rerr := RecoverInterruptedMigration(ctx, fm.backend, fm.rootKeyPath, fm.dirs); rerr != nil {
+		t.Fatalf("recover: %v", rerr)
+	}
+	wantIdentityFile(t, backupMarker, "not the live store")
+	if _, serr := os.Stat(filepath.Join(live, "stale-backup")); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("the backup must not replace the live store, stat err = %v", serr)
+	}
+	liveAfter, lerr := os.ReadDir(live)
+	if lerr != nil || len(liveAfter) != len(liveBefore) {
+		t.Fatalf("live store entries after recovery = %v, %v; want the %d entries it held", liveAfter, lerr, len(liveBefore))
+	}
+	if j, _ := seal.LoadMigrationJournalFrom(ctx, fm.backend, fm.rootKeyPath); j != nil {
+		t.Fatal("journal must be cleared after recovery")
 	}
 }
 

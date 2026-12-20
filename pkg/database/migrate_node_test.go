@@ -999,11 +999,23 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 	_ = initNoneBarrierBackend(t, backend, "root-key")
 	dirA := filepath.Join(t.TempDir(), "pebble")
 	dirB := filepath.Join(t.TempDir(), "vector")
-	locked := filepath.Join(dirA+keyedSuffix, "sub")
-	for _, d := range []string{dirA, dirB, locked, dirB + keyedSuffix} {
+	const idA, idB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, d := range []string{dirA, dirB} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
+	}
+	for _, c := range []struct{ dir, id string }{{dirA, idA}, {dirB, idB}} {
+		if err := claimStaging(c.dir, c.id); err != nil {
+			t.Fatalf("claim %s: %v", c.dir, err)
+		}
+	}
+	// The copy is held unremovable; the removal isolates its staging
+	// directory first, so after the failure it sits at the isolated path.
+	locked := filepath.Join(stagingRoot(dirA, idA), stagingStoreName, "sub")
+	held := filepath.Join(stagingIsolated(dirA, idA), stagingStoreName, "sub")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", locked, err)
 	}
 	if err := os.WriteFile(filepath.Join(locked, "f"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("seed staging copy: %v", err)
@@ -1011,7 +1023,10 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 	if err := os.Chmod(locked, 0o500); err != nil {
 		t.Fatalf("lock staging copy: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	t.Cleanup(func() {
+		_ = os.Chmod(locked, 0o700)
+		_ = os.Chmod(held, 0o700)
+	})
 
 	j := &seal.MigrationJournal{
 		Phase:          seal.PhaseCopying,
@@ -1019,6 +1034,7 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 		StagingOwned:   true,
 		StoreDirs:      []string{dirA, dirB},
 		Stores:         map[string]bool{dirA: false, dirB: false},
+		Staging:        map[string]string{dirA: idA, dirB: idB},
 	}
 	jblob, err := json.Marshal(j)
 	if err != nil {
@@ -1037,17 +1053,20 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 	if lerr != nil || kept == nil {
 		t.Fatalf("journal after the failed removal = %v, %v; want it kept", kept, lerr)
 	}
-	if _, ok := kept.Stores[dirA]; !ok || len(kept.Stores) != 1 {
-		t.Fatalf("kept journal Stores = %v, want only %s", kept.Stores, dirA)
+	if _, ok := kept.Stores[dirA]; !ok || len(kept.Stores) != 1 || kept.Staging[dirA] != idA {
+		t.Fatalf("kept journal Stores = %v Staging = %v, want only %s with its identity", kept.Stores, kept.Staging, dirA)
+	}
+	if _, serr := os.Stat(stagingRoot(dirB, idB)); !os.IsNotExist(serr) {
+		t.Fatalf("removable staging copy of %s must be removed, stat err = %v", dirB, serr)
 	}
 
 	// The operator repairs the permissions and places a directory at the
 	// removed copy's path; the next boot removes the outstanding copy only.
-	if err := os.Chmod(locked, 0o700); err != nil {
+	if err := os.Chmod(held, 0o700); err != nil {
 		t.Fatalf("unlock staging copy: %v", err)
 	}
-	marker := filepath.Join(dirB+keyedSuffix, "operator-file")
-	if err := os.MkdirAll(dirB+keyedSuffix, 0o700); err != nil {
+	marker := filepath.Join(stagingRoot(dirB, idB), "operator-file")
+	if err := os.MkdirAll(stagingRoot(dirB, idB), 0o700); err != nil {
 		t.Fatalf("mkdir replacement: %v", err)
 	}
 	if err := os.WriteFile(marker, []byte("keep me"), 0o600); err != nil {
@@ -1056,8 +1075,10 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 	if err := RecoverInterruptedMigration(ctx, backend, "root-key", nil); err != nil {
 		t.Fatalf("retry recover: %v", err)
 	}
-	if _, serr := os.Stat(dirA + keyedSuffix); !os.IsNotExist(serr) {
-		t.Fatalf("outstanding staging copy of %s must be removed on retry, stat err = %v", dirA, serr)
+	for _, gone := range []string{stagingRoot(dirA, idA), stagingIsolated(dirA, idA)} {
+		if _, serr := os.Stat(gone); !os.IsNotExist(serr) {
+			t.Fatalf("outstanding staging copy %s must be removed on retry, stat err = %v", gone, serr)
+		}
 	}
 	if got, rerr := os.ReadFile(marker); rerr != nil || string(got) != "keep me" {
 		t.Fatalf("replacement content = %q, %v; want it untouched", got, rerr)
