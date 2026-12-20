@@ -488,6 +488,8 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 		Mode:         cfg.Mode,
 		StorageCodec: cfg.StorageCodec,
 		DedicatedWAL: cfg.DedicatedWAL,
+		Replicas:     cfg.Replicas,
+		SQL:          cfg.SQL,
 		Leases:       leases,
 	}, pairs)
 }
@@ -804,6 +806,8 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		Mode:         cfg.Mode,
 		StorageCodec: cfg.StorageCodec,
 		DedicatedWAL: cfg.DedicatedWAL,
+		Replicas:     cfg.Replicas,
+		SQL:          cfg.SQL,
 	}
 	if cfg.DedicatedWAL {
 		info, err := s.tenants.GetTenant(ctx, tenantID)
@@ -1072,6 +1076,11 @@ type tenantDatabaseSnapshotConfig struct {
 	// DedicatedWAL keeps the database's Raft log in a WAL under the
 	// tenant's own key; an import refuses a destination that cannot.
 	DedicatedWAL bool `json:"dedicated_wal,omitempty"`
+	// Replicas and SQL are the database's replication factor and SQL
+	// settings; the destination's create validates both before the
+	// imported tenant is activated.
+	Replicas int                 `json:"replicas,omitempty"`
+	SQL      *database.SQLConfig `json:"sql,omitempty"`
 	// ImplicitDefault marks the tenant's default database, which has no
 	// catalog record: an import writes its keys without creating it.
 	ImplicitDefault bool `json:"implicit_default,omitempty"`

@@ -293,3 +293,37 @@ func TestExportTenant_RefusesABundleOverTheCap(t *testing.T) {
 		t.Fatalf("%d transfer(s) registered, want none", n)
 	}
 }
+
+// TestTenantTransferStore_SnapshotCarriesReplicasAndSQLSettings: a restored
+// database keeps the source's replication factor and SQL settings; an
+// import that dropped them would serve the tenant's database with
+// different durability and transaction semantics than it was exported with.
+func TestTenantTransferStore_SnapshotCarriesReplicasAndSQLSettings(t *testing.T) {
+	ctx := context.Background()
+	srcMgr := newTransferManager(t)
+	if _, err := srcMgr.Create(database.DatabaseConfig{
+		TenantID: "acme", Name: "orders", Backend: database.BackendMemory, Replicas: 3,
+		SQL: &database.SQLConfig{Concurrency: database.ConcurrencyPessimistic},
+	}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	src := NewTenantTransferStore(srcMgr, tenants, withBackendViews(srcMgr))
+	snap, err := src.SnapshotTenantDatabase(ctx, "acme", "orders")
+	if err != nil {
+		t.Fatalf("SnapshotTenantDatabase: %v", err)
+	}
+	dstMgr := newTransferManager(t)
+	dst := NewTenantTransferStore(dstMgr, tenants, withBackendViews(dstMgr))
+	if err := dst.RestoreTenantDatabase(ctx, "acme", "orders", snap); err != nil {
+		t.Fatalf("RestoreTenantDatabase: %v", err)
+	}
+	db, err := dstMgr.GetOwned("orders", "acme")
+	if err != nil {
+		t.Fatalf("restored database: %v", err)
+	}
+	got := db.Config()
+	if got.Replicas != 3 || got.SQL == nil || got.SQL.Concurrency != database.ConcurrencyPessimistic {
+		t.Fatalf("restored config Replicas=%d SQL=%+v, want 3 and pessimistic", got.Replicas, got.SQL)
+	}
+}
