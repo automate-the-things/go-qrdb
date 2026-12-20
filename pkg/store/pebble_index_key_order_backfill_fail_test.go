@@ -248,6 +248,56 @@ func TestPebbleStateMachine_FailedIndexRestoreRefusesLaterUpdates(t *testing.T) 
 	}
 }
 
+// TestPebbleStateMachine_FailedIndexRestoreClearedByReopenSameInstance proves
+// the refusal a failed index restore sets ends when the same instance is
+// closed and opened again: Open restores the index set from the catalog, so
+// the next Update applies, as it does on a fresh instance over the same
+// directory.
+func TestPebbleStateMachine_FailedIndexRestoreClearedByReopenSameInstance(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	s := NewPebbleStateMachine(nil)
+	if _, err := s.Open(context.Background(), dir, nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close(context.Background()) }()
+	legacy := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
+	upgrade := keyOrderCreate(11, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})
+
+	applyExtEntries(t, s, append(keyOrderPuts(t, 1), legacy))
+	wantAnswers := storeAnswers(t, s)
+
+	putFailed := errors.New("put failed")
+	openFailed := errors.New("open failed")
+	origPut, origOpen := backfillPutHook, restorePriorIndexOpen
+	backfillPutHook = func([]byte) error { return putFailed }
+	restorePriorIndexOpen = func(*pebble.DB, string, index.IndexConfig) (*pebbleindex.Index, error) {
+		return nil, openFailed
+	}
+	err := s.Update(context.Background(), []sm.Entry{upgrade}, make([]sm.Result, 1))
+	backfillPutHook, restorePriorIndexOpen = origPut, origOpen
+	if !errors.Is(err, openFailed) {
+		t.Fatalf("Update with a failed backfill and restore: err = %v, want %v", err, openFailed)
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if _, err := s.Open(context.Background(), dir, nil); err != nil {
+		t.Fatalf("Open again: %v", err)
+	}
+	if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
+		t.Fatalf("index after the reopen = %v, want the answers before the failed Update %v", got, wantAnswers)
+	}
+	if err := s.Update(context.Background(), []sm.Entry{upgrade}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("upgrade replayed after reopening the same instance: %v", err)
+	}
+	healthy := openExtendedStore(t)
+	applyExtEntries(t, healthy, append(keyOrderPuts(t, 1), legacy, upgrade))
+	if got, want := storeAnswers(t, s), storeAnswers(t, healthy); !sameKeyOrderAnswers(got, want) {
+		t.Fatalf("answers after the replay = %v, want the healthy replica's %v", got, want)
+	}
+}
+
 // TestPebbleStateMachine_FailedRebuildAfterDropRestoresPreDropIndex proves
 // a failed Update that drops an index and then rebuilds it under the same
 // name serves again the index the name served before the drop -- the state

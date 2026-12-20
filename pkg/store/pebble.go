@@ -654,6 +654,10 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 		s.reader = nil
 		return 0, &OpenError{Dir: initialDir, Err: err}
 	}
+	// The index set is now the one committed storage defines, which is what
+	// a failed restore refused Updates until (unbindIndexes): a reopen of the
+	// same instance serves Updates again, as a fresh instance would.
+	s.indexRestoreErr = nil
 
 	return lastApplied, nil
 }
