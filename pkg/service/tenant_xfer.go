@@ -521,6 +521,27 @@ type tenantDatabaseLogViews interface {
 	LogService(tenantID, db string) (LogService, error)
 }
 
+// tenantLogInventory lists a tenant's logs on the node's behalf, without
+// confining the caller to its own tenant as ListLogs does: an export run by
+// the system-tenant backup operator reads the exported tenant's logs. The
+// node's log service implements it.
+type tenantLogInventory interface {
+	tenantLogs(ctx context.Context, tenantID, database string) ([]vlog.LogID, error)
+}
+
+// probeTenantLogs lists tenantID's logs in database through the node's
+// inventory when logs offers one, else through ListLogs.
+func probeTenantLogs(ctx context.Context, logs LogService, tenantID, database string) ([]vlog.LogID, error) {
+	if inv, ok := logs.(tenantLogInventory); ok {
+		return inv.tenantLogs(ctx, tenantID, database)
+	}
+	resp, err := logs.ListLogs(ctx, &ListLogsRequest{TenantID: tenantID, Database: database})
+	if err != nil || resp == nil {
+		return nil, err
+	}
+	return resp.Logs, nil
+}
+
 // refuseEngineContent refuses the export of a database that holds
 // content outside the "<tenant>/<db>/" namespace a snapshot reads
 // (engineContent): a bundle of it would silently lose that content.
@@ -594,12 +615,12 @@ func engineContent(ctx context.Context, views TenantDatabaseViews, tenantID, nam
 		case err != nil && !engineNotServed(err):
 			return "", err
 		case err == nil && logs != nil:
-			resp, err := logs.ListLogs(tctx, &ListLogsRequest{TenantID: tenantID, Database: name})
+			ids, err := probeTenantLogs(tctx, logs, tenantID, name)
 			if err != nil && !engineNotServed(err) {
 				return "", err
 			}
-			if err == nil && resp != nil {
-				for _, id := range resp.Logs {
+			if err == nil {
+				for _, id := range ids {
 					if id.Database != vlog.AuditDatabase || id.Log != vlog.AuditLog {
 						return "verifiable logs", nil
 					}
