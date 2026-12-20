@@ -2464,8 +2464,10 @@ func DecodeTenantBundle(data []byte) (*TenantBundle, error) {
 	if uint64(count) > uint64(len(r.data))/8 {
 		return nil, &TenantBundleMalformedError{Reason: "database count exceeds the bundle"}
 	}
-	seen := make(map[string]struct{}, count)
-	b.Databases = make([]tenantBundleEntry, 0, count)
+	// Nothing is sized from the count: it is unverified, and an entry costs
+	// far more in memory than its eight framing bytes. The table grows with
+	// the entries actually read.
+	seen := make(map[string]struct{})
 	for i := uint32(0); i < count; i++ {
 		name := string(r.field("database name"))
 		stored := r.field("database " + name)
