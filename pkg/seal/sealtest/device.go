@@ -20,8 +20,11 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-enclave"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -121,6 +124,43 @@ func (d *DeviceStrategy) UnsealRootKey(ctx context.Context, sealed *seal.SealedR
 	return rootKey, nil
 }
 
+// errNilRootKey refuses a protected seal handed no enclave.
+var errNilRootKey = errors.New("sealtest device: nil root key enclave")
+
+// SealRootKeyProtected implements seal.ProtectedSealingStrategy: SealRootKey
+// over a view of the enclave, counted as one wrap.
+func (d *DeviceStrategy) SealRootKeyProtected(ctx context.Context, rootKey enclave.ByteAccess, creds seal.Credentials) (*seal.SealedRootKey, error) {
+	if rootKey == nil {
+		return nil, errNilRootKey
+	}
+	var sealed *seal.SealedRootKey
+	err := rootKey.WithBytes(func(view []byte) error {
+		var err error
+		sealed, err = d.SealRootKey(ctx, view, creds)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sealed, nil
+}
+
+// UnsealRootKeyProtected implements seal.ProtectedSealingStrategy:
+// UnsealRootKey, counted as one unwrap, with the key moved into a new enclave
+// (the allocator wipes the plain copy). The caller owns the enclave.
+func (d *DeviceStrategy) UnsealRootKeyProtected(ctx context.Context, sealed *seal.SealedRootKey, creds seal.Credentials) (enclave.ByteAccess, error) {
+	rootKey, err := d.UnsealRootKey(ctx, sealed, creds)
+	if err != nil {
+		return nil, err
+	}
+	alloc, err := enclave.ProcessAllocator()
+	if err != nil {
+		secure.Wipe(rootKey)
+		return nil, err
+	}
+	return alloc.New(rootKey)
+}
+
 // InjectFault makes every later UnsealRootKey fail with err, as a device that
 // is unplugged or refuses service does; nil clears the fault.
 func (d *DeviceStrategy) InjectFault(err error) {
@@ -153,4 +193,4 @@ func devicePIN(ctx context.Context, creds seal.Credentials) ([]byte, error) {
 	return pin, nil
 }
 
-var _ seal.SealingStrategy = (*DeviceStrategy)(nil)
+var _ seal.ProtectedSealingStrategy = (*DeviceStrategy)(nil)

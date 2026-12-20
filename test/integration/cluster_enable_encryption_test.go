@@ -357,8 +357,9 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	// A tenant's barrier is migrated under tenant_barrier:enable_encryption
 	// for THAT tenant (go-qrdb#791): the system root, outside the tenant, is
 	// refused before anything else is decided.
-	if b, s := iraftAPIPost(t, sysClient,
+	if b, s := postRetryingRetryable(t, sysClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/enable-encryption", leaderPort),
+		retryableCreateWindow,
 		map[string]interface{}{"tenant_id": tenantID, "strategy": "passphrase", "passphrase": []byte(tenantPass)},
 	); s != http.StatusForbidden {
 		t.Fatalf("system-root tenant enable-encryption: status %d, want 403; body: %s", s, b)
@@ -399,14 +400,16 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	// tenant's barrier is migrated under tenant_barrier:enable_encryption for
 	// THAT tenant (go-qrdb#791): the system root, outside the tenant, is
 	// refused, and the tenant's own identity holding the permission migrates.
-	if b, s := iraftAPIPost(t, sysClient,
+	if b, s := postRetryingRetryable(t, sysClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/enable-encryption", leaderPort),
+		retryableCreateWindow,
 		map[string]interface{}{"tenant_id": migTenantID, "strategy": "passphrase", "passphrase": []byte(tenantPass)},
 	); s != http.StatusForbidden {
 		t.Fatalf("system-root tenant enable-encryption: status %d, want 403; body: %s", s, b)
 	}
-	if b, s := iraftAPIPost(t, migTenantClient,
+	if b, s := postRetryingRetryable(t, migTenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/enable-encryption", leaderPort),
+		retryableCreateWindow,
 		map[string]interface{}{"tenant_id": migTenantID, "strategy": "passphrase", "passphrase": []byte(tenantPass)},
 	); s != http.StatusOK && s != http.StatusAccepted {
 		t.Fatalf("tenant enable-encryption: status %d, body: %s", s, b)
@@ -426,7 +429,18 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 			return ok && strategy == "passphrase" && !sealed
 		},
 		untouched: func(i int) error {
-			if strategy, _, ok := tenantBarrierStatusJSON(t, migTenantClient, adminPorts[i], migTenantID); !ok || strategy != "none" {
+			// The status read is polled: while another replica recycles
+			// its shard, a node answers 503 for a moment (the tenant's
+			// home store or IAM shard is between owners), which says
+			// nothing about this node's barrier (go-qrdb#2416). Only an
+			// answer is judged, and it must be none.
+			var strategy string
+			var ok bool
+			pollUntil(30*time.Second, 250*time.Millisecond, func() bool {
+				strategy, _, ok = tenantBarrierStatusJSON(t, migTenantClient, adminPorts[i], migTenantID)
+				return ok
+			})
+			if !ok || strategy != "none" {
 				return fmt.Errorf("tenant barrier strategy %q (ok=%v), want none", strategy, ok)
 			}
 			return nil
@@ -452,10 +466,15 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	// Cluster sealing (docs/barrier-seal): the tenant's own admin seals its
 	// barrier through ONE node, a follower, and the seal reaches every
 	// replica. Each replica is then unsealed with the tenant's passphrase on
-	// that replica; the first unseal clears the cluster record.
+	// that replica; the first unseal clears the cluster record. The seal and
+	// each unseal retry the server's typed retry (503/504): a replica answers
+	// it for a moment while the tenant's IAM shard is closed and reopened
+	// around the seal, and a one-shot request made the test flaky
+	// (go-qrdb#2416).
 	sealIdx := (adminPortIndex(t, adminPorts, newLeaderPort) + 1) % 3
-	if b, s := iraftAPIPost(t, tenantClient,
+	if b, s := postRetryingRetryable(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/tenants/%s/barrier/seal", adminPorts[sealIdx], tenantID),
+		retryableCreateWindow,
 		map[string]interface{}{},
 	); s != http.StatusOK && s != http.StatusNoContent {
 		t.Fatalf("tenant barrier seal via node %d: status %d, body: %s", sealIdx+1, s, b)
@@ -473,8 +492,9 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	}
 	t.Logf("tenant seal through node %d reached every replica", sealIdx+1)
 	for i := range 3 {
-		if b, s := iraftAPIPost(t, tenantClient,
+		if b, s := postRetryingRetryable(t, tenantClient,
 			fmt.Sprintf("https://127.0.0.1:%d/v1/tenants/%s/barrier/unseal", adminPorts[i], tenantID),
+			retryableCreateWindow,
 			map[string]interface{}{"key": []byte(tenantPass)},
 		); s != http.StatusOK && s != http.StatusNoContent {
 			t.Fatalf("node %d tenant unseal: status %d, body: %s", i+1, s, b)
@@ -588,8 +608,9 @@ func onboardRaftTenantDBAdmin(t *testing.T, ca *testCA, sysClient *http.Client, 
 // tenant behind tenantClient and writes seed through it.
 func createSeededRF3Database(t *testing.T, tenantClient *http.Client, leaderPort int, dbName string, seed map[string]string) {
 	t.Helper()
-	if b, s := iraftAPIPost(t, tenantClient,
+	if b, s := postRetryingRetryable(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
+		retryableCreateWindow,
 		map[string]interface{}{"name": dbName, "backend": "pebble", "replicas": 3},
 	); s != http.StatusCreated && s != http.StatusOK {
 		t.Fatalf("create database %s: status %d, body: %s", dbName, s, b)

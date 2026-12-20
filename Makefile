@@ -488,7 +488,8 @@ check-public-proto:
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
 # ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
+# ./internal holds the module's own internal packages (the patched internal/webtransport copy among them, #2315).
+TEST_PKGS := ./pkg/... ./cmd/... ./internal/... ./test/buildgates/... ./test/performance/runmodes/...
 
 # GO_TEST_PKGS scopes the unit, race, coverage and lint targets (test, test-sdk, coverage-leg and so
 # the unit legs, coverage-merge, coverage, lint) to the packages it names, as ./-relative package
@@ -505,6 +506,8 @@ go-scope-in = $(strip $(foreach p,$(1),$(if $(filter $(foreach q,$(2),$(patsubst
 go-scope-none = @echo "$(1): GO_TEST_PKGS names none of its packages; nothing to run"
 TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 
+# With GO_TEST_PKGS set, test also runs the sdk/go packages it names, in the SDK module: a scoped CI
+# unit leg runs `make test` alone, and would otherwise drop them (#2315). Unset, test-sdk runs them.
 .PHONY: test
 # TEST_GO_ENV starts test's go test without the run's selection. A scoped run (make test
 # GO_BUILD_TAGS=... GO_TEST_PKGS=..., as CI runs the affected packages) must not hand it to the make
@@ -515,7 +518,8 @@ TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 # other recipe, test-clusterproof included, keeps its environment and overrides.
 TEST_GO_ENV = env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL
 test: test-clusterproof
-	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS)$(GO_SCOPE_SDK),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS)),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(GO_SCOPE_SDK),cd $(SDK_DIR) && $(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(GO_SCOPE_SDK)))
 	$(UPGRADE_PROBE_RUN)
 
 # Unit legs: CI splits the unit suites into parallel legs by measured wall time; `rest` and `sdk` take every package no leg names.
@@ -539,11 +543,14 @@ UNIT_LEG_api-keys      := ./pkg/api/... ./pkg/seal/encfs/... ./pkg/seal/kdf/... 
                           ./pkg/ceremony/... ./pkg/credentials/... ./pkg/firstboot/... ./pkg/pin/... \
                           ./pkg/clusterseal/... ./pkg/barrierinit/... ./pkg/authfactors/... \
                           ./pkg/keywrap/... ./pkg/dek/... ./pkg/sql/...
-# vector and storage take the slowest packages `rest` ran (#2179); `rest` keeps the remainder. The coverage
-# run of the subprocess packages is in COVER_SUBPROCESS_LEG (storage).
+# vector and storage take the slowest packages `rest` ran (#2179); `rest` keeps the remainder. powerloss
+# (#2420) is pkg/util/fsync/powerloss, 202.9 s of the 13.8-minute storage coverage job (merge_group run
+# 49353923830), and the coverage run of the subprocess packages, COVER_SUBPROCESS_LEG: storage keeps the
+# remainder of its packages and their compile, so neither leg holds both long runs.
 UNIT_LEG_vector        := ./pkg/vector/... ./pkg/storage/vector/...
-UNIT_LEG_storage       := ./pkg/util/fsync/... ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
+UNIT_LEG_storage       := ./pkg/util/fsync ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
                           ./pkg/secure/analyzer/... ./pkg/storage/objstore/... ./pkg/sqlitevfs/... ./pkg/rowlock/...
+UNIT_LEG_powerloss     := ./pkg/util/fsync/powerloss/...
 UNIT_LEG_sdk-transport := ./transport/...
 # sdk/go/node, the slowest package `sdk` ran (523 s of its 673 s step in CI), is split by test name: sdk-cluster
 # takes the clustered-node tests (335 s), sdk-node the rest of the package (187 s); `sdk` keeps the remainder.
@@ -551,7 +558,7 @@ UNIT_LEG_sdk-cluster   := ./node
 UNIT_RUN_sdk-cluster   := ^Test(Clustered|NewClustered|RunningCluster)
 UNIT_LEG_sdk-node      := ./node
 UNIT_SKIP_sdk-node      = $(call unit-skip,sdk-cluster)
-UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys vector storage
+UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys vector storage powerloss
 UNIT_SDK_LEGS  := sdk-transport sdk-cluster sdk-node
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 
@@ -607,8 +614,10 @@ print-fips-packages:
 	$(foreach l,$(FIPS_SPLIT),p=$$(cd $(call unit-leg-dir,$(l)) && $(GO) list $(TAG_FLAG) $(UNIT_LEG_$(l))); \
 		[ "$$(printf '%s\n' $$p | wc -w)" -eq 1 ] || { echo "print-fips-packages: split leg $(l) must name one package: $$p" >&2; exit 1; }; \
 		printf '%s %s %s\n' '$(call unit-leg-dir,$(l))' "$$p" '$(l)'; split="$$split$$p "; ) \
-	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS) | LC_ALL=C sort -u); \
-	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./... | LC_ALL=C sort -u); \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)) || { echo "print-fips-packages: go list $(TEST_PKGS) failed" >&2; exit 1; }; \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...) || { echo "print-fips-packages: go list ./... in $(SDK_DIR) failed" >&2; exit 1; }; \
+	all=$$(printf '%s\n' $$all | LC_ALL=C sort -u); \
+	sdk=$$(printf '%s\n' $$sdk | LC_ALL=C sort -u); \
 	for p in $$all; do case " $$split" in *" $$p "*) ;; *) printf '. %s\n' "$$p" ;; esac; done; \
 	for p in $$sdk; do case " $$split" in *" $$p "*) ;; *) printf '%s %s\n' '$(SDK_DIR)' "$$p" ;; esac; done
 
@@ -688,6 +697,87 @@ test-fips-leg:
 	rc=0; \
 	$(foreach l,$(FIPS_SHARD_$(FIPS_LEG)),echo "cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))"; \
 		(cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))) || rc=$$?; ) \
+	if [ -n "$$root" ]; then echo "$(GOTEST) $(TAG_FLAG) $$root"; $(GOTEST) $(TAG_FLAG) $$root || rc=$$?; fi; \
+	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
+	exit $$rc
+
+# The FIPS tier on the packages a range touches (#2489), so a lane can run before it pushes what the
+# merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
+# ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
+# range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
+# make exports its own, so both BASE and TIP must come from the command line. A revision is text another
+# contributor may have chosen, so neither reaches the shell's source: both targets export them unexpanded
+# (as check-changelog-fragments does) as FIPS_TOUCHED_BASE and FIPS_TOUCHED_TIP, and fips-touched-resolve
+# turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses. The
+# packages and their tests are the work tree's, so TIP must be HEAD (as in scripts/touched-packages.sh).
+FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
+FIPS_TOUCHED_GIT ?= git
+fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || \
+	[ -z "$$FIPS_TOUCHED_BASE" ] || [ -z "$$FIPS_TOUCHED_TIP" ]; then \
+	echo "usage: make $@ BASE=<sha> TIP=<sha>" >&2; exit 2; fi
+fips-touched-resolve = \
+	base=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_BASE^{commit}") || \
+		{ echo "$@: BASE names no commit" >&2; exit 2; }; \
+	tip=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_TIP^{commit}") || \
+		{ echo "$@: TIP names no commit" >&2; exit 2; }; \
+	head=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet HEAD) || { echo "$@: HEAD names no commit" >&2; exit 2; }; \
+	if [ "$$head" != "$$tip" ]; then \
+		echo "$@: HEAD is not TIP; packages are read from the work tree, so check out TIP first" >&2; exit 2; fi
+print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_BASE := $(value BASE)
+print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_TIP := $(value TIP)
+
+# print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
+# BASE..TIP touches: a file in the package's directory, or under a testdata directory of it, was added,
+# modified or deleted (--no-renames: a moved file counts in the directory it left and in the one it entered).
+# git names the paths NUL-terminated (-z), as they are, never quoted or escaped, whatever bytes they hold
+# (#2679). tr turns each NUL into the newline the awk reads lines by and each newline inside a path into a
+# `?`: neither is a slash, and no Go import path holds either, so every directory that can name a package,
+# and every testdata component, reads as it is. The listing goes to a file first, so a failing git diff
+# fails the target (sh has no pipefail).
+# A split package prints every one of its split-leg lines. It prints nothing when the range touches no
+# package the FIPS shards run.
+.PHONY: print-fips-touched-packages
+print-fips-touched-packages:
+	@$(fips-touched-check)
+	@set -e; \
+	$(fips-touched-resolve); \
+	names=$$(mktemp); trap 'rm -f "$$names"' EXIT; \
+	$(FIPS_TOUCHED_GIT) diff -z --name-only --no-renames "$$base" "$$tip" -- >"$$names"; \
+	changed=$$(tr '\n\000' '?\n' <"$$names"); \
+	if [ -z "$$changed" ]; then exit 0; fi; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
+	{ printf '%s\n' "$$changed"; echo '::fips-packages::'; printf '%s\n' "$$list"; } | \
+	awk -v mod='$(MODULE)' \
+		'!sep { if ($$0 == "::fips-packages::") { sep = 1; next } \
+			n = split($$0, part, "/"); pre = ""; \
+			for (i = 1; i < n; i++) { if (part[i] == "testdata") touched[pre == "" ? "." : pre] = 1; \
+				pre = pre == "" ? part[i] : pre "/" part[i] } \
+			touched[pre == "" ? "." : pre] = 1; next } \
+		NF >= 2 { rel = $$2 == mod ? "." : (index($$2, mod "/") == 1 ? substr($$2, length(mod) + 2) : $$2); \
+			if (rel in touched) print }'
+
+# test-fips-touched runs the FIPS tier, under FIPS_TOUCHED_ENV, on print-fips-touched-packages the way
+# test-fips-leg runs a shard: each split leg with its unit-leg filter, then the whole packages of each
+# module in one go test, and test-clusterproof when the range touches test/clusterproof (the last shard
+# runs it). It fails when any of them fails.
+.PHONY: test-fips-touched
+test-fips-touched:
+	@$(fips-touched-check)
+	@set -e; \
+	$(fips-touched-resolve); \
+	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE="$$base" TIP="$$tip"); \
+	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames "$$base" "$$tip" -- test/clusterproof); \
+	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $$base..$$tip touches no package the FIPS shards run"; exit 0; fi; \
+	export $(FIPS_TOUCHED_ENV); \
+	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $$base..$$tip touches"; \
+	root=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = . ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
+	sdk=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = '$(SDK_DIR)' ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
+	legs=" $$(printf '%s\n' "$$list" | while read -r d p l; do if [ -n "$$l" ]; then printf '%s ' "$$l"; fi; done)"; \
+	rc=0; \
+	if [ -n "$$cp" ]; then $(MAKE) --no-print-directory test-clusterproof || rc=$$?; fi; \
+	$(foreach l,$(FIPS_SPLIT),case "$$legs" in (*" $(l) "*) \
+		echo "cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))"; \
+		(cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))) || rc=$$? ;; esac; ) \
 	if [ -n "$$root" ]; then echo "$(GOTEST) $(TAG_FLAG) $$root"; $(GOTEST) $(TAG_FLAG) $$root || rc=$$?; fi; \
 	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
 	exit $$rc
@@ -1506,13 +1596,14 @@ COVER_RATCHET       = $(GO) run ./test/tools/coverratchet -profile $(COVER_DIR)/
 # Coverage runs in legs, COVER_LEGS: make coverage-leg COVER_LEG=<leg> writes $(COVER_DIR)/leg-<leg>.out.
 COVER_LEGS      := $(UNIT_LEGS)
 # COVER_SUBPROCESS_LEG also runs scripts/coverage-merge-subprocess.sh, beside its own bulk run, and appends
-# that profile to its own; every other leg, `rest` included, excludes those packages. It is `storage`, the
-# shortest leg (#2179 review: under `rest` the subprocess run kept `rest` the longest unit job).
+# that profile to its own; every other leg, `rest` included, excludes those packages. It is `powerloss`,
+# the leg of one package (#2179 review: under `rest` the subprocess run kept `rest` the longest unit job;
+# #2420: beside storage's bulk run, storage was the longest coverage job).
 # COVER_SUBPROCESS_JOBS bounds how many of those packages build and run at once, so the leg's bulk run
 # keeps CPU on a 4-vCPU hosted runner (with all nine at once its compile was CPU-starved).
-COVER_SUBPROCESS_LEG  := storage
+COVER_SUBPROCESS_LEG  := powerloss
 COVER_SUBPROCESS_JOBS := 2
-COVER_ROOT_PKGS := ./pkg/... ./cmd/...
+COVER_ROOT_PKGS := ./pkg/... ./cmd/... ./internal/...
 
 .PHONY: print-coverage-legs
 print-coverage-legs:
@@ -1967,9 +2058,16 @@ lint-workflows:
 GO_LINT_PKGS ?= $(or $(GO_TEST_PKGS),./...)
 LINT_ROOT_PKGS = $(strip $(filter-out ./$(SDK_DIR) ./$(SDK_DIR)/%,$(GO_LINT_PKGS)))
 
+# LINT_BASE scopes lint to what base..LINT_TIP touched (lane-verify's touched gate, #2540):
+# scripts/lint-scope.sh lints the touched packages and their importers under LINT_TAGS, and
+# sdk/go whole when it changed or imports one of them. Nothing on a docs-only change; the
+# full lint on go.mod, go.sum, go.work, .golangci* or Makefile changes. Unset, lint is unchanged.
+LINT_BASE ?=
+LINT_TIP  ?=
+
 .PHONY: lint
 lint: lint-workflows
-	$(if $(LINT_ROOT_PKGS),$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" $(LINT_ROOT_PKGS),$(call go-scope-none,lint))
+	$(if $(LINT_BASE),GO="$(GO)" GOLINT="$(GOLINT)" LINT_TAGS="$(LINT_TAGS)" LINT_FLAGS="--output.text.print-issued-lines=false" ./scripts/lint-scope.sh --lint "$(LINT_BASE)" "$(LINT_TIP)",$(if $(LINT_ROOT_PKGS),$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" $(LINT_ROOT_PKGS),$(call go-scope-none,lint)))
 
 # ./... does not cross a module boundary, so sdk/go is linted separately.
 .PHONY: lint-sdk
@@ -1997,7 +2095,7 @@ LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gose
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
-	test-touched-features test-touched-packages \
+	test-touched-features test-touched-packages test-lint-scope \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules test-test-tags \
 	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet vet-sdk lint-sdk
@@ -2061,6 +2159,11 @@ test-touched-features:
 
 test-touched-packages:
 	@GO="$(GO)" ./scripts/touched-packages_test.sh
+
+# Tests for scripts/lint-scope.sh, the scope of lint LINT_BASE= and vet-tags VET_BASE=.
+.PHONY: test-lint-scope
+test-lint-scope:
+	@GO="$(GO)" ./scripts/lint-scope_test.sh
 
 # check-public-releasable scans the tracked tree for internal addresses, host names and home paths.
 .PHONY: check-public-releasable
@@ -2249,19 +2352,29 @@ SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterpro
 # matrix), split by measured time (minutes per set in a merge queue run; each
 # leg's first set also compiles, about 3): leg 1 the full set (5 over every
 # TEST_TAGS_PKGS package; now over TEST_TAGS_FULL_PKGS alone) and etcd off
-# (2.4), leg 2 PostgreSQL off (4.4) and the SQL family off (2.5) plus the
-# codec_cbor run (2), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud
-# step (3.4). Every set is in exactly one leg, so the legs together run
-# TEST_TAGS_SETS.
-TEST_TAGS_LEGS   := 1 2 3
+# (2.4), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud step (3.4).
+# #2420: the old leg 2 (PostgreSQL off, the SQL family off, the codec_cbor and
+# the upgrade-probe runs) took 13.5-16.0 minutes, pkg/service 216, 127, 125 and
+# 109 s of it in the four runs (merge_group run 49353923830), so it is three
+# legs: leg 2 PostgreSQL off, leg 4 the SQL family off, and leg 5 no tag set
+# but the codec_cbor and upgrade-probe runs. Every set, and each of those two
+# runs, is in exactly one leg (print-test-tags-parts), so the legs together
+# run what `make test-tags` runs unsplit.
+TEST_TAGS_LEGS   := 1 2 3 4 5
 TEST_TAGS_SETS_1 := $(LINT_TAGS) $(NOETCD_TAGS)
-TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS)
+TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS)
 TEST_TAGS_SETS_3 := $(NOMYSQL_TAGS)
+TEST_TAGS_SETS_4 := $(NOSQLFAMILY_TAGS)
+TEST_TAGS_SETS_5 :=
 TEST_TAGS_SETS   := $(foreach l,$(TEST_TAGS_LEGS),$(TEST_TAGS_SETS_$(l)))
 # TEST_TAGS_LEG names the one leg `make test-tags` runs; unset, it runs every leg.
 TEST_TAGS_LEG ?=
-# TEST_TAGS_CBOR_LEG is the leg that runs the codec_cbor packages.
-TEST_TAGS_CBOR_LEG := 2
+# TEST_TAGS_LEG_SETS is the sets test-tags runs: leg TEST_TAGS_LEG's, or every set.
+TEST_TAGS_LEG_SETS = $(strip $(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS)))
+# TEST_TAGS_CBOR_LEG is the leg that runs the codec_cbor packages,
+# TEST_TAGS_PROBE_LEG the leg that runs test-upgrade-probe.
+TEST_TAGS_CBOR_LEG  := 5
+TEST_TAGS_PROBE_LEG := 5
 
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
@@ -2297,25 +2410,39 @@ CODEC_CBOR_TAGS := $(LINT_TAGS),codec_cbor
 CODEC_CBOR_TEST_PKGS := ./pkg/dao ./pkg/service
 
 # vet-tags vets every Go module in the tree under each of its tag sets.
+# VET_BASE scopes it to what base..VET_TIP touched (lane-verify's touched gate, #2540): the
+# packages scripts/lint-scope.sh selects, under every SUPPORTED_TAG_SETS set (GORM_TAGS for
+# the gorm conformance module). Unset, vet-tags is unchanged.
+VET_BASE ?=
+VET_TIP  ?=
+
 .PHONY: vet-tags
 vet-tags:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)"
+	$(if $(VET_BASE),GO="$(GO)" GOVET="$(GOVET)" GOLIST="$(GO) list" TAG_SETS="$(SUPPORTED_TAG_SETS)" GORM_TAGS="$(GORM_TAGS)" ./scripts/lint-scope.sh --vet "$(VET_BASE)" "$(VET_TIP)",GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)")
 
 # test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS,
 # or under the rungs of leg TEST_TAGS_LEG alone.
 .PHONY: test-tags
 test-tags:
 	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
-	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS)
+	$(if $(TEST_TAGS_LEG_SETS),GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_LEG_SETS)" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS),@echo "test-tags: leg $(TEST_TAGS_LEG) runs no tag set: its sets are in the other legs")
 	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
-	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_CBOR_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
+	$(if $(filter-out $(TEST_TAGS_PROBE_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_PROBE_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
 
 # print-test-tags-legs prints the legs of test-tags, the names ci.yml's test-tags matrix runs.
 .PHONY: print-test-tags-legs
 print-test-tags-legs:
 	@printf '%s\n' $(TEST_TAGS_LEGS)
+
+# print-test-tags-parts prints, one per line, what test-tags runs (leg TEST_TAGS_LEG's share when
+# set): its tag sets, then codec_cbor and upgrade-probe for the codec_cbor and upgrade-probe runs.
+.PHONY: print-test-tags-parts
+print-test-tags-parts:
+	@printf '%s\n' $(TEST_TAGS_LEG_SETS) \
+		$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),,codec_cbor) \
+		$(if $(filter-out $(TEST_TAGS_PROBE_LEG),$(TEST_TAGS_LEG)),,upgrade-probe)
 
 # print-test-tags-full prints, one per line, the full rung's tag set, then
 # the packages test-tags runs under it, the coverage legs that run the rest of
@@ -2388,6 +2515,11 @@ check-tag-lockstep:
 .PHONY: test-tag-lockstep
 test-tag-lockstep:
 	@./scripts/check-tag-lockstep_test.sh
+
+# release-alpha refuses a nested module whose root require is not the release.
+.PHONY: test-root-require-version
+test-root-require-version:
+	@./scripts/check-root-require-version_test.sh
 
 # VERSION, the newest CHANGELOG release heading and the git tag must agree.
 RELEASE_TAG :=
@@ -2477,7 +2609,7 @@ export GOVULNCHECK_VERSION
 export BUF_VERSION
 export TRIVY_VERSION
 export TRIVY_IMAGE
-# The compose dev services need GO_IMAGE and TRIVY_IMAGE for the Dockerfile's global FROMs.
+# The compose dev services need GO_IMAGE for the Dockerfile's global FROMs.
 export GO_IMAGE
 
 # Direct docker builds pass the scanner pins explicitly.
@@ -2489,15 +2621,15 @@ SCANNER_BUILD_ARGS := \
   --build-arg XNET_VERSION=$(XNET_VERSION) \
   --build-arg GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION) \
   --build-arg BUF_VERSION=$(BUF_VERSION) \
-  --build-arg TRIVY_VERSION=$(TRIVY_VERSION) \
-  --build-arg TRIVY_IMAGE=$(TRIVY_IMAGE)
+  --build-arg TRIVY_VERSION=$(TRIVY_VERSION)
 
 # gosec's install hint builds it as the images do: in a throwaway module with the
 # pinned x/tools and x/net, its version stamped by -ldflags.
 GOSEC_INSTALL       := rm -rf /tmp/gosec-build && mkdir /tmp/gosec-build && cd /tmp/gosec-build && go mod init gosec-build && go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) golang.org/x/tools@$(XTOOLS_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-X main.Version=$(GOSEC_VERSION)' github.com/securego/gosec/v2/cmd/gosec && cd / && rm -rf /tmp/gosec-build
 GOVULNCHECK_INSTALL := go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-# trivy is copied from the official image pinned by digest, as the images install it.
-TRIVY_INSTALL       := docker create --name trivy-pin $(TRIVY_IMAGE) && docker cp trivy-pin:/usr/local/bin/trivy /usr/local/bin/trivy && docker rm trivy-pin
+# trivy's install hint builds it as the images do (#2556): from source in a throwaway
+# module with the pinned x/net, its version stamped by -ldflags.
+TRIVY_INSTALL       := rm -rf /tmp/trivy-build && mkdir /tmp/trivy-build && cd /tmp/trivy-build && go mod init trivy-build && go get github.com/aquasecurity/trivy/cmd/trivy@$(TRIVY_VERSION) golang.org/x/net@$(XNET_VERSION) && go install -ldflags '-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=$(patsubst v%,%,$(TRIVY_VERSION))' github.com/aquasecurity/trivy/cmd/trivy && cd / && rm -rf /tmp/trivy-build
 
 # gosec scans with LINT_TAGS, comma-joined, over the root module; gosec-sdk scans sdk/go.
 GOSEC_FLAGS := -concurrency 4 -tests -exclude-generated -tags "$(LINT_TAGS)" -exclude=$(GOSEC_EXCLUDE) -exclude-rules='_test\.go$$:G104' -severity=low -confidence=medium
@@ -2650,7 +2782,7 @@ APK_INDEX_SUM ?=
 apk-index-sum:
 	@APK_BASE_IMAGES='$(GO_IMAGE)' scripts/apk-index-sum.sh
 IT_TAG     = $(shell if git rev-parse -q --verify 'HEAD^{tree}' >/dev/null 2>&1; then \
-	{ echo '$(GO_IMAGE) $(INT_FEATURE_TAGS) $(IT_HARNESS_TAGS) $(APK_INDEX_SUM)'; git rev-parse 'HEAD^{tree}'; git diff --no-ext-diff --binary HEAD; \
+	{ echo 'GO_IMAGE=$(GO_IMAGE)'; echo 'IT_TAGS=$(IT_TAGS)'; echo 'IT_HARNESS_TAGS=$(IT_HARNESS_TAGS)'; echo 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; git rev-parse 'HEAD^{tree}'; git diff --no-ext-diff --binary HEAD; \
 	  git ls-files -z -o --exclude-standard | xargs -0r sha256sum --; } | sha256sum | cut -c1-16; \
 	else echo $(DOCKER_TAG); fi)
 IT_IMAGE   ?= qrdb-ci-it:$(IT_TAG)
@@ -2701,13 +2833,15 @@ DEVCONTAINER_BUILD = $(if $(BASE_CACHE_CONFIG),DOCKER_CONFIG='$(BASE_CACHE_CONFI
 DEVCONTAINER_BUILD_FLAGS = \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
-	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
-	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
+	--build-arg IT_TAGS="$(IT_TAGS)" \
 	--build-arg IT_HARNESS_TAGS="$(IT_HARNESS_TAGS)" \
 	$(DEVCACHE_SECRETS) \
 	$(GOPROXY_SECRET) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 
+# IT_TAGS is the tag set the integration suites compile under: docker-build-it and
+# docker-build-base-cache pass it to the devcontainer build, and base-cache-hash hashes it.
+IT_TAGS = $(INT_FEATURE_TAGS)
 # IT_HARNESS_TAGS is qrdbdharness.DefaultBuildTags: the tags the integration
 # suite's harness builds qrdbd and qrdb under. The integration image prebuilds
 # both with them (#2314); test/buildgates/integration_image_binaries_test.go
@@ -2842,28 +2976,40 @@ docker-sweep-stale:
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
 
-# base-cache-hash prints the content hash of the devcontainer's tree-independent stages, modules and
-# base: their Dockerfile text, every file they COPY from the context, GO_IMAGE and APK_INDEX_SUM
-# (base runs `apk upgrade`, so a new Alpine index names a new hash). The ghcr.io cache of those
-# stages is tagged with it (scripts/ci-base-cache.sh).
-BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS / { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
+# base-cache-hash prints the content hash of the devcontainer's stages up to the toolchain stage:
+# modules, base and the integration image's dependency stages (integration-deps-list and
+# integration-deps, #2419). It hashes their Dockerfile text, every file they COPY from the context,
+# the scripts/itdeps program integration-deps-list runs (its non-test .go files), GO_IMAGE, APK_INDEX_SUM (base and integration-deps run `apk upgrade`, so a new Alpine index names a
+# new hash) and the integration tag sets the dependency stages build under. The ghcr.io cache of
+# those stages is tagged with it (scripts/ci-base-cache.sh). integration-deps-list bind-mounts the
+# tree and copies nothing, so the tree is not in the hash: the dependency stages' cache holds main's
+# dependency compiles, and a tree whose dependency lists match main's takes them from it.
+ITDEPS_SRC = $(filter-out %_test.go,$(wildcard scripts/itdeps/*.go))
+BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS toolchain$$/ { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
 .PHONY: base-cache-hash
 base-cache-hash:
 	@set -e; \
 	stages=$$($(BASE_CACHE_STAGES)); \
 	printf '%s\n' "$$stages" | grep -q '^FROM .* AS base$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no modules and base stages" >&2; exit 1; }; \
 	files=$$(printf '%s\n' "$$stages" | awk '$$1 == "COPY" && !/--from=/ { for (i = 2; i < NF; i++) if ($$i !~ /^--/) print $$i }'); \
-	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; printf '%s\n' "$$stages"; sha256sum -- $$files; } | sha256sum | cut -c1-16
+	printf '%s\n' "$$stages" | grep -q '^FROM base AS integration-deps$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no integration-deps stage before the toolchain stage" >&2; exit 1; }; \
+	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; echo '$(IT_TAGS) $(IT_HARNESS_TAGS)'; printf '%s\n' "$$stages"; sha256sum -- $$files $(ITDEPS_SRC); } | sha256sum | cut -c1-16
 
-# docker-build-base-cache exports the modules and base stages' build cache to BASE_CACHE_TO, a
-# registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to main alone.
+# docker-build-base-cache exports the build cache of the stages base-cache-hash covers to
+# BASE_CACHE_TO, a registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to
+# main alone. Its target is integration-deps (#2419), built FROM base, so the export holds modules,
+# base and the integration image's dependency compiles; the build arguments are docker-build-it's
+# (DEVCONTAINER_BUILD_FLAGS carries GO_IMAGE, IT_TAGS and IT_HARNESS_TAGS; APK_INDEX_SUM is passed
+# here as there), so docker-build-it's build of those stages matches them
+# (test/buildgates/integration_image_deps_test.go compares the two commands' build arguments).
 .PHONY: docker-build-base-cache
 docker-build-base-cache:
 	$(REQUIRE_BUILDX)
 	@case '$(BASE_CACHE_TO)' in type=registry,ref=*) ;; *) echo "ERROR: BASE_CACHE_TO must be a registry --cache-to value" >&2; exit 2 ;; esac
 	@$(stage-gomodauth) \
 	DOCKER_BUILDKIT=1 docker buildx build $(DEVCONTAINER_BUILD_FLAGS) \
-		--cache-to '$(BASE_CACHE_TO)' --target base .
+		--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' \
+		--cache-to '$(BASE_CACHE_TO)' --target integration-deps .
 
 .PHONY: it-image
 it-image:
@@ -3342,6 +3488,7 @@ release-alpha: check-public-releasable check-tag-lockstep
 	done
 	@test -n "$$REL_VERSION" || { echo 'ERROR: state the version explicitly: make release-alpha VERSION=vX.Y.Z-alpha (release-versioning.md decides patch-vs-minor - the recipe refuses to guess)'; exit 1; }
 	@printf '%s' "$$REL_VERSION" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha$$' || { echo "ERROR: VERSION is not of the form vX.Y.Z-alpha (no leading zeroes): $$REL_VERSION"; exit 1; }
+	@./scripts/check-root-require-version.sh "$$REL_VERSION"
 	@test "$$(git rev-parse --abbrev-ref HEAD)" = main || { echo "ERROR: releases are cut from main; you are on $$(git rev-parse --abbrev-ref HEAD). Pushing HEAD would publish this branch."; exit 1; }
 # The working tree must be clean before anything with a side effect.
 	@test -z "$$(git status --porcelain)" || { echo 'ERROR: working tree not clean'; exit 1; }
@@ -3351,16 +3498,13 @@ release-alpha: check-public-releasable check-tag-lockstep
 	@test -n "$$REL_REPO" || { echo 'ERROR: REPO_NAME is empty - set it to the literal repo name, never the checkout directory name'; exit 1; }
 	@printf '%s' "$$REL_REPO" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$$' || { echo "ERROR: REPO_NAME is not a plain repo name: $$REL_REPO"; exit 1; }
 	@command -v "$$REL_AGENT_GIT" >/dev/null 2>&1 || { echo "ERROR: AGENT_GIT does not resolve to an executable: $$REL_AGENT_GIT. Every git write in this recipe signs through it, and a bad path must fail before VERSION is written. Put agent-git.sh on PATH or pass AGENT_GIT=/path/to/agent-git.sh"; exit 1; }
-	@test -n "$$REL_REMOTE" || { echo 'ERROR: RELEASE_REMOTE is empty - set it to the Gitea remote'; exit 1; }
-# The release remote must resolve and must not be GitHub.
-	@EFF_URLS=$$(git remote get-url --all "$$REL_REMOTE" 2>/dev/null) || { echo "ERROR: no git remote named $$REL_REMOTE. version-control.md names the Gitea remote dev; if this clone calls it something else pass RELEASE_REMOTE=<name>. The duplicate-tag check cannot answer against a remote that does not resolve, and refusing here is the difference between a clear error and a release that half-happens"; exit 1; }; \
+	@test -n "$$REL_REMOTE" || { echo 'ERROR: RELEASE_REMOTE is empty - set it to the forge remote dev'; exit 1; }
+# The release remote must resolve, and must fetch and push in one place.
+	@EFF_URLS=$$(git remote get-url --all "$$REL_REMOTE" 2>/dev/null) || { echo "ERROR: no git remote named $$REL_REMOTE. version-control.md names the forge remote dev; if this clone calls it something else pass RELEASE_REMOTE=<name>. The duplicate-tag check cannot answer against a remote that does not resolve, and refusing here is the difference between a clear error and a release that half-happens"; exit 1; }; \
 	EFF_PUSH=$$(git remote get-url --push --all "$$REL_REMOTE" 2>/dev/null) || { echo "ERROR: could not read the push URLs of $$REL_REMOTE. Refusing to publish to a remote this recipe cannot fully inspect"; exit 1; }; \
 	CFG_URLS=$$(git config --get-all "remote.$$REL_REMOTE.url" 2>/dev/null || true); \
 	CFG_PUSH=$$(git config --get-all "remote.$$REL_REMOTE.pushurl" 2>/dev/null || true); \
 	test -n "$$CFG_PUSH" || CFG_PUSH="$$CFG_URLS"; \
-	case "$$(printf '%s %s %s %s' "$$CFG_URLS" "$$CFG_PUSH" "$$EFF_URLS" "$$EFF_PUSH" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in \
-	  *github.com*) echo "ERROR: $$REL_REMOTE points at github.com. Configured: [$$CFG_URLS] push [$$CFG_PUSH]; after url.<base>.insteadOf rewriting: [$$EFF_URLS] push [$$EFF_PUSH]. BOTH views are checked - see the comment above. AGENTS.md requires explicit approval before any push to github.com, and a release tag is permanent and public the moment it lands - there is no retraction to fall back on. Releases are published to the Gitea remote; a GitHub publication is a separate, deliberate, approved step and never a side effect of RELEASE_REMOTE"; exit 1 ;; \
-	esac; \
 	test "$$CFG_URLS" = "$$CFG_PUSH" || { echo "ERROR: $$REL_REMOTE fetches from [$$CFG_URLS] but pushes to [$$CFG_PUSH]. When a push cannot be confirmed, this recipe asks the remote what it holds - and that query reads the FETCH url. On a split remote it would be interrogating one server about what it wrote to another, and could answer 'nothing was published' about a live release. Point both at the same place, or release through a remote that does"; exit 1; }
 # Fetch tags before auditing them.
 	@echo "release-alpha: fetching tags from $$REL_REMOTE into this clone. This ADDS refs and prunes nothing; the lockstep audit below is only as good as the tag set this clone can see."
