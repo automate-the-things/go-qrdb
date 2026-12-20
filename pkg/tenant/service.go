@@ -2511,10 +2511,14 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// this init's terms: an init the registry would refuse below writes no
 	// marker and claims no first statement binding the barrier to a key it
 	// was never keyed with.
-	if err := s.requireUninitialized(ctx, tenantID); err != nil {
+	probed, err := s.requireUninitialized(ctx, tenantID, strategy)
+	if err != nil {
 		return nil, err
 	}
 	if err := s.claimInit(ctx, info, initOpts.statement, strategyID, initOpts.keyRef); err != nil {
+		if probed {
+			s.releaseProbedBarrier(ctx, tenantID)
+		}
 		return nil, err
 	}
 
@@ -2640,6 +2644,13 @@ func (s *TenantService) tenantBarrierInitShamir(
 	if len(initOpts.statement) > 0 || initOpts.shamirSplit != nil {
 		return s.completeTenantShamir(ctx, info, initOpts)
 	}
+	// A marker a referenced init left binds the barrier to that init's
+	// terms: the completion refuses a Shamir statement under it, so the
+	// prepare refuses before it registers a barrier, an officer or a share
+	// that completion could never key.
+	if _, err := s.markKeyRef(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
+		return nil, err
+	}
 
 	tb, lookupErr := s.registry.GetTenant(tenantID)
 	if lookupErr != nil {
@@ -2654,6 +2665,13 @@ func (s *TenantService) tenantBarrierInitShamir(
 		tb, lookupErr = s.registry.GetTenant(tenantID)
 		if lookupErr != nil {
 			return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: lookupErr}
+		}
+		// A barrier this node held no registry entry for may still keep a
+		// root key in its pooled store (a restart, or a release): it refuses
+		// the prepare, which then leaves it unregistered again.
+		if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
+			s.releaseProbedBarrier(ctx, tenantID)
+			return nil, err
 		}
 	} else {
 		// The tenant's barrier shell was already registered -- typically by
@@ -2670,6 +2688,11 @@ func (s *TenantService) tenantBarrierInitShamir(
 		// AGAINST completely unchanged.
 		if initAt := tb.Barrier().Status().InitializedAt; !initAt.IsZero() {
 			return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
+		}
+		// A cold barrier whose metadata is missing reports no
+		// initialization time; its root key record still refuses.
+		if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
+			return nil, err
 		}
 		// Honor this EXPLICIT --strategy shamir choice over whatever the
 		// shell carries, exactly like the passphrase/none path above does
@@ -3108,35 +3131,61 @@ func (s *TenantService) failedOwnerAnswer(ctx context.Context, tenantID string, 
 // initialization time, but its root key still refuses the init, and this
 // check refuses it before a marker or a statement names the init's terms. A
 // failure to read the record refuses the init. A barrier not registered here
-// has no key on this node to contradict. The caller holds tenantID's init
-// lock.
-func (s *TenantService) requireUninitialized(ctx context.Context, tenantID string) error {
+// is not thereby unkeyed -- a restart, or a release, drops the registry
+// entry while the pooled store keeps the root key -- so it is registered
+// over its pooled store with strategy, as the init registers it, and its
+// record read the same way; probed reports that this check registered it,
+// and a refused barrier it registered is released again. The caller holds
+// tenantID's init lock.
+func (s *TenantService) requireUninitialized(ctx context.Context, tenantID string, strategy seal.SealingStrategy) (probed bool, err error) {
 	refused := &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
-	st, err := s.registry.TenantStatus(tenantID)
-	if errors.Is(err, seal.ErrTenantNotFound) {
-		return nil
-	}
-	if err == nil && !st.InitializedAt.IsZero() {
-		return refused
+	if st, err := s.registry.TenantStatus(tenantID); err == nil && !st.InitializedAt.IsZero() {
+		return false, refused
 	}
 	tb, err := s.registry.GetTenant(tenantID)
-	if errors.Is(err, seal.ErrTenantNotFound) {
+	switch {
+	case errors.Is(err, seal.ErrTenantNotFound):
+		if tb, err = s.registry.RegisterTenantPooledWithStrategy(ctx, tenantID, strategy); err != nil {
+			return false, &BarrierError{TenantID: tenantID, Op: "register", Err: err}
+		}
+		probed = true
+	case err != nil:
+		return false, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+	}
+	if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
+		if probed {
+			s.releaseProbedBarrier(ctx, tenantID)
+		}
+		return false, err
+	}
+	return probed, nil
+}
+
+// requireNoRootKey refuses with seal.ErrAlreadyInitialized when tb's store
+// holds a root key record. ExportSealedBlob reads the record, sealed or not:
+// ErrNotInitialized is its absence, any other error a read failure that
+// refuses as well.
+func requireNoRootKey(ctx context.Context, tenantID string, tb *seal.TenantBarrier) error {
+	_, err := tb.Barrier().ExportSealedBlob(ctx)
+	switch {
+	case errors.Is(err, seal.ErrNotInitialized):
 		return nil
-	}
-	if err != nil {
+	case err != nil:
 		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+	default:
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
 	}
-	// ExportSealedBlob reads the root key record from the barrier's store,
-	// sealed or not: ErrNotInitialized is its absence, any other error a
-	// read failure that refuses the init.
-	_, err = tb.Barrier().ExportSealedBlob(ctx)
-	if errors.Is(err, seal.ErrNotInitialized) {
-		return nil
+}
+
+// releaseProbedBarrier releases tenantID's barrier, registered here only to
+// read its root key record, for an init that was then refused: a refused
+// init leaves no barrier registered. A release that fails is logged; the
+// barrier then stays registered, sealed and unkeyed by this init.
+func (s *TenantService) releaseProbedBarrier(ctx context.Context, tenantID string) {
+	if err := s.registry.ReleaseTenant(ctx, tenantID); err != nil {
+		s.logger.Warn("tenant barrier registered for a refused init not released",
+			slog.String("tenant_id", tenantID), slog.Any("error", err))
 	}
-	if err != nil {
-		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
-	}
-	return refused
 }
 
 // keyAttemptOrder is when a provider was asked: its place among every

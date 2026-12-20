@@ -164,6 +164,11 @@ func (e *GuardedWritesUnavailableError) Error() string {
 	return "barrierinit: guarded writes are not active on this cluster"
 }
 
+// ClaimRefused reports that a claim refused with e was decided before
+// anything was proposed: the KV refuses the guarded write rather than send
+// it, so the claim cannot commit afterward (tenant.ClaimRefusal).
+func (e *GuardedWritesUnavailableError) ClaimRefused() bool { return true }
+
 // ConfigError is returned by NewWatcher for a missing seam.
 type ConfigError struct {
 	Field string
