@@ -295,7 +295,6 @@ func TestAdmitBarrierRegistration_NeedsPerTenantRegistry(t *testing.T) {
 	}
 }
 
-
 // TestAdmitBarrierRegistration_RefusesNonDirectoryBarrierPath proves
 // admission checks the path registration opens as the tenant's Pebble,
 // {tenant directory}/barrier, and not only the tenant directory: a regular
