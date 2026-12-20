@@ -1081,40 +1081,62 @@ func (e *MVCCEngine) pagingIndex(name string) (readerPagingIndex, error) {
 	return pager, nil
 }
 
-// clearedIndex is an index instance a drop cleared in part (clearedByDrop),
-// with the name of the index whose drop did it. dropped is empty for an
-// index a fresh engine restored from storage (markRestoredIndexes): a drop
-// before the engine opened may have cleared it, and its name is gone.
+// clearedIndex is an index instance whose entries were cleared in part
+// (MVCCEngine.clearedByDrop, KVEngine.clearedIndexes), with the name of the
+// index whose drop (dropped) or create (created) cleared them. Both are
+// empty for an index a fresh engine restored from storage without an entry
+// its records give it (markRestoredIndexes): what cleared it happened
+// before the engine opened, and its name is gone.
 type clearedIndex struct {
 	idx     index.Index
 	dropped string
+	created string
 }
 
 // reason is the refusal a page of the cleared index answers with.
 func (c clearedIndex) reason() string {
-	if c.dropped == "" {
-		return "it was restored from storage, where the drop of an index sharing its key range before this engine opened may have cleared entries it holds; drop and create the index again to rebuild it"
+	switch {
+	case c.dropped != "":
+		return fmt.Sprintf("the drop of index %q, which shares its key range, cleared entries it holds; drop and create the index again to rebuild it", c.dropped)
+	case c.created != "":
+		return fmt.Sprintf("the create of index %q, which shares its key range, cleared entries it holds; drop and create the index again to rebuild it", c.created)
 	}
-	return fmt.Sprintf("the drop of index %q, which shares its key range, cleared entries it holds; drop and create the index again to rebuild it", c.dropped)
+	return "it was restored from storage without an entry one of its records gives it, as the create or drop of an index sharing its key range before this engine opened leaves it; drop and create the index again to rebuild it"
 }
 
-// markRestoredIndexes marks every index a fresh engine restored from the
-// catalog as cleared in part (clearedByDrop), so its pages are refused until
-// a create rebuilds it. A drop clears the whole key range of its index, the
-// entries of every live index sharing it included, and keeps the command
-// form and the writes of the release before (#2625), so the mark it leaves
-// is held in memory only: a restart or a snapshot recovery, which opens a
-// fresh engine over the storage, loses it, and the dropped name is gone
-// from the catalog. Any restored index may have shared a key range with an
-// index dropped before (the entries of "a" for a value "b:..." lie in the
-// range of "a:b", and every entry of "a:b" lies in that of "a"), so no
-// restored index pages until it is rebuilt. The caller holds no lock; the
-// engine is not yet shared.
+// markRestoredIndexes marks each index a fresh engine restored from the
+// catalog without an entry its records give it (indexEntriesComplete) as
+// cleared in part (clearedByDrop), so its pages are refused until a create
+// rebuilds it. A drop clears the whole key range of its index, the entries
+// of every live index sharing it included, and keeps the command form and
+// the writes of the release before (#2625), so the mark it leaves is held in
+// memory only: a restart or a snapshot recovery, which opens a fresh engine
+// over the storage, loses it, and the dropped name is gone from the catalog.
+// What the drop left is read back from the records and the entries instead,
+// which every replica holding the same applied state holds alike, so an
+// index no overlapping create or drop touched pages as before the restart
+// (#2625, Codex P1 mvcc_engine.go:1117). An index whose pages are refused
+// anyway (pageEncodingError) is not read, and one that cannot be read is
+// marked. The caller holds no lock; the engine is not yet shared.
 func (e *MVCCEngine) markRestoredIndexes() {
 	e.indexMu.Lock()
 	defer e.indexMu.Unlock()
-	for name := range e.indexes {
-		e.markClearedIndex(name, "")
+	for name, idx := range e.indexes {
+		if pageEncodingError(name, idx) != nil {
+			continue
+		}
+		field, scope := e.indexFields[name], e.indexScopes[name]
+		start, end := backfillRange(scope)
+		kvs, _, _, err := e.store.Range(start, end)
+		complete := false
+		if err == nil {
+			if complete, err = indexEntriesComplete(idx, e.stg, kvs, field, scope); err != nil {
+				complete = false
+			}
+		}
+		if !complete {
+			e.markClearedIndex(name, "")
+		}
 	}
 }
 
