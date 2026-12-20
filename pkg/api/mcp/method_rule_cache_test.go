@@ -129,39 +129,31 @@ func boundSOFactor(t *testing.T) authmw.SOFactor {
 	return factor
 }
 
-// TestMethodRuleVerdict_RechecksPoliciesAppliedToItsMiddlewareAfterNewServer:
-// a rule registry WithRateLimitPolicies applies to the server's own
-// middleware between NewServer and Start is not NewServer's (empty) verdict:
-// Start refuses it and releases the listener, and a tool call through
-// MCPServer is refused, never dispatched through a rule MCP does not charge
-// (#2636).
-func TestMethodRuleVerdict_RechecksPoliciesAppliedToItsMiddlewareAfterNewServer(t *testing.T) {
+// TestMethodRuleVerdict_RefusesAMethodRuleAppliedToItsMiddlewareAfterNewServer:
+// NewServer marks its middleware checked, so a registry carrying a method rule
+// that WithRateLimitPolicies would install afterwards panics instead of
+// turning an allowed server -- and every MCPServer handle already out --
+// refused after the fact. The server keeps serving as it was built: a tool
+// call through MCPServer is dispatched and Start binds (#2636).
+func TestMethodRuleVerdict_RefusesAMethodRuleAppliedToItsMiddlewareAfterNewServer(t *testing.T) {
 	ln, addr := loopbackListener(t)
 	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))
-	mod := &erroringToolModule{errs: map[string]error{"mod_tool": errors.New("the tool handler ran")}}
+	mod := &resourcePromptModule{}
 	srv := NewServer(nil, nil, addr, WithListener(ln), WithTLS(testTLSConfig(t)),
 		WithAuthMiddleware(mw), WithServiceModules([]apimodule.ServiceModule{mod}))
 	policies := ratelimit.NewRegistry()
 	policies.RegisterMethod(cachedVerdictMethod, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
-	authmw.WithRateLimitPolicies(policies)(mw)
+	mustPanic(t, "a method rule applied to the middleware after NewServer", func() {
+		authmw.WithRateLimitPolicies(policies)(mw)
+	})
 
-	if msg := toolCallRefusal(context.Background(), t, srv, "mod_tool", nil); !strings.Contains(msg, cachedVerdictRefusal()) {
-		t.Fatalf("tools/call through MCPServer = error %q, want the refusal %q", msg, cachedVerdictRefusal())
+	if msg := dispatchThroughServer(t, srv, "resources/read", map[string]any{"uri": "acme://widgets"}); msg != "" || mod.ran.Load() != 1 {
+		t.Fatalf("resources/read through MCPServer = error %q, handler runs %d; want it served once", msg, mod.ran.Load())
 	}
-	err := srv.Start()
-	if err == nil {
-		srv.Stop()
-		t.Fatal("Start served a method rule applied to its middleware after NewServer")
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start after the refused method rule: %v", err)
 	}
-	var e *ratelimit.UnenforcedMethodRuleError
-	if !errors.As(err, &e) || e.Method != cachedVerdictMethod {
-		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s", err, err, cachedVerdictMethod)
-	}
-	again, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatalf("listener not released after the refusal: %v", err)
-	}
-	_ = again.Close()
+	t.Cleanup(srv.Stop)
 }
 
 // TestMethodRuleVerdict_LiftsARefusalARuleFreeConfigReplaces: NewServer's
@@ -187,6 +179,18 @@ func TestMethodRuleVerdict_LiftsARefusalARuleFreeConfigReplaces(t *testing.T) {
 			srv := NewServer(nil, nil, addr, WithListener(ln), WithTLS(testTLSConfig(t)),
 				WithAuthMiddleware(mw), WithServiceModules([]apimodule.ServiceModule{mod}))
 			tc.replace(srv, mw)
+			replacement := mw.RateLimitPolicies()
+			for range 2 {
+				if err := srv.methodRuleVerdict(); err != nil {
+					t.Fatalf("verdict after a rule-free registry replaced the rule = %v, want none", err)
+				}
+			}
+			if srv.methodRuleLimits != replacement {
+				t.Fatal("the verdict for the replacement registry is not cached")
+			}
+			mustPanic(t, "a rule registered on the replacement registry the verdict cached", func() {
+				replacement.RegisterMethod(cachedVerdictMethod, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+			})
 
 			if msg := dispatchThroughServer(t, srv, "resources/read", map[string]any{"uri": "acme://widgets"}); msg != "" {
 				t.Fatalf("resources/read after the rule was replaced = error %q, want it served", msg)
@@ -286,39 +290,47 @@ func (d *deleteCountingTenants) DeleteTenant(ctx context.Context, tenantID strin
 
 // TestReplacedMiddleware_RefusesATenantScopedToolCall: NewServer hands the
 // middleware it was built with to the tenant tools, which authorize a call's
-// target through it. A middleware WithAuthMiddleware applies after NewServer
-// -- here a rule-free one replacing a refused one -- would authorize the
-// caller through the replacement and the target through the original, so the
-// server is refused: qrdb_tenant_delete through MCPServer never reaches the
-// tenant service, and Start refuses and releases its listener (#2636).
+// target through it. A middleware WithAuthMiddleware would apply after
+// NewServer -- here a rule-free one replacing a refused one -- would authorize
+// the caller through the replacement and the target through the original, so
+// it panics and the server keeps the verdict it was built with:
+// qrdb_tenant_delete through MCPServer never reaches the tenant service, and
+// Start refuses and releases its listener. A Server NewServer never built is
+// refused for its middleware (#2636).
 func TestReplacedMiddleware_RefusesATenantScopedToolCall(t *testing.T) {
 	ln, addr := loopbackListener(t)
 	tenants := &deleteCountingTenants{TenantServicer: authtest.NewTenants(t, "acme")}
 	srv := NewServer(nil, nil, addr, WithListener(ln), WithTLS(testTLSConfig(t)),
 		WithAuthMiddleware(methodRuleMiddleware(cachedVerdictMethod)), WithTenantService(tenants))
-	WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry())))(srv)
+	ruleFree := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))
+	mustPanic(t, "WithAuthMiddleware on a built server", func() { WithAuthMiddleware(ruleFree)(srv) })
 
-	want := replacedMiddlewareError{}.Error()
 	ctx := auth.WithIdentity(context.Background(), authtest.AdminIdentity("acme", "acme-admin"))
-	if msg := toolCallRefusal(ctx, t, srv, "qrdb_tenant_delete", map[string]any{"id": "acme"}); !strings.Contains(msg, want) {
-		t.Fatalf("qrdb_tenant_delete through a replaced middleware = error %q, want the refusal %q", msg, want)
+	if msg := toolCallRefusal(ctx, t, srv, "qrdb_tenant_delete", map[string]any{"id": "acme"}); !strings.Contains(msg, cachedVerdictRefusal()) {
+		t.Fatalf("qrdb_tenant_delete after the refused replacement = error %q, want the refusal %q", msg, cachedVerdictRefusal())
 	}
 	if got := tenants.deleted.Load(); got != 0 {
-		t.Fatalf("the tenant service deleted %d tenants through a replaced middleware, want 0", got)
+		t.Fatalf("the tenant service deleted %d tenants after the refused replacement, want 0", got)
 	}
 	err := srv.Start()
 	if err == nil {
 		srv.Stop()
-		t.Fatal("Start served a middleware replaced after NewServer")
+		t.Fatal("Start served a server refused for a method rule")
 	}
-	if !errors.As(err, new(replacedMiddlewareError)) {
-		t.Fatalf("Start = %T(%v), want replacedMiddlewareError", err, err)
+	if !errors.As(err, new(*ratelimit.UnenforcedMethodRuleError)) {
+		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
 	}
 	again, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatalf("listener not released after the refusal: %v", err)
 	}
 	_ = again.Close()
+
+	unbuilt := &Server{}
+	WithAuthMiddleware(ruleFree)(unbuilt)
+	if !errors.As(unbuilt.methodRuleVerdict(), new(replacedMiddlewareError)) {
+		t.Fatalf("verdict of a Server NewServer never built = %v, want replacedMiddlewareError", unbuilt.methodRuleVerdict())
+	}
 }
 
 // soFactorProbeModule registers a resource and a prompt whose handlers record

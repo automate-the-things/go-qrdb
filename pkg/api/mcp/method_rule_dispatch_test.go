@@ -18,6 +18,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
@@ -66,8 +69,7 @@ func notifyThroughServer(t *testing.T, s *Server) {
 // notification before any request hook, so a server refused for a method rule
 // must not hand one to the handler a module registered. The handler runs on a
 // server with no method rule, so the test can fail; it stays at zero on a
-// server built with a method rule and on one whose middleware was replaced
-// after NewServer, and a request on the refused server -- an unknown tool
+// server built with a method rule, and a request on the refused server -- an unknown tool
 // among them -- still gets the refusal (#2636).
 func TestNewServer_MethodRuleRefusesModuleNotifications(t *testing.T) {
 	const method = "/acme.v1.Widgets/Get"
@@ -97,22 +99,132 @@ func TestNewServer_MethodRuleRefusesModuleNotifications(t *testing.T) {
 		}
 	}
 
-	replaced := &notificationModule{}
-	late := NewServer(nil, nil, ":0", WithAuthMiddleware(plainMW()),
-		WithServiceModules([]apimodule.ServiceModule{replaced}))
-	WithAuthMiddleware(methodRuleMiddleware(method))(late)
-	notifyThroughServer(t, late)
-	if got := replaced.ran.Load(); got != 0 {
-		t.Fatalf("the module notification handler ran %d times on a server whose middleware was replaced with a method rule", got)
+}
+
+// mustPanic runs f and fails the test unless f panics.
+func mustPanic(t *testing.T, what string, f func()) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("%s did not panic", what)
+		}
+	}()
+	f()
+}
+
+// TestMCPServer_RetainedHandleIsNeverRefusedLater: a handle MCPServer returns
+// while the server is allowed dispatches a module notification before any
+// check, so nothing may make the server refused afterwards. A method rule
+// installed on its middleware, and a ruled middleware applied to the built
+// server, both panic; the handle obtained before them still dispatches as it
+// did, and the server stays allowed (#2636).
+func TestMCPServer_RetainedHandleIsNeverRefusedLater(t *testing.T) {
+	const method = "/acme.v1.Widgets/Get"
+	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))
+	mod := &notificationModule{}
+	srv := NewServer(nil, nil, ":0", WithAuthMiddleware(mw),
+		WithServiceModules([]apimodule.ServiceModule{mod}))
+	handle := srv.MCPServer()
+
+	ruled := ratelimit.NewRegistry()
+	ruled.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mustPanic(t, "installing a method rule on a checked middleware", func() {
+		authmw.WithRateLimitPolicies(ruled)(mw)
+	})
+	mustPanic(t, "WithAuthMiddleware on a built server", func() {
+		WithAuthMiddleware(methodRuleMiddleware(method))(srv)
+	})
+
+	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": widgetsNotification, "params": map[string]any{}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	_ = handle.HandleMessage(context.Background(), msg)
+	if got := mod.ran.Load(); got != 1 {
+		t.Fatalf("the retained handle ran the module notification handler %d times, want 1", got)
+	}
+	if err := srv.methodRuleVerdict(); err != nil {
+		t.Fatalf("the server became refused after the refused changes: %v", err)
+	}
+	if srv.MCPServer() != handle {
+		t.Fatal("MCPServer no longer returns the server's own mcp-go server")
+	}
+}
+
+// TestMCPServer_RefusedHandleKeepsWhatAnEmbedderAddsToItself: while refused,
+// MCPServer hands out a fresh refusing server on each call, never the one the
+// listener dispatches to. A notification handler an embedder adds to one
+// handle is not run through a later handle nor through the HTTP endpoint
+// (#2636).
+func TestMCPServer_RefusedHandleKeepsWhatAnEmbedderAddsToItself(t *testing.T) {
+	const method = "/acme.v1.Widgets/Get"
+	srv := NewServer(nil, nil, ":0", WithAuthMiddleware(methodRuleMiddleware(method)))
+	var ran atomic.Int32
+	first := srv.MCPServer()
+	first.AddNotificationHandler(widgetsNotification, func(context.Context, mcpgo.JSONRPCNotification) {
+		ran.Add(1)
+	})
+	if srv.MCPServer() == first {
+		t.Fatal("MCPServer returned the same refusing server twice")
+	}
+	notifyThroughServer(t, srv)
+
+	body := `{"jsonrpc":"2.0","method":"` + widgetsNotification + `","params":{}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	srv.endpoint().ServeHTTP(httptest.NewRecorder(), req)
+
+	if got := ran.Load(); got != 0 {
+		t.Fatalf("a notification handler an embedder added to one refused handle ran %d times through another handle or the endpoint", got)
+	}
+}
+
+// TestEndpoint_SealedWindowRequestHonoursTheParentMethodRule: the sealed path
+// is a server of its own with no auth middleware. While the parent is
+// refused for a method rule, a sealed-window request through the HTTP
+// endpoint must be refused too, before the unseal reaches the barrier; on an
+// allowed parent the same request reaches it, so the test can fail (#2636).
+func TestEndpoint_SealedWindowRequestHonoursTheParentMethodRule(t *testing.T) {
+	const method = "/acme.v1.Widgets/Get"
+	const unsealBody = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"qrdb_barrier_unseal","arguments":{"secret":"s3cret"}}}`
+	unseal := func(t *testing.T, policies *ratelimit.Registry) (*mcpDispatchBarrier, int, string) {
+		barrier := &mcpDispatchBarrier{}
+		srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
+			WithAuthMiddleware(authmw.New(denyAllAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+				authmw.WithAuthenticator(&mcpDispatchAuthenticator{}), authmw.WithRateLimitPolicies(policies))),
+			WithBarrierService(barrier),
+			WithSealedWindowProbe(&fakeMCPSealedProbe{sealed: true}),
+			WithSealedWindowDispatch(&fakeMCPSealedProbe{sealed: true}))
+		h := srv.endpoint()
+		var session string
+		_, _ = postMCP(t, h, &session, initializeBody)
+		status, body := postMCP(t, h, &session, unsealBody)
+		return barrier, status, body
+	}
+
+	allowed, status, body := unseal(t, ratelimit.NewRegistry())
+	if !allowed.served.Load() {
+		t.Fatalf("a sealed-window unseal did not reach the barrier on an allowed parent: status %d, body %q", status, body)
+	}
+
+	ruled := ratelimit.NewRegistry()
+	ruled.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	refused, status, body := unseal(t, ruled)
+	if refused.served.Load() {
+		t.Fatalf("a sealed-window unseal reached the barrier on a parent refused for a method rule: status %d, body %q", status, body)
+	}
+	if status == http.StatusOK && !strings.Contains(body, `"error":`) && !strings.Contains(body, `"isError":true`) {
+		t.Fatalf("a sealed-window unseal on a refused parent succeeded: body %q", body)
 	}
 }
 
 // TestStart_RetryAfterRefusalNeedsAFreshListener: a Start refused for a
-// middleware replaced after NewServer closes the listener it was handed. A
-// retry on the same server once the original middleware is back refuses at
-// once with *PreboundListenerClosedError instead of returning nil and
-// serving on the closed socket, and keeps refusing until WithListener hands
-// over a fresh listener, on which Start serves (#2636).
+// method rule closes the listener it was handed. Once a rule-free registry
+// lifts the refusal, a retry on the same listener -- also when WithListener
+// hands that same listener over again -- refuses at once with a *StartError
+// wrapping net.ErrClosed instead of returning nil and serving on the closed
+// socket; a different listener is served (#2636).
 func TestStart_RetryAfterRefusalNeedsAFreshListener(t *testing.T) {
 	const method = "/acme.v1.Widgets/Get"
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -120,10 +232,9 @@ func TestStart_RetryAfterRefusalNeedsAFreshListener(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	original := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))
+	mw := methodRuleMiddleware(method)
 	srv := NewServer(nil, nil, ln.Addr().String(), WithListener(ln), WithTLS(testTLSConfig(t)),
-		WithAuthMiddleware(original))
-	WithAuthMiddleware(methodRuleMiddleware(method))(srv)
+		WithAuthMiddleware(mw))
 
 	err = srv.Start()
 	var ruleErr *ratelimit.UnenforcedMethodRuleError
@@ -131,20 +242,25 @@ func TestStart_RetryAfterRefusalNeedsAFreshListener(t *testing.T) {
 		if err == nil {
 			srv.Stop()
 		}
-		t.Fatalf("Start with the replaced middleware = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
+		t.Fatalf("Start with a method rule = %T(%v), want *ratelimit.UnenforcedMethodRuleError", err, err)
 	}
 
-	WithAuthMiddleware(original)(srv)
-	for attempt := 1; attempt <= 2; attempt++ {
-		err = srv.Start()
-		var closedErr *PreboundListenerClosedError
-		if !errors.As(err, &closedErr) {
+	authmw.WithRateLimitPolicies(ratelimit.NewRegistry())(mw)
+	retry := func(what string) {
+		t.Helper()
+		err := srv.Start()
+		var startErr *StartError
+		if !errors.As(err, &startErr) || !errors.Is(err, net.ErrClosed) {
 			if err == nil {
 				srv.Stop()
 			}
-			t.Fatalf("retry %d of Start on the closed listener = %T(%v), want *PreboundListenerClosedError", attempt, err, err)
+			t.Fatalf("%s = %T(%v), want a *StartError wrapping net.ErrClosed", what, err, err)
 		}
 	}
+	retry("a retry of Start on the closed listener")
+	retry("a second retry of Start on the closed listener")
+	WithListener(ln)(srv)
+	retry("Start on the closed listener handed over again")
 
 	fresh, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

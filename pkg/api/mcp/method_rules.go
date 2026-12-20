@@ -72,16 +72,22 @@ func unenforcedMethodRuleError(mw *authmw.AuthMiddleware) error {
 // specific one (#2636).
 func (s *Server) methodRuleVerdict() error {
 	mw := s.authMW
-	if mw == s.methodRuleMW {
-		if mw.RateLimitPolicies() == s.methodRuleLimits {
-			return s.methodRuleErr
+	if mw != s.methodRuleMW {
+		if err := unenforcedMethodRuleError(mw); err != nil {
+			return err
 		}
-		return unenforcedMethodRuleError(mw)
+		return replacedMiddlewareError{}
 	}
-	if err := unenforcedMethodRuleError(mw); err != nil {
-		return err
+	limits := mw.RateLimitPolicies()
+	s.methodRuleMu.Lock()
+	defer s.methodRuleMu.Unlock()
+	if limits != s.methodRuleLimits {
+		// A replacement registry is checked once, as it is first seen:
+		// WithRateLimitPolicies froze it, so its verdict cannot change.
+		s.methodRuleLimits = limits
+		s.methodRuleErr = unenforcedMethodRuleError(mw)
 	}
-	return replacedMiddlewareError{}
+	return s.methodRuleErr
 }
 
 // methodRuleRefusal refuses a method rate-limit rule on the middleware s

@@ -17,6 +17,7 @@ package middleware
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
@@ -42,10 +43,28 @@ func WithRateLimiter(l ratelimit.Limiter) Option {
 // declarations (ratelimit.Registry) that WithRateLimiter enforces. A
 // permission with no registered Policy is unlimited -- see ratelimit.Registry
 // for why that is opt-in rather than default-deny.
+//
+// Once an MCP listener has checked m's method rules, a replacement is frozen
+// as it is installed (ratelimit.Registry.FreezeMethods) and must carry no
+// method rule: one that does panics, as a RegisterMethod on a frozen registry
+// does. MCP never charges a method rule, and a server built on m, which an
+// embedder may already hold, cannot be refused after the fact: mcp-go hands
+// it a notification before any check runs (#2636).
 func WithRateLimitPolicies(policies *ratelimit.Registry) Option {
 	return func(m *AuthMiddleware) {
+		if m.methodRulesChecked.Load() && len(policies.FreezeMethods()) > 0 {
+			panic("ratelimit: a registry with a method rule replaced the one an MCP listener already checked on this middleware")
+		}
 		m.limits = policies
 	}
+}
+
+func init() {
+	methodrulecheck.SetMarkChecked(func(mw any) {
+		if m, ok := mw.(*AuthMiddleware); ok && m != nil {
+			m.methodRulesChecked.Store(true)
+		}
+	})
 }
 
 // rateLimitKey scopes one token bucket to one caller's use of one

@@ -159,6 +159,11 @@ type AuthMiddleware struct {
 	// nil check per authorize() call and nothing else.
 	limiter ratelimit.Limiter
 	limits  *ratelimit.Registry
+	// methodRulesChecked is set once an MCP listener has checked this
+	// middleware's method rules (internal/methodrulecheck): from then on
+	// WithRateLimitPolicies installs no registry carrying a method rule
+	// (#2636).
+	methodRulesChecked atomic.Bool
 
 	// zones resolves the IPv6 zone of a public call's source to the
 	// interface index its bucket is keyed by (see admitPublic).

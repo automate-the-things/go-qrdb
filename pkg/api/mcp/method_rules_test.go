@@ -350,9 +350,10 @@ func methodRuleMiddleware(method string) *authmw.AuthMiddleware {
 
 // TestStart_RefusesMethodRuleOnAMiddlewareAppliedAfterNewServer: a
 // ServerOption is a plain function, so WithAuthMiddleware can be applied to a
-// server NewServer already built and checked. Start refuses a replacement
-// carrying a method rule, releasing its listener, and a call dispatched
-// through MCPServer is refused with the same refusal (#2636).
+// server NewServer already built and checked. It panics there, so a
+// replacement carrying a method rule never reaches the server: a call
+// dispatched through MCPServer still runs its handler and Start serves
+// (#2636).
 func TestStart_RefusesMethodRuleOnAMiddlewareAppliedAfterNewServer(t *testing.T) {
 	const method = "/acme.v1.Widgets/Get"
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -360,30 +361,21 @@ func TestStart_RefusesMethodRuleOnAMiddlewareAppliedAfterNewServer(t *testing.T)
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	mod := &erroringToolModule{errs: map[string]error{"mod_tool": errors.New("the tool handler ran")}}
+	mod := &resourcePromptModule{}
 	srv := NewServer(nil, nil, addr, WithListener(ln), WithTLS(testTLSConfig(t)),
 		WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRateLimitPolicies(ratelimit.NewRegistry()))),
 		WithServiceModules([]apimodule.ServiceModule{mod}))
-	WithAuthMiddleware(methodRuleMiddleware(method))(srv)
+	mustPanic(t, "WithAuthMiddleware on a built server", func() {
+		WithAuthMiddleware(methodRuleMiddleware(method))(srv)
+	})
 
-	err = srv.Start()
-	if err == nil {
-		srv.Stop()
-		t.Fatal("Start served a middleware applied after NewServer that carries a method rule")
+	if msg := dispatchThroughServer(t, srv, "resources/read", map[string]any{"uri": "acme://widgets"}); msg != "" || mod.ran.Load() != 1 {
+		t.Fatalf("resources/read through MCPServer = error %q, handler runs %d; want it served once", msg, mod.ran.Load())
 	}
-	var e *ratelimit.UnenforcedMethodRuleError
-	if !errors.As(err, &e) || e.Method != method {
-		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s", err, err, method)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start after the refused replacement: %v", err)
 	}
-	again, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatalf("listener not released after the refusal: %v", err)
-	}
-	_ = again.Close()
-	want := (&ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}).Error()
-	if msg := toolCallRefusal(context.Background(), t, srv, "mod_tool", nil); !strings.Contains(msg, want) {
-		t.Fatalf("tools/call through MCPServer = error %q, want the refusal %q", msg, want)
-	}
+	t.Cleanup(srv.Stop)
 }
 
 // TestMethodRuleRefusal_WipesTheSOFactor: a tool call refused for a method
