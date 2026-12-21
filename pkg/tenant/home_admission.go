@@ -153,7 +153,7 @@ type homeIndexDecls struct {
 	decls []homeIndexDecl
 	// gen names the home the first applied declarations went to; a new
 	// home starts again from the first declaration. It is the home's
-	// generation when its opener reports one (GenerationalHomeOpener). The
+	// generation when its opener reports one (homegen.Opener). The
 	// declarations never retain a home's engine, which a seal closes and
 	// whose memory records must not stay reachable from here: a home whose
 	// opener reports no generation (0) takes every declaration again before
