@@ -618,6 +618,15 @@ func (k *Keyring) Retire(ctx context.Context, tenantID string, version uint64) (
 
 // Status reports the tenant's keyring versions. A tenant with no keyring
 // reports Current 0 and no versions.
+// KeyWrapRegistry returns the key-wrap registry the keyring wraps and
+// unwraps its versions' keys through: the one a caller supplied, or the
+// default software-only registry confined to the keyring's key directory.
+// A caller resolving a version's ProviderID to the provider that holds its
+// key-encryption key looks it up here.
+func (k *Keyring) KeyWrapRegistry() keywrap.Registry {
+	return k.keyWrap
+}
+
 func (k *Keyring) Status(ctx context.Context, tenantID string) (*Status, error) {
 	if tenantID == "" {
 		return nil, &InvalidInputError{Op: "Status", Field: "tenant ID"}

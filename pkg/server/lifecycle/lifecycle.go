@@ -1842,7 +1842,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 					return nil
 				}
 				return n.Database
-			}))
+			}),
+			// A strict tenant's export is sealed under the tenant's own
+			// key, resolved from the node's DEK keyring.
+			service.WithTenantDEKKeyring(n.DEK))
 		service.SetTenantTransferStore(n.Backup, store, store)
 	}
 

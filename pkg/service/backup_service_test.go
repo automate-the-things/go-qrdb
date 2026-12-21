@@ -2589,6 +2589,77 @@ func TestTenantTransferStore_StrictTenantExportUnderTenantKey(t *testing.T) {
 	}
 }
 
+// registryKeyring is a DEK provider that answers Status and names the
+// key-wrap registry it wraps through, as the software dek.Keyring does;
+// every other dek.Provider method is unused here.
+type registryKeyring struct {
+	dek.Provider
+	status   func(ctx context.Context, tenantID string) (*dek.Status, error)
+	registry keywrap.Registry
+}
+
+func (k registryKeyring) Status(ctx context.Context, tenantID string) (*dek.Status, error) {
+	return k.status(ctx, tenantID)
+}
+
+func (k registryKeyring) KeyWrapRegistry() keywrap.Registry { return k.registry }
+
+// TestWithTenantDEKKeyring_StrictExportUnderTheNodeKeyring proves the
+// option the lifecycle passes binds the store to the node's DEK service:
+// a strict tenant's export through it is sealed under the key the
+// tenant's keyring wraps under, and a DEK service over a provider naming
+// no key-wrap registry leaves the store refusing it.
+func TestWithTenantDEKKeyring_StrictExportUnderTheNodeKeyring(t *testing.T) {
+	dir := t.TempDir()
+	data := make([]byte, 32)
+	for i := range data {
+		data[i] = 0x51 + byte(i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "acme"), data, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	provider, err := keywrap.NewSoftwareProvider(dir)
+	if err != nil {
+		t.Fatalf("NewSoftwareProvider: %v", err)
+	}
+	t.Cleanup(func() { _ = provider.Close() })
+	registry := keywrap.NewRegistry()
+	if err := registry.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) { return provider, nil }); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	status := func(_ context.Context, id string) (*dek.Status, error) {
+		return &dek.Status{TenantID: id, Current: 1, Versions: []dek.VersionInfo{{Version: 1, ProviderID: keywrap.SoftwareProviderID, KeyRef: id}}}, nil
+	}
+	bound := func(t *testing.T, p dek.Provider) *TenantTransferStore {
+		t.Helper()
+		svc, err := NewDEKService(p)
+		if err != nil {
+			t.Fatalf("NewDEKService: %v", err)
+		}
+		return NewTenantTransferStore(newTransferManager(t), newFakeTransferTenants(), WithTenantDEKKeyring(svc))
+	}
+
+	store := bound(t, registryKeyring{status: status, registry: registry})
+	res, _, err := strictExport(t, tenant.IsolationBarrier, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit, writeTenantKeyFile(t, "acme"), store.kek)
+	if err != nil {
+		t.Fatalf("strict export through the bound keyring: %v", err)
+	}
+	bundle, err := DecodeTenantBundle(res.Bundle)
+	if err != nil {
+		t.Fatalf("DecodeTenantBundle: %v", err)
+	}
+	if _, err := provider.Unwrap(context.Background(), "acme", bundle.WrappedDEK); bundle.KeyRef != "acme" || err != nil {
+		t.Fatalf("bundle sealed under %q (unwrap: %v), want the tenant keyring's key acme", bundle.KeyRef, err)
+	}
+
+	unbound := bound(t, registryKeyring{status: status})
+	_, _, err = strictExport(t, tenant.IsolationBarrier, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit, writeTenantKeyFile(t, "acme"), unbound.kek)
+	var refused *TenantExportStrictKeyError
+	if !errors.As(err, &refused) {
+		t.Fatalf("strict export with no key-wrap registry = %v, want *TenantExportStrictKeyError", err)
+	}
+}
+
 // TestTenantTransferStore_StrictExportWithoutKeyringRefused proves a
 // strict tenant's export under the tenant's key reference is refused,
 // before any data is read, when the store cannot resolve the tenant's
