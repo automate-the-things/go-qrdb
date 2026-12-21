@@ -1493,7 +1493,10 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 		// caller names but the migration never staged) is not this
 		// migration's, and is neither swapped into place nor has its backup
 		// removed.
-		swapped := committedDirs(j, dirs)
+		swapped, cerr := committedDirs(j, dirs)
+		if cerr != nil {
+			return cerr
+		}
 		for _, dir := range swapped {
 			if serr := swapStaged(j, dir, func() error { return writeRecoveryJournal(ctx, backend, canonicalRootKeyPath, j) }); serr != nil {
 				return &MigrateStoreDirError{Dir: dir, Err: serr}
@@ -1808,10 +1811,22 @@ func moveLegacyStaging(j *seal.MigrationJournal, dir string) error {
 // committedDirs returns the directories a committed journal's roll-forward
 // swaps: every one of dirs for an older journal format, and only those whose
 // copy the journal records as complete for a journal that records staging
-// ownership.
-func committedDirs(j *seal.MigrationJournal, dirs []string) []string {
+// ownership. A caller-supplied directory the journal never staged is
+// ignored, but one the journal lists in StoreDirs without a completed copy
+// refuses the roll-forward with ErrMigrationStagingUnverified before
+// anything is swapped, adopted or cleared.
+func committedDirs(j *seal.MigrationJournal, dirs []string) ([]string, error) {
 	if !j.StagingOwned {
-		return dirs
+		return dirs, nil
+	}
+	// Every store the migration journaled must have its completed copy
+	// recorded: a committed journal that lists one without it cannot show
+	// that store was swapped, and that live store may still hold source
+	// data the adopted key cannot read.
+	for _, dir := range j.StoreDirs {
+		if dir != "" && !j.Stores[dir] {
+			return nil, &MigrateStoreDirError{Dir: dir, Err: fmt.Errorf("%w: the committed journal records no completed copy of %s", ErrMigrationStagingUnverified, dir)}
+		}
 	}
 	out := make([]string, 0, len(j.Stores))
 	for _, dir := range dirs {
@@ -1819,7 +1834,7 @@ func committedDirs(j *seal.MigrationJournal, dirs []string) []string {
 			out = append(out, dir)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // unionDirs merges the caller-supplied and journal-recorded store directory

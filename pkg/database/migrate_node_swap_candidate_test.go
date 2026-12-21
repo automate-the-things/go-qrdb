@@ -203,3 +203,51 @@ func TestRecoverInterruptedMigration_VanishedCandidateLeavesSource(t *testing.T)
 		t.Fatalf("kept journal = %+v, want no swap recorded", jj)
 	}
 }
+
+// TestRecoverInterruptedMigration_IncompleteStoreRecordRefused: a committed
+// ownership-aware journal that lists a store in StoreDirs without a
+// completed copy refuses the roll-forward before anything is swapped or
+// adopted, and keeps the journal, whether the store's record is missing or
+// false. A caller-supplied directory the journal never staged is ignored.
+func TestRecoverInterruptedMigration_IncompleteStoreRecordRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record func(j *seal.MigrationJournal, dir string)
+	}{
+		{"missing", func(*seal.MigrationJournal, string) {}},
+		{"false", func(j *seal.MigrationJournal, dir string) { j.Stores[dir] = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			backend := seal.NewMemoryBackend()
+			_ = initNoneBarrierBackend(t, backend, "root-key")
+			base := t.TempDir()
+			dir, other := filepath.Join(base, "pebble"), filepath.Join(base, "vector")
+			if _, err := claimStaging(dir, identityTestID); err != nil {
+				t.Fatalf("claim: %v", err)
+			}
+			store := filepath.Join(stagingRoot(dir, identityTestID), stagingStoreName)
+			writeIdentityFile(t, filepath.Join(store, "live"), "verified copy")
+			writeIdentityFile(t, filepath.Join(dir, "live"), "source")
+			writeIdentityFile(t, filepath.Join(other, "live"), "source")
+			j := committingSwapJournal(dir, identityOf(t, store), false)
+			j.StoreDirs = append(j.StoreDirs, other)
+			tc.record(j, other)
+			putIdentityJournal(t, backend, j)
+
+			err := RecoverInterruptedMigration(ctx, backend, "root-key", []string{filepath.Join(base, "unstaged")})
+			var dirErr *MigrateStoreDirError
+			if !errors.Is(err, ErrMigrationStagingUnverified) || !errors.As(err, &dirErr) || dirErr.Dir != other {
+				t.Fatalf("recover err = %v, want ErrMigrationStagingUnverified naming %s", err, other)
+			}
+			wantIdentityFile(t, filepath.Join(dir, "live"), "source")
+			wantIdentityFile(t, filepath.Join(other, "live"), "source")
+			if got := persistedStrategy(ctx, backend, "root-key"); got == seal.StrategyPassphrase {
+				t.Fatal("the target root key was adopted")
+			}
+			if jj := keptJournal(t, backend); !jj.Committed() {
+				t.Fatalf("kept journal = %+v, want the committed journal kept", jj)
+			}
+		})
+	}
+}
