@@ -142,6 +142,54 @@ The GCM additional data is the 13-byte header, the length-prefixed tenant ID
 and the caller's associated data. Changing the version, the tenant or the AAD
 fails authentication.
 
+A named key's ciphertext (below) has the same layout with format `0x02`, and
+its additional data also carries the length-prefixed key name after the
+tenant ID. The default keyring refuses a format-2 ciphertext and a named key
+refuses a format-1 one as malformed; forcing the format byte to match still
+fails authentication, because the name is bound.
+
+### Named keys
+
+Besides its default keyring, a tenant can hold **named keys**
+(`dek.NamedProvider`, implemented by `dek.Keyring`). Each is its own keyring
+record, in the same resolved store, at `__sys:dek/keys/<name>`: the same
+record format with three more fields, `name`, `disabled_at` and
+`destroyed_at`, all omitted from the default keyring's record, which stays
+byte for byte as it was. Each name holds its own random keys, so two names in
+one tenant, or one name in two tenants, are separate keys: a ciphertext under
+one fails authentication under the other, and rotating, disabling or
+destroying one leaves the other untouched.
+
+- **Names** are 1 to 128 bytes of `A-Z a-z 0-9 . _ -`, starting with a letter
+  or digit; anything else is `*dek.InvalidInputError`. The empty name is the
+  default keyring and is refused here. A record whose `name` differs from the
+  key it is stored under is corrupt (`*dek.CorruptKeyringError`), as is a
+  default-keyring record carrying named-key state.
+- **CreateKey** writes version 1 with put-if-absent, so of two concurrent
+  creates of one name exactly one wins; the other, and any create of a name
+  already taken, is `*dek.KeyExistsError`. An unknown name is
+  `*dek.UnknownKeyError` on every other verb.
+- **RotateKey**, **EncryptKey** and **DecryptKey** work as their
+  default-keyring counterparts.
+- **DisableKey** is one-way: it stamps `disabled_at`, and from then on
+  encrypt, decrypt and rotate are refused with `*dek.KeyDisabledError`, which
+  carries the timestamp. Disabling again keeps the first timestamp. **Disable
+  is not a lock:** an encrypt or decrypt that read the record before the
+  disable committed can still finish.
+- **DestroyKey** removes every version's wrapped key, provider ID and key
+  reference from the record and stamps `destroyed_at`. The record stays as a
+  tombstone, so the name stays taken (`*dek.KeyExistsError` on a new create),
+  its status still lists the versions, and every use is
+  `*dek.KeyDestroyedError`. Destroying again keeps the first timestamp. A
+  disabled key can be destroyed; a destroyed key cannot be disabled.
+- **KeyStatus** and **ListKeys** (sorted by name, never the default keyring)
+  return names, versions, timestamps, provider IDs and key references, never
+  a raw or wrapped key.
+
+No service, API or CLI reaches named keys yet. When the service does, it
+answers `*dek.UnsupportedError` if the configured DEK provider does not
+implement named keys.
+
 ### Tenant scoping
 
 Every operation acts on the **caller's** tenant: the tenant authentication
