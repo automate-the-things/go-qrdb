@@ -599,6 +599,57 @@ func TestProvisionDatabases_RemotelyOwnedIsProvisioned(t *testing.T) {
 
 // TestProvisionDatabases_OtherErrorsStillFailBoot proves the remote-owner
 // case is the only refusal boot passes over.
+// sqlRaceLost finds the --sql-database absent, then loses its provision to
+// another member: an objstore default makes that member its owner, so the
+// create here is refused as remotely owned (*placement.NotAReplicaError).
+type sqlRaceLost struct {
+	remoteOwned
+	sqlProvisioned int
+}
+
+func (p *sqlRaceLost) GetOwned(name, _ string) (*database.Database, error) {
+	return nil, &database.NotFoundError{Name: name}
+}
+
+func (p *sqlRaceLost) Provision(ctx context.Context, cfg database.DatabaseConfig) (*database.Database, error) {
+	if cfg.Name == "shop" {
+		p.sqlProvisioned++
+	}
+	return p.remoteOwned.Provision(ctx, cfg)
+}
+
+// TestProvisionDatabases_SQLDatabaseProvisionedElsewhereMeanwhile proves the
+// --sql-database another member provisions between this node's lookup and
+// its create does not fail boot: the create's remote-owner refusal is passed
+// over as the lookup's is.
+func TestProvisionDatabases_SQLDatabaseProvisionedElsewhereMeanwhile(t *testing.T) {
+	p := &sqlRaceLost{}
+	require.NoError(t, provisionDatabases(context.Background(), provisionFlags("shop"), p, electedLeader{}))
+	assert.Equal(t, 1, p.sqlProvisioned, "the SQL database is created once, and its refusal passed over")
+	assert.Zero(t, p.updates)
+}
+
+// TestProvisionDatabases_SQLDatabaseProvisionFailureStillFailsBoot proves
+// any other refusal of the --sql-database create still fails boot.
+func TestProvisionDatabases_SQLDatabaseProvisionFailureStillFailsBoot(t *testing.T) {
+	refused := errors.New("provision refused")
+	p := &sqlCreateRefused{err: refused}
+	err := provisionDatabases(context.Background(), provisionFlags("shop"), p, electedLeader{})
+	require.ErrorIs(t, err, refused)
+}
+
+type sqlCreateRefused struct {
+	sqlRaceLost
+	err error
+}
+
+func (p *sqlCreateRefused) Provision(_ context.Context, cfg database.DatabaseConfig) (*database.Database, error) {
+	if cfg.Name == "shop" {
+		return nil, p.err
+	}
+	return nil, p.refusal(cfg.Name)
+}
+
 func TestProvisionDatabases_OtherErrorsStillFailBoot(t *testing.T) {
 	refused := errors.New("provision refused")
 	p := &failingProvision{err: refused}
