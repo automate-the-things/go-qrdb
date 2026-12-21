@@ -1847,6 +1847,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			// key, resolved from the node's DEK keyring.
 			service.WithTenantDEKKeyring(n.DEK))
 		service.SetTenantTransferStore(n.Backup, store, store)
+		// The tenant reconcile drops what an import the node stopped in
+		// the middle of left, so it can undo the never-activated tenant.
+		if w, ok := n.Tenant.(tenant.ProvisioningDropWiring); ok {
+			w.SetProvisioningDatabaseDropper(store)
+		}
 	}
 
 	return n, nil

@@ -29,6 +29,31 @@ import (
 // flight and is left alone.
 const ProvisioningReconcileAge = 10 * time.Minute
 
+// ProvisioningImportReconcileAge is how long a StatusProvisioning tenant
+// that already owns databases is left alone. Only an import creates
+// databases under a tenant before its activation, and an import runs for up
+// to its own bound (service.TenantImportTimeout plus its undo), well past
+// ProvisioningReconcileAge; a record older than this belongs to an import
+// the node stopped in the middle of, whose undo never ran.
+const ProvisioningImportReconcileAge = time.Hour
+
+// ProvisioningDatabaseDropper drops a database an unfinished import created
+// under a tenant that was never activated, so ReconcileProvisioning can undo
+// the tenant record (which refuses while databases remain).
+type ProvisioningDatabaseDropper interface {
+	DropProvisioningDatabase(ctx context.Context, tenantID, name string) error
+}
+
+// ProvisioningDropWiring is implemented by the tenant services that take a
+// ProvisioningDatabaseDropper; qrdbd installs the tenant transfer store.
+type ProvisioningDropWiring interface {
+	SetProvisioningDatabaseDropper(d ProvisioningDatabaseDropper)
+}
+
+// errProvisioningImportInFlight marks a provisioning tenant whose databases
+// may belong to an import still running: reconcile skips it this pass.
+var errProvisioningImportInFlight = errors.New("tenant: provisioning tenant's import may still be running")
+
 // initialStatus is the status CreateTenant commits a new record in: a create
 // that binds a first admin commits StatusProvisioning, which auth refuses
 // until the binder succeeds; the exempt create (no binder) commits
@@ -119,6 +144,9 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 			continue
 		}
 		if err := undo(ctx, info.ID); err != nil {
+			if errors.Is(err, errProvisioningImportInFlight) {
+				continue
+			}
 			if failed == nil {
 				failed = make(map[string]error)
 			}
@@ -142,13 +170,63 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 // its creation. It runs at the start of ReconcileDeletedTenants, so at boot
 // and on every pass of that reconcile. It returns the ids it undid.
 func (s *TenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
-	return reconcileProvisioning(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC())
+	return s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC())
 }
 
 // ReconcileProvisioning undoes every create whose first admin was never
 // bound. See TenantService.ReconcileProvisioning.
 func (s *kvTenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
-	return reconcileProvisioning(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC())
+	return s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC())
+}
+
+// SetProvisioningDatabaseDropper implements ProvisioningDropWiring.
+func (t *teardownSeams) SetProvisioningDatabaseDropper(d ProvisioningDatabaseDropper) {
+	t.provisioningDropper = d
+}
+
+// reconcileProvisioningWith runs reconcileProvisioning with an undo that
+// first clears what an unfinished import left: a provisioning tenant that
+// owns databases is skipped while its import may still be running, and
+// once older than ProvisioningImportReconcileAge its databases are dropped
+// before the record is undone. Without a lister or dropper the undo runs as
+// before (and refuses a tenant whose databases remain).
+func (t *teardownSeams) reconcileProvisioningWith(ctx context.Context, logger *slog.Logger,
+	list func(context.Context) ([]TenantInfo, error), undo func(context.Context, string) error, now time.Time,
+) ([]string, error) {
+	created := make(map[string]time.Time)
+	seen := func(ctx context.Context) ([]TenantInfo, error) {
+		infos, err := list(ctx)
+		for i := range infos {
+			created[infos[i].ID] = infos[i].CreatedAt
+		}
+		return infos, err
+	}
+	clearThenUndo := func(ctx context.Context, id string) error {
+		if t.databases == nil {
+			return undo(ctx, id)
+		}
+		names, err := t.databases.TenantDatabases(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(names) == 0 {
+			return undo(ctx, id)
+		}
+		if now.Sub(created[id]) < ProvisioningImportReconcileAge {
+			return errProvisioningImportInFlight
+		}
+		if t.provisioningDropper != nil {
+			for _, name := range names {
+				if err := t.provisioningDropper.DropProvisioningDatabase(ctx, id, name); err != nil {
+					return err
+				}
+			}
+			logger.Warn("tenant reconcile: dropped the databases of an import that never finished",
+				slog.String("tenant_id", id), slog.Any("databases", names))
+		}
+		return undo(ctx, id)
+	}
+	return reconcileProvisioning(ctx, logger, seen, clearThenUndo, now)
 }
 
 // reconcileProvisioningFirst runs ReconcileProvisioning ahead of the residue

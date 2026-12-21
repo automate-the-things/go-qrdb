@@ -3,6 +3,7 @@ package tenant
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -260,6 +261,58 @@ func TestReconcileProvisioning_FailedUndoesAreCollected(t *testing.T) {
 	assert.ErrorIs(t, err, errList)
 	assert.Empty(t, undone)
 	assert.Empty(t, asked)
+}
+
+type reconcileLister map[string][]string
+
+func (l reconcileLister) TenantDatabases(_ context.Context, id string) ([]string, error) {
+	return l[id], nil
+}
+
+type reconcileDropper struct {
+	lister  reconcileLister
+	dropped []string
+}
+
+func (d *reconcileDropper) DropProvisioningDatabase(_ context.Context, id, name string) error {
+	d.dropped = append(d.dropped, id+"/"+name)
+	d.lister[id] = slices.DeleteFunc(slices.Clone(d.lister[id]), func(n string) bool { return n == name })
+	return nil
+}
+
+// TestReconcileProvisioning_DropsAbandonedImport: an import the node stopped
+// in the middle of leaves a provisioning tenant that owns databases, which
+// the undo refuses. Once past ProvisioningImportReconcileAge its databases
+// are dropped and the record undone; while its import may still run it is
+// skipped, neither dropped nor reported.
+func TestReconcileProvisioning_DropsAbandonedImport(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	infos := []TenantInfo{
+		{ID: "abandoned", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningImportReconcileAge)},
+		{ID: "importing", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningReconcileAge)},
+		{ID: "bare", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningReconcileAge)},
+	}
+	lister := reconcileLister{"abandoned": {"orders", "users"}, "importing": {"orders"}}
+	dropper := &reconcileDropper{lister: lister}
+	seams := &teardownSeams{databases: lister}
+	seams.SetProvisioningDatabaseDropper(dropper)
+	var undoneIDs []string
+	undo := func(_ context.Context, id string) error {
+		if len(lister[id]) != 0 {
+			return &TenantHasDatabasesError{TenantID: id, Databases: lister[id]}
+		}
+		undoneIDs = append(undoneIDs, id)
+		return nil
+	}
+	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
+
+	undone, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"abandoned", "bare"}, undone)
+	assert.Equal(t, []string{"abandoned", "bare"}, undoneIDs)
+	assert.Equal(t, []string{"abandoned/orders", "abandoned/users"}, dropper.dropped)
+	assert.Equal(t, []string{"orders"}, lister["importing"], "an import that may still run keeps its databases")
 }
 
 // TestCreateTenant_SystemTenantMustBePrefix: on the internal bootstrap path,
