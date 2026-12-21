@@ -2245,7 +2245,6 @@ func runStart(f *startFlags) (err error) {
 				BackupSink:                backupSink,
 				DataDir:                   f.dataDir,
 				Backend:                   localBackend,
-				Storage:                   f.storageConfig,
 				DatabaseManager:           dbManager,
 				KVOptions:                 nil,
 				SealBarrier:               sealBarrier,
@@ -2777,7 +2776,7 @@ func runStart(f *startFlags) (err error) {
 			homesAttached := false
 			switch {
 			case standalone && barrierRegistry != nil:
-				homesAttached = lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, tenantHostReg, mgmtResult.storeResolver)
+				homesAttached = lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, f.storageConfig, tenantHostReg, mgmtResult.storeResolver)
 			case raftBackendReg != nil:
 				homesAttached = lifecycle.AttachTenantHomes(svcNode, raftBackendReg, mgmtResult.storeResolver)
 			}

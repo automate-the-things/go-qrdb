@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -181,8 +182,10 @@ func AttachTenantHomes(n *Node, services TenantHomeServices, served ...tenant.St
 // gate admits every home-store operation (tenant.WithHomeAdmission): it is
 // the node's tenant-host registry, whose encryption migration fences and
 // drains the home store it re-encrypts. A nil gate admits every operation,
-// for a node that runs no migration.
-func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant.HomeAdmission, served ...tenant.StoreResolver) bool {
+// for a node that runs no migration. storage is the node's storage section
+// (cache size, open files, the objstore provider), with which each home is
+// opened.
+func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, storage qrdbconfig.StorageConfig, gate tenant.HomeAdmission, served ...tenant.StoreResolver) bool {
 	if n == nil || registry == nil {
 		return false
 	}
@@ -196,7 +199,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	opener, err := NewLocalTenantHomes(LocalTenantHomesConfig{
 		Backend:    backendType,
 		DataDir:    n.homeDataDir,
-		Storage:    n.homeStorage,
+		Storage:    storage,
 		MaxIndexes: n.homeMaxIndexes,
 		Registry:   registry,
 	})

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -368,7 +369,7 @@ func TestAttachLocalTenantHomes_AttachesToEveryServedResolver(t *testing.T) {
 	router := &homeRouterResolver{}
 	served := &homeRouterResolver{}
 	n := &Node{StoreResolver: router, homeBackend: database.BackendMemory}
-	if !AttachLocalTenantHomes(n, reg, nil, served, plainResolver{}, nil) {
+	if !AttachLocalTenantHomes(n, reg, qrdbconfig.StorageConfig{}, nil, served, plainResolver{}, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
 	if _, ok := router.src.(*tenant.LocalHomes); !ok {
@@ -399,7 +400,7 @@ func TestAttachLocalTenantHomes_CredentialStoreServesConditionalWrites(t *testin
 		t.Fatalf("Initialize: %v", err)
 	}
 	router := &homeRouterResolver{}
-	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, nil) {
+	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, qrdbconfig.StorageConfig{}, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
 	homes, ok := router.src.(*tenant.LocalHomes)
@@ -446,7 +447,7 @@ func TestAttachLocalTenantHomes_AdmittedHomeRefusesUnsupportedIndexAtTheCall(t *
 	registerHomeTenant(t, reg, "vault")
 	router := &homeRouterResolver{}
 	gate := &refusingHomeGate{}
-	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, gate) {
+	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, qrdbconfig.StorageConfig{}, gate) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
 	homes, ok := router.src.(*tenant.LocalHomes)
@@ -487,7 +488,7 @@ func TestAttachLocalTenantHomes_Refuses(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			served := &homeRouterResolver{}
-			if AttachLocalTenantHomes(tc.node, tc.registry, nil, served) {
+			if AttachLocalTenantHomes(tc.node, tc.registry, qrdbconfig.StorageConfig{}, nil, served) {
 				t.Fatal("AttachLocalTenantHomes = true, want false")
 			}
 			if r, ok := tc.node.StoreResolver.(*homeRouterResolver); ok && r.src != nil {
