@@ -116,7 +116,10 @@ func (m *Manager) ownerRefusal(key dbKey, meta DatabaseMeta) (*placement.NotARep
 func (m *Manager) holdsInMemoryStore(cfg DatabaseConfig) (bool, error) {
 	resolver, ok := m.factory.(RecordBindingResolver)
 	if !ok {
-		return false, nil
+		// A factory with no bindings (EmbeddedBackendFactory) opens a
+		// memory database in an independent store of its own: an embedded
+		// one has no copy anywhere else either.
+		return cfg.Backend == BackendMemory && (cfg.Mode == "" || cfg.Mode == ModeEmbedded) && cfg.Raft == nil, nil
 	}
 	b, err := resolver.RecordBinding(cfg)
 	if err != nil {

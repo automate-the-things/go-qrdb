@@ -24,6 +24,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -83,6 +84,11 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 			_, err := dbs.Provision(ctx, cfg)
 			return err
 		}); err != nil {
+			if heldElsewhere(cfg.Name, err) {
+				// Its owner serves it and applies its configuration when
+				// it provisions it: nothing is opened or updated here.
+				continue
+			}
 			return err
 		}
 		// The file declares the database's SQL settings: a database that
@@ -115,6 +121,8 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	var nfe *database.NotFoundError
 	var dde *database.DroppingError
 	switch {
+	case heldElsewhere(f.sqlDatabase, err):
+		return nil
 	case errors.As(err, &nfe):
 		return server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
 			_, err := dbs.Provision(ctx, sqlDatabaseConfig(f))
@@ -133,6 +141,20 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	default:
 		return err
 	}
+}
+
+// heldElsewhere reports whether err is the refusal of a configured database
+// another cluster member owns (*placement.NotAReplicaError): that database is
+// provisioned, on its owner, which serves it and reconciles its configuration
+// when it boots, so this node's boot goes on without it.
+func heldElsewhere(name string, err error) bool {
+	var remote *placement.NotAReplicaError
+	if !errors.As(err, &remote) {
+		return false
+	}
+	slog.Info("configured database is held by another member; its owner provisions it",
+		"database", name, "replicas", remote.Replicas)
+	return true
 }
 
 // configuredDatabases returns the database configurations the daemon's

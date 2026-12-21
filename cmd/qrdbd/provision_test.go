@@ -27,6 +27,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -545,6 +546,74 @@ func TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling(t *testing.
 	db, err := mgr.Get("shop")
 	require.NoError(t, err)
 	assert.True(t, db.ProtocolConfig().MySQL)
+}
+
+
+// remoteOwned answers every configured database, and the --sql-database
+// lookup, with the refusal of a record another member owns
+// (*placement.NotAReplicaError), as Manager.Provision and GetOwned do for a
+// database held on another node.
+type remoteOwned struct {
+	databaseProvisioner
+	provisioned []string
+	updates     int
+}
+
+func (p *remoteOwned) refusal(name string) error {
+	return &placement.NotAReplicaError{TenantID: tenantid.System, Database: name, NodeID: "node-2",
+		Replicas: []placement.Replica{{NodeID: "node-1", RaftAddr: "node-1"}}}
+}
+
+func (p *remoteOwned) Provision(_ context.Context, cfg database.DatabaseConfig) (*database.Database, error) {
+	p.provisioned = append(p.provisioned, cfg.Name)
+	return nil, p.refusal(cfg.Name)
+}
+
+func (p *remoteOwned) GetOwned(name, _ string) (*database.Database, error) {
+	return nil, p.refusal(name)
+}
+
+func (p *remoteOwned) UpdateSQLForTenant(context.Context, string, *database.SQLConfig) error {
+	p.updates++
+	return nil
+}
+
+func (p *remoteOwned) UpdateProtocolForTenant(context.Context, string, database.ProtocolConfig) error {
+	p.updates++
+	return nil
+}
+
+// TestProvisionDatabases_RemotelyOwnedIsProvisioned proves a configured
+// database, and the --sql-database one, that another member owns does not
+// fail this node's boot: each is provisioned on its owner, every configured
+// database is still attempted, and nothing is updated here.
+func TestProvisionDatabases_RemotelyOwnedIsProvisioned(t *testing.T) {
+	f := provisionFlags("shop")
+	f.databases = append(f.databases, qrdbconfig.DatabaseConfig{Name: "ledger", Backend: "memory",
+		SQL: &qrdbconfig.DatabaseSQLConfig{}})
+	p := &remoteOwned{}
+
+	require.NoError(t, provisionDatabases(context.Background(), f, p, electedLeader{}))
+	assert.Equal(t, []string{"orders", "ledger"}, p.provisioned)
+	assert.Zero(t, p.updates, "a database another member owns is updated through its owner, not here")
+}
+
+// TestProvisionDatabases_OtherErrorsStillFailBoot proves the remote-owner
+// case is the only refusal boot passes over.
+func TestProvisionDatabases_OtherErrorsStillFailBoot(t *testing.T) {
+	refused := errors.New("provision refused")
+	p := &failingProvision{err: refused}
+	err := provisionDatabases(context.Background(), provisionFlags(""), p, electedLeader{})
+	require.ErrorIs(t, err, refused)
+}
+
+type failingProvision struct {
+	databaseProvisioner
+	err error
+}
+
+func (p *failingProvision) Provision(context.Context, database.DatabaseConfig) (*database.Database, error) {
+	return nil, p.err
 }
 
 // TestProvisionDatabases_NonLeaderErrorsDoNotRetry proves a non-transient
