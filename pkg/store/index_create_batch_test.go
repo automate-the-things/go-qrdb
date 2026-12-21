@@ -57,16 +57,16 @@ func indexKeys(t *testing.T, idx index.Index, value string) []string {
 }
 
 // TestPebbleStateMachine_RescopeReadsTheUpdateBatch checks a unique rescope
-// of a batch-backfill create checks the records the backfill indexes: a
+// of a value-ordered create checks the records the backfill indexes: a
 // duplicate put earlier in the same update refuses it, and a duplicate
 // deleted earlier in the same update no longer does, the rebuilt index
 // holding every remaining record.
 func TestPebbleStateMachine_RescopeReadsTheUpdateBatch(t *testing.T) {
-	rescope := protocol.IndexCreateOptions{Unique: true, KeyPrefix: "member/", Rescope: true, BatchBackfill: true}
+	rescope := protocol.IndexCreateOptions{Unique: true, KeyPrefix: "member/", Rescope: true, KeyOrder: true}
 	setup := func(t *testing.T, records ...string) *PebbleStateMachine {
 		t.Helper()
 		s, _ := openIndexedSealable(t)
-		cmds := [][]byte{createCmd("by_email", "email", protocol.IndexCreateOptions{Unique: true, KeyPrefix: "other/", Rescope: true, BatchBackfill: true})}
+		cmds := [][]byte{createCmd("by_email", "email", protocol.IndexCreateOptions{Unique: true, KeyPrefix: "other/", Rescope: true, KeyOrder: true})}
 		for i := 0; i+1 < len(records); i += 2 {
 			cmds = append(cmds, putCmd(records[i], records[i+1]))
 		}
@@ -111,14 +111,14 @@ func TestPebbleStateMachine_RescopeReadsTheUpdateBatch(t *testing.T) {
 	})
 }
 
-// TestPebbleStateMachine_BatchBackfillFollowsTheFlag checks a fresh unique
+// TestPebbleStateMachine_CreateSourceFollowsKeyOrder checks a fresh unique
 // create applied after a put in the same update indexes the pending record
-// only when it carries BatchBackfill; without it the create reads committed
+// only when it carries KeyOrder; without it the create reads committed
 // storage, as a replica that predates the flag does.
-func TestPebbleStateMachine_BatchBackfillFollowsTheFlag(t *testing.T) {
+func TestPebbleStateMachine_CreateSourceFollowsKeyOrder(t *testing.T) {
 	for _, flagged := range []bool{true, false} {
 		s, _ := openIndexedSealable(t)
-		opts := protocol.IndexCreateOptions{Unique: true, BatchBackfill: flagged}
+		opts := protocol.IndexCreateOptions{Unique: true, KeyOrder: flagged}
 		if _, err := applyAll(t, s, 2, putCmd("member/9", `{"email":"z"}`), createCmd("by_email", "email", opts)); err != nil {
 			t.Fatalf("flagged %v: Update: %v", flagged, err)
 		}
@@ -242,13 +242,11 @@ func TestPebbleStateMachine_FailedCommitUnwindsIndexChanges(t *testing.T) {
 	commit := commitPebbleBatch
 	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
 	defer func() { commitPebbleBatch = commit }()
-	// The replacement of by_team is a BatchBackfill create: it builds its
-	// own generation and leaves generation 0 to the update, so the unwind
-	// finds the original entries. A create without the flag writes its
-	// generation-0 rebuild to storage incrementally, as dev/main does.
+	// The replacement of by_team stages its clear and rebuild in the update
+	// batch, so the failed commit leaves its original entries in storage.
 	_, err := applyAll(t, s, 10,
 		createCmd("by_new", "team", protocol.IndexCreateOptions{}),
-		createCmd("by_team", "team", protocol.IndexCreateOptions{Numeric: true, BatchBackfill: true}),
+		createCmd("by_team", "team", protocol.IndexCreateOptions{Numeric: true}),
 		mustEncode(protocol.EncodeIndexDrop("by_team")),
 		mustEncode(protocol.EncodeIndexDrop("by_badge")),
 	)
