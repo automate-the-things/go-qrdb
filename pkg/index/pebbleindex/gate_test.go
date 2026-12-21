@@ -701,6 +701,12 @@ func TestIndex_BatchedClearIsOneMutation(t *testing.T) {
 		}
 	}
 
+	// A batched clear reads no key of the index: its memory does not grow
+	// with the index's size.
+	iterated := 0
+	clearIterHook = func() { iterated++ }
+	defer func() { clearIterHook = nil }()
+
 	refused := db.NewIndexedBatch()
 	defer func() { _ = refused.Close() }()
 	if err := idx.Admitted(refusingPass{err: errEpisode}, refused).Clear(); !errors.Is(err, errEpisode) {
@@ -718,6 +724,9 @@ func TestIndex_BatchedClearIsOneMutation(t *testing.T) {
 	}
 	if n := batch.Count(); n != 1 {
 		t.Fatalf("batched Clear staged %d operations; want one range deletion", n)
+	}
+	if iterated != 0 {
+		t.Fatalf("batched Clear opened %d key iterators; want none", iterated)
 	}
 	if keys, err := view.GetAll(); err != nil || len(keys) != 0 {
 		t.Fatalf("view GetAll after the staged Clear = %d keys, %v; want none", len(keys), err)
