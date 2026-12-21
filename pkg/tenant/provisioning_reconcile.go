@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 )
 
@@ -40,8 +41,14 @@ const ProvisioningImportReconcileAge = time.Hour
 // ProvisioningDatabaseDropper drops a database an unfinished import created
 // under a tenant that was never activated, so ReconcileProvisioning can undo
 // the tenant record (which refuses while databases remain).
+//
+// ProvisioningImplicitDatabases names the databases the tenant holds content
+// in without a catalog record (its implicit default database, and the
+// shared SQL databases): an import restoring only those leaves no catalog
+// record, so the reconcile asks for them to recognise it as an import.
 type ProvisioningDatabaseDropper interface {
 	DropProvisioningDatabase(ctx context.Context, tenantID, name string) error
+	ProvisioningImplicitDatabases(ctx context.Context, tenantID string) ([]string, error)
 }
 
 // ProvisioningDropWiring is implemented by the tenant services that take a
@@ -255,6 +262,20 @@ func (t *teardownSeams) reconcileProvisioningWith(ctx context.Context, logger *s
 		names, err := t.databases.TenantDatabases(ctx, id)
 		if err != nil {
 			return err
+		}
+		// An import restoring only implicit databases owns no catalog
+		// record; the content it wrote marks it as an import all the same,
+		// so it gets the import's age and its content is cleared.
+		if t.provisioningDropper != nil {
+			implicit, err := t.provisioningDropper.ProvisioningImplicitDatabases(ctx, id)
+			if err != nil {
+				return err
+			}
+			for _, name := range implicit {
+				if !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
 		}
 		if len(names) == 0 {
 			if err := claim.renew(ctx); err != nil {

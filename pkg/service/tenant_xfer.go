@@ -1385,7 +1385,35 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 	if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
 		return err
 	}
+	if _, err := s.dbs.GetOwned(name, tenantID); err != nil && s.implicitDatabase(name) {
+		// An implicit database has no record to drop: the keys the
+		// interrupted restore wrote into it are deleted.
+		return s.clearImplicit(tctx, tenantID, name)
+	}
 	return s.dropDatabase(tctx, name)
+}
+
+// ProvisioningImplicitDatabases names the implicit databases of tenantID
+// (implicitDatabases) that hold content, for the tenant reconcile: an
+// import restoring only those owns no catalog record, and the content is
+// what marks the unactivated tenant as an import
+// (tenant.ProvisioningDatabaseDropper). A node with no data-plane views
+// installed has none to report.
+func (s *TenantTransferStore) ProvisioningImplicitDatabases(ctx context.Context, tenantID string) ([]string, error) {
+	if s.views.Load() == nil {
+		return nil, nil
+	}
+	var names []string
+	for _, name := range s.implicitDatabases() {
+		populated, err := s.implicitPopulated(ctx, tenantID, name)
+		if err != nil {
+			return nil, err
+		}
+		if populated {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // DropImportedDatabases drops the named databases of tenantID: the ones a
