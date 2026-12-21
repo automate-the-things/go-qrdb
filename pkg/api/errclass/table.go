@@ -921,6 +921,7 @@ var backupRules = []rule{
 	// deployment, not by the caller.
 	as(&service.TenantImportUndoUnavailableError{}, FailedPrecondition),
 	as(&service.TenantDatabaseRemoteError{}, FailedPrecondition),
+	as(&service.TenantDatabaseBarrierError{}, FailedPrecondition),
 	as(&service.TenantDatabaseDedicatedWALError{}, FailedPrecondition),
 	as(&service.TenantDatabaseDefaultUnsupportedError{}, FailedPrecondition),
 	as(&service.TenantBundleMalformedError{}, InvalidArgument),
