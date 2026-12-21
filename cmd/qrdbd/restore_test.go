@@ -223,11 +223,49 @@ func TestRestoreShardFromBackup_DecryptFailureIsNotMisreportedAsShardMissing(t *
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	// Tamper the persisted envelope's manifest directly in the sink,
-	// leaving the shard payload (and therefore its checksum) untouched:
-	// VerifyBackup must still pass, so the failure this test exercises is
-	// reached strictly at the decrypt phase.
+	// A wrong --restore-decryption-key-file on an intact backup: VerifyBackup
+	// authenticates the sealed manifest with the backup's own key reference
+	// and passes, so the failure this test exercises is reached strictly at
+	// the decrypt phase, for a shard genuinely present in the artifact.
+	const wrongKeyName = "wrong.key"
+	wrongKey := make([]byte, 32)
+	for i := range wrongKey {
+		wrongKey[i] = byte(0xFF - i)
+	}
+	if err := os.WriteFile(filepath.Join(keyDir, wrongKeyName), wrongKey, 0o600); err != nil {
+		t.Fatalf("writing wrong key file: %v", err)
+	}
 	ctx := context.Background()
+
+	f := &startFlags{
+		backupDir:               backupDir,
+		restoreBackupID:         "fixture-backup",
+		backupKeyDir:            keyDir,
+		restoreDecryptionKeyRef: wrongKeyName,
+	}
+
+	err = restoreShardFromBackup(ctx, f, nil, nil, quicraftconfig.Config{ShardID: shardID}, nil, audit.FailClosed)
+	if err == nil {
+		t.Fatal("restoreShardFromBackup: expected an error, got nil")
+	}
+
+	var notInArtifact *RestoreBackupShardNotInArtifactError
+	if errors.As(err, &notInArtifact) {
+		t.Fatalf("restoreShardFromBackup: err = %v, want a decrypt-phase *RestoreBackupError, NOT "+
+			"*RestoreBackupShardNotInArtifactError -- the shard is genuinely present in the artifact", err)
+	}
+	var restoreErr *RestoreBackupError
+	if !errors.As(err, &restoreErr) {
+		t.Fatalf("restoreShardFromBackup: err = %v (%T), want *RestoreBackupError", err, err)
+	}
+	if restoreErr.Phase != "decrypt" {
+		t.Fatalf("restoreShardFromBackup: Phase = %q, want %q", restoreErr.Phase, "decrypt")
+	}
+
+	// A tampered sealed manifest (shard payload and checksum untouched) is
+	// refused before the decrypt phase: every node's VerifyBackup now
+	// authenticates the manifest (#1777), so it is a verify failure, and
+	// still never "shard not in artifact".
 	info, err := sink.ReadInfo(ctx, "fixture-backup")
 	if err != nil {
 		t.Fatalf("ReadInfo: %v", err)
@@ -244,29 +282,14 @@ func TestRestoreShardFromBackup_DecryptFailureIsNotMisreportedAsShardMissing(t *
 	if err := sink.Write(ctx, *info, shards, envelope); err != nil {
 		t.Fatalf("Write (re-persisting the tampered manifest): %v", err)
 	}
-
-	f := &startFlags{
-		backupDir:       backupDir,
-		restoreBackupID: "fixture-backup",
-		backupKeyDir:    keyDir,
+	f.restoreDecryptionKeyRef = ""
+	err = restoreShardFromBackup(ctx, f, nil, nil, quicraftconfig.Config{ShardID: shardID}, nil, audit.FailClosed)
+	var verifyErr *RestoreBackupVerifyError
+	if !errors.As(err, &verifyErr) {
+		t.Fatalf("restoreShardFromBackup (tampered manifest): err = %v (%T), want *RestoreBackupVerifyError", err, err)
 	}
-
-	err = restoreShardFromBackup(context.Background(), f, nil, nil, quicraftconfig.Config{ShardID: shardID}, nil, audit.FailClosed)
-	if err == nil {
-		t.Fatal("restoreShardFromBackup: expected an error, got nil")
-	}
-
-	var notInArtifact *RestoreBackupShardNotInArtifactError
 	if errors.As(err, &notInArtifact) {
-		t.Fatalf("restoreShardFromBackup: err = %v, want a decrypt-phase *RestoreBackupError, NOT "+
-			"*RestoreBackupShardNotInArtifactError -- the shard is genuinely present in the artifact", err)
-	}
-	var restoreErr *RestoreBackupError
-	if !errors.As(err, &restoreErr) {
-		t.Fatalf("restoreShardFromBackup: err = %v (%T), want *RestoreBackupError", err, err)
-	}
-	if restoreErr.Phase != "decrypt" {
-		t.Fatalf("restoreShardFromBackup: Phase = %q, want %q", restoreErr.Phase, "decrypt")
+		t.Fatalf("restoreShardFromBackup (tampered manifest): err = %v, NOT *RestoreBackupShardNotInArtifactError", err)
 	}
 }
 
