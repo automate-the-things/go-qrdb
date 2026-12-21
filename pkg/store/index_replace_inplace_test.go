@@ -97,7 +97,6 @@ func TestPebbleStateMachine_ReplaceWritesBoundedChunks(t *testing.T) {
 	}
 }
 
-
 // TestPebbleStateMachine_ReplaceAfterIndexedPutWritesBoundedChunks applies
 // a put the replaced index maintains and then a replacement of more records
 // than one chunk holds, in one update: the put's index writes, which the
