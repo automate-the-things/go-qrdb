@@ -785,14 +785,16 @@ func (r *BarrierRegistry) RegisterTenant(
 		return nil, err
 	}
 
-	if pooledRoot != "" {
-		if _, held := r.moveHeld.Load(tenantID); held {
-			if v, moved := r.movedIncarnation.Load(tenantID); moved {
-				if inc, ok := v.(*tenantIncarnation); ok && inc != nil {
-					// Set before the barrier is published: SameIncarnation
-					// reads the field without a lock.
-					tb.incarnation = inc
-				}
+	// A move's reattach (a pooled registration, or registerVolumeTenant
+	// handing its own volume store) serves the same incarnation of the
+	// tenant: only CloseVolumeTenant records one, and DestroyTenant and
+	// ReopenVolumeTenant forget it.
+	if _, held := r.moveHeld.Load(tenantID); held {
+		if v, moved := r.movedIncarnation.Load(tenantID); moved {
+			if inc, ok := v.(*tenantIncarnation); ok && inc != nil {
+				// Set before the barrier is published: SameIncarnation
+				// reads the field without a lock.
+				tb.incarnation = inc
 			}
 		}
 	}
@@ -1571,7 +1573,8 @@ func (r *BarrierRegistry) DestroyTenant(ctx context.Context, tenantID string) er
 	}
 
 	// A destroyed tenant is gone: one created again under the ID is a new
-	// incarnation, even if it was destroyed in the middle of a move.
+	// incarnation, even if it was destroyed in the middle of a move; the
+	// move's hold goes with the records, so the ID can be created again.
 	r.movedIncarnation.Delete(tenantID)
 	removeErr := r.ReleaseTenant(ctx, tenantID)
 	if removeErr != nil && !errors.Is(removeErr, ErrTenantNotFound) {
@@ -1592,6 +1595,7 @@ func (r *BarrierRegistry) DestroyTenant(ctx context.Context, tenantID string) er
 	if err := r.DropTenantRecords(ctx, tenantID); err != nil {
 		return err
 	}
+	r.moveHeld.Delete(tenantID)
 	return removeErr
 }
 
