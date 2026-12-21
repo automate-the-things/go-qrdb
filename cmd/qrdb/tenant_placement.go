@@ -23,7 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -75,7 +75,7 @@ func newTenantPlacementPrepareCmd() *cobra.Command {
 			if err != nil {
 				return &InvalidArgError{Arg: "--public-key", Reason: err.Error()}
 			}
-			if p, err = placementpolicy.ForSigner(p, pub); err != nil {
+			if p, err = sdk.PlacementPolicyForSigner(p, pub); err != nil {
 				return err
 			}
 			raw, err := p.Marshal()
@@ -139,7 +139,7 @@ func newTenantPlacementSetCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if p, err = placementpolicy.Sign(signer, p); err != nil {
+				if p, err = sdk.SignPlacementPolicy(signer, p); err != nil {
 					return err
 				}
 			case sigFile != "":
@@ -147,7 +147,7 @@ func newTenantPlacementSetCmd() *cobra.Command {
 				if err != nil {
 					return &FileReadError{Path: sigFile, Err: err}
 				}
-				if p, err = placementpolicy.Attach(p, sig); err != nil {
+				if p, err = sdk.AttachPlacementPolicySignature(p, sig); err != nil {
 					return err
 				}
 			}
@@ -190,12 +190,12 @@ func newTenantPlacementGetCmd() *cobra.Command {
 }
 
 // readPlacementPolicy parses the JSON placement policy at path.
-func readPlacementPolicy(path string) (placementpolicy.Policy, error) {
+func readPlacementPolicy(path string) (sdk.PlacementPolicy, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return placementpolicy.Policy{}, &FileReadError{Path: path, Err: err}
+		return sdk.PlacementPolicy{}, &FileReadError{Path: path, Err: err}
 	}
-	return placementpolicy.Parse(raw)
+	return sdk.ParsePlacementPolicy(raw)
 }
 
 // placementPolicyOutput renders a TenantPlacementPolicy with the policy as
