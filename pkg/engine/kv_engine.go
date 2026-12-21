@@ -17,10 +17,15 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"maps"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
@@ -74,6 +79,14 @@ type KVEngine struct {
 	// OpIndexCreate was built with (see IndexCreateValueType). An absent entry
 	// is a string index.
 	indexValueTypes map[string]index.IndexValueType
+	// indexMu guards the index maps (indexes, compoundIndexes and the
+	// definitions beside them) and restoreErr against the index reads of
+	// Lookup, which a caller such as LocalBackend.SyncRead runs beside the
+	// apply path: an index create, drop or registration holds it for
+	// writing, an index query, scan, page or list for reading, so no read
+	// iterates a map a lifecycle change is writing, or decides a page over
+	// an index set half changed (#2625).
+	indexMu sync.RWMutex
 	// indexKeyOrderRecord marks, by name, each text index a create of the
 	// revised form (protocol.IndexCreateOptions.KeyOrderRecord) built and
 	// recorded in the index catalog: a later rebuild keeps the form and
@@ -85,11 +98,20 @@ type KVEngine struct {
 	// failed with an unknown outcome (revisedCommitError). Update,
 	// PutWithIndexes, DeleteWithIndexes and RegisterEntityType refuse with it
 	// while it is set, so no write applies over an index set storage does not
-	// hold, and Lookup refuses every index query, scan and list with it, so
-	// none answers from an index set storage does not hold. Only an engine
+	// hold, and Lookup refuses every index query, scan, page and list with it,
+	// so none answers from an index set storage does not hold. Only an engine
 	// opened again over the storage (NewKVEngine) clears it.
-	restoreErr    error
-	entityIndexes map[string][]EntityIndex
+	restoreErr error
+	// clearedIndexes holds, by name, each index instance whose entries were
+	// cleared in part (clearedIndex), and a page of it is refused until a
+	// create rebuilds it: the create of an index sharing its key range
+	// (indexNamesOverlap) clears that whole range before it builds, the
+	// entries of this one in it included, and neither its backfill nor its
+	// drop puts them back (markClearedRange, #2625, Codex P1
+	// kv_engine.go:2335); or a fresh engine restored it without an entry its
+	// records give it (markRestoredIndexes). Guarded by indexMu.
+	clearedIndexes map[string]clearedIndex
+	entityIndexes  map[string][]EntityIndex
 	// compoundIndexes stores compound (multi-field) indexes keyed by
 	// their fully-qualified name (e.g., "mydb.messages.ConversationID_Timestamp").
 	compoundIndexes map[string]*index.CompoundIndex
@@ -173,6 +195,9 @@ func NewKVEngine(stg storage.Storage, opts ...KVOption) *KVEngine {
 	// the catalog, so an engine reopened over the storage serves the
 	// definitions it holds (go-qrdb#2677).
 	e.restoreErr = e.restoreIndexes()
+	if e.restoreErr == nil {
+		e.markRestoredIndexes()
+	}
 	return e
 }
 
@@ -305,15 +330,20 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 //   - *statemachine.PrefixQuery: scans keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
+//   - index.IndexPageRequest: one bounded page of an index (*index.Page)
 //   - index.IndexListRequest: list all index names
 //
 // All other types return InvalidQueryError. While the engine's index set is
-// not known to match storage (restoreErr), every index query, scan and list
-// is refused with that error rather than answered from it.
+// not known to match storage (restoreErr), every index query, scan, page and
+// list is refused with that error rather than answered from it.
 func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	switch query.(type) {
-	case index.IndexQueryRequest, index.IndexScanRequest, index.IndexListRequest,
+	case index.IndexQueryRequest, index.IndexScanRequest, index.IndexPageRequest, index.IndexListRequest,
 		index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
+		// An index create, drop or registration changes the index maps
+		// under indexMu: an index read holds it for reading to its end.
+		e.indexMu.RLock()
+		defer e.indexMu.RUnlock()
 		if e.restoreErr != nil {
 			return nil, e.restoreErr
 		}
@@ -339,6 +369,9 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 
 	case index.IndexScanRequest:
 		return e.lookupIndexScan(q)
+
+	case index.IndexPageRequest:
+		return e.lookupIndexPage(q)
 
 	case index.IndexListRequest:
 		return e.lookupIndexList()
@@ -1062,6 +1095,8 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	if err != nil {
 		return sm.Result{Value: 1}, err
 	}
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
 
 	// Do not recreate an existing index, and do not let a different owner
 	// adopt it either: a create naming an index another owner holds is
@@ -1183,6 +1218,7 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			_ = existing.Close()
 		}
 		e.indexKeyOrderRecord[name] = true
+		e.markClearedRange(name)
 	} else {
 		// Entries already stored under the name -- left by a create applied
 		// again over storage that outlived the in-memory index, possibly in
@@ -1191,11 +1227,24 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// of an index it recorded) removes the catalog record in the batch
 		// that clears the entries, so no failure leaves a record describing
 		// entries already erased.
-		if err := e.clearForRebuild(idx, name); err != nil {
+		e.markClearedRange(name)
+		if kept, err := e.clearForRebuild(idx, name); err != nil {
+			// The failed create leaves the index it replaces published, and
+			// a clear storage may have applied anyway (a sync failing after
+			// the write applied) took that index's entries: its pages are
+			// refused until a create rebuilds it, unless storage provably
+			// kept them (#2625, Codex P1 kv_engine.go:1231).
+			_ = idx.Close()
+			if exists && !kept {
+				e.markClearedIndex(name, clearedIndex{idx: existing, created: name})
+			}
 			return sm.Result{Value: 1}, err
 		}
 	}
 
+	// The index is rebuilt from the records: a mark on the one it replaces
+	// does not hold for it.
+	delete(e.clearedIndexes, name)
 	e.indexes[name] = idx
 	e.indexFields[name] = fieldName
 	e.indexScopes[name] = scope
@@ -1206,8 +1255,13 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	// backfill would seed the new index with every matching key in the state
 	// machine, other databases' and other tenants' included (go-qrdb#410).
 	// A revised create backfilled in its batch above.
-	if !revised {
-		BackfillIndex(e.scanAllKVs, idx, fieldName, scope)
+	//
+	// The backfill logs and skips a scan or entry it cannot write, so an
+	// incomplete one leaves the index marked (clearedIndexes) and its pages
+	// refused until a create rebuilds it whole (#2625, Codex P1
+	// kv_engine.go:1247).
+	if !revised && !backfillIndexComplete(e.scanAllKVs, idx, fieldName, scope) {
+		e.markClearedIndex(name, clearedIndex{idx: idx, created: name, why: incompleteBackfill})
 	}
 	if commitErr != nil {
 		return sm.Result{Value: 1}, commitErr
@@ -1217,14 +1271,18 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 }
 
 // revisedUniqueDuplicates refuses a unique text create of the revised form
-// when the records in its scope hold a value twice (go-qrdb#2677): the
-// strict backfill would otherwise commit a unique index that does not index
-// a record in its scope, with its catalog record. The refusal is an
-// application conflict, answered before anything is cleared or written, so
-// the create leaves the index set and the catalog as they were. Any other
-// create reports false.
+// that carries protocol.IndexCreateOptions.KeyOrderUnique when the records
+// in its scope hold a value twice (go-qrdb#2677): the strict backfill would
+// otherwise commit a unique index that does not index a record in its
+// scope, with its catalog record. The refusal is an application conflict,
+// answered before anything is cleared or written, so the create leaves the
+// index set and the catalog as they were. A create without the flag --
+// every revised create of the release that introduced KeyOrderRecord --
+// reports false, and its backfill skips the second record of a duplicated
+// value as that release does (go-qrdb#2752). Any other create reports
+// false.
 func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
-	if !opts.Unique {
+	if !opts.Unique || !opts.KeyOrderUnique {
 		return sm.Result{}, false, nil
 	}
 	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
@@ -1421,9 +1479,15 @@ func (e *KVEngine) revisedCommitOutcome(name string, record, prior []byte, commi
 type revisedCommitError struct {
 	name string
 	err  error
+	// drop marks the commit of a drop (dropIndexEntries): storage may or
+	// may not still hold the index's definition and entries.
+	drop bool
 }
 
 func (e *revisedCommitError) Error() string {
+	if e.drop {
+		return fmt.Sprintf("engine: the commit of index %q's drop failed and storage may still hold the index; the engine refuses until it is opened again: %v", e.name, e.err)
+	}
 	return fmt.Sprintf("engine: the commit of index %q's revised definition failed and storage may hold it; the engine refuses until it is opened again: %v", e.name, e.err)
 }
 
@@ -1435,30 +1499,44 @@ func (e *revisedCommitError) Unwrap() error { return e.err }
 // in the same storage batch as the entries, so the catalog never holds a
 // definition whose entries were erased, nor loses one whose entries remain;
 // the mark is dropped only once the batch commits.
-func (e *KVEngine) clearForRebuild(idx *index.StoragePebbleIndex, name string) error {
+//
+// A failure reports whether storage provably kept the entries (kept): a
+// failure before the batch commits wrote nothing, and a failed commit is
+// resolved from the catalog record storage holds once any commit it left
+// pending is settled -- the batch applies whole or not at all, so a record
+// still held means the entries are too. A clear without the record, a
+// failed commit whose record is gone, and one whose outcome cannot be read
+// report kept false: the entries may be gone.
+func (e *KVEngine) clearForRebuild(idx *index.StoragePebbleIndex, name string) (kept bool, err error) {
 	if !e.indexKeyOrderRecord[name] {
-		return idx.Clear()
+		return false, idx.Clear()
 	}
 	batch := e.stg.Batch()
 	defer func() { _ = batch.Close() }()
 	if err := idx.ClearBatch(batch); err != nil {
-		return err
+		return true, err
 	}
 	if err := batch.Delete(index.CatalogKey(name)); err != nil {
-		return err
+		return true, err
 	}
 	if err := batch.Commit(); err != nil {
 		// A journaled storage can still land the batch (settlePending): the
 		// mark follows the record storage holds once that is settled.
-		if e.settlePending() == nil {
-			if held, getErr := e.stg.Get(index.CatalogKey(name)); getErr == nil && held == nil {
-				delete(e.indexKeyOrderRecord, name)
-			}
+		if e.settlePending() != nil {
+			return false, err
 		}
-		return err
+		held, getErr := e.stg.Get(index.CatalogKey(name))
+		if getErr != nil {
+			return false, err
+		}
+		if held == nil {
+			delete(e.indexKeyOrderRecord, name)
+			return false, err
+		}
+		return true, err
 	}
 	delete(e.indexKeyOrderRecord, name)
-	return nil
+	return false, nil
 }
 
 // handleIndexDrop removes a secondary index by name.
@@ -1468,6 +1546,8 @@ func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
 		return sm.Result{Value: 1}, err
 	}
 
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
 	idx, exists := e.indexes[name]
 	if !exists {
 		return sm.Result{}, nil
@@ -1477,20 +1557,33 @@ func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil
 	}
 
-	// The catalog record a create of the revised form wrote goes with the
-	// index, so a later create of the name never meets a stale definition.
-	if e.indexKeyOrderRecord[name] {
-		if err := e.stg.Delete(index.CatalogKey(name)); err != nil {
-			return sm.Result{Value: 1}, err
+	// The entries go in one storage batch with the catalog record a create
+	// of the revised form wrote, so a later create of the name never meets a
+	// stale definition. A failure storage did not apply keeps the index, its
+	// record and its entries; one whose outcome cannot be read puts the
+	// engine in the refusing state (restoreErr) until it is opened again, so
+	// no read or write is served by a definition storage may have dropped.
+	// A failed commit storage applied anyway drops the index, and the error
+	// still stops the apply.
+	applied, err := e.dropIndexEntries(name, idx)
+	if !applied {
+		var unknown *revisedCommitError
+		if errors.As(err, &unknown) {
+			e.restoreErr = err
 		}
+		return sm.Result{Value: 1}, err
 	}
 	_ = idx.Close()
+	delete(e.clearedIndexes, name)
 	delete(e.indexes, name)
 	delete(e.indexFields, name)
 	delete(e.indexScopes, name)
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
 	delete(e.indexKeyOrderRecord, name)
+	if err != nil {
+		return sm.Result{Value: 1}, err
+	}
 
 	return sm.Result{}, nil
 }
@@ -1673,6 +1766,9 @@ func (e *KVEngine) applyBatchOps(ops []protocol.DecodedOp) (sm.Result, error) {
 // error is returned. A retry after the cause is removed builds the indexes
 // again. Indexes registered by an earlier call are kept.
 func (e *KVEngine) RegisterEntityType(entityType string, indexes []EntityIndex) (retErr error) {
+	// Held to the end, past the rollback deferred below.
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
 	if e.restoreErr != nil {
 		return e.restoreErr
 	}
@@ -1755,6 +1851,8 @@ func (e *KVEngine) RegisterEntityType(entityType string, indexes []EntityIndex) 
 		addedSingle = append(addedSingle, idxName)
 
 		// A newly registered index is rebuilt from the stored records only.
+		delete(e.clearedIndexes, idxName)
+		e.markClearedRange(idxName)
 		if cErr := idx.Clear(); cErr != nil {
 			return fmt.Errorf("register index %s: clear: %w", idxName, cErr)
 		}
@@ -1808,6 +1906,7 @@ func (e *KVEngine) registerCompoundIndex(entityType string, def EntityIndex, log
 	e.compoundIndexScopes[idxName] = ComposeIndexScope(idxName, entityScope)
 
 	// A newly registered index is rebuilt from the stored records only.
+	e.markCompoundClearedRange(idxName)
 	if cErr := idx.Clear(); cErr != nil {
 		cErr = fmt.Errorf("register compound index %s: clear: %w", idxName, cErr)
 		return "", errors.Join(cErr, e.unregisterCompoundIndex(idxName))
@@ -1832,7 +1931,9 @@ func (e *KVEngine) unregisterIndex(idxName string) error {
 	if !ok {
 		return nil
 	}
+	e.markClearedRange(idxName)
 	err := idx.Clear()
+	delete(e.clearedIndexes, idxName)
 	delete(e.indexes, idxName)
 	delete(e.indexFields, idxName)
 	delete(e.indexScopes, idxName)
@@ -1847,6 +1948,7 @@ func (e *KVEngine) unregisterCompoundIndex(idxName string) error {
 	if !ok {
 		return nil
 	}
+	e.markCompoundClearedRange(idxName)
 	err := idx.Clear()
 	delete(e.compoundIndexes, idxName)
 	delete(e.compoundIndexFields, idxName)
@@ -2102,6 +2204,439 @@ func (e *KVEngine) lookupIndexScan(q index.IndexScanRequest) (interface{}, error
 		return nil, err
 	}
 	return dropSystemEntries(entries), nil
+}
+
+// pageOverlapError refuses a page of the index name when another index has
+// entries in its key range (indexNamesOverlap). Index entries are stored
+// under "idx:<name>:<term>:<key>", whatever the index's kind, so a compound
+// index and a single-field index of one name store theirs in one range, the
+// entries of "a:b" lie in the range of "a", and an entry of "a" with the
+// value "b:x" has the very key of an entry of "a:b" with the value "x": no
+// page can tell them apart, so it refuses rather than return another index's
+// entries. others yields the name of every other index: name itself is left
+// out of the map that holds it (namesExcept), and not of the other kind's.
+// It returns nil when no other index shares the range.
+// pageEncodingError refuses a page of the index name, idx, when its
+// definition records a text encoding that does not sort by value, with the
+// refusal PageFrom gives, naming the index and the encoding it records. The
+// engines check it first, before the index's page capability, the indexes
+// sharing its key range or its storage, so a legacy text index is refused as
+// such whatever else would refuse it (#2625, Codex P1 kv_engine.go:2443). It
+// returns nil for a numeric index, an ordered text index, or an index whose
+// definition cannot be read.
+func pageEncodingError(name string, idx index.Index) error {
+	configured, ok := idx.(interface{ Config() index.IndexConfig })
+	if !ok {
+		return nil
+	}
+	cfg := configured.Config()
+	if cfg.ValueType == index.IndexValueTypeNumeric || cfg.OrdersText() {
+		return nil
+	}
+	return &index.PageUnsupportedError{IndexName: name, Reason: fmt.Sprintf("its text entries are recorded at encoding version %d, which does not sort by value; rebuild the index at encoding version %d", cfg.TextEncoding, index.TextEncodingVersion)}
+}
+
+func pageOverlapError(name string, others ...iter.Seq[string]) error {
+	for _, names := range others {
+		for other := range names {
+			if indexNamesOverlap(name, other) {
+				return &index.PageUnsupportedError{IndexName: name, Reason: fmt.Sprintf("its entries share a key range with index %q", other)}
+			}
+		}
+	}
+	return nil
+}
+
+// indexNamesOverlap reports whether the key ranges of two indexes named a and
+// b intersect: the names are equal (a single-field and a compound index), or
+// one extends the other past a colon (pageOverlapError).
+func indexNamesOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+":") || strings.HasPrefix(b, a+":")
+}
+
+// namesExcept yields the keys of m other than name.
+func namesExcept[V any](m map[string]V, name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for n := range m {
+			if n != name && !yield(n) {
+				return
+			}
+		}
+	}
+}
+
+// dropIndexEntries removes the catalog record a create of the revised form
+// wrote for the dropped index name, and nothing else: a KV drop writes what
+// the release before writes. It deletes no entry, because none can be told
+// from a record: an entry is the key "idx:<name>:<term>:<key>" with an empty
+// value, and a KV record of any key, an empty-valued one at the very key of
+// an entry included, is stored in the same form (#2625, Codex P0
+// kv_engine.go:2330). The entries stay; a later create of the name clears its
+// own range before it builds, and a page of an index whose range they share
+// refuses them as entries no record gives it (lookupIndexPage).
+//
+// applied reports whether storage holds the drop. With no catalog record
+// there is nothing to write and applied is true. A failed commit is resolved
+// from the catalog record storage then holds (revisedCommitOutcome, with the
+// record absent as the batch's): applied is true with the error when storage
+// kept the delete, false when it refused it, and false with a
+// *revisedCommitError when that cannot be read, so the engine refuses until
+// it is opened again (#2625, Codex P1 kv_engine.go:2242).
+func (e *KVEngine) dropIndexEntries(name string, _ index.Index) (applied bool, err error) {
+	if !e.indexKeyOrderRecord[name] {
+		return true, nil
+	}
+	prior, err := e.stg.Get(index.CatalogKey(name))
+	if err != nil {
+		return false, fmt.Errorf("engine: drop of index %q: read its catalog record: %w", name, err)
+	}
+	batch := e.stg.Batch()
+	defer func() { _ = batch.Close() }()
+	if err := batch.Delete(index.CatalogKey(name)); err != nil {
+		return false, fmt.Errorf("engine: drop of index %q: delete its catalog record: %w", name, err)
+	}
+	if err := batch.Commit(); err != nil {
+		applied, err := e.revisedCommitOutcome(name, nil, prior, err)
+		var unknown *revisedCommitError
+		if errors.As(err, &unknown) {
+			unknown.drop = true
+		}
+		return applied, err
+	}
+	return true, nil
+}
+
+// markClearedRange records that the clear of the key range of name -- the
+// one a create or a registration of name runs before it builds, or a failed
+// registration as it rolls back -- removes the entries every other live
+// index sharing that range (indexNamesOverlap) holds in it (clearedIndexes).
+// The mark outlives name: its backfill puts back only its own entries, and
+// its drop deletes nothing. The caller holds e.indexMu for writing.
+func (e *KVEngine) markClearedRange(name string) {
+	for other := range namesExcept(e.indexes, name) {
+		if indexNamesOverlap(name, other) {
+			e.markClearedIndex(other, clearedIndex{idx: e.indexes[other], created: name})
+		}
+	}
+}
+
+// markCompoundClearedRange records that the clear of the key range of the
+// compound index name -- the one its registration runs before it builds, or
+// its rollback -- removes the entries every live single-field index sharing
+// that range holds in it, one named name included, since a compound and a
+// single-field index keep their entries under one prefix per name
+// (clearedIndexes; #2625, Codex P1 kv_engine.go:1918). The caller holds
+// e.indexMu for writing.
+func (e *KVEngine) markCompoundClearedRange(name string) {
+	for other, idx := range e.indexes {
+		if indexNamesOverlap(name, other) {
+			e.markClearedIndex(other, clearedIndex{idx: idx, created: name})
+		}
+	}
+}
+
+// markClearedIndex records cleared as the mark of the live index name
+// (clearedIndexes). The caller holds e.indexMu for writing, or the engine is
+// not yet shared.
+func (e *KVEngine) markClearedIndex(name string, cleared clearedIndex) {
+	if e.clearedIndexes == nil {
+		e.clearedIndexes = make(map[string]clearedIndex)
+	}
+	e.clearedIndexes[name] = cleared
+}
+
+// markRestoredIndexes marks each index a fresh engine restored from the
+// catalog (restoreIndexes) without an entry its records give it
+// (indexEntriesComplete) as cleared in part (clearedIndexes), so its pages
+// are refused until a create rebuilds it. The mark markClearedRange leaves
+// is held in memory only, since the create keeps the writes of the release
+// before; a reopened engine reads what that create left from the records
+// and entries themselves. An index whose pages are refused anyway
+// (pageEncodingError) is not read, and one that cannot be read is marked.
+// The engine is not yet shared.
+func (e *KVEngine) markRestoredIndexes() {
+	targets := make(map[string]restoreTarget, len(e.indexes))
+	for name, idx := range e.indexes {
+		if t, ok := restoreTargetOf(name, idx, e.indexFields[name], e.indexScopes[name]); ok {
+			targets[name] = t
+		}
+	}
+	records := restoredRecords{
+		value: func(key []byte) ([]byte, bool, error) {
+			value, err := e.stg.Get(key)
+			return value, value != nil, err
+		},
+		each: func(visit func(key, value []byte) bool) error {
+			iter := e.stg.NewIterator(nil)
+			defer func() { _ = iter.Close() }()
+			for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+				if !visit(iter.Key(), iter.Value()) {
+					break
+				}
+			}
+			return iter.Error()
+		},
+	}
+	for name := range indexesMissingEntries(targets, e.stg, records) {
+		e.markClearedIndex(name, clearedIndex{idx: targets[name].idx})
+	}
+}
+
+// indexedFieldValue returns the value a single-field index on field over
+// scope takes from the record (key, value), as its backfill takes it
+// (backfillEach): ok is false for a record out of scope, empty, not a JSON
+// object, or without the field.
+func indexedFieldValue(key, value []byte, field string, scope []byte) ([]byte, bool) {
+	if len(value) == 0 || !KeyInScope(scope, key) {
+		return nil, false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(value, &fields) != nil {
+		return nil, false
+	}
+	raw, ok := fields[field]
+	if !ok {
+		return nil, false
+	}
+	return UnquoteJSON(raw), true
+}
+
+// lookupIndexPage reads one page of an index: at most q.Limit+1 entries.
+// The caller (Lookup) holds indexMu for reading.
+//
+// The page and the records its entries name are read from one storage
+// snapshot, and every entry the page returns must be one the index's
+// definition gives the record it names (pageEntryHeld): an entry no record
+// gives the index, such as one a drop before #2625 left in storage in a
+// range the index shares, is refused with *index.PageUnsupportedError until
+// a create rebuilds the index, never returned as the index's own (#2625,
+// Codex P1 kv_engine.go:2316).
+func (e *KVEngine) lookupIndexPage(q index.IndexPageRequest) (interface{}, error) {
+	if err := index.ValidatePageLimit(q.Limit); err != nil {
+		return nil, err
+	}
+	idx, exists := e.indexes[q.IndexName]
+	if !exists {
+		// A registered compound index exists (IndexList names it) but
+		// reads no page: refuse it as such, not as missing.
+		if _, compound := e.compoundIndexes[q.IndexName]; compound {
+			return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: "it is a compound index"}
+		}
+		return nil, &index.NotFoundError{Name: q.IndexName}
+	}
+	if err := pageEncodingError(q.IndexName, idx); err != nil {
+		return nil, err
+	}
+	pager, ok := idx.(readerPagingIndex)
+	if !ok {
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName}
+	}
+	configured, ok := idx.(interface{ Config() index.IndexConfig })
+	if !ok {
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: "its entries cannot be checked against the records"}
+	}
+	if err := pageOverlapError(q.IndexName, namesExcept(e.indexes, q.IndexName), maps.Keys(e.compoundIndexes)); err != nil {
+		return nil, err
+	}
+	// pageEntryHeld below checks only the entries a page returns, so an
+	// index that lost entries is refused by its mark (clearedIndexes).
+	if cleared, ok := e.clearedIndexes[q.IndexName]; ok && cleared.idx == idx {
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: cleared.reason()}
+	}
+	// A store that cannot read a bounded range is refused before a snapshot
+	// of it is taken: a snapshot can copy the store whole, which is the read
+	// a page promises not to make (#2625, Codex P1 kv_engine.go:2394).
+	if !storage.IteratesBounded(e.stg) {
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: "its storage cannot read a bounded range"}
+	}
+	snap, err := e.stg.Snapshot()
+	if err != nil {
+		return nil, fmt.Errorf("engine: page of index %q: snapshot storage: %w", q.IndexName, err)
+	}
+	defer func() { _ = snap.Close() }()
+	page, err := pager.PageFrom(snap, q.Start, q.End, q.After, q.Limit, IsSystemKey)
+	if err != nil {
+		return nil, err
+	}
+	cfg := configured.Config()
+	field, scope := e.indexFields[q.IndexName], e.indexScopes[q.IndexName]
+	for _, entry := range page.Entries {
+		record, err := snap.Get(entry.Key)
+		if err != nil {
+			return nil, fmt.Errorf("engine: page of index %q: read the record of an entry: %w", q.IndexName, err)
+		}
+		if !pageEntryHeld(cfg, field, scope, entry, record) {
+			return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: "it holds an entry no stored record gives it, such as one an index drop that shared its key range left; create the index again to rebuild it"}
+		}
+	}
+	return page, nil
+}
+
+// pageEntryHeld reports whether the index of cfg, on field over scope,
+// gives the record (entry.Key, record) the entry: the record is stored and
+// in scope, carries the field, and the value its writes would index
+// (index.NormalizeFieldValue) reads as entry.Value, in the form a page
+// reports it. A record that is gone holds no entry.
+func pageEntryHeld(cfg index.IndexConfig, field string, scope []byte, entry index.PageEntry, record []byte) bool {
+	value, ok := indexedFieldValue(entry.Key, record, field, scope)
+	if !ok {
+		return false
+	}
+	paged, ok := pageEntryValue(cfg, value)
+	return ok && paged == entry.Value
+}
+
+// pageEntryValue returns the value a page of the index of cfg reports for
+// the entry its writes make of the field value value (indexedFieldValue):
+// ok is false for a value they do not index (index.NormalizeFieldValue).
+func pageEntryValue(cfg index.IndexConfig, value []byte) (string, bool) {
+	term, ok := index.NormalizeFieldValue(value, cfg)
+	if !ok {
+		return "", false
+	}
+	if cfg.OrdersText() {
+		return string(term), true
+	}
+	return index.DecodeFieldValue(term, cfg), true
+}
+
+// restoreTarget is an index a fresh engine checks against its records
+// (indexesMissingEntries): the index on field over scope, and its definition.
+type restoreTarget struct {
+	idx   index.Index
+	cfg   index.IndexConfig
+	field string
+	scope []byte
+}
+
+// restoredRecords reads the records a fresh engine checks its restored
+// indexes against, one at a time, so the check holds no more than one page of
+// entries and one record in memory however large the store.
+type restoredRecords struct {
+	// value returns the value of the record under key, ok false when there
+	// is none.
+	value func(key []byte) (value []byte, ok bool, err error)
+	// each calls visit with every record until visit returns false. visit
+	// must not keep key or value.
+	each func(visit func(key, value []byte) bool) error
+}
+
+// restoreTargetOf returns the restore target of idx, an index on field over
+// scope, or ok false when its pages are refused anyway (pageEncodingError),
+// so there is nothing to check.
+func restoreTargetOf(name string, idx index.Index, field string, scope []byte) (restoreTarget, bool) {
+	if pageEncodingError(name, idx) != nil {
+		return restoreTarget{}, false
+	}
+	t := restoreTarget{idx: idx, field: field, scope: scope}
+	if configured, ok := idx.(interface{ Config() index.IndexConfig }); ok {
+		t.cfg = configured.Config()
+	}
+	return t, true
+}
+
+// indexesMissingEntries returns the names of the targets whose entries,
+// read through r, are not exactly those their records give them: for every
+// record a page shows (IsSystemKey), the entry under the record's key with
+// the value the record's field reads as (pageEntryValue), and no other. A
+// target that cannot page, whose definition cannot be read, or that cannot
+// be read is among them. Nothing is checked, and nothing returned, when r
+// cannot read a bounded range, since no page of it is answered
+// (index.StoragePebbleIndex.PageFrom refuses it).
+//
+// A fresh engine checks each index it restores this way. The create or the
+// drop of an index sharing its key range (indexNamesOverlap) clears that
+// whole range, the entries of the restored one in it included, and writes
+// only what the release before writes, so nothing in storage records it; the
+// records and the entries themselves are what is durable, and every replica
+// holding the same applied state reaches the same verdict (#2625, Codex P1
+// mvcc_engine.go:1117). An entry no record gives, such as one a legacy drop
+// left under a key its pending writes put back, would be paged without the
+// per-record check a KVEngine page makes, so it marks the index as a missing
+// entry does (#2625, Codex P1 kv_engine.go:2492).
+//
+// The check streams: one pass over the records counts, per target, the
+// records that give it an entry; then each target's entries are read one
+// page at a time, each checked against its record (records.value). Every
+// entry belonging to a distinct record, and a record giving one entry at
+// most, entries that all belong and as many as the records that give one
+// are exactly those entries. It runs only when an engine opens, never within
+// a page (#2625, Codex P1 kv_engine.go:2319).
+func indexesMissingEntries(targets map[string]restoreTarget, r storage.Reader, records restoredRecords) map[string]bool {
+	missing := make(map[string]bool)
+	if len(targets) == 0 || !storage.IteratesBounded(r) {
+		return missing
+	}
+	want := make(map[string]int, len(targets))
+	err := records.each(func(key, value []byte) bool {
+		if IsSystemKey(key) {
+			return true
+		}
+		for name, t := range targets {
+			if _, ok := restoredEntryValue(t, key, value); ok {
+				want[name]++
+			}
+		}
+		return true
+	})
+	for name, t := range targets {
+		if err != nil {
+			missing[name] = true
+			continue
+		}
+		if exact, err := indexEntriesExact(t, r, records, want[name]); err != nil || !exact {
+			missing[name] = true
+		}
+	}
+	return missing
+}
+
+// restoredEntryValue returns the value the record (key, value) gives the
+// index of t, in the form a page reports it, or ok false when it gives none.
+func restoredEntryValue(t restoreTarget, key, value []byte) (string, bool) {
+	field, ok := indexedFieldValue(key, value, t.field, t.scope)
+	if !ok {
+		return "", false
+	}
+	return pageEntryValue(t.cfg, field)
+}
+
+// indexEntriesExact reports whether the index of t holds, through r, want
+// entries, each the entry its record gives it (restoredEntryValue). It reads
+// the index one page at a time and stops at the first entry that does not
+// belong, or past want entries.
+func indexEntriesExact(t restoreTarget, r storage.Reader, records restoredRecords, want int) (bool, error) {
+	pager, ok := t.idx.(readerPagingIndex)
+	if !ok || t.cfg.Name == "" {
+		return false, nil
+	}
+	held := 0
+	var after []byte
+	for {
+		page, err := pager.PageFrom(r, nil, nil, after, index.MaxPageLimit, IsSystemKey)
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range page.Entries {
+			if held++; held > want {
+				return false, nil
+			}
+			value, found, err := records.value(entry.Key)
+			if err != nil {
+				return false, err
+			}
+			if !found {
+				return false, nil
+			}
+			if paged, ok := restoredEntryValue(t, entry.Key, value); !ok || paged != entry.Value {
+				return false, nil
+			}
+		}
+		if !page.More {
+			return held == want, nil
+		}
+		after = page.Position
+	}
 }
 
 // lookupIndexList returns the names of all registered indexes.
