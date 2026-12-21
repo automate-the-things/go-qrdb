@@ -293,7 +293,9 @@ func TestKeyFloor_BelowFloorIsEmpty(t *testing.T) {
 // whose compares expand past one Raft entry is refused with etcd's
 // request-too-large status before anything is proposed.
 func TestKeyFloor_OpenEndsShareOneBound(t *testing.T) {
-	const n = 200
+	// maxTxnOps compares, the most a Txn may carry: each open end is one
+	// longest client key, so they expand past one Raft entry.
+	const n = maxTxnOps
 	in := make([]*pb.Compare, n)
 	for i := range in {
 		in[i] = &pb.Compare{
