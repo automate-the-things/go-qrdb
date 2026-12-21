@@ -891,6 +891,19 @@ type IndexCreateOptions struct {
 	// together with KeyOrderRecord, only once featuregate.IndexUniqueStrict
 	// is enabled for the group.
 	UniqueStrict bool
+
+	// NameRanges refuses a create of a new index whose entries would share
+	// a key range with an index the shard already holds: index entries are
+	// keyed "idx:" + name + ":" + value, so the range of an index "a"
+	// contains every entry of an index "a:b", and neither can tell the
+	// other's entries from its own (go-qrdb#2753). A create carrying it,
+	// naming an index the shard does not hold, is refused as an application
+	// conflict when an index the shard holds is named name + ":" + anything,
+	// or name is that index's name + ":" + anything. A binary from before
+	// the flag refuses it, so the proposer sets it only once
+	// featuregate.IndexNameRanges is enabled for the group; a create without
+	// it applies as before on every member.
+	NameRanges bool
 }
 
 // IndexCreateFlagRescope is the bit of the OpIndexCreate flags trailer that
@@ -909,9 +922,13 @@ const IndexCreateFlagKeyOrderRecord byte = 0x04
 // that carries IndexCreateOptions.KeyOrderUnique.
 const IndexCreateFlagKeyOrderUnique byte = 0x08
 
+// IndexCreateFlagNameRanges is the bit of the OpIndexCreate flags trailer
+// that carries IndexCreateOptions.NameRanges.
+const IndexCreateFlagNameRanges byte = 0x10
+
 // IndexCreateFlagUniqueStrict is the bit of the OpIndexCreate flags trailer
 // that carries IndexCreateOptions.UniqueStrict.
-const IndexCreateFlagUniqueStrict byte = 0x10
+const IndexCreateFlagUniqueStrict byte = 0x20
 
 // IndexDropOptions carries the properties an OpIndexDrop command encodes.
 // The zero value is an UNCONDITIONAL drop, which is what every drop command
@@ -1040,10 +1057,10 @@ func EncodeIndexCreateOpts(name, fieldName string, opts IndexCreateOptions) ([]b
 	// ends at the owner, as it did before the cap existed. A rescope create
 	// always carries the cap (zero when uncapped) followed by one flags
 	// byte; without Rescope the payload is the one written before the flag.
-	// A KeyOrder, KeyOrderRecord, KeyOrderUnique or UniqueStrict create
+	// A KeyOrder, KeyOrderRecord, KeyOrderUnique, UniqueStrict or NameRanges create
 	// carries the same flags byte, so a create with none of the flags is
 	// byte for byte the payload written before any existed.
-	flagged := opts.Rescope || opts.KeyOrder || opts.KeyOrderRecord || opts.KeyOrderUnique || opts.UniqueStrict
+	flagged := opts.Rescope || opts.KeyOrder || opts.KeyOrderRecord || opts.KeyOrderUnique || opts.UniqueStrict || opts.NameRanges
 	if opts.MaxIndexes > 0 || flagged {
 		buf = binary.LittleEndian.AppendUint32(buf, opts.MaxIndexes)
 	}
@@ -1063,6 +1080,9 @@ func EncodeIndexCreateOpts(name, fieldName string, opts IndexCreateOptions) ([]b
 		}
 		if opts.UniqueStrict {
 			trailer |= IndexCreateFlagUniqueStrict
+		}
+		if opts.NameRanges {
+			trailer |= IndexCreateFlagNameRanges
 		}
 		buf = append(buf, trailer)
 	}
@@ -1983,7 +2003,7 @@ func DecodeIndexCreateOpts(payload []byte) (name, fieldName string, opts IndexCr
 	opts.MaxIndexes = binary.LittleEndian.Uint32(payload[off:])
 	if rest == 5 {
 		flags := payload[off+4]
-		if flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder|IndexCreateFlagKeyOrderRecord|IndexCreateFlagKeyOrderUnique|IndexCreateFlagUniqueStrict) != 0 {
+		if flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder|IndexCreateFlagKeyOrderRecord|IndexCreateFlagKeyOrderUnique|IndexCreateFlagUniqueStrict|IndexCreateFlagNameRanges) != 0 {
 			return "", "", IndexCreateOptions{}, &InvalidCommandError{Reason: "index create: unknown flags"}
 		}
 		opts.Rescope = flags&IndexCreateFlagRescope != 0
@@ -1991,6 +2011,7 @@ func DecodeIndexCreateOpts(payload []byte) (name, fieldName string, opts IndexCr
 		opts.KeyOrderRecord = flags&IndexCreateFlagKeyOrderRecord != 0
 		opts.KeyOrderUnique = flags&IndexCreateFlagKeyOrderUnique != 0
 		opts.UniqueStrict = flags&IndexCreateFlagUniqueStrict != 0
+		opts.NameRanges = flags&IndexCreateFlagNameRanges != 0
 	}
 	return name, fieldName, opts, nil
 }
