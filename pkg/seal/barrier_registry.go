@@ -311,7 +311,6 @@ func WithVolumeResolver(resolver VolumeResolver) Option {
 	}
 }
 
-
 // WithConfiguredVolumePools records how many volume pools this node's
 // configuration names (len(storage.volume_pools)), opened or not. With
 // zero, a barrier registration or an isolation change to barrier is refused

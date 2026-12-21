@@ -525,7 +525,6 @@ func TestUpdateTenant_BarrierWithAssignmentNoLocalPool(t *testing.T) {
 	}
 }
 
-
 // TestUpdateTenant_BarrierWithAssignmentNoPoolConfigured proves a tenant the
 // catalog already placed, on a node configured with no volume pool whose
 // composer still attaches the catalog and an empty resolver (qrdbd and the

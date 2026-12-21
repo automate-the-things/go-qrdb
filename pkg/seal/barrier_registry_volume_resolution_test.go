@@ -249,7 +249,6 @@ func TestAdmitRegistration_GenericPool(t *testing.T) {
 	}
 }
 
-
 // TestAdmitRegistration_PlacedTenantNoPoolConfigured proves a tenant the
 // catalog already placed, on a node whose configuration names no volume
 // pool but whose composer still attaches a catalog and a resolver (as qrdbd
