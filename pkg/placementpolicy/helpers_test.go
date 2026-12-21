@@ -66,12 +66,18 @@ type testCA struct {
 
 func newCA(t testing.TB, name string) *testCA {
 	t.Helper()
+	return newCAValid(t, name, testNow.Add(-time.Hour), testNow.Add(time.Hour))
+}
+
+// newCAValid is newCA valid from notBefore to notAfter.
+func newCAValid(t testing.TB, name string, notBefore, notAfter time.Time) *testCA {
+	t.Helper()
 	key := newKey(t)
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: name},
-		NotBefore:             testNow.Add(-time.Hour),
-		NotAfter:              testNow.Add(time.Hour),
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign,
@@ -92,11 +98,17 @@ func newCA(t testing.TB, name string) *testCA {
 // issue returns a client certificate for pub signed by the CA.
 func (ca *testCA) issue(t testing.TB, pub crypto.PublicKey) []byte {
 	t.Helper()
+	return ca.issueValid(t, pub, testNow.Add(-time.Hour), testNow.Add(time.Hour))
+}
+
+// issueValid is issue valid from notBefore to notAfter.
+func (ca *testCA) issueValid(t testing.TB, pub crypto.PublicKey, notBefore, notAfter time.Time) []byte {
+	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "signer"},
-		NotBefore:    testNow.Add(-time.Hour),
-		NotAfter:     testNow.Add(time.Hour),
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
@@ -194,4 +206,16 @@ func (k *memKV) Scan(_ context.Context, prefix string) (map[string][]byte, error
 		}
 	}
 	return out, nil
+}
+
+// snapshot returns a copy of every record, to compare before and after a
+// write the book must refuse.
+func (k *memKV) snapshot() map[string][]byte {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make(map[string][]byte, len(k.m))
+	for key, v := range k.m {
+		out[key] = bytes.Clone(v)
+	}
+	return out
 }

@@ -342,7 +342,7 @@ var scheduleAllowed = map[string]bool{
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
 	webTierJobs          = []string{"test-typescript"}
-	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
+	codeTierJobs         = []string{"image", "lint-sweeps", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}

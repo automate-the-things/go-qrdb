@@ -106,8 +106,8 @@ type GuardedStorage interface {
 }
 
 // PendingSettler is optionally implemented by a Storage whose failed batch
-// commit can leave a durable commit pending (the object-store engine's
-// journal). It settles that commit on demand, so a caller that reads before
+// commit can leave a durable commit pending (the object-store and file
+// engines' journals). It settles that commit on demand, so a caller that reads before
 // it writes (a guard check) decides against the state its own commit will
 // land on, not against the state before the pending commit. A nil error means
 // nothing is pending afterwards; an error means the commit is still pending,
