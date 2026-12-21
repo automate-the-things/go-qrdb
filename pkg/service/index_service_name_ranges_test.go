@@ -18,10 +18,11 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
-	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // nameRangesGatedHost is a FeatureGatedHost that answers index-name-ranges
