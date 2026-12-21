@@ -46,9 +46,12 @@ func TestNodeMigrationProvider_StoreDirs_ClassifiesPebbleAndFileStores(t *testin
 	got, err := p.StoreDirs(context.Background(), service.BarrierScope{Kind: service.ScopeSystem})
 	require.NoError(t, err)
 	require.Equal(t, service.MigrationStores{
-		Pebble:  []string{filepath.Join(dataDir, "pebble")},
-		File:    []string{filepath.Join(dataDir, "file")},
-		Records: []seal.StagedRecords{{Prefix: "sealstore/", StagingPrefix: "sealstore.migrating/"}},
+		Pebble: []string{filepath.Join(dataDir, "pebble")},
+		File:   []string{filepath.Join(dataDir, "file")},
+		Records: []seal.StagedRecords{
+			{Prefix: "sealstore/", StagingPrefix: "sealstore.migrating/"},
+			{Prefix: "__sys:tenants-barrier-key-ref/", StagingPrefix: "__sys:tenants-barrier-key-ref.migrating/"},
+		},
 	}, got)
 }
 
