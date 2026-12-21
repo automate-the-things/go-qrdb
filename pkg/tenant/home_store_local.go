@@ -16,6 +16,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -46,6 +47,20 @@ type HomeKVStore interface {
 	kvstore.AtomicKVStore
 	kvstore.MultiGuardedBatchKVStore
 }
+
+
+// HomeGenerationReporter is an optional interface of the store a HomeOpener
+// returns: HomeGeneration names the open home the store serves, nonzero and
+// different for every open of any home, so a caller can tell a home opened
+// anew from the one it used last without comparing or retaining stores.
+type HomeGenerationReporter interface {
+	HomeGeneration() uint64
+}
+
+// ErrHomeUnavailable marks a failure of a home store's availability (a home
+// whose close has begun) rather than a refusal of the operation itself: the
+// same operation can succeed on the home's next open.
+var ErrHomeUnavailable = errors.New("tenant: home is unavailable")
 
 // HomeOpener opens isolated tenants' standalone home stores. The composer
 // that owns the data plane implements it (lifecycle.LocalTenantHomes): each
