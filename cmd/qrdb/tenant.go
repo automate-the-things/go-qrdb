@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -893,6 +894,13 @@ func printTenantBarrierStatus(status *transport.TenantBarrierStatusResponse) err
 		}
 		for _, n := range status.Nodes {
 			_, _ = fmt.Fprintf(outputWriter, "Node:        %s\n", n.Node)
+		}
+		if kp := status.KeyProvider; kp != nil {
+			_, _ = fmt.Fprintf(outputWriter, "Provider:    %s\n", kp.Outcome)
+			if kp.Custody != "" {
+				_, _ = fmt.Fprintf(outputWriter, "Custody:     %s\n", kp.Custody)
+			}
+			_, _ = fmt.Fprintf(outputWriter, "Attempted:   %s\n", kp.AttemptedAt.UTC().Format(time.RFC3339))
 		}
 		printClusterSeal(status.ClusterSeal)
 		return nil

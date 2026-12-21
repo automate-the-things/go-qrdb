@@ -877,7 +877,15 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 		opts := []engine.KVOption{
 			engine.WithKVWatchHub(hub),
 		}
-		sm = engine.NewKVEngine(stg, opts...)
+		kvEng := engine.NewKVEngine(stg, opts...)
+		// An engine that could not restore the index catalog storage records
+		// refuses every write and index read; the start reports it, as
+		// sdk.NewEmbeddedKVStore does, rather than serve a store whose index
+		// set storage does not hold.
+		if err := kvEng.Update(context.Background(), nil, nil); err != nil {
+			return nil, &SMOpenError{Backend: engineType, Err: err}
+		}
+		sm = kvEng
 
 	case "mvcc":
 		// The canonical raft-free composition, with a named lessor the

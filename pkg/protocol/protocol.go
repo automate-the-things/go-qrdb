@@ -845,6 +845,22 @@ type IndexCreateOptions struct {
 	// says how to read the entries commits with them. The catalog record is
 	// the create payload, so it records the encoding too.
 	KeyOrder bool
+
+	// KeyOrderRecord is the revised form of a key-order create
+	// (docs/secondary-indexes/engineering.md). An index a create carrying it
+	// builds -- or one a later create rebuilds over such an index -- follows
+	// the revised rebuild rules: a re-create moves it to the ordered encoding
+	// only one way and keeps its definition, a create without Catalog never
+	// builds ordered entries an engine could not read back, and the Pebble
+	// state machine stages the rebuilt entries with the catalog record in
+	// the apply batch. A create without it applies the rules every create
+	// applied before the flag, so a member that predates it and one that
+	// has it apply the same command alike. A binary from before the flag
+	// refuses it, so the proposer sets it, together with KeyOrder and
+	// Catalog, only once featuregate.IndexKeyOrderRecord is enabled for the
+	// group. The catalog record carries it, so a reopened engine knows an
+	// index it restores was built by the revised form.
+	KeyOrderRecord bool
 }
 
 // IndexCreateFlagRescope is the bit of the OpIndexCreate flags trailer that
@@ -854,6 +870,10 @@ const IndexCreateFlagRescope byte = 0x01
 // IndexCreateFlagKeyOrder is the bit of the OpIndexCreate flags trailer that
 // carries IndexCreateOptions.KeyOrder.
 const IndexCreateFlagKeyOrder byte = 0x02
+
+// IndexCreateFlagKeyOrderRecord is the bit of the OpIndexCreate flags trailer
+// that carries IndexCreateOptions.KeyOrderRecord.
+const IndexCreateFlagKeyOrderRecord byte = 0x04
 
 // IndexDropOptions carries the properties an OpIndexDrop command encodes.
 // The zero value is an UNCONDITIONAL drop, which is what every drop command
@@ -982,18 +1002,23 @@ func EncodeIndexCreateOpts(name, fieldName string, opts IndexCreateOptions) ([]b
 	// ends at the owner, as it did before the cap existed. A rescope create
 	// always carries the cap (zero when uncapped) followed by one flags
 	// byte; without Rescope the payload is the one written before the flag.
-	// A KeyOrder create carries the same flags byte, so a create with neither
-	// flag is byte for byte the payload written before either existed.
-	if opts.MaxIndexes > 0 || opts.Rescope || opts.KeyOrder {
+	// A KeyOrder or KeyOrderRecord create carries the same flags byte, so a
+	// create with none of the flags is byte for byte the payload written
+	// before any existed.
+	flagged := opts.Rescope || opts.KeyOrder || opts.KeyOrderRecord
+	if opts.MaxIndexes > 0 || flagged {
 		buf = binary.LittleEndian.AppendUint32(buf, opts.MaxIndexes)
 	}
-	if opts.Rescope || opts.KeyOrder {
+	if flagged {
 		var trailer byte
 		if opts.Rescope {
 			trailer |= IndexCreateFlagRescope
 		}
 		if opts.KeyOrder {
 			trailer |= IndexCreateFlagKeyOrder
+		}
+		if opts.KeyOrderRecord {
+			trailer |= IndexCreateFlagKeyOrderRecord
 		}
 		buf = append(buf, trailer)
 	}
@@ -1914,11 +1939,12 @@ func DecodeIndexCreateOpts(payload []byte) (name, fieldName string, opts IndexCr
 	opts.MaxIndexes = binary.LittleEndian.Uint32(payload[off:])
 	if rest == 5 {
 		flags := payload[off+4]
-		if flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder) != 0 {
+		if flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder|IndexCreateFlagKeyOrderRecord) != 0 {
 			return "", "", IndexCreateOptions{}, &InvalidCommandError{Reason: "index create: unknown flags"}
 		}
 		opts.Rescope = flags&IndexCreateFlagRescope != 0
 		opts.KeyOrder = flags&IndexCreateFlagKeyOrder != 0
+		opts.KeyOrderRecord = flags&IndexCreateFlagKeyOrderRecord != 0
 	}
 	return name, fieldName, opts, nil
 }

@@ -9,6 +9,38 @@ workflow. The workflow's own header keeps only the current version and what a
 reader needs to act. The text of each entry is as it was in the header.
 
 ```text
+# v5.21.2 (Tenant order): A FAILED CONTINUATION PASS KEEPS THE PASSES BEFORE
+# IT. A continuation pass whose lock wait times out, which runs past its
+# limit, exits non-zero, writes no final message or one over 1 MiB, or whose
+# message is not findings, ends the loop (codex_pass's soft mode): the
+# merged findings of the passes before it go to the verdict, the log names
+# the pass and the reason, and the files it was given stay unread. A
+# blocking finding is posted; with none, the round posts no verdict and
+# fails ("still unread after codex pass <n> (codex pass <n+1> failed:
+# <reason>)"), never an approval. The first pass fails the job as before,
+# and the security check on uid 1000's files dies on every pass. The first
+# continuation runs whatever the first pass read, as in v5.12.15; from the
+# third pass on, the last pass must have read at least one of its files.
+# findings_ok accepts one JSON document only (jq -s, length 1), so an answer
+# holding a second value, a value before the object, or garbage after it is
+# a failed pass and never reaches the merge. cr_split lists the v5.21.1 and
+# v5.21.2 suites as template suites.
+# Tests: code-review-v5212-tests.py.
+# v5.21.1 (Tenant order): CONTINUATION PASSES REPEAT. Changed files codex
+# leaves unread after a pass get another pass, on those files only, while
+# three things hold: files of the change are still unread, the job has time
+# for a pass (what is left after the lock reserve, at most the first pass's
+# limit, none under 600 s), and the last pass read at least one of the files
+# it was given (the unread set is strictly smaller). Each pass is a
+# codex_pass with the same prompt, model and effort, and appends its seconds
+# and tokens as before. The findings of every pass are merged and
+# de-duplicated; a path codex invents, or one it was not given, never counts
+# as unread. Stopped with files still unread and none of the blocking set,
+# the round posts no verdict and fails, naming the files and the last pass
+# ("still unread after codex pass <n>"). A continuation pass leaves 60 s
+# (lock_margin) beyond its limit and the reserve, so lock_wait has time to
+# take the review lock even when the pass takes the rest of the job.
+# Tests: code-review-v5211-tests.py.
 # v5.21.0 (Tenant order, owner ruling 2029): THE REVIEW GUARDS.
 # Code only: NON_CODE_PATHS, one extended regex (CI configuration, build and
 # image files, build and CI scripts, dependency manifests and lockfiles,

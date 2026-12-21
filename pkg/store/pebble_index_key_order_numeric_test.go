@@ -30,15 +30,16 @@ func catalogRecorded(t *testing.T, s *PebbleStateMachine) bool {
 	return true
 }
 
-// TestPebbleStateMachine_KeyOrderNumericKeepsOldPath proves the key-order
-// flag changes nothing for a numeric definition (go-qrdb#2633): a numeric
-// create carrying it backfills from committed storage, as before the flag,
-// so a record staged earlier in the same Update is not indexed, and it
-// records no definition, so the index does not come back on reopen. A
-// value-type change from an ordered text index to numeric, which keeps the
-// flag (engine.IndexKeepTextEncoding), removes the text definition's record.
+// TestPebbleStateMachine_KeyOrderNumericKeepsOldPath proves KeyOrderRecord
+// changes nothing for a numeric definition (go-qrdb#2633): a numeric
+// key-order create carrying it takes the merge base's key-order path, which
+// backfills from the apply batch, so a record staged earlier in the same
+// Update is indexed, and records its definition, so the index comes back on
+// reopen. A value-type change from an ordered text index to numeric, with
+// the flag or without it, keeps the key order (indexdef.KeepTextEncoding)
+// and records the numeric definition, as the merge base does.
 func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
-	numeric := protocol.IndexCreateOptions{Numeric: true, KeyOrder: true}
+	numeric := protocol.IndexCreateOptions{Numeric: true, KeyOrder: true, KeyOrderRecord: true}
 
 	t.Run("create", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "db")
@@ -51,11 +52,14 @@ func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		if n := len(got.(map[string][][]byte)); n != 0 {
-			t.Errorf("numeric create indexed %d terms staged in its own Update, want 0", n)
+		if n := len(got.(map[string][][]byte)); n != 1 {
+			t.Errorf("numeric create indexed %d terms staged in its own Update, want 1", n)
 		}
-		if catalogRecorded(t, s) {
-			t.Error("numeric create recorded a catalog definition")
+		if !catalogRecorded(t, s) {
+			t.Error("numeric key-order create recorded no catalog definition")
+		}
+		if s.indexKeyOrderRecord["by_n"] {
+			t.Error("numeric create marked as built by the revised form")
 		}
 		if err := s.Close(context.Background()); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -65,22 +69,45 @@ func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 			t.Fatalf("reopen: %v", err)
 		}
 		defer func() { _ = s.Close(context.Background()) }()
-		if _, ok := s.indexes["by_n"]; ok {
-			t.Error("numeric index restored on reopen")
+		if _, ok := s.indexes["by_n"]; !ok {
+			t.Error("numeric index not restored on reopen")
+		}
+		if s.indexKeyOrderRecord["by_n"] {
+			t.Error("restored numeric index marked as built by the revised form")
 		}
 	})
 
-	t.Run("text to numeric", func(t *testing.T) {
-		s := openExtendedStore(t)
-		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{KeyOrder: true})})
-		if !catalogRecorded(t, s) {
-			t.Fatal("ordered text create recorded no catalog definition")
-		}
-		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(2, "n", protocol.IndexCreateOptions{Numeric: true})})
-		if catalogRecorded(t, s) {
-			t.Error("numeric rebuild kept the text definition's catalog record")
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		opts protocol.IndexCreateOptions
+	}{
+		{"text to numeric", numeric},
+		{"text to numeric without the flag", protocol.IndexCreateOptions{Numeric: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openExtendedStore(t)
+			applyExtEntries(t, s, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})})
+			if !catalogRecorded(t, s) {
+				t.Fatal("ordered text create recorded no catalog definition")
+			}
+			applyExtEntries(t, s, []sm.Entry{keyOrderCreate(2, "n", tc.opts)})
+			v, closer, err := s.db.Get(index.CatalogKey("by_n"))
+			if err != nil {
+				t.Fatalf("numeric rebuild left no catalog record: %v", err)
+			}
+			_, _, opts, err := protocol.DecodeIndexCreateOpts(v)
+			_ = closer.Close()
+			if err != nil {
+				t.Fatalf("DecodeIndexCreateOpts: %v", err)
+			}
+			if !opts.Numeric || !opts.KeyOrder {
+				t.Errorf("catalog record %+v, want the numeric key-order definition", opts)
+			}
+			if s.indexKeyOrderRecord["by_n"] {
+				t.Error("numeric rebuild kept the revised form's mark")
+			}
+		})
+	}
 }
 
 // TestPebbleStateMachine_KeyOrderRescopeChecksApplyBatch proves a
@@ -89,8 +116,8 @@ func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
 // refuses the rescope, as it does on a member that applied the puts in
 // their own Updates.
 func TestPebbleStateMachine_KeyOrderRescopeChecksApplyBatch(t *testing.T) {
-	narrow := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyPrefix: "doc/0"}
-	wide := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, Rescope: true, KeyPrefix: "doc/"}
+	narrow := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true, KeyPrefix: "doc/0"}
+	wide := protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true, Rescope: true, KeyPrefix: "doc/"}
 	entries := func(t *testing.T) []sm.Entry {
 		return []sm.Entry{keyOrderPut(t, 2, 0, "x"), keyOrderPut(t, 3, 1, "x"), keyOrderCreate(4, "n", wide)}
 	}
