@@ -70,6 +70,11 @@ func (e *OfflineUnsealError) Unwrap() error { return e.Err }
 // errEmptyUnsealCredentials reports an empty credentials source.
 var errEmptyUnsealCredentials = errors.New("unseal credentials are empty")
 
+// errEmptyRestorePIN reports an empty --restore-so-pin-file or
+// --restore-user-pin-file: pinfile.Read returns an empty file as an empty
+// PIN, and the ceremony must never be reached with one.
+var errEmptyRestorePIN = errors.New("PIN file is empty")
+
 // readUnsealCredentials reads the unseal passphrase from path, or from
 // stdin for "-". One trailing line ending is dropped, so a file written by
 // echo holds the same passphrase `qrdb barrier unseal --passphrase` sends.
@@ -247,12 +252,12 @@ func bootstrapOffline(ctx context.Context, f *startFlags, bundle *TLSBundle, sub
 	}
 	// The PIN files pass the same private-file check qrdb applies to its
 	// --so-pin-file and --user-pin-file (pkg/util/pinfile).
-	soPIN, err := pinfile.Read(f.restoreSOPINFile, maxRestorePINBytes)
+	soPIN, err := readRestorePIN(f.restoreSOPINFile)
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreSOPINFile, Err: err}
 	}
 	defer secure.Wipe(soPIN)
-	userPIN, err := pinfile.Read(f.restoreUserPINFile, maxRestorePINBytes)
+	userPIN, err := readRestorePIN(f.restoreUserPINFile)
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreUserPINFile, Err: err}
 	}
@@ -286,6 +291,19 @@ func bootstrapOffline(ctx context.Context, f *startFlags, bundle *TLSBundle, sub
 		return nil, &BootRestoreBootstrapError{Err: errBootstrapLeftSealed}
 	}
 	return sealNode, nil
+}
+
+// readRestorePIN reads a restore PIN file through pinfile.Read, the private-file
+// check qrdb applies to its own PIN files, and refuses an empty one.
+func readRestorePIN(path string) ([]byte, error) {
+	pin, err := pinfile.Read(path, maxRestorePINBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(pin) == 0 {
+		return nil, errEmptyRestorePIN
+	}
+	return pin, nil
 }
 
 // errBootstrapLeftSealed reports a ceremony that returned without bringing
