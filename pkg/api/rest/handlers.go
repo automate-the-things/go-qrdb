@@ -1326,7 +1326,7 @@ func writeErrorJSON(w http.ResponseWriter, code int, err error) {
 	setRetryAfter(w, err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	body := errorResponse{Error: err.Error()}
+	body := errorResponse{Error: errclass.Message(err)}
 	if reason, md, ok := errclass.Refusal(err); ok {
 		body.Code, body.Metadata = reason, md
 	}
