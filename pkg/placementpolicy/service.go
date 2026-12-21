@@ -41,7 +41,7 @@ type MemberSource func(ctx context.Context) ([]string, error)
 // SetTenantPlacementPolicy and GetTenantPlacementPolicy from. *Service
 // satisfies it.
 type Servicer interface {
-	Set(ctx context.Context, p Policy) error
+	Set(ctx context.Context, p Policy) (Policy, error)
 	Get(ctx context.Context, tenant string) (Policy, bool, error)
 }
 
@@ -100,20 +100,33 @@ func NewService(book *Book, anchors AnchorSource, algorithms []Algorithm, member
 // the first among them, is an *EpochConflictError; one the tenant's signer did
 // not sign a *PolicyError; one that admits too few nodes a
 // *TooFewNodesError. Nothing is written for a refused policy.
-func (s *Service) Set(ctx context.Context, p Policy) error {
+//
+// It returns the record stored: p, or, for a retry of a policy already
+// recorded and signed again, the stored policy with its own signature and
+// issue time, which is what Get then returns. A retry is recognised before
+// the checks of a new write: the nodes p names are not counted again, so a
+// retry whose first answer was lost is acknowledged however the cluster's
+// membership has changed since.
+func (s *Service) Set(ctx context.Context, p Policy) (Policy, error) {
 	if err := s.book.checkActive(); err != nil {
-		return err
+		return Policy{}, err
 	}
 	a, err := s.anchors(ctx, p.Tenant)
 	if err != nil {
-		return err
+		return Policy{}, err
 	}
 	t := Trust{Anchors: a, Algorithms: s.algorithms}
+	if err := Verify(p, t); err != nil {
+		return Policy{}, err
+	}
+	if stored, ok, err := s.book.retried(ctx, p, t); err != nil || ok {
+		return stored, err
+	}
 	if err := s.admissible(ctx, p, t); err != nil {
-		return err
+		return Policy{}, err
 	}
 	if p.Epoch != 1 {
-		return s.book.Advance(ctx, p, t)
+		return s.book.advanceRecord(ctx, p, t)
 	}
 	return s.claim(ctx, p, t)
 }
@@ -166,7 +179,8 @@ func (s *Service) CheckCreate(ctx context.Context, tenant string, raw []byte, ad
 
 // Claim records the policy CheckCreate admitted, once its tenant exists.
 func (s *Service) Claim(ctx context.Context, c *Created) error {
-	return s.claim(ctx, c.policy, c.trust)
+	_, err := s.claim(ctx, c.policy, c.trust)
+	return err
 }
 
 // CheckCreatePolicy is CheckCreate for a caller that keeps no policy type:
@@ -181,16 +195,16 @@ func (s *Service) CheckCreatePolicy(ctx context.Context, tenant string, raw []by
 
 // claim records p at epoch 1, reporting a tenant that already has a policy
 // as the epoch conflict it is.
-func (s *Service) claim(ctx context.Context, p Policy, t Trust) error {
-	err := s.book.Claim(ctx, p, t)
+func (s *Service) claim(ctx context.Context, p Policy, t Trust) (Policy, error) {
+	stored, err := s.book.claimRecord(ctx, p, t)
 	if _, ok := errors.AsType[*PolicyExistsError](err); !ok {
-		return err
+		return stored, err
 	}
 	current, _, cerr := s.book.Current(ctx, p.Tenant, t)
 	if cerr != nil {
-		return cerr
+		return Policy{}, cerr
 	}
-	return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
+	return Policy{}, &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
 }
 
 // admissible verifies p against t and counts the cluster's nodes it admits.
