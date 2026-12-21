@@ -737,16 +737,15 @@ func (p *Index) clear(c call) error {
 		return err
 	}
 
+	// A clear staged in a caller's batch is one range deletion over the
+	// index's key range, written after the write check: a single mutation
+	// point, so a pass that starts refusing writes leaves the batch
+	// untouched rather than part-cleared.
 	if c.batch != nil {
 		if err := c.writable(); err != nil {
 			return err
 		}
-		for _, k := range keys {
-			if err := c.batch.Delete(k, nil); err != nil {
-				return err
-			}
-		}
-		return nil
+		return c.batch.DeleteRange(prefix, upper, nil)
 	}
 
 	batch := p.db.NewBatch()
@@ -1032,7 +1031,11 @@ func (a *admittedIndex) enterWrite() (call, func(), error) {
 
 func (a *admittedIndex) Name() string   { return a.p.Name() }
 func (a *admittedIndex) IsUnique() bool { return a.p.IsUnique() }
-func (a *admittedIndex) Close() error   { return a.p.Close() }
+
+// TextEncoding reports the underlying index's text term encoding, so
+// index.TextEncodingOf reads the same version through either handle.
+func (a *admittedIndex) TextEncoding() int { return a.p.TextEncoding() }
+func (a *admittedIndex) Close() error      { return a.p.Close() }
 
 func (a *admittedIndex) Clear() error {
 	c, done, err := a.enterWrite()
