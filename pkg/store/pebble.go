@@ -165,10 +165,13 @@ type PebbleStateMachine struct {
 	// cleared with applying; applyingIndexes is s.indexes as that update
 	// calls them, each under applyingAdm (updateIndexes), built on first use
 	// and dropped whenever the update creates or drops an index;
-	// applyingIndexesBatch is the batch those views read and write.
+	// applyingIndexesBatch is the batch those views read and write, and
+	// applyingIndexesOf the s.indexes entries they are views of, so a change
+	// to s.indexes the handler did not announce rebuilds them too.
 	applyingAdm          *pebbleStorage.Admission
 	applyingIndexes      map[string]index.Index
 	applyingIndexesBatch *pebble.Batch
+	applyingIndexesOf    map[string]index.Index
 	// applyingUndo reverts, last first, each change the update in progress
 	// made to the index maps, run when the update fails so the maps keep
 	// naming what storage holds; applyingCommitted runs once the update's
@@ -589,14 +592,32 @@ func (s *PebbleStateMachine) updateIndexes(batch *pebble.Batch) map[string]index
 	if s.applying == nil && batch == nil {
 		return s.indexes
 	}
-	if s.applyingIndexes == nil || s.applyingIndexesBatch != batch {
+	if s.applyingIndexes == nil || s.applyingIndexesBatch != batch || !sameIndexSet(s.applyingIndexesOf, s.indexes) {
 		m := make(map[string]index.Index, len(s.indexes))
+		of := make(map[string]index.Index, len(s.indexes))
 		for name, idx := range s.indexes {
 			m[name] = admittedIndex(idx, s.applyingAdm, batch)
+			of[name] = idx
 		}
-		s.applyingIndexes, s.applyingIndexesBatch = m, batch
+		s.applyingIndexes, s.applyingIndexesBatch, s.applyingIndexesOf = m, batch, of
 	}
 	return s.applyingIndexes
+}
+
+// sameIndexSet reports whether the index set of reaches by name the very
+// indexes cur does, so views built over of still serve cur: an index
+// created, replaced or dropped since -- by a handler that dropped the views
+// or by any other change to s.indexes -- makes it false.
+func sameIndexSet(of, cur map[string]index.Index) bool {
+	if len(of) != len(cur) {
+		return false
+	}
+	for name, idx := range cur {
+		if prev, ok := of[name]; !ok || prev != idx {
+			return false
+		}
+	}
+	return true
 }
 
 // sealedSnapshot is the snapshot context PrepareSnapshot hands to
@@ -877,6 +898,7 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 		// it, committed or abandoned (bindIndex).
 		s.unbindIndexes(err != nil)
 		s.applying, s.applyingAdm, s.applyingIndexes, s.applyingIndexesBatch = nil, nil, nil, nil
+		s.applyingIndexesOf = nil
 		s.applyingUndo, s.applyingCommitted = nil, nil
 		s.applyingDropped, s.applyingDroppedBatch = nil, nil
 	}()
@@ -2924,16 +2946,19 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			redefined = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
-			// The check reads the view the backfill below reads: the apply
-			// batch for a key-order create of the revised form, or for a
-			// create of a name an earlier entry of the same Update bound to
-			// the batch, so a duplicate an earlier entry of the same Update
-			// staged refuses the rescope as it does on a member that applied
-			// that entry in its own Update; committed storage otherwise, as
-			// before the flag.
+			// The check of a text create reads the view its backfill below
+			// reads (createSource): the apply batch for a key-order create,
+			// or for a create of a name an earlier entry of the same Update
+			// bound to the batch, so a duplicate an earlier entry of the same
+			// Update staged refuses the rescope, and one it deleted no longer
+			// does, as on a member that applied that entry in its own Update.
+			// A numeric create's check, and that of a text create without
+			// the flag, reads committed storage, as on the merge base.
 			var view pebble.Reader = s.db
-			if reboundView || (revised && pebbleOrderedCreate(batch, opts)) {
+			if reboundView {
 				view = batch
+			} else if valueType != index.IndexValueTypeNumeric {
+				view = s.createSource(batch, opts)
 			}
 			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
 			if err != nil {
