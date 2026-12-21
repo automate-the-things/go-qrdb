@@ -115,6 +115,10 @@ type TenantHostRegistry struct {
 	// them to act at an exact point in a migration without sleeping.
 	onMigrationPhase func(tenantID string, phase seal.MigrationPhase)
 	onHomeDrainWait  func(tenantID string)
+	// swapStoreDir, when set, replaces database.SwapStoreDir in the commit
+	// of MigrateEncryption, so a test can fail a swap after the point of no
+	// return.
+	swapStoreDir func(dir string) error
 
 	// raftShards is the server's raft backend factory, which runs a tenant's
 	// dedicated raft shards -- its home group -- beside its Host under the same

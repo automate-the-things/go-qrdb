@@ -330,8 +330,8 @@ func TestTenantHostRegistry_MigrateEncryption_FencesStandaloneHomeWrites(t *test
 			return
 		}
 		requireMigrationRefusal(t, string(phase)+": fresh Put", fresh.Put(ctx, key, []byte("racer")))
-		if held := localHomesOf(reg).isHeld(tenantID); held != (phase != seal.PhasePending) {
-			t.Errorf("%s: home held closed = %v; want held from the drain until the keyed barrier is installed", phase, held)
+		if held := localHomesOf(reg).isHeld(tenantID); !held {
+			t.Errorf("%s: home held closed = %v; want held from before the mint until the keyed barrier is installed", phase, held)
 		}
 	}
 	if err := hostReg.MigrateEncryption(ctx, "vt", passphraseMigration(ctx)); err != nil {
