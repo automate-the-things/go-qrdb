@@ -13,6 +13,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/statedigest"
 )
 
 // rawKeys returns every key s's database holds in [start, end).
@@ -192,6 +193,116 @@ func TestPebbleStateMachine_ReopenClearsAbandonedChunks(t *testing.T) {
 	}
 	if after := mustHash(t, r); after != before {
 		t.Errorf("hash after the reopen = %x; want %x, the hash before the create", after, before)
+	}
+}
+
+// abandonCreate runs a fresh create of by_color whose barrier seals after
+// its second backfill chunk commits, so the create is refused and its
+// chunks stay recorded as an abandoned build, and reopens the barrier.
+func abandonCreate(t *testing.T, s *PebbleStateMachine, fs *sealableBarrierFS, index uint64) {
+	t.Helper()
+	chunks := 0
+	backfillChunkHook = func(_, _ *pebble.Batch) {
+		chunks++
+		if chunks == 2 {
+			fs.sealed.Store(true)
+		}
+	}
+	defer func() { backfillChunkHook = nil }()
+	_, err := applyAll(t, s, index, colorString)
+	backfillChunkHook = nil
+	fs.sealed.Store(false)
+	if err == nil {
+		t.Fatal("create on a barrier sealed during its backfill succeeded")
+	}
+	if len(s.abandonedBuilds) == 0 {
+		t.Fatal("the refused create recorded no abandoned build")
+	}
+}
+
+// TestPebbleStateMachine_AbandonedChunksNeverReachAReader checks the state
+// digest, asked before any hash, excludes an abandoned build's chunks, and
+// that a build abandoned between a reader's cleanup and its read lock is
+// cleared before the hash, the snapshot or the digest reads storage.
+func TestPebbleStateMachine_AbandonedChunksNeverReachAReader(t *testing.T) {
+	withChunkKeys(t, 2)
+	setup := func(t *testing.T) (*PebbleStateMachine, *sealableBarrierFS, any) {
+		t.Helper()
+		s, fs := openIndexedSealable(t)
+		if _, err := applyAll(t, s, 2, colorPuts(2*backfillSealStride)...); err != nil {
+			t.Fatalf("setup puts: %v", err)
+		}
+		digest, err := s.Lookup(context.Background(), statedigest.Query{})
+		if err != nil {
+			t.Fatalf("digest: %v", err)
+		}
+		return s, fs, digest
+	}
+
+	t.Run("digest first", func(t *testing.T) {
+		s, fs, before := setup(t)
+		abandonCreate(t, s, fs, 20)
+		after, err := s.Lookup(context.Background(), statedigest.Query{})
+		if err != nil {
+			t.Fatalf("digest: %v", err)
+		}
+		if !reflect.DeepEqual(after, before) {
+			t.Errorf("digest after the refused create = %v; want %v, the digest before it", after, before)
+		}
+	})
+
+	readers := map[string]func(*PebbleStateMachine) (any, error){
+		"hash": func(s *PebbleStateMachine) (any, error) { return s.GetHash() },
+		"digest": func(s *PebbleStateMachine) (any, error) {
+			return s.Lookup(context.Background(), statedigest.Query{})
+		},
+		"snapshot": func(s *PebbleStateMachine) (any, error) {
+			snap, err := s.PrepareSnapshot()
+			if err != nil {
+				return nil, err
+			}
+			ps := snap.(*sealedSnapshot).snap
+			defer func() { _ = ps.Close() }()
+			start, end := pebbleindex.KeyRange("by_color")
+			iter, err := ps.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = iter.Close() }()
+			n := 0
+			for iter.First(); iter.Valid(); iter.Next() {
+				n++
+			}
+			return n, iter.Error()
+		},
+	}
+	for name, read := range readers {
+		t.Run("abandoned during "+name, func(t *testing.T) {
+			s, fs, _ := setup(t)
+			want, err := read(s)
+			if err != nil {
+				t.Fatalf("%s before: %v", name, err)
+			}
+			fired := false
+			settledHook = func() {
+				if !fired {
+					fired = true
+					abandonCreate(t, s, fs, 20)
+				}
+			}
+			defer func() { settledHook = nil }()
+			got, err := read(s)
+			settledHook = nil
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if !fired {
+				t.Fatal("the reader never settled")
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s with a build abandoned after its cleanup = %v; want %v", name, got, want)
+			}
+		})
 	}
 }
 
