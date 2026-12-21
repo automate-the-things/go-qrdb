@@ -19,12 +19,14 @@ package quic
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -901,4 +903,194 @@ func TestTenantQuotaError_Message(t *testing.T) {
 	if e.Error() == "" {
 		t.Error("expected non-empty error message")
 	}
+}
+
+
+// fakePlacementPolicies is a placementpolicy.Servicer whose answers the
+// test sets.
+type fakePlacementPolicies struct {
+	setErr error
+	set    []placementpolicy.Policy
+	policy placementpolicy.Policy
+	found  bool
+	getErr error
+	gotID  string
+}
+
+func (f *fakePlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) error {
+	f.set = append(f.set, p)
+	return f.setErr
+}
+
+func (f *fakePlacementPolicies) Get(_ context.Context, id string) (placementpolicy.Policy, bool, error) {
+	f.gotID = id
+	return f.policy, f.found, f.getErr
+}
+
+func setPlacementPolicyPayload(t *testing.T, p placementpolicy.Policy) []byte {
+	t.Helper()
+	raw, err := p.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	payload, err := proto.Marshal(&pb.SetTenantPlacementPolicyRequest{Policy: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+func decodePlacementPolicyResponse(t *testing.T, out []byte) (*pb.TenantPlacementPolicyResponse, placementpolicy.Policy) {
+	t.Helper()
+	var resp pb.TenantPlacementPolicyResponse
+	if err := proto.Unmarshal(out, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !resp.GetFound() {
+		return &resp, placementpolicy.Policy{}
+	}
+	p, err := placementpolicy.Parse(resp.GetPolicy())
+	if err != nil {
+		t.Fatalf("Parse of the answer: %v", err)
+	}
+	return &resp, p
+}
+
+func TestHandleTenantPlacementPolicy_NilService(t *testing.T) {
+	srv := newTestServer(&mockKVService{}, &mockAdminService{})
+	ctx := context.Background()
+	var snc *ServiceNotConfiguredError
+	if _, err := srv.handleTenantSetPlacementPolicy(ctx, setPlacementPolicyPayload(t, placementpolicy.Policy{Tenant: "acme", Epoch: 1})); !errors.As(err, &snc) {
+		t.Fatalf("set: got %v, want *ServiceNotConfiguredError", err)
+	}
+	payload, _ := proto.Marshal(&pb.GetTenantPlacementPolicyRequest{TenantId: "acme"})
+	if _, err := srv.handleTenantGetPlacementPolicy(ctx, payload); !errors.As(err, &snc) {
+		t.Fatalf("get: got %v, want *ServiceNotConfiguredError", err)
+	}
+}
+
+func TestHandleTenantSetPlacementPolicy(t *testing.T) {
+	ctx := context.Background()
+	acme := placementpolicy.Policy{Tenant: "acme", Epoch: 1, Nodes: []string{"node-a", "node-b"}}
+
+	t.Run("undecodable frame", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(svc))
+		var ue *UnmarshalError
+		if _, err := srv.handleTenantSetPlacementPolicy(ctx, []byte{0xff, 0xfe}); !errors.As(err, &ue) {
+			t.Fatalf("got %v, want *UnmarshalError", err)
+		}
+	})
+	t.Run("undecodable policy", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(svc))
+		payload, _ := proto.Marshal(&pb.SetTenantPlacementPolicyRequest{Policy: []byte("{not json")})
+		var pe *placementpolicy.PolicyError
+		if _, err := srv.handleTenantSetPlacementPolicy(ctx, payload); !errors.As(err, &pe) {
+			t.Fatalf("got %v, want *placementpolicy.PolicyError", err)
+		}
+		if len(svc.set) != 0 {
+			t.Fatal("service called with an undecodable policy")
+		}
+	})
+	t.Run("malformed tenant id", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(svc))
+		var ie *tenant.InvalidTenantIDError
+		if _, err := srv.handleTenantSetPlacementPolicy(ctx, setPlacementPolicyPayload(t, placementpolicy.Policy{Tenant: "..", Epoch: 1})); !errors.As(err, &ie) {
+			t.Fatalf("got %v, want *tenant.InvalidTenantIDError", err)
+		}
+		if len(svc.set) != 0 {
+			t.Fatal("service called for a malformed tenant id")
+		}
+	})
+	t.Run("service refuses", func(t *testing.T) {
+		svc := &fakePlacementPolicies{setErr: &placementpolicy.PolicyExistsError{Tenant: "acme"}}
+		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(svc))
+		var pe *placementpolicy.PolicyExistsError
+		if _, err := srv.handleTenantSetPlacementPolicy(ctx, setPlacementPolicyPayload(t, acme)); !errors.As(err, &pe) {
+			t.Fatalf("got %v, want the service's *PolicyExistsError", err)
+		}
+	})
+	t.Run("recorded", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(svc))
+		out, err := srv.handleTenantSetPlacementPolicy(ctx, setPlacementPolicyPayload(t, acme))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(svc.set) != 1 || svc.set[0].Tenant != "acme" {
+			t.Fatalf("service got %+v, want acme's policy", svc.set)
+		}
+		resp, p := decodePlacementPolicyResponse(t, out)
+		if !resp.GetFound() || p.Tenant != "acme" || p.Epoch != 1 || len(p.Nodes) != 2 {
+			t.Fatalf("answer found=%v policy %+v, want the recorded policy", resp.GetFound(), p)
+		}
+	})
+}
+
+func TestHandleTenantGetPlacementPolicy(t *testing.T) {
+	ctx := context.Background()
+	get := func(svc *fakePlacementPolicies, id string) ([]byte, error) {
+		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(svc))
+		payload, err := proto.Marshal(&pb.GetTenantPlacementPolicyRequest{TenantId: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv.handleTenantGetPlacementPolicy(ctx, payload)
+	}
+
+	t.Run("undecodable frame", func(t *testing.T) {
+		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(&fakePlacementPolicies{}))
+		var ue *UnmarshalError
+		if _, err := srv.handleTenantGetPlacementPolicy(ctx, []byte{0xff, 0xfe}); !errors.As(err, &ue) {
+			t.Fatalf("got %v, want *UnmarshalError", err)
+		}
+	})
+	t.Run("malformed tenant id", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		var ie *tenant.InvalidTenantIDError
+		if _, err := get(svc, ".."); !errors.As(err, &ie) {
+			t.Fatalf("got %v, want *tenant.InvalidTenantIDError", err)
+		}
+		if svc.gotID != "" {
+			t.Fatal("service called for a malformed tenant id")
+		}
+	})
+	t.Run("service fails", func(t *testing.T) {
+		svc := &fakePlacementPolicies{getErr: &placementpolicy.CorruptRecordError{Key: "k", Reason: "bad"}}
+		var ce *placementpolicy.CorruptRecordError
+		if _, err := get(svc, "acme"); !errors.As(err, &ce) {
+			t.Fatalf("got %v, want the service's *CorruptRecordError", err)
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		out, err := get(svc, "acme")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		resp, _ := decodePlacementPolicyResponse(t, out)
+		if resp.GetFound() || len(resp.GetPolicy()) != 0 || svc.gotID != "acme" {
+			t.Fatalf("answer %+v for %q, want acme not found", resp, svc.gotID)
+		}
+	})
+	t.Run("found", func(t *testing.T) {
+		svc := &fakePlacementPolicies{policy: placementpolicy.Policy{Tenant: "acme", Epoch: 3, Nodes: []string{"node-a"}}, found: true}
+		out, err := get(svc, "acme")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		resp, p := decodePlacementPolicyResponse(t, out)
+		if !resp.GetFound() || p.Epoch != 3 || len(p.Nodes) != 1 {
+			t.Fatalf("answer %+v, want epoch 3", p)
+		}
+	})
+	t.Run("stored policy too large to render", func(t *testing.T) {
+		huge := placementpolicy.Policy{Tenant: "acme", Epoch: 1, Nodes: []string{strings.Repeat("n", placementpolicy.MaxEncodedLength)}}
+		var pe *placementpolicy.PolicyError
+		if _, err := get(&fakePlacementPolicies{policy: huge, found: true}, "acme"); !errors.As(err, &pe) {
+			t.Fatalf("got %v, want *placementpolicy.PolicyError", err)
+		}
+	})
 }
