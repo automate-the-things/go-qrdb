@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -158,7 +159,25 @@ type AuthMiddleware struct {
 	// -- the pre-#201 posture -- so an embedder that never opts in pays one
 	// nil check per authorize() call and nothing else.
 	limiter ratelimit.Limiter
-	limits  *ratelimit.Registry
+	// limits is the registry WithRateLimitPolicies installed. It is loaded
+	// atomically, as a request reads it while WithRateLimitPolicies may
+	// replace it; a replacement is stored under limitsMu.
+	limits atomic.Pointer[ratelimit.Registry]
+	// limitsMu serializes WithRateLimitPolicies with an MCP listener's check
+	// of this middleware's method rules (internal/methodrulecheck), so a
+	// registry installed while the check runs is either the one it freezes
+	// or one installed after it, frozen and refused if it carries a method
+	// rule (#2636).
+	limitsMu sync.Mutex
+	// methodRulesChecked is set, under limitsMu, once an MCP listener has
+	// checked this middleware's method rules: from then on
+	// WithRateLimitPolicies installs no registry carrying a method rule
+	// (#2636).
+	methodRulesChecked bool
+
+	// zones resolves the IPv6 zone of a public call's source to the
+	// interface index its bucket is keyed by (see admitPublic).
+	zones zoneTable
 
 	// publicGRPCMethods holds the gRPC full method names ("/package.Service/
 	// Method") that bypass both authentication and authorization, declared by
@@ -1098,8 +1117,11 @@ func (m *AuthMiddleware) authorize(ctx context.Context, identity *auth.Identity,
 			}
 			return err
 		}
-		if err := m.checkRateLimits(ctx, identity, perm); err != nil {
-			if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
+		// The buckets are charged, and a refusal audited, under the
+		// normalized tenant the refusal names.
+		limited := rateLimitIdentity(identity)
+		if err := m.checkRateLimits(ctx, limited, perm); err != nil {
+			if auditErr := m.auditDecision(ctx, limited, perm, err); auditErr != nil {
 				return auditErr
 			}
 			return err

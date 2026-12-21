@@ -21,7 +21,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
-// TestEncodeTxnOp_CountOnly flags a count-only read in the extended format,
+// TestEncodeTxnOp_CountOnly sends a count-only read's read options
+// (protocol.OpFlagReadOptions) in the extended format,
 // makes the transaction extended, and leaves a write's encoding unchanged.
 func TestEncodeTxnOp_CountOnly(t *testing.T) {
 	for _, typ := range []OpType{OpGet, OpRange} {
@@ -33,8 +34,8 @@ func TestEncodeTxnOp_CountOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encodeTxnOp(%v): %v", typ, err)
 		}
-		if got[len(got)-1] != protocol.OpFlagCountOnly {
-			t.Fatalf("encodeTxnOp(%v) ends %#x, want the count-only flag", typ, got[len(got)-1])
+		if got[len(got)-1] != protocol.OpFlagReadOptions {
+			t.Fatalf("encodeTxnOp(%v) ends %#x, want the read options flag", typ, got[len(got)-1])
 		}
 		if !shapeOf(nil, []Op{op}).ext {
 			t.Fatalf("a count-only %v does not make the transaction extended", typ)

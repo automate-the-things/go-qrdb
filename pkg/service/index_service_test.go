@@ -130,6 +130,55 @@ func TestIndexService_CreateIndex_KeyOrderFollowsTheGate(t *testing.T) {
 	}
 }
 
+// keyOrderUniqueGatedHost is a FeatureGatedHost that answers
+// index-key-order-unique as active or not, and every other feature as
+// active.
+type keyOrderUniqueGatedHost struct {
+	*catalogGatedHost
+}
+
+func (h keyOrderUniqueGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	h.asked = append(h.asked, f)
+	return f != featuregate.IndexKeyOrderUnique || h.active
+}
+
+// A unique revised create over records holding a value twice is refused only
+// once every member refuses it alike (go-qrdb#2752): on a gated host the
+// create is proposed with KeyOrderUnique set exactly when
+// index-key-order-unique is active, always beside KeyOrderRecord, and on a
+// host that gates nothing always.
+func TestIndexService_CreateIndex_KeyOrderUniqueFollowsTheGate(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		host := keyOrderUniqueGatedHost{newCatalogGatedHost(t, active)}
+		if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{Unique: true}); err != nil {
+			t.Fatalf("CreateIndex (gate %v): %v", active, err)
+		}
+		if len(host.creates) != 1 || host.creates[0].KeyOrderUnique != active || !host.creates[0].KeyOrderRecord {
+			t.Fatalf("gate %v: proposed creates %+v, want one with KeyOrderRecord and KeyOrderUnique=%v", active, host.creates, active)
+		}
+	}
+	// Without the revised form the flag is never proposed.
+	host := keyOrderGatedHost{newCatalogGatedHost(t, false)}
+	if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{Unique: true}); err != nil {
+		t.Fatalf("CreateIndex without key order: %v", err)
+	}
+	if len(host.creates) != 1 || host.creates[0].KeyOrderUnique || host.creates[0].KeyOrderRecord {
+		t.Fatalf("proposed creates %+v without index-key-order, want neither KeyOrderRecord nor KeyOrderUnique", host.creates)
+	}
+
+	var proposed []byte
+	ungated := &mockHost{syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		proposed = cmd
+		return sm.Result{Value: 1}, nil
+	}}
+	if err := NewIndexService(ungated, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{Unique: true}); err != nil {
+		t.Fatalf("CreateIndex on an ungated host: %v", err)
+	}
+	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.KeyOrderUnique || !opts.KeyOrderRecord {
+		t.Fatalf("ungated create = %+v (%v), want KeyOrderRecord and KeyOrderUnique set", opts, err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // NewIndexService
 // ---------------------------------------------------------------------------

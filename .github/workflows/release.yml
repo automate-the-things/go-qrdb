@@ -106,7 +106,8 @@ jobs:
       - name: Build qrdbd with the default feature set
         run: make build-server
 
-  # The two whole-tree sweeps ci.yml runs on its nightly schedule.
+  # The two whole-tree sweeps ci.yml's lint-sweeps job runs on every event
+  # (#2694; on the nightly schedule alone before).
   gate-sweeps:
     name: Vet every tag set and run the secure analyzer
     runs-on: ubuntu-latest

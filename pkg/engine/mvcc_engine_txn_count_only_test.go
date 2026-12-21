@@ -26,7 +26,7 @@ import (
 )
 
 // TestMVCC_TxnExtendedCountOnlyReadIsNotChargedItsValues proves a read
-// flagged OpFlagCountOnly answers the count of a range whose values pass the
+// carrying count-only read options (protocol.OpFlagReadOptions) answers the count of a range whose values pass the
 // reply bound, without refusing the transaction or returning an entry, and
 // that the same read without the flag is refused.
 func TestMVCC_TxnExtendedCountOnlyReadIsNotChargedItsValues(t *testing.T) {
@@ -44,7 +44,7 @@ func TestMVCC_TxnExtendedCountOnlyReadIsNotChargedItsValues(t *testing.T) {
 	res, result := applyExtTxn(t, eng, 6, nil,
 		[][]byte{
 			extOp(t, protocol.OpMVCCPut, "written", "v", "", 0),
-			extOp(t, protocol.OpMVCCRange, "k", "", "l", protocol.OpFlagCountOnly),
+			extOp(t, protocol.OpMVCCRange, "k", countOnlyReadOptions(), "l", protocol.OpFlagReadOptions),
 		},
 		nil,
 	)
@@ -83,8 +83,8 @@ func TestMVCC_TxnExtendedCountOnlyGetCountsOneKey(t *testing.T) {
 	applyMVCCEntries(t, eng, []sm.Entry{mvccPutEntry(1, []byte("a"), []byte("va"), 0)})
 	_, result := applyExtTxn(t, eng, 2, nil,
 		[][]byte{
-			extOp(t, protocol.OpMVCCRange, "a", "", "", protocol.OpFlagCountOnly),
-			extOp(t, protocol.OpMVCCRange, "absent", "", "", protocol.OpFlagCountOnly),
+			extOp(t, protocol.OpMVCCRange, "a", countOnlyReadOptions(), "", protocol.OpFlagReadOptions),
+			extOp(t, protocol.OpMVCCRange, "absent", countOnlyReadOptions(), "", protocol.OpFlagReadOptions),
 		},
 		nil,
 	)
@@ -97,4 +97,9 @@ func TestMVCC_TxnExtendedCountOnlyGetCountsOneKey(t *testing.T) {
 	if got := result.Ops[1]; got.Count != 0 || len(got.Kvs) != 0 {
 		t.Fatalf("absent key = count %d, %d kvs; want count 0, no kvs", got.Count, len(got.Kvs))
 	}
+}
+
+// countOnlyReadOptions is the op value of a count-only read.
+func countOnlyReadOptions() string {
+	return string(protocol.EncodeReadOptions(protocol.ReadOptions{CountOnly: true}))
 }

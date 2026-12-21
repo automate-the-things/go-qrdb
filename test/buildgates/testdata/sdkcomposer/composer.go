@@ -237,3 +237,38 @@ func WebTransportSessionErrorCode(err error) (uint32, bool) {
 func WebTransportStreamCancel(code uint32) server.WebTransportStreamErrorCode {
 	return server.WebTransportStreamErrorCode(code)
 }
+
+// AttestedKeys is a key provider of the composer's own that releases a
+// barrier key only to a node whose attestation it accepts. Here it only
+// answers how a real one fails: Refuse makes it refuse, Down makes it
+// unreachable.
+type AttestedKeys struct {
+	Refuse bool
+	Down   error
+}
+
+// BarrierStrategy refuses or reports the provider down through the SDK's
+// typed failures.
+func (k AttestedKeys) BarrierStrategy(_ context.Context, req sdk.BarrierKeyRequest) (sdk.BarrierKeyStrategy, error) {
+	switch {
+	case k.Refuse:
+		return sdk.BarrierKeyStrategy{}, &sdk.BarrierKeyRefusedError{Barrier: req.Barrier, Reason: "attestation not accepted"}
+	case k.Down != nil:
+		return sdk.BarrierKeyStrategy{}, &sdk.BarrierKeyUnavailableError{Barrier: req.Barrier, Err: k.Down}
+	}
+	return sdk.BarrierKeyStrategy{}, errors.New("composer: no key released in this fixture")
+}
+
+var _ sdk.BarrierKeyProvider = AttestedKeys{}
+
+// BarrierKeyFailure names how a barrier init or unseal failed at the key
+// provider: refused, unavailable, or "" for any other failure.
+func BarrierKeyFailure(err error) sdk.BarrierKeyOutcome {
+	switch {
+	case errors.Is(err, sdk.ErrBarrierKeyRefused):
+		return sdk.BarrierKeyRefused
+	case errors.Is(err, sdk.ErrBarrierKeyUnavailable):
+		return sdk.BarrierKeyUnavailable
+	}
+	return ""
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -50,10 +51,14 @@ type seamOptions struct {
 	clock                   clock.Clock
 	storageFactory          StorageFactory
 	dekProvider             dek.Provider
+	dekProviderID           string
+	dekKeyRef               func(tenantID string) string
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	nodeAttributeSource     placementpolicy.NodeAttributeSource
+	nodeAdmission           placementpolicy.NodeAdmission
 	webTransportPath        string
 	webTransportHandler     rest.WebTransportHandler
 	// webTransportSet records that WithWebTransportHandler was supplied, so
@@ -94,6 +99,26 @@ func WithStorageFactory(f StorageFactory) ServerOption {
 // closes it.
 func WithDEKProvider(p dek.Provider) ServerOption {
 	return func(o *serverOptions) { o.dekProvider = p }
+}
+
+// WithDEKProviderID sets the keywrap.Provider ID the software tenant DEK
+// keyring wraps every new version's key under (dek.WithProviderID). The
+// provider must be registered through WithKeyWrapRegistry or
+// WithKeyWrapProvider, or be the built-in "software" one. Empty keeps the
+// built-in "software" provider; existing versions keep the provider they were
+// wrapped under. A WithDEKProvider device holds its own keys and ignores it.
+func WithDEKProviderID(id string) ServerOption {
+	return func(o *serverOptions) { o.dekProviderID = id }
+}
+
+// WithDEKKeyRef sets the function that maps a tenant ID to the key reference
+// the software tenant DEK keyring wraps that tenant's new versions under
+// (dek.WithKeyRef). It must return a reference the WithDEKProviderID provider
+// resolves; for the built-in "software" provider, a bare file name inside the
+// WithDEKKeyDir directory. Nil keeps the tenant ID itself as the reference. A
+// WithDEKProvider device holds its own keys and ignores it.
+func WithDEKKeyRef(fn func(tenantID string) string) ServerOption {
+	return func(o *serverOptions) { o.dekKeyRef = fn }
 }
 
 // WithHeadSignerProvider sets the provider that creates, rotates and signs
@@ -144,4 +169,39 @@ func WithWebTransportHandler(path string, h rest.WebTransportHandler) ServerOpti
 // bucket. The limiter's owner closes it.
 func WithHolderActLimiter(l ratelimit.Limiter) ServerOption {
 	return func(o *serverOptions) { o.holderActLimiter = l }
+}
+
+// WithNodeAttributeSource installs the composer's source of attested node
+// attributes (go-xkms), which a tenant's selector placement policy matches
+// and its spread keys name (row serving-set-placement). Nil -- the default --
+// is no source: every node is refused for a tenant whose policy has a
+// selector.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) ServerOption {
+	return func(o *serverOptions) { o.nodeAttributeSource = src }
+}
+
+// WithNodeAdmission installs the composer's per-tenant node appraisal
+// (go-xkms). When set it answers for every tenant group; a tenant whose
+// policy requires attestation is served by no node without it. Nil -- the
+// default -- appraises nothing.
+//
+// Not enforced yet: in this release the option only supplies the dependency
+// the placement slices of row serving-set-placement will ask. No placement,
+// scale, rebalance, key-delivery or init path consults it, so it has no
+// effect on where a tenant's replicas or keys go.
+func WithNodeAdmission(a placementpolicy.NodeAdmission) ServerOption {
+	return func(o *serverOptions) { o.nodeAdmission = a }
+}
+
+// PlacementEvaluator returns the evaluator every placement path asks whether
+// a node may serve a tenant, over policies -- each verified against trust
+// before it is used -- and the WithNodeAttributeSource and WithNodeAdmission
+// seams these options carry.
+func (c CryptoOptions) PlacementEvaluator(policies placementpolicy.PolicySource, trust placementpolicy.TrustSource) *placementpolicy.Evaluator {
+	return placementpolicy.NewEvaluator(policies, trust, c.NodeAttributeSource, c.NodeAdmission)
 }

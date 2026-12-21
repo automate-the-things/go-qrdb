@@ -33,6 +33,7 @@ import (
 	"time"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
@@ -40,6 +41,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -69,6 +72,15 @@ func buildBinaryWithEtcd(t *testing.T) string {
 // the etcd gRPC port, and the test CA used for TLS. extraArgs are appended to
 // the qrdbd start flags.
 func startSingleNodeWithEtcd(t *testing.T, extraArgs ...string) (adminPort, etcdPort int, ca *testCA) {
+	t.Helper()
+	adminPort, etcdPort, _, ca = startSingleNodeWithEtcdGRPC(t, extraArgs...)
+	return adminPort, etcdPort, ca
+}
+
+// startSingleNodeWithEtcdGRPC is startSingleNodeWithEtcd that also returns
+// the node's qrdb gRPC port, for a test that drives the qrdb CLI against the
+// same node.
+func startSingleNodeWithEtcdGRPC(t *testing.T, extraArgs ...string) (adminPort, etcdPort, grpcPort int, ca *testCA) {
 	t.Helper()
 
 	bin := buildBinaryWithEtcd(t)
@@ -108,7 +120,7 @@ func startSingleNodeWithEtcd(t *testing.T, extraArgs ...string) (adminPort, etcd
 	// Wait for the etcd gRPC server to become ready.
 	waitForEtcdReady(t, ca, etcdPorts[0], 30*time.Second)
 
-	return adminPorts[0], etcdPorts[0], ca
+	return adminPorts[0], etcdPorts[0], grpcPorts[0], ca
 }
 
 // createDatabaseWithEtcd creates a raft-backend database via the REST API and
@@ -444,6 +456,187 @@ func TestEtcd_DeleteRange(t *testing.T) {
 	}
 }
 
+// TestEtcd_RangeBounds: through the listener a key and range_end address the
+// same keys in Range, in DeleteRange and in the compares and operations of a
+// Txn: the all-keys range (key and range_end one 0x00 byte) includes a key
+// beginning with 0x00 the listener accepted and the longest key of 0xff bytes
+// a client can write; a range_end of one 0x00 byte is every key from the key
+// on. A DeleteRange spanning the SQLite key space of a real SQLite database
+// deletes the keys on both sides of it and leaves the SQLite database
+// readable; one wholly inside it is refused.
+func TestEtcd_RangeBounds(t *testing.T) {
+	_, etcdPort, grpcPort, ca := startSingleNodeWithEtcdGRPC(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	zeroKey := "\x00zero"
+	// The longest key of 0xff bytes a client of this database can write:
+	// the listener stores a key under the database's namespace, which takes
+	// its share of protocol.MaxClientKeyLength.
+	namespacePrefix := tenant.ComposeNamespace(adminTenant, "etcd-test")
+	longest := strings.Repeat("\xff", protocol.MaxClientKeyLength-len(namespacePrefix))
+	tooLong := longest + "\xff"
+	_, err := cli.Put(ctx, tooLong, "v")
+	if err == nil {
+		t.Fatalf("Put of a key of %d bytes succeeded; the longest is %d", len(tooLong), len(longest))
+	}
+	keyLimit := (&protocol.KeyTooLongError{Length: len(namespacePrefix) + len(tooLong)}).Error()
+	if !strings.Contains(status.Convert(err).Message(), keyLimit) {
+		t.Fatalf("Put of a key of %d bytes = %v, want the key length error %q", len(tooLong), err, keyLimit)
+	}
+	// "s" sorts before the SQLite key space [sqlite/, sqlite0) and "sz"
+	// after it.
+	keys := []string{"rb/a", "rb/b", "s", "sz", "z", "\xff\xff", longest}
+	for _, k := range keys {
+		if _, err := cli.Put(ctx, k, "v"); err != nil {
+			t.Fatalf("Put key of %d bytes: %v", len(k), err)
+		}
+	}
+	if _, err := cli.Put(ctx, zeroKey, "v"); err == nil {
+		keys = append(keys, zeroKey)
+	} else if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Put of a 0x00 key: %v", err)
+	}
+	slices.Sort(keys)
+
+	// shortKeys names keys in a failure message, a long key by its first
+	// bytes and its length.
+	shortKeys := func(ks []string) []string {
+		out := make([]string, 0, len(ks))
+		for _, k := range ks {
+			if len(k) > 8 {
+				k = fmt.Sprintf("%s...(%d bytes)", k[:4], len(k))
+			}
+			out = append(out, k)
+		}
+		return out
+	}
+	keysOf := func(kvs []*mvccpb.KeyValue) []string {
+		out := make([]string, 0, len(kvs))
+		for _, kv := range kvs {
+			out = append(out, string(kv.Key))
+		}
+		return out
+	}
+	// Each form: a key, the options of a Get and a Delete, the compare's
+	// range end, and the keys of keys it addresses.
+	forms := []struct {
+		name string
+		key  string
+		opts []clientv3.OpOption
+		end  string
+		want []string
+	}{
+		{"range", "rb/a", []clientv3.OpOption{clientv3.WithRange("rb/c")}, "rb/c", []string{"rb/a", "rb/b"}},
+		{"from key", "s", []clientv3.OpOption{clientv3.WithFromKey()}, "\x00", nil},
+		{"all keys", "\x00", []clientv3.OpOption{clientv3.WithFromKey()}, "\x00", keys},
+	}
+	for _, k := range keys {
+		if k >= "s" {
+			forms[1].want = append(forms[1].want, k)
+		}
+	}
+	for _, f := range forms {
+		got, err := cli.Get(ctx, f.key, f.opts...)
+		if err != nil {
+			t.Fatalf("%s: Get: %v", f.name, err)
+		}
+		if !slices.Equal(keysOf(got.Kvs), f.want) || got.Count != int64(len(f.want)) {
+			t.Fatalf("%s: Get = %d keys (count %d), want %d", f.name, len(got.Kvs), got.Count, len(f.want))
+		}
+		txn, err := cli.Txn(ctx).
+			If(clientv3.Compare(clientv3.Version(f.key).WithRange(f.end), "=", 1)).
+			Then(clientv3.OpGet(f.key, f.opts...)).
+			Commit()
+		if err != nil {
+			t.Fatalf("%s: Txn: %v", f.name, err)
+		}
+		if !txn.Succeeded {
+			t.Fatalf("%s: version compare over the range failed; every key is at version 1", f.name)
+		}
+		if read := txn.Responses[0].GetResponseRange(); !slices.Equal(keysOf(read.Kvs), f.want) {
+			t.Fatalf("%s: Txn range = %q, want %q", f.name, shortKeys(keysOf(read.Kvs)), shortKeys(f.want))
+		}
+	}
+
+	// A real SQLite database, written through the VFS by the qrdb CLI into
+	// this same database, puts its meta record and pages under sqlite/app/.
+	cliBin := buildCLIBinary(t)
+	certPath, keyPath := ca.boundAdminCert(t, t.TempDir())
+	qrdb := func(args ...string) (string, error) {
+		return runCLI(t, cliBin, append([]string{
+			"--server", fmt.Sprintf("grpcs://127.0.0.1:%d", grpcPort),
+			"--ca-file", ca.CertPath, "--cert-file", certPath, "--key-file", keyPath,
+			"--timeout", "20s", "--database", "etcd-test",
+		}, args...)...)
+	}
+	for _, stmt := range []string{"CREATE TABLE t (v TEXT)", "INSERT INTO t (v) VALUES ('kept')"} {
+		if out, err := qrdb("sqlite", "exec", "app", stmt, "--concurrency", "optimistic"); err != nil {
+			t.Fatalf("sqlite exec %q: %v\n%s", stmt, err, out)
+		}
+	}
+	sqliteKeys := func() []string {
+		t.Helper()
+		got, err := cli.Get(ctx, "sqlite/app/", clientv3.WithPrefix(), clientv3.WithKeysOnly())
+		if err != nil {
+			t.Fatalf("Get of the SQLite record: %v", err)
+		}
+		return keysOf(got.Kvs)
+	}
+	record := sqliteKeys()
+	if !slices.Contains(record, "sqlite/app/meta") {
+		t.Fatalf("SQLite record keys = %q, want sqlite/app/meta among them", record)
+	}
+	sqliteReadable := func(when string) {
+		t.Helper()
+		out, err := qrdb("--output", "json", "sqlite", "query", "app", "SELECT v FROM t")
+		if err != nil || !strings.Contains(out, "kept") {
+			t.Fatalf("%s: sqlite query = %v\n%s; want the row 'kept'", when, err, out)
+		}
+		if got := sqliteKeys(); !slices.Equal(got, record) {
+			t.Fatalf("%s: SQLite record keys = %q, want %q", when, got, record)
+		}
+	}
+
+	// A range wholly inside the SQLite key space is refused; one spanning it
+	// deletes the keys on both sides of it, in one entry, and no SQLite key.
+	if _, err := cli.Delete(ctx, "sqlite/app", clientv3.WithRange("sqlite/apq")); err == nil {
+		t.Fatal("DeleteRange wholly inside the SQLite key space succeeded")
+	}
+	before, err := cli.Get(ctx, "rb/a")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	del, err := cli.Delete(ctx, "rb/a", clientv3.WithRange("t"), clientv3.WithPrevKV())
+	if err != nil {
+		t.Fatalf("DeleteRange spanning the SQLite key space: %v", err)
+	}
+	spanned := []string{"rb/a", "rb/b", "s", "sz"}
+	if !slices.Equal(keysOf(del.PrevKvs), spanned) || del.Deleted != int64(len(spanned)) {
+		t.Fatalf("DeleteRange = deleted %d %q, want %q", del.Deleted, keysOf(del.PrevKvs), spanned)
+	}
+	if del.Header.Revision != before.Header.Revision+1 {
+		t.Fatalf("DeleteRange revision %d, want one entry at %d", del.Header.Revision, before.Header.Revision+1)
+	}
+	sqliteReadable("after the spanning delete")
+
+	// The all-keys delete removes every key the all-keys Get read and,
+	// again, no SQLite key.
+	all, err := cli.Delete(ctx, "\x00", clientv3.WithFromKey())
+	if err != nil {
+		t.Fatalf("Delete all keys: %v", err)
+	}
+	if want := int64(len(keys) - len(spanned)); all.Deleted != want {
+		t.Fatalf("Delete all keys = %d, want %d", all.Deleted, want)
+	}
+	left, err := cli.Get(ctx, "\x00", clientv3.WithFromKey(), clientv3.WithKeysOnly())
+	if err != nil || !slices.Equal(keysOf(left.Kvs), record) {
+		t.Fatalf("keys left after the all-keys delete = %q (err %v), want the SQLite record %q", keysOf(left.Kvs), err, record)
+	}
+	sqliteReadable("after the all-keys delete")
+}
+
 func TestEtcd_PrefixGet(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
@@ -666,6 +859,119 @@ func TestEtcd_TxnRequests(t *testing.T) {
 	if rr := resp.Responses[0].GetResponseRange(); len(rr.Kvs) != 0 || rr.Count != 3 {
 		t.Fatalf("count only = %d kvs count %d, want 0 and 3", len(rr.Kvs), rr.Count)
 	}
+}
+
+// TestEtcd_TxnCreateIfAbsentAndRace drives the etcd Txn a clientv3 caller
+// relies on for leader election and optimistic writes: a put guarded by
+// ModRevision == 0 creates the key once and answers the holder's value after;
+// two clients racing one revision with the same guarded put see exactly one
+// win (docs/SPEC.md: one revision, one winner); and a from-key read in a Txn
+// honours limit and keys_only.
+func TestEtcd_TxnCreateIfAbsentAndRace(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	other := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	t.Run("create if absent", func(t *testing.T) {
+		create := func(c *clientv3.Client, value string) *clientv3.TxnResponse {
+			t.Helper()
+			resp, err := c.Txn(ctx).
+				If(clientv3.Compare(clientv3.ModRevision("/elect/leader"), "=", 0)).
+				Then(clientv3.OpPut("/elect/leader", value)).
+				Else(clientv3.OpGet("/elect/leader")).
+				Commit()
+			if err != nil {
+				t.Fatalf("create-if-absent Txn: %v", err)
+			}
+			return resp
+		}
+		if first := create(cli, "one"); !first.Succeeded {
+			t.Fatal("create-if-absent on an absent key failed its compare")
+		}
+		second := create(other, "two")
+		if second.Succeeded {
+			t.Fatal("create-if-absent on a present key succeeded")
+		}
+		kvs := second.Responses[0].GetResponseRange().Kvs
+		if len(kvs) != 1 || string(kvs[0].Value) != "one" {
+			t.Fatalf("the losing create read %v, want the holder's value one", kvs)
+		}
+	})
+
+	t.Run("two clients race one revision", func(t *testing.T) {
+		for round := 0; round < 10; round++ {
+			put, err := cli.Put(ctx, "/race/key", fmt.Sprintf("base-%d", round))
+			if err != nil {
+				t.Fatalf("round %d put: %v", round, err)
+			}
+			rev := put.Header.Revision
+			var (
+				wg    sync.WaitGroup
+				start = make(chan struct{})
+				won   = make([]bool, 2)
+				errs  = make([]error, 2)
+			)
+			for i, c := range []*clientv3.Client{cli, other} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					resp, err := c.Txn(ctx).
+						If(clientv3.Compare(clientv3.ModRevision("/race/key"), "=", rev)).
+						Then(clientv3.OpPut("/race/key", fmt.Sprintf("client-%d", i))).
+						Commit()
+					if err != nil {
+						errs[i] = err
+						return
+					}
+					won[i] = resp.Succeeded
+				}()
+			}
+			close(start)
+			wg.Wait()
+			if err := errors.Join(errs...); err != nil {
+				t.Fatalf("round %d Txn: %v", round, err)
+			}
+			if won[0] == won[1] {
+				t.Fatalf("round %d: winners %v, want exactly one", round, won)
+			}
+			winner := 0
+			if won[1] {
+				winner = 1
+			}
+			got, err := cli.Get(ctx, "/race/key")
+			if err != nil {
+				t.Fatalf("round %d get: %v", round, err)
+			}
+			if len(got.Kvs) != 1 || string(got.Kvs[0].Value) != fmt.Sprintf("client-%d", winner) || got.Kvs[0].ModRevision != rev+1 {
+				t.Fatalf("round %d: key = %v, want client-%d at revision %d", round, got.Kvs, winner, rev+1)
+			}
+		}
+	})
+
+	t.Run("from-key read with limit and keys only", func(t *testing.T) {
+		for _, k := range []string{"/from/b", "/from/a", "/from/c"} {
+			if _, err := cli.Put(ctx, k, "v"); err != nil {
+				t.Fatalf("put %s: %v", k, err)
+			}
+		}
+		resp, err := cli.Txn(ctx).Then(
+			clientv3.OpGet("/from/", clientv3.WithFromKey(), clientv3.WithLimit(1), clientv3.WithKeysOnly()),
+			clientv3.OpGet("/from/", clientv3.WithPrefix(), clientv3.WithCountOnly()),
+		).Commit()
+		if err != nil {
+			t.Fatalf("from-key Txn: %v", err)
+		}
+		r := resp.Responses[0].GetResponseRange()
+		if len(r.Kvs) != 1 || string(r.Kvs[0].Key) != "/from/a" || len(r.Kvs[0].Value) != 0 || !r.More || r.Count < 3 {
+			t.Fatalf("from-key limit 1 keys only = %v count %d more %v, want /from/a without its value", r.Kvs, r.Count, r.More)
+		}
+		if c := resp.Responses[1].GetResponseRange(); len(c.Kvs) != 0 || c.Count != 3 {
+			t.Fatalf("prefix count only = %d kvs count %d, want none and 3", len(c.Kvs), c.Count)
+		}
+	})
 }
 
 func TestEtcd_Compact(t *testing.T) {
