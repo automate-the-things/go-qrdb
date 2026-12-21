@@ -144,6 +144,12 @@ type TenantInfo struct {
 	// existed decodes with it empty and inherits.
 	RegistrationMode RegistrationMode `json:"registration_mode,omitempty"`
 
+	// CleanupClaim is set only on a StatusProvisioning record a
+	// provisioning reconcile pass is undoing: the pass's exclusive hold
+	// while it drops the unfinished create's databases and undoes it (see
+	// ProvisioningCleanupClaim). Nil otherwise.
+	CleanupClaim *ProvisioningCleanupClaim `json:"cleanup_claim,omitempty"`
+
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
 	// node (e.g. the pool failed to open, or the Assignment is missing or
