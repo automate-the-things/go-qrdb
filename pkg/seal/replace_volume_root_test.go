@@ -56,7 +56,6 @@ func TestReplaceTenantBarrierKeepsTheVolumeDataRoot(t *testing.T) {
 	}
 }
 
-
 // TestReplaceTenantBarrierKeepsTheIncarnation: a migration's replacement
 // barrier serves the same incarnation of the tenant, so handles bound to the
 // tenant follow it; a tenant registered again under a removed ID is a new
