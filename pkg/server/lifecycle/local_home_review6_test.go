@@ -18,12 +18,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -211,5 +214,42 @@ func TestLocalHome_RetireWaitsForARunningClose(t *testing.T) {
 	}
 	if _, err := os.Stat(f.homes.HomeDir("acme")); !os.IsNotExist(err) {
 		t.Fatalf("home directory after the retire: %v; want it removed", err)
+	}
+}
+
+// TestLocalHome_ShamirMigrationRefusesHomeBeforeDistributingShares: a
+// Shamir migration of a tenant whose home it cannot re-encrypt is refused
+// with ErrLocalHomeNotRecodable before its ceremony mints the new key, so
+// no Security Officer receives a share of a key no barrier will hold.
+func TestLocalHome_ShamirMigrationRefusesHomeBeforeDistributingShares(t *testing.T) {
+	ctx := context.Background()
+	f := newHomeFixture(t, seal.NewNoneStrategy())
+	mem := f.newHomesOn(t, database.BackendMemory)
+	tb := f.addTenant(t, "vt")
+	custody := sealtest.NewCustody("h1", "h2", "h3")
+	custody.Install(tb.Barrier())
+	hostReg := server.NewTenantHostRegistryFromLookup(f.reg, nilTenantLookup{}, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { _ = hostReg.CloseAll() })
+	hostReg.SetLocalHomeHolder(mem)
+	if _, err := hostReg.Services(ctx, "vt"); err != nil {
+		t.Fatalf("Services: %v", err)
+	}
+	if _, err := mem.openUnleased(tb); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	opts := seal.MigrationOptions{
+		TargetStrategy:  seal.StrategyShamir,
+		Mechanism:       seal.MechanismSwap,
+		Availability:    seal.AvailabilityQuiesced,
+		ShamirThreshold: 2,
+		ShamirTotal:     3,
+	}
+	if err := hostReg.MigrateEncryption(ctx, "vt", opts); !errors.Is(err, ErrLocalHomeNotRecodable) {
+		t.Fatalf("MigrateEncryption(shamir) over a memory home = %v; want ErrLocalHomeNotRecodable", err)
+	}
+	for _, h := range []string{"h1", "h2", "h3"} {
+		if custody.Distributor.Share(seal.DomainUnseal, h) != "" {
+			t.Fatalf("holder %s received a share from a migration the home refused", h)
+		}
 	}
 }
