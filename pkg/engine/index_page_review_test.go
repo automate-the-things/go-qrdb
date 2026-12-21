@@ -212,3 +212,55 @@ func TestIndexPage_RefusesOverlappingIndexNames(t *testing.T) {
 		})
 	}
 }
+
+// readerOnlyIndex answers queries and scans through a caller's reader but
+// has no page: it hides the PageFrom of the index it wraps.
+type readerOnlyIndex struct {
+	index.Index
+	rb readerBoundIndex
+}
+
+func (r readerOnlyIndex) GetFrom(rd storage.Reader, fieldValue []byte) ([][]byte, error) {
+	return r.rb.GetFrom(rd, fieldValue)
+}
+
+func (r readerOnlyIndex) ScanFrom(rd storage.Reader, start, end []byte) (map[string][][]byte, error) {
+	return r.rb.ScanFrom(rd, start, end)
+}
+
+// TestIndexPage_MVCCIndexWithoutPage: paging is a capability apart from
+// reading through a snapshot (#2625 F4). An MVCC index that answers queries
+// and scans through a reader but cannot page still serves them, and a page of
+// it is refused with *index.PageUnsupportedError, not *InvalidQueryError.
+func TestIndexPage_MVCCIndexWithoutPage(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	applyIndexCreate(t, eng, 1, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
+	if err := eng.Update(context.Background(), []sm.Entry{mvccPutEntry(2, []byte("doc-1"), []byte(`{"n":"a"}`), 0)}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+
+	eng.indexMu.Lock()
+	inner := eng.indexes["by_n"]
+	rb, ok := inner.(readerBoundIndex)
+	if !ok {
+		eng.indexMu.Unlock()
+		t.Fatalf("index by_n (%T) does not read through a reader", inner)
+	}
+	eng.indexes["by_n"] = readerOnlyIndex{Index: inner, rb: rb}
+	eng.indexMu.Unlock()
+
+	if _, err := eng.readerIndex("by_n"); err != nil {
+		t.Fatalf("readerIndex of an index without a page: %v; queries and scans must not need one", err)
+	}
+	_, err = eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", Limit: 10})
+	var ue *index.PageUnsupportedError
+	if !errors.As(err, &ue) || ue.IndexName != "by_n" {
+		t.Fatalf("page err = %v, want *index.PageUnsupportedError for by_n", err)
+	}
+}
