@@ -445,7 +445,7 @@ func (tx *daoTransaction[E]) Commit(ctx context.Context) error {
 		ops = append(ops, unitOp{key: key, value: data, deterministic: op.deterministic})
 	}
 
-	if err := commitGuardedOps(ctx, multi, ops, guards); err != nil {
+	if _, err := commitGuardedOps(ctx, multi, ops, guards); err != nil {
 		var unsupported *AtomicBatchUnsupportedError
 		if errors.As(err, &unsupported) {
 			return err

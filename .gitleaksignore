@@ -10,3 +10,11 @@ c6965e9124268f4d870eb4181fafedcb9456b7ae:pkg/secret/outcome_test.go:generic-api-
 # The forge carries the commit above as its bot copy 66d7751696 (the PR
 # diff scan reads that sha), so the same finding is listed under it too.
 66d7751696bc34a6e839e45a20f389194a221227:pkg/secret/outcome_test.go:generic-api-key:301
+
+# #2636: TestRequestSOFactor_DestroyedWhenTheRequestEnds presented the fixed
+# test PIN "so-pin-123456" as the SO PIN header, to prove the request's SO
+# factor is destroyed when the request ends. A later commit changes it to the
+# passphrase the other SO-PIN tests use, which no rule reads as a secret; these
+# lines cover only the commit that added it and its forge bot copy.
+2c7c0ab33254f46681ba474625e3f4ef42cf1141:pkg/api/mcp/so_factor_request_test.go:generic-api-key:37
+1a5ab2d8aa46734826a40470736b3c8dd4404f57:pkg/api/mcp/so_factor_request_test.go:generic-api-key:37
