@@ -2264,7 +2264,6 @@ type tenantExportPolicySource interface {
 	TenantExportStrict(ctx context.Context, tenantID string) (bool, error)
 }
 
-
 // tenantExportKeySource is a TenantDatabaseSource that resolves a tenant's
 // own key-encryption key: the key-wrap provider and key reference the
 // tenant's DEK keyring wraps its current version under. A strict tenant's
