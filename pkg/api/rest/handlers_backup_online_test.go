@@ -46,7 +46,6 @@ func TestHandleRestoreBackup_MarksTheRequestOnline(t *testing.T) {
 	assertStatus(t, rec, http.StatusConflict)
 }
 
-
 // A full standalone backup that meets a database on a dedicated local store
 // refuses with *BackupDedicatedStoreError wrapped in *BackupCreateError: the
 // refusal answers 409 (FailedPrecondition), not the 500 an unclassified
