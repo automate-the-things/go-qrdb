@@ -846,6 +846,29 @@ func TestPageFrom_ReaderRefusals(t *testing.T) {
 	}
 }
 
+// TestPageFrom_BufferedBatchRefused: a page read through a buffered batch,
+// which sorts every pending write in its range before the first step, is
+// refused naming the index and the bounded range, also when the batch holds
+// staged entries of the index (SPEC row index-paging, #2749).
+func TestPageFrom_BufferedBatchRefused(t *testing.T) {
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("buffered"))
+	putAll(t, idx, "k1", "v")
+	b := storage.NewBufferedBatch(idx.storage, func([]storage.BufferedOp) error { return nil })
+	t.Cleanup(func() { _ = b.Close() })
+	if err := b.Set(idx.buildKey([]byte("v"), []byte("k2")), nil); err != nil {
+		t.Fatalf("stage an entry in the batch: %v", err)
+	}
+
+	page, err := idx.PageFrom(b, nil, nil, nil, 5, nil)
+	var ue *PageUnsupportedError
+	if !errors.As(err, &ue) || ue.IndexName != "buffered" || !strings.Contains(ue.Reason, "bounded range") {
+		t.Fatalf("buffered batch: page = %+v, err = %v, want *PageUnsupportedError for index \"buffered\" naming the bounded range", page, err)
+	}
+	if page != nil {
+		t.Fatalf("buffered batch: a refused page returned %+v", page)
+	}
+}
+
 // TestPage_RefusalNamesRecordedEncoding: a text index whose definition
 // records an encoding other than TextEncodingVersion is refused with a
 // *PageUnsupportedError naming the index and the encoding version it
