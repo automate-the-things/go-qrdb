@@ -937,7 +937,7 @@ func (s *CredentialService) storeBarrierWith(ctx context.Context, name string, v
 		applied, err := s.store.PutAllIfAllUnchanged(ctx, guards, writes)
 		secure.Wipe(prevValue)
 		if err != nil {
-			return err
+			return &OperationError{Op: "store credential", Cause: err}
 		}
 		if applied {
 			return nil

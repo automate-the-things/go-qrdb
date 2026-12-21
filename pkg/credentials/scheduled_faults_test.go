@@ -198,8 +198,9 @@ func TestStoreBarrier_WriteFaults(t *testing.T) {
 		name  string
 		fault func(*faultBackend)
 		cause error
+		op    string
 	}{
-		{name: "write fails", fault: func(b *faultBackend) { arm(&b.failPut, credentialPrefix+"k") }, cause: errInjectedFault},
+		{name: "write fails", fault: func(b *faultBackend) { arm(&b.failPut, credentialPrefix+"k") }, cause: errInjectedFault, op: "store credential"},
 		{
 			name: "contended",
 			fault: func(b *faultBackend) {
@@ -207,20 +208,30 @@ func TestStoreBarrier_WriteFaults(t *testing.T) {
 				arm(&b.loseCAS, credentialPrefix+"k")
 			},
 			cause: ErrRotationMetaContended,
+			op:    "store credential",
 		},
+		// The store numbers its value from the current one: a value it
+		// cannot read is not absence, and nothing is numbered over it.
+		{name: "current read fails", fault: func(b *faultBackend) { arm(&b.failGet, credentialPrefix+"k") }, cause: errInjectedFault, op: "read current"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			svc, backend := newFaultBarrierService(t)
 			require.NoError(t, svc.StoreCredential(ctx, "k", []byte("v1")))
+			metaBefore, err := svc.store.Get(ctx, metaKey("k"))
+			require.NoError(t, err)
 			tc.fault(backend)
 
-			err := svc.StoreCredential(ctx, "k", []byte("v2"))
+			err = svc.StoreCredential(ctx, "k", []byte("v2"))
 			require.ErrorIs(t, err, tc.cause)
+			requireOperationError(t, err, tc.op)
 			disarmAll(backend)
 			got, err := svc.store.Get(ctx, credentialPrefix+"k")
 			require.NoError(t, err)
 			assert.Equal(t, "v1", string(got))
+			metaAfter, err := svc.store.Get(ctx, metaKey("k"))
+			require.NoError(t, err)
+			assert.Equal(t, string(metaBefore), string(metaAfter), "the refused store leaves version 1's record")
 		})
 	}
 }
