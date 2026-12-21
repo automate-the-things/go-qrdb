@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -181,6 +182,152 @@ func TestPage_PositionNeverNamesHiddenEntry(t *testing.T) {
 	}
 	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "t1" || page.More {
 		t.Fatalf("next page = %+v more=%v, want t1 alone and no more", page.Entries, page.More)
+	}
+}
+
+// sharesRun reports whether pos holds any run of n consecutive bytes of
+// secret.
+func sharesRun(pos, secret []byte, n int) bool {
+	for i := 0; i+n <= len(secret); i++ {
+		if bytes.Contains(pos, secret[i:i+n]) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPage_SeekPositionHoldsNoHiddenBytes walks an index whose hidden
+// entries share their value and a long record-key prefix (#2625 F5): each
+// empty page's position holds no run of six bytes of any hidden entry's
+// value, stored term or record key, and the walk still reaches the visible
+// entry past them.
+func TestPage_SeekPositionHoldsNoHiddenBytes(t *testing.T) {
+	hide := func(key []byte) bool { return bytes.HasPrefix(key, []byte("sys/")) }
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("leak"))
+	var secrets [][]byte
+	for i, value := range []string{"SECRETVALUEPREFIX-0001", "SECRETVALUEPREFIX-0001", "SECRETVALUEPREFIX-0001", "SECRETVALUEPREFIX-0001", "SECRETVALUEPREFIX-0002"} {
+		key := fmt.Sprintf("sys/HIDDENRECORDKEY-%02d", i)
+		putAll(t, idx, key, value)
+		term, err := idx.resolveScanBound([]byte(value), "test")
+		if err != nil {
+			t.Fatalf("term of %s: %v", value, err)
+		}
+		secrets = append(secrets, []byte(key), []byte(value), term)
+	}
+	putAll(t, idx, "visible", "zzz")
+
+	var got []string
+	var after []byte
+	empty := 0
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatalf("walk did not end; read %q", got)
+		}
+		page, err := idx.Page(nil, nil, after, 2, hide)
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		for _, e := range page.Entries {
+			got = append(got, string(e.Key))
+		}
+		if len(page.Entries) == 0 && page.Position != nil {
+			empty++
+			for _, secret := range secrets {
+				if sharesRun(page.Position, secret, 6) {
+					t.Fatalf("page %d: position %q holds bytes of hidden %q", pages, page.Position, secret)
+				}
+			}
+		}
+		if !page.More {
+			break
+		}
+		after = page.Position
+	}
+	if empty < 2 {
+		t.Fatalf("%d empty pages with a position, want at least 2: the walk did not cross the hidden run", empty)
+	}
+	if !slices.Equal(got, []string{"visible"}) {
+		t.Fatalf("walk = %q, want [visible]", got)
+	}
+}
+
+// TestPage_RefusesMalformedSeekPosition refuses every seek position whose
+// body is not one this index seals (#2625 F3): bytes that are not sealed, a
+// sealed body cut short or altered, a body sealed for another index, and
+// sealed bodies that are not canonical. Each is refused with
+// *InvalidPagePositionError, and the position the index seals for k2
+// continues at k2.
+func TestPage_RefusesMalformedSeekPosition(t *testing.T) {
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("seek"))
+	other := newTestStoragePebbleIndex(t, pagedTextConfig("seek2"))
+	putAll(t, idx, "k1", "v", "k2", "v")
+	termV, err := idx.resolveScanBound([]byte("v"), "test")
+	if err != nil {
+		t.Fatalf("term of v: %v", err)
+	}
+	header := idx.appendPositionHeader(nil, pageSeekPositionVersion)
+	seal := func(plain []byte) []byte {
+		key, err := pageSeekKey()
+		if err != nil {
+			t.Fatalf("seek key: %v", err)
+		}
+		sealed, err := aesgcm.EncryptWithAAD(key, plain, header)
+		if err != nil {
+			t.Fatalf("seal: %v", err)
+		}
+		return append(slices.Clone(header), sealed...)
+	}
+	padded := func(body []byte) []byte {
+		if r := len(body) % seekPointPad; r != 0 {
+			body = append(body, make([]byte, seekPointPad-r)...)
+		}
+		return body
+	}
+	point := func(term []byte, key string) []byte {
+		p := idx.buildKey(term, []byte(key))[len(idx.buildIndexPrefix()):]
+		return append(binary.AppendUvarint(nil, uint64(len(p))), p...)
+	}
+
+	good, err := idx.encodeSeekPosition(idx.buildKey(termV, []byte("k2")))
+	if err != nil {
+		t.Fatalf("seal k2: %v", err)
+	}
+	altered := slices.Clone(good)
+	altered[len(altered)-1] ^= 0x01
+	otherSealed, err := other.encodeSeekPosition(other.buildKey(termV, []byte("k2")))
+	if err != nil {
+		t.Fatalf("seal for seek2: %v", err)
+	}
+	otherHeader := other.appendPositionHeader(nil, pageSeekPositionVersion)
+	nonZeroPad := padded(point(termV, "k2"))
+	nonZeroPad[len(nonZeroPad)-1] = 0x01
+
+	for name, pos := range map[string][]byte{
+		"not sealed":               append(slices.Clone(header), bytes.Repeat([]byte{'A'}, 2*seekPointPad)...),
+		"cut short":                good[:len(good)-1],
+		"altered":                  altered,
+		"sealed for another index": append(slices.Clone(header), otherSealed[len(otherHeader):]...),
+		"not padded":               seal(point(termV, "k2")),
+		"no key":                   seal(padded([]byte{0})),
+		"key length past the body": seal(padded(binary.AppendUvarint(nil, 2*seekPointPad))),
+		"padding not zero":         seal(nonZeroPad),
+		"padding a whole block":    seal(append(padded(point(termV, "k2")), make([]byte, seekPointPad)...)),
+		"not an entry key":         seal(padded(append(binary.AppendUvarint(nil, 1), 'x'))),
+		"non-canonical term":       seal(padded(point([]byte("v"), "k2"))),
+	} {
+		if _, err := idx.Page(nil, nil, pos, 1, nil); !errors.As(err, new(*InvalidPagePositionError)) {
+			t.Errorf("%s: err = %v, want *InvalidPagePositionError", name, err)
+		}
+	}
+
+	for name, pos := range map[string][]byte{"sealed by the index": good, "sealed here by hand": seal(padded(point(termV, "k2")))} {
+		page, err := idx.Page(nil, nil, pos, 1, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(page.Entries) != 1 || string(page.Entries[0].Key) != "k2" {
+			t.Fatalf("%s: page = %+v, want k2", name, page.Entries)
+		}
 	}
 }
 
@@ -433,8 +580,11 @@ func TestPage_RefusesMalformedPosition(t *testing.T) {
 	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "k2" {
 		t.Fatalf("after k1 = %+v, want k2", page.Entries)
 	}
-	// A seek position between k1 and k2 continues at k2.
-	seek := idx.encodeSeekPosition(idx.buildKey(termV, []byte("k1")), idx.buildKey(termV, []byte("k2")))
+	// A seek position naming k2 continues at k2.
+	seek, err := idx.encodeSeekPosition(idx.buildKey(termV, []byte("k2")))
+	if err != nil {
+		t.Fatalf("seal: %v", err)
+	}
 	page, err = idx.Page(nil, nil, seek, 1, nil)
 	if err != nil {
 		t.Fatalf("seek position: %v", err)
