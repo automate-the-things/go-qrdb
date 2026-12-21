@@ -540,6 +540,10 @@ var abandonedBuildClearedHook func(name string)
 // recoverAbandonedBuilds. Nil in production.
 var recoverBuildsHook func()
 
+// settledHook, when set by a test, runs in rlockSettled between its
+// cleanup and its read lock. Nil in production.
+var settledHook func()
+
 // indexGate admits a direct call to an index the store created: one
 // admission of the store's seal watch spans the call's whole database
 // access, so a call made once the quiesce gate has closed is refused, and a
@@ -912,6 +916,30 @@ func (s *PebbleStateMachine) settleAbandonedBuilds() error {
 	return s.clearAbandonedBuilds(adm)
 }
 
+// rlockSettled takes s.mu for reading with no abandoned build recorded:
+// it clears the recorded ranges (settleAbandonedBuilds) and takes the read
+// lock, and starts over when an update recorded another between the two.
+// A build is recorded under s.mu for writing in the same critical section
+// that leaves its chunks unpublished, so while the read lock is held with
+// none recorded, storage holds no entry of an unpublished index: a hash,
+// a snapshot or a state digest taken under it never includes one. On an
+// error it holds no lock.
+func (s *PebbleStateMachine) rlockSettled() error {
+	for {
+		if err := s.settleAbandonedBuilds(); err != nil {
+			return err
+		}
+		if settledHook != nil {
+			settledHook()
+		}
+		s.mu.RLock()
+		if len(s.abandonedBuilds) == 0 {
+			return nil
+		}
+		s.mu.RUnlock()
+	}
+}
+
 // indexBuildMarkerPrefix prefixes the node-local marker of a fresh index
 // build in progress (indexBuildMarkerKey): a \x00 key outside every
 // replicated table, so neither a hash nor a snapshot reads it.
@@ -1219,8 +1247,16 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 	// whole read and a sealed or sealing barrier refuses it before any key is
 	// read, present or absent alike (#1798). The seal watch is read under
 	// s.mu with the database it guards, so a Close and reopen cannot pair one
-	// store's lease with another store's reads.
-	s.mu.RLock()
+	// store's lease with another store's reads. The state digest reads the
+	// replicated keyspace as a hash does, so it takes the lock with no
+	// abandoned build's chunks left in storage (rlockSettled).
+	if _, digest := query.(statedigest.Query); digest {
+		if err := s.rlockSettled(); err != nil {
+			return nil, err
+		}
+	} else {
+		s.mu.RLock()
+	}
 	if s.db == nil {
 		s.mu.RUnlock()
 		return nil, &NotOpenError{}
@@ -1647,10 +1683,9 @@ func (s *PebbleStateMachine) Sync() error {
 // PrepareSnapshot creates a point-in-time snapshot of the database for use
 // by SaveSnapshot. The returned *pebble.Snapshot must be closed after use.
 func (s *PebbleStateMachine) PrepareSnapshot() (interface{}, error) {
-	if err := s.settleAbandonedBuilds(); err != nil {
+	if err := s.rlockSettled(); err != nil {
 		return nil, err
 	}
-	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.db == nil {
@@ -1891,10 +1926,9 @@ func (s *PebbleStateMachine) Close(_ context.Context) error {
 // GetHash computes a deterministic xxhash64 hash of all user key-value pairs
 // in sorted order. Internal metadata keys are excluded.
 func (s *PebbleStateMachine) GetHash() (uint64, error) {
-	if err := s.settleAbandonedBuilds(); err != nil {
+	if err := s.rlockSettled(); err != nil {
 		return 0, err
 	}
-	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.db == nil {
