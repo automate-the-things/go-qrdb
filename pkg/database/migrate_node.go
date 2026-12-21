@@ -1057,7 +1057,6 @@ func swapStaged(j *seal.MigrationJournal, dir string, persist func() error) erro
 	return removeOwnedStaging(dir, id, true, &want)
 }
 
-
 // swapCandidateSuffix names the private sibling a verified copy is moved to
 // before the live store is touched: the copy is checked again there, so a
 // replacement of the staging store after its first check is caught while
