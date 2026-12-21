@@ -56,6 +56,49 @@ func TestReplaceTenantBarrierKeepsTheVolumeDataRoot(t *testing.T) {
 	}
 }
 
+
+// TestReplaceTenantBarrierKeepsTheIncarnation: a migration's replacement
+// barrier serves the same incarnation of the tenant, so handles bound to the
+// tenant follow it; a tenant registered again under a removed ID is a new
+// incarnation, which no handle of the first reaches.
+func TestReplaceTenantBarrierKeepsTheIncarnation(t *testing.T) {
+	ctx := context.Background()
+	system, err := seal.NewStorageBarrier(slog.New(slog.DiscardHandler), seal.NewMemoryBackend(),
+		seal.BarrierConfig{RootKeyPath: "system/root-key"}, seal.NewNoneStrategy())
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	reg, _, alloc := sealtest.PooledRegistry(t, system)
+	if err := system.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	sealtest.ReserveVolumeTenant(t, alloc, "vt")
+	_, tb, err := reg.RegisterVolumeTenant(ctx, "vt", false)
+	if err != nil {
+		t.Fatalf("RegisterVolumeTenant: %v", err)
+	}
+	if other := seal.WrapTenantBarrier("vt", tb.Barrier()); other.SameIncarnation(tb) {
+		t.Fatal("a barrier the registry never installed shares the tenant's incarnation")
+	}
+	replacement := seal.WrapTenantBarrier("vt", tb.Barrier())
+	if err := reg.ReplaceTenantBarrier("vt", replacement); err != nil {
+		t.Fatalf("ReplaceTenantBarrier: %v", err)
+	}
+	if !replacement.SameIncarnation(tb) || !tb.SameIncarnation(replacement) {
+		t.Fatal("the migration's replacement barrier is a new incarnation of the tenant")
+	}
+	if err := reg.UnregisterTenant("vt"); err != nil {
+		t.Fatalf("UnregisterTenant: %v", err)
+	}
+	_, again, err := reg.RegisterVolumeTenant(ctx, "vt", false)
+	if err != nil {
+		t.Fatalf("RegisterVolumeTenant again: %v", err)
+	}
+	if again.SameIncarnation(tb) || again.SameIncarnation(replacement) {
+		t.Fatal("a tenant registered again under the ID shares the removed incarnation")
+	}
+}
+
 // TestPooledRegistrationRecordsTheDataRoot: a tenant registered on its
 // assigned pool through RegisterTenantPooledWithStrategy or
 // RegisterTenantPooledShamir resolves the same data root a restart's

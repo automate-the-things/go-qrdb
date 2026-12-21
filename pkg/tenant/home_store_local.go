@@ -16,6 +16,7 @@ package tenant
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"sync"
 
@@ -135,19 +136,22 @@ func (h *LocalHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVSt
 	if err != nil {
 		return nil, err
 	}
-	// The handle is matched on the barrier instance: a reused id (an undone
-	// create made again) gets a store of its own, never the one handed out
-	// over the barrier the undo closed.
-	// One handle is published per barrier, atomically: concurrent first
+	// The handle is matched on the tenant's incarnation
+	// (seal.TenantBarrier.SameIncarnation): a reused id (an undone create
+	// made again) gets a store of its own, and the store handed out before
+	// is refused from then on (ErrHomeStoreStale), while a barrier a
+	// migration installed keeps the handle, and with it the index
+	// declarations made through it.
+	// One handle is published per incarnation, atomically: concurrent first
 	// lookups all get the store that won, so the index declarations made
 	// through any of them constrain writes through all of them.
-	hd := homeHandle{barrier: tb, store: &admittedHomeStore{homes: h, tenantID: tenantID}}
+	hd := homeHandle{barrier: tb, store: &admittedHomeStore{homes: h, tenantID: tenantID, incarnation: tb}}
 	for {
 		cached, loaded := h.handles.LoadOrStore(tenantID, hd)
 		if !loaded {
 			return hd.store, nil
 		}
-		if c, ok := cached.(homeHandle); ok && c.barrier == tb {
+		if c, ok := cached.(homeHandle); ok && c.barrier.SameIncarnation(tb) {
 			return c.store, nil
 		}
 		if h.handles.CompareAndSwap(tenantID, cached, hd) {
@@ -163,13 +167,24 @@ type homeHandle struct {
 	store   *admittedHomeStore
 }
 
+// ErrHomeStoreStale is returned by an operation on a home store HomeStore
+// handed out for an earlier incarnation of the tenant: the tenant was
+// removed and another registered under its ID, whose home the store never
+// reaches.
+var ErrHomeStoreStale = fmt.Errorf("%w: the home store was handed out for an earlier incarnation of the tenant", seal.ErrTenantNotFound)
+
 // home returns tenantID's open home store over the barrier the registry
 // holds for it now, opening it when needed, and the release that ends the
-// caller's use of it (the opener keeps the home open until it runs).
-func (h *LocalHomes) home(ctx context.Context, tenantID string) (HomeKVStore, func(), error) {
+// caller's use of it (the opener keeps the home open until it runs). When
+// bound is set, the barrier must serve bound's incarnation of the tenant,
+// else it fails with ErrHomeStoreStale.
+func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.TenantBarrier) (HomeKVStore, func(), error) {
 	tb, err := h.registry.GetTenant(tenantID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if bound != nil && !bound.SameIncarnation(tb) {
+		return nil, nil, ErrHomeStoreStale
 	}
 	if tb.IsSealed() {
 		return nil, nil, seal.ErrSealed
