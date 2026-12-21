@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -4471,6 +4472,29 @@ func TestTenantTransferStore_RefusesEngineContent(t *testing.T) {
 				t.Fatal("a refused export returned a bundle")
 			}
 		})
+	}
+}
+
+// TestTenantTransferStore_RefusesLiveLock: a database holding a lock record
+// is refused before any bundle is made, since a restore would give the
+// lock a new fencing token and lease its holder could not extend or
+// release; once the lock is gone the same database exports.
+func TestTenantTransferStore_RefusesLiveLock(t *testing.T) {
+	views := newFakeDatabaseViews()
+	putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget", lock.RecordKey("jobs/nightly"): `{"lease_id":7}`})
+	res, err := exportAcmeViews(t, views, "orders")
+	var refused *TenantDatabaseLiveLockError
+	if !errors.As(err, &refused) || refused.Database != "orders" || refused.Lock != "jobs/nightly" {
+		t.Fatalf("ExportTenantBundle = %v, want *TenantDatabaseLiveLockError naming jobs/nightly", err)
+	}
+	if res != nil {
+		t.Fatal("a refused export returned a bundle")
+	}
+
+	free := newFakeDatabaseViews()
+	putThroughView(t, free, "acme", "orders", map[string]string{"o/1": "widget"})
+	if _, err := exportAcmeViews(t, free, "orders"); err != nil {
+		t.Fatalf("ExportTenantBundle without a lock: %v", err)
 	}
 }
 

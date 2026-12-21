@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -524,6 +525,9 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseLiveLocks(tenantID, name, pairs); err != nil {
+		return nil, err
+	}
 	if implicit {
 		return encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{ImplicitDefault: true, Leases: leases}, pairs)
 	}
@@ -757,6 +761,35 @@ type TenantDatabaseBarrierError struct {
 func (e *TenantDatabaseBarrierError) Error() string {
 	return "service: tenant " + e.TenantID + " database " + e.Database +
 		" is sealed under its own barrier; a tenant bundle cannot carry that protection to restore it with"
+}
+
+// TenantDatabaseLiveLockError refuses to export a database that holds a
+// lock: a lock's fencing token is its record's create revision and its
+// record names the lease it renews, and neither survives a restore, which
+// writes the record at a new revision under a newly granted lease. Its
+// holder could then neither extend nor release it, so the export waits
+// for the lock to be released.
+type TenantDatabaseLiveLockError struct {
+	TenantID string
+	Database string
+	Lock     string
+}
+
+func (e *TenantDatabaseLiveLockError) Error() string {
+	return "service: tenant " + e.TenantID + " database " + e.Database + " holds lock " + e.Lock +
+		"; its fencing token and lease cannot be restored, so release it before the export"
+}
+
+// refuseLiveLocks returns *TenantDatabaseLiveLockError for the first lock
+// record among pairs.
+func refuseLiveLocks(tenantID, name string, pairs []tenantDatabasePair) error {
+	prefix := []byte(lock.RecordKey(""))
+	for _, pair := range pairs {
+		if bytes.HasPrefix(pair.Key, prefix) {
+			return &TenantDatabaseLiveLockError{TenantID: tenantID, Database: name, Lock: string(pair.Key[len(prefix):])}
+		}
+	}
+	return nil
 }
 
 // TenantDatabaseDefaultUnsupportedError refuses to import a tenant's
