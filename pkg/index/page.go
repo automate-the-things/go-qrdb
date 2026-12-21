@@ -51,9 +51,10 @@ type PageEntry struct {
 }
 
 // Page is one page of an index. Entries are in value order, then key order.
-// Position is the position of the last entry the page read, to pass as After
-// for the next page; it is nil only when the page read nothing. More reports
-// whether at least one further entry follows in the requested range.
+// Position is the position of the last entry the page returns, to pass as
+// After for the next page; it is nil when the page returns nothing. More
+// reports whether the page stopped at its limit with at least one further
+// entry to read in the requested range.
 type Page struct {
 	Entries  []PageEntry
 	Position []byte
@@ -100,6 +101,20 @@ func (e *PageUnsupportedError) Error() string {
 }
 
 // ValidatePageLimit returns *PageLimitError unless 1 <= limit <= MaxPageLimit.
+// PageHiddenEntriesError refuses a page whose limit is used up by entries the
+// caller is never shown (system keys) while more entries follow: no position
+// past them can be returned without naming a hidden entry. A larger limit
+// can pass them.
+type PageHiddenEntriesError struct {
+	IndexName string
+	Limit     int
+}
+
+// Error implements error.
+func (e *PageHiddenEntriesError) Error() string {
+	return fmt.Sprintf("index %q: the next %d entries are not shown to this caller; a page with a larger limit can pass them", e.IndexName, e.Limit)
+}
+
 func ValidatePageLimit(limit int) error {
 	if limit < 1 || limit > MaxPageLimit {
 		return &PageLimitError{Limit: limit, Max: MaxPageLimit}
@@ -182,8 +197,11 @@ func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip fu
 // key order, at most limit of them. It reads at most limit+1 index entries.
 //
 // skip, when not nil, names record keys the caller never shows (system keys);
-// such an entry is read and counted, and the position still moves past it, so
-// a page may hold fewer than limit entries while More is true.
+// such an entry is read and counted against the limit, but the position never
+// names it: it stays at the last entry the page returns, so the next page
+// reads the hidden entries after it again. A page may therefore hold fewer
+// than limit entries while More is true; a page that reads only hidden
+// entries while more follow is refused with *PageHiddenEntriesError.
 //
 // The position names its index and that index's encoding beside the entry
 // (encodePosition); an after that is not a position of this index, in its
@@ -251,6 +269,7 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 	defer func() { _ = iter.Close() }()
 
 	read := 0
+	hidden := false
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
 		if read == limit {
 			page.More = true
@@ -263,15 +282,22 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 			idx.metrics.errors.Inc()
 			return nil, errors.Wrapf(err, errors.ErrStorage, "index.StoragePebbleIndex.PageFrom", "index %q holds an unreadable entry", idx.config.Name)
 		}
-		page.Position = idx.encodePosition(fieldValue, entityKey)
 		if skip != nil && skip(entityKey) {
+			// Never a position: it would carry the hidden key and value.
+			hidden = true
 			continue
 		}
+		page.Position = idx.encodePosition(fieldValue, entityKey)
 		page.Entries = append(page.Entries, PageEntry{Value: idx.entryValue(fieldValue), Key: entityKey})
 	}
 	if err := iter.Error(); err != nil {
 		idx.metrics.errors.Inc()
 		return nil, errors.Wrapf(err, errors.ErrStorage, "index.StoragePebbleIndex.PageFrom", "iterator error on index %q", idx.config.Name)
+	}
+	// A page that read only hidden entries and has more to read cannot name
+	// a position past them without exposing one: fail closed.
+	if hidden && page.More && len(page.Entries) == 0 {
+		return nil, &PageHiddenEntriesError{IndexName: idx.config.Name, Limit: limit}
 	}
 	return page, nil
 }
