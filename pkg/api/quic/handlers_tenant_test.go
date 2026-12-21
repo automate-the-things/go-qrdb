@@ -905,7 +905,6 @@ func TestTenantQuotaError_Message(t *testing.T) {
 	}
 }
 
-
 // fakePlacementPolicies is a placementpolicy.Servicer whose answers the
 // test sets.
 type fakePlacementPolicies struct {

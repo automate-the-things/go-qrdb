@@ -966,7 +966,6 @@ func TestWithTenantService_ToolsRegistered(t *testing.T) {
 	}
 }
 
-
 // fakePlacementPolicies is a placementpolicy.Servicer whose answers the
 // test sets.
 type fakePlacementPolicies struct {
