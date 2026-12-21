@@ -116,7 +116,9 @@ func TestService_TooFewNodes(t *testing.T) {
 func TestService_CheckCreate(t *testing.T) {
 	ctx := context.Background()
 	admin, eve := newKey(t), newKey(t)
-	svc := newTestService("")
+	// The anchors pin the first admin, as the tenant's create does; Get
+	// verifies the claimed policy against them.
+	svc := newTestService(thumbprint(t, admin.Public()))
 
 	raw, err := signed(t, admin, unsigned(1)).Marshal()
 	if err != nil {
