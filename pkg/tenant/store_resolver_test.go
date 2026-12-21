@@ -252,6 +252,16 @@ func TestStoreResolver_ReusedIDResolvesItsNewBarrier(t *testing.T) {
 	again, err := resolver.Resolve(ctx, "secure")
 	require.NoError(t, err)
 	assert.Same(t, second, again, "the new barrier's home store is not cached")
+
+	// The store resolved before the undo is bound to the incarnation the
+	// undo removed: it neither reads nor writes the new tenant's home.
+	_, err = first.Get(ctx, key)
+	require.ErrorIs(t, err, ErrHomeStoreStale, "the first incarnation's store read the new tenant's home")
+	require.ErrorIs(t, first.Put(ctx, key, []byte("old handle")), ErrHomeStoreStale)
+	require.ErrorIs(t, first.Delete(ctx, key), ErrHomeStoreStale)
+	got, err = home.Get(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, "next tenant", string(got), "the first incarnation's store wrote the new tenant's home")
 }
 
 // (c) Two barrier tenants are isolated: tenant A's record is not resolvable

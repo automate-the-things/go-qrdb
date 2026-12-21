@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // HomeAdmission admits operations on the home stores LocalHomes returns. A
@@ -94,6 +95,12 @@ func WithHomeIndexCheck(check HomeIndexCheck) LocalHomesOption {
 type admittedHomeStore struct {
 	homes    *LocalHomes
 	tenantID string
+	// incarnation is the barrier the store was handed out over: every
+	// operation requires the tenant's current barrier to serve the same
+	// incarnation (seal.TenantBarrier.SameIncarnation), so a store kept
+	// past the tenant's removal never reaches a tenant later registered
+	// under its ID. Nil binds none.
+	incarnation *seal.TenantBarrier
 
 	// indexes are the index declarations made on this store; see
 	// homeIndexDecls.
@@ -114,7 +121,7 @@ func admitted[T any](ctx context.Context, s *admittedHomeStore, op func(HomeKVSt
 		}
 		defer release()
 	}
-	home, release, err := s.homes.home(ctx, s.tenantID)
+	home, release, err := s.homes.home(ctx, s.tenantID, s.incarnation)
 	if err != nil {
 		return zero, err
 	}
@@ -231,8 +238,12 @@ func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []k
 		// The tenant's barrier is resolved, which reads nothing from the
 		// home: a tenant whose barrier left the registry has no home to
 		// declare indexes on.
-		if _, err := s.homes.registry.GetTenant(s.tenantID); err != nil {
+		tb, err := s.homes.registry.GetTenant(s.tenantID)
+		if err != nil {
 			return err
+		}
+		if s.incarnation != nil && !s.incarnation.SameIncarnation(tb) {
+			return ErrHomeStoreStale
 		}
 		// The capability is answered here, at the call, as the home's own
 		// registration answers it; only the write is deferred.
@@ -244,7 +255,7 @@ func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []k
 		s.indexes.declare(entityType, indexes)
 		return nil
 	}
-	home, release, err := s.homes.home(context.Background(), s.tenantID)
+	home, release, err := s.homes.home(context.Background(), s.tenantID, s.incarnation)
 	if err != nil {
 		return err
 	}
@@ -312,7 +323,7 @@ func (s *admittedHomeStore) PutAllIfAllUnchanged(ctx context.Context, guards []k
 // HasGuardedBatch reports what the tenant's open home store reports (kvstore.GuardedBatchReporter); false when the tenant's
 // entry cannot be resolved.
 func (s *admittedHomeStore) HasGuardedBatch() bool {
-	home, release, err := s.homes.home(context.Background(), s.tenantID)
+	home, release, err := s.homes.home(context.Background(), s.tenantID, s.incarnation)
 	if err != nil {
 		return false
 	}

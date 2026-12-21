@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // countingAdmission is a HomeAdmission that refuses with err when set and
@@ -286,6 +287,50 @@ func TestLocalHomes_WithHomeAdmission_DeclaredIndexReachesTheHomeWhenAdmitted(t 
 	}
 	if len(got) != 1 || string(got[0]) != "groups/1" {
 		t.Fatalf("QueryIndex(by-name, ops) = %q, want the record written after the fence", got)
+	}
+}
+
+
+// TestLocalHomes_MigrationKeepsTheHandleAndItsDeclarations: a barrier a
+// migration installs (ReplaceTenantBarrier) serves the same incarnation of
+// the tenant, so HomeStore keeps handing out the store the declarations
+// were made on, and the first write through the replacement barrier takes
+// them (review finding 9).
+func TestLocalHomes_MigrationKeepsTheHandleAndItsDeclarations(t *testing.T) {
+	ctx := context.Background()
+	admission := &switchAdmission{}
+	admission.refuse.Store(true)
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	homes := newTestLocalHomes(t, f.reg, WithHomeAdmission(admission))
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore: %v", err)
+	}
+	if err := store.RegisterEntityIndexes("groups", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes while fenced: %v", err)
+	}
+	tb, err := f.reg.GetTenant("vault")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if err := f.reg.ReplaceTenantBarrier("vault", seal.WrapTenantBarrier("vault", tb.Barrier())); err != nil {
+		t.Fatalf("ReplaceTenantBarrier: %v", err)
+	}
+	again, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore after the migration: %v", err)
+	}
+	if again != store {
+		t.Fatal("the migration's barrier got a new home store, without the declarations made on the first")
+	}
+	admission.refuse.Store(false)
+	if err := again.Put(ctx, "groups/1", []byte(`{"name":"ops"}`)); err != nil {
+		t.Fatalf("Put admitted: %v", err)
+	}
+	got, err := again.QueryIndex(ctx, "by-name", []byte("ops"))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("QueryIndex(by-name, ops) = %q, %v; want the record written through the replacement barrier", got, err)
 	}
 }
 

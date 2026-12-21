@@ -666,6 +666,11 @@ func (r *BarrierRegistry) ReplaceTenantBarrier(tenantID string, tb *TenantBarrie
 	if !ok {
 		return ErrTenantNotFound
 	}
+	// The replacement serves the same incarnation of the tenant: handles
+	// bound to it (TenantBarrier.SameIncarnation) follow it to tb.
+	if prev, isTB := old.(*TenantBarrier); isTB {
+		tb.incarnation = prev.incarnation
+	}
 	r.tenants.Store(tenantID, tb)
 	// The replacement is the same tenant over the same data: a volume
 	// tenant's data root follows it to the new barrier, so its stores (its

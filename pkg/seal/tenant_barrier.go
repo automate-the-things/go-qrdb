@@ -23,6 +23,24 @@ import (
 type TenantBarrier struct {
 	tenantID string
 	barrier  *StorageBarrier
+	// incarnation names the registration of the tenant this barrier
+	// serves: a migration's replacement barrier (ReplaceTenantBarrier)
+	// carries its predecessor's, a tenant registered again under the same
+	// ID after it was removed gets a new one. See SameIncarnation.
+	incarnation *tenantIncarnation
+}
+
+// tenantIncarnation is the identity of one registration of a tenant. It is
+// not zero-sized, so every allocation is a distinct pointer.
+type tenantIncarnation struct{ _ byte }
+
+// SameIncarnation reports whether t and other serve one incarnation of one
+// tenant: they are the same barrier, or one replaced the other through
+// BarrierRegistry.ReplaceTenantBarrier (an encryption migration). A tenant
+// removed and registered again under the same ID is a new incarnation, so a
+// handle bound to the first never reaches the second.
+func (t *TenantBarrier) SameIncarnation(other *TenantBarrier) bool {
+	return t != nil && other != nil && t.tenantID == other.tenantID && t.incarnation == other.incarnation
 }
 
 // NewTenantBarrier creates a new tenant-specific barrier with namespace isolation.
@@ -56,8 +74,9 @@ func NewTenantBarrier(
 	}
 
 	return &TenantBarrier{
-		tenantID: tenantID,
-		barrier:  barrier,
+		tenantID:    tenantID,
+		barrier:     barrier,
+		incarnation: new(tenantIncarnation),
 	}, nil
 }
 
@@ -67,7 +86,7 @@ func NewTenantBarrier(
 // (StorageBarrier.ReopenKeyed), the result is wrapped and swapped into the
 // registry via ReplaceTenantBarrier.
 func WrapTenantBarrier(tenantID string, barrier *StorageBarrier) *TenantBarrier {
-	return &TenantBarrier{tenantID: tenantID, barrier: barrier}
+	return &TenantBarrier{tenantID: tenantID, barrier: barrier, incarnation: new(tenantIncarnation)}
 }
 
 // TenantID returns the identifier of this tenant barrier.
