@@ -136,6 +136,10 @@ const gateStride = 64
 // sort. Nil in production.
 var getAllSortedHook func()
 
+// clearIterHook, when set by a test, runs in clear right after it opens
+// its key iterator. Nil in production.
+var clearIterHook func()
+
 // admitAll is the check of a call no gate admitted: it refuses nothing.
 func admitAll() error { return nil }
 
@@ -698,8 +702,9 @@ func (p *Index) Clear() error {
 	return p.clear(c)
 }
 
-// clear is Clear inside the admitted call c: it collects the index's keys
-// first and runs c's write check immediately before it commits their
+// clear is Clear inside the admitted call c. A batched clear stages one
+// range deletion and reads no key; an unbatched one collects the index's
+// keys first and runs c's write check immediately before it commits their
 // deletes (or stages them into c's batch), so a refused clear removes
 // nothing.
 func (p *Index) clear(c call) error {
@@ -713,12 +718,27 @@ func (p *Index) clear(c call) error {
 	prefix := p.buildIndexPrefix()
 	upper := indexkey.Successor(prefix)
 
+	// A clear staged in a caller's batch is one range deletion over the
+	// index's key range, written after the write check: a single mutation
+	// point, so a pass that starts refusing writes leaves the batch
+	// untouched rather than part-cleared. It reads no key, so its memory
+	// does not grow with the index.
+	if c.batch != nil {
+		if err := c.writable(); err != nil {
+			return err
+		}
+		return c.batch.DeleteRange(prefix, upper, nil)
+	}
+
 	iter, err := p.newIter(c, &pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: upper,
 	})
 	if err != nil {
 		return err
+	}
+	if clearIterHook != nil {
+		clearIterHook()
 	}
 	var keys [][]byte
 	for iter.First(); iter.Valid(); iter.Next() {
@@ -735,17 +755,6 @@ func (p *Index) clear(c call) error {
 	}
 	if err := c.readable(); err != nil {
 		return err
-	}
-
-	// A clear staged in a caller's batch is one range deletion over the
-	// index's key range, written after the write check: a single mutation
-	// point, so a pass that starts refusing writes leaves the batch
-	// untouched rather than part-cleared.
-	if c.batch != nil {
-		if err := c.writable(); err != nil {
-			return err
-		}
-		return c.batch.DeleteRange(prefix, upper, nil)
 	}
 
 	batch := p.db.NewBatch()
