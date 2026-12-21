@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -307,12 +308,75 @@ func TestReconcileProvisioning_DropsAbandonedImport(t *testing.T) {
 	}
 	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
 
-	undone, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now)
+	undone, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"abandoned", "bare"}, undone)
 	assert.Equal(t, []string{"abandoned", "bare"}, undoneIDs)
 	assert.Equal(t, []string{"abandoned/orders", "abandoned/users"}, dropper.dropped)
 	assert.Equal(t, []string{"orders"}, lister["importing"], "an import that may still run keeps its databases")
+}
+
+
+// hookedDropper records each drop and runs hook before the first one.
+type hookedDropper struct {
+	dropped []string
+	hook    func()
+}
+
+func (d *hookedDropper) DropProvisioningDatabase(_ context.Context, tenantID, name string) error {
+	if d.hook != nil {
+		d.hook()
+		d.hook = nil
+	}
+	d.dropped = append(d.dropped, tenantID+"/"+name)
+	return nil
+}
+
+// TestReconcileProvisioning_StalePassSparesReplacementTenant runs a pass
+// over an abandoned import whose id, while the pass drops its first
+// database, another pass finishes and a new tenant takes. The stale pass
+// used the abandoned record it listed and dropped the new tenant's
+// databases and undid it; its claim on the listed incarnation now fails
+// and it stops.
+func TestReconcileProvisioning_StalePassSparesReplacementTenant(t *testing.T) {
+	ctx := context.Background()
+	store := seal.NewMemoryBackend()
+	svc, _ := newTestServiceWithStore(t, store)
+	now := time.Now().UTC()
+	old := TenantInfo{ID: "reused", Name: "reused", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningImportReconcileAge)}
+	putRecord := func(info TenantInfo) {
+		raw, err := json.Marshal(info)
+		require.NoError(t, err)
+		require.NoError(t, store.Put(ctx, MetadataKey(info.ID), raw))
+	}
+	putRecord(old)
+	lister := reconcileLister{"reused": {"orders", "users"}}
+	svc.SetDatabaseLister(lister)
+	dropper := &hookedDropper{hook: func() {
+		// Another pass finished the cleanup and a new tenant took the id.
+		putRecord(TenantInfo{ID: "reused", Name: "reused", Status: StatusProvisioning, CreatedAt: now})
+	}}
+	svc.SetProvisioningDatabaseDropper(dropper)
+	var undoneIDs []string
+	undo := func(_ context.Context, id string) error {
+		undoneIDs = append(undoneIDs, id)
+		return nil
+	}
+	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
+
+	undone, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	require.NoError(t, err)
+	assert.Empty(t, undone)
+	assert.Empty(t, undoneIDs, "the replacement tenant is never undone")
+	assert.Equal(t, []string{"reused/orders"}, dropper.dropped, "no database of the replacement tenant is dropped")
+
+	// A pass that lists the abandoned record after the id was reused claims
+	// nothing either.
+	dropper.dropped = nil
+	_, err = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	require.NoError(t, err)
+	assert.Empty(t, dropper.dropped)
+	assert.Empty(t, undoneIDs)
 }
 
 // TestCreateTenant_SystemTenantMustBePrefix: on the internal bootstrap path,
