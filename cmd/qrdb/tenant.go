@@ -900,7 +900,9 @@ func printTenantBarrierStatus(status *transport.TenantBarrierStatusResponse) err
 			if kp.Custody != "" {
 				_, _ = fmt.Fprintf(outputWriter, "Custody:     %s\n", kp.Custody)
 			}
-			_, _ = fmt.Fprintf(outputWriter, "Attempted:   %s\n", kp.AttemptedAt.UTC().Format(time.RFC3339))
+			if !kp.AttemptedAt.IsZero() {
+				_, _ = fmt.Fprintf(outputWriter, "Attempted:   %s\n", kp.AttemptedAt.UTC().Format(time.RFC3339))
+			}
 		}
 		printClusterSeal(status.ClusterSeal)
 		return nil

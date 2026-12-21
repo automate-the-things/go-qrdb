@@ -15,7 +15,11 @@
 package role
 
 import (
+	"context"
+	"errors"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -98,5 +102,33 @@ func TestSystemRoleIDs_ReturnsFreshMap(t *testing.T) {
 		if id != SystemRoleID("acme", name) {
 			t.Fatalf("second call [%q] = %q: the first caller's change leaked", name, id)
 		}
+	}
+}
+
+// TestCreateRole_RefusesACustomRoleInTheBuiltInIDSpace proves a custom role
+// cannot take an id from the deterministic space every tenant's built-in
+// roles are seeded with (Codex round 3 finding 5 on #2075): another
+// tenant's, a tenant not yet created, or its own. A version 4 id is still
+// accepted.
+func TestCreateRole_RefusesACustomRoleInTheBuiltInIDSpace(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestStore(t)
+	for name, id := range map[string]string{
+		"another tenant's admin":   SystemRoleID("globex", RoleNameAdmin),
+		"a future tenant's agent":  SystemRoleID("not-yet", RoleNameTenantAgent),
+		"its own tenant's auditor": SystemRoleID("acme", RoleNameAuditor),
+	} {
+		_, err := svc.CreateRole(ctx, &CreateRoleRequest{ID: id, Name: "custom-" + id[:8], TenantID: "acme"})
+		var verr *ValidationError
+		if !errors.As(err, &verr) || verr.Field != "id" {
+			t.Errorf("%s: CreateRole(id %s) = %v, want a *ValidationError on id", name, id, err)
+		}
+		if got, gerr := svc.GetRole(ctx, id); gerr == nil && got != nil {
+			t.Errorf("%s: the refused role %s was written", name, id)
+		}
+	}
+	v4 := uuid.New().String()
+	if _, err := svc.CreateRole(ctx, &CreateRoleRequest{ID: v4, Name: "custom-v4", TenantID: "acme"}); err != nil {
+		t.Fatalf("CreateRole(version 4 id): %v", err)
 	}
 }
