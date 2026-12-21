@@ -124,6 +124,15 @@ type MVCCEngine struct {
 	readerIndexes       map[string]index.Index
 	indexPublishPending bool
 
+	// clearedByDrop holds, by name, each index instance whose entries a drop
+	// cleared in part: the drop of an index sharing its key range
+	// (indexNamesOverlap) clears that whole range, the survivor's entries in
+	// it included. A page of that instance is refused (pagingIndex) until a
+	// create replaces it with one rebuilt from the records; the entry goes
+	// once the published index set no longer holds the instance
+	// (publishReaderIndexes). Guarded by indexMu.
+	clearedByDrop map[string]clearedIndex
+
 	// movePeakBufferedBytes is the most source bytes the last prefix move
 	// (handleMovePrefix) held at once outside the storage batch and its
 	// watch events: one page of source keys, one record under validation
@@ -1046,10 +1055,35 @@ func (e *MVCCEngine) pagingIndex(name string) (readerPagingIndex, error) {
 	if !ok {
 		return nil, &index.PageUnsupportedError{IndexName: name}
 	}
-	if err := pageOverlapError(name, maps.Keys(indexes)); err != nil {
+	if err := pageOverlapError(name, namesExcept(indexes, name)); err != nil {
 		return nil, err
 	}
+	if cleared, ok := e.clearedByDrop[name]; ok && cleared.idx == idx {
+		return nil, &index.PageUnsupportedError{IndexName: name, Reason: fmt.Sprintf("the drop of index %q, which shares its key range, cleared entries it holds; create the index again to rebuild it", cleared.dropped)}
+	}
 	return pager, nil
+}
+
+// clearedIndex is an index instance a drop cleared in part (clearedByDrop),
+// with the name of the index whose drop did it.
+type clearedIndex struct {
+	idx     index.Index
+	dropped string
+}
+
+// markClearedByDrop records, before the drop of name clears its key range,
+// every live index of the apply view whose entries lie in part in that
+// range (clearedByDrop). The caller holds e.indexMu.
+func (e *MVCCEngine) markClearedByDrop(name string) {
+	for other := range namesExcept(e.indexes, name) {
+		if !indexNamesOverlap(name, other) {
+			continue
+		}
+		if e.clearedByDrop == nil {
+			e.clearedByDrop = make(map[string]clearedIndex)
+		}
+		e.clearedByDrop[other] = clearedIndex{idx: e.indexes[other], dropped: name}
+	}
 }
 
 // readerIndex returns the named index as a readerBoundIndex.
@@ -3851,6 +3885,13 @@ func (e *MVCCEngine) publishReaderIndexes() {
 		return
 	}
 	e.readerIndexes = nil
+	// A mark whose instance readers can no longer reach goes: the index was
+	// dropped, or a create replaced it with one rebuilt from the records.
+	for name, cleared := range e.clearedByDrop {
+		if idx, ok := e.indexes[name]; !ok || idx != cleared.idx {
+			delete(e.clearedByDrop, name)
+		}
+	}
 	for _, idx := range e.indexRetired {
 		_ = idx.Close()
 	}
@@ -3913,6 +3954,10 @@ func (e *MVCCEngine) handleIndexDrop(_ *mvcc.Store, _ *lease.Lessor, batch stora
 		e.indexMu.Unlock()
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil, nil
 	}
+	// The clear below removes the whole key range of name, so every live
+	// index sharing it loses the entries it holds there: its pages are
+	// refused until it is rebuilt.
+	e.markClearedByDrop(name)
 	// The catalog record goes in the same batch as the drop, so a reopened
 	// engine does not restore an index the store dropped.
 	if err := batch.Delete(index.CatalogKey(name)); err != nil {

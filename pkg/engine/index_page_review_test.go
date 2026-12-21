@@ -17,7 +17,10 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -267,10 +270,11 @@ func TestIndexPage_MVCCIndexWithoutPage(t *testing.T) {
 
 // TestIndexPage_KVDroppedIndexEntries: a KV drop left its entries in storage,
 // where a page of an index sharing their key range read them as its own
-// (#2625 F2). A drop with no other index in its key range now clears them;
-// one beside such an index leaves them, and a page of any index whose range
-// holds them is refused with *index.PageUnsupportedError until a create
-// clears that range.
+// (#2625 F2). A drop now clears them with its catalog record, and rebuilds in
+// the same batch every live index whose entries lie in the range it clears,
+// so a page beside the drop returns the live index's entries, all of them,
+// and nothing else, also once the engine is opened again over the storage
+// (#2625, Codex P1 kv_engine.go:2172).
 func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -285,18 +289,23 @@ func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
 	}
 	create := func(name, field string) {
 		t.Helper()
-		apply("create "+name, mustEncode(protocol.EncodeIndexCreateOpts(name, field, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})))
+		apply("create "+name, mustEncode(protocol.EncodeIndexCreateOpts(name, field, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Catalog: true})))
 	}
 	drop := func(name string) {
 		t.Helper()
 		apply("drop "+name, mustEncode(protocol.EncodeIndexDrop(name)))
 	}
-	page := func(name string) (*index.Page, error) {
+	pageKeys := func(name string) []string {
+		t.Helper()
 		got, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 10})
 		if err != nil {
-			return nil, err
+			t.Fatalf("page %s: %v", name, err)
 		}
-		return got.(*index.Page), nil
+		var keys []string
+		for _, e := range got.(*index.Page).Entries {
+			keys = append(keys, string(e.Key))
+		}
+		return keys
 	}
 	stored := func(prefix string) int {
 		t.Helper()
@@ -311,6 +320,8 @@ func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
 
 	apply("put doc-1", kvPutEntry(0, "doc-1", `{"n":"x"}`).Cmd)
 	apply("put doc-2", kvPutEntry(0, "doc-2", `{"m":"y"}`).Cmd)
+	// The entry of a for "b:z" lies in the key range of a:b.
+	apply("put doc-3", kvPutEntry(0, "doc-3", `{"n":"b:z"}`).Cmd)
 
 	// No other index in its range: the drop clears its entries.
 	create("c:d", "m")
@@ -322,27 +333,225 @@ func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
 		t.Fatalf("dropped c:d left %d entries in storage", n)
 	}
 
-	// Beside a: the entries of a:b stay, and a page of a is refused.
+	// Beside a: the entries of a:b go, and a keeps all of its own, the one
+	// in a:b's range included.
 	create("a", "n")
 	create("a:b", "m")
 	drop("a:b")
-	if n := stored("idx:a:b:"); n != 1 {
-		t.Fatalf("a:b dropped beside a left %d entries, want its 1 kept", n)
-	}
-	got, err := page("a")
-	var ue *index.PageUnsupportedError
-	if !errors.As(err, &ue) || !strings.Contains(ue.Reason, `dropped index "a:b"`) {
-		t.Fatalf("page a over the entries a:b left = %+v, err = %v; want *index.PageUnsupportedError", got, err)
+	if got := pageKeys("a"); !slices.Equal(got, []string{"doc-3", "doc-1"}) {
+		t.Fatalf("page a after the drop of a:b = %q, want [doc-3 doc-1]", got)
 	}
 
-	// Dropping a clears its whole range; a created again pages doc-1 alone.
-	drop("a")
-	if n := stored("idx:a:"); n != 0 {
-		t.Fatalf("dropped a left %d entries in storage", n)
+	// Opened again over the storage, a is restored from its catalog record
+	// and pages the same entries: nothing of a:b is left to read.
+	eng = NewKVEngine(stg)
+	if got := pageKeys("a"); !slices.Equal(got, []string{"doc-3", "doc-1"}) {
+		t.Fatalf("page a reopened after the drop of a:b = %q, want [doc-3 doc-1]", got)
 	}
+
+	// Dropping a clears its whole range, and rebuilds a:b within it.
+	create("a:b", "m")
+	drop("a")
+	if got := pageKeys("a:b"); !slices.Equal(got, []string{"doc-2"}) {
+		t.Fatalf("page a:b after the drop of a = %q, want [doc-2]", got)
+	}
+	eng = NewKVEngine(stg)
+	if got := pageKeys("a:b"); !slices.Equal(got, []string{"doc-2"}) {
+		t.Fatalf("page a:b reopened after the drop of a = %q, want [doc-2]", got)
+	}
+	drop("a:b")
+	if n := stored("idx:a:"); n != 0 {
+		t.Fatalf("dropped a and a:b left %d entries in storage", n)
+	}
+}
+
+// TestIndexPage_KVSameNameAcrossKinds: a single-field and a compound index of
+// one name store their entries in one key range. A page of the single-field
+// one is refused while the compound one lives, and its drop leaves the
+// compound index every entry it holds (#2625, Codex P1 kv_engine.go:2163).
+func TestIndexPage_KVSameNameAcrossKinds(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := NewKVEngine(stg)
+	if err := eng.RegisterEntityType("sessions", []EntityIndex{
+		{FieldNames: []string{"UserID", "DeviceID"}, JSONFieldNames: []string{"user_id", "device_id"}},
+	}); err != nil {
+		t.Fatalf("RegisterEntityType: %v", err)
+	}
+	const name = "sessions.UserID_DeviceID"
+	if _, ok := eng.compoundIndexes[name]; !ok {
+		t.Fatalf("compound index %q not registered", name)
+	}
+	apply := func(entry uint64, what string, cmd []byte) {
+		t.Helper()
+		if err := eng.Update(context.Background(), []sm.Entry{{Index: entry, Cmd: cmd}}, make([]sm.Result, 1)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	apply(1, "create", mustEncode(protocol.EncodeIndexCreateOpts(name, "user_id", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})))
+	apply(2, "put", kvPutEntry(0, "sessions/1", `{"user_id":"u","device_id":"d"}`).Cmd)
+	query := func() [][]byte {
+		t.Helper()
+		got, err := eng.Lookup(context.Background(), index.CompoundIndexQueryRequest{IndexName: name, Values: [][]byte{[]byte("u"), []byte("d")}})
+		if err != nil {
+			t.Fatalf("compound query: %v", err)
+		}
+		return got.([][]byte)
+	}
+	if got := query(); len(got) != 1 || string(got[0]) != "sessions/1" {
+		t.Fatalf("compound query before the drop = %q, want [sessions/1]", got)
+	}
+
+	_, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 10})
+	var ue *index.PageUnsupportedError
+	if !errors.As(err, &ue) || !strings.Contains(ue.Reason, "share a key range") {
+		t.Fatalf("page of %q beside the compound index of its name: err = %v, want *index.PageUnsupportedError", name, err)
+	}
+
+	apply(3, "drop", mustEncode(protocol.EncodeIndexDrop(name)))
+	if got := query(); len(got) != 1 || string(got[0]) != "sessions/1" {
+		t.Fatalf("compound query after the drop of the single-field %q = %q, want [sessions/1]", name, got)
+	}
+}
+
+// TestIndexPage_KVPagesBesideCreateAndDrop: a page, an index list and a
+// query run beside the apply path, as LocalBackend.SyncRead runs them, while
+// indexes are created and dropped. Run under -race: every read of the index
+// maps is ordered with their changes (#2625, Codex P1 kv_engine.go:2203).
+func TestIndexPage_KVPagesBesideCreateAndDrop(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng := NewKVEngine(stg)
+	entry := uint64(0)
+	apply := func(what string, cmd []byte) {
+		t.Helper()
+		entry++
+		if err := eng.Update(context.Background(), []sm.Entry{{Index: entry, Cmd: cmd}}, make([]sm.Result, 1)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	apply("put", kvPutEntry(0, "doc-1", `{"n":"x","m":"y"}`).Cmd)
+	apply("create a", mustEncode(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})))
+
+	stop := make(chan struct{})
+	readErr := make(chan error, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for _, q := range []interface{}{
+				index.IndexPageRequest{IndexName: "a", Limit: 10},
+				index.IndexListRequest{},
+				index.IndexQueryRequest{IndexName: "a", Value: []byte("x")},
+			} {
+				_, err := eng.Lookup(context.Background(), q)
+				var ue *index.PageUnsupportedError
+				if err != nil && !errors.As(err, &ue) {
+					select {
+					case readErr <- fmt.Errorf("%T: %w", q, err):
+					default:
+					}
+				}
+			}
+		}
+	}()
+	for i := range 50 {
+		other := fmt.Sprintf("a:%d", i)
+		apply("create "+other, mustEncode(protocol.EncodeIndexCreateOpts(other, "m", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})))
+		apply("drop "+other, mustEncode(protocol.EncodeIndexDrop(other)))
+	}
+	close(stop)
+	wg.Wait()
+	select {
+	case err := <-readErr:
+		t.Fatalf("read beside create and drop: %v", err)
+	default:
+	}
+}
+
+// TestIndexPage_MVCCSurvivorOfOverlappingDrop: an MVCC drop clears the whole
+// key range of its index, so a live index sharing it loses the entries it
+// holds there. A page of that index is refused with
+// *index.PageUnsupportedError naming the drop until the index is created
+// again, which rebuilds it from the records (#2625, Codex P1
+// mvcc_engine.go:1049).
+func TestIndexPage_MVCCSurvivorOfOverlappingDrop(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	entry := uint64(0)
+	apply := func(what string, e sm.Entry) {
+		t.Helper()
+		entry++
+		e.Index = entry
+		if err := eng.Update(context.Background(), []sm.Entry{e}, make([]sm.Result, 1)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	create := func(name, field string) {
+		t.Helper()
+		apply("create "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexCreateOpts(name, field, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))})
+	}
+	drop := func(name string) {
+		t.Helper()
+		apply("drop "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDrop(name))})
+	}
+	page := func(name string) ([]string, error) {
+		got, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 10})
+		if err != nil {
+			return nil, err
+		}
+		var keys []string
+		for _, e := range got.(*index.Page).Entries {
+			keys = append(keys, string(e.Key))
+		}
+		return keys, nil
+	}
+	refused := func(name, dropped string) {
+		t.Helper()
+		got, err := page(name)
+		var ue *index.PageUnsupportedError
+		if !errors.As(err, &ue) || ue.IndexName != name || !strings.Contains(ue.Reason, fmt.Sprintf("drop of index %q", dropped)) {
+			t.Fatalf("page %s after the drop of %s = %q, err = %v; want *index.PageUnsupportedError naming the drop", name, dropped, got, err)
+		}
+	}
+
+	apply("put doc-1", mvccPutEntry(0, []byte("doc-1"), []byte(`{"n":"x"}`), 0))
+	apply("put doc-2", mvccPutEntry(0, []byte("doc-2"), []byte(`{"m":"y"}`), 0))
+	// The entry of a for "b:z" lies in the key range of a:b.
+	apply("put doc-3", mvccPutEntry(0, []byte("doc-3"), []byte(`{"n":"b:z"}`), 0))
+
 	create("a", "n")
-	got, err = page("a")
-	if err != nil || len(got.Entries) != 1 || string(got.Entries[0].Key) != "doc-1" {
-		t.Fatalf("page a created again = %+v, err = %v; want doc-1 alone", got, err)
+	create("a:b", "m")
+	drop("a:b")
+	refused("a", "a:b")
+	// A create of the same definition changes nothing and lifts nothing.
+	create("a", "n")
+	refused("a", "a:b")
+	// Created again, a is rebuilt from the records and pages them all.
+	drop("a")
+	create("a", "n")
+	if got, err := page("a"); err != nil || !slices.Equal(got, []string{"doc-3", "doc-1"}) {
+		t.Fatalf("page a created again = %q, err = %v; want [doc-3 doc-1]", got, err)
+	}
+
+	// Dropping a clears all of a:b's entries: a:b is refused the same way.
+	create("a:b", "m")
+	drop("a")
+	refused("a:b", "a")
+	drop("a:b")
+	create("a:b", "m")
+	if got, err := page("a:b"); err != nil || !slices.Equal(got, []string{"doc-2"}) {
+		t.Fatalf("page a:b created again = %q, err = %v; want [doc-2]", got, err)
 	}
 }
