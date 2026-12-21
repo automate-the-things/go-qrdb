@@ -1801,8 +1801,10 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error) {
 // the barrier: that seal would not call fn, so fn is not registered and
 // it reports false. A caller that opens something over b once fn is
 // registered thus either has fn called by every seal that has not yet
-// sealed b, or learns the seal has begun and opens nothing.
-func (b *StorageBarrier) OnSealingUnlessBegun(fn func(context.Context) error) bool {
+// sealed b, or learns the seal has begun and opens nothing. It is a
+// function, not a StorageBarrier method, so it stays off the SDK's aliased
+// StorageBarrier surface.
+func OnSealingUnlessBegun(b *StorageBarrier, fn func(context.Context) error) bool {
 	b.sealingMu.Lock()
 	defer b.sealingMu.Unlock()
 	if b.sealBegun {

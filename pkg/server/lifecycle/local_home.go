@@ -568,7 +568,7 @@ func (l *LocalTenantHomes) hook(tb *seal.TenantBarrier) bool {
 	if l.hooked[id] == b {
 		return true
 	}
-	if !b.OnSealingUnlessBegun(func(context.Context) error { return l.closeOver(id, b) }) {
+	if !seal.OnSealingUnlessBegun(b, func(context.Context) error { return l.closeOver(id, b) }) {
 		return false
 	}
 	l.hooked[id] = b
