@@ -308,7 +308,6 @@ func CreateExceedsCap(exists bool, held int, maxIndexes uint32) bool {
 	return maxIndexes > 0 && !exists && uint64(held) >= uint64(maxIndexes)
 }
 
-
 // NameRangeCollision reports the least-named index of held whose
 // entries share a key range with a new index named name: index entries are
 // keyed by the index name, a ':' and the value, so an index named
