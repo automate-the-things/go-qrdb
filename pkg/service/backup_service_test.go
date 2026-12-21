@@ -4479,6 +4479,17 @@ func TestTenantTransferStore_RefusesEngineContent(t *testing.T) {
 // is refused before any bundle is made, since a restore would give the
 // lock a new fencing token and lease its holder could not extend or
 // release; once the lock is gone the same database exports.
+// TestTenantTransferStore_ImportBoundInsideReconcileAge: the tenant
+// reconcile drops the databases of a never-activated tenant once it is older
+// than tenant.ProvisioningImportReconcileAge, so an import, with its undo,
+// must always finish inside that age or the reconcile would drop a live
+// import's databases.
+func TestTenantTransferStore_ImportBoundInsideReconcileAge(t *testing.T) {
+	if bound := TenantImportTimeout + TenantImportUndoTimeout; bound >= tenant.ProvisioningImportReconcileAge {
+		t.Fatalf("import bound %v is not inside the reconcile age %v", bound, tenant.ProvisioningImportReconcileAge)
+	}
+}
+
 func TestTenantTransferStore_RefusesLiveLock(t *testing.T) {
 	views := newFakeDatabaseViews()
 	putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget", lock.RecordKey("jobs/nightly"): `{"lease_id":7}`})

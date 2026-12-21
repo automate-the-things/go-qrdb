@@ -107,6 +107,9 @@ type teardownSeams struct {
 	// credentials revokes what the tenant issued; see
 	// teardown_credentials.go.
 	credentials CredentialRevoker
+	// provisioningDropper drops the databases of an import the node stopped
+	// in the middle of; see provisioning_reconcile.go.
+	provisioningDropper ProvisioningDatabaseDropper
 }
 
 // TeardownWiring is the post-construction wiring surface for DeleteTenant's

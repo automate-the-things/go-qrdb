@@ -1373,6 +1373,13 @@ func (s *TenantTransferStore) dropDatabase(tctx context.Context, name string) er
 	return s.dbs.DropForTenant(tctx, name)
 }
 
+// DropProvisioningDatabase drops a database an import created under a
+// tenant it never activated, for the tenant reconcile that undoes an import
+// the node stopped in the middle of (tenant.ProvisioningDatabaseDropper).
+func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tenantID, name string) error {
+	return s.dropDatabase(tenant.WithTenantID(ctx, tenantID), name)
+}
+
 // DropImportedDatabases drops the named databases of tenantID: the ones a
 // failed import created, after revoking the leases they hold. The
 // tenant's other databases are never touched.
