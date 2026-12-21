@@ -798,7 +798,6 @@ func (lr *Lessor) Restore(r storage.Reader) error {
 	return nil
 }
 
-
 // Resync rebuilds the lessor from the lease table r holds, as Restore does,
 // after an apply that did not commit: the leases it staged changes for in
 // memory go back to what storage holds. A lease whose stored record (its

@@ -68,7 +68,6 @@ func TestPebbleStateMachine_FailedUpdateRebuildsTheLessor(t *testing.T) {
 	}
 }
 
-
 // TestPebbleStateMachine_FailedUpdateKeepsUnrelatedLeaseDeadlines checks
 // that rolling back a failed Update does not re-measure the deadline of a
 // lease the update did not touch: a lease granted 50s into its 60s TTL

@@ -806,7 +806,6 @@ func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 	return s.lessor.Restore(s.reader.Admitted(adm))
 }
 
-
 // resyncLessor rolls the attached lessor, if any, back to the lease table
 // persisted in the database after an Update that did not commit, reading
 // for adm. Unlike restoreLessor it keeps the deadline and pending checkpoint
