@@ -139,7 +139,6 @@ func TestRegisterFreshBarrierTenant_UnreadableLocationRefused(t *testing.T) {
 	}
 }
 
-
 // A registration that fails after the location check (here the migration
 // recovery that runs once the tenant's store is open) takes back what it
 // made: the store it opened, everything it wrote at the location, and the

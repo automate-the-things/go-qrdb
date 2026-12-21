@@ -135,7 +135,6 @@ func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
 	}
 }
 
-
 // TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyPool: a configured
 // volume-pool root outside the data dir that holds a tenant volume refuses
 // the boot restore with RestoreTargetNotEmptyError naming the root before the
