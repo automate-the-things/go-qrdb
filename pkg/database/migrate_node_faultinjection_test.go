@@ -40,6 +40,11 @@ type faultJournal struct {
 	failBegin  error
 	failFinish error
 	failAdopt  error
+	failLoad   error
+
+	// resumeStores, when set, marks each named store directory as already
+	// copied in the journal BeginMigration returns (a resumed attempt).
+	resumeStores []string
 
 	// CheckpointMigration fails with failCheckErr on the (failCheckSkip+1)th call
 	// whose journal phase equals failCheckAt; earlier matches and other phases
@@ -54,7 +59,21 @@ func (f *faultJournal) BeginMigration(ctx context.Context, opts seal.MigrationOp
 	if f.failBegin != nil {
 		return nil, f.failBegin
 	}
-	return f.StorageBarrier.BeginMigration(ctx, opts)
+	j, err := f.StorageBarrier.BeginMigration(ctx, opts)
+	if err == nil && len(f.resumeStores) > 0 {
+		j.Stores = map[string]bool{}
+		for _, dir := range f.resumeStores {
+			j.Stores[dir] = true
+		}
+	}
+	return j, err
+}
+
+func (f *faultJournal) LoadMigrationJournal(ctx context.Context) (*seal.MigrationJournal, error) {
+	if f.failLoad != nil {
+		return nil, f.failLoad
+	}
+	return f.StorageBarrier.LoadMigrationJournal(ctx)
 }
 
 func (f *faultJournal) CheckpointMigration(ctx context.Context, j *seal.MigrationJournal) error {
