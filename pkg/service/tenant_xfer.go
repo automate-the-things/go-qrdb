@@ -1169,16 +1169,10 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 		pairs, err := snapshotKVPairs(tctx, kv, tenantID, name, budget, bounded)
 		return pairs, nil, err
 	}
-	opts := []RangeOption{WithRevision(rev)}
-	if bounded {
-		if budget <= 0 {
-			return nil, nil, &RangeResultTooLargeError{Limit: budget}
-		}
-		// The range stops at the first key that crosses what is left of
-		// the transfer cap, so a database over it is never held whole.
-		opts = append(opts, WithMaxResultBytes(budget))
+	if bounded && budget <= 0 {
+		return nil, nil, &RangeResultTooLargeError{Limit: budget}
 	}
-	kvs, _, _, err := mvcc.Range(tctx, nil, tenantSnapshotKeyEnd, opts...)
+	kvs, err := snapshotMVCCPages(tctx, mvcc, rev, budget, bounded)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1270,6 +1264,52 @@ func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string
 		pairs = append(pairs, tenantDatabasePair{Key: []byte(key), Value: value})
 	}
 	return pairs, nil
+}
+
+// tenantSnapshotPageKeys is how many keys one page of a snapshot's MVCC
+// read holds: the most a read past the byte budget can collect before the
+// budget refuses it.
+const tenantSnapshotPageKeys = 256
+
+// snapshotMVCCPages reads the database through mvcc at revision rev, page
+// by page (WithPage), so a bounded read holds no more than one page past
+// budget whatever the shard does with WithMaxResultBytes: the production
+// MVCC service does not carry that bound into its shard query. Each page
+// also asks for the bound, for a store that honours it. A store that does
+// not page answers the whole range at once, and the budget is checked
+// over it.
+func snapshotMVCCPages(ctx context.Context, mvcc MVCCKVServicer, rev, budget int64, bounded bool) ([]*KeyValue, error) {
+	var out []*KeyValue
+	var read int64
+	start := []byte(nil)
+	for {
+		opts := []RangeOption{WithRevision(rev), WithPage(RangePage{Limit: tenantSnapshotPageKeys})}
+		if bounded {
+			opts = append(opts, WithMaxResultBytes(budget-read))
+		}
+		kvs, _, _, err := mvcc.Range(ctx, start, tenantSnapshotKeyEnd, opts...)
+		if err != nil {
+			return nil, err
+		}
+		var next []byte
+		if len(kvs) == tenantSnapshotPageKeys+1 {
+			// One key past the page, without its value, says more follow:
+			// the next page starts at it.
+			next = kvs[tenantSnapshotPageKeys].Key
+			kvs = kvs[:tenantSnapshotPageKeys]
+		}
+		for _, kv := range kvs {
+			read += int64(len(kv.Key) + len(kv.Value))
+			if bounded && read > budget {
+				return nil, &RangeResultTooLargeError{Limit: budget, Read: read}
+			}
+		}
+		out = append(out, kvs...)
+		if next == nil {
+			return out, nil
+		}
+		start = next
+	}
 }
 
 // tenantSnapshotBudgetKey carries the bytes an export has left under its

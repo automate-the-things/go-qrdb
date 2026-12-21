@@ -3387,7 +3387,12 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 // prefix. Every write takes the next store-global revision, so a read at
 // a revision sees the store as it was then; leases expire on expire().
 type fakeDatabaseViews struct {
-	mu        sync.Mutex
+	mu sync.Mutex
+	// pageOnly makes Range answer as the production MVCC service does: it
+	// pages (WithPage) but ignores WithMaxResultBytes. largestRange is the
+	// most keys one Range answered.
+	pageOnly     bool
+	largestRange int
 	raft      map[string]bool // tenant -> served from per-database shards
 	stores    map[string]map[string][]fakeVersion
 	rev       int64
@@ -3650,7 +3655,12 @@ func (f *fakeDatabaseView) Range(_ context.Context, start, end []byte, opts ...R
 	sort.Slice(out, func(i, j int) bool { return string(out[i].Key) < string(out[j].Key) })
 	// The bound is the real store's: the scan fails at the first key that
 	// takes the result past it.
-	if ro.MaxResultBytes > 0 {
+	if ro.Page != nil && ro.Page.Limit > 0 && int64(len(out)) > ro.Page.Limit {
+		out = out[:ro.Page.Limit+1]
+		out[ro.Page.Limit].Value = nil
+	}
+	f.views.largestRange = max(f.views.largestRange, len(out))
+	if ro.MaxResultBytes > 0 && !f.views.pageOnly {
 		var read int64
 		for _, kv := range out {
 			if read += int64(len(kv.Key) + len(kv.Value)); read > ro.MaxResultBytes {
@@ -4926,6 +4936,47 @@ func snapshotThroughFake(t *testing.T, views *fakeDatabaseViews, seed func(view 
 	store.SetDatabaseViews(views)
 	seed(views.view("acme", "orders"))
 	return store.SnapshotTenantDatabase(context.Background(), "acme", "orders")
+}
+
+// TestTenantTransferStore_SnapshotBudgetHoldsWithoutShardBound reads, at
+// one revision, a database many pages long through a view that pages but
+// ignores WithMaxResultBytes, as the production MVCC service does: under a
+// small budget the read is refused having held no more than a page, and
+// with room for it every pair is read, across pages, in order.
+func TestTenantTransferStore_SnapshotBudgetHoldsWithoutShardBound(t *testing.T) {
+	ctx := context.Background()
+	views := newFakeDatabaseViews()
+	views.pageOnly = true
+	mgr := newTransferManager(t)
+	seedTransferDatabase(t, mgr, "acme", "orders", nil)
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants())
+	store.SetDatabaseViews(views)
+	view := views.view("acme", "orders")
+	const keys = 3*tenantSnapshotPageKeys + 7
+	for i := range keys {
+		if err := view.Put(ctx, fmt.Sprintf("k%05d", i), bytes.Repeat([]byte("x"), 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tooLarge *RangeResultTooLargeError
+	if _, err := store.SnapshotTenantDatabase(withTenantSnapshotBudget(ctx, 100), "acme", "orders"); !errors.As(err, &tooLarge) || tooLarge.Limit != 100 {
+		t.Fatalf("snapshot over budget: err = %v, want *RangeResultTooLargeError at 100", err)
+	}
+	if views.largestRange > tenantSnapshotPageKeys+1 {
+		t.Fatalf("a range held %d keys, want at most one page (%d)", views.largestRange, tenantSnapshotPageKeys+1)
+	}
+	pairs, _, err := store.snapshotPairs(withTenantSnapshotBudget(ctx, 1<<20), "acme", "orders")
+	if err != nil {
+		t.Fatalf("snapshot within budget: %v", err)
+	}
+	if len(pairs) != keys {
+		t.Fatalf("snapshot read %d pairs, want %d", len(pairs), keys)
+	}
+	for i, p := range pairs {
+		if want := fmt.Sprintf("k%05d", i); string(p.Key) != want || len(p.Value) != 10 {
+			t.Fatalf("pair %d = %q (%d bytes), want %q with its value", i, p.Key, len(p.Value), want)
+		}
+	}
 }
 
 // TestTenantTransferStore_SnapshotStopsAtTheBudget reads a database whose
