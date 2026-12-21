@@ -788,11 +788,20 @@ func (s *PebbleStateMachine) readLastApplied() (uint64, error) {
 // resyncLogs rebuilds the log registry from committed storage after an
 // Update that did not commit: an append staged into the discarded batch has
 // already advanced the registry's in-memory head, and a head for entries no
-// replica holds must not outlive the failure. When the registry cannot be
-// rebuilt either, it returns a *LogsResyncError carrying both errors.
+// replica holds must not outlive the failure. The attached lessor is
+// rebuilt the same way: a grant, revoke, keep-alive, checkpoint or binding
+// staged into the discarded batch has already changed its tables in
+// memory, and a lease sequence advanced past what storage holds would give
+// the update's retry a lease ID no other replica grants. When the registry
+// cannot be rebuilt either, it returns a *LogsResyncError carrying both
+// errors, and when the lessor cannot, an *engine.LessorResyncError, as
+// the MVCC engine's resyncLessor does.
 func (s *PebbleStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admission) error {
 	if err := s.restoreAuditChain(adm); err != nil {
 		return &LogsResyncError{ApplyErr: applyErr, RestoreErr: err}
+	}
+	if err := s.restoreLessor(adm); err != nil {
+		return &engine.LessorResyncError{ApplyErr: applyErr, RestoreErr: err}
 	}
 	return applyErr
 }
@@ -802,7 +811,7 @@ func (s *PebbleStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admis
 // extended wire protocol and dispatched to the appropriate handler via
 // map-based O(1) lookup. The last applied index is persisted in the same
 // batch for crash recovery. An Update that does not commit rebuilds the log
-// registry before it returns (resyncLogs).
+// registry and the lessor before it returns (resyncLogs).
 //
 // The apply loop stays in this method rather than a helper: it is the seam
 // test/buildgates checks for statemachine.ResolveApplyError (go-qrdb#520).
