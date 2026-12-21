@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/pinfile"
 	"io"
 	"os"
 	"path/filepath"
@@ -44,6 +45,9 @@ var unsealStdin io.Reader = os.Stdin
 type BootRestoreUnsealCredentialsRequiredError struct {
 	BackupID string
 }
+
+// maxRestorePINBytes bounds a boot-restore PIN file, as qrdb bounds its own.
+const maxRestorePINBytes = 1024
 
 func (e *BootRestoreUnsealCredentialsRequiredError) Error() string {
 	return fmt.Sprintf("boot restore of backup %q: the system barrier is sealed and --unseal-credentials-file is not set; "+
@@ -241,12 +245,14 @@ func bootstrapOffline(ctx context.Context, f *startFlags, bundle *TLSBundle, sub
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreAdminCertFile, Err: err}
 	}
-	soPIN, err := readUnsealCredentials(f.restoreSOPINFile)
+	// The PIN files pass the same private-file check qrdb applies to its
+	// --so-pin-file and --user-pin-file (pkg/util/pinfile).
+	soPIN, err := pinfile.Read(f.restoreSOPINFile, maxRestorePINBytes)
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreSOPINFile, Err: err}
 	}
 	defer secure.Wipe(soPIN)
-	userPIN, err := readUnsealCredentials(f.restoreUserPINFile)
+	userPIN, err := pinfile.Read(f.restoreUserPINFile, maxRestorePINBytes)
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreUserPINFile, Err: err}
 	}

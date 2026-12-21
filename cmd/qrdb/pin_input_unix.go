@@ -21,9 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sync"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -155,27 +153,4 @@ func readPasswordLine(ctx context.Context, fd, wake int) ([]byte, error) {
 		}
 	}
 	return buf, nil
-}
-
-// openPINFile opens path read-only without following a final symlink.
-// O_NONBLOCK keeps a FIFO from blocking the open; the caller refuses
-// anything but a regular file after fstat.
-func openPINFile(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-}
-
-// checkPINFileAccess refuses a PIN file that grants group or other any
-// access, or that the effective uid does not own.
-func checkPINFileAccess(_ *os.File, fi os.FileInfo) error {
-	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Errorf("mode %04o grants group or other access; chmod 600 it", perm)
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return errors.New("cannot read the file owner")
-	}
-	if euid := os.Geteuid(); int(st.Uid) != euid {
-		return fmt.Errorf("owned by uid %d, not the caller (uid %d)", st.Uid, euid)
-	}
-	return nil
 }
