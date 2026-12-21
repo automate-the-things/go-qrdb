@@ -116,6 +116,19 @@ type Database struct {
 
 // NewDatabase creates a Database from the given config and backend.
 // The database starts in StatusOpen state.
+// storeBackend is the backend the factory opened for db, under the
+// database barrier when one wraps it (layerDatabaseBarrier): the store
+// whose own root (DataRootOwner) and external directories
+// (ExternalDirOwner) Drop removes and the root checks compare. A
+// BarrierBackend reports neither, so read through it they would be lost
+// and a barrier-enabled database's drop would leave its store root.
+func (db *Database) storeBackend() Backend {
+	if b, ok := db.rawBackend.(*BarrierBackend); ok {
+		return b.inner
+	}
+	return db.rawBackend
+}
+
 func NewDatabase(config DatabaseConfig, backend Backend, dataDir string) *Database {
 	db := &Database{
 		rawBackend: backend,

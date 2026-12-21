@@ -1718,7 +1718,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//      before the next step, so a power loss cannot bring back a step
 	//      that a later, durable step relied on.
 	dbDir := m.dbDir(key.tenant, name)
-	if owner, ok := db.rawBackend.(DataRootOwner); ok {
+	if owner, ok := db.storeBackend().(DataRootOwner); ok {
 		if root := owner.DataRoot(); root != "" {
 			// Re-checked here, at the removal: a record created since the
 			// check before the fence may have its root inside this one.
@@ -1739,7 +1739,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    A store's own files outside its root (an external write-ahead
 	//    log) go after the root: a crash in between leaves a log with no
 	//    store, which the binding discards when it opens again.
-	if owner, ok := db.rawBackend.(ExternalDirOwner); ok {
+	if owner, ok := db.storeBackend().(ExternalDirOwner); ok {
 		for _, dir := range owner.ExternalDirs() {
 			if strings.TrimSpace(dir) == "" {
 				continue
@@ -2829,7 +2829,7 @@ func (m *Manager) ownedRootConflict(self dbKey, name, dataDir, resolved string) 
 			return true
 		}
 		roots := []string{db.DataDir()}
-		if owner, ok := db.rawBackend.(DataRootOwner); ok {
+		if owner, ok := db.storeBackend().(DataRootOwner); ok {
 			roots = append(roots, owner.DataRoot())
 		}
 		for _, r := range roots {
