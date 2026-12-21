@@ -139,6 +139,21 @@ type MVCCEngine struct {
 	// (publishReaderIndexes). Guarded by indexMu.
 	clearedByDrop map[string]clearedIndex
 
+	// directIndexRemovals holds, by name, each index whose entries the
+	// update being applied removed from committed storage directly, outside
+	// its batch (noteDirectIndexRemovals): a batch that then fails to commit
+	// leaves them gone beside records the store still holds, so resyncIndexes
+	// marks them (clearedByDrop). UpdateEntries starts it empty. Only the
+	// apply goroutine reads or writes it.
+	directIndexRemovals map[string]struct{}
+
+	// indexSetUnsettled is set when a batch that creates or drops an index
+	// fails to commit (commitBatch): storage may have applied it anyway, so
+	// the index set readers see may not describe the entries storage holds,
+	// and every page is refused (pagingIndex) until resyncIndexes rebuilds
+	// the set from the catalog. Guarded by indexMu.
+	indexSetUnsettled bool
+
 	// pageMu pairs a page's index definition with the storage it reads
 	// (pagingIndex): a batch that creates or drops an index holds it for
 	// writing from its commit until its index set is published
@@ -391,6 +406,16 @@ func (e *MVCCEngine) commitBatch(batch storage.Batch, rev int64) error {
 		defer e.pageMu.Unlock()
 	}
 	if err := batch.Commit(); err != nil {
+		// Storage can apply a batch and still report its commit failed (a
+		// sync failing after the write). Until resyncIndexes rebuilds the
+		// index set from what storage holds, the set readers see may
+		// describe entries the batch cleared, so pages are refused from
+		// before e.pageMu is released (#2625, Codex P1 mvcc_engine.go:393).
+		if lifecycle {
+			e.indexMu.Lock()
+			e.indexSetUnsettled = true
+			e.indexMu.Unlock()
+		}
 		return err
 	}
 	e.store.MarkCommitted(rev)
@@ -451,9 +476,28 @@ func (e *IndexResyncError) Unwrap() []error {
 // catalog after the apply that failed with applyErr, mirroring resyncLessor:
 // an index a create published for a batch that never committed must not be
 // served, and an index a failed drop unpublished must be served again.
+//
+// An index whose entries the update removed from committed storage directly
+// (directIndexRemovals) is marked (clearedByDrop): the failed batch keeps the
+// records those entries index, so its pages are refused until a create
+// rebuilds it (#2625, Codex P1 mvcc_engine.go:978).
 func (e *MVCCEngine) resyncIndexes(applyErr error) error {
+	removed := e.directIndexRemovals
+	e.directIndexRemovals = nil
 	if err := e.restoreIndexes(); err != nil {
 		return &IndexResyncError{ApplyErr: applyErr, RestoreErr: err}
+	}
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
+	for name := range removed {
+		idx, ok := e.indexes[name]
+		if !ok {
+			continue
+		}
+		if e.clearedByDrop == nil {
+			e.clearedByDrop = make(map[string]clearedIndex)
+		}
+		e.clearedByDrop[name] = clearedIndex{idx: idx, why: directRemovalFailed}
 	}
 	return applyErr
 }
@@ -534,6 +578,8 @@ func (e *MVCCEngine) restoreIndexes() error {
 		cleared.idx = idx
 		e.clearedByDrop[name] = cleared
 	}
+	// The set now describes the committed catalog: pages may read it again.
+	e.indexSetUnsettled = false
 	return closeErr
 }
 
@@ -565,6 +611,7 @@ func (e *MVCCEngine) applyReader() storage.Reader {
 func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
 	var notifications []Notification
 	var vectorEffects []vector.IndexEffect
+	e.directIndexRemovals = nil
 
 	// Every update stages its log writes afresh over what is committed; see
 	// vlog.Chain.BeginUpdate.
@@ -1135,6 +1182,9 @@ func (e *MVCCEngine) pagingIndex(name string, r storage.Reader) (pageTarget, sto
 	defer e.pageMu.RUnlock()
 	e.indexMu.RLock()
 	defer e.indexMu.RUnlock()
+	if e.indexSetUnsettled {
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: "a create or drop of an index failed to commit and the index set has not been rebuilt from storage since"}
+	}
 	indexes := e.readerIndexSet()
 	idx, ok := indexes[name]
 	if !ok {
@@ -1240,6 +1290,18 @@ const selfClearedDrop = "a drop of this index cleared its entries and then faile
 // could not write an entry its records give it (#2625, Codex P1
 // kv_engine.go:1247).
 const incompleteBackfill = "its create could not write every entry its records give it; drop and create the index again to rebuild it"
+
+// directRemovalFailed is why the pages of an index are refused whose entries
+// an update removed from committed storage directly, as a lease revoke does,
+// and whose batch then failed to commit, keeping the records (#2625, Codex
+// P1 mvcc_engine.go:978).
+const directRemovalFailed = "an update removed entries of this index and then failed to commit, keeping their records; drop and create the index again to rebuild it"
+
+// selfClearedCreate is why the pages of an index are refused whose entries
+// a create of its name without the index catalog cleared in committed
+// storage and whose batch then failed to commit, restoring its definition
+// (#2625, Codex P1 mvcc_engine.go:3950).
+const selfClearedCreate = "a create of this index's name cleared its entries and then failed to commit; drop and create the index again to rebuild it"
 
 // reason is the refusal a page of the cleared index answers with.
 func (c clearedIndex) reason() string {
@@ -3491,6 +3553,21 @@ func handleLeaseGrant(_ *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payl
 	return sm.Result{Value: uint64(info.ID)}, nil, nil
 }
 
+// noteDirectIndexRemovals records every index whose scope holds key in
+// directIndexRemovals, before a lease revoke removes the key's entries from
+// committed storage directly. Only the apply goroutine reads or writes it.
+func (e *MVCCEngine) noteDirectIndexRemovals(key []byte) {
+	for name := range e.indexes {
+		if !KeyInScope(e.indexScopes[name], key) {
+			continue
+		}
+		if e.directIndexRemovals == nil {
+			e.directIndexRemovals = make(map[string]struct{})
+		}
+		e.directIndexRemovals[name] = struct{}{}
+	}
+}
+
 // handleLeaseRevoke expires a lease and deletes the keys still bound to it at
 // a new revision, retracting their secondary-index entries as an ordinary
 // delete does. A key re-put under another lease or with none since it was
@@ -3544,11 +3621,17 @@ func (e *MVCCEngine) handleLeaseRevoke(s *mvcc.Store, lr *lease.Lessor, batch st
 				// expire it, on this replica alone.
 				return sm.Result{}, nil, delErr
 			}
-			// The index entries go in the batch that tombstones the record,
-			// so a batch that fails to commit keeps both (#2625, Codex P1
-			// mvcc_engine.go:978): removed straight from storage, they would
-			// stay gone beside a record the store still holds.
-			if ierr := RemoveIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, prevKv); ierr != nil {
+			// The index entries are removed from committed storage directly,
+			// as every member of the merge base removes them: staging them in
+			// the batch would change what a revoke applied in one Update with
+			// a leased put leaves, a replicated change no cluster feature gates
+			// (#2625, Codex P0 mvcc_engine.go:3551). A batch that then fails
+			// to commit keeps the record without its entries, so the indexes
+			// the removal may reach are noted (directIndexRemovals) and
+			// resyncIndexes refuses their pages (#2625, Codex P1
+			// mvcc_engine.go:978).
+			e.noteDirectIndexRemovals(key)
+			if ierr := RemoveIndexes(e.indexes, e.indexFields, e.indexScopes, key, prevKv); ierr != nil {
 				return sm.Result{}, nil, ierr
 			}
 			deleteKv := &service.KeyValue{
@@ -3946,6 +4029,16 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		e.indexMu.Lock()
 		if exists {
 			e.withdrawReaderIndex(name)
+			// The index the create replaces loses its entries too: a batch
+			// that fails to commit restores its definition (resyncIndexes)
+			// over the cleared range, and the mark moves to the restored
+			// instance, so its pages stay refused until a create rebuilds
+			// it; one that commits replaces it, and the mark goes (#2625,
+			// Codex P1 mvcc_engine.go:3950).
+			if e.clearedByDrop == nil {
+				e.clearedByDrop = make(map[string]clearedIndex)
+			}
+			e.clearedByDrop[name] = clearedIndex{idx: e.indexes[name], created: name, why: selfClearedCreate}
 		}
 		e.markClearedByCreate(name)
 		e.indexMu.Unlock()
