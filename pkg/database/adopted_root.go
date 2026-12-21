@@ -59,28 +59,28 @@ type storeRootRecord struct {
 	Removing bool `json:"removing,omitempty"`
 }
 
-// adoptRoot returns the store root a create opens for the explicit data
-// directory root. A root that does not exist yet is the create's own and is
-// returned as is. A root that exists is adopted: the store root is a new
-// directory inside it, named for the database and a random suffix so it is
-// never an entry the directory already held, and it is recorded with the
-// adopted directory in dbDir's adoptedRootsFile before this returns. The
-// record, and dbDir's entry in each directory up to the manager's data
-// directory, are fsynced: a power loss after the store writes its first file
-// cannot bring back a root with no record of it.
-func (m *Manager) adoptRoot(dbDir, name, root string) (string, error) {
+// resolveAdoptedRoot returns the store root a create opens for the explicit
+// data directory root, and the directory it adopts for it. A root that does
+// not exist yet is the create's own and is returned as is, adopting
+// nothing. A root that exists is adopted: the store root is a new directory
+// inside it, named for the database and a random suffix so it is never an
+// entry the directory already held. Nothing is written: the create resolves
+// the root before its collision checks, so two databases adopting one
+// directory are checked by their own roots inside it, and records the
+// adoption (recordAdoptedRoot) once it has passed them.
+func resolveAdoptedRoot(name, root string) (store, adopted string, err error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
-		return root, nil
+		return root, "", nil
 	}
 	root = filepath.Clean(root)
 	fi, err := os.Lstat(root)
 	if errors.Is(err, os.ErrNotExist) {
 		// The create's own: recorded before it is made (recordMadeRoot).
-		return root, nil
+		return root, "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("adopt data directory %q: %w", root, err)
+		return "", "", fmt.Errorf("adopt data directory %q: %w", root, err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		// An operator's symlinked data directory is adopted where it
@@ -88,26 +88,35 @@ func (m *Manager) adoptRoot(dbDir, name, root string) (string, error) {
 		// link cannot redirect.
 		resolved, rerr := filepath.EvalSymlinks(root)
 		if rerr != nil {
-			return "", fmt.Errorf("adopt data directory %q: %w", root, rerr)
+			return "", "", fmt.Errorf("adopt data directory %q: %w", root, rerr)
 		}
 		root = filepath.Clean(resolved)
 		if fi, err = os.Lstat(root); err != nil {
-			return "", fmt.Errorf("adopt data directory %q: %w", root, err)
+			return "", "", fmt.Errorf("adopt data directory %q: %w", root, err)
 		}
 	}
 	if !fi.IsDir() {
 		// Not a directory: the store's open refuses it, as before.
-		return root, nil
+		return root, "", nil
 	}
 	suffix, err := randomHex(8)
 	if err != nil {
-		return "", fmt.Errorf("adopt data directory %q: name its store directory: %w", root, err)
+		return "", "", fmt.Errorf("adopt data directory %q: name its store directory: %w", root, err)
 	}
-	store := filepath.Join(root, adoptedStorePrefix+name+"-"+suffix)
-	if err := m.writeStoreRoot(dbDir, store, func(r *storeRootRecord) { *r = storeRootRecord{Adopted: root} }); err != nil {
-		return "", err
+	return filepath.Join(root, adoptedStorePrefix+name+"-"+suffix), root, nil
+}
+
+// recordAdoptedRoot records store, the root resolveAdoptedRoot made inside
+// the adopted directory, in dbDir's adoptedRootsFile. The record, and
+// dbDir's entry in each directory up to the manager's data directory, are
+// fsynced: a power loss after the store writes its first file cannot bring
+// back a root with no record of it. A root that adopts nothing records
+// nothing here (recordMadeRoot records it when the create makes it).
+func (m *Manager) recordAdoptedRoot(dbDir, store, adopted string) error {
+	if adopted == "" {
+		return nil
 	}
-	return store, nil
+	return m.writeStoreRoot(dbDir, store, func(r *storeRootRecord) { *r = storeRootRecord{Adopted: adopted} })
 }
 
 // noteStoreRoot gives the store root a create opened its identity: a random

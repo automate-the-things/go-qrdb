@@ -698,7 +698,10 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// (adoptRoot, removeStoreRoot). The adopted directory, and every entry
 	// put in it before or after, stays.
 	if cfg.DataDir != "" && !cfg.DataDirDefault {
-		storeRoot, err := m.adoptRoot(dbDir, cfg.Name, dataDir)
+		storeRoot, adopted, err := resolveAdoptedRoot(cfg.Name, dataDir)
+		if err == nil {
+			err = m.recordAdoptedRoot(dbDir, storeRoot, adopted)
+		}
 		if err != nil {
 			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 		}
