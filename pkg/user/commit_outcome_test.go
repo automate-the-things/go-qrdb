@@ -394,7 +394,7 @@ func TestCreateUser_RefusedClaimReleaseIsAudited(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			kv := &faultKV{memKVStore: newMemKVStore(), failPutPrefix: keyPrefixPrimary, err: putErr}
-			inner, err := tenant.NewIdentityIndex(kv.memKVStore)
+			inner, err := newLiveIdentityIndex(kv.memKVStore)
 			if err != nil {
 				t.Fatalf("tenant.NewIdentityIndex: %v", err)
 			}
