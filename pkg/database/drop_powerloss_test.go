@@ -102,7 +102,7 @@ func storeEntries(t *testing.T, dir string) []string {
 	return names
 }
 
-// TestDrop_PowerLoss_FenceDurableBeforeFirstRemove proves invariant D2
+// TestDrop_PowerLoss_FenceDurableBeforeFirstRemove_FreshRoot proves invariant D2
 // (docs/plans/923.md): the drop fence is durable before the first store
 // entry is removed. The power is cut after every sync boundary a drop
 // crosses, and each durable image (unsynced removes undone, and kept) is
@@ -110,7 +110,7 @@ func storeEntries(t *testing.T, dir string) []string {
 // record fenced or deleted, a restart then completes the drop, and an image
 // that holds the record unfenced holds the store whole with its acknowledged
 // key. The database beside it keeps its key in every image.
-func TestDrop_PowerLoss_FenceDurableBeforeFirstRemove(t *testing.T) {
+func TestDrop_PowerLoss_FenceDurableBeforeFirstRemove_FreshRoot(t *testing.T) {
 	base := newDropPowerLossLayout(t)
 	base.seed(t)
 	whole := storeEntries(t, base.app)
