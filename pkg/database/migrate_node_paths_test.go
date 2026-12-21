@@ -245,7 +245,7 @@ func TestSwapInto_BackupAlreadyPresentReplacesLive(t *testing.T) {
 		mkdir(t, d)
 		writeFile(t, filepath.Join(d, "marker"), filepath.Base(d))
 	}
-	if err := swapInto(dir, dir+keyedSuffix); err != nil {
+	if _, err := swapInto(dir, dir+keyedSuffix); err != nil {
 		t.Fatalf("swapInto: %v", err)
 	}
 	for path, want := range map[string]string{dir: "pebble" + keyedSuffix, dir + backupSuffix: "pebble" + backupSuffix} {
