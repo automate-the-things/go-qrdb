@@ -128,7 +128,7 @@ func TestCreateTenant_CrashBeforeBind_ReconcileUndoes(t *testing.T) {
 
 			r := svc.(provisioningReconciler)
 			later := left.CreatedAt.Add(ProvisioningReconcileAge + time.Minute)
-			undone, err := reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, later)
+			undone, _, err := reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, later)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"acme"}, undone)
 
@@ -153,7 +153,7 @@ func TestCreateTenant_ReconcileLeavesYoungProvisioning(t *testing.T) {
 
 			r := svc.(provisioningReconciler)
 			inside := left.CreatedAt.Add(ProvisioningReconcileAge - time.Minute)
-			undone, err := reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, inside)
+			undone, _, err := reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, inside)
 			require.NoError(t, err)
 			assert.Empty(t, undone)
 			// The service's own pass, at the real clock, leaves it too.
@@ -177,7 +177,7 @@ func TestCreateTenant_ReconcileLeavesActiveTenants(t *testing.T) {
 			require.NoError(t, err)
 
 			r := svc.(provisioningReconciler)
-			undone, err := reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, time.Now().Add(24*time.Hour))
+			undone, _, err := reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, time.Now().Add(24*time.Hour))
 			require.NoError(t, err)
 			assert.Empty(t, undone)
 			_, err = svc.GetTenant(ctx, "acme")
@@ -245,7 +245,7 @@ func TestReconcileProvisioning_FailedUndoesAreCollected(t *testing.T) {
 		return nil
 	}
 
-	undone, err := reconcileProvisioning(ctx, testLogger(), list, undo, now)
+	undone, _, err := reconcileProvisioning(ctx, testLogger(), list, undo, now)
 	assert.Equal(t, []string{"stuck-a"}, undone)
 	assert.Equal(t, []string{"stuck-a", "stuck-b", "stuck-c"}, asked, "young and active records are never undone")
 	var failed *ProvisioningReconcileError
@@ -257,7 +257,7 @@ func TestReconcileProvisioning_FailedUndoesAreCollected(t *testing.T) {
 
 	errList := errors.New("list failed")
 	asked = nil
-	undone, err = reconcileProvisioning(ctx, testLogger(),
+	undone, _, err = reconcileProvisioning(ctx, testLogger(),
 		func(context.Context) ([]TenantInfo, error) { return nil, errList }, undo, now)
 	assert.ErrorIs(t, err, errList)
 	assert.Empty(t, undone)
@@ -316,7 +316,7 @@ func TestReconcileProvisioning_DropsAbandonedImport(t *testing.T) {
 	}
 	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
 
-	undone, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	undone, _, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"abandoned", "bare"}, undone)
 	assert.Equal(t, []string{"abandoned", "bare"}, undoneIDs)
@@ -349,12 +349,52 @@ func TestReconcileProvisioning_ImplicitOnlyImportIsAnImport(t *testing.T) {
 	}
 	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
 
-	undone, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	undone, _, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"abandoned"}, undone)
 	assert.Equal(t, []string{"abandoned"}, undoneIDs)
 	assert.Equal(t, []string{"abandoned/" + DefaultDatabase}, dropper.dropped)
 	assert.Equal(t, []string{DefaultDatabase}, dropper.implicit["restoring"], "a live implicit-only import keeps its content")
+}
+
+// TestReconcileProvisioning_SkippedRecordSchedulesAPass: a pass shortly
+// after a restart skips an import that may still be running; it reports
+// when that record comes of age, and the retry runs a pass then without
+// any other trigger.
+func TestReconcileProvisioning_SkippedRecordSchedulesAPass(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	created := now.Add(-20 * time.Minute)
+	infos := []TenantInfo{{ID: "importing", Status: StatusProvisioning, CreatedAt: created}}
+	lister := reconcileLister{"importing": {"orders"}}
+	seams := &teardownSeams{databases: lister}
+	seams.SetProvisioningDatabaseDropper(&reconcileDropper{lister: lister})
+	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
+	undo := func(context.Context, string) error { return nil }
+
+	undone, next, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	require.NoError(t, err)
+	assert.Empty(t, undone)
+	assert.Equal(t, created.Add(ProvisioningImportReconcileAge), next)
+
+	ran := make(chan struct{}, 2)
+	run := func(context.Context) ([]string, error) {
+		ran <- struct{}{}
+		return nil, nil
+	}
+	var retry provisioningRetry
+	retry.arm(testLogger(), now.Add(time.Hour), now, run)
+	retry.arm(testLogger(), now.Add(10*time.Millisecond), now, run)
+	retry.arm(testLogger(), now.Add(2*time.Hour), now, run)
+	select {
+	case <-ran:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scheduled provisioning pass never ran")
+	}
+	retry.mu.Lock()
+	armed := retry.timer
+	retry.mu.Unlock()
+	assert.Nil(t, armed, "only the earliest pass stays scheduled, and it has run")
 }
 
 // hookedDropper records each drop and runs hook before the first one.
@@ -408,7 +448,7 @@ func TestReconcileProvisioning_StalePassSparesReplacementTenant(t *testing.T) {
 	}
 	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
 
-	undone, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
 	require.NoError(t, err)
 	assert.Empty(t, undone)
 	assert.Empty(t, undoneIDs, "the replacement tenant is never undone")
@@ -417,7 +457,7 @@ func TestReconcileProvisioning_StalePassSparesReplacementTenant(t *testing.T) {
 	// A pass that lists the abandoned record after the id was reused claims
 	// nothing either.
 	dropper.dropped = nil
-	_, err = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	_, _, err = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
 	require.NoError(t, err)
 	assert.Empty(t, dropper.dropped)
 	assert.Empty(t, undoneIDs)

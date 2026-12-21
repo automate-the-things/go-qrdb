@@ -110,6 +110,8 @@ type teardownSeams struct {
 	// provisioningDropper drops the databases of an import the node stopped
 	// in the middle of; see provisioning_reconcile.go.
 	provisioningDropper ProvisioningDatabaseDropper
+	// provisioningRetry schedules the provisioning reconcile's next pass.
+	provisioningRetry provisioningRetry
 }
 
 // TeardownWiring is the post-construction wiring surface for DeleteTenant's

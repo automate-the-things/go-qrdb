@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -180,20 +181,32 @@ func (e *ProvisioningReconcileError) Error() string {
 // failed bind runs, so the id is retired as for any undone create). It
 // returns the ids it undid; a failed undo is collected in
 // *ProvisioningReconcileError and the pass goes on.
-func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(context.Context) ([]TenantInfo, error), undo func(context.Context, string) error, now time.Time) ([]string, error) {
+func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(context.Context) ([]TenantInfo, error), undo func(context.Context, string) error, now time.Time) ([]string, time.Time, error) {
 	infos, err := list(ctx)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
+	}
+	// next is when the earliest record this pass skipped comes of age.
+	var next time.Time
+	later := func(at time.Time) {
+		if next.IsZero() || at.Before(next) {
+			next = at
+		}
 	}
 	var undone []string
 	var failed map[string]error
 	for i := range infos {
 		info := &infos[i]
-		if info.Status != StatusProvisioning || now.Sub(info.CreatedAt) < ProvisioningReconcileAge {
+		if info.Status != StatusProvisioning {
+			continue
+		}
+		if now.Sub(info.CreatedAt) < ProvisioningReconcileAge {
+			later(info.CreatedAt.Add(ProvisioningReconcileAge))
 			continue
 		}
 		if err := undo(ctx, info.ID); err != nil {
 			if errors.Is(err, errProvisioningImportInFlight) {
+				later(info.CreatedAt.Add(ProvisioningImportReconcileAge))
 				continue
 			}
 			if failed == nil {
@@ -209,23 +222,33 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 		undone = append(undone, info.ID)
 	}
 	if failed != nil {
-		return undone, &ProvisioningReconcileError{Failed: failed}
+		return undone, next, &ProvisioningReconcileError{Failed: failed}
 	}
-	return undone, nil
+	return undone, next, nil
 }
 
 // ReconcileProvisioning undoes every create whose first admin was never
 // bound: a record still StatusProvisioning ProvisioningReconcileAge after
 // its creation. It runs at the start of ReconcileDeletedTenants, so at boot
 // and on every pass of that reconcile. It returns the ids it undid.
+//
+// A record the pass skips (a create or an import that may still be running)
+// schedules another pass for when it comes of age, so an interrupted create
+// is undone then even if nothing else triggers a pass (provisioningRetry).
 func (s *TenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
-	return s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC(), s.swapRecord)
+	now := time.Now().UTC()
+	undone, next, err := s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, now, s.swapRecord)
+	s.provisioningRetry.arm(s.logger, next, now, s.ReconcileProvisioning)
+	return undone, err
 }
 
 // ReconcileProvisioning undoes every create whose first admin was never
 // bound. See TenantService.ReconcileProvisioning.
 func (s *kvTenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
-	return s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC(), s.swapRecord)
+	now := time.Now().UTC()
+	undone, next, err := s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, now, s.swapRecord)
+	s.provisioningRetry.arm(s.logger, next, now, s.ReconcileProvisioning)
+	return undone, err
 }
 
 // SetProvisioningDatabaseDropper implements ProvisioningDropWiring.
@@ -242,7 +265,7 @@ func (t *teardownSeams) SetProvisioningDatabaseDropper(d ProvisioningDatabaseDro
 func (t *teardownSeams) reconcileProvisioningWith(ctx context.Context, logger *slog.Logger,
 	list func(context.Context) ([]TenantInfo, error), undo func(context.Context, string) error, now time.Time,
 	swap provisioningRecordSwap,
-) ([]string, error) {
+) ([]string, time.Time, error) {
 	listed := make(map[string]TenantInfo)
 	seen := func(ctx context.Context) ([]TenantInfo, error) {
 		infos, err := list(ctx)
@@ -307,6 +330,41 @@ func (t *teardownSeams) reconcileProvisioningWith(ctx context.Context, logger *s
 		return undo(ctx, id)
 	}
 	return reconcileProvisioning(ctx, logger, seen, clearThenUndo, now)
+}
+
+// provisioningRetry re-runs the provisioning reconcile when the earliest
+// record a pass skipped comes of age. Without it a record skipped at boot
+// (an import interrupted shortly before a restart) waits for a pass that
+// nothing may trigger: the tombstone watch sees no event for it.
+type provisioningRetry struct {
+	mu    sync.Mutex
+	timer *time.Timer
+	at    time.Time
+}
+
+// arm schedules run for at (zero: nothing to wait for), unless a pass is
+// already scheduled no later. The pass runs on a background context; its
+// failure is logged, and a record it skips again re-arms the retry.
+func (r *provisioningRetry) arm(logger *slog.Logger, at, now time.Time, run func(context.Context) ([]string, error)) {
+	if at.IsZero() {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.timer != nil && !r.at.After(at) {
+		return
+	}
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.at = at
+	// A second's slack puts the pass strictly past the record's age.
+	r.timer = time.AfterFunc(at.Sub(now)+time.Second, func() {
+		r.mu.Lock()
+		r.timer, r.at = nil, time.Time{}
+		r.mu.Unlock()
+		reconcileProvisioningFirst(context.Background(), logger, run)
+	})
 }
 
 // reconcileProvisioningFirst runs ReconcileProvisioning ahead of the residue
