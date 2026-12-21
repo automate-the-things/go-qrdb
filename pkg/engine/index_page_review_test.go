@@ -16,6 +16,7 @@ package engine
 
 import (
 	"context"
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -564,8 +565,8 @@ func (s boundedCommitFailingStorage) IteratesBounded() bool {
 	return storage.IteratesBounded(s.commitFailingStorage.Storage)
 }
 
-// A drop under the index-catalog feature clears the dropped index's key range
-// in its batch and restages, in the same batch, every live index sharing that
+// A drop under the index-drop-restage feature clears the dropped index's key
+// range in its batch and restages, in the same batch, every live index sharing that
 // range, so the survivor pages every record it indexes -- after the drop,
 // after a failed Update resyncs the indexes from the catalog, and after the
 // engine is opened again over the same storage.
@@ -600,7 +601,7 @@ func TestIndexPage_MVCCDropRestagesSurvivor(t *testing.T) {
 	}
 	drop := func(name string) {
 		t.Helper()
-		apply("drop "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts(name, protocol.IndexDropOptions{Catalog: true}))})
+		apply("drop "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts(name, protocol.IndexDropOptions{Catalog: true, Restage: true}))})
 	}
 	pages := func(when, name string, want ...string) {
 		t.Helper()
@@ -648,4 +649,113 @@ func TestIndexPage_MVCCDropRestagesSurvivor(t *testing.T) {
 	pages("after a resync", "a:b", "doc-2")
 	eng = open()
 	pages("opened again", "a:b", "doc-2")
+}
+
+// A drop proposed without the index-drop-restage feature writes what a member
+// that predates it writes: the clear of the dropped index's key range takes
+// the survivor's entries there with it and nothing is restaged, so members
+// of a mixed-version group keep the same keys. The survivor's pages are
+// refused instead -- after the drop and after a failed Update resyncs the
+// indexes from the catalog -- until a create rebuilds it.
+func TestIndexPage_MVCCDropWithoutRestageKeepsTheOldForm(t *testing.T) {
+	for _, restage := range []bool{false, true} {
+		stg := boundedCommitFailingStorage{&commitFailingStorage{Storage: memory.NewStorage()}}
+		t.Cleanup(func() { _ = stg.Close() })
+		eng, err := NewMVCCEngine(stg)
+		if err != nil {
+			t.Fatalf("NewMVCCEngine: %v", err)
+		}
+		t.Cleanup(func() { _ = eng.Close(context.Background()) })
+		entry := uint64(0)
+		update := func(e sm.Entry) error {
+			entry++
+			e.Index = entry
+			return eng.Update(context.Background(), []sm.Entry{e}, make([]sm.Result, 1))
+		}
+		apply := func(what string, e sm.Entry) {
+			t.Helper()
+			if err := update(e); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		create := func(name, field string) {
+			t.Helper()
+			apply("create "+name, sm.Entry{Cmd: mustEncode(protocol.EncodeIndexCreateOpts(name, field, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))})
+		}
+		page := func() ([]string, error) {
+			got, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "a", Limit: 10})
+			if err != nil {
+				return nil, err
+			}
+			var keys []string
+			for _, e := range got.(*index.Page).Entries {
+				keys = append(keys, string(e.Key))
+			}
+			return keys, nil
+		}
+		refused := func(when string) {
+			t.Helper()
+			keys, err := page()
+			var unsupported *index.PageUnsupportedError
+			if !errors.As(err, &unsupported) {
+				t.Fatalf("page of a %s = %q, %v; want *index.PageUnsupportedError", when, keys, err)
+			}
+		}
+		pages := func(when string) {
+			t.Helper()
+			keys, err := page()
+			if err != nil || !slices.Equal(keys, []string{"doc-3", "doc-1"}) {
+				t.Fatalf("page of a %s = %q, %v; want [doc-3 doc-1]", when, keys, err)
+			}
+		}
+		// heldByA reports whether storage holds an index entry naming doc-3.
+		heldByA := func() bool {
+			t.Helper()
+			it := stg.NewIterator(&storage.IteratorOptions{LowerBound: []byte("idx:a:"), UpperBound: []byte("idx:a;")})
+			defer func() { _ = it.Close() }()
+			for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+				// An entry key is the term, the record key and its length.
+				if bytes.Contains(it.Key(), []byte(":doc-3")) {
+					return true
+				}
+			}
+			if err := it.Error(); err != nil {
+				t.Fatalf("scan index entries: %v", err)
+			}
+			return false
+		}
+
+		// The records follow the creates: a create clears its own key range,
+		// which holds entries of a too (a separate issue).
+		create("a", "n")
+		create("a:b", "m")
+		apply("put doc-1", mvccPutEntry(0, []byte("doc-1"), []byte(`{"n":"x"}`), 0))
+		apply("put doc-2", mvccPutEntry(0, []byte("doc-2"), []byte(`{"m":"y"}`), 0))
+		// The entry of a for "b:z" lies in the key range of a:b.
+		apply("put doc-3", mvccPutEntry(0, []byte("doc-3"), []byte(`{"n":"b:z"}`), 0))
+		if !heldByA() {
+			t.Fatal("no index entry for doc-3 before the drop")
+		}
+		apply("drop a:b", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts("a:b", protocol.IndexDropOptions{Catalog: true, Restage: restage}))})
+		if heldByA() != restage {
+			t.Fatalf("restage=%v: entry of doc-3 held after the drop = %v", restage, !restage)
+		}
+		if restage {
+			pages("after a restaging drop")
+			continue
+		}
+		refused("after the drop of a:b")
+
+		stg.fail.Store(true)
+		err = update(mvccPutEntry(0, []byte("doc-9"), []byte(`{"m":"q"}`), 0))
+		stg.fail.Store(false)
+		if !errors.Is(err, errCommitRefused) {
+			t.Fatalf("update with a refused commit: err = %v; want errCommitRefused", err)
+		}
+		refused("after a resync")
+
+		apply("drop a", sm.Entry{Cmd: mustEncode(protocol.EncodeIndexDropOpts("a", protocol.IndexDropOptions{Catalog: true}))})
+		create("a", "n")
+		pages("created again")
+	}
 }

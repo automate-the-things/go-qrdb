@@ -163,7 +163,7 @@ func (s *IndexService) DropIndex(ctx context.Context, name string) error {
 	// The drop clears the index's entries in the apply batch only once every
 	// member of the group does (featuregate.IndexCatalog); before that it
 	// clears them as a member that predates the catalog does.
-	cmd, err := protocol.EncodeIndexDropOpts(name, protocol.IndexDropOptions{Catalog: s.catalogEnabled()})
+	cmd, err := protocol.EncodeIndexDropOpts(name, s.dropOptions(protocol.IndexDropOptions{}))
 	if err != nil {
 		return &EncodeRequestError{Err: err}
 	}
@@ -175,11 +175,23 @@ func (s *IndexService) DropIndex(ctx context.Context, name string) error {
 // same step as the removal, so no create can land between a check and the
 // drop (go-qrdb#426).
 func (s *IndexService) DropOwnedIndex(ctx context.Context, name, owner string) error {
-	cmd, err := protocol.EncodeIndexDropOpts(name, protocol.IndexDropOptions{CheckOwner: true, Owner: owner, Catalog: s.catalogEnabled()})
+	cmd, err := protocol.EncodeIndexDropOpts(name, s.dropOptions(protocol.IndexDropOptions{CheckOwner: true, Owner: owner}))
 	if err != nil {
 		return &EncodeRequestError{Err: err}
 	}
 	return s.proposeIndexCommand(ctx, owner, cmd)
+}
+
+// dropOptions completes opts with the forms of a drop every member of the
+// group applies alike: the catalog drop (featuregate.IndexCatalog), and with
+// it the restage of the live indexes sharing the dropped index's key range
+// (featuregate.IndexDropRestage). Before every member advertises the
+// restage, a catalog drop clears the range only, as a member that predates
+// the flag does.
+func (s *IndexService) dropOptions(opts protocol.IndexDropOptions) protocol.IndexDropOptions {
+	opts.Catalog = s.catalogEnabled()
+	opts.Restage = opts.Catalog && s.featureEnabled(featuregate.IndexDropRestage)
+	return opts
 }
 
 // proposeIndexCommand proposes an index create or drop and decodes its

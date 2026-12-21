@@ -368,6 +368,15 @@ const IndexKeyOrder feature.Feature = "index-key-order"
 // applies those rules (docs/secondary-indexes/engineering.md).
 const IndexKeyOrderRecord feature.Feature = "index-key-order-record"
 
+// IndexDropRestage is the restaging form of a catalog OpIndexDrop: a command
+// carrying the protocol.IndexDropOptions.Restage flag stages every live index
+// sharing the dropped index's key range again from the records, in the
+// apply batch that clears the range, so none of them is left in part. A
+// binary from before it ignores the flag and clears the range only, so
+// until every member of the group advertises this feature the drop is
+// proposed without the flag and every replica applies the clear alike.
+const IndexDropRestage feature.Feature = "index-drop-restage"
+
 // CredentialSealedValues is the sealed credential value format: a value under
 // a credential key written as the sealed magic and an AEAD body under the
 // credential data key (pkg/credentials keywrap.go). A binary without it
@@ -392,7 +401,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexDropRestage}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
