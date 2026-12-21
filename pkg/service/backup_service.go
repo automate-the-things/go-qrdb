@@ -1946,7 +1946,11 @@ func (s *BackupService) VerifyBackupWithKeyRef(ctx context.Context, id, keyRef s
 	if err != nil {
 		return nil, err
 	}
-	if s.units != nil && entry.envelope != nil {
+	// Every node authenticates a sealed manifest, not only a standalone
+	// one: the stored checksum does not cover the envelope, so a raft node
+	// asked to verify a standalone backup would otherwise call a tampered
+	// manifest valid (#1777).
+	if entry.envelope != nil {
 		s.verifyStandaloneManifest(ctx, entry, result, keyRef)
 	}
 	return result, nil
