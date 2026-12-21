@@ -233,9 +233,17 @@ type LocalTenantHomes struct {
 	draining map[string]bool
 	// mem holds each tenant's memory home records across a close (memory
 	// backend only), encrypted under the tenant's barrier.
-	mem    map[string][]byte
-	closed bool
-	opens  sync.WaitGroup
+	mem map[string][]byte
+	// retired is the barrier of each tenant whose home RetireTenantHome
+	// reclaimed: no home is opened over it again. An open queued before the
+	// retire (openInBackground, from the tenant's last unseal) that runs
+	// after it would otherwise recreate the home the retire removes, racing
+	// its removal, and leave an engine writing under the barrier the
+	// tenant's teardown destroys next, which ends the process. A new
+	// incarnation of the tenant registers a new barrier, which opens.
+	retired map[string]*seal.StorageBarrier
+	closed  bool
+	opens   sync.WaitGroup
 }
 
 // Compile-time interface check.
@@ -306,6 +314,7 @@ func NewLocalTenantHomes(cfg LocalTenantHomesConfig) (*LocalTenantHomes, error) 
 		sealing:    map[string]*seal.StorageBarrier{},
 		draining:   map[string]bool{},
 		mem:        map[string][]byte{},
+		retired:    map[string]*seal.StorageBarrier{},
 	}, nil
 }
 
@@ -375,6 +384,12 @@ func (l *LocalTenantHomes) openLocked(tb *seal.TenantBarrier) (*LocalTenantHome,
 		return nil, &LocalTenantHomeError{TenantID: id, Err: ErrLocalHomeClosing}
 	}
 	b := tb.Barrier()
+	if fenced, ok := l.retired[id]; ok {
+		if fenced == b {
+			return nil, &LocalTenantHomeError{TenantID: id, Err: errLocalHomeRetired}
+		}
+		delete(l.retired, id)
+	}
 	if h, ok := l.homes[id]; ok {
 		if h.barrier == tb && !l.sealingOver(id, b) {
 			return h, nil
@@ -607,6 +622,10 @@ func checkHomeTenantID(id string) error {
 // ErrLocalHomeHeld is returned by OpenHome while the tenant's home is held
 // closed (HoldHome).
 var ErrLocalHomeHeld = errors.New("lifecycle: tenant home is held closed")
+
+// errLocalHomeRetired is returned by an open of a tenant's home over the
+// barrier its RetireTenantHome fenced: the tenant is being deleted.
+var errLocalHomeRetired = errors.New("lifecycle: tenant home is retired")
 
 // ErrLocalHomeClosing is returned when an operation is leased on a home
 // whose close has begun.
@@ -906,7 +925,9 @@ func refuseLegacyHomeRecords(tb *seal.TenantBarrier) error {
 }
 
 // RetireTenantHome reclaims tenantID's standalone home when the tenant is
-// deleted: it closes the home, drops a memory home's kept records, deletes
+// deleted: it fences every later open of the home over the tenant's
+// barrier (errLocalHomeRetired), closes the home, drops a memory home's
+// kept records, deletes
 // an objstore home's bucket prefix (its exact "<prefix>/" objects only) and
 // removes the home's local directory. It is idempotent, so a re-issued
 // delete resumes it; a provider or filesystem error is returned for that
@@ -917,6 +938,14 @@ func (l *LocalTenantHomes) RetireTenantHome(ctx context.Context, tenantID string
 	}
 	l.mu.Lock()
 	h, open := l.homes[tenantID]
+	// Fenced before the lock is released, so no open that runs after this
+	// -- a background open the tenant's last unseal queued -- recreates the
+	// home while it is removed below or outlives the tenant's barrier. A
+	// tenant the registry no longer holds needs no fence: its barrier was
+	// destroyed, which sealed it, so no open succeeds over it.
+	if tb, gerr := l.registry.GetTenant(tenantID); gerr == nil && tb.Barrier() != nil {
+		l.retired[tenantID] = tb.Barrier()
+	}
 	delete(l.homes, tenantID)
 	delete(l.mem, tenantID)
 	var err error

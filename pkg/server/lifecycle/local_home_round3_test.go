@@ -358,6 +358,49 @@ func TestLocalHome_RetireRemovesHome(t *testing.T) {
 	}
 }
 
+// TestLocalHome_RetireFencesALaterOpen: an open of the home queued before
+// the retire -- the background open of the tenant's last unseal
+// (openInBackground) -- that runs after it is refused. Unfenced, it opened
+// a new engine in the home the retire was removing (RemoveAll: "directory
+// not empty") or had removed, under the barrier the tenant's teardown
+// destroys next, and that engine's failed writes ended the process
+// (#2615's FIPS merge-group run).
+func TestLocalHome_RetireFencesALaterOpen(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	tb := f.addTenant(t, "acme")
+	writeMarkers(t, openHome(t, f.homes, tb).Store(), "fence")
+	dir := f.homes.HomeDir("acme")
+	if err := f.homes.RetireTenantHome(ctx, "acme"); err != nil {
+		t.Fatalf("RetireTenantHome: %v", err)
+	}
+
+	if _, err := f.homes.openUnleased(tb); !errors.Is(err, errLocalHomeRetired) {
+		t.Fatalf("background open after the retire = %v; want errLocalHomeRetired", err)
+	}
+	if _, _, err := f.homes.OpenHome(ctx, tb); !errors.Is(err, errLocalHomeRetired) {
+		t.Fatalf("OpenHome after the retire = %v; want errLocalHomeRetired", err)
+	}
+	f.homes.openInBackground(ctx, "acme")
+	f.homes.opens.Wait()
+	if f.homeIsOpen("acme") {
+		t.Fatal("an open after the retire reopened the home")
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an open after the retire recreated the home's directory: stat = %v", err)
+	}
+
+	// The teardown destroys the barrier; a tenant registered again under the
+	// ID has a new barrier, which the fence does not hold back.
+	if err := f.reg.DestroyTenant(ctx, "acme"); err != nil {
+		t.Fatalf("DestroyTenant: %v", err)
+	}
+	again := f.addTenant(t, "acme")
+	if raw, err := openHome(t, f.homes, again).Store().Get(ctx, "record/1"); err == nil && len(raw) > 0 {
+		t.Fatalf("the new incarnation's home holds the retired home's records: %q", raw)
+	}
+}
+
 // TestLocalHome_IndexLimit: a standalone home's index service enforces the
 // node's index.max_indexes: a new name past the cap fails with
 // *IndexLimitError.
