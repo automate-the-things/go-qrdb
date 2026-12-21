@@ -146,7 +146,7 @@ func (t *Transport) watchSSE(ctx context.Context, key string, isPrefix bool, opt
 // Timeout, so the response body (the stream) lives until the request's
 // context ends. The client's Timeout, when set, still bounds the wait for
 // the response headers: past it, cancelStream ends the request and the
-// watch fails to open with a *WatchHeaderTimeoutError.
+// watch fails to open with a *watchHeaderTimeoutError.
 func (t *Transport) doWatchStream(req *http.Request, cancelStream context.CancelFunc) (*http.Response, error) {
 	streamClient := *t.client
 	timeout := streamClient.Timeout
@@ -166,23 +166,23 @@ func (t *Transport) doWatchStream(req *http.Request, cancelStream context.Cancel
 	if err == nil {
 		_ = resp.Body.Close()
 	}
-	return nil, &WatchHeaderTimeoutError{After: timeout}
+	return nil, &watchHeaderTimeoutError{After: timeout}
 }
 
-// WatchHeaderTimeoutError reports that a watch request got no response
+// watchHeaderTimeoutError reports that a watch request got no response
 // headers within the client's Timeout.
-type WatchHeaderTimeoutError struct {
+type watchHeaderTimeoutError struct {
 	// After is the client Timeout that elapsed.
 	After time.Duration
 }
 
-func (e *WatchHeaderTimeoutError) Error() string {
+func (e *watchHeaderTimeoutError) Error() string {
 	return "no watch response headers within " + e.After.String()
 }
 
 // Timeout reports true, so a caller testing net.Error-style Timeout() sees
 // this as a timeout.
-func (e *WatchHeaderTimeoutError) Timeout() bool { return true }
+func (e *watchHeaderTimeoutError) Timeout() bool { return true }
 
 // maxSSEWatchLine bounds one SSE line of a watch stream: one revision's
 // events, which a transaction of many keys can make megabytes long.
