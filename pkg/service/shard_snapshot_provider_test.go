@@ -1259,9 +1259,24 @@ func TestStandaloneBackup_TamperedUnitRefusedBeforeImport(t *testing.T) {
 		t.Fatal("a unit was imported before every unit verified")
 	}
 
+	// The artifact is put back before the manifest is tampered with, so the
+	// refusal below is the manifest's own.
+	sink.shards[info.ID][last][0] ^= 0xff
 	sink.envs[info.ID].SealedManifest[0] ^= 0xff
-	if _, err := newStandaloneService(t, newStandaloneNode(t), sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); err == nil {
-		t.Fatal("a tampered manifest was accepted")
+	dst = newStandaloneNode(t)
+	_, err = newStandaloneService(t, dst, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID})
+	var mi *BackupManifestInvalidError
+	if !errors.As(err, &mi) {
+		t.Fatalf("RestoreBackup of a tampered manifest = %v, want *BackupManifestInvalidError", err)
+	}
+	if len(dumpStore(t, dst.system)) != 0 || len(dst.tenants) != 0 {
+		t.Fatal("a unit was imported under a tampered manifest")
+	}
+
+	sink.envs[info.ID].SealedManifest[0] ^= 0xff
+	dst = newStandaloneNode(t)
+	if _, err := newStandaloneService(t, dst, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); err != nil {
+		t.Fatalf("RestoreBackup of the repaired backup: %v", err)
 	}
 }
 

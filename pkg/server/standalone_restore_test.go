@@ -670,9 +670,34 @@ func TestStandaloneTenantRestore_KeepsLeaseBindings(t *testing.T) {
 				t.Fatalf("revoking the restored lease left its key: %q", got)
 			}
 
+			// The short-lived key and its lease binding were restored: only
+			// then does its disappearance prove the restored lease expired.
+			if _, err := dst.KV.Get(ctx, expiring); err != nil {
+				t.Fatalf("restored short-lived key %q: %v", expiring, err)
+			}
+			shortKV, err := dst.MVCC.GetRevision(ctx, expiring)
+			if err != nil {
+				t.Fatalf("GetRevision(%q): %v", expiring, err)
+			}
+			if shortKV.LeaseID == 0 {
+				t.Fatal("the restored short-lived key reports no lease")
+			}
+			shortTTL, err := dst.Lease.TimeToLive(ctx, shortKV.LeaseID)
+			if err != nil {
+				t.Fatalf("TimeToLive(%d) of the short-lived key's lease: %v", shortKV.LeaseID, err)
+			}
+			if !holdsKey(shortTTL.Keys, expiring) {
+				t.Fatalf("restored short lease %d holds keys %q, want %q attached", shortKV.LeaseID, shortTTL.Keys, expiring)
+			}
+
 			deadline := time.Now().Add(30 * time.Second)
 			for {
-				if _, err := dst.KV.Get(ctx, expiring); err != nil {
+				_, err := dst.KV.Get(ctx, expiring)
+				if err != nil {
+					var notFound *service.KeyNotFoundError
+					if !errors.As(err, &notFound) {
+						t.Fatalf("Get(%q) after its lease's expiry = %v, want *service.KeyNotFoundError", expiring, err)
+					}
 					break
 				}
 				if time.Now().After(deadline) {
