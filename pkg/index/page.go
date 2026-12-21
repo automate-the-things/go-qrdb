@@ -86,11 +86,16 @@ func (e *InvalidPagePositionError) Error() string {
 // page. It is a refusal, never a fallback to a full scan.
 type PageUnsupportedError struct {
 	IndexName string
+	// Reason says why, when known.
+	Reason string
 }
 
 // Error implements error.
 func (e *PageUnsupportedError) Error() string {
-	return fmt.Sprintf("index %q cannot be read one page at a time", e.IndexName)
+	if e.Reason == "" {
+		return fmt.Sprintf("index %q cannot be read one page at a time", e.IndexName)
+	}
+	return fmt.Sprintf("index %q cannot be read one page at a time: %s", e.IndexName, e.Reason)
 }
 
 // ValidatePageLimit returns *PageLimitError unless 1 <= limit <= MaxPageLimit.
@@ -121,6 +126,12 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 	if err := ValidatePageLimit(limit); err != nil {
 		return nil, err
 	}
+	// A reader that loads or enumerates its range before the first step
+	// would read every matching entry, however small the limit: refuse it.
+	if !storage.IteratesBounded(reader) {
+		return nil, &PageUnsupportedError{IndexName: idx.config.Name, Reason: "its storage cannot read a bounded range"}
+	}
+
 	prefix := idx.buildIndexPrefix()
 
 	lowerBound := prefix

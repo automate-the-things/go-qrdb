@@ -140,6 +140,11 @@ func (s *pebbleSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iter
 	return newSnapshotIterator(s.snap, opts, s.store)
 }
 
+
+// IteratesBounded implements storage.BoundedReader: its iterators step
+// through the key space lazily.
+func (s *pebbleSnapshot) IteratesBounded() bool { return true }
+
 // Close releases resources held by the snapshot. Calling Close on an
 // already-closed snapshot is a no-op, and so is closing one whose store has
 // already been closed: the DB that owned the snapshot is gone, so there is

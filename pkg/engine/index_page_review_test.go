@@ -1,0 +1,100 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+)
+
+// TestIndexPage_RefusesUnboundedStorage: a backend whose iterators load their
+// range before the first step (the file backend) is refused with
+// *index.PageUnsupportedError before an iterator is opened, on both engines
+// (#2629).
+func TestIndexPage_RefusesUnboundedStorage(t *testing.T) {
+	kvStg, err := file.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("file.New: %v", err)
+	}
+	t.Cleanup(func() { _ = kvStg.Close() })
+	if storage.IteratesBounded(kvStg) {
+		t.Fatal("the file backend reports bounded iterators")
+	}
+	mvccStg, err := file.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("file.New: %v", err)
+	}
+	t.Cleanup(func() { _ = mvccStg.Close() })
+	mvccEng, err := NewMVCCEngine(mvccStg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = mvccEng.Close(context.Background()) })
+
+	cases := map[string]valueTypeEngineCase{
+		"KVEngine": {eng: NewKVEngine(kvStg), put: kvPutEntry},
+		"MVCCEngine": {eng: mvccEng, put: func(idx uint64, key, value string) sm.Entry {
+			return mvccPutEntry(idx, []byte(key), []byte(value), 0)
+		}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{})
+			if err := c.eng.Update(context.Background(), []sm.Entry{c.put(2, "doc-1", `{"n":"a"}`)}, make([]sm.Result, 1)); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			_, err := c.eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", Limit: 10})
+			var ue *index.PageUnsupportedError
+			if !errors.As(err, &ue) {
+				t.Fatalf("err = %v, want *index.PageUnsupportedError", err)
+			}
+		})
+	}
+}
+
+// TestIteratesBounded_Backends: the lazy backends and a batch over one report
+// bounded iterators; a reader without the capability does not (#2629).
+func TestIteratesBounded_Backends(t *testing.T) {
+	mem := memory.NewStorage()
+	t.Cleanup(func() { _ = mem.Close() })
+	if !storage.IteratesBounded(mem) {
+		t.Error("memory storage: not bounded")
+	}
+	b := mem.Batch()
+	t.Cleanup(func() { _ = b.Close() })
+	if !storage.IteratesBounded(b) {
+		t.Error("memory batch: not bounded")
+	}
+	snap, err := mem.Snapshot()
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	t.Cleanup(func() { _ = snap.Close() })
+	if !storage.IteratesBounded(snap) {
+		t.Error("memory snapshot: not bounded")
+	}
+	if storage.IteratesBounded(struct{ storage.Reader }{mem}) {
+		t.Error("a reader without the capability reports bounded")
+	}
+}

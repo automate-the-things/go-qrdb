@@ -68,6 +68,11 @@ func (s *memorySnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iter
 	return newIterator(snapshot, opts)
 }
 
+
+// IteratesBounded implements storage.BoundedReader: its iterators step
+// through the key space lazily.
+func (s *memorySnapshot) IteratesBounded() bool { return true }
+
 // Close releases resources held by the snapshot. Calling Close on an
 // already-closed snapshot is a no-op.
 func (s *memorySnapshot) Close() error {
