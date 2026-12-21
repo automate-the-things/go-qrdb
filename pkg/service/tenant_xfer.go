@@ -266,6 +266,36 @@ func WithTenantImportOnboarding(onboarding func() TenantOnboardingServicer) Tena
 	}
 }
 
+// tenantKeyWrapKeyring is a DEK provider that names the key-wrap registry
+// its versions' keys are wrapped through: the software dek.Keyring.
+type tenantKeyWrapKeyring interface {
+	Status(ctx context.Context, tenantID string) (*dek.Status, error)
+	KeyWrapRegistry() keywrap.Registry
+}
+
+// WithTenantDEKKeyring binds the store to the node's tenant DEK keyring, so
+// a strict tenant's export is sealed under the tenant's own key-encryption
+// key (tenantKeyringKEK). The keyring is read on the node's behalf, not the
+// caller's: the export's own authorization has already admitted the
+// operator. A DEK service over a provider that names no key-wrap registry
+// (a composer's device) leaves the store unbound, and a strict tenant's
+// export is refused (TenantExportStrictKeyError).
+func WithTenantDEKKeyring(svc DEKServicer) TenantTransferStoreOption {
+	return func(s *TenantTransferStore) {
+		d, ok := svc.(*DEKService)
+		if !ok || d == nil {
+			return
+		}
+		keyring, ok := d.provider.(tenantKeyWrapKeyring)
+		if !ok {
+			return
+		}
+		if registry := keyring.KeyWrapRegistry(); registry != nil {
+			s.kek = tenantKeyringKEK(keyring.Status, registry)
+		}
+	}
+}
+
 // NewTenantTransferStore returns the store over dbs and tenants.
 func NewTenantTransferStore(dbs TenantTransferDatabases, tenants TenantTransferTenants, opts ...TenantTransferStoreOption) *TenantTransferStore {
 	s := &TenantTransferStore{dbs: dbs, tenants: tenants}

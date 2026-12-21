@@ -102,6 +102,28 @@ func mustEncrypt(t *testing.T, k *Keyring, tenantID string, pt, aad []byte) *Sea
 	return s
 }
 
+// TestKeyWrapRegistryNamesTheRegistryTheKeyringWrapsThrough: a supplied
+// registry is the one returned; with none, the default registry resolves
+// the built-in "software" provider.
+func TestKeyWrapRegistryNamesTheRegistryTheKeyringWrapsThrough(t *testing.T) {
+	registry := testKeyWrapRegistry()
+	k, err := NewKeyring(newTenantStores(), WithKeyWrapRegistry(registry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.KeyWrapRegistry() != registry {
+		t.Fatal("KeyWrapRegistry did not return the supplied registry")
+	}
+	def, err := NewKeyring(newTenantStores(), WithKeyDir(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = def.Close() })
+	if _, err := keywrap.Lookup(def.KeyWrapRegistry(), keywrap.SoftwareProviderID); err != nil {
+		t.Fatalf("default registry does not resolve %q: %v", keywrap.SoftwareProviderID, err)
+	}
+}
+
 func TestNewKeyringRefusesANilResolver(t *testing.T) {
 	if _, err := NewKeyring(nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("err = %v, want ErrInvalidInput", err)
