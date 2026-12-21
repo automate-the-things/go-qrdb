@@ -3038,7 +3038,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		// name for writes alone (boundIndex.early), so a later text create of
 		// the name reads what it read on the merge base, whichever entries
 		// Raft grouped into this Update.
-		s.bindIndex(name, early || !(ordered || rebound))
+		s.bindIndex(name, early || (!ordered && !rebound))
 		view := admittedIndex(bound, adm, batch)
 		if err := view.Clear(); err != nil {
 			_ = idx.Close()
