@@ -3298,7 +3298,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// state, and a fresh build would delete them before its update
 	// publishes, so a failed commit would leave the replica without them.
 	held := false
-	if batch != nil && !(ordered || rebound || early || exists) {
+	if batch != nil && !ordered && !rebound && !early && !exists {
 		var err error
 		if held, err = committedRangeHeld(s.db, adm, name); err != nil {
 			_ = idx.Close()
