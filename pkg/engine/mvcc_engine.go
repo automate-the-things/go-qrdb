@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -1076,14 +1077,19 @@ type clearedIndex struct {
 // range (clearedByDrop). The caller holds e.indexMu.
 func (e *MVCCEngine) markClearedByDrop(name string) {
 	for other := range namesExcept(e.indexes, name) {
-		if !indexNamesOverlap(name, other) {
-			continue
+		if indexNamesOverlap(name, other) {
+			e.markClearedIndex(other, name)
 		}
-		if e.clearedByDrop == nil {
-			e.clearedByDrop = make(map[string]clearedIndex)
-		}
-		e.clearedByDrop[other] = clearedIndex{idx: e.indexes[other], dropped: name}
 	}
+}
+
+// markClearedIndex records that the drop of dropped cleared entries the
+// live index name holds (clearedByDrop). The caller holds e.indexMu.
+func (e *MVCCEngine) markClearedIndex(name, dropped string) {
+	if e.clearedByDrop == nil {
+		e.clearedByDrop = make(map[string]clearedIndex)
+	}
+	e.clearedByDrop[name] = clearedIndex{idx: e.indexes[name], dropped: dropped}
 }
 
 // readerIndex returns the named index as a readerBoundIndex.
@@ -3936,7 +3942,7 @@ func (e *MVCCEngine) readerIndexSet() map[string]index.Index {
 // If the index does not exist the operation is a no-op; Raft state machine
 // handlers must be idempotent so that cleanup proposals (e.g. deferred test
 // teardown) do not return a fatal Apply error that would stall consensus.
-func (e *MVCCEngine) handleIndexDrop(_ *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+func (e *MVCCEngine) handleIndexDrop(store *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
 	name, dropOpts, err := protocol.DecodeIndexDropOpts(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -3955,9 +3961,68 @@ func (e *MVCCEngine) handleIndexDrop(_ *mvcc.Store, _ *lease.Lessor, batch stora
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil, nil
 	}
 	// The clear below removes the whole key range of name, so every live
-	// index sharing it loses the entries it holds there: its pages are
-	// refused until it is rebuilt.
-	e.markClearedByDrop(name)
+	// index sharing it loses the entries it holds there. A drop that clears
+	// in the batch restages those indexes in it from the records, so the
+	// store never holds one of them in part; any other drop marks them, and
+	// their pages are refused until they are rebuilt.
+	bIdx, clearable := idx.(batchClearableIndex)
+	inBatch := clearable && dropOpts.Catalog
+	type survivor struct {
+		name  string
+		field string
+		scope []byte
+		idx   interface {
+			PutBatch(storage.Batch, []byte, []byte) error
+		}
+	}
+	var survivors []survivor
+	if inBatch {
+		for _, other := range slices.Sorted(namesExcept(e.indexes, name)) {
+			if !indexNamesOverlap(name, other) {
+				continue
+			}
+			putter, ok := e.indexes[other].(interface {
+				PutBatch(storage.Batch, []byte, []byte) error
+			})
+			if !ok {
+				e.markClearedIndex(other, name)
+				continue
+			}
+			survivors = append(survivors, survivor{name: other, field: e.indexFields[other], scope: e.indexScopes[other], idx: putter})
+		}
+	} else {
+		e.markClearedByDrop(name)
+	}
+	e.indexMu.Unlock()
+
+	// The entries are removed in the batch that deletes the catalog record,
+	// so a batch that fails to commit keeps the definition and every entry.
+	// That is only for a drop proposed under the index-catalog feature
+	// (dropOpts.Catalog): before it, every member clears the committed
+	// entries only, as a member that predates the feature does, so a put
+	// and a drop in one batch leave every member the same keys.
+	//
+	// The restage of each surviving index reads the records through the
+	// batch and returns a scan or insert failure, so the drop fails and the
+	// batch does not commit rather than committing a survivor in part. The
+	// index stays published until the restage is staged.
+	if inBatch {
+		if err := bIdx.ClearBatch(batch); err != nil {
+			return sm.Result{}, nil, err
+		}
+		for _, s := range survivors {
+			start, end := backfillRange(s.scope)
+			scan := func() ([]*service.KeyValue, error) {
+				kvs, _, _, err := store.RangeInBatch(batch, start, end)
+				return kvs, err
+			}
+			if err := backfillIndexInBatchStrict(batch, scan, s.idx, s.field, s.scope); err != nil {
+				return sm.Result{}, nil, fmt.Errorf("engine: index %q drop restaging index %q, which shares its key range: %w", name, s.name, err)
+			}
+		}
+	}
+
+	e.indexMu.Lock()
 	// The catalog record goes in the same batch as the drop, so a reopened
 	// engine does not restore an index the store dropped.
 	if err := batch.Delete(index.CatalogKey(name)); err != nil {
@@ -3967,23 +4032,12 @@ func (e *MVCCEngine) handleIndexDrop(_ *mvcc.Store, _ *lease.Lessor, batch stora
 	// Readers keep the index until the batch dropping it commits; it is
 	// closed then (publishReaderIndexes).
 	e.unpublishIndex(name, idx)
+	if !inBatch {
+		e.withdrawReaderIndex(name)
+	}
 	e.indexMu.Unlock()
 
-	// The entries are removed in the batch that deletes the catalog record,
-	// so a batch that fails to commit keeps the definition and every entry.
-	// That is only for a drop proposed under the index-catalog feature
-	// (dropOpts.Catalog): before it, every member clears the committed
-	// entries only, as a member that predates the feature does, so a put
-	// and a drop in one batch leave every member the same keys.
-	if bIdx, ok := idx.(batchClearableIndex); ok && dropOpts.Catalog {
-		if err := bIdx.ClearBatch(batch); err != nil {
-			_ = idx.Close()
-			return sm.Result{}, nil, err
-		}
-	} else {
-		e.indexMu.Lock()
-		e.withdrawReaderIndex(name)
-		e.indexMu.Unlock()
+	if !inBatch {
 		if err := idx.Clear(); err != nil {
 			return sm.Result{}, nil, err
 		}
