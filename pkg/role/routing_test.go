@@ -504,8 +504,24 @@ func TestRoutingRoleService_SystemCallerMayNotTargetTenant(t *testing.T) {
 // role lands in the system tenant and is listed there. Naming any other
 // tenant, "default" included, is refused before a store is touched.
 func TestRoutingRoleService_SystemCallerOwnTenantRoundTrip(t *testing.T) {
+	// An auth-off REST request reaches routing with no tenant bound, and
+	// tenant.FromContext resolves it to the system tenant. The unbound case
+	// is that auth-off path; the bound case is a system caller with a binding.
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"unbound", context.Background()},
+		{"bound-system", tenant.WithTenantID(context.Background(), tenantid.System)},
+	} {
+		t.Run(tc.name, func(t *testing.T) { systemCallerRoleRoundTrip(t, tc.ctx) })
+	}
+}
+
+// systemCallerRoleRoundTrip creates, reads and lists roles as the system caller sctx: an omitted or
+// `system` tenant lands in the system tenant, and `default` is refused.
+func systemCallerRoleRoundTrip(t *testing.T, sctx context.Context) {
 	svc, storeA, storeB := crossTenantSetup(t)
-	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
 	var denied *tenant.CrossTenantDeniedError
 	if _, err := svc.CreateRole(sctx, &CreateRoleRequest{Name: "nodefault", TenantID: "default"}); !errors.As(err, &denied) {

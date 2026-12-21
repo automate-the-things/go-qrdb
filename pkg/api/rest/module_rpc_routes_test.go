@@ -91,11 +91,13 @@ func rpcRouteTestService(t *testing.T) protoreflect.ServiceDescriptor {
 }
 
 // grpcOnlyModule registers restderive.v1.Echo through RegisterGRPC alone:
-// it has no REST code. Every method echoes the request id.
+// it has no REST code. Every method echoes the request id. Bare, which has
+// no permission option, is registered only when bare is set.
 type grpcOnlyModule struct {
 	apimodule.BaseModule
 	svc  protoreflect.ServiceDescriptor
 	hits *atomic.Int32
+	bare bool
 }
 
 func (grpcOnlyModule) Name() string { return "grpc-only" }
@@ -104,6 +106,9 @@ func (m grpcOnlyModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	desc := &grpc.ServiceDesc{ServiceName: string(m.svc.FullName()), HandlerType: (*any)(nil)}
 	for i := 0; i < m.svc.Methods().Len(); i++ {
 		md := m.svc.Methods().Get(i)
+		if md.Name() == "Bare" && !m.bare {
+			continue
+		}
 		desc.Methods = append(desc.Methods, grpc.MethodDesc{
 			MethodName: string(md.Name()),
 			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
@@ -153,18 +158,63 @@ func TestModuleRPCRoutes_GRPCOnlyModuleIsReachableOverRESTAndDeniedWithoutPermis
 	if rec.Code != http.StatusBadRequest || hits.Load() != 1 {
 		t.Fatalf("malformed query = %d (calls %d), want 400 and no call", rec.Code, hits.Load())
 	}
-	// A method with no permission option and no public declaration gets no
-	// route: it is in neither the serving router nor the permission registry,
-	// so a request for it is not found rather than denied.
-	if srv.router.Match(chi.NewRouteContext(), http.MethodPost, "/restderive.v1.Echo/Bare") {
-		t.Fatal("POST /restderive.v1.Echo/Bare is in the serving router; want no route")
+	// A method with no permission option and no public declaration fails
+	// construction: REST cannot authorize it, and a server that started
+	// without it would answer its callers 404.
+	bare := grpcOnlyModule{svc: rpcRouteTestService(t), hits: &atomic.Int32{}, bare: true}
+	recovered := func() (got any) {
+		defer func() { got = recover() }()
+		NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+			WithServiceModules([]apimodule.ServiceModule{bare}))
+		return nil
+	}()
+	err, _ := recovered.(error)
+	var derr *ModuleMethodDescriptorError
+	if !errors.As(err, &derr) {
+		t.Fatalf("construction with Bare panicked with %#v, want *ModuleMethodDescriptorError", recovered)
 	}
-	if _, _, ok := srv.routePerms.Lookup(http.MethodPost, "/restderive.v1.Echo/Bare"); ok {
-		t.Fatal("POST /restderive.v1.Echo/Bare is in the permission registry; want no route")
+	if derr.Module != "grpc-only" || derr.FullMethod != "/restderive.v1.Echo/Bare" {
+		t.Fatalf("refusal = %+v, want module grpc-only method /restderive.v1.Echo/Bare", derr)
 	}
-	rec = serve(http.MethodPost, "/restderive.v1.Echo/Bare", `{}`)
-	if rec.Code != http.StatusNotFound || hits.Load() != 1 {
-		t.Fatalf("POST /restderive.v1.Echo/Bare = %d (calls %d), want 404 and no call", rec.Code, hits.Load())
+}
+
+// overrideEchoModule is grpcOnlyModule with one REST route of its own: GET
+// /v1/echo/{key}, Get's annotated route under another variable name.
+type overrideEchoModule struct{ grpcOnlyModule }
+
+func (m overrideEchoModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
+	r.Handle(http.MethodGet, "/v1/echo/{key}", permission.KVGet, func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write([]byte("own " + chi.URLParam(req, "key")))
+	})
+}
+
+// A module's own route takes precedence over the derived binding on its
+// HTTP method and pattern, and over no other: its unrelated RPC keeps its
+// derived route.
+func TestModuleRPCRoutes_OwnRouteOverridesOnlyItsBinding(t *testing.T) {
+	hits := &atomic.Int32{}
+	mod := overrideEchoModule{grpcOnlyModule{svc: rpcRouteTestService(t), hits: hits}}
+	authz := &permAuthorizer{granted: map[string]bool{
+		permission.Resource(permission.KVGet) + ":" + permission.Action(permission.KVGet):           true,
+		permission.Resource(permission.AdminDrain) + ":" + permission.Action(permission.AdminDrain): true,
+	}}
+	srv := authedServer(t, authz, WithServiceModules([]apimodule.ServiceModule{mod}))
+	serve := func(method, target, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.server.Handler.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(body)))
+		return rec
+	}
+	if rec := serve(http.MethodGet, "/v1/echo/x", ""); rec.Code != http.StatusOK || rec.Body.String() != "own x" || hits.Load() != 0 {
+		t.Fatalf("GET /v1/echo/x = %d %q (calls %d), want the module's own 200 \"own x\"", rec.Code, rec.Body.String(), hits.Load())
+	}
+	rec := serve(http.MethodPost, "/restderive.v1.Echo/Put", `{"id":"p"}`)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"id":"p"}` || hits.Load() != 1 {
+		t.Fatalf("POST /restderive.v1.Echo/Put = %d %s (calls %d), want the derived 200 {\"id\":\"p\"}", rec.Code, rec.Body.String(), hits.Load())
+	}
+	for _, d := range srv.derivedRoutes {
+		if d.binding.FullMethod == "/restderive.v1.Echo/Get" {
+			t.Fatalf("Get's binding %s %s was derived beside the module's own route", d.binding.HTTPMethod, d.binding.Pattern)
+		}
 	}
 }
 
@@ -176,7 +226,7 @@ func (publicEchoModule) PublicGRPCMethods() []string { return []string{"/restder
 
 func TestModuleRPCRoutes_DeclaredPublicMethodServesAnonymouslyBesideAProtectedOne(t *testing.T) {
 	hits := &atomic.Int32{}
-	srv := optionalModuleServer(t, publicEchoModule{grpcOnlyModule{svc: rpcRouteTestService(t), hits: hits}})
+	srv := optionalModuleServer(t, publicEchoModule{grpcOnlyModule{svc: rpcRouteTestService(t), hits: hits, bare: true}})
 	if _, kind, ok := srv.routePerms.Lookup(http.MethodPost, "/restderive.v1.Echo/Bare"); !ok || kind != authmw.RESTRoutePublic {
 		t.Fatalf("POST /restderive.v1.Echo/Bare registry kind %v (found %v), want public", kind, ok)
 	}
@@ -277,7 +327,7 @@ func TestModuleRPCHandler_StatusErrorsMapThroughRESTConventions(t *testing.T) {
 	}
 
 	st, err := status.New(codes.ResourceExhausted, "slow down").WithDetails(
-		&errdetails.ErrorInfo{Reason: "QUOTA", Metadata: map[string]string{"bucket": "b1"}},
+		&errdetails.ErrorInfo{Domain: "example.com", Reason: "QUOTA", Metadata: map[string]string{"bucket": "b1"}},
 		&errdetails.RetryInfo{RetryDelay: durationpb.New(7 * time.Second)},
 	)
 	if err != nil {
@@ -291,7 +341,7 @@ func TestModuleRPCHandler_StatusErrorsMapThroughRESTConventions(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode body %s: %v", rec.Body.String(), err)
 	}
-	if body.Error != "slow down" || body.Code != "QUOTA" || body.Metadata["bucket"] != "b1" {
-		t.Fatalf("body = %+v, want the status message, reason and metadata", body)
+	if body.Error != "slow down" || body.Code != "QUOTA" || body.Metadata["bucket"] != "b1" || body.Domain != "example.com" {
+		t.Fatalf("body = %+v, want the status message, reason, metadata and domain", body)
 	}
 }

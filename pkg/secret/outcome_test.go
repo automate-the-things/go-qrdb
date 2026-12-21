@@ -1,0 +1,186 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package secret_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secret"
+)
+
+// brokenScheme is claimed by brokenResolver, whose backend is always down.
+const brokenScheme = "broken://"
+
+// errBrokenBackend is the error brokenResolver returns for every reference.
+var errBrokenBackend = errors.New("broken backend unavailable")
+
+// brokenResolver claims only "broken://" references and fails every one.
+type brokenResolver struct{}
+
+func (brokenResolver) Scheme() string { return "broken" }
+
+func (brokenResolver) CanResolve(raw string) bool { return strings.HasPrefix(raw, brokenScheme) }
+
+func (brokenResolver) Resolve(context.Context, string) (*secret.SecretValue, error) {
+	return nil, errBrokenBackend
+}
+
+type outcomeConfig struct {
+	Good   *secret.SecretValue
+	Bad    *secret.SecretValue
+	Legacy string
+	Host   string
+}
+
+func TestProcess_Outcomes_ResolvedFailedSkipped(t *testing.T) {
+	reg := secret.NewResolverRegistry()
+	reg.Register(&vaultResolver{})
+	reg.Register(brokenResolver{})
+
+	cfg := &outcomeConfig{
+		Good:   &secret.SecretValue{Raw: vaultScheme + "good"},
+		Bad:    &secret.SecretValue{Raw: brokenScheme + "bad"},
+		Legacy: vaultScheme + "legacy",
+		Host:   "db.example.com",
+	}
+
+	result, err := secret.NewConfigProcessor(reg, secret.WithNoPlaintextStrings()).
+		Process(context.Background(), cfg)
+	if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+		t.Fatalf("err = %v, want ErrUnresolvedSecretURI (a protected target failed)", err)
+	}
+	if result == nil {
+		t.Fatal("result is nil")
+	}
+
+	want := []struct {
+		path  string
+		state secret.ReferenceState
+	}{
+		{"Good", secret.ReferenceResolved},
+		{"Bad", secret.ReferenceFailed},
+		{"Legacy", secret.ReferenceSkipped},
+	}
+	if len(result.Outcomes) != len(want) {
+		t.Fatalf("Outcomes = %+v, want %d entries", result.Outcomes, len(want))
+	}
+	for i, w := range want {
+		got := result.Outcomes[i]
+		if got.Path != w.path || got.State != w.state {
+			t.Errorf("Outcomes[%d] = {%q %v}, want {%q %v}", i, got.Path, got.State, w.path, w.state)
+		}
+		if got.Resolved() != (w.state == secret.ReferenceResolved) {
+			t.Errorf("Outcomes[%d].Resolved() = %v for state %v", i, got.Resolved(), got.State)
+		}
+		if w.state != secret.ReferenceFailed && got.Err != nil {
+			t.Errorf("Outcomes[%d].Err = %v, want nil for state %v", i, got.Err, got.State)
+		}
+	}
+
+	// The failing outcome carries its own field's error.
+	if bad := result.Outcomes[1]; !errors.Is(bad.Err, errBrokenBackend) {
+		t.Errorf("failing outcome Err = %v, want %v", bad.Err, errBrokenBackend)
+	}
+
+	// The existing fields keep their meaning.
+	if result.Resolved != 1 {
+		t.Errorf("Resolved = %d, want 1", result.Resolved)
+	}
+	if fmt.Sprint(result.Unresolved) != "[Bad Legacy]" {
+		t.Errorf("Unresolved = %v, want [Bad Legacy]", result.Unresolved)
+	}
+	if fmt.Sprint(result.ProtectedUnresolved) != "[Bad]" {
+		t.Errorf("ProtectedUnresolved = %v, want [Bad]", result.ProtectedUnresolved)
+	}
+	if fmt.Sprint(result.PlaintextSkipped) != "[Legacy]" {
+		t.Errorf("PlaintextSkipped = %v, want [Legacy]", result.PlaintextSkipped)
+	}
+	if len(result.Errors) != 1 || !errors.Is(result.Errors[0], errBrokenBackend) {
+		t.Errorf("Errors = %v, want exactly the broken backend error", result.Errors)
+	}
+
+	// The resolved target really resolved, and no outcome contains it.
+	if got := plaintextOf(t, cfg.Good); got != vaultPlaintext {
+		t.Fatalf("Good resolved to %q, want %q", got, vaultPlaintext)
+	}
+	for i, o := range result.Outcomes {
+		rendered := fmt.Sprintf("%+v %#v", o, o)
+		if o.Err != nil {
+			rendered += " " + o.Err.Error()
+		}
+		if strings.Contains(rendered, vaultPlaintext) {
+			t.Errorf("Outcomes[%d] contains the resolved secret: %s", i, rendered)
+		}
+	}
+}
+
+func TestProcess_Outcomes_PlainStringsAndMaps(t *testing.T) {
+	reg := secret.NewResolverRegistry()
+	reg.Register(&vaultResolver{})
+	reg.Register(brokenResolver{})
+
+	cfg := &mixedConfig{
+		Legacy: vaultScheme + "legacy",
+		Extra:  map[string]string{"api": brokenScheme + "api"},
+	}
+
+	result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(result.Outcomes) != 2 {
+		t.Fatalf("Outcomes = %+v, want 2 entries", result.Outcomes)
+	}
+	if o := result.Outcomes[0]; o.Path != "Legacy" || o.State != secret.ReferenceResolved || o.Err != nil {
+		t.Errorf("Outcomes[0] = %+v, want Legacy resolved", o)
+	}
+	if o := result.Outcomes[1]; o.Path != "Extra[api]" || o.State != secret.ReferenceFailed || !errors.Is(o.Err, errBrokenBackend) {
+		t.Errorf("Outcomes[1] = %+v, want Extra[api] failed with %v", o, errBrokenBackend)
+	}
+	for i, o := range result.Outcomes {
+		if strings.Contains(fmt.Sprintf("%+v", o), vaultPlaintext) {
+			t.Errorf("Outcomes[%d] contains the resolved secret", i)
+		}
+	}
+}
+
+func TestProcess_Outcomes_EmptyWhenNoReferences(t *testing.T) {
+	cfg := &outcomeConfig{Host: "db.example.com"}
+	result, err := secret.NewConfigProcessor(newVaultRegistry()).Process(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if result.Outcomes == nil || len(result.Outcomes) != 0 {
+		t.Errorf("Outcomes = %#v, want an empty non-nil slice", result.Outcomes)
+	}
+}
+
+func TestReferenceState_String(t *testing.T) {
+	cases := map[secret.ReferenceState]string{
+		secret.ReferenceResolved: "resolved",
+		secret.ReferenceFailed:   "failed",
+		secret.ReferenceSkipped:  "skipped",
+		secret.ReferenceState(0): "ReferenceState(0)",
+	}
+	for state, want := range cases {
+		if got := state.String(); got != want {
+			t.Errorf("ReferenceState(%d).String() = %q, want %q", int(state), got, want)
+		}
+	}
+}
