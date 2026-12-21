@@ -18,11 +18,13 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
@@ -160,18 +162,71 @@ func TestPage_PositionNeverNamesHiddenEntry(t *testing.T) {
 		t.Fatalf("page = %+v position=%q more=%v, want empty, no position, no more", page.Entries, page.Position, page.More)
 	}
 
-	// A hidden entry fills the limit and more follow: refused, never a
-	// position naming s1. A larger limit passes it.
+	// A hidden entry fills the limit and more follow: an empty page whose
+	// position lies past s1 without naming it, and the next page returns t1.
 	putAll(t, only, "t1", "v")
-	if _, err := only.Page(nil, nil, nil, 1, hide); !errors.As(err, new(*PageHiddenEntriesError)) {
-		t.Fatalf("err = %v, want *PageHiddenEntriesError", err)
-	}
-	page, err = only.Page(nil, nil, nil, 2, hide)
+	page, err = only.Page(nil, nil, nil, 1, hide)
 	if err != nil {
 		t.Fatalf("page: %v", err)
 	}
-	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "t1" {
-		t.Fatalf("page = %+v, want t1", page.Entries)
+	if len(page.Entries) != 0 || !page.More || page.Position == nil {
+		t.Fatalf("page = %+v position=%q more=%v, want empty, a position and more", page.Entries, page.Position, page.More)
+	}
+	if _, _, ok := only.decodePosition(page.Position); ok || bytes.Contains(page.Position, []byte("s1")) {
+		t.Fatalf("position %q names the hidden entry s1", page.Position)
+	}
+	page, err = only.Page(nil, nil, page.Position, 1, hide)
+	if err != nil {
+		t.Fatalf("next page: %v", err)
+	}
+	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "t1" || page.More {
+		t.Fatalf("next page = %+v more=%v, want t1 alone and no more", page.Entries, page.More)
+	}
+}
+
+// TestPage_WalksPastHiddenRuns: a run of hidden entries longer than the limit,
+// at the start, between and after visible entries, never stops a walk: every
+// page progresses, the walk returns each visible entry once, and no position
+// names a hidden entry.
+func TestPage_WalksPastHiddenRuns(t *testing.T) {
+	hide := func(key []byte) bool { return len(key) > 0 && key[0] == 's' }
+	idx := newTestStoragePebbleIndex(t, pagedTextConfig("runs"))
+	for i := 0; i < 7; i++ {
+		putAll(t, idx, fmt.Sprintf("s%02d", i), "a", fmt.Sprintf("s%02d", i), "c", fmt.Sprintf("s%02d", i), "e")
+	}
+	putAll(t, idx, "k1", "b", "k2", "d")
+
+	for limit := 1; limit <= 4; limit++ {
+		var got []string
+		var after []byte
+		for pages := 0; ; pages++ {
+			if pages > 30 {
+				t.Fatalf("limit %d: walk did not end", limit)
+			}
+			page, err := idx.Page(nil, nil, after, limit, hide)
+			if err != nil {
+				t.Fatalf("limit %d: page: %v", limit, err)
+			}
+			if len(page.Entries) > limit {
+				t.Fatalf("limit %d: page holds %d entries", limit, len(page.Entries))
+			}
+			for _, e := range page.Entries {
+				got = append(got, e.Value+"/"+string(e.Key))
+			}
+			if _, key, ok := idx.decodePosition(page.Position); ok && hide(key) {
+				t.Fatalf("limit %d: position names hidden entry %q", limit, key)
+			}
+			if !page.More {
+				break
+			}
+			if page.Position == nil || bytes.Equal(page.Position, after) {
+				t.Fatalf("limit %d: page with more did not progress (position %q)", limit, page.Position)
+			}
+			after = page.Position
+		}
+		if want := []string{"b/k1", "d/k2"}; fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("limit %d: walk = %v, want %v", limit, got, want)
+		}
 	}
 }
 
@@ -297,7 +352,6 @@ func TestPage_ErrorMessages(t *testing.T) {
 		{&InvalidPagePositionError{IndexName: "ix"}, []string{`"ix"`, "not a position of this index"}},
 		{&PageUnsupportedError{IndexName: "ix"}, []string{`"ix"`, "one page at a time"}},
 		{&PageUnsupportedError{IndexName: "ix", Reason: "why"}, []string{`"ix"`, "one page at a time: why"}},
-		{&PageHiddenEntriesError{IndexName: "ix", Limit: 3}, []string{`"ix"`, "next 3 entries"}},
 	} {
 		msg := c.err.Error()
 		for _, w := range c.want {
@@ -341,7 +395,8 @@ func TestPage_RefusesMalformedPosition(t *testing.T) {
 	good := idx.encodePosition(termV, []byte("k1"))
 
 	otherVersion := append([]byte(nil), good...)
-	otherVersion[0] = pagePositionVersion + 1
+	otherVersion[0] = pageSeekPositionVersion + 1
+	emptySeek := idx.appendPositionHeader(nil, pageSeekPositionVersion)
 
 	head := []byte{pagePositionVersion}
 	head = binary.AppendUvarint(head, uint64(len("pos")))
@@ -365,6 +420,7 @@ func TestPage_RefusesMalformedPosition(t *testing.T) {
 		"term length too long": termTooLong,
 		"no term length":       noTermLength,
 		"no encoding version":  append([]byte(nil), head...),
+		"seek with no point":   emptySeek,
 	} {
 		if _, err := idx.Page(nil, nil, pos, 1, nil); !errors.As(err, new(*InvalidPagePositionError)) {
 			t.Errorf("%s: err = %v, want *InvalidPagePositionError", name, err)
@@ -376,6 +432,15 @@ func TestPage_RefusesMalformedPosition(t *testing.T) {
 	}
 	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "k2" {
 		t.Fatalf("after k1 = %+v, want k2", page.Entries)
+	}
+	// A seek position between k1 and k2 continues at k2.
+	seek := idx.encodeSeekPosition(idx.buildKey(termV, []byte("k1")), idx.buildKey(termV, []byte("k2")))
+	page, err = idx.Page(nil, nil, seek, 1, nil)
+	if err != nil {
+		t.Fatalf("seek position: %v", err)
+	}
+	if len(page.Entries) != 1 || string(page.Entries[0].Key) != "k2" {
+		t.Fatalf("from the seek before k2 = %+v, want k2", page.Entries)
 	}
 }
 
@@ -612,5 +677,31 @@ func TestPageFrom_ReaderRefusals(t *testing.T) {
 	_, err = idx.PageFrom(failingReader{idx.storage}, nil, nil, nil, 5, nil)
 	if err == nil || !strings.Contains(err.Error(), "disk read failed") || !strings.Contains(err.Error(), `"reader"`) {
 		t.Fatalf("iterator error: err = %v, want it wrapped with the index name", err)
+	}
+}
+
+// TestPageFrom_ClosedMemorySnapshot: a page read from a memory snapshot that
+// is already closed fails with the closure, never an empty final page.
+func TestPageFrom_ClosedMemorySnapshot(t *testing.T) {
+	mem := memory.NewStorage()
+	t.Cleanup(func() { _ = mem.Close() })
+	idx, err := NewStoragePebbleIndex(mem, pagedTextConfig("closed"), testLogger(t))
+	if err != nil {
+		t.Fatalf("NewStoragePebbleIndex: %v", err)
+	}
+	putAll(t, idx, "k1", "v")
+	snap, err := mem.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if page, err := idx.PageFrom(snap, nil, nil, nil, 5, nil); err != nil || len(page.Entries) != 1 {
+		t.Fatalf("open snapshot: page = %+v, err = %v; want k1", page, err)
+	}
+	_ = snap.Close()
+
+	page, err := idx.PageFrom(snap, nil, nil, nil, 5, nil)
+	var ce *storage.ClosedError
+	if !errors.As(err, &ce) {
+		t.Fatalf("closed snapshot: page = %+v, err = %v; want *storage.ClosedError", page, err)
 	}
 }

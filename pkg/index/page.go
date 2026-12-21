@@ -52,10 +52,12 @@ type PageEntry struct {
 
 // Page is one page of an index. Entries are in value order, then in the
 // order the index stores the record keys of one value (see PageFrom).
-// Position is the position of the last entry the page returns, to pass as
-// After for the next page; it is nil when the page returns nothing. More
-// reports whether the page stopped at its limit with at least one further
-// entry to read in the requested range.
+// Position is where the next page continues, to pass as After: the position
+// of the last entry the page returns or, when the last entries the page read
+// are not shown to the caller and more follow, a point just past them (see
+// PageFrom). It is nil when the page returns nothing and has no point to
+// continue from. More reports whether the page stopped at its limit with at
+// least one further entry to read in the requested range.
 type Page struct {
 	Entries  []PageEntry
 	Position []byte
@@ -101,20 +103,6 @@ func (e *PageUnsupportedError) Error() string {
 	return fmt.Sprintf("index %q cannot be read one page at a time: %s", e.IndexName, e.Reason)
 }
 
-// PageHiddenEntriesError refuses a page whose limit is used up by entries the
-// caller is never shown (system keys) while more entries follow: no position
-// past them can be returned without naming a hidden entry. A larger limit
-// can pass them.
-type PageHiddenEntriesError struct {
-	IndexName string
-	Limit     int
-}
-
-// Error implements error.
-func (e *PageHiddenEntriesError) Error() string {
-	return fmt.Sprintf("index %q: the next %d entries are not shown to this caller; a page with a larger limit can pass them", e.IndexName, e.Limit)
-}
-
 // ValidatePageLimit returns *PageLimitError unless 1 <= limit <= MaxPageLimit.
 func ValidatePageLimit(limit int) error {
 	if limit < 1 || limit > MaxPageLimit {
@@ -123,8 +111,13 @@ func ValidatePageLimit(limit int) error {
 	return nil
 }
 
-// pagePositionVersion is the layout of a page position (encodePosition).
+// pagePositionVersion is the layout of a page position that names an entry
+// (encodePosition).
 const pagePositionVersion = 1
+
+// pageSeekPositionVersion is the layout of a page position that names a
+// point between two stored entries rather than an entry (encodeSeekPosition).
+const pageSeekPositionVersion = 2
 
 // positionEncoding names how idx stores its terms: numeric (1) or text (0),
 // and that kind's encoding version. A position taken under another encoding
@@ -141,46 +134,103 @@ func (idx *StoragePebbleIndex) positionEncoding() (kind byte, version uint64) {
 // stored term and the record key. Binding the name and encoding lets
 // decodePosition refuse a position taken from another index.
 func (idx *StoragePebbleIndex) encodePosition(fieldValue, entityKey []byte) []byte {
-	kind, version := idx.positionEncoding()
-	buf := make([]byte, 0, 1+2*binary.MaxVarintLen64+len(idx.config.Name)+2+len(fieldValue)+len(entityKey)+binary.MaxVarintLen64)
-	buf = append(buf, pagePositionVersion)
-	buf = binary.AppendUvarint(buf, uint64(len(idx.config.Name)))
-	buf = append(buf, idx.config.Name...)
-	buf = append(buf, kind)
-	buf = binary.AppendUvarint(buf, version)
+	buf := make([]byte, 0, 1+3*binary.MaxVarintLen64+len(idx.config.Name)+1+len(fieldValue)+len(entityKey))
+	buf = idx.appendPositionHeader(buf, pagePositionVersion)
 	buf = binary.AppendUvarint(buf, uint64(len(fieldValue)))
 	buf = append(buf, fieldValue...)
 	buf = append(buf, entityKey...)
 	return buf
 }
 
-// decodePosition reverses encodePosition. ok is false unless pos is a
-// position of this index, by name, in its current encoding.
-func (idx *StoragePebbleIndex) decodePosition(pos []byte) (fieldValue, entityKey []byte, ok bool) {
-	if len(pos) == 0 || pos[0] != pagePositionVersion {
-		return nil, nil, false
+// encodeSeekPosition returns the page position of a point just past the
+// stored entry key last and at or before the stored entry key next, both
+// keys of idx with last < next: the shortest such key, which is next cut
+// just past the first byte where it differs from last. A page that read the
+// entry last and stops before next continues there, so its next page starts
+// at next without the position naming either entry: it holds only the bytes
+// last and next share and one byte of next.
+func (idx *StoragePebbleIndex) encodeSeekPosition(last, next []byte) []byte {
+	n := 0
+	for n < len(last) && n < len(next) && last[n] == next[n] {
+		n++
 	}
-	rest := pos[1:]
+	point := next[len(idx.buildIndexPrefix()) : n+1]
+	buf := make([]byte, 0, 1+2*binary.MaxVarintLen64+len(idx.config.Name)+1+len(point))
+	buf = idx.appendPositionHeader(buf, pageSeekPositionVersion)
+	return append(buf, point...)
+}
+
+// appendPositionHeader appends the header every page position of idx starts
+// with: the layout, the index name and the index's encoding.
+func (idx *StoragePebbleIndex) appendPositionHeader(buf []byte, layout byte) []byte {
+	kind, version := idx.positionEncoding()
+	buf = append(buf, layout)
+	buf = binary.AppendUvarint(buf, uint64(len(idx.config.Name)))
+	buf = append(buf, idx.config.Name...)
+	buf = append(buf, kind)
+	return binary.AppendUvarint(buf, version)
+}
+
+// positionBody reverses appendPositionHeader: it returns the layout and the
+// rest of pos. ok is false unless pos starts with a header of this index, by
+// name, in its current encoding.
+func (idx *StoragePebbleIndex) positionBody(pos []byte) (layout byte, body []byte, ok bool) {
+	if len(pos) == 0 {
+		return 0, nil, false
+	}
+	layout, rest := pos[0], pos[1:]
 	n, w := binary.Uvarint(rest)
 	if w <= 0 || n > uint64(len(rest)-w) {
-		return nil, nil, false
+		return 0, nil, false
 	}
 	rest = rest[w:]
 	if string(rest[:n]) != idx.config.Name {
-		return nil, nil, false
+		return 0, nil, false
 	}
 	rest = rest[n:]
 	kind, version := idx.positionEncoding()
 	if len(rest) == 0 || rest[0] != kind {
-		return nil, nil, false
+		return 0, nil, false
 	}
 	rest = rest[1:]
 	v, w := binary.Uvarint(rest)
 	if w <= 0 || v != version {
+		return 0, nil, false
+	}
+	return layout, rest[w:], true
+}
+
+// positionLowerBound returns the smallest stored key a page continuing from
+// pos may read: just past the entry an entry position names, which need not
+// exist any more, or the point a seek position names. ok is false unless pos
+// is a position of this index (decodePosition, decodeSeekPosition).
+func (idx *StoragePebbleIndex) positionLowerBound(pos []byte) ([]byte, bool) {
+	if term, key, ok := idx.decodePosition(pos); ok {
+		return append(idx.buildKey(term, key), 0x00), true
+	}
+	return idx.decodeSeekPosition(pos)
+}
+
+// decodeSeekPosition reverses encodeSeekPosition: it returns the stored key
+// the position names. ok is false unless pos is a seek position of this
+// index, by name, in its current encoding, naming a key past the index's
+// prefix.
+func (idx *StoragePebbleIndex) decodeSeekPosition(pos []byte) ([]byte, bool) {
+	layout, point, ok := idx.positionBody(pos)
+	if !ok || layout != pageSeekPositionVersion || len(point) == 0 {
+		return nil, false
+	}
+	return append(idx.buildIndexPrefix(), point...), true
+}
+
+// decodePosition reverses encodePosition. ok is false unless pos is a
+// position of this index, by name, in its current encoding.
+func (idx *StoragePebbleIndex) decodePosition(pos []byte) (fieldValue, entityKey []byte, ok bool) {
+	layout, rest, ok := idx.positionBody(pos)
+	if !ok || layout != pagePositionVersion {
 		return nil, nil, false
 	}
-	rest = rest[w:]
-	n, w = binary.Uvarint(rest)
+	n, w := binary.Uvarint(rest)
 	if w <= 0 || n > uint64(len(rest)-w) {
 		return nil, nil, false
 	}
@@ -223,11 +273,13 @@ func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip fu
 // key order, at most limit of them. It reads at most limit+1 index entries.
 //
 // skip, when not nil, names record keys the caller never shows (system keys);
-// such an entry is read and counted against the limit, but the position never
-// names it: it stays at the last entry the page returns, so the next page
-// reads the hidden entries after it again. A page may therefore hold fewer
-// than limit entries while More is true; a page that reads only hidden
-// entries while more follow is refused with *PageHiddenEntriesError.
+// such an entry is read and counted against the limit, but no position names
+// it. When the last entry the page reads within its limit is hidden and more
+// follow, the position is a point just past it and at or before the next
+// entry (encodeSeekPosition), so the next page starts after every entry this
+// page read, and a walk progresses past any run of hidden entries, however
+// long, in pages of at most limit+1 reads. A page may therefore hold fewer
+// than limit entries, or none, while More is true.
 //
 // Entries with one value are stored by record key followed by its four-byte
 // big-endian length (buildKey). That is key order, except that a key K+s
@@ -243,8 +295,8 @@ func (idx *StoragePebbleIndex) Page(start, end, after []byte, limit int, skip fu
 // returns a position its own decoder refuses; an entry that is not fails the
 // page with a storage error.
 //
-// The position names its index and that index's encoding beside the entry
-// (encodePosition); an after that is not a position of this index, in its
+// The position names its index and that index's encoding beside the entry or
+// point (encodePosition, encodeSeekPosition); an after that is not a position of this index, in its
 // current encoding, with a canonical term, is refused with
 // *InvalidPagePositionError.
 func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after []byte, limit int, skip func(key []byte) bool) (*Page, error) {
@@ -285,13 +337,10 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 		upperBound = idx.buildScanBound(ne)
 	}
 	if after != nil {
-		afterValue, afterEntity, ok := idx.decodePosition(after)
+		afterKey, ok := idx.positionLowerBound(after)
 		if !ok {
 			return nil, &InvalidPagePositionError{IndexName: idx.config.Name}
 		}
-		// The smallest key strictly greater than the position's entry, which
-		// need not exist any more.
-		afterKey := append(idx.buildKey(afterValue, afterEntity), 0x00)
 		if bytes.Compare(afterKey, lowerBound) > 0 {
 			lowerBound = afterKey
 		}
@@ -310,7 +359,8 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 	defer func() { _ = iter.Close() }()
 
 	read := 0
-	hidden := false
+	// The stored key of the last entry read, while that entry is hidden.
+	var hiddenKey []byte
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
 		key := iter.Key()
 		fieldValue, entityKey, err := idx.parseKey(key)
@@ -323,25 +373,24 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 		}
 		if read == limit {
 			page.More = true
+			if hiddenKey != nil {
+				// Past the hidden entries just read, never naming one.
+				page.Position = idx.encodeSeekPosition(hiddenKey, key)
+			}
 			break
 		}
 		read++
 		if skip != nil && skip(entityKey) {
-			// Never a position: it would carry the hidden key and value.
-			hidden = true
+			hiddenKey = append(hiddenKey[:0], key...)
 			continue
 		}
+		hiddenKey = nil
 		page.Position = idx.encodePosition(fieldValue, entityKey)
 		page.Entries = append(page.Entries, PageEntry{Value: idx.entryValue(fieldValue), Key: entityKey})
 	}
 	if err := iter.Error(); err != nil {
 		idx.metrics.errors.Inc()
 		return nil, errors.Wrapf(err, errors.ErrStorage, "index.StoragePebbleIndex.PageFrom", "iterator error on index %q", idx.config.Name)
-	}
-	// A page that read only hidden entries and has more to read cannot name
-	// a position past them without exposing one: fail closed.
-	if hidden && page.More && len(page.Entries) == 0 {
-		return nil, &PageHiddenEntriesError{IndexName: idx.config.Name, Limit: limit}
 	}
 	return page, nil
 }
