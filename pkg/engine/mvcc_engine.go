@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -3955,7 +3954,7 @@ func (e *MVCCEngine) readerIndexSet() map[string]index.Index {
 // If the index does not exist the operation is a no-op; Raft state machine
 // handlers must be idempotent so that cleanup proposals (e.g. deferred test
 // teardown) do not return a fatal Apply error that would stall consensus.
-func (e *MVCCEngine) handleIndexDrop(store *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+func (e *MVCCEngine) handleIndexDrop(_ *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
 	name, dropOpts, err := protocol.DecodeIndexDropOpts(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -3974,42 +3973,14 @@ func (e *MVCCEngine) handleIndexDrop(store *mvcc.Store, _ *lease.Lessor, batch s
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil, nil
 	}
 	// The clear below removes the whole key range of name, so every live
-	// index sharing it loses the entries it holds there. A drop proposed
-	// under the index-drop-restage feature (dropOpts.Restage) that clears in
-	// the batch restages those indexes in it from the records, so the store
-	// never holds one of them in part. Any other drop writes what a member
-	// that predates the feature writes, so every member keeps the same keys:
-	// it marks those indexes, and their pages are refused until they are
-	// rebuilt.
+	// index sharing it loses the entries it holds there. The drop writes
+	// exactly what a member of the release before writes, so every member of
+	// a group keeps the same keys (#2625): it only marks those indexes, and
+	// their pages are refused until a create rebuilds them. The mark is held
+	// in memory, never written.
 	bIdx, clearable := idx.(batchClearableIndex)
 	inBatch := clearable && dropOpts.Catalog
-	restage := inBatch && dropOpts.Restage
-	type survivor struct {
-		name  string
-		field string
-		scope []byte
-		idx   interface {
-			PutBatch(storage.Batch, []byte, []byte) error
-		}
-	}
-	var survivors []survivor
-	if restage {
-		for _, other := range slices.Sorted(namesExcept(e.indexes, name)) {
-			if !indexNamesOverlap(name, other) {
-				continue
-			}
-			putter, ok := e.indexes[other].(interface {
-				PutBatch(storage.Batch, []byte, []byte) error
-			})
-			if !ok {
-				e.markClearedIndex(other, name)
-				continue
-			}
-			survivors = append(survivors, survivor{name: other, field: e.indexFields[other], scope: e.indexScopes[other], idx: putter})
-		}
-	} else {
-		e.markClearedByDrop(name)
-	}
+	e.markClearedByDrop(name)
 	e.indexMu.Unlock()
 
 	// The entries are removed in the batch that deletes the catalog record,
@@ -4018,24 +3989,9 @@ func (e *MVCCEngine) handleIndexDrop(store *mvcc.Store, _ *lease.Lessor, batch s
 	// (dropOpts.Catalog): before it, every member clears the committed
 	// entries only, as a member that predates the feature does, so a put
 	// and a drop in one batch leave every member the same keys.
-	//
-	// The restage of each surviving index reads the records through the
-	// batch and returns a scan or insert failure, so the drop fails and the
-	// batch does not commit rather than committing a survivor in part. The
-	// index stays published until the restage is staged.
 	if inBatch {
 		if err := bIdx.ClearBatch(batch); err != nil {
 			return sm.Result{}, nil, err
-		}
-		for _, s := range survivors {
-			start, end := backfillRange(s.scope)
-			scan := func() ([]*service.KeyValue, error) {
-				kvs, _, _, err := store.RangeInBatch(batch, start, end)
-				return kvs, err
-			}
-			if err := backfillIndexInBatchStrict(batch, scan, s.idx, s.field, s.scope); err != nil {
-				return sm.Result{}, nil, fmt.Errorf("engine: index %q drop restaging index %q, which shares its key range: %w", name, s.name, err)
-			}
 		}
 	}
 

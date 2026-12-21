@@ -123,34 +123,6 @@ func TestIndexDropOpts_RoundTrip(t *testing.T) {
 	}
 }
 
-// The restaging form of a drop carries its own flag bit, so a decoder that
-// predates it reads the same command as a catalog drop without restaging.
-func TestIndexDropOpts_RestageRoundTrip(t *testing.T) {
-	for _, want := range []IndexDropOptions{
-		{Restage: true},
-		{Catalog: true, Restage: true},
-		{CheckOwner: true, Owner: "own", Catalog: true, Restage: true},
-	} {
-		cmd, err := EncodeIndexDropOpts("n", want)
-		if err != nil {
-			t.Fatal(err)
-		}
-		name, got, err := DecodeIndexDropOpts(cmd[1:])
-		if err != nil || name != "n" || got != want {
-			t.Fatalf("round trip %+v: %q %+v %v", want, name, got, err)
-		}
-		without := want
-		without.Restage = false
-		plain, err := EncodeIndexDropOpts("n", without)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Equal(plain, cmd) {
-			t.Fatalf("%+v encodes the same command as %+v", want, without)
-		}
-	}
-}
-
 func TestIndexDropOpts_Malformed(t *testing.T) {
 	cmd, err := EncodeIndexDropOpts("n", IndexDropOptions{CheckOwner: true, Owner: "own"})
 	if err != nil {
