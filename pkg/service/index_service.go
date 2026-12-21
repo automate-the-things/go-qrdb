@@ -77,6 +77,7 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 	// which is what every command written before the flag existed meant
 	// (go-qrdb#34).
 	keyOrder := s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder)
+	keyOrderRecord := keyOrder && s.featureEnabled(featuregate.IndexKeyOrderRecord)
 	cmd, err := protocol.EncodeIndexCreateOpts(name, fieldName, protocol.IndexCreateOptions{
 		Unique:          config.Unique,
 		Sparse:          config.Sparse,
@@ -114,7 +115,12 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// only once every member applies it alike
 		// (featuregate.IndexKeyOrderRecord); until then a key-order create
 		// applies the earlier rules on every member.
-		KeyOrderRecord: keyOrder && s.featureEnabled(featuregate.IndexKeyOrderRecord),
+		KeyOrderRecord: keyOrderRecord,
+		// A unique revised create over records holding a value twice is
+		// refused only once every member refuses it alike
+		// (featuregate.IndexKeyOrderUnique); until then every member skips
+		// the duplicate, as the release that introduced KeyOrderRecord does.
+		KeyOrderUnique: keyOrderRecord && s.featureEnabled(featuregate.IndexKeyOrderUnique),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}
