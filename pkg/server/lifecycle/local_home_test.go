@@ -142,8 +142,8 @@ func sortedKeys(keys [][]byte) []string {
 	return out
 }
 
-// scanKeys returns the entity keys of a ScanIndex answer, sorted.
-func scanKeys(m map[string][][]byte) []string {
+// indexScanKeys returns the entity keys of a ScanIndex answer, sorted.
+func indexScanKeys(m map[string][][]byte) []string {
 	var all [][]byte
 	for _, keys := range m {
 		all = append(all, keys...)
@@ -179,7 +179,7 @@ func TestLocalHome_IndexAndRangeQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanIndex: %v", err)
 	}
-	if keys := scanKeys(scanned); !equalStrings(keys, []string{"member/2", "member/3", "member/4"}) {
+	if keys := indexScanKeys(scanned); !equalStrings(keys, []string{"member/2", "member/3", "member/4"}) {
 		t.Fatalf("ScanIndex[b,d) = %v; want [member/2 member/3 member/4]", keys)
 	}
 }
