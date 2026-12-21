@@ -142,7 +142,6 @@ func TestIndexCreateReplay_MergeBase(t *testing.T) {
 	})
 }
 
-
 // TestIndexCreateReplay_GroupingIndependent replays logs whose outcome a
 // create's read source decides, through the merge-base create handler and
 // the current one, applied a command per Update, as one Update, and split
