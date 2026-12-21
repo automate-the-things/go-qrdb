@@ -450,8 +450,17 @@ func (s *TenantTransferStore) implicitDatabase(ctx context.Context, tenantID, na
 // databases (implicitDatabases) that holds no catalog record of the
 // tenant's, so there is no record to drop.
 func (s *TenantTransferStore) unownedImplicit(ctx context.Context, tenantID, name string) (bool, error) {
-	if _, err := s.dbs.GetOwned(name, tenantID); err == nil {
+	_, err := s.dbs.GetOwned(name, tenantID)
+	var dropping *database.DroppingError
+	if err == nil || errors.As(err, &dropping) {
+		// A record (fenced for a drop or not) is the tenant's to drop.
 		return false, nil
+	}
+	// Only a typed absence establishes that there is no record: a failed
+	// lookup must never select the key clear and leave a record behind.
+	var notFound *database.NotFoundError
+	if !errors.As(err, &notFound) {
+		return false, fmt.Errorf("service: look up database %q of tenant %s: %w", name, tenantID, err)
 	}
 	return s.implicitDatabase(ctx, tenantID, name)
 }
@@ -1440,6 +1449,16 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 // installed has none to report.
 func (s *TenantTransferStore) ProvisioningImplicitDatabases(ctx context.Context, tenantID string) ([]string, error) {
 	if s.views.Load() == nil {
+		return nil, nil
+	}
+	info, err := s.tenants.GetTenant(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("service: read tenant %s for its implicit databases: %w", tenantID, err)
+	}
+	if info.IsolationType == tenant.IsolationRaft {
+		// As in ListTenantDatabases: every database of a raft-isolated
+		// tenant is its own placed shard in the catalog, and no shard is
+		// placed under an implicit name, so there is none to probe.
 		return nil, nil
 	}
 	var names []string
