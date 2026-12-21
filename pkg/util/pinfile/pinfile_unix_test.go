@@ -89,3 +89,52 @@ func TestRead_RefusesSharedSymlinkedAndSpecialFiles(t *testing.T) {
 		t.Fatalf("fifo: want refusal without blocking, got %v", err)
 	}
 }
+
+// sysInfo is a private file's FileInfo with Sys replaced, for the owner
+// checks a test cannot reach through a file it creates itself.
+type sysInfo struct {
+	os.FileInfo
+	sys any
+}
+
+func (i sysInfo) Sys() any { return i.sys }
+
+func TestCheckAccess_RefusesAnotherOwnerAndAnUnreadableOwner(t *testing.T) {
+	fi, err := os.Stat(writePIN(t, "1234", 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkAccess(nil, fi); err != nil {
+		t.Fatalf("the caller's private file: want nil, got %v", err)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("Sys() is %T, not *syscall.Stat_t", fi.Sys())
+	}
+	other := *st
+	other.Uid = uint32(os.Geteuid()) + 1
+	err = checkAccess(nil, sysInfo{FileInfo: fi, sys: &other})
+	if err == nil || !strings.Contains(err.Error(), "not the caller") {
+		t.Fatalf("another uid's file: want refusal, got %v", err)
+	}
+	err = checkAccess(nil, sysInfo{FileInfo: fi, sys: nil})
+	if err == nil || !strings.Contains(err.Error(), "cannot read the file owner") {
+		t.Fatalf("no owner: want refusal, got %v", err)
+	}
+}
+
+// TestRead_ReturnsTheReadError reads /proc/self/mem: a regular file, mode
+// 0600 and the caller's own, whose read at offset 0 fails (EIO on Linux).
+func TestRead_ReturnsTheReadError(t *testing.T) {
+	const mem = "/proc/self/mem"
+	if _, err := os.Stat(mem); err != nil {
+		t.Skipf("%s: %v", mem, err)
+	}
+	got, err := Read(mem, 16)
+	if err == nil {
+		t.Fatalf("Read(%s) = %q, nil; want the read error", mem, got)
+	}
+	if got != nil {
+		t.Fatalf("Read(%s) returned %q beside its error", mem, got)
+	}
+}
