@@ -60,13 +60,19 @@ func (s *memorySnapshot) Get(key []byte) ([]byte, error) {
 // tree to ensure iterator isolation.
 func (s *memorySnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
 	if s.closed.Load() {
-		return newClosedIterator()
+		// Reports the closure through Error, so a caller that checks it
+		// never takes the closed snapshot for an empty range.
+		return storage.NewClosedIterator()
 	}
 	// The snapshot tree is never mutated, but we Copy() for iterator safety
 	// since the btree iterator requires exclusive ownership semantics.
 	snapshot := s.tree.Copy()
 	return newIterator(snapshot, opts)
 }
+
+// IteratesBounded implements storage.BoundedReader: its iterators step
+// through the key space lazily.
+func (s *memorySnapshot) IteratesBounded() bool { return true }
 
 // Close releases resources held by the snapshot. Calling Close on an
 // already-closed snapshot is a no-op.
@@ -75,14 +81,4 @@ func (s *memorySnapshot) Close() error {
 		return nil
 	}
 	return nil
-}
-
-// newClosedIterator returns an iterator that reports closed state.
-// Used when creating an iterator on a closed snapshot.
-func newClosedIterator() storage.Iterator {
-	it := &memoryIterator{
-		opts: &storage.IteratorOptions{},
-	}
-	it.closed.Store(true)
-	return it
 }

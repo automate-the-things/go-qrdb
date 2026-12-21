@@ -4738,7 +4738,11 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// this daemon writes is placed, including the ones firstboot seeds before
 	// a StoreResolver exists. A write path that skipped it would be the same
 	// divergence, one layer down.
-	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore)
+	//
+	// tenantSvc reads the tombstones: the index refuses a deletable tenant's
+	// claim once the tenant is torn down, and every deletable tenant's claim
+	// when there is no tenant service to ask.
+	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
 	}
@@ -4880,7 +4884,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Same placement index, reached through the system tenant's confined
 	// runtime view: the plain services address the identical keys the boot
 	// services and the routed services do.
-	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore)
+	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}

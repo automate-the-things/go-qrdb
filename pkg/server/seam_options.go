@@ -51,6 +51,8 @@ type seamOptions struct {
 	clock                   clock.Clock
 	storageFactory          StorageFactory
 	dekProvider             dek.Provider
+	dekProviderID           string
+	dekKeyRef               func(tenantID string) string
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
@@ -97,6 +99,26 @@ func WithStorageFactory(f StorageFactory) ServerOption {
 // closes it.
 func WithDEKProvider(p dek.Provider) ServerOption {
 	return func(o *serverOptions) { o.dekProvider = p }
+}
+
+// WithDEKProviderID sets the keywrap.Provider ID the software tenant DEK
+// keyring wraps every new version's key under (dek.WithProviderID). The
+// provider must be registered through WithKeyWrapRegistry or
+// WithKeyWrapProvider, or be the built-in "software" one. Empty keeps the
+// built-in "software" provider; existing versions keep the provider they were
+// wrapped under. A WithDEKProvider device holds its own keys and ignores it.
+func WithDEKProviderID(id string) ServerOption {
+	return func(o *serverOptions) { o.dekProviderID = id }
+}
+
+// WithDEKKeyRef sets the function that maps a tenant ID to the key reference
+// the software tenant DEK keyring wraps that tenant's new versions under
+// (dek.WithKeyRef). It must return a reference the WithDEKProviderID provider
+// resolves; for the built-in "software" provider, a bare file name inside the
+// WithDEKKeyDir directory. Nil keeps the tenant ID itself as the reference. A
+// WithDEKProvider device holds its own keys and ignores it.
+func WithDEKKeyRef(fn func(tenantID string) string) ServerOption {
+	return func(o *serverOptions) { o.dekKeyRef = fn }
 }
 
 // WithHeadSignerProvider sets the provider that creates, rotates and signs

@@ -17,20 +17,27 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	tenantpkg "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	userpkg "github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
-// prefixTenantServicer reports every tenant as unknown, which the resolver
-// treats as a logical-prefix tenant — the ordinary case for a deployment that
-// has not registered tenant metadata.
-type prefixTenantServicer struct{ mockTenantServicer }
-
-func (p *prefixTenantServicer) GetTenant(context.Context, string) (*tenantpkg.TenantInfo, error) {
-	return nil, tenantpkg.ErrTenantNotFound
+// newPrefixTenantServicer returns the KV tenant service the daemon wires when
+// sealing is disabled, with no tenant registered: every tenant is unknown,
+// which the resolver treats as a logical-prefix tenant — the ordinary case for
+// a deployment that has not registered tenant metadata. It reads tombstones,
+// which the identity index needs before it claims for a prefix tenant.
+func newPrefixTenantServicer(t *testing.T) tenantpkg.TenantServicer {
+	t.Helper()
+	svc, err := tenantpkg.NewKVTenantService(kvstoretest.NewGuardedMemoryStore(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	return svc
 }
 
 // THE DAEMON'S seal-disabled path. With sealing off the caller passes a nil
@@ -50,7 +57,7 @@ func TestBootstrapUserRoleStores_SealDisabled_StillRoutesByTenant(t *testing.T) 
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, tx, &mockRaftNode{}, testLeaderWait,
 		1, testUserIDGen(t),
-		&prefixTenantServicer{}, false,
+		newPrefixTenantServicer(t), false,
 		nil, // NO barrier registry: sealing is disabled
 		"", nil,
 		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},

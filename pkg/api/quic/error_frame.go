@@ -30,7 +30,7 @@ const internalErrorMessage = "internal server error"
 // names (errclass.RetryAfter), which is the same delay REST sends as
 // Retry-After and gRPC as RetryInfo.
 func errorPayloadOf(err error) wire.ErrorPayload {
-	p := wire.ErrorPayload{Message: err.Error()}
+	p := wire.ErrorPayload{Message: errclass.Message(err)}
 	p.RetryAfter, p.HasRetryAfter = errclass.RetryAfter(err)
 	if reason, md, ok := errclass.Refusal(err); ok {
 		p.Info = &wire.ErrorInfo{Domain: replicaforward.ErrorDomain, Reason: reason, Metadata: md}
