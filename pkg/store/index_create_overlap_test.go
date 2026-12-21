@@ -46,8 +46,8 @@ func TestPebbleStateMachine_CreateAfterOverlappingClearIsGroupingIndependent(t *
 					if err != nil {
 						t.Fatalf("Update: %v", err)
 					}
-					if res[1].Value != 1 {
-						t.Fatalf("create a:b = %+v; want 1", res[1])
+					if res[0].Value != 1 || res[1].Value != 1 {
+						t.Fatalf("%s, create a:b = %+v, %+v; want 1, 1", tc.name, res[0], res[1])
 					}
 				} else {
 					if _, err := applyAll(t, s, 10, tc.clear); err != nil {
