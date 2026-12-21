@@ -793,9 +793,9 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().StringVar(&f.restoreAdminCertFile, "restore-admin-cert-file", "",
 		"PEM admin certificate (your own, chaining to the node's client CA) for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
 	cmd.Flags().StringVar(&f.restoreSOPINFile, "restore-so-pin-file", "",
-		"File holding the SO PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
+		"File holding the SO PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory; a regular file private to the caller (mode 0600), not a symlink")
 	cmd.Flags().StringVar(&f.restoreUserPINFile, "restore-user-pin-file", "",
-		"File holding the user PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
+		"File holding the user PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory; a regular file private to the caller (mode 0600), not a symlink")
 	cmd.Flags().StringVar(&f.restoreDecryptionKeyRef, "restore-decryption-key-file", "",
 		"Name of the key file, inside --backup-key-dir, that overrides the key reference stored in the restored backup's own envelope (only needed if the backup's own key reference is not usable on this node)")
 	cmd.Flags().BoolVar(&f.allowPlaintextRestore, "allow-plaintext-restore", false,

@@ -49,6 +49,23 @@ type BootRestoreUnsealCredentialsRequiredError struct {
 // maxRestorePINBytes bounds a boot-restore PIN file, as qrdb bounds its own.
 const maxRestorePINBytes = 1024
 
+// errEmptyRestorePIN reports a boot-restore PIN file that holds no PIN.
+var errEmptyRestorePIN = errors.New("the PIN file is empty")
+
+// readRestorePIN reads a boot-restore PIN file through pinfile.Read (a
+// regular file private to the caller, never through a symlink) and refuses
+// an empty PIN; the caller wipes the result.
+func readRestorePIN(path string) ([]byte, error) {
+	pin, err := pinfile.Read(path, maxRestorePINBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read PIN file %s: %w", path, err)
+	}
+	if len(pin) == 0 {
+		return nil, fmt.Errorf("read PIN file %s: %w", path, errEmptyRestorePIN)
+	}
+	return pin, nil
+}
+
 func (e *BootRestoreUnsealCredentialsRequiredError) Error() string {
 	return fmt.Sprintf("boot restore of backup %q: the system barrier is sealed and --unseal-credentials-file is not set; "+
 		"pass the unseal passphrase in a file (or - for stdin): a boot restore unseals offline and never opens the unseal listener", e.BackupID)
@@ -247,12 +264,12 @@ func bootstrapOffline(ctx context.Context, f *startFlags, bundle *TLSBundle, sub
 	}
 	// The PIN files pass the same private-file check qrdb applies to its
 	// --so-pin-file and --user-pin-file (pkg/util/pinfile).
-	soPIN, err := pinfile.Read(f.restoreSOPINFile, maxRestorePINBytes)
+	soPIN, err := readRestorePIN(f.restoreSOPINFile)
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreSOPINFile, Err: err}
 	}
 	defer secure.Wipe(soPIN)
-	userPIN, err := pinfile.Read(f.restoreUserPINFile, maxRestorePINBytes)
+	userPIN, err := readRestorePIN(f.restoreUserPINFile)
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreUserPINFile, Err: err}
 	}
