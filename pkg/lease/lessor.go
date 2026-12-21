@@ -798,6 +798,56 @@ func (lr *Lessor) Restore(r storage.Reader) error {
 	return nil
 }
 
+
+// Resync rebuilds the lessor from the lease table r holds, as Restore does,
+// after an apply that did not commit: the leases it staged changes for in
+// memory go back to what storage holds. A lease whose stored record (its
+// TTL, checkpoint and renewal index) still matches its in-memory one keeps
+// its expiry and its pending checkpoint token, so rolling back an unrelated
+// failed batch neither extends a lease's deadline nor forgets a checkpoint
+// the leader still waits on. Every other lease is rebuilt as Restore builds
+// it.
+func (lr *Lessor) Resync(r storage.Reader) error {
+	t, err := readTable(r)
+	if err != nil {
+		return err
+	}
+
+	now := lr.now()
+	leases := make(map[int64]*lease, len(t.ttls))
+	for id, ttl := range t.ttls {
+		leases[id] = newLease(id, ttl, t.checkpoints[id], now)
+		leases[id].renewIndex = t.renewals[id]
+	}
+	for k, id := range t.bindings {
+		leases[id].keys[k] = struct{}{}
+	}
+
+	lr.mu.Lock()
+	defer lr.mu.Unlock()
+	for id, old := range lr.leases {
+		l, ok := leases[id]
+		if !ok {
+			old.closeRevoked()
+			continue
+		}
+		if old.revokec != nil {
+			l.revokec = old.revokec
+		}
+		old.mu.RLock()
+		if old.ttl == l.ttl && old.checkpointTTL == l.checkpointTTL && old.renewIndex == l.renewIndex {
+			l.expiry = old.expiry
+			l.pending = old.pending
+		}
+		old.mu.RUnlock()
+	}
+	lr.leases = leases
+	lr.bindings = t.bindings
+	lr.idSeq = t.seq
+	lr.recordFrom.Store(t.recordFrom)
+	return nil
+}
+
 // Lookup returns the lease info for the given ID. Returns nil if the
 // lease does not exist.
 func (lr *Lessor) Lookup(id int64) *Lease {
