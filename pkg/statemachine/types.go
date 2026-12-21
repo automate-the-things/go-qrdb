@@ -304,6 +304,9 @@ type MVCCRangeQuery struct {
 	// Page, when set, asks for one page of the range (lock.WithPage). Nil
 	// answers the whole range, as before the field existed.
 	Page *lock.RangePage
+	// MaxResultBytes, when positive, bounds the key and value bytes the
+	// read may load (lock.WithMaxResultBytes). Zero is no bound.
+	MaxResultBytes int64
 }
 
 // MVCCRevisionQuery retrieves the current global MVCC revision.

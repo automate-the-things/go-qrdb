@@ -891,6 +891,9 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if q.Page != nil {
 			opts = append(opts, service.WithPage(*q.Page))
 		}
+		if q.MaxResultBytes > 0 {
+			opts = append(opts, service.WithMaxResultBytes(q.MaxResultBytes))
+		}
 		kvs, count, readRev, err := e.store.RangeFrom(r, rev, q.Start, q.End, opts...)
 		if err != nil {
 			return nil, err
