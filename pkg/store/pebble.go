@@ -531,6 +531,15 @@ var backfillChunkKeys = 1024
 // update batch the create publishes in. Nil in production.
 var backfillChunkHook func(chunk, update *pebble.Batch)
 
+// abandonedBuildClearedHook, when set by a test, runs in
+// clearAbandonedBuilds right after the deletion of one abandoned build's
+// range commits. Nil in production.
+var abandonedBuildClearedHook func(name string)
+
+// recoverBuildsHook, when set by a test, runs in Open right before
+// recoverAbandonedBuilds. Nil in production.
+var recoverBuildsHook func()
+
 // indexGate admits a direct call to an index the store created: one
 // admission of the store's seal watch spans the call's whole database
 // access, so a call made once the quiesce gate has closed is refused, and a
@@ -807,6 +816,9 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	// still holds the chunks it committed; they are cleared before any
 	// update, hash or snapshot reads storage.
 	s.abandonedBuilds = nil
+	if recoverBuildsHook != nil {
+		recoverBuildsHook()
+	}
 	if err := s.recoverAbandonedBuilds(); err != nil {
 		s.seals.Close()
 		_ = s.db.Close()
@@ -856,22 +868,28 @@ func (s *PebbleStateMachine) abandonBuild(name string, adm *pebbleStorage.Admiss
 }
 
 // clearAbandonedBuilds deletes every recorded abandoned build range under
-// adm, refusing with adm's error when it no longer writes. A range is
+// adm, refusing with adm's error when it no longer writes before any of
+// the deletions. A range is
 // forgotten only once its deletion is written. The CALLER MUST HOLD s.mu
 // for writing.
 func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) error {
 	if len(s.abandonedBuilds) == 0 {
 		return nil
 	}
-	if err := adm.Writable(); err != nil {
-		return err
-	}
 	for len(s.abandonedBuilds) > 0 {
+		// Each deletion is its own commit: a seal that begins during one
+		// refuses the next (adm.Writable right before each commit).
+		if err := adm.Writable(); err != nil {
+			return err
+		}
 		r := s.abandonedBuilds[0]
 		if err := clearIndexBuild(s.db, r.name); err != nil {
 			return &WriteError{Err: &abandonedBuildClearError{Name: r.name, Err: err}}
 		}
 		s.abandonedBuilds = s.abandonedBuilds[1:]
+		if abandonedBuildClearedHook != nil {
+			abandonedBuildClearedHook(r.name)
+		}
 	}
 	return nil
 }
@@ -940,6 +958,14 @@ func clearIndexBuild(db *pebble.DB, name string) error {
 // would otherwise stay in the replicated keyspace. It clears them at once
 // when the barrier admits a write. The CALLER MUST HOLD s.mu for writing.
 func (s *PebbleStateMachine) recoverAbandonedBuilds() error {
+	// The scan reads the raw database: it runs under an admission of its
+	// own, taken before the iterator opens and held through the scan and
+	// the cleanup, so a gate close during Open drains it like any read.
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return err
+	}
+	defer adm.Done()
 	lo := []byte(indexBuildMarkerPrefix)
 	hi := append([]byte(indexBuildMarkerPrefix[:len(indexBuildMarkerPrefix)-1]), indexBuildMarkerPrefix[len(indexBuildMarkerPrefix)-1]+1)
 	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: lo, UpperBound: hi})
@@ -956,14 +982,8 @@ func (s *PebbleStateMachine) recoverAbandonedBuilds() error {
 	if err := iter.Close(); err != nil {
 		return err
 	}
-	if len(s.abandonedBuilds) == 0 {
-		return nil
-	}
-	adm, err := s.seals.Admit()
-	if err != nil {
-		return nil // still recorded: the next update, hash or snapshot clears them
-	}
-	defer adm.Done()
+	// A cleanup the barrier no longer writes leaves the builds recorded:
+	// the next update, hash or snapshot clears them first, or refuses.
 	_ = s.clearAbandonedBuilds(adm)
 	return nil
 }
