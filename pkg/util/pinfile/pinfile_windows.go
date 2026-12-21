@@ -14,7 +14,7 @@
 
 //go:build windows
 
-package main
+package pinfile
 
 import (
 	"errors"
@@ -26,11 +26,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// openPINFile opens path for reading without following a final symlink
+// open opens path for reading without following a final symlink
 // or junction (FILE_FLAG_OPEN_REPARSE_POINT, the O_NOFOLLOW of the unix
-// side); checkPINFileAccess then refuses a reparse point, and the caller
+// side); checkAccess then refuses a reparse point, and the caller
 // refuses anything but a regular file.
-func openPINFile(path string) (*os.File, error) {
+func open(path string) (*os.File, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -43,10 +43,10 @@ func openPINFile(path string) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 
-// checkPINFileAccess is the Windows counterpart of the unix mode and owner
+// checkAccess is the Windows counterpart of the unix mode and owner
 // check: it reads the security descriptor of the open handle (so the file
-// checked is the file read) and accepts it only when checkPINFileDACL does.
-func checkPINFileAccess(f *os.File, fi os.FileInfo) error {
+// checked is the file read) and accepts it only when checkDACL does.
+func checkAccess(f *os.File, fi os.FileInfo) error {
 	if d, ok := fi.Sys().(*syscall.Win32FileAttributeData); ok && d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return errors.New("is a reparse point (symlink or junction)")
 	}
@@ -59,17 +59,17 @@ func checkPINFileAccess(f *os.File, fi os.FileInfo) error {
 	if err != nil {
 		return fmt.Errorf("cannot read the caller's SID: %w", err)
 	}
-	return checkPINFileDACL(sd, tu.User.Sid, f.Name())
+	return checkDACL(sd, tu.User.Sid, f.Name())
 }
 
-// checkPINFileDACL accepts a PIN file whose owner is the caller, SYSTEM or
+// checkDACL accepts a PIN file whose owner is the caller, SYSTEM or
 // the Administrators group, and whose DACL grants access to nobody but the
 // owner, SYSTEM and Administrators. Deny entries and inherit-only entries
 // (which grant nothing on the file itself) are ignored; any other allow
 // entry, an entry type it cannot read, or a missing (NULL) DACL, which
 // grants everyone full access, refuses the file with the icacls command
 // that fixes it.
-func checkPINFileDACL(sd *windows.SECURITY_DESCRIPTOR, caller *windows.SID, path string) error {
+func checkDACL(sd *windows.SECURITY_DESCRIPTOR, caller *windows.SID, path string) error {
 	fix := fmt.Sprintf(`restrict it to you, SYSTEM and Administrators: icacls "%s" /inheritance:r /grant:r "%%USERNAME%%:R"`, path)
 	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
 	if err != nil {

@@ -14,18 +14,18 @@
 
 //go:build !unix && !windows
 
-package main
+package pinfile
 
 import (
 	"errors"
 	"os"
 )
 
-// errPINFileUnsupported: a PIN file needs an owner and access check this
-// platform has no implementation of (unix checks the mode and uid,
-// Windows the DACL); use the prompt or --<pin>-stdin.
-var errPINFileUnsupported = errors.New("PIN files are supported on unix and Windows only; use the prompt or --<pin>-stdin")
+// ErrUnsupported: a PIN file needs an owner and access check this platform
+// has no implementation of (unix checks the mode and uid, Windows the DACL);
+// use the prompt or stdin.
+var ErrUnsupported = errors.New("PIN files are supported on unix and Windows only; use the prompt or --<pin>-stdin")
 
-func openPINFile(string) (*os.File, error) { return nil, errPINFileUnsupported }
+func open(string) (*os.File, error) { return nil, ErrUnsupported }
 
-func checkPINFileAccess(*os.File, os.FileInfo) error { return errPINFileUnsupported }
+func checkAccess(*os.File, os.FileInfo) error { return ErrUnsupported }
