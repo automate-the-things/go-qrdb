@@ -188,7 +188,7 @@ type PebbleStateMachine struct {
 	// before the next update stages anything and before a hash or snapshot
 	// reads storage, so neither ever includes an unpublished build. Guarded
 	// by mu.
-	abandonedBuilds [][2][]byte
+	abandonedBuilds []abandonedBuild
 
 	// applyingDropped names the indexes the update in progress dropped,
 	// in applyingDroppedBatch, its batch (droppedInUpdate); set and cleared
@@ -802,6 +802,19 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 		return 0, &OpenError{Dir: initialDir, Err: err}
 	}
 
+	// A fresh index build left unpublished by a crash or a close mid-update
+	// still holds the chunks it committed; they are cleared before any
+	// update, hash or snapshot reads storage.
+	s.abandonedBuilds = nil
+	if err := s.recoverAbandonedBuilds(); err != nil {
+		s.seals.Close()
+		_ = s.db.Close()
+		s.db = nil
+		s.ts = nil
+		s.reader = nil
+		return 0, &OpenError{Dir: initialDir, Err: err}
+	}
+
 	return lastApplied, nil
 }
 
@@ -828,14 +841,14 @@ func (s *PebbleStateMachine) resyncLessor(adm *pebbleStorage.Admission) error {
 	return s.lessor.Resync(s.reader.Admitted(adm))
 }
 
-// abandonBuild records the key range [start, end) of a fresh index create
+// abandonBuild records a fresh create of index name
 // that committed backfill chunks and will not publish, and clears it at
 // once when adm still writes. A range it cannot clear now (a sealed
 // barrier) stays recorded for clearAbandonedBuilds, which every later
 // update, hash and snapshot runs first. The CALLER MUST HOLD s.mu for
 // writing.
-func (s *PebbleStateMachine) abandonBuild(start, end []byte, adm *pebbleStorage.Admission) {
-	s.abandonedBuilds = append(s.abandonedBuilds, [2][]byte{start, end})
+func (s *PebbleStateMachine) abandonBuild(name string, adm *pebbleStorage.Admission) {
+	s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: name})
 	// An error leaves the range recorded; the next update, hash or
 	// snapshot clears it before it stages or reads anything, or refuses.
 	_ = s.clearAbandonedBuilds(adm)
@@ -854,8 +867,8 @@ func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) 
 	}
 	for len(s.abandonedBuilds) > 0 {
 		r := s.abandonedBuilds[0]
-		if err := s.db.DeleteRange(r[0], r[1], pebble.NoSync); err != nil {
-			return &WriteError{Err: &abandonedBuildClearError{Start: r[0], Err: err}}
+		if err := clearIndexBuild(s.db, r.name); err != nil {
+			return &WriteError{Err: &abandonedBuildClearError{Name: r.name, Err: err}}
 		}
 		s.abandonedBuilds = s.abandonedBuilds[1:]
 	}
@@ -878,6 +891,80 @@ func (s *PebbleStateMachine) settleAbandonedBuilds() error {
 	}
 	defer adm.Done()
 	return s.clearAbandonedBuilds(adm)
+}
+
+// indexBuildMarkerPrefix prefixes the node-local marker of a fresh index
+// build in progress (indexBuildMarkerKey): a \x00 key outside every
+// replicated table, so neither a hash nor a snapshot reads it.
+const indexBuildMarkerPrefix = "\x00__qrdb_index_build__/"
+
+// indexBuildMarkerKey is the marker of a fresh build of index name.
+func indexBuildMarkerKey(name string) []byte {
+	return []byte(indexBuildMarkerPrefix + name)
+}
+
+// beginIndexBuild clears the key range [start, end) of index name and
+// records the build's marker in one commit, before the build commits any
+// chunk of its own.
+func beginIndexBuild(db *pebble.DB, name string, start, end []byte) error {
+	b := db.NewBatch()
+	defer func() { _ = b.Close() }()
+	if err := b.DeleteRange(start, end, nil); err != nil {
+		return err
+	}
+	if err := b.Set(indexBuildMarkerKey(name), nil, nil); err != nil {
+		return err
+	}
+	return b.Commit(pebble.NoSync)
+}
+
+// clearIndexBuild deletes an abandoned build's key range (KeyRange of
+// name) and its marker in one commit.
+func clearIndexBuild(db *pebble.DB, name string) error {
+	start, end := pebbleindex.KeyRange(name)
+	b := db.NewBatch()
+	defer func() { _ = b.Close() }()
+	if err := b.DeleteRange(start, end, nil); err != nil {
+		return err
+	}
+	if err := b.Delete(indexBuildMarkerKey(name), nil); err != nil {
+		return err
+	}
+	return b.Commit(pebble.Sync)
+}
+
+// recoverAbandonedBuilds records, for clearAbandonedBuilds, every fresh
+// index build whose marker the database still holds: a build no update
+// published before the store last closed or crashed, whose committed chunks
+// would otherwise stay in the replicated keyspace. It clears them at once
+// when the barrier admits a write. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) recoverAbandonedBuilds() error {
+	lo := []byte(indexBuildMarkerPrefix)
+	hi := append([]byte(indexBuildMarkerPrefix[:len(indexBuildMarkerPrefix)-1]), indexBuildMarkerPrefix[len(indexBuildMarkerPrefix)-1]+1)
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: lo, UpperBound: hi})
+	if err != nil {
+		return err
+	}
+	for iter.First(); iter.Valid(); iter.Next() {
+		s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: string(iter.Key()[len(lo):])})
+	}
+	if err := iter.Error(); err != nil {
+		_ = iter.Close()
+		return err
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+	if len(s.abandonedBuilds) == 0 {
+		return nil
+	}
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return nil // still recorded: the next update, hash or snapshot clears them
+	}
+	defer adm.Done()
+	_ = s.clearAbandonedBuilds(adm)
+	return nil
 }
 
 // restoreAuditChain rebuilds the attached replicated audit Chain, if any,
@@ -1653,6 +1740,9 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	if err := s.clearAll(); err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
+	// The clear took every abandoned build's chunks and marker with it; a
+	// range still recorded would delete the recovered index of its name.
+	s.abandonedBuilds = nil
 	if recoverClearedHook != nil {
 		recoverClearedHook()
 	}
@@ -3156,7 +3246,10 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		return sm.Result{}, nil, err
 	}
 	start, end := pebbleindex.KeyRange(name)
-	if err := s.db.DeleteRange(start, end, pebble.NoSync); err != nil {
+	// The clear and the build's marker commit together: from here until the
+	// update that publishes the index deletes the marker, a reopen finds the
+	// build unpublished and clears it (recoverAbandonedBuilds).
+	if err := beginIndexBuild(s.db, name, start, end); err != nil {
 		_ = idx.Close()
 		return sm.Result{}, nil, err
 	}
@@ -3169,16 +3262,19 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// update does not commit, abandons them (abandonBuild).
 	if err := s.backfillEntries(src, chunks.put, fieldName, scope, adm, false); err != nil {
 		_ = idx.Close()
-		s.abandonBuild(start, end, adm)
+		s.abandonBuild(name, adm)
 		return sm.Result{}, nil, err
 	}
 	if err := chunks.flush(); err != nil {
 		_ = idx.Close()
-		s.abandonBuild(start, end, adm)
+		s.abandonBuild(name, adm)
 		return sm.Result{}, nil, err
 	}
 
-	s.publishIndex(c, idx, func() { s.abandonedBuilds = append(s.abandonedBuilds, [2][]byte{start, end}) })
+	s.publishIndex(c, idx, func() { s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: name}) })
+	if err := batch.Delete(indexBuildMarkerKey(name), nil); err != nil {
+		return sm.Result{}, nil, err
+	}
 	if err := recordIndexCatalog(batch, c, opts, record, redefined); err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -3254,14 +3350,20 @@ type backfillChunkError struct {
 }
 
 // abandonedBuildClearError is the failure of clearing an abandoned index
-// build's key range (clearAbandonedBuilds), starting at Start.
+// build's key range and marker (clearAbandonedBuilds).
 type abandonedBuildClearError struct {
-	Start []byte
-	Err   error
+	Name string
+	Err  error
 }
 
 func (e *abandonedBuildClearError) Error() string {
-	return "pebble: clear abandoned index build at " + strconv.Quote(string(e.Start)) + ": " + e.Err.Error()
+	return "pebble: clear abandoned build of index " + strconv.Quote(e.Name) + ": " + e.Err.Error()
+}
+
+// abandonedBuild is a fresh build of index name that committed chunks and
+// did not publish (abandonBuild).
+type abandonedBuild struct {
+	name string
 }
 
 func (e *abandonedBuildClearError) Unwrap() error { return e.Err }

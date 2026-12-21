@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -126,7 +127,7 @@ func TestPebbleStateMachine_RefusedCreateLeavesNoChunks(t *testing.T) {
 	backfillChunkHook = func(_, _ *pebble.Batch) {
 		chunks++
 		if chunks == 2 {
-			fs.gate.Close()
+			fs.sealed.Store(true)
 		}
 	}
 	defer func() { backfillChunkHook = nil }()
@@ -138,7 +139,7 @@ func TestPebbleStateMachine_RefusedCreateLeavesNoChunks(t *testing.T) {
 	if chunks < 2 {
 		t.Fatalf("the backfill committed %d chunks before the seal; want at least 2", chunks)
 	}
-	fs.gate.Reopen()
+	fs.sealed.Store(false)
 	if after := mustHash(t, s); after != before {
 		t.Errorf("hash after the refused create = %x; want %x, the hash before it", after, before)
 	}
@@ -147,6 +148,50 @@ func TestPebbleStateMachine_RefusedCreateLeavesNoChunks(t *testing.T) {
 	}
 	if _, ok := s.indexes["by_color"]; ok {
 		t.Error("the refused create installed by_color")
+	}
+}
+
+// TestPebbleStateMachine_ReopenClearsAbandonedChunks closes the store while
+// the barrier that refused a fresh create mid-backfill is still sealed, so
+// the create's committed chunks could not be cleared, and reopens it: the
+// reopened store must hold no entry of the unpublished index and hash as
+// before the create. The chunks' only record is then the build's marker.
+func TestPebbleStateMachine_ReopenClearsAbandonedChunks(t *testing.T) {
+	withChunkKeys(t, 2)
+	s, fs := openIndexedSealable(t)
+	if _, err := applyAll(t, s, 2, colorPuts(2*backfillSealStride)...); err != nil {
+		t.Fatalf("setup puts: %v", err)
+	}
+	before := mustHash(t, s)
+	chunks := 0
+	backfillChunkHook = func(_, _ *pebble.Batch) {
+		chunks++
+		if chunks == 2 {
+			fs.sealed.Store(true)
+		}
+	}
+	defer func() { backfillChunkHook = nil }()
+	_, err := applyAll(t, s, 20, colorString)
+	backfillChunkHook = nil
+	if err == nil {
+		t.Fatal("create on a barrier sealed during its backfill succeeded")
+	}
+	if chunks < 2 {
+		t.Fatalf("the backfill committed %d chunks before the seal; want at least 2", chunks)
+	}
+	_ = s.Close(context.Background())
+	fs.sealed.Store(false)
+
+	r := NewPebbleStateMachine(&pebble.Options{FS: fs})
+	if _, err := r.Open(context.Background(), "sm", nil); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close(context.Background()) })
+	if got := storedIndexKeys(t, r, "by_color"); len(got) != 0 {
+		t.Errorf("by_color holds %d keys in storage after the reopen; want none", len(got))
+	}
+	if after := mustHash(t, r); after != before {
+		t.Errorf("hash after the reopen = %x; want %x, the hash before the create", after, before)
 	}
 }
 
