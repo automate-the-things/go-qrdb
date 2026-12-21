@@ -17,6 +17,7 @@ package errclass
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -1566,6 +1567,22 @@ var ceremonyRules = []rule{
 	is(seal.ErrStrategyNotFound, FailedPrecondition),
 	is(seal.ErrPassphraseStrategyNotSoftware, FailedPrecondition),
 	is(seal.ErrGuardedSwapUnsupported, FailedPrecondition),
+	// The barrier's key provider decided not to release this node's key (a
+	// tenant BarrierError carries it): the caller is not entitled to the key
+	// as things stand, and retrying the same request will not change that.
+	// Or the key provider could not answer; nothing was decided and a later
+	// request may succeed. The outermost outcome in the chain is the answer,
+	// as seal.BarrierKeyOutcomeOf reads it: an outage wrapping a refusal is
+	// an outage. A cause the outcome wraps never answers for it, whatever
+	// row the cause matches first (Classify passes over such a row): an
+	// outage wrapping seal.ErrInvalidCredentials is an outage, not
+	// PermissionDenied, and an index compensation failure whose cause is an
+	// outage wrapping seal.ErrSealed is DataLoss.
+	keyOutcome(),
+	// A key reference nothing on this node can honor (a built-in strategy,
+	// the default provider, a strategy that takes a credential): the request
+	// names a configuration this node refuses (plan 2574 slice 1).
+	is(seal.ErrKeyRefNotHonored, InvalidArgument),
 	is(ceremony.ErrCertThumbprintMismatch, PermissionDenied),
 	// An anonymous officer registration after enrollment closed: retrying
 	// will not help; register through an authenticated listener.
@@ -1958,4 +1975,138 @@ var authSamples = []error{
 	&rbac.ResolveError{Err: seal.ErrSealed},
 	&rbac.ResolveError{Err: seal.ErrBarrierSealed},
 	&rbac.ResolveError{Err: &tenant.StoreError{Op: "get", Err: context.DeadlineExceeded}},
+}
+
+// keyOutcomeRow names the key provider outcome row; Classify never passes
+// over it for matching inside the outcome.
+const keyOutcomeRow = "key provider outcome"
+
+// keyOutcome is the row for a key provider's outcome: the outermost
+// outcome in err's chain decides, so an outage wrapping a refusal is
+// Unavailable and a refusal wrapping an outage PermissionDenied.
+func keyOutcome() rule {
+	return rule{
+		name: keyOutcomeRow,
+		classify: func(err error) (Class, bool) {
+			var none Class
+			switch outcome, _ := seal.BarrierKeyOutcomeOf(err); outcome {
+			case seal.BarrierKeyRefused:
+				return PermissionDenied, true
+			case seal.BarrierKeyUnavailable:
+				return Unavailable, true
+			}
+			return none, false
+		},
+		samples: []error{seal.ErrBarrierKeyRefused, seal.ErrBarrierKeyUnavailable},
+	}
+}
+
+// outermostKeyError is the error in err's chain that seal.BarrierKeyOutcomeOf
+// reads the outcome from, or nil when the chain carries none.
+func outermostKeyError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if keyErrorAt(err) {
+		return err
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if k := outermostKeyError(e); k != nil {
+				return k
+			}
+		}
+		return nil
+	}
+	return outermostKeyError(errors.Unwrap(err))
+}
+
+// keyErrorAt reports whether err carries a key provider outcome at its own
+// level of a chain, as seal.BarrierKeyOutcomeOf reads it: a typed outcome, a
+// sentinel, or an error whose own Is method reports a sentinel that nothing it
+// wraps carries. A wrapper whose Is delegates to its cause (a
+// *errors.QRDBError around an outage that wraps a refusal) matches only
+// through the cause, so the walk goes on to the cause.
+func keyErrorAt(err error) bool {
+	if isLeafOf[*seal.BarrierKeyRefusedError](err) || isLeafOf[*seal.BarrierKeyUnavailableError](err) {
+		return true
+	}
+	for _, sentinel := range []error{seal.ErrBarrierKeyUnavailable, seal.ErrBarrierKeyRefused} {
+		if errors.Is(err, sentinel) && !wrapsKeySentinel(err, sentinel) {
+			return true
+		}
+	}
+	return false
+}
+
+// wrapsKeySentinel reports whether something err wraps carries sentinel (any
+// target errors.Is can match).
+func wrapsKeySentinel(err, sentinel error) bool {
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		return errors.Is(u.Unwrap(), sentinel)
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if errors.Is(e, sentinel) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isLeafOf reports whether err is itself a T, not merely something that wraps
+// one: errors.As returns the first T in err's chain, which is err only when
+// err is a T.
+func isLeafOf[T error](err error) bool {
+	var leaf T
+	return errors.As(err, &leaf) && any(leaf) == any(err)
+}
+
+// classifyOutsideKey is the class rule r gives err's chain with every key
+// provider outcome in it a leaf: r is tried on each error outside an outcome
+// at that error's own level (ownLevel), outermost first, and never on what an
+// outcome wraps, its diagnostic cause. ok is false when r matches no error
+// outside an outcome.
+func classifyOutsideKey(r rule, err error) (Class, bool) {
+	var none Class
+	if err == nil || keyErrorAt(err) {
+		return none, false
+	}
+	if c, ok := r.classify(ownLevelError{err: err}); ok {
+		return c, true
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if c, ok := classifyOutsideKey(r, e); ok {
+				return c, true
+			}
+		}
+		return none, false
+	}
+	return classifyOutsideKey(r, errors.Unwrap(err))
+}
+
+// ownLevelError is err at its own level of a chain: errors.Is and errors.As find
+// err itself, never what it wraps. An Is method of err's own counts only for
+// a target nothing err wraps carries (as keyErrorAt reads one), so a wrapper
+// whose Is delegates to its cause matches nothing through it.
+type ownLevelError struct{ err error }
+
+func (l ownLevelError) Error() string { return l.err.Error() }
+
+func (l ownLevelError) Is(target error) bool {
+	return errors.Is(l.err, target) && !wrapsKeySentinel(l.err, target)
+}
+
+func (l ownLevelError) As(target any) bool {
+	v := reflect.ValueOf(target)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return false
+	}
+	if !reflect.TypeOf(l.err).AssignableTo(v.Elem().Type()) {
+		return false
+	}
+	v.Elem().Set(reflect.ValueOf(l.err))
+	return true
 }
