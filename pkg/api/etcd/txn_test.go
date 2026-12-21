@@ -45,6 +45,7 @@ import (
 // txnStack is a real kvServer over a real MVCC engine: every Txn below goes
 // through TransactionService.Execute and the engine's one-proposal apply.
 type txnStack struct {
+	host     *countingHost
 	kv       *kvServer
 	leaseSvc service.LeaseServicer
 	watchSvc service.WatchServicer
@@ -59,9 +60,10 @@ func newTxnStack(t *testing.T) *txnStack {
 	if err != nil {
 		t.Fatalf("NewMVCCEngine: %v", err)
 	}
-	host := backend.NewLocalBackend(eng)
+	host := &countingHost{LocalBackend: backend.NewLocalBackend(eng)}
 	t.Cleanup(func() { _ = host.Close() })
 	return &txnStack{
+		host: host,
 		kv: &kvServer{
 			mvccSvc: service.NewMVCCKVService(host, 1),
 			txSvc:   service.NewTransactionService(host, 1),
@@ -922,17 +924,11 @@ func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
 		{"malformed failure branch", &pb.TxnRequest{
 			Success: []*pb.RequestOp{written},
 			Failure: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
-		{"compare on a reserved key", &pb.TxnRequest{
-			Compare: []*pb.Compare{versionCmp("\x00meta", pb.Compare_EQUAL, 0)},
-			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
-		{"range over reserved keys", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("\x00"), RangeEnd: []byte("\x01")})}}, codes.InvalidArgument},
-		{"get of a reserved key", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("\x00meta")})}}, codes.InvalidArgument},
+		// A compare, range or delete below the key floor reads the empty
+		// intersection (TestKeyFloor_BelowFloorIsEmpty); a put there is
+		// refused.
 		{"put of a reserved key", &pb.TxnRequest{
 			Success: []*pb.RequestOp{written, putOp("\x00meta", "v")}}, codes.InvalidArgument},
-		{"delete over reserved keys", &pb.TxnRequest{
-			Success: []*pb.RequestOp{written, deleteOp(&pb.DeleteRangeRequest{Key: []byte("\x00"), RangeEnd: []byte("\x01")})}}, codes.InvalidArgument},
 		{"reserved key in the failure branch", &pb.TxnRequest{
 			Success: []*pb.RequestOp{written},
 			Failure: []*pb.RequestOp{putOp("\x00meta", "v")}}, codes.InvalidArgument},
@@ -949,6 +945,39 @@ func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
 
 // The all-keys pair ("\x00", "\x00") starts with a reserved byte but means the
 // whole client keyspace; it must still be served, not refused.
+// TestTxn_NestedBelowFloorCompareChoosesFailure: a nested txn whose compare
+// over the empty intersection fails (a value compare on [0x00, 0x01) of a
+// store that keeps the 0x00 namespace) runs its failure branch, in the outer
+// txn's one apply, and answers Succeeded false.
+func TestTxn_NestedBelowFloorCompareChoosesFailure(t *testing.T) {
+	s := newTxnStack(t)
+	nested := &pb.TxnRequest{
+		Compare: []*pb.Compare{{
+			Key: []byte{0}, RangeEnd: []byte{1}, Target: pb.Compare_VALUE,
+			Result: pb.Compare_EQUAL, TargetUnion: &pb.Compare_Value{Value: nil},
+		}},
+		Success: []*pb.RequestOp{putOp("nested-ok", "1")},
+		Failure: []*pb.RequestOp{putOp("nested-failed", "1")},
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		putOp("outer", "1"),
+		{Request: &pb.RequestOp_RequestTxn{RequestTxn: nested}},
+	}})
+	if !resp.Succeeded {
+		t.Fatal("outer txn without compares failed")
+	}
+	if got := resp.Responses[1].GetResponseTxn(); got == nil || got.Succeeded {
+		t.Fatalf("nested txn response = %+v, want Succeeded false", got)
+	}
+	if len(s.get(t, "nested-failed").Kvs) != 1 || len(s.get(t, "nested-ok").Kvs) != 0 {
+		t.Fatal("the nested failure branch did not run alone")
+	}
+	kvs := s.get(t, "outer").Kvs
+	if len(kvs) != 1 || kvs[0].ModRevision != resp.Header.Revision {
+		t.Fatalf("outer = %+v, want written at %d", kvs, resp.Header.Revision)
+	}
+}
+
 func TestTxn_AllKeysPairIsNotRefusedAsReserved(t *testing.T) {
 	s := newTxnStack(t)
 	s.put(t, "a", "1")
