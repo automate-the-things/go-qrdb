@@ -39,6 +39,7 @@ package fsync
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -149,11 +150,14 @@ func removeTree(p string) error {
 	return nil
 }
 
-// RemoveAllIn removes name and everything under it from the directory r
-// holds, one entry at a time and children before their directory, then syncs
-// that directory so the removal is durable. Every lookup resolves inside the
-// directory r was opened on, so a directory renamed into its path afterwards
-// is never reached. dir is the path r was opened at; it names the entries
+// RemoveAllIn removes name (a single path element) and everything under it
+// from the directory r holds, one entry at a time and children before their
+// directory, then syncs that directory so the removal is durable. Every
+// lookup resolves inside the directory r was opened on, so a directory
+// renamed into its path afterwards is never reached, and the traversal is
+// descriptor-relative and never follows a symbolic link: each directory is
+// opened as a root of its own and checked to be the one its Lstat found, so
+// a component replaced by a link mid-removal is refused, not followed. dir is the path r was opened at; it names the entries
 // reported to an Observer (Removed for each removal, DirSynced for the sync)
 // and is never resolved. A name that does not exist is no error.
 func RemoveAllIn(r *os.Root, dir, name string) error {
@@ -193,25 +197,13 @@ func removeTreeIn(r *os.Root, dir, name string) error {
 	if err != nil {
 		return err
 	}
+	path := filepath.Join(dir, name)
 	if fi.IsDir() {
-		d, err := r.Open(name)
-		if err != nil {
+		if err := removeChildrenIn(r, name, path, fi); err != nil {
 			return err
-		}
-		des, err := readDirFn(d, -1)
-		if cerr := d.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return err
-		}
-		for _, de := range des {
-			if err := removeTreeIn(r, dir, filepath.Join(name, de.Name())); err != nil {
-				return err
-			}
 		}
 	}
-	if err := r.Remove(name); err != nil {
+	if err := removeInFn(r, name, path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -219,7 +211,46 @@ func removeTreeIn(r *os.Root, dir, name string) error {
 	}
 	if o := observer.Load(); o != nil {
 		if ro, ok := (*o).(RemoveObserver); ok {
-			ro.Removed(filepath.Join(dir, name))
+			ro.Removed(path)
+		}
+	}
+	return nil
+}
+
+// removeChildrenIn empties the directory name in r (reached at path, which
+// is never resolved), whose Lstat is fi. The directory is opened as a root
+// of its own and checked to be the very directory fi describes, so a
+// symbolic link or another directory renamed into its place after the Lstat
+// is never traversed; every child is then looked up by its single name
+// inside that root, never through a path string.
+func removeChildrenIn(r *os.Root, name, path string, fi fs.FileInfo) error {
+	c, err := r.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	d, err := c.Open(".")
+	if err != nil {
+		return err
+	}
+	ofi, err := d.Stat()
+	var des []fs.DirEntry
+	if err == nil {
+		if !os.SameFile(fi, ofi) {
+			err = fmt.Errorf("%s was replaced during its removal and is left in place", path)
+		} else {
+			des, err = readDirFn(d, -1)
+		}
+	}
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	for _, de := range des {
+		if err := removeTreeIn(c, path, de.Name()); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -254,6 +285,11 @@ var removeFn = os.Remove
 // a test replaces it to fail a listing whose open succeeded, which no real
 // filesystem does on demand.
 var readDirFn = (*os.File).ReadDir
+
+// removeInFn removes the single entry name from the directory r holds (path
+// names it in messages and observers). It is (*os.Root).Remove; a test
+// replaces it through SetRemoveInForTest to inject a failure.
+var removeInFn = func(r *os.Root, name, _ string) error { return r.Remove(name) }
 
 // syncHandleFn fsyncs the directory SyncRoot opened. It is (*os.File).Sync; a
 // test replaces it to fail the sync, which no real filesystem does on demand.

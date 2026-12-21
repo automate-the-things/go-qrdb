@@ -129,7 +129,7 @@ func TestRemoveLegacyStaging_ReplacedOrUninspectableSibling(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "pebble")
 			keyed := dir + keyedSuffix
 			mkdir(t, keyed)
-			defer fsync.SetRemoveForTest(func(p string) error {
+			defer fsync.SetRemoveInForTest(func(p string) error {
 				if err := os.Rename(p, dir+".aside"); err != nil {
 					return err
 				}
@@ -146,4 +146,57 @@ func TestRemoveLegacyStaging_ReplacedOrUninspectableSibling(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A legacy recovery that finds a different directory at <dir>.keyed after
+// its removal failed persists that exclusion, even with no tree of its own
+// left to move: the second recovery leaves the replacement in place and
+// clears the journal, never removing it.
+func TestRecoverInterruptedMigration_LegacyForeignSiblingSurvivesSecondRecovery(t *testing.T) {
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	_ = initNoneBarrierBackend(t, backend, "root-key")
+	dir := filepath.Join(t.TempDir(), "pebble")
+	keyed := dir + keyedSuffix
+	mkdir(t, dir)
+	writeFile(t, filepath.Join(dir, "live"), "source data")
+	mkdir(t, keyed)
+	restore := fsync.SetRemoveInForTest(func(p string) error {
+		if p != keyed {
+			return os.Remove(p)
+		}
+		if err := os.Rename(p, dir+".aside"); err != nil {
+			return err
+		}
+		mkdir(t, p)
+		writeFile(t, filepath.Join(p, "operator-file"), "keep me")
+		return errInjected
+	})
+	t.Cleanup(restore)
+	putIdentityJournal(t, backend, &seal.MigrationJournal{
+		Phase:          seal.PhaseCopying,
+		TargetStrategy: seal.StrategyPassphrase,
+		StoreDirs:      []string{dir},
+	})
+
+	err := RecoverInterruptedMigration(ctx, backend, "root-key", nil)
+	restore()
+	if !errors.Is(err, ErrMigrationForeignStaging) {
+		t.Fatalf("first recovery err = %v, want ErrMigrationForeignStaging", err)
+	}
+	jj := keptJournal(t, backend)
+	if !jj.StagingOwned || len(jj.Stores) != 0 {
+		t.Fatalf("kept journal = %+v, want an ownership-aware record excluding %s", jj, keyed)
+	}
+
+	if err := RecoverInterruptedMigration(ctx, backend, "root-key", nil); err != nil {
+		t.Fatalf("second recovery: %v", err)
+	}
+	if b, rerr := os.ReadFile(filepath.Join(keyed, "operator-file")); rerr != nil || string(b) != "keep me" {
+		t.Fatalf("replacement content = %q, %v; want it untouched by the second recovery", b, rerr)
+	}
+	if b, rerr := os.ReadFile(filepath.Join(dir, "live")); rerr != nil || string(b) != "source data" {
+		t.Fatalf("live store = %q, %v; want it kept", b, rerr)
+	}
+	wantNoJournal(t, backend)
 }
