@@ -48,6 +48,16 @@ func isCompletionCmd(cmd *cobra.Command) bool {
 	return parent.Parent() == root && parent.Name() == "completion"
 }
 
+
+// offlineAnnotation marks a command that reads and writes local files only:
+// the root builds no client for it.
+const offlineAnnotation = "qrdb.offline"
+
+// isOfflineCmd reports whether cmd is marked offlineAnnotation.
+func isOfflineCmd(cmd *cobra.Command) bool {
+	return cmd.Annotations[offlineAnnotation] == "true"
+}
+
 // validLogLevels is the set of supported log levels for O(1) lookup.
 var validLogLevels = map[string]struct{}{
 	"trace": {},
@@ -156,6 +166,14 @@ Supported transports:
 				return err
 			}
 			outputFormat = format
+
+			// A command that works on local files alone -- placement
+			// prepare, run on an offline signing workstation -- needs no
+			// server: it is given the output format and nothing is
+			// connected.
+			if isOfflineCmd(cmd) {
+				return nil
+			}
 
 			// Validate transport name against the canonical set.
 			if err := validateTransport(transportFlag); err != nil {

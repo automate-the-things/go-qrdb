@@ -351,6 +351,38 @@ func TestTenantPlacementPrepare_NamesTheSignerAndWritesTheMessage(t *testing.T) 
 	}
 }
 
+// TestTenantPlacementPrepare_NeedsNoServer runs prepare through the real
+// root, whose PersistentPreRunE builds the client every other command uses,
+// with no server listening: prepare reads and writes local files only, so on
+// an offline signing workstation it still writes both outputs.
+func TestTenantPlacementPrepare_NeedsNoServer(t *testing.T) {
+	f := newPlacementFixture(t)
+	dir := t.TempDir()
+	policyOut, messageOut := filepath.Join(dir, "named.json"), filepath.Join(dir, "message.bin")
+
+	var buf bytes.Buffer
+	oldWriter := outputWriter
+	outputWriter = &buf
+	t.Cleanup(func() { outputWriter = oldWriter })
+	root := newRootCmd()
+	root.SetArgs([]string{"--server", "unix://" + filepath.Join(dir, "no-server.sock"), "--output", "json",
+		"tenant", "placement", "prepare",
+		"--policy-file", f.policyFile, "--public-key", f.publicKeyFile, "--policy-out", policyOut, "--message-out", messageOut})
+	root.SetOut(&buf)
+	root.SetErr(&buf)
+	if err := root.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("prepare with no server: %v", err)
+	}
+	for _, path := range []string{policyOut, messageOut} {
+		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+			t.Fatalf("%s not written: %v", path, err)
+		}
+	}
+	if !strings.Contains(buf.String(), "message_hex") {
+		t.Fatalf("output %q; want the json prepare output", buf.String())
+	}
+}
+
 
 func TestTenantPlacementPrepare_RefusesBadInput(t *testing.T) {
 	f := newPlacementFixture(t)
