@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !unix
+//go:build !unix && !windows
 
 package database
 
 import (
-	"io/fs"
+	"os"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -27,8 +27,9 @@ import (
 // that is not the regular file it inspected.
 const ownerOpenFlags = 0
 
-// dirIdentity refuses where the platform reports no device and inode: a
-// migration that cannot identify its staging copy does not swap it.
-func dirIdentity(fs.FileInfo) (seal.DirIdentity, error) {
+// handleIdentity refuses where the platform reports no file identity (a
+// plan9 or WebAssembly target): a migration that cannot identify its
+// staging copy does not swap it.
+func handleIdentity(*os.File) (seal.DirIdentity, error) {
 	return seal.DirIdentity{}, errDirIdentityUnsupported
 }

@@ -155,6 +155,7 @@ func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
 		Stores:         map[string]bool{dirA: false, dirC: false},
 		Staging:        map[string]string{dirA: identityTestID},
 	}
+	withCopyIdentity(t, j, dirA)
 	jblob, err := json.Marshal(j)
 	if err != nil {
 		t.Fatalf("marshal journal: %v", err)

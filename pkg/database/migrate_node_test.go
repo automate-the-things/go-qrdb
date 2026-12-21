@@ -1036,6 +1036,7 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 		Stores:         map[string]bool{dirA: false, dirB: false},
 		Staging:        map[string]string{dirA: idA, dirB: idB},
 	}
+	withCopyIdentity(t, j, dirA)
 	jblob, err := json.Marshal(j)
 	if err != nil {
 		t.Fatalf("marshal journal: %v", err)

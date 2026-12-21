@@ -32,39 +32,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
-// copyingJournal is a rolled-back attempt's journal recording dir's staging
-// copy under identityTestID.
-func copyingJournal(dir string) *seal.MigrationJournal {
-	return &seal.MigrationJournal{
-		Phase:          seal.PhaseCopying,
-		TargetStrategy: seal.StrategyPassphrase,
-		StagingOwned:   true,
-		StoreDirs:      []string{dir},
-		Stores:         map[string]bool{dir: false},
-		Staging:        map[string]string{dir: identityTestID},
-	}
-}
-
-// keptJournal returns the journal recovery left, failing when there is none.
-func keptJournal(t *testing.T, backend seal.StorageBackend) *seal.MigrationJournal {
-	t.Helper()
-	jj, err := seal.LoadMigrationJournalFrom(context.Background(), backend, "root-key")
-	if err != nil || jj == nil {
-		t.Fatalf("journal = %v, %v; want it kept", jj, err)
-	}
-	return jj
-}
-
-// claimOwnedRoot claims the staging directory root (identityTestID's under
-// its store directory) as this migration's, with no copy in it.
-func claimOwnedRoot(t *testing.T, root string) {
-	t.Helper()
-	dir := strings.TrimSuffix(root, keyedSuffix+"-"+identityTestID)
-	if err := claimStagingRoot(dir, identityTestID); err != nil {
-		t.Fatalf("claim %s: %v", root, err)
-	}
-}
-
 // A committed journal that records no swap of a store refuses the
 // roll-forward when that store's staging directory is absent, replaced or
 // cut short: the live store keeps its source data, nothing is moved aside,

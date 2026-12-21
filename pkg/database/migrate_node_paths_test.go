@@ -259,7 +259,7 @@ func TestRemoveOwnedStaging_SyncFailuresAreReturned(t *testing.T) {
 	t.Run("absent staging, parent sync", func(t *testing.T) {
 		base := t.TempDir()
 		failSyncOf(t, base, 1, nil)
-		if err := removeOwnedStaging(filepath.Join(base, "pebble"), testStagingID, true); !errors.Is(err, errSyncFailed) {
+		if err := removeOwnedStaging(filepath.Join(base, "pebble"), testStagingID, true, nil); !errors.Is(err, errSyncFailed) {
 			t.Fatalf("removeOwnedStaging = %v, want %v", err, errSyncFailed)
 		}
 	})
@@ -268,7 +268,7 @@ func TestRemoveOwnedStaging_SyncFailuresAreReturned(t *testing.T) {
 		dir := filepath.Join(base, "pebble")
 		claimedJournal(t, dir, false)
 		failSyncOf(t, base, 1, nil)
-		if err := removeOwnedStaging(dir, testStagingID, true); !errors.Is(err, errSyncFailed) {
+		if err := removeOwnedStaging(dir, testStagingID, true, nil); !errors.Is(err, errSyncFailed) {
 			t.Fatalf("removeOwnedStaging = %v, want %v", err, errSyncFailed)
 		}
 	})
@@ -281,7 +281,7 @@ func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 		mkdir(t, root)
 		mkdir(t, isolated)
 		writeFile(t, filepath.Join(isolated, "data"), "x")
-		if err := purgeIsolated(isolated, root, testStagingID, false); !errors.Is(err, ErrMigrationForeignStaging) {
+		if err := purgeIsolated(isolated, root, testStagingID, false, nil); !errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("purgeIsolated = %v, want ErrMigrationForeignStaging", err)
 		}
 		if !exists(filepath.Join(isolated, "data")) {
@@ -295,7 +295,7 @@ func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 		mkdir(t, isolated)
 		writeFile(t, filepath.Join(isolated, "data"), "x")
 		failSyncOf(t, base, 1, nil)
-		if err := purgeIsolated(isolated, root, testStagingID, false); !errors.Is(err, errSyncFailed) || !errors.Is(err, ErrMigrationForeignStaging) {
+		if err := purgeIsolated(isolated, root, testStagingID, false, nil); !errors.Is(err, errSyncFailed) || !errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("purgeIsolated = %v, want ErrMigrationForeignStaging and %v", err, errSyncFailed)
 		}
 	})
@@ -307,7 +307,7 @@ func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 		root, isolated := stagingRoot(dir, testStagingID), stagingIsolated(dir, testStagingID)
 		mkdir(t, isolated)
 		writeFile(t, filepath.Join(isolated, stagingOwnerTemp), testStagingID[:8])
-		if err := purgeIsolated(isolated, root, testStagingID, true); !errors.Is(err, ErrMigrationForeignStaging) {
+		if err := purgeIsolated(isolated, root, testStagingID, true, nil); !errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("purgeIsolated = %v, want ErrMigrationForeignStaging", err)
 		}
 		if !exists(filepath.Join(root, stagingOwnerTemp)) {
@@ -324,7 +324,7 @@ func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 		prev := stagingPurgeHook
 		stagingPurgeHook = func(p string) { writeFile(t, filepath.Join(p, "intruder"), "x") }
 		defer func() { stagingPurgeHook = prev }()
-		if err := purgeIsolated(isolated, root, testStagingID, true); err == nil {
+		if err := purgeIsolated(isolated, root, testStagingID, true, nil); err == nil {
 			t.Fatal("purgeIsolated removed a directory holding an unknown entry")
 		}
 		if !exists(filepath.Join(isolated, "intruder")) {

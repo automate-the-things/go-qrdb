@@ -336,11 +336,15 @@ func (j *MigrationJournal) Committed() bool { return j.Phase.committed() }
 // Terminal reports whether the migration has reached an end state.
 func (j *MigrationJournal) Terminal() bool { return j.Phase.terminal() }
 
-// DirIdentity identifies a directory on its file system (device and inode),
-// independent of the path it is reached by.
+// DirIdentity identifies a directory on its file system, independent of the
+// path it is reached by and kept across a rename: its device (or volume) and
+// inode (or file index), and its creation time where the platform records
+// one. The creation time tells the directory from a later one the file
+// system gives the same inode number once the first is deleted.
 type DirIdentity struct {
-	Dev uint64 `json:"dev"`
-	Ino uint64 `json:"ino"`
+	Dev   uint64 `json:"dev"`
+	Ino   uint64 `json:"ino"`
+	Birth int64  `json:"birth,omitempty"`
 }
 
 // StagingOutstanding reports whether j is a failed migration's journal that
