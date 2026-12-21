@@ -55,8 +55,13 @@ func newProviderUnsealFixture(t *testing.T, strategy seal.SealingStrategy) provi
 	}); err != nil {
 		t.Fatalf("UpdateEntitlements: %v", err)
 	}
-	if _, err := f.svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 0, 0, strategy.ID(), nil,
-		WithInitStatement([]byte("signed")), WithBarrierKeyRef(providerUnsealKeyRef)); err != nil {
+	opts := []TenantBarrierInitOption{WithInitStatement([]byte("signed"))}
+	// A built-in strategy is bound to no key reference, so its statement
+	// names none (seal.CheckKeyRef).
+	if seal.CheckKeyRef("tenant/acme", strategy.ID(), providerUnsealKeyRef) == nil {
+		opts = append(opts, WithBarrierKeyRef(providerUnsealKeyRef))
+	}
+	if _, err := f.svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 0, 0, strategy.ID(), nil, opts...); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
 	}
 	tb, err := f.svc.registry.GetTenant("acme")
@@ -143,27 +148,32 @@ func TestTenantBarrierUnseal_ReattachesAProviderBackedBarrierFromItsStatement(t 
 	}
 }
 
-// A system strategy registered under the same ID as the tenant's is never the
-// one that opens the key: the provider's is, and it stays registered.
-func TestTenantBarrierUnseal_NeverUsesASameIDSystemStrategy(t *testing.T) {
-	tenantKey, err := seal.NewSoftwareStrategy(context.Background(), []byte("tenant-provider-password"))
+// A stored statement that names a built-in strategy with a key reference is
+// refused before any strategy is tried: no built-in honors a reference, so
+// neither the provider nor the system's same-ID strategy is asked to open the
+// key, and the barrier stays sealed.
+func TestTenantBarrierUnseal_StatementKeyRefWithBuiltinStrategyRefused(t *testing.T) {
+	device, err := sealtest.NewDeviceStrategy("test-kms")
 	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
+		t.Fatalf("NewDeviceStrategy: %v", err)
 	}
-	f := newProviderUnsealFixture(t, tenantKey)
-	shell, ok := f.barrier(t).Barrier().Strategies()[tenantKey.ID()]
-	if !ok || shell == seal.SealingStrategy(tenantKey) {
-		t.Fatalf("test precondition: the restarted shell must carry the system's own %q strategy", tenantKey.ID())
+	f := newProviderUnsealFixture(t, device)
+	for _, builtin := range []seal.StrategyID{seal.StrategyPassphrase, seal.StrategyShamir, seal.StrategySystemBarrier, seal.StrategyNone} {
+		f.book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: builtin, KeyRef: providerUnsealKeyRef, Epoch: 1}}
+		// A marker agreeing with the statement leaves its refusal to the check under test.
+		putMarker(t, f.svc, "acme", barrierKeyRefMarker{StrategyID: builtin, KeyRef: providerUnsealKeyRef})
+		err := f.unseal()
+		var notHonored *seal.KeyRefNotHonoredError
+		if !errors.Is(err, seal.ErrKeyRefNotHonored) || !errors.As(err, &notHonored) ||
+			notHonored.Strategy != builtin || notHonored.Barrier != "tenant/acme" {
+			t.Fatalf("unseal of a %s statement with a key reference = %v, want *seal.KeyRefNotHonoredError", builtin, err)
+		}
+		if !f.barrier(t).IsSealed() {
+			t.Fatalf("a %s statement with a key reference unsealed the barrier", builtin)
+		}
 	}
-
-	if err := f.unseal(); err != nil {
-		t.Fatalf("TenantBarrierUnseal: %v", err)
-	}
-	if got := f.barrier(t).Barrier().Strategies()[tenantKey.ID()]; got != seal.SealingStrategy(tenantKey) {
-		t.Fatal("the barrier was unsealed with the system's same-ID strategy, not the provider's")
-	}
-	if len(f.provider.requests) != 1 || f.provider.requests[0].StrategyID != tenantKey.ID() {
-		t.Fatalf("provider requests = %+v, want one for %q", f.provider.requests, tenantKey.ID())
+	if len(f.provider.requests) != 0 || device.Unwraps() != 0 {
+		t.Fatalf("a refused statement reached the provider (%d requests) or the device", len(f.provider.requests))
 	}
 }
 
@@ -181,6 +191,8 @@ func TestTenantBarrierUnseal_RefusesAStatementNamingAnotherStrategy(t *testing.T
 	}
 	f.provider.result = &seal.BarrierKeyStrategy{Strategy: other, Credential: seal.CredentialNone, Custody: seal.CustodyOwner}
 	f.book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: "other-kms", KeyRef: providerUnsealKeyRef, Epoch: 1}}
+	// A marker agreeing with the statement leaves its refusal to the check under test.
+	putMarker(t, f.svc, "acme", barrierKeyRefMarker{StrategyID: "other-kms", KeyRef: providerUnsealKeyRef})
 
 	if err := f.unseal(); !errors.Is(err, seal.ErrStrategyMismatch) {
 		t.Fatalf("TenantBarrierUnseal = %v, want ErrStrategyMismatch", err)
@@ -264,6 +276,11 @@ func TestTenantBarrierUnseal_BarrierTenantWithoutAStatement(t *testing.T) {
 	if len(book.claimed()) != 0 {
 		t.Fatal("test precondition: an init without a statement claimed one")
 	}
+	// The statementless init read the book once to confirm it holds no
+	// statement; only the unseal's reads are counted below.
+	book.mu.Lock()
+	book.reads = 0
+	book.mu.Unlock()
 	if err := svc.registry.SealTenant("acme"); err != nil {
 		t.Fatalf("SealTenant: %v", err)
 	}
@@ -284,9 +301,7 @@ func TestTenantBarrierUnseal_BarrierTenantWithoutAStatement(t *testing.T) {
 func TestTenantBarrierUnseal_ANoneStatementAfterEnableEncryption(t *testing.T) {
 	const passphrase = "migrated-tenant-passphrase"
 	f := providerUnsealFixture{
-		book: &bookDouble{recorded: map[string]BarrierInitTerms{
-			"acme": {StrategyID: seal.StrategyNone, Epoch: 1},
-		}},
+		book:     &bookDouble{},
 		provider: &recordingKeyProvider{},
 	}
 	f.svc = newKeyProviderService(t, "acme", f.provider, WithBarrierInitBook(f.book))
@@ -294,6 +309,11 @@ func TestTenantBarrierUnseal_ANoneStatementAfterEnableEncryption(t *testing.T) {
 	if _, err := f.svc.TenantBarrierInitWithStrategy(ctx, "acme", []byte(passphrase), 0, 0, seal.StrategyPassphrase, nil); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
 	}
+	// The epoch-1 statement still names none (a statementless init is
+	// refused once the book holds a statement, so it is recorded after).
+	f.book.mu.Lock()
+	f.book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategyNone, Epoch: 1}}
+	f.book.mu.Unlock()
 	if err := f.svc.registry.SealTenant("acme"); err != nil {
 		t.Fatalf("SealTenant: %v", err)
 	}
@@ -332,12 +352,16 @@ func TestMigratedOffNone(t *testing.T) {
 // strategy: its statement routes the unseal to the registry's quorum path.
 func TestUnsealBarrier_ShamirStatementUsesTheRegistry(t *testing.T) {
 	provider := &recordingKeyProvider{}
-	book := &bookDouble{recorded: map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategyShamir, Epoch: 1}}}
+	book := &bookDouble{}
 	svc := newKeyProviderService(t, "acme", provider, WithBarrierInitBook(book))
 	ctx := WithTenantID(context.Background(), "acme")
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 0, 0, seal.StrategyNone, nil); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
 	}
+	// Recorded after the statementless init, which a statement would refuse.
+	book.mu.Lock()
+	book.recorded = map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategyShamir, Epoch: 1}}
+	book.mu.Unlock()
 	if err := svc.registry.SealTenant("acme"); err != nil {
 		t.Fatalf("SealTenant: %v", err)
 	}

@@ -19,8 +19,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -38,7 +40,7 @@ func TestIdentityIndex_ResolvedAndDirectAgreeOnTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	direct, err := NewIdentityIndex(confined)
+	direct, err := newLiveIdentityIndex(confined)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -316,7 +318,7 @@ func TestIdentityIndex_ClaimUsesCompareAndSetWhenAvailable(t *testing.T) {
 	// system store does (cmd/qrdbd's kvServiceAdapter and lifecycle's
 	// kvStoreAdapter both resolve PutIfAbsent inside the state machine).
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
@@ -326,19 +328,95 @@ func TestIdentityIndex_ClaimUsesCompareAndSetWhenAvailable(t *testing.T) {
 	}
 
 	counting := &countingAtomicStore{KVStore: backing, atomic: atomicBacking}
-	index, err := NewIdentityIndex(counting)
+	index, err := newLiveIdentityIndex(counting)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
 	if _, err := index.Record(ctx, IdentityUser, "cas", "acme"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
-	if counting.putIfAbsent == 0 {
-		t.Fatal("Record did not use PutIfAbsent on a store that offers it; the " +
-			"claim is a read-then-write two nodes could both win")
+	if counting.batches != 1 {
+		t.Fatalf("Record used %d guarded batches, want 1: the claim and its "+
+			"per-tenant entry are one PutAllIfAllUnchanged guarded on the claim "+
+			"being absent, or a racing Record can win the claim without its entry", counting.batches)
+	}
+	if counting.putIfAbsent != 0 {
+		t.Fatalf("Record used PutIfAbsent %d times; the claim is written by the guarded batch only", counting.putIfAbsent)
 	}
 	if counting.put != 0 {
 		t.Fatalf("Record used an unconditional Put %d times on an atomic store", counting.put)
+	}
+}
+
+// unreportedBatchStore offers every write a claim needs, guarded batch
+// included, but no HasGuardedBatch: it cannot say whether its batch is
+// atomic.
+type unreportedBatchStore struct {
+	kvstore.KVStore
+	inner *kvstoretest.GuardedMemoryStore
+}
+
+func (s unreportedBatchStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.inner.PutIfAbsent(ctx, key, value)
+}
+
+func (s unreportedBatchStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.inner.CompareAndDelete(ctx, key, expected)
+}
+
+func (s unreportedBatchStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return s.inner.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s unreportedBatchStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.inner.PutAllIfUnchanged(ctx, guardKey, guardValue, writes)
+}
+
+func (s unreportedBatchStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.inner.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// deniedBatchStore reports that its guarded batch is not atomic, as a wrapper
+// over a store with no batch does.
+type deniedBatchStore struct{ unreportedBatchStore }
+
+func (deniedBatchStore) HasGuardedBatch() bool { return false }
+
+// Record fails closed on the guarded batch: a store that cannot report an
+// atomic batch, or reports it has none, is refused for a deletable tenant and
+// written nothing, since a claim without its entry would outlive the tenant
+// (go-qrdb#1787). The system tenant's single-key claim still lands.
+func TestIdentityIndex_ClaimRefusesAStoreThatDoesNotReportItsBatch(t *testing.T) {
+	cases := map[string]func(*kvstoretest.GuardedMemoryStore) kvstore.KVStore{
+		"no reporter": func(m *kvstoretest.GuardedMemoryStore) kvstore.KVStore {
+			return unreportedBatchStore{KVStore: m, inner: m}
+		},
+		"reports false": func(m *kvstoretest.GuardedMemoryStore) kvstore.KVStore {
+			return deniedBatchStore{unreportedBatchStore{KVStore: m, inner: m}}
+		},
+	}
+	for name, wrap := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			mem := kvstoretest.NewGuardedMemoryStore()
+			index, err := newLiveIdentityIndex(wrap(mem))
+			if err != nil {
+				t.Fatalf("NewIdentityIndex: %v", err)
+			}
+			if _, err := index.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, ErrIdentityStoreNotAtomic) {
+				t.Fatalf("Record = %v, want ErrIdentityStoreNotAtomic", err)
+			}
+			keys, err := mem.List(ctx, "")
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(keys) != 0 {
+				t.Fatalf("a refused claim wrote %v", keys)
+			}
+			if _, err := index.Record(ctx, IdentityUser, "u-2", tenantid.System); err != nil {
+				t.Fatalf("Record for the system tenant: %v", err)
+			}
+		})
 	}
 }
 
@@ -348,11 +426,37 @@ type countingAtomicStore struct {
 	atomic      kvstore.AtomicKVStore
 	put         int
 	putIfAbsent int
+	batches     int
 }
+
+// HasGuardedBatch reports the wrapped store's answer: Record refuses a
+// deletable tenant's claim on a store that does not report an atomic batch.
+func (s *countingAtomicStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.KVStore) }
 
 func (c *countingAtomicStore) Put(ctx context.Context, key string, value []byte) error {
 	c.put++
 	return c.KVStore.Put(ctx, key, value)
+}
+
+// forwardGuardedBatch applies a guarded batch on the store a test wrapper
+// wraps, which must offer one: Record refuses a store without it.
+func forwardGuardedBatch(ctx context.Context, inner kvstore.KVStore, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	batch, ok := inner.(kvstore.MultiGuardedBatchKVStore)
+	if !ok {
+		return false, ErrIdentityStoreNotAtomic
+	}
+	return batch.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// PutAllIfAllUnchanged counts the guarded batch Record claims with.
+func (c *countingAtomicStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	c.batches++
+	return forwardGuardedBatch(ctx, c.KVStore, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (c *countingAtomicStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return c.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
 func (c *countingAtomicStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
@@ -378,14 +482,14 @@ func (c *countingAtomicStore) CompareAndSwap(ctx context.Context, key string, ex
 func TestIdentityIndex_ClaimRefusesAForeignHolderOnAnAtomicStore(t *testing.T) {
 	ctx := context.Background()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
 	if _, ok := backing.(kvstore.AtomicKVStore); !ok {
 		t.Fatal("this test must run against an atomic store or it pins the wrong branch")
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -416,11 +520,11 @@ func TestIdentityIndex_ClaimRefusesAForeignHolderOnAnAtomicStore(t *testing.T) {
 func TestIdentityIndex_ForgetRefusesANonHolderOnAnAtomicStore(t *testing.T) {
 	ctx := context.Background()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -460,6 +564,10 @@ type interleavingStore struct {
 	beforeCompareAndDelete func()
 }
 
+// HasGuardedBatch reports the wrapped store's answer: Record refuses a
+// deletable tenant's claim on a store that does not report an atomic batch.
+func (s *interleavingStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.AtomicKVStore) }
+
 func (s *interleavingStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	if s.beforeCompareAndDelete != nil {
 		hook := s.beforeCompareAndDelete
@@ -467,6 +575,17 @@ func (s *interleavingStore) CompareAndDelete(ctx context.Context, key string, ex
 		hook()
 	}
 	return s.AtomicKVStore.CompareAndDelete(ctx, key, expected)
+}
+
+// PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
+// its per-tenant entry with (go-qrdb#1787).
+func (s *interleavingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (s *interleavingStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
 func (s *interleavingStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
@@ -485,11 +604,11 @@ func (s *interleavingStore) CompareAndSwap(ctx context.Context, key string, expe
 func TestIdentityIndex_AStaleReleaseCannotDeleteARecreatedClaim(t *testing.T) {
 	ctx := context.Background()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -548,14 +667,14 @@ func TestIdentityIndex_AStaleReleaseCannotDeleteARecreatedClaim(t *testing.T) {
 func TestIdentityIndex_AFailedGuardReadDoesNotRelease(t *testing.T) {
 	ctx := context.Background()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
 	atomicBacking := backing.(kvstore.AtomicKVStore) //nolint:errcheck // proved above in the sibling test
 
 	faulting := &guardFaultStore{AtomicKVStore: atomicBacking}
-	index, err := NewIdentityIndex(faulting)
+	index, err := newLiveIdentityIndex(faulting)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -584,6 +703,21 @@ type guardFaultStore struct {
 	failGuard bool
 }
 
+// HasGuardedBatch reports the wrapped store's answer: Record refuses a
+// deletable tenant's claim on a store that does not report an atomic batch.
+func (s *guardFaultStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.AtomicKVStore) }
+
+// PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
+// its per-tenant entry with (go-qrdb#1787).
+func (s *guardFaultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (s *guardFaultStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
 func (s *guardFaultStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	if s.failGuard {
 		return false, errGuardFault
@@ -603,15 +737,23 @@ func (s *guardFaultStore) CompareAndSwap(ctx context.Context, key string, expect
 // Record's normal path takes, so agreement here is agreement on the wire.
 func TestIdentityIndex_PrepareClaimMatchesRecordsOwnKey(t *testing.T) {
 	kv := newMemKVStore()
-	index, err := NewIdentityIndex(kv)
+	index, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
 	ctx := context.Background()
 
-	claimKV, token, err := index.PrepareClaim(IdentityRole, "role-1", "acme")
+	prepared, token, err := index.PrepareClaim(IdentityRole, "role-1", "acme")
 	if err != nil {
 		t.Fatalf("PrepareClaim: %v", err)
+	}
+	// The claim, then its per-tenant entry holding the same token.
+	if len(prepared) != 2 {
+		t.Fatalf("PrepareClaim returned %d writes, want the claim and its tenant entry", len(prepared))
+	}
+	claimKV, entryKV := prepared[0], prepared[1]
+	if entryKV.Key != identityTenantEntryKey("acme", IdentityRole, "role-1") || string(entryKV.Value) != token {
+		t.Fatalf("PrepareClaim entry = %q=%q, want the acme entry holding the token", entryKV.Key, entryKV.Value)
 	}
 	if token == "" {
 		t.Fatal("PrepareClaim returned an empty token")
@@ -649,7 +791,7 @@ func TestIdentityIndex_PrepareClaimMatchesRecordsOwnKey(t *testing.T) {
 // or two concurrent callers folding a claim into two different external
 // batches could not be told apart by Forget later.
 func TestIdentityIndex_PrepareClaimTokensAreDistinct(t *testing.T) {
-	index, err := NewIdentityIndex(newMemKVStore())
+	index, err := newLiveIdentityIndex(newMemKVStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -671,23 +813,27 @@ func TestIdentityIndex_PrepareClaimTokensAreDistinct(t *testing.T) {
 // prepares for the system tenant resolves to the same tenant Record would
 // have recorded regardless of which spelling the caller used.
 func TestIdentityIndex_PrepareClaimCanonicalizesSystemTenant(t *testing.T) {
-	index, err := NewIdentityIndex(newMemKVStore())
+	index, err := newLiveIdentityIndex(newMemKVStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
-	_, token, err := index.PrepareClaim(IdentityRole, "role-1", "system")
+	prepared, token, err := index.PrepareClaim(IdentityRole, "role-1", "system")
 	if err != nil {
 		t.Fatalf("PrepareClaim: %v", err)
 	}
 	if got := tenantFromClaimToken(token); got != tenantid.System {
 		t.Errorf("tenant encoded in token = %q, want %q", got, tenantid.System)
 	}
+	// The system tenant is never torn down: its claim takes no tenant entry.
+	if len(prepared) != 1 || prepared[0].Key != identityIndexKey(IdentityRole, "role-1") {
+		t.Errorf("PrepareClaim(system) writes = %v, want the claim alone", prepared)
+	}
 }
 
 // TestIdentityIndex_PrepareClaimRefusesEmptyID matches Record's own refusal
 // for an empty id.
 func TestIdentityIndex_PrepareClaimRefusesEmptyID(t *testing.T) {
-	index, err := NewIdentityIndex(newMemKVStore())
+	index, err := newLiveIdentityIndex(newMemKVStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -697,16 +843,56 @@ func TestIdentityIndex_PrepareClaimRefusesEmptyID(t *testing.T) {
 	}
 }
 
+// homeSetLocator places the tenants it names in their home stores and every
+// other tenant in the shared store.
+type homeSetLocator map[string]bool
+
+func (l homeSetLocator) InHome(_ context.Context, tenantID string) (bool, error) {
+	return l[tenantID], nil
+}
+
+// PrepareClaim on an index that locates home stores never prepares the
+// global claim and per-tenant entry Record would not write: Record claims
+// nothing for a tenant in its home store, and PrepareClaim cannot ask the
+// locator, so it refuses every deletable tenant, isolated or not, and
+// prepares the system tenant's claim alone (Codex round 2 on #2075).
+func TestIdentityIndex_PrepareClaimRefusesADeletableTenantOnAHomeLocatingIndex(t *testing.T) {
+	index, err := newLiveIdentityIndex(newMemKVStore())
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := index.(*kvIdentityIndex)
+	kv.home = homeSetLocator{"iso": true}
+
+	for _, tenantID := range []string{"iso", "acme"} {
+		writes, token, err := kv.PrepareClaim(IdentityUser, "u-1", tenantID)
+		if !errors.Is(err, errPrepareClaimPlacementUnknown) {
+			t.Fatalf("PrepareClaim(%s) err = %v, want errPrepareClaimPlacementUnknown", tenantID, err)
+		}
+		if len(writes) != 0 || token != "" {
+			t.Fatalf("PrepareClaim(%s) prepared %v (token %q), want nothing", tenantID, writes, token)
+		}
+	}
+
+	writes, _, err := kv.PrepareClaim(IdentityUser, "u-1", tenantid.System)
+	if err != nil {
+		t.Fatalf("PrepareClaim(system): %v", err)
+	}
+	if len(writes) != 1 || writes[0].Key != identityIndexKey(IdentityUser, "u-1") {
+		t.Fatalf("PrepareClaim(system) writes = %v, want the claim alone", writes)
+	}
+}
+
 // newSystemIdentityIndex is an IdentityIndex over an in-memory atomic store
 // in the system tenant's identity namespace.
 func newSystemIdentityIndex(t *testing.T) IdentityIndex {
 	t.Helper()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -907,5 +1093,185 @@ func TestOwningTenant(t *testing.T) {
 				t.Fatalf("OwningTenant = (%q, %v), want (%q, nil)", got, err, tt.want)
 			}
 		})
+	}
+}
+
+// A claim whose first proposal errored, whose re-proposal applied, and whose
+// Record was canceled before it returned is taken back; the first proposal,
+// landing only after the take-back, is refused by the token's release marker
+// instead of resurrecting a claim and an entry no caller holds (Codex round 3
+// on #2075).
+func TestRecord_RetriedClaimTakenBackRefusesTheFirstProposal(t *testing.T) {
+	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
+	idx, err := newLiveIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	kv.live = &tombstoneAfterClaim{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The caller goes away while the read-back runs; the re-proposal applies.
+	kv.afterReadBack = cancel
+
+	if _, err := kv.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Record err = %v, want context.Canceled", err)
+	}
+	if store.pending == nil {
+		t.Fatal("the first proposal was never held back")
+	}
+	bg := context.Background()
+	assertNoClaimOrEntry(t, bg, kv, IdentityUser, "u-1", "acme")
+	store.pending()
+	assertNoClaimOrEntry(t, bg, kv, IdentityUser, "u-1", "acme")
+}
+
+// fenceMovingLocator places every tenant outside its home store, and moves
+// the tenant's teardown fence as it answers: a teardown and an id reuse run
+// between Record's fence read and its placement read.
+type fenceMovingLocator struct {
+	store kvstore.KVStore
+	calls int
+}
+
+func (l *fenceMovingLocator) InHome(ctx context.Context, tenantID string) (bool, error) {
+	l.calls++
+	return false, writeFence(ctx, l.store, tenantID)
+}
+
+// Record reads the teardown fence BEFORE it resolves the tenant's placement:
+// a teardown that ran in between refuses the batch, so a request that
+// resolved an earlier generation's placement cannot write into the system
+// store under a fence read from the later one (Codex round 3 on #2075).
+func TestRecord_FenceReadBeforePlacementRefusesAReuseInBetween(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	idx, err := newLiveIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	kv.live = &tombstoneAfterClaim{}
+	locator := &fenceMovingLocator{store: store}
+	kv.home = locator
+
+	_, err = kv.Record(ctx, IdentityUser, "u-1", "acme")
+	if locator.calls == 0 {
+		t.Fatal("the placement was never resolved")
+	}
+	if !errors.Is(err, ErrIdentityTenantRetiring) {
+		t.Fatalf("Record err = %v, want ErrIdentityTenantRetiring", err)
+	}
+	assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
+}
+
+// fenceReadFaultStore fails every read of a teardown fence, as a system
+// identity store that cannot serve does.
+type fenceReadFaultStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
+
+func (s fenceReadFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if strings.HasPrefix(key, identityFenceKeyPrefix) {
+		return nil, errAmbiguousCommit
+	}
+	return s.GuardedMemoryStore.Get(ctx, key)
+}
+
+// homeLocatorFunc answers InHome with a function.
+type homeLocatorFunc func(context.Context, string) (bool, error)
+
+func (f homeLocatorFunc) InHome(ctx context.Context, tenantID string) (bool, error) {
+	return f(ctx, tenantID)
+}
+
+// A tenant placed in its home store takes no claim, so its create never
+// reads the system-side teardown fence: a system identity store that cannot
+// serve that read does not refuse it (Codex round 5 on #2075). A shared
+// tenant's create still needs the fence and fails.
+func TestRecord_HomeTenantDoesNotReadTheSystemFence(t *testing.T) {
+	ctx := context.Background()
+	store := fenceReadFaultStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	idx, err := newLiveIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	kv.live = &tombstoneAfterClaim{}
+	kv.home = homeLocatorFunc(func(_ context.Context, tenantID string) (bool, error) {
+		return tenantID == "iso", nil
+	})
+
+	if tok, err := kv.Record(ctx, IdentityUser, "u-1", "iso"); err != nil || tok != "" {
+		t.Fatalf("Record for a home tenant = (%q, %v), want no claim and no error", tok, err)
+	}
+	if _, err := kv.Record(ctx, IdentityUser, "u-2", "acme"); !errors.Is(err, errAmbiguousCommit) {
+		t.Fatalf("Record for a shared tenant = %v, want the fence read's error", err)
+	}
+}
+
+// noBatchStore has the guarded batch's methods but reports, as the daemon's
+// adapter without a transaction service does, that it cannot run one.
+type noBatchStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
+
+func (noBatchStore) HasGuardedBatch() bool { return false }
+
+// ClaimFence refuses a store that reports no guarded batch, as Record does:
+// the caller would fold the claim into a batch the store would split (Codex
+// round 3 on #2075).
+func TestClaimFence_RefusesAStoreWithoutAGuardedBatch(t *testing.T) {
+	idx, err := newLiveIdentityIndex(noBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()})
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	if _, err := ClaimFenceGuards(context.Background(), idx, "acme"); !errors.Is(err, ErrIdentityStoreNotAtomic) {
+		t.Fatalf("ClaimFenceGuards err = %v, want ErrIdentityStoreNotAtomic", err)
+	}
+}
+
+// stallingTakeBackStore never answers a take-back batch until its context
+// ends, as a store that lost its quorum does.
+type stallingTakeBackStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
+
+func (s stallingTakeBackStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if len(writes) > 0 && writes[0].Delete {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// The take-back of a claim refused by the tenant's tombstone runs on a
+// bounded context: a store that never answers returns the refusal with the
+// bound's error instead of holding the request forever (Codex round 3 on
+// #2075).
+func TestRecord_TombstoneTakeBackIsBounded(t *testing.T) {
+	store := stallingTakeBackStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	idx, err := newLiveIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	live := &tombstoneAfterClaim{}
+	kv.live = live
+	kv.afterClaim = func() { live.deleted = true }
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := kv.Record(context.Background(), IdentityUser, "u-1", "acme")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Record err = %v, want the take-back's bound exceeded", err)
+		}
+		assertTenantDeleted(t, err)
+	case <-time.After(4 * recordReadBackTimeout):
+		t.Fatal("the take-back of a refused claim never returned")
 	}
 }

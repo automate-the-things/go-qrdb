@@ -387,6 +387,9 @@ func (s *CredentialService) migrateLocked(ctx context.Context) error {
 	}
 	s.conflicts = conflicts
 	s.migrated = true
+	if len(conflicts) == 0 && s.onMigrated != nil {
+		s.onMigrated()
+	}
 	return nil
 }
 

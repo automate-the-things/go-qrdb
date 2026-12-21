@@ -1211,7 +1211,9 @@ func TestRoutingReconcileBuiltInRoles_RoutesToTenantStore(t *testing.T) {
 	// record: the same containment the create path is held to.
 	const identityIndexPrefix = "__sys:identity_idx/tenant/"
 	for k := range shared.m {
-		if !strings.HasPrefix(k, identityIndexPrefix) {
+		// The claim's per-tenant entry (by-tenant/, go-qrdb#1787) is an index
+		// key too, holding the same token.
+		if !strings.HasPrefix(k, "__sys:identity_idx/") {
 			t.Fatalf("shared store holds non-index key %q (leak)", k)
 		}
 	}
