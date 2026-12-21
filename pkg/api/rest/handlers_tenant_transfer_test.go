@@ -26,12 +26,16 @@ type stubTenantTransfer struct {
 	importErr  error
 	// importDeadline is the deadline ImportTenantBundle's context had.
 	importDeadline time.Time
+	// exportDeadline is the deadline ExportTenantBundle's or
+	// BeginTenantExport's context had.
+	exportDeadline time.Time
 }
 
 var _ service.TenantTransferServicer = (*stubTenantTransfer)(nil)
 
-func (s *stubTenantTransfer) ExportTenantBundle(_ context.Context, opts service.ExportTenantOptions) (*service.TenantExportResult, error) {
+func (s *stubTenantTransfer) ExportTenantBundle(ctx context.Context, opts service.ExportTenantOptions) (*service.TenantExportResult, error) {
 	s.exportOpts = opts
+	s.exportDeadline, _ = ctx.Deadline()
 	if s.exportErr != nil {
 		return nil, s.exportErr
 	}

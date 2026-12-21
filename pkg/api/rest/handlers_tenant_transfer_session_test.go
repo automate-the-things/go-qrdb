@@ -32,8 +32,9 @@ type stubTransferSessions struct {
 
 var _ service.TenantTransferSessionServicer = (*stubTransferSessions)(nil)
 
-func (s *stubTransferSessions) BeginTenantExport(_ context.Context, opts service.ExportTenantOptions) (*service.TenantExportBegin, error) {
+func (s *stubTransferSessions) BeginTenantExport(ctx context.Context, opts service.ExportTenantOptions) (*service.TenantExportBegin, error) {
 	s.exportOpts = opts
+	s.exportDeadline, _ = ctx.Deadline()
 	return &service.TenantExportBegin{BundleID: "tb-1", Databases: []string{"orders"}, TransferID: "x-1", Size: 5 << 20}, nil
 }
 
@@ -161,6 +162,40 @@ func TestHandleTenantImport_WriteDeadlineCoversTheImport(t *testing.T) {
 		}
 		if got := tc.deadline(); !got.Equal(want) {
 			t.Errorf("%s: service deadline = %v past arrival, want %v", name, got.Sub(arrival), tenantImportWriteBound)
+		}
+	}
+}
+
+// TestHandleTenantExport_WriteDeadlineCoversTheExport: the export route
+// builds the whole bundle before its first byte, inline or chunked, so it
+// moves its write deadline past the server's WriteTimeout to cover the
+// service's bound, both counted from the request's arrival, and a slow
+// export is answered rather than reset after it finished.
+func TestHandleTenantExport_WriteDeadlineCoversTheExport(t *testing.T) {
+	if tenantExportWriteBound <= backupRequestTimeout || tenantExportWriteBound <= serverWriteTimeout {
+		t.Fatalf("tenantExportWriteBound %v does not cover the export budget %v past the WriteTimeout %v",
+			tenantExportWriteBound, backupRequestTimeout, serverWriteTimeout)
+	}
+	arrival := time.Now().Add(-time.Second)
+	sessions := &stubTransferSessions{stubTenantTransfer: newTenantTransferStub()}
+	inline := newTenantTransferStub()
+	for name, tc := range map[string]struct {
+		svc      service.BackupServicer
+		deadline func() time.Time
+	}{
+		"chunked": {sessions, func() time.Time { return sessions.exportDeadline }},
+		"inline":  {inline, func() time.Time { return inline.exportDeadline }},
+	} {
+		s := newBackupServer(t, tc.svc)
+		h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(s.handleExportTenant))
+		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/backups/tenant-export", strings.NewReader(`{"tenant_id":"acme"}`)))
+		assertStatus(t, rec.ResponseRecorder, http.StatusOK)
+		if want := arrival.Add(tenantExportWriteBound); !rec.deadline.Equal(want) {
+			t.Errorf("%s: write deadline = %v past arrival, want %v", name, rec.deadline.Sub(arrival), tenantExportWriteBound)
+		}
+		if want := arrival.Add(backupRequestTimeout); !tc.deadline().Equal(want) {
+			t.Errorf("%s: service deadline = %v past arrival, want %v", name, tc.deadline().Sub(arrival), backupRequestTimeout)
 		}
 	}
 }

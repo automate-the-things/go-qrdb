@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -194,6 +195,42 @@ func TestBindFirstAdmin_ActivationFailureCleansUpBeforeTheUndo(t *testing.T) {
 		},
 		func(context.Context, string) (*TenantInfo, error) { return nil, nil })
 	assert.Equal(t, []string{"undo:acme"}, order)
+}
+
+// slowCleanupBinder is a cleaningBinder whose cleanup takes delay.
+type slowCleanupBinder struct {
+	cleaningBinder
+	delay time.Duration
+}
+
+func (b slowCleanupBinder) ActivationFailed(ctx context.Context, info *TenantInfo, cause error) error {
+	time.Sleep(b.delay)
+	return b.cleaningBinder.ActivationFailed(ctx, info, cause)
+}
+
+// TestBindFirstAdmin_UndoBoundStartsAfterTheCleanup: the undo of a create
+// whose activation failed gets its whole bound counted from the end of the
+// binder's cleanup, not from before it, so a long cleanup cannot leave the
+// undo an expired context and the tenant id occupied.
+func TestBindFirstAdmin_UndoBoundStartsAfterTheCleanup(t *testing.T) {
+	var order []string
+	var cleanupEnd, undoDeadline time.Time
+	binder := slowCleanupBinder{cleaningBinder: cleaningBinder{order: &order}, delay: 50 * time.Millisecond}
+	err := bindFirstAdmin(context.Background(), testLogger(), binder, &TenantInfo{ID: "acme"},
+		func(uctx context.Context, id string) error {
+			cleanupEnd = time.Now()
+			undoDeadline, _ = uctx.Deadline()
+			order = append(order, "undo:"+id)
+			return uctx.Err()
+		},
+		func(context.Context, string) (*TenantInfo, error) { return nil, errors.New("activation refused") })
+	var bindErr *FirstAdminBindError
+	require.ErrorAs(t, err, &bindErr)
+	require.NoError(t, bindErr.UndoErr)
+	assert.Equal(t, []string{"cleanup:acme:acme", "undo:acme"}, order)
+	if undoDeadline.Before(cleanupEnd.Add(firstAdminUndoTimeout - 40*time.Millisecond)) {
+		t.Fatalf("undo deadline = %v after the cleanup ended, want its whole bound %v", undoDeadline.Sub(cleanupEnd), firstAdminUndoTimeout)
+	}
 }
 
 func TestCreateTenant_Raft_BindFailureUndoesTheCreate(t *testing.T) {
