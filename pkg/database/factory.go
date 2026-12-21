@@ -287,15 +287,16 @@ func (b *rootedStandaloneBackend) DataRoot() string { return b.root }
 
 // embeddedDataRoot is the store root an embedded backend owns outside the
 // Manager's per-database directory: the explicit data directory of a store
-// kept on disk (pebble, file). A memory store, an object-storage database
-// and the default directory, which Drop clears with the database's own
-// directory, own none.
+// kept on disk (pebble, file) or of an object-storage database's local state
+// (its instance marker, LSM and object cache), which Drop removes after the
+// store's objects are destroyed. A memory store and the default directory,
+// which Drop clears with the database's own directory, own none.
 func embeddedDataRoot(cfg DatabaseConfig, dataDir string) string {
 	if strings.TrimSpace(cfg.DataDir) == "" || cfg.DataDirDefault || strings.TrimSpace(dataDir) == "" {
 		return ""
 	}
 	switch cfg.Backend {
-	case BackendPebble, BackendFile:
+	case BackendPebble, BackendFile, BackendObjstore:
 		return filepath.Clean(dataDir)
 	default:
 		return ""

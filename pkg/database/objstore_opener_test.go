@@ -25,6 +25,9 @@ type fakeObjstoreOpener struct {
 	destroyErr error
 	// onDestroy runs inside Destroy, before it returns.
 	onDestroy func(s ObjstoreStore)
+	// onOpen runs inside Open, before it returns a store; an error fails
+	// the open.
+	onOpen func(s ObjstoreStore) error
 }
 
 type closeRecordingStore struct {
@@ -50,6 +53,11 @@ func (o *fakeObjstoreOpener) Open(s ObjstoreStore) (storage.Storage, error) {
 	o.mu.Unlock()
 	if o.openErr != nil {
 		return nil, o.openErr
+	}
+	if o.onOpen != nil {
+		if err := o.onOpen(s); err != nil {
+			return nil, err
+		}
 	}
 	return &closeRecordingStore{Storage: memory.NewStorage(), o: o}, nil
 }
@@ -186,6 +194,55 @@ func TestManager_Drop_Objstore_DestroysAfterClose(t *testing.T) {
 	_, err = testCatalogFor(dataDir).Get(context.Background(), "", "orders")
 	var notFound *NotFoundError
 	require.ErrorAs(t, err, &notFound)
+}
+
+// TestManager_Drop_Objstore_RemovesTheAdoptedStoreDir: an objstore database
+// created over an existing --data-dir is adopted, like a pebble or file one:
+// its local state goes in a qrdb-<name>-<hex> directory of its own, which the
+// drop removes once the opener has destroyed the store, while the adopted
+// directory and what it held before stay.
+func TestManager_Drop_Objstore_RemovesTheAdoptedStoreDir(t *testing.T) {
+	const marker = "QRDB-OBJSTORE-INSTANCE"
+	adopted := t.TempDir()
+	foreign := filepath.Join(adopted, "operator-notes.txt")
+	require.NoError(t, os.WriteFile(foreign, []byte("keep"), 0o600))
+
+	opener := &fakeObjstoreOpener{}
+	// As the node's opener does, the open makes the store's directory and
+	// records the store's instance in it.
+	opener.onOpen = func(s ObjstoreStore) error {
+		if err := os.MkdirAll(s.DataDir, 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(s.DataDir, marker), []byte("instance"), 0o600)
+	}
+	markerAtDestroy := false
+	opener.onDestroy = func(s ObjstoreStore) {
+		_, err := os.Stat(filepath.Join(s.DataDir, marker))
+		markerAtDestroy = err == nil
+	}
+	mgr := newCatalogManager(nil, t.TempDir(), WithObjstoreOpener(opener))
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	cfg := objstoreConfig("orders")
+	cfg.DataDir = adopted
+	db, err := mgr.Create(cfg)
+	require.NoError(t, err)
+	store := db.DataDir()
+	require.Equal(t, adopted, filepath.Dir(store), "the store directory is made inside the adopted one")
+	require.NotEqual(t, adopted, store)
+	_, err = os.Stat(filepath.Join(store, marker))
+	require.NoError(t, err, "the open recorded the instance in the store directory")
+
+	require.NoError(t, mgr.Drop(context.Background(), "orders"))
+
+	require.Equal(t, []string{"open", "close", "destroy"}, opener.snapshot())
+	require.True(t, markerAtDestroy, "the store directory is removed only after the store is destroyed")
+	_, err = os.Lstat(store)
+	require.True(t, errors.Is(err, os.ErrNotExist), "store directory after the drop: stat err = %v, want it removed", err)
+	data, err := os.ReadFile(foreign)
+	require.NoError(t, err, "the adopted directory's own file is kept")
+	require.Equal(t, "keep", string(data))
 }
 
 func TestManager_Drop_Objstore_DestroyFailureKeepsTheDatabaseFenced(t *testing.T) {
