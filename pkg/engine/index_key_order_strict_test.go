@@ -284,13 +284,14 @@ func storageState(t *testing.T, stg storage.Storage) map[string]string {
 	return out
 }
 
-// TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused: a revised-form
-// unique create without UniqueStrict -- the command a release before the
-// flag proposes and applies -- is refused over records holding a value twice
-// in either batch grouping, as that release refuses it, so a member of each
-// release, and a replay of a historical log, apply it to the same state: the
-// conflict refusal, no catalog record, no served index.
-func TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused(t *testing.T) {
+// TestMVCCEngine_RevisedUniqueCreateKeyOrderUniqueRefused: a revised-form
+// unique create carrying KeyOrderUnique without UniqueStrict -- the command
+// a release before the strict flag proposes and applies -- is refused over
+// records holding a value twice in either batch grouping, as that release
+// refuses it, so a member of each release, and a replay of a historical log,
+// apply it to the same state: the conflict refusal, no catalog record, no
+// served index.
+func TestMVCCEngine_RevisedUniqueCreateKeyOrderUniqueRefused(t *testing.T) {
 	for _, grouping := range []string{"separate", "shared"} {
 		t.Run(grouping, func(t *testing.T) {
 			stg := memory.NewStorage()
@@ -301,7 +302,7 @@ func TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused(t *testing.T) {
 				mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
 				mvccPutEntry(3, []byte("user/3"), []byte(`{"email":"a@example.com"}`), 0),
 			}
-			create := catalogCreate(t, 10, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true})
+			create := catalogCreate(t, 10, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, KeyOrderUnique: true, Unique: true})
 			entries := []sm.Entry{create}
 			var before map[string]string
 			if grouping == "separate" {
@@ -318,7 +319,7 @@ func TestMVCCEngine_RevisedUniqueCreateWithoutStrictRefused(t *testing.T) {
 			}
 			got := results[len(results)-1]
 			if want := indexdef.UniqueConflict(catalogIdx); !bytes.Equal(got.Data, want) {
-				t.Fatalf("create result = %+v, want the conflict refusal %q without the strict flag", got, want)
+				t.Fatalf("create result = %+v, want the conflict refusal %q with KeyOrderUnique alone", got, want)
 			}
 			if after := storageState(t, stg); before != nil && !maps.Equal(before, after) {
 				t.Fatalf("the refused create changed storage: %d keys before, %d after", len(before), len(after))
