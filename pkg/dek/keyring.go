@@ -616,17 +616,32 @@ func (k *Keyring) Retire(ctx context.Context, tenantID string, version uint64) (
 	return rec.status(tenantID), nil
 }
 
-// Status reports the tenant's keyring versions. A tenant with no keyring
-// reports Current 0 and no versions.
-// KeyWrapRegistry returns the key-wrap registry the keyring wraps and
-// unwraps its versions' keys through: the one a caller supplied, or the
-// default software-only registry confined to the keyring's key directory.
-// A caller resolving a version's ProviderID to the provider that holds its
-// key-encryption key looks it up here.
-func (k *Keyring) KeyWrapRegistry() keywrap.Registry {
-	return k.keyWrap
+// CurrentKeyWrap resolves the key-encryption key the tenant's current key
+// version is wrapped under: the provider, looked up in the keyring's own
+// key-wrap registry, and the version's key reference. It hands out lookup
+// only; the registry itself stays private, so a holder of the keyring
+// cannot register or remove the providers the keyring wraps through. A
+// tenant with no live current version reports *UnknownVersionError.
+func (k *Keyring) CurrentKeyWrap(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
+	st, err := k.Status(ctx, tenantID)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, v := range st.Versions {
+		if v.Version != st.Current || v.RetiredAt != nil || v.ProviderID == "" || v.KeyRef == "" {
+			continue
+		}
+		provider, err := keywrap.Lookup(k.keyWrap, v.ProviderID)
+		if err != nil {
+			return nil, "", err
+		}
+		return provider, v.KeyRef, nil
+	}
+	return nil, "", &UnknownVersionError{TenantID: tenantID, Version: st.Current}
 }
 
+// Status reports the tenant's keyring versions. A tenant with no keyring
+// reports Current 0 and no versions.
 func (k *Keyring) Status(ctx context.Context, tenantID string) (*Status, error) {
 	if tenantID == "" {
 		return nil, &InvalidInputError{Op: "Status", Field: "tenant ID"}

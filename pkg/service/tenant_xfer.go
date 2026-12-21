@@ -38,7 +38,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
@@ -85,7 +84,7 @@ type TenantTransferStore struct {
 	provision  func() TenantDatabaseProvisioner
 	views      atomic.Pointer[tenantDatabaseViewsBox]
 	// kek resolves a tenant's own key-encryption key from its DEK keyring
-	// (tenantKeyringKEK). A store without it refuses every strict tenant's
+	// (dek.Keyring.CurrentKeyWrap). A store without it refuses every strict tenant's
 	// export: the binding to the tenant's key cannot be established.
 	kek func(ctx context.Context, tenantID string) (keywrap.Provider, string, error)
 }
@@ -267,18 +266,18 @@ func WithTenantImportOnboarding(onboarding func() TenantOnboardingServicer) Tena
 	}
 }
 
-// tenantKeyWrapKeyring is a DEK provider that names the key-wrap registry
-// its versions' keys are wrapped through: the software dek.Keyring.
+// tenantKeyWrapKeyring is a DEK provider that resolves the key-encryption
+// key its tenant's current version is wrapped under: the software
+// dek.Keyring (dek.Keyring.CurrentKeyWrap).
 type tenantKeyWrapKeyring interface {
-	Status(ctx context.Context, tenantID string) (*dek.Status, error)
-	KeyWrapRegistry() keywrap.Registry
+	CurrentKeyWrap(ctx context.Context, tenantID string) (keywrap.Provider, string, error)
 }
 
 // WithTenantDEKKeyring binds the store to the node's tenant DEK keyring, so
 // a strict tenant's export is sealed under the tenant's own key-encryption
-// key (tenantKeyringKEK). The keyring is read on the node's behalf, not the
+// key (dek.Keyring.CurrentKeyWrap). The keyring is read on the node's behalf, not the
 // caller's: the export's own authorization has already admitted the
-// operator. A DEK service over a provider that names no key-wrap registry
+// operator. A DEK service over a provider that resolves no current key
 // (a composer's device) leaves the store unbound, and a strict tenant's
 // export is refused (TenantExportStrictKeyError).
 func WithTenantDEKKeyring(svc DEKServicer) TenantTransferStoreOption {
@@ -291,9 +290,7 @@ func WithTenantDEKKeyring(svc DEKServicer) TenantTransferStoreOption {
 		if !ok {
 			return
 		}
-		if registry := keyring.KeyWrapRegistry(); registry != nil {
-			s.kek = tenantKeyringKEK(keyring.Status, registry)
-		}
+		s.kek = keyring.CurrentKeyWrap
 	}
 }
 
@@ -375,31 +372,6 @@ func (s *TenantTransferStore) tenantExportKey(ctx context.Context, tenantID stri
 }
 
 var _ tenantExportKeySource = (*TenantTransferStore)(nil)
-
-// tenantKeyringKEK resolves a tenant's own key-encryption key from its DEK
-// keyring: status reports the keyring, and the current version's provider
-// ID is looked up in registry, the key-wrap registry the keyring itself
-// wraps through (the one confined to the DEK key directory). A keyring
-// with no live current version names no key, and the export is refused.
-func tenantKeyringKEK(status func(ctx context.Context, tenantID string) (*dek.Status, error), registry keywrap.Registry) func(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
-	return func(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
-		st, err := status(ctx, tenantID)
-		if err != nil {
-			return nil, "", err
-		}
-		for _, v := range st.Versions {
-			if v.Version != st.Current || v.RetiredAt != nil || v.ProviderID == "" || v.KeyRef == "" {
-				continue
-			}
-			provider, err := keywrap.Lookup(registry, v.ProviderID)
-			if err != nil {
-				return nil, "", err
-			}
-			return provider, v.KeyRef, nil
-		}
-		return nil, "", &TenantExportStrictKeyError{TenantID: tenantID}
-	}
-}
 
 // ListTenantDatabases returns the names of every database tenantID owns.
 func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID string) ([]string, error) {
@@ -2292,12 +2264,6 @@ type tenantExportPolicySource interface {
 	TenantExportStrict(ctx context.Context, tenantID string) (bool, error)
 }
 
-// tenantOwnKeyRef is the reference of a tenant's own key-encryption key:
-// the tenant ID, the reference the tenant's DEK keyring wraps under
-// (dek.Keyring's default key reference).
-func tenantOwnKeyRef(tenantID string) string {
-	return tenantID
-}
 
 // tenantExportKeySource is a TenantDatabaseSource that resolves a tenant's
 // own key-encryption key: the key-wrap provider and key reference the
@@ -2311,10 +2277,12 @@ type tenantExportKeySource interface {
 
 // tenantKeyEnvelope wraps a fresh bundle DEK under the tenant's own
 // key-encryption key, resolved through src. An export whose binding to
-// that key cannot be established is refused.
-func tenantKeyEnvelope(ctx context.Context, src tenantExportKeySource, tenantID string) (*envelopeSetup, error) {
+// that key cannot be established, or whose requested reference wantRef is
+// not the reference the keyring's current version wraps under (the tenant
+// ID by default, or the one dek.WithKeyRef configures), is refused.
+func tenantKeyEnvelope(ctx context.Context, src tenantExportKeySource, tenantID, wantRef string) (*envelopeSetup, error) {
 	provider, keyRef, err := src.tenantExportKey(ctx, tenantID)
-	if err != nil || provider == nil || keyRef != tenantOwnKeyRef(tenantID) {
+	if err != nil || provider == nil || keyRef != wantRef {
 		return nil, &TenantExportStrictKeyError{TenantID: tenantID}
 	}
 	dek := make([]byte, dekLength)
@@ -2580,10 +2548,10 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 	var env *envelopeSetup
 	if strict {
 		keySrc, ok := src.(tenantExportKeySource)
-		if !ok || opts.KeyRef != tenantOwnKeyRef(opts.TenantID) {
+		if !ok {
 			return nil, &TenantExportStrictKeyError{TenantID: opts.TenantID}
 		}
-		sealed, err := tenantKeyEnvelope(ctx, keySrc, opts.TenantID)
+		sealed, err := tenantKeyEnvelope(ctx, keySrc, opts.TenantID, opts.KeyRef)
 		if err != nil {
 			return nil, err
 		}

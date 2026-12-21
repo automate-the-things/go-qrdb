@@ -2590,20 +2590,40 @@ func TestTenantTransferStore_StrictTenantExportUnderTenantKey(t *testing.T) {
 	}
 }
 
-// registryKeyring is a DEK provider that answers Status and names the
-// key-wrap registry it wraps through, as the software dek.Keyring does;
-// every other dek.Provider method is unused here.
+// tenantKeyringKEK resolves a tenant's current key-encryption key as
+// dek.Keyring.CurrentKeyWrap does: status reports the keyring, and the
+// current version's provider ID is looked up in registry.
+func tenantKeyringKEK(status func(ctx context.Context, tenantID string) (*dek.Status, error), registry keywrap.Registry) func(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
+	return func(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
+		st, err := status(ctx, tenantID)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, v := range st.Versions {
+			if v.Version == st.Current && v.RetiredAt == nil && v.ProviderID != "" && v.KeyRef != "" {
+				provider, err := keywrap.Lookup(registry, v.ProviderID)
+				return provider, v.KeyRef, err
+			}
+		}
+		return nil, "", &dek.UnknownVersionError{TenantID: tenantID, Version: st.Current}
+	}
+}
+
+// registryKeyring is a DEK provider that resolves its current key through
+// registry, as the software dek.Keyring does; every other dek.Provider
+// method is unused here.
 type registryKeyring struct {
 	dek.Provider
 	status   func(ctx context.Context, tenantID string) (*dek.Status, error)
 	registry keywrap.Registry
 }
 
-func (k registryKeyring) Status(ctx context.Context, tenantID string) (*dek.Status, error) {
-	return k.status(ctx, tenantID)
+func (k registryKeyring) CurrentKeyWrap(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
+	if k.registry == nil {
+		return nil, "", &dek.KeyringUnavailableError{TenantID: tenantID, Err: errors.New("no key-wrap registry")}
+	}
+	return tenantKeyringKEK(k.status, k.registry)(ctx, tenantID)
 }
-
-func (k registryKeyring) KeyWrapRegistry() keywrap.Registry { return k.registry }
 
 // TestWithTenantDEKKeyring_StrictExportUnderTheNodeKeyring proves the
 // option the lifecycle passes binds the store to the node's DEK service:
@@ -2658,6 +2678,50 @@ func TestWithTenantDEKKeyring_StrictExportUnderTheNodeKeyring(t *testing.T) {
 	var refused *TenantExportStrictKeyError
 	if !errors.As(err, &refused) {
 		t.Fatalf("strict export with no key-wrap registry = %v, want *TenantExportStrictKeyError", err)
+	}
+}
+
+// TestWithTenantDEKKeyring_StrictExportUnderConfiguredKeyRef binds a real
+// dek.Keyring whose key reference differs from the tenant ID (as
+// server.WithDEKKeyRef configures it): the export under that reference is
+// sealed under it, and the tenant ID, which names no keyring key, is
+// refused.
+func TestWithTenantDEKKeyring_StrictExportUnderConfiguredKeyRef(t *testing.T) {
+	ctx := context.Background()
+	registry := keywrap.NewRegistry()
+	if err := registry.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) {
+		return &fakeKeyWrapProvider{id: keywrap.SoftwareProviderID}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	keyring, err := dek.NewKeyring(perTenantStores{}, dek.WithKeyWrapRegistry(registry),
+		dek.WithKeyRef(func(tenantID string) string { return "kek-" + tenantID }))
+	if err != nil {
+		t.Fatalf("NewKeyring: %v", err)
+	}
+	if _, err := keyring.Encrypt(ctx, "acme", []byte("pt"), nil); err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	svc, err := NewDEKService(keyring)
+	if err != nil {
+		t.Fatalf("NewDEKService: %v", err)
+	}
+	store := NewTenantTransferStore(newTransferManager(t), newFakeTransferTenants(), WithTenantDEKKeyring(svc))
+	res, _, err := strictExport(t, tenant.IsolationBarrier, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit, "kek-acme", store.kek)
+	if err != nil {
+		t.Fatalf("strict export under the configured key reference: %v", err)
+	}
+	bundle, err := DecodeTenantBundle(res.Bundle)
+	if err != nil {
+		t.Fatalf("DecodeTenantBundle: %v", err)
+	}
+	if bundle.KeyRef != "kek-acme" {
+		t.Fatalf("bundle sealed under %q, want kek-acme", bundle.KeyRef)
+	}
+	_, _, err = strictExport(t, tenant.IsolationBarrier, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit, "acme", store.kek)
+	var refused *TenantExportStrictKeyError
+	if !errors.As(err, &refused) {
+		t.Fatalf("strict export under the tenant ID = %v, want *TenantExportStrictKeyError", err)
 	}
 }
 

@@ -102,25 +102,25 @@ func mustEncrypt(t *testing.T, k *Keyring, tenantID string, pt, aad []byte) *Sea
 	return s
 }
 
-// TestKeyWrapRegistryNamesTheRegistryTheKeyringWrapsThrough: a supplied
-// registry is the one returned; with none, the default registry resolves
-// the built-in "software" provider.
-func TestKeyWrapRegistryNamesTheRegistryTheKeyringWrapsThrough(t *testing.T) {
-	registry := testKeyWrapRegistry()
-	k, err := NewKeyring(newTenantStores(), WithKeyWrapRegistry(registry))
+// TestCurrentKeyWrapResolvesTheCurrentVersionsKey: the current version's
+// provider and configured key reference, not the tenant ID.
+func TestCurrentKeyWrapResolvesTheCurrentVersionsKey(t *testing.T) {
+	ctx := context.Background()
+	k, err := NewKeyring(newTenantStores(), WithKeyWrapRegistry(testKeyWrapRegistry()),
+		WithKeyRef(func(tenantID string) string { return "kek-" + tenantID }))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.KeyWrapRegistry() != registry {
-		t.Fatal("KeyWrapRegistry did not return the supplied registry")
+	if _, _, err := k.CurrentKeyWrap(ctx, "acme"); !errors.Is(err, ErrUnknownVersion) {
+		t.Fatalf("CurrentKeyWrap before any version = %v, want ErrUnknownVersion", err)
 	}
-	def, err := NewKeyring(newTenantStores(), WithKeyDir(t.TempDir()))
+	mustEncrypt(t, k, "acme", []byte("pt"), nil)
+	provider, ref, err := k.CurrentKeyWrap(ctx, "acme")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("CurrentKeyWrap: %v", err)
 	}
-	t.Cleanup(func() { _ = def.Close() })
-	if _, err := keywrap.Lookup(def.KeyWrapRegistry(), keywrap.SoftwareProviderID); err != nil {
-		t.Fatalf("default registry does not resolve %q: %v", keywrap.SoftwareProviderID, err)
+	if provider.ProviderID() != keywrap.SoftwareProviderID || ref != "kek-acme" {
+		t.Fatalf("CurrentKeyWrap = (%q, %q), want (%q, kek-acme)", provider.ProviderID(), ref, keywrap.SoftwareProviderID)
 	}
 }
 
