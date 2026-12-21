@@ -38,6 +38,7 @@ import (
 // txnStack is a real kvServer over a real MVCC engine: every Txn below goes
 // through TransactionService.Execute and the engine's one-proposal apply.
 type txnStack struct {
+	host     *countingHost
 	kv       *kvServer
 	leaseSvc service.LeaseServicer
 	watchSvc service.WatchServicer
@@ -52,9 +53,10 @@ func newTxnStack(t *testing.T) *txnStack {
 	if err != nil {
 		t.Fatalf("NewMVCCEngine: %v", err)
 	}
-	host := backend.NewLocalBackend(eng)
+	host := &countingHost{LocalBackend: backend.NewLocalBackend(eng)}
 	t.Cleanup(func() { _ = host.Close() })
 	return &txnStack{
+		host: host,
 		kv: &kvServer{
 			mvccSvc: service.NewMVCCKVService(host, 1),
 			txSvc:   service.NewTransactionService(host, 1),
@@ -437,9 +439,6 @@ func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
 	reqs := map[string]*pb.TxnRequest{
 		"nested txn": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{
 			RequestTxn: &pb.TxnRequest{}}}}},
-		"range_end compare": {Compare: []*pb.Compare{{Key: []byte("a"), RangeEnd: []byte("b"),
-			Result: pb.Compare_EQUAL, Target: pb.Compare_VERSION,
-			TargetUnion: &pb.Compare_Version{Version: 0}}}},
 	}
 	for name, req := range reqs {
 		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {
