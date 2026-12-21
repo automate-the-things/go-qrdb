@@ -221,30 +221,60 @@ func WithSharedSQLDefaultDatabase(name string) RESTRegistryOption {
 	}
 }
 
-// SharedDatabaseNames names the databases this registry serves every
-// tenant without a catalog record (the configured default SQL database),
-// so a tenant export finds the content a MySQL or PostgreSQL client wrote
-// there.
-func (r *restServiceRegistry) SharedDatabaseNames() []string {
+// SharedDatabaseNames names the databases this registry serves tenantID
+// without a catalog record, under that tenant's own resolution rules
+// (resolve): the configured default SQL database and the pre-registered
+// databases the tenant's isolation serves it, so a tenant export finds the
+// content a MySQL or PostgreSQL client wrote there.
+func (r *restServiceRegistry) SharedDatabaseNames(ctx context.Context, tenantID string) ([]string, error) {
 	var names []string
 	if r.sqlDefaultDB != "" {
 		names = append(names, r.sqlDefaultDB)
 	}
 	if r.dbReg == nil {
-		return names
+		return names, nil
+	}
+	isolation, err := r.tenantIsolation(ctx, tenantID)
+	if err != nil {
+		return nil, err
 	}
 	// Every name implicitDatabase accepts without a catalogue entry is a
 	// database the tenant can write, so the export reads it too: the
-	// node's pre-registered databases are served to every tenant.
+	// node's pre-registered databases are served to every tenant on the
+	// shared store. A volume-isolated tenant's named database resolves
+	// through databaseExists instead (resolve), which asks the catalog
+	// when one is installed: a registered name the tenant holds no record
+	// for is not one of its databases, and probing it would fail.
 	registered := r.dbReg.List()
 	sort.Strings(registered)
 	for _, name := range registered {
 		if name == "" || name == r.dbReg.DefaultName() || slices.Contains(names, name) {
 			continue
 		}
+		if isolation == tenant.IsolationVolume && !r.databaseExists(tenantID, name) {
+			continue
+		}
 		names = append(names, name)
 	}
-	return names
+	return names, nil
+}
+
+// tenantIsolation reports the isolation resolve serves tenantID under
+// (resolveTenant), without the barrier check: listing a tenant's databases
+// reads no data. The system tenant, auto-provisioned, is served under
+// barrier isolation before its record exists.
+func (r *restServiceRegistry) tenantIsolation(ctx context.Context, tenantID string) (tenant.IsolationType, error) {
+	if r.tenantSvc == nil {
+		return tenant.IsolationBarrier, nil
+	}
+	info, err := r.tenantSvc.GetTenant(ctx, tenantID)
+	if err != nil {
+		if tenantID == r.systemTenant {
+			return tenant.IsolationBarrier, nil
+		}
+		return "", err
+	}
+	return info.EffectiveIsolationType(), nil
 }
 
 // withTenantHostRegistry sets the per-tenant volume Host registry. When

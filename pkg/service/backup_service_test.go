@@ -5411,7 +5411,9 @@ type sharedSQLViews struct {
 	*fakeDatabaseViews
 }
 
-func (sharedSQLViews) SharedDatabaseNames() []string { return []string{"qrdb"} }
+func (sharedSQLViews) SharedDatabaseNames(context.Context, string) ([]string, error) {
+	return []string{"qrdb"}, nil
+}
 
 // Delete writes a tombstone version of key, as the store's delete does.
 func (f *fakeDatabaseView) Delete(_ context.Context, key string) error {
