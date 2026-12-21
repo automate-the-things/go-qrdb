@@ -48,7 +48,6 @@ type HomeKVStore interface {
 	kvstore.MultiGuardedBatchKVStore
 }
 
-
 // HomeGenerationReporter is an optional interface of the store a HomeOpener
 // returns: HomeGeneration names the open home the store serves, nonzero and
 // different for every open of any home, so a caller can tell a home opened
