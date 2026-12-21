@@ -107,10 +107,16 @@ func TestPlacementPolicyConformance(t *testing.T) {
 			}
 			assertPlacementPolicy(t, tk, "get", got, id, 1)
 
-			// A retry of the recorded policy succeeds; another policy at the
-			// recorded epoch does not.
-			if _, err := set(admin, selected); err != nil {
+			// A retry of the recorded policy, signed again, succeeds and
+			// answers with the record stored -- the bytes Get returns, not the
+			// retry's own signature; another policy at the recorded epoch is
+			// refused.
+			retried, err := set(admin, selected)
+			if err != nil {
 				t.Fatalf("%s: a retry of the recorded policy: %v", tk, err)
+			}
+			if string(retried.Policy) != string(got.Policy) {
+				t.Fatalf("%s: the retry answered %s; want the stored record %s", tk, retried.Policy, got.Policy)
 			}
 			moved := selected
 			moved.Selector = map[string]string{"zone": "b"}
