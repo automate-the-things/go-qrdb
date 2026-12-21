@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"maps"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -179,6 +180,15 @@ type PebbleStateMachine struct {
 	// only then). Both are set and cleared with applying (stageIndexChange).
 	applyingUndo      []func()
 	applyingCommitted []func()
+
+	// abandonedBuilds are the key ranges of fresh index creates that
+	// committed backfill chunks and then did not publish (refused by a seal,
+	// failed, or undone with their update) and whose clear could not run
+	// then. clearAbandonedBuilds removes them under a writable admission
+	// before the next update stages anything and before a hash or snapshot
+	// reads storage, so neither ever includes an unpublished build. Guarded
+	// by mu.
+	abandonedBuilds [][2][]byte
 
 	// applyingDropped names the indexes the update in progress dropped,
 	// in applyingDroppedBatch, its batch (droppedInUpdate); set and cleared
@@ -818,6 +828,58 @@ func (s *PebbleStateMachine) resyncLessor(adm *pebbleStorage.Admission) error {
 	return s.lessor.Resync(s.reader.Admitted(adm))
 }
 
+// abandonBuild records the key range [start, end) of a fresh index create
+// that committed backfill chunks and will not publish, and clears it at
+// once when adm still writes. A range it cannot clear now (a sealed
+// barrier) stays recorded for clearAbandonedBuilds, which every later
+// update, hash and snapshot runs first. The CALLER MUST HOLD s.mu for
+// writing.
+func (s *PebbleStateMachine) abandonBuild(start, end []byte, adm *pebbleStorage.Admission) {
+	s.abandonedBuilds = append(s.abandonedBuilds, [2][]byte{start, end})
+	// An error leaves the range recorded; the next update, hash or
+	// snapshot clears it before it stages or reads anything, or refuses.
+	_ = s.clearAbandonedBuilds(adm)
+}
+
+// clearAbandonedBuilds deletes every recorded abandoned build range under
+// adm, refusing with adm's error when it no longer writes. A range is
+// forgotten only once its deletion is written. The CALLER MUST HOLD s.mu
+// for writing.
+func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) error {
+	if len(s.abandonedBuilds) == 0 {
+		return nil
+	}
+	if err := adm.Writable(); err != nil {
+		return err
+	}
+	for len(s.abandonedBuilds) > 0 {
+		r := s.abandonedBuilds[0]
+		if err := s.db.DeleteRange(r[0], r[1], pebble.NoSync); err != nil {
+			return &WriteError{Err: &abandonedBuildClearError{Start: r[0], Err: err}}
+		}
+		s.abandonedBuilds = s.abandonedBuilds[1:]
+	}
+	return nil
+}
+
+// settleAbandonedBuilds clears the recorded abandoned build ranges, if
+// any, under an admission of its own, before a hash or a snapshot reads
+// storage: neither may include the entries of an index no update
+// published. It takes s.mu for writing.
+func (s *PebbleStateMachine) settleAbandonedBuilds() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil || len(s.abandonedBuilds) == 0 {
+		return nil
+	}
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return err
+	}
+	defer adm.Done()
+	return s.clearAbandonedBuilds(adm)
+}
+
 // restoreAuditChain rebuilds the attached replicated audit Chain, if any,
 // from the audit table persisted in the database, reading for adm as
 // restoreLessor does. The CALLER MUST HOLD s.mu for writing.
@@ -918,6 +980,11 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	}()
 	if updateAdmittedHook != nil {
 		updateAdmittedHook()
+	}
+	// A build an earlier update abandoned while its barrier sealed is
+	// cleared before this update stages anything.
+	if err := s.clearAbandonedBuilds(adm); err != nil {
+		return &WriteError{Err: err}
 	}
 
 	// Every update stages its log writes afresh over what is committed; see
@@ -1467,6 +1534,9 @@ func (s *PebbleStateMachine) Sync() error {
 // PrepareSnapshot creates a point-in-time snapshot of the database for use
 // by SaveSnapshot. The returned *pebble.Snapshot must be closed after use.
 func (s *PebbleStateMachine) PrepareSnapshot() (interface{}, error) {
+	if err := s.settleAbandonedBuilds(); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1705,6 +1775,9 @@ func (s *PebbleStateMachine) Close(_ context.Context) error {
 // GetHash computes a deterministic xxhash64 hash of all user key-value pairs
 // in sorted order. Internal metadata keys are excluded.
 func (s *PebbleStateMachine) GetHash() (uint64, error) {
+	if err := s.settleAbandonedBuilds(); err != nil {
+		return 0, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -3091,16 +3164,21 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// this create's own backfill.
 	chunks := &backfillChunks{db: s.db, idx: idx, adm: adm, update: batch}
 	defer chunks.close()
+	// The chunks the backfill commits are visible in storage before the
+	// update publishes the index: a create that does not publish, or whose
+	// update does not commit, abandons them (abandonBuild).
 	if err := s.backfillEntries(src, chunks.put, fieldName, scope, adm, false); err != nil {
 		_ = idx.Close()
+		s.abandonBuild(start, end, adm)
 		return sm.Result{}, nil, err
 	}
 	if err := chunks.flush(); err != nil {
 		_ = idx.Close()
+		s.abandonBuild(start, end, adm)
 		return sm.Result{}, nil, err
 	}
 
-	s.publishIndex(c, idx, nil)
+	s.publishIndex(c, idx, func() { s.abandonedBuilds = append(s.abandonedBuilds, [2][]byte{start, end}) })
 	if err := recordIndexCatalog(batch, c, opts, record, redefined); err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -3174,6 +3252,19 @@ type backfillChunks struct {
 type backfillChunkError struct {
 	Err error
 }
+
+// abandonedBuildClearError is the failure of clearing an abandoned index
+// build's key range (clearAbandonedBuilds), starting at Start.
+type abandonedBuildClearError struct {
+	Start []byte
+	Err   error
+}
+
+func (e *abandonedBuildClearError) Error() string {
+	return "pebble: clear abandoned index build at " + strconv.Quote(string(e.Start)) + ": " + e.Err.Error()
+}
+
+func (e *abandonedBuildClearError) Unwrap() error { return e.Err }
 
 func (e *backfillChunkError) Error() string {
 	return "pebble: index backfill chunk: " + e.Err.Error()

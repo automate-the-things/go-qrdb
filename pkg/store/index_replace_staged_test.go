@@ -108,6 +108,48 @@ func TestPebbleStateMachine_CreateWritesBoundedChunks(t *testing.T) {
 	}
 }
 
+// TestPebbleStateMachine_RefusedCreateLeavesNoChunks seals the barrier
+// after a fresh create's first backfill chunk has committed: the create is
+// refused, and once the barrier reopens the replica's hash is the one it
+// had before the create and storage holds none of the refused build's
+// entries, so no hash or snapshot at the same applied index carries them.
+func TestPebbleStateMachine_RefusedCreateLeavesNoChunks(t *testing.T) {
+	withChunkKeys(t, 2)
+	s, fs := openIndexedSealable(t)
+	// More records than backfillSealStride, so the backfill re-checks its
+	// admission after the seal.
+	if _, err := applyAll(t, s, 2, colorPuts(2*backfillSealStride)...); err != nil {
+		t.Fatalf("setup puts: %v", err)
+	}
+	before := mustHash(t, s)
+	chunks := 0
+	backfillChunkHook = func(_, _ *pebble.Batch) {
+		chunks++
+		if chunks == 2 {
+			fs.gate.Close()
+		}
+	}
+	defer func() { backfillChunkHook = nil }()
+	_, err := applyAll(t, s, 20, colorString)
+	backfillChunkHook = nil
+	if err == nil {
+		t.Fatal("create on a barrier sealed during its backfill succeeded")
+	}
+	if chunks < 2 {
+		t.Fatalf("the backfill committed %d chunks before the seal; want at least 2", chunks)
+	}
+	fs.gate.Reopen()
+	if after := mustHash(t, s); after != before {
+		t.Errorf("hash after the refused create = %x; want %x, the hash before it", after, before)
+	}
+	if got := storedIndexKeys(t, s, "by_color"); len(got) != 0 {
+		t.Errorf("by_color holds %d keys in storage after the refused create; want none", len(got))
+	}
+	if _, ok := s.indexes["by_color"]; ok {
+		t.Error("the refused create installed by_color")
+	}
+}
+
 // TestPebbleStateMachine_IndexCreateKeepsUserKeys stores user keys spelled
 // as index keys of by_color are not (another name sharing its prefix, the
 // retired generation namespace) and checks neither a fresh create, a
