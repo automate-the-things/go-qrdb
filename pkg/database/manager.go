@@ -462,8 +462,10 @@ func (m *Manager) CreateWithCredentials(ctx context.Context, cfg DatabaseConfig,
 // marker holding a live incarnation -- the name created through the API on
 // some node -- refuses the provisioning with *AlreadyExistsError.
 //
-// In raft mode (SetLocalNode) the database is held by the node whose
-// provisioning recorded it; on every other node Provision answers
+// A provisioned database records no owner node (ownerFor): every node
+// holds it from its own configuration and serves it. In raft mode
+// (SetLocalNode) a provisioned object-storage database is held by the node
+// whose provisioning recorded it; on every other node Provision answers
 // *placement.NotAReplicaError naming that owner, and opens nothing.
 //
 // An object-storage database is the exception: it is one lifetime's. It gets
@@ -603,7 +605,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if cfg.Backend == BackendObjstore && cfg.Objstore == nil && m.objstore == nil {
 		return nil, &ObjstoreOpenerRequiredError{Name: cfg.Name}
 	}
-	if err := m.singleWriterRefusal(cfg.Name, cfg.Backend, m.ownerFor(cfg)); err != nil {
+	if err := m.singleWriterRefusal(cfg.Name, cfg.Backend, m.ownerFor(cfg, shared)); err != nil {
 		return nil, err
 	}
 	// Shard IDs are issued by the cluster. A caller naming one could put a
@@ -723,7 +725,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// dropping. The record is created only where none exists, so of two
 	// nodes creating one name, one is refused here.
 	meta := metaFromConfig(cfg, false, incarnation)
-	meta.OwnerNode = m.ownerFor(cfg)
+	meta.OwnerNode = m.ownerFor(cfg, shared)
 	if err := cat.Create(ctx, meta); err != nil {
 		// A write that may have committed is settled first: rolling back
 		// around a record it left would orphan the name. A record that
