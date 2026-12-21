@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -1146,12 +1147,13 @@ func clearIndexBuild(db *pebble.DB, adm *pebbleStorage.Admission, name string) e
 
 // replacesInPlace reports whether a replacement of index name, applied in
 // the update staging batch, can build in place (beginIndexReplace) rather
-// than in the batch: batch holds no key in the index's key range (an
-// earlier write of the update maintaining the replaced index would land
-// over the rebuilt entries when the batch commits), and committed storage
-// holds the marker of no other build of the update whose key range
-// overlaps it (the undo of one would erase or restore the other's
-// entries).
+// than in the batch: committed storage holds the marker of no other build
+// of the update whose key range overlaps it (the undo of one would erase
+// or restore the other's entries), and batch holds no write in the index's
+// key range, or only point writes it drops (dropBatchRange): an earlier
+// write of the update maintaining the replaced index, left in the batch,
+// would land over the rebuilt entries when the batch commits, a deletion
+// erasing one.
 // batchTouchesRange reports whether batch holds any mutation of a key in
 // [start, end): a set, a point deletion or a range deletion overlapping it.
 // It reads the batch's records rather than an iterator over it, which
@@ -1185,10 +1187,75 @@ func batchTouchesRange(batch *pebble.Batch, start, end []byte) (bool, error) {
 	}
 }
 
+// dropBatchRange rewrites batch without its point writes in [start, end),
+// keeping every other record in order, and reports whether it did. It
+// leaves batch as it was and reports false when the batch holds a record
+// it cannot split or carry over (a range deletion overlapping the range, a
+// range key, an ingestion): the caller then stages its clear in the batch,
+// after them.
+func dropBatchRange(db *pebble.DB, batch *pebble.Batch, start, end []byte) (bool, error) {
+	kept := db.NewBatch()
+	defer func() { _ = kept.Close() }()
+	r := batch.Reader()
+	for {
+		kind, ukey, value, ok, err := r.Next()
+		if err != nil {
+			return false, fmt.Errorf("read the update batch: %w", err)
+		}
+		if !ok {
+			break
+		}
+		inRange := bytes.Compare(start, ukey) <= 0 && bytes.Compare(ukey, end) < 0
+		switch kind {
+		case pebble.InternalKeyKindLogData:
+			err = kept.LogData(value, nil)
+		case pebble.InternalKeyKindRangeDelete:
+			if bytes.Compare(ukey, end) < 0 && bytes.Compare(start, value) < 0 {
+				return false, nil
+			}
+			err = kept.DeleteRange(ukey, value, nil)
+		case pebble.InternalKeyKindSet:
+			if !inRange {
+				err = kept.Set(ukey, value, nil)
+			}
+		case pebble.InternalKeyKindDelete:
+			if !inRange {
+				err = kept.Delete(ukey, nil)
+			}
+		case pebble.InternalKeyKindSingleDelete:
+			if !inRange {
+				err = kept.SingleDelete(ukey, nil)
+			}
+		case pebble.InternalKeyKindMerge:
+			if !inRange {
+				err = kept.Merge(ukey, value, nil)
+			}
+		case pebble.InternalKeyKindDeleteSized:
+			if !inRange {
+				size, n := binary.Uvarint(value)
+				if n <= 0 || size > math.MaxUint32 {
+					return false, nil
+				}
+				err = kept.DeleteSized(ukey, uint32(size), nil)
+			}
+		default:
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("copy the update batch: %w", err)
+		}
+	}
+	batch.Reset()
+	if err := batch.Apply(kept, nil); err != nil {
+		return false, fmt.Errorf("rewrite the update batch: %w", err)
+	}
+	return true, nil
+}
+
 func replacesInPlace(db *pebble.DB, batch *pebble.Batch, adm *pebbleStorage.Admission, name string) (bool, error) {
 	start, end := pebbleindex.KeyRange(name)
-	held, err := batchTouchesRange(batch, start, end)
-	if err != nil || held {
+	touched, err := batchTouchesRange(batch, start, end)
+	if err != nil {
 		return false, err
 	}
 	if err := adm.Readable(); err != nil {
@@ -1208,7 +1275,20 @@ func replacesInPlace(db *pebble.DB, batch *pebble.Batch, adm *pebbleStorage.Admi
 	if err := errors.Join(iter.Error(), iter.Close()); err != nil {
 		return false, err
 	}
-	return !overlap, adm.Readable()
+	if overlap {
+		return false, adm.Readable()
+	}
+	if touched {
+		// The replacement clears the whole key range: the writes earlier
+		// entries of the update staged in it (the maintenance of the index
+		// it replaces) would be erased by that clear at commit, so they are
+		// dropped from the batch now, and the build goes in place with its
+		// memory bounded, instead of staging every rebuilt entry.
+		if dropped, err := dropBatchRange(db, batch, start, end); err != nil || !dropped {
+			return false, err
+		}
+	}
+	return true, adm.Readable()
 }
 
 // committedRangeHeld reports whether committed storage holds any key in
