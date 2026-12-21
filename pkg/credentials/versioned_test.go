@@ -1075,3 +1075,145 @@ func TestLoadBarrierCurrent_Missing(t *testing.T) {
 		t.Fatalf("value = %v, want nil", value)
 	}
 }
+
+// TestStoreCredential_RaisesTheVersionAndKeepsNoCopy proves a plain store
+// over an existing value makes it the next version and keeps no copy of the
+// value it replaces, so a version number never names two values, under both
+// strategies (docs/SPEC.md, row credential-expected-version).
+func TestStoreCredential_RaisesTheVersionAndKeepsNoCopy(t *testing.T) {
+	strategies := []struct {
+		name string
+		new  func(*testing.T) *CredentialService
+	}{
+		{StrategyBarrier, newBarrierService},
+		{StrategyManual, newManualService},
+	}
+	for _, st := range strategies {
+		t.Run(st.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc := st.new(t)
+
+			if err := svc.StoreCredential(ctx, "k", []byte("first")); err != nil {
+				t.Fatalf("first store: %v", err)
+			}
+			requireStoredVersion(t, svc, "k", 0, "first", 1)
+			if err := svc.StoreCredential(ctx, "k", []byte("second")); err != nil {
+				t.Fatalf("second store: %v", err)
+			}
+			requireStoredVersion(t, svc, "k", 0, "second", 2)
+			requireStoredVersion(t, svc, "k", 2, "second", 2)
+			if _, err := svc.ReadCredential(ctx, "k", 1); !errors.Is(err, ErrVersionNotFound) {
+				t.Fatalf("read of the replaced version 1 = %v; want ErrVersionNotFound: the store keeps no copy", err)
+			}
+			requireVersionList(t, svc, "k", 2)
+
+			// A rotation after the store takes the version after the
+			// store's.
+			res, err := svc.RotateCredential(ctx, "k", RotateOptions{NewValue: []byte("rotated"), GracePeriod: time.Hour})
+			if err != nil {
+				t.Fatalf("RotateCredential: %v", err)
+			}
+			if res.PreviousVersion != 2 || res.NewVersion != 3 {
+				t.Fatalf("rotation after the store = %d -> %d; want 2 -> 3", res.PreviousVersion, res.NewVersion)
+			}
+			requireStoredVersion(t, svc, "k", 2, "second", 2)
+			requireStoredVersion(t, svc, "k", 0, "rotated", 3)
+
+			// Two concurrent first stores leave one current value and one
+			// version: the store that lost the race numbers its value after
+			// the winner's, and keeps no copy of it.
+			values := []string{"left", "right"}
+			errs := make(chan error, len(values))
+			start := make(chan struct{})
+			for _, v := range values {
+				go func() {
+					<-start
+					errs <- svc.StoreCredential(ctx, "race", []byte(v))
+				}()
+			}
+			close(start)
+			for range values {
+				if err := <-errs; err != nil {
+					t.Fatalf("concurrent first store: %v", err)
+				}
+			}
+			versions := requireVersionList(t, svc, "race", 2)
+			read, err := svc.ReadCredential(ctx, "race", 0)
+			if err != nil {
+				t.Fatalf("read after the concurrent stores: %v", err)
+			}
+			defer read.Value.Destroy()
+			var got string
+			if err := read.Value.WithBytes(func(b []byte) error {
+				got = string(b)
+				return nil
+			}); err != nil {
+				t.Fatalf("open read: %v", err)
+			}
+			if got != values[0] && got != values[1] {
+				t.Fatalf("current value after the concurrent stores = %q; want one of %q", got, values)
+			}
+			if read.Version != versions[0].Version {
+				t.Fatalf("current read reports version %d; listed %d", read.Version, versions[0].Version)
+			}
+		})
+	}
+}
+
+// TestStoreCredential_OverADestroyedCurrentVersionRaisesOnce proves a value
+// stored over a destroyed current version takes the next number once: the
+// destroyed number stays destroyed and none is skipped.
+func TestStoreCredential_OverADestroyedCurrentVersionRaisesOnce(t *testing.T) {
+	ctx := t.Context()
+	svc := newBarrierService(t)
+	for _, v := range []string{"first", "second"} {
+		if err := svc.StoreCredential(ctx, "k", []byte(v)); err != nil {
+			t.Fatalf("store %s: %v", v, err)
+		}
+	}
+	if err := svc.DestroyCredentialVersions(ctx, "k", 2); err != nil {
+		t.Fatalf("DestroyCredentialVersions: %v", err)
+	}
+	if err := svc.StoreCredential(ctx, "k", []byte("third")); err != nil {
+		t.Fatalf("store over the destroyed version: %v", err)
+	}
+	requireStoredVersion(t, svc, "k", 0, "third", 3)
+	if _, err := svc.ReadCredential(ctx, "k", 2); !errors.Is(err, ErrVersionDestroyed) {
+		t.Fatalf("read of the destroyed version = %v; want ErrVersionDestroyed", err)
+	}
+}
+
+// requireStoredVersion fails unless reading version (0: current) of name
+// returns want at wantVersion.
+func requireStoredVersion(t *testing.T, svc *CredentialService, name string, version uint64, want string, wantVersion uint64) {
+	t.Helper()
+	read, err := svc.ReadCredential(t.Context(), name, version)
+	if err != nil {
+		t.Fatalf("ReadCredential(%s, %d): %v", name, version, err)
+	}
+	defer read.Value.Destroy()
+	var got string
+	if err := read.Value.WithBytes(func(b []byte) error {
+		got = string(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("open read %s v%d: %v", name, version, err)
+	}
+	if got != want || read.Version != wantVersion {
+		t.Fatalf("ReadCredential(%s, %d) = %q at version %d; want %q at version %d", name, version, got, read.Version, want, wantVersion)
+	}
+}
+
+// requireVersionList fails unless name lists exactly one version, the
+// current one, numbered current.
+func requireVersionList(t *testing.T, svc *CredentialService, name string, current uint64) []CredentialVersion {
+	t.Helper()
+	versions, err := svc.ListCredentialVersions(t.Context(), name)
+	if err != nil {
+		t.Fatalf("ListCredentialVersions(%s): %v", name, err)
+	}
+	if len(versions) != 1 || versions[0].Version != current || !versions[0].IsCurrent {
+		t.Fatalf("ListCredentialVersions(%s) = %+v; want only the current version %d", name, versions, current)
+	}
+	return versions
+}

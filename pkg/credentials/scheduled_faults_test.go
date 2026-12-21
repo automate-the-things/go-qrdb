@@ -113,8 +113,9 @@ func TestRotateBarrier_ScheduledCommitCurrentReadFails(t *testing.T) {
 
 // A value stored between a scheduled rotation's stage and its commit takes
 // the staged version's place: the commit is refused as a lost claim, the
-// stored value stays current and the staged value is gone, whether or not
-// the rotation's own delete of it succeeds.
+// stored value stays current at the version the rotation staged and the
+// staged value is gone, whether or not the rotation's own delete of it
+// succeeds.
 func TestRotateBarrier_ScheduledCommitAfterStoreAbandons(t *testing.T) {
 	for _, failDelete := range []bool{false, true} {
 		t.Run(map[bool]string{false: "delete succeeds", true: "delete fails"}[failDelete], func(t *testing.T) {
@@ -142,7 +143,13 @@ func TestRotateBarrier_ScheduledCommitAfterStoreAbandons(t *testing.T) {
 			require.ErrorIs(t, err, ErrRotationClaimLost)
 			require.True(t, stored)
 			disarmAll(backend)
-			meta := requireUnrotated(t, svc, []byte("manual"))
+			current, _, err := svc.loadBarrierCurrent(t.Context(), "k")
+			require.NoError(t, err)
+			assert.Equal(t, "manual", string(current), "the stored value stays current")
+			meta, err := svc.loadBarrierMeta(t.Context(), "k")
+			require.NoError(t, err)
+			assert.Equal(t, opts.schedule.staged, meta.CurrentVersion, "the store takes the staged version")
+			assert.Equal(t, uint64(2), meta.CurrentVersion)
 			assert.Zero(t, meta.Staged)
 			_, err = backend.MemoryBackend.Get(t.Context(), stagedKey("k", opts.schedule.staged))
 			assert.ErrorIs(t, err, seal.ErrSecretNotFound, "the staged value is gone")

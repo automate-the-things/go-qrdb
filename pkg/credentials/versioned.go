@@ -866,42 +866,76 @@ func (s *CredentialService) stageScheduled(ctx context.Context, name string, sch
 	return &OperationError{Op: "stage rotation", Cause: ErrRotationMetaContended}
 }
 
-// storeBarrier writes the credential's current value in one batch guarded
-// on the metadata record as read. A record naming a pending scheduled
-// rotation, by its operation ID or by a staged value, is written in the same
-// batch with both cleared, and the staged value is deleted by it: the stored
-// value supersedes that rotation, so the next scheduled rotation starts a
-// new operation, invokes its value source again and retains the stored
-// value, and an idempotent source cannot replay the superseded operation's
-// value over it. The current version is not advanced.
+// storeBarrier writes the credential's value as its next version, in one
+// batch guarded on the metadata record and on the current value as read. A
+// first store is version 1; a store over an existing value raises the
+// version and keeps no copy of the value it replaces, so a version number
+// never names two values while the credential exists. The record is written
+// in the same batch with any pending scheduled rotation, by its operation ID
+// or by a staged value, cleared, and the staged value is deleted by it: the
+// stored value supersedes that rotation, so the next scheduled rotation
+// starts a new operation, invokes its value source again and takes the
+// version after the store's, and an idempotent source cannot replay the
+// superseded operation's value over it.
 func (s *CredentialService) storeBarrier(ctx context.Context, name string, value []byte) error {
 	return s.storeBarrierWith(ctx, name, value, nil)
 }
 
 // storeBarrierWith is storeBarrier with edit applied to the metadata in the
-// same guarded batch as the value; edit reports whether it changed it.
+// same guarded batch as the value. The record is written whatever edit
+// reports, since every store raises the version.
 func (s *CredentialService) storeBarrierWith(ctx context.Context, name string, value []byte, edit func(*credentialMeta) bool) error {
 	for range rotationMetaRetries {
 		meta, rawMeta, err := s.readBarrierMeta(ctx, name)
 		if err != nil {
 			return err
 		}
-		edited := edit != nil && edit(meta)
-		revived := meta.reviveForStore()
-		writes := []kvstore.KV{{Key: credentialPrefix + name, Value: value}}
-		if staged, stamped := meta.Staged, s.recordCustody(meta); staged != 0 || meta.RotationOp != "" || stamped || edited || revived {
-			meta.Staged = 0
-			meta.RotationOp = ""
-			nextMeta, err := json.Marshal(meta)
-			if err != nil {
-				return &OperationError{Op: "encode meta", Cause: err}
-			}
-			writes = append(writes, kvstore.KV{Key: metaKey(name), Value: nextMeta})
-			if staged != 0 {
-				writes = append(writes, kvstore.KV{Key: stagedKey(name, staged), Delete: true})
-			}
+		prevValue, prevExists, err := s.loadBarrierCurrent(ctx, name)
+		if err != nil {
+			return err
 		}
-		applied, err := s.store.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: metaKey(name), Value: rawMeta}}, writes)
+		if edit != nil {
+			edit(meta)
+		}
+		meta.reviveForStore()
+		s.recordCustody(meta)
+		// The stored value is the next version, so a version number never
+		// names two values while the credential exists. The value it
+		// replaces is not kept: no version record and no history entry. A
+		// destroyed current version has no value, so it is raised once
+		// here, and stays destroyed.
+		_, newVersion := rotationVersions(meta.CurrentVersion, prevExists)
+		staged := meta.Staged
+		meta.CurrentVersion = newVersion
+		// The store supersedes a pending scheduled rotation: its staged
+		// value is never replayed over this one, and its operation ends.
+		meta.Staged = 0
+		meta.RotationOp = ""
+		nextMeta, err := json.Marshal(meta)
+		if err != nil {
+			secure.Wipe(prevValue)
+			return &OperationError{Op: "encode meta", Cause: err}
+		}
+		// newVersion becomes current, so a value staged for it is spent,
+		// whichever rotation staged it; it is deleted in the guarded
+		// batch, as a rotation's commit deletes it.
+		writes := []kvstore.KV{
+			{Key: credentialPrefix + name, Value: value},
+			{Key: metaKey(name), Value: nextMeta},
+			{Key: stagedKey(name, newVersion), Delete: true},
+		}
+		if staged != 0 && staged != newVersion {
+			writes = append(writes, kvstore.KV{Key: stagedKey(name, staged), Delete: true})
+		}
+		// The batch is guarded on the record and on the current value as
+		// read, so of two stores over one version exactly one lands, and
+		// the other numbers its value after it.
+		guards := []kvstore.Guard{{Key: metaKey(name), Value: rawMeta}, {Key: credentialPrefix + name}}
+		if prevExists {
+			guards[1].Value = prevValue
+		}
+		applied, err := s.store.PutAllIfAllUnchanged(ctx, guards, writes)
+		secure.Wipe(prevValue)
 		if err != nil {
 			return err
 		}
