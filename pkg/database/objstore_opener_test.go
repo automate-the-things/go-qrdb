@@ -245,6 +245,46 @@ func TestManager_Drop_Objstore_RemovesTheAdoptedStoreDir(t *testing.T) {
 	require.Equal(t, "keep", string(data))
 }
 
+
+// TestManager_Drop_BarrierObjstore_RemovesTheAdoptedStoreDir is the drop of
+// an adopted objstore database whose barrier wraps its store in a
+// BarrierBackend: the drop still finds the store's root through the
+// barrier and removes it, keeping the adopted directory's own file.
+func TestManager_Drop_BarrierObjstore_RemovesTheAdoptedStoreDir(t *testing.T) {
+	adopted := t.TempDir()
+	foreign := filepath.Join(adopted, "operator-notes.txt")
+	require.NoError(t, os.WriteFile(foreign, []byte("keep"), 0o600))
+
+	opener := &fakeObjstoreOpener{}
+	opener.onOpen = func(s ObjstoreStore) error {
+		if err := os.MkdirAll(s.DataDir, 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(s.DataDir, "QRDB-OBJSTORE-INSTANCE"), []byte("instance"), 0o600)
+	}
+	mgr := newCatalogManager(nil, t.TempDir(), WithObjstoreOpener(opener), WithBarrierManager(newTestBarrierManager(t)))
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	cfg := objstoreConfig("sealed-orders")
+	cfg.DataDir = adopted
+	cfg.Barrier = &DatabaseBarrierConfig{Enabled: true, Mode: "passphrase"}
+	db, err := mgr.CreateWithCredentials(context.Background(), cfg, testCreds())
+	require.NoError(t, err)
+	require.True(t, db.BarrierEnabled())
+	_, wrapped := db.rawDataBackend().(*BarrierBackend)
+	require.True(t, wrapped, "the barrier wraps the store the factory opened")
+	store := db.DataDir()
+	require.Equal(t, adopted, filepath.Dir(store), "the store directory is made inside the adopted one")
+
+	require.NoError(t, mgr.Drop(context.Background(), "sealed-orders"))
+
+	_, err = os.Lstat(store)
+	require.True(t, errors.Is(err, os.ErrNotExist), "store directory after the drop: stat err = %v, want it removed", err)
+	data, err := os.ReadFile(foreign)
+	require.NoError(t, err, "the adopted directory's own file is kept")
+	require.Equal(t, "keep", string(data))
+}
+
 func TestManager_Drop_Objstore_DestroyFailureKeepsTheDatabaseFenced(t *testing.T) {
 	dataDir := t.TempDir()
 	opener := &fakeObjstoreOpener{destroyErr: errors.New("bucket unreachable")}
