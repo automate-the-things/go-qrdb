@@ -4265,25 +4265,30 @@ func indexConfigFor(name string, opts protocol.IndexCreateOptions) index.IndexCo
 }
 
 // revisedUniqueDuplicates refuses a unique value-ordered text create of the
-// revised form -- the create backfillIndexInBatchStrict builds -- when the
-// records in its scope, read through the apply batch the backfill reads,
-// hold a value twice (go-qrdb#2677). The create's index is unique, so a
-// backfill that skipped the second record would commit a unique index that
-// does not index a record in its scope, with its catalog record. The
-// refusal is an application conflict, answered before the existing index
-// leaves the apply view or anything is cleared, so the create writes
-// neither index entries nor a catalog record and the Update commits the
-// other entries. Any other create reports false and applies as before.
+// revised form -- the create backfillIndexInBatchStrict builds -- that
+// carries protocol.IndexCreateOptions.KeyOrderUnique or
+// protocol.IndexCreateOptions.UniqueStrict when the records in its scope,
+// read through the apply batch the backfill reads, hold a value twice
+// (go-qrdb#2677). The create's index is unique, so a backfill that skipped
+// the second record would commit a unique index that does not index a
+// record in its scope, with its catalog record. The refusal is an
+// application conflict, answered before the existing index leaves the apply
+// view or anything is cleared, so the create writes neither index entries
+// nor a catalog record and the Update commits the other entries. A create
+// with neither flag -- every revised create of the release that introduced
+// KeyOrderRecord -- reports false, and its backfill skips the second record
+// of a duplicated value as that release does, so members of both releases
+// reach the same state (go-qrdb#2752). Any other create reports false and
+// applies as before.
 func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
 	// The check runs for exactly the creates the strict backfill builds
 	// (revisedStrictBackfill), so a unique create that reaches that backfill
-	// has always had its records checked first.
+	// carrying KeyOrderUnique or UniqueStrict has always had its records
+	// checked first. A revised create with neither flag is not refused, as
+	// the release that introduced KeyOrderRecord does not refuse it
+	// (go-qrdb#2752); only its backfill skips the duplicate.
 	strict := revisedStrictBackfill(opts, valueType)
-	// The refusal does not depend on UniqueStrict: a revised create without
-	// it is refused as the release before the flag refuses it, so every
-	// member, and a replay of a historical log, applies it alike; only its
-	// backfill differs (backfillIndexInBatchStrict).
-	if !strict || !opts.Unique {
+	if !strict || !opts.Unique || !(opts.KeyOrderUnique || opts.UniqueStrict) {
 		return sm.Result{}, false, nil
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
@@ -4336,9 +4341,10 @@ func backfillStrictPut(batch storage.Batch, idx interface {
 // backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
 // create of the revised form: a scan failure and an insert failure are
 // returned rather than logged, so the create fails and its batch does not
-// commit. A unique create whose records hold a value twice is refused
-// before it reaches here (revisedUniqueDuplicates). A unique conflict the
-// backfill still meets is returned too when uniqueStrict is set
+// commit. A unique create carrying KeyOrderUnique or UniqueStrict whose
+// records hold a value twice is refused before it reaches here
+// (revisedUniqueDuplicates). A unique conflict the backfill still meets is
+// returned too when uniqueStrict is set
 // (protocol.IndexCreateOptions.UniqueStrict): the index would otherwise
 // commit without an entry for a record in its scope. Without the flag the
 // conflicting entry is logged and skipped, as the release before the flag

@@ -1583,10 +1583,15 @@ type CryptoOptions struct {
 
 	// The composition seams (see seam_options.go). Each is nil when no
 	// option set it, which keeps the software default.
-	BackupSink              service.BackupSink
-	Clock                   clock.Clock
-	StorageFactory          StorageFactory
-	DEKProvider             dek.Provider
+	BackupSink     service.BackupSink
+	Clock          clock.Clock
+	StorageFactory StorageFactory
+	DEKProvider    dek.Provider
+	// DEKProviderID and DEKKeyRef carry WithDEKProviderID and WithDEKKeyRef
+	// into lifecycle.Infra.DEKProviderID and DEKKeyRef. Empty and nil keep
+	// the keyring's defaults.
+	DEKProviderID           string
+	DEKKeyRef               func(tenantID string) string
 	HeadSignerProvider      vlog.HeadSignerProvider
 	InvitationRedeemLimiter ratelimit.Limiter
 	RegistrationGate        service.RegistrationGate
@@ -1632,6 +1637,8 @@ func ResolveCryptoOptions(opts ...ServerOption) CryptoOptions {
 		Clock:                   o.clock,
 		StorageFactory:          o.storageFactory,
 		DEKProvider:             o.dekProvider,
+		DEKProviderID:           o.dekProviderID,
+		DEKKeyRef:               o.dekKeyRef,
 		HeadSignerProvider:      o.headSignerProvider,
 		InvitationRedeemLimiter: o.invitationRedeemLimiter,
 		RegistrationGate:        o.registrationGate,

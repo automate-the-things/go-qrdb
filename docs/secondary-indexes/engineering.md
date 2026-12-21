@@ -279,17 +279,24 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   does not know it refuses; the index service sets it only once the cluster
   feature `index-key-order-record` (`featuregate.IndexKeyOrderRecord`) is
   enabled for the group, so a group with a member of the release before
-  proposes only the earlier form. A unique create of the revised form whose
-  records already hold two equal values in its scope is refused with a
-  conflict, before it stages anything, by the KV and MVCC engines, as the
-  release before `index-key-order-record` refuses it; the Pebble store, which
-  did not refuse it then, skips the later record in its backfill and commits
-  the index without it, and every engine's backfill skips an entry a unique
-  violation refuses, unless the create also carries
-  `protocol.IndexCreateOptions.UniqueStrict`, the flag
-  `protocol.IndexCreateFlagUniqueStrict` (0x08), which a decoder that does not
-  know it refuses: that create is refused by every engine, and its backfill
-  fails rather than skip an entry. A refusal stages nothing, so the existing
+  proposes only the earlier form. A unique text create of the revised form
+  over records in its scope that hold a value twice is refused as a conflict
+  by `KVEngine` and `MVCCEngine`, before anything is cleared or written, only
+  when the command also carries `protocol.IndexCreateOptions.KeyOrderUnique`,
+  the flag `protocol.IndexCreateFlagKeyOrderUnique` (0x08), which the decoder
+  released with `KeyOrderRecord` refuses, or `UniqueStrict` (below); the
+  index service sets `KeyOrderUnique`, beside `KeyOrderRecord`, only once the
+  cluster feature `index-key-order-unique` (`featuregate.IndexKeyOrderUnique`)
+  is enabled for the group. A revised create with neither flag applies as
+  that release applies it: the backfill indexes the first record of a
+  duplicated value and skips the second, so members of both releases keep
+  equal state. The Pebble store does not refuse a `KeyOrderUnique` create: it
+  skips the later record in its backfill and commits the index without it,
+  and every engine's backfill skips an entry a unique violation refuses,
+  unless the create also carries `protocol.IndexCreateOptions.UniqueStrict`,
+  the flag `protocol.IndexCreateFlagUniqueStrict` (0x10), which a decoder
+  that does not know it refuses: that create is refused by every engine, and
+  its backfill fails rather than skip an entry. A refusal stages nothing, so the existing
   index, its entries and its catalog record stay as they were. The first
   `UniqueStrict` create of the definition of a unique index no such create
   built (its catalog record lacks the flag, so its backfill may have skipped
