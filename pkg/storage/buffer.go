@@ -196,7 +196,10 @@ func (b *BufferedBatch) Len() int {
 // committed key it covers and every key written before it in the batch.
 //
 // The pending writes are captured when the iterator is created; the base is
-// read lazily through its own iterator (see overlayIterator).
+// read lazily through its own iterator (see overlayIterator). Capturing them
+// visits and sorts every pending write in the range before the first step,
+// so the batch does not implement BoundedReader (IteratesBounded is false
+// for it).
 func (b *BufferedBatch) NewIterator(opts *IteratorOptions) Iterator {
 	if b.closed.Load() {
 		return &sliceIterator{err: &BatchError{Op: "iterate", Err: &ClosedError{}}}

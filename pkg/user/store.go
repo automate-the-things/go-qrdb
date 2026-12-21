@@ -579,9 +579,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		// that check is ever bypassed.
 		return nil, &StoreError{Op: "create", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
 	}
-	claimKV, _, err := s.identity.PrepareClaim(tenant.IdentityUser, identityID(userID), tenantID)
+	claimKVs, _, err := s.identity.PrepareClaim(tenant.IdentityUser, identityID(userID), tenantID)
 	if err != nil {
 		return nil, &StoreError{Op: "create", Detail: "prepare claim", Err: err}
+	}
+	// A deletable tenant's claim is fenced against the tenant's teardown, as
+	// Record's own is: a teardown that ran since this read refuses the batch
+	// (go-qrdb#1786).
+	fence, err := tenant.ClaimFenceGuards(ctx, s.identity, tenantID)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "fence claim", Err: err}
 	}
 
 	now := time.Now().UTC()
@@ -612,16 +619,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 	// The primary key is guarded with the claim: an id already holding a
 	// record is refused even where no claim names it (go-qrdb#2608).
 	guards := []kvstore.Guard{
-		{Key: claimKV.Key},
+		{Key: claimKVs[0].Key},
 		{Key: pk},
 		{Key: usernameKey},
 	}
-	writes := []kvstore.KV{
-		claimKV,
-		{Key: usernameKey, Value: idBytes},
-		{Key: pk, Value: data},
-		{Key: tk, Value: idBytes},
-	}
+	writes := append([]kvstore.KV{}, claimKVs...)
+	writes = append(writes,
+		kvstore.KV{Key: usernameKey, Value: idBytes},
+		kvstore.KV{Key: pk, Value: data},
+		kvstore.KV{Key: tk, Value: idBytes},
+	)
 	if emailKey != "" {
 		guards = append(guards, kvstore.Guard{Key: emailKey})
 		writes = append(writes, kvstore.KV{Key: emailKey, Value: idBytes})
@@ -633,6 +640,7 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		guards = append(guards, kvstore.Guard{Key: keySystemSentinel})
 		writes = append(writes, kvstore.KV{Key: keySystemSentinel, Value: idBytes})
 	}
+	guards = append(guards, fence...)
 
 	applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
 	if err != nil {
@@ -645,7 +653,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		return s.reconcileAmbiguousCreate(ctx, u, writes, err)
 	}
 	if !applied {
-		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKV.Key, pk, usernameKey, emailKey, email)
+		// A fence that cannot be read is the error, not a uniqueness
+		// conflict: the refusal may be the teardown's (Codex round 3 on #2075).
+		moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence)
+		if merr != nil {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: merr}
+		}
+		if moved {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: tenant.ErrIdentityTenantRetiring}
+		}
+		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKVs[0].Key, pk, usernameKey, emailKey, email)
 	}
 
 	s.emitAudit(ctx, "create", u.ID, map[string]any{

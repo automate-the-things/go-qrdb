@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
@@ -191,5 +192,114 @@ func TestBuildServices_DEKIsWrappedByTheTenantsBarrier(t *testing.T) {
 	}
 	if _, err := node.DEK.Decrypt(caller, "", sealed.Ciphertext, nil); err == nil {
 		t.Fatal("a deleted tenant's ciphertext still decrypts")
+	}
+}
+
+// recordingKeyWrapProvider is a keywrap.Provider a composer registers under
+// its own ID. It records the key reference of every Wrap and wraps by
+// identity, so the keyring round-trips with no key directory.
+type recordingKeyWrapProvider struct {
+	id      string
+	mu      sync.Mutex
+	wrapped []string
+}
+
+func (p *recordingKeyWrapProvider) ProviderID() string { return p.id }
+
+func (p *recordingKeyWrapProvider) Wrap(_ context.Context, keyRef string, dek []byte) ([]byte, error) {
+	p.mu.Lock()
+	p.wrapped = append(p.wrapped, keyRef)
+	p.mu.Unlock()
+	return bytes.Clone(dek), nil
+}
+
+func (p *recordingKeyWrapProvider) Unwrap(_ context.Context, _ string, wrapped []byte) ([]byte, error) {
+	return bytes.Clone(wrapped), nil
+}
+
+func (p *recordingKeyWrapProvider) wrapRefs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.wrapped...)
+}
+
+// dekNodeWith builds a seal-disabled node from infra, creates the prefix
+// tenant "acme", encrypts and decrypts once under its keyring and returns the
+// keyring's status.
+func dekNodeWith(t *testing.T, infra lifecycle.Infra) *dek.Status {
+	t.Helper()
+	host := newLocalHost()
+	t.Cleanup(func() { _ = host.Close() })
+	hub := watch.NewHub()
+	t.Cleanup(hub.Close)
+	infra.Host = host
+	infra.WatchHub = hub
+	infra.DataDir = t.TempDir()
+
+	node, err := lifecycle.BuildServices(context.Background(), infra)
+	if err != nil {
+		t.Fatalf("BuildServices: %v", err)
+	}
+	t.Cleanup(func() { _ = node.Stop(context.Background()) })
+	ctx := context.Background()
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	acme := tenant.WithTenantID(ctx, "acme")
+	sealed, err := node.DEK.Encrypt(acme, "", []byte("s3cret"), nil)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	opened, err := node.DEK.Decrypt(acme, "", sealed.Ciphertext, nil)
+	if err != nil || !bytes.Equal(opened.Plaintext, []byte("s3cret")) {
+		t.Fatalf("Decrypt = %v, %v", opened, err)
+	}
+	status, err := node.DEK.Status(acme, "")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if len(status.Versions) != 1 {
+		t.Fatalf("Status has %d versions, want 1", len(status.Versions))
+	}
+	return status
+}
+
+// TestBuildDEKService_PassesProviderIDAndKeyRefToTheKeyring: Infra's DEK
+// provider ID and key reference reach the software keyring, which wraps the
+// tenant's key under that provider and reference.
+func TestBuildDEKService_PassesProviderIDAndKeyRefToTheKeyring(t *testing.T) {
+	kek := &recordingKeyWrapProvider{id: "test-kek"}
+	registry := fakeSoftwareKeyWrapRegistry()
+	if err := registry.Register(kek.id, func() (keywrap.Provider, error) { return kek, nil }); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	status := dekNodeWith(t, lifecycle.Infra{
+		KeyWrapRegistry: registry,
+		DEKProviderID:   kek.id,
+		DEKKeyRef:       func(tenantID string) string { return "kek-for-" + tenantID },
+	})
+	if got := status.Versions[0]; got.ProviderID != "test-kek" || got.KeyRef != "kek-for-acme" {
+		t.Fatalf("version 1 wrapped under %q/%q, want test-kek/kek-for-acme", got.ProviderID, got.KeyRef)
+	}
+	if refs := kek.wrapRefs(); len(refs) != 1 || refs[0] != "kek-for-acme" {
+		t.Fatalf("the provider wrapped under %q, want exactly [kek-for-acme]", refs)
+	}
+}
+
+// TestBuildDEKService_AbsentKeepsTheTenantIDKeyRef: with neither set the
+// keyring keeps its defaults, the built-in "software" provider and the
+// tenant ID as the key reference.
+func TestBuildDEKService_AbsentKeepsTheTenantIDKeyRef(t *testing.T) {
+	kek := &recordingKeyWrapProvider{id: "test-kek"}
+	registry := fakeSoftwareKeyWrapRegistry()
+	if err := registry.Register(kek.id, func() (keywrap.Provider, error) { return kek, nil }); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	status := dekNodeWith(t, lifecycle.Infra{KeyWrapRegistry: registry})
+	if got := status.Versions[0]; got.ProviderID != keywrap.SoftwareProviderID || got.KeyRef != "acme" {
+		t.Fatalf("version 1 wrapped under %q/%q, want %s/acme", got.ProviderID, got.KeyRef, keywrap.SoftwareProviderID)
+	}
+	if refs := kek.wrapRefs(); len(refs) != 0 {
+		t.Fatalf("a provider no option named wrapped keys: %q", refs)
 	}
 }

@@ -408,6 +408,25 @@ func WithDEKProvider(p dek.Provider) NodeOption {
 	return func(o *nodeOptions) { o.dekProvider = p }
 }
 
+// WithDEKProviderID sets the keywrap.Provider ID the software tenant DEK
+// keyring wraps every new version's key under. The provider must be
+// registered through server.WithKeyWrapRegistry or
+// server.WithKeyWrapProvider, or be the built-in "software" one. Empty keeps
+// the built-in "software" provider. Equivalent to server.WithDEKProviderID;
+// forwarded in both boot paths. A WithDEKProvider device ignores it.
+func WithDEKProviderID(id string) NodeOption {
+	return func(o *nodeOptions) { o.dekProviderID = id }
+}
+
+// WithDEKKeyRef sets the function that maps a tenant ID to the key reference
+// the software tenant DEK keyring wraps that tenant's new versions under. It
+// must return a reference the WithDEKProviderID provider resolves. Nil keeps
+// the tenant ID itself. Equivalent to server.WithDEKKeyRef; forwarded in both
+// boot paths. A WithDEKProvider device ignores it.
+func WithDEKKeyRef(fn func(tenantID string) string) NodeOption {
+	return func(o *nodeOptions) { o.dekKeyRef = fn }
+}
+
 // WithCredentialRotationValueSource supplies the source the credential
 // core draws new values from when a rotation policy falls due. go-qrdb
 // generates no credential values: without this option every due rotation
@@ -482,6 +501,8 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithClock(n.clock),
 		server.WithStorageFactory(n.storageFactory),
 		server.WithDEKProvider(n.dekProvider),
+		server.WithDEKProviderID(n.dekProviderID),
+		server.WithDEKKeyRef(n.dekKeyRef),
 		server.WithHeadSignerProvider(n.headSignerProvider),
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
 		server.WithRegistrationGate(n.registrationGate),
@@ -646,6 +667,8 @@ type nodeOptions struct {
 	objectStorageNamespace  database.ObjectStorageNamespacer
 	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
+	dekProviderID           string
+	dekKeyRef               func(tenantID string) string
 	credentialRotation      credentials.RotationValueSource
 	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
@@ -1168,6 +1191,8 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.StrategyRegistry = crypto.StrategyRegistry
 	infra.BarrierKeyProvider = crypto.BarrierKeyProvider
 	infra.DEKProvider = crypto.DEKProvider
+	infra.DEKProviderID = crypto.DEKProviderID
+	infra.DEKKeyRef = crypto.DEKKeyRef
 	infra.HeadSignerProvider = crypto.HeadSignerProvider
 	infra.InvitationRedeemLimiter = crypto.InvitationRedeemLimiter
 	infra.RegistrationGate = crypto.RegistrationGate
@@ -1596,9 +1621,9 @@ type Node struct {
 	rateLimiter       ratelimit.Limiter
 	// ownedRateLimiter is the token bucket wireClientAndServer built for the
 	// rate-limit rules when the embedder supplied no WithRateLimiter. The
-	// node owns it: Close stops it, with its reaper goroutine, once the
-	// server that charges it has stopped (#2632). Nil when the embedder's
-	// limiter is used or no rules are declared.
+	// node owns it: Close and teardownDataPlane stop it, with its reaper
+	// goroutine, once the server that charges it has stopped (#2632). Nil
+	// when the embedder's limiter is used or no rules are declared.
 	ownedRateLimiter *ratelimit.TokenBucketLimiter
 
 	// authMethods is THIS node's permitted-method vocabulary, handed to every
@@ -3563,6 +3588,25 @@ func closePreboundOnError(errp *error, serverOpts []server.ServerOption) {
 	}
 }
 
+// checkAuthDisabledMethodRules refuses a method rule on a node whose request
+// authentication is disabled (*ratelimit.UnenforcedMethodRuleError naming no
+// listener) before the constructor builds anything. The start paths refuse
+// the same rule (refuseUnauthenticatedMethodRules), and fix the rules as they
+// do, but a constructor that returns a node pending operator unseal starts
+// none of them: without this check it would accept the rule (#2636). It reads
+// the rules without fixing them, as no server has started. It returns nil
+// when authentication is enabled, where the server's start-time checks
+// decide each rule.
+func checkAuthDisabledMethodRules(cfg *qrdbconfig.Config, policies *ratelimit.Registry) error {
+	if cfg.Auth.IsEnabled() {
+		return nil
+	}
+	if _, err := wiring.BuildAuthMiddleware(wiring.AuthMiddlewareConfig{RateLimitPolicies: policies}); err != nil {
+		return &AuthMiddlewareWiringError{Err: err}
+	}
+	return nil
+}
+
 // NewStandaloneNode builds a fully initialised standalone QRDB node backed
 // by a LocalBackend (engine-direct, no Raft state machine). The storage
 // backend is selected from cfg.Storage.Backend (pebble when empty; see
@@ -3619,6 +3663,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 	servicePrincipal, err := parseServicePrincipal(nOpts.servicePrincipal)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
 		return nil, err
 	}
 	// An objstore section the node would fail to open is refused before
@@ -3912,6 +3959,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	nOpts := &nodeOptions{}
 	for _, o := range nodeOpts {
 		o(nOpts)
+	}
+	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
+		return nil, err
 	}
 	// backup.destination becomes the backup sink seam; a failed constructor
 	// closes the store it opened, a built node closes it in Close.
