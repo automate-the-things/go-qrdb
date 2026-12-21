@@ -26,13 +26,14 @@ import (
 // errEachFault is the fault eachFaultBatch's iterators report.
 var errEachFault = errors.New("injected iterator fault")
 
-// eachFaultBatch is a real batch whose iterators fail on demand: the scan of
-// the metadata namespace when failMeta is set, and the read of a key's data
-// entries when its prefix is failData.
+// eachFaultBatch is a real batch whose reads fail on demand: the scan of the
+// metadata namespace when failMeta is set, the read of a key's data entries
+// when its prefix is failData, and the point read of the key failGet.
 type eachFaultBatch struct {
 	storage.Batch
 	failMeta bool
 	failData []byte
+	failGet  []byte
 }
 
 func (b *eachFaultBatch) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
@@ -51,12 +52,18 @@ type eachFaultIterator struct{ storage.Iterator }
 func (eachFaultIterator) Seek([]byte) bool { return false }
 func (eachFaultIterator) Error() error     { return errEachFault }
 
-// eachKeys visits [start, end) at rev through batch and returns the keys and
-// values seen.
-func eachKeys(t *testing.T, s *Store, batch storage.Batch, rev int64, withValue bool) ([]string, []string, error) {
+func (b *eachFaultBatch) Get(key []byte) ([]byte, error) {
+	if b.failGet != nil && bytes.Equal(key, b.failGet) {
+		return nil, errEachFault
+	}
+	return b.Batch.Get(key)
+}
+
+// eachKeys visits [a, z) through batch and returns the keys and values seen.
+func eachKeys(t *testing.T, s *Store, batch storage.Batch, withValue bool) ([]string, []string, error) {
 	t.Helper()
 	var keys, values []string
-	err := s.EachInBatchAt(batch, rev, []byte("a"), []byte("z"), withValue, func(kv *service.KeyValue) bool {
+	err := s.EachLiveInBatch(batch, []byte("a"), []byte("z"), withValue, func(kv *service.KeyValue) bool {
 		keys = append(keys, string(kv.Key))
 		values = append(values, string(kv.Value))
 		return true
@@ -64,62 +71,89 @@ func eachKeys(t *testing.T, s *Store, batch storage.Batch, rev int64, withValue 
 	return keys, values, err
 }
 
-// TestEachInBatchAt_SkipsKeysAbsentAtRevision: a key created after the read's
-// revision is not visited, and the scan goes on to the keys live at it.
-func TestEachInBatchAt_SkipsKeysAbsentAtRevision(t *testing.T) {
+// TestEachLiveInBatch_VisitsTheLiveState: the keys live now are visited with
+// their current metadata and value, and a deleted key is not.
+func TestEachLiveInBatch_VisitsTheLiveState(t *testing.T) {
 	s := newTestStore(t)
-	for _, k := range []string{"b", "c"} {
+	for _, k := range []string{"a", "b", "c"} {
 		if _, err := s.Put([]byte(k), []byte("v"+k), 0); err != nil {
 			t.Fatalf("Put %s: %v", k, err)
 		}
 	}
-	atB := s.CurrentRevision() - 1
-	if _, err := s.Put([]byte("a"), []byte("va"), 0); err != nil {
-		t.Fatalf("Put a: %v", err)
+	if _, err := s.Put([]byte("c"), []byte("vc2"), 0); err != nil {
+		t.Fatalf("Put c: %v", err)
+	}
+	if _, err := s.Delete([]byte("b")); err != nil {
+		t.Fatalf("Delete b: %v", err)
 	}
 	batch := s.Storage().Batch()
 	defer func() { _ = batch.Close() }()
 
-	keys, values, err := eachKeys(t, s, batch, atB, true)
+	var versions []int64
+	err := s.EachLiveInBatch(batch, []byte("a"), []byte("z"), true, func(kv *service.KeyValue) bool {
+		versions = append(versions, kv.Version)
+		return true
+	})
 	if err != nil {
-		t.Fatalf("EachInBatchAt: %v", err)
+		t.Fatalf("EachLiveInBatch: %v", err)
 	}
-	if len(keys) != 1 || keys[0] != "b" || values[0] != "vb" {
-		t.Fatalf("at the revision of b's put visited %q = %q, want [b] = [vb]", keys, values)
-	}
-	keys, _, err = eachKeys(t, s, batch, s.CurrentRevision(), false)
+	keys, values, err := eachKeys(t, s, batch, true)
 	if err != nil {
-		t.Fatalf("EachInBatchAt: %v", err)
+		t.Fatalf("EachLiveInBatch: %v", err)
 	}
-	if len(keys) != 3 || keys[0] != "a" || keys[1] != "b" || keys[2] != "c" {
-		t.Fatalf("at the current revision visited %q, want [a b c]", keys)
+	if len(keys) != 2 || keys[0] != "a" || keys[1] != "c" || values[0] != "va" || values[1] != "vc2" {
+		t.Fatalf("visited %q = %q, want [a c] = [va vc2]", keys, values)
+	}
+	if len(versions) != 2 || versions[0] != 1 || versions[1] != 2 {
+		t.Fatalf("versions %v, want [1 2]", versions)
 	}
 }
 
-// TestEachInBatchAt_ReadFaultStopsTheScan: a key whose entries cannot be
+// TestEachLiveInBatch_MetadataReadsNoValue: a visit without values never
+// reads a value: a value that cannot be read fails only the visit that asks
+// for it.
+func TestEachLiveInBatch_MetadataReadsNoValue(t *testing.T) {
+	s := newTestStore(t)
+	res, err := s.Put([]byte("a"), []byte("va"), 0)
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	batch := &eachFaultBatch{Batch: s.Storage().Batch(), failGet: EncodeDataKey([]byte("a"), res.ModRevision)}
+	defer func() { _ = batch.Close() }()
+
+	keys, values, err := eachKeys(t, s, batch, false)
+	if err != nil || len(keys) != 1 || keys[0] != "a" || values[0] != "" {
+		t.Fatalf("metadata visit = %q %q, %v; want [a] with no value and no error", keys, values, err)
+	}
+	if _, _, err := eachKeys(t, s, batch, true); !errors.Is(err, errEachFault) {
+		t.Fatalf("value visit = %v, want the value read's fault", err)
+	}
+}
+
+// TestEachLiveInBatch_ReadFaultStopsTheScan: a key whose metadata cannot be
 // read is an error, not an absent key, and no key after it is visited.
-func TestEachInBatchAt_ReadFaultStopsTheScan(t *testing.T) {
+func TestEachLiveInBatch_ReadFaultStopsTheScan(t *testing.T) {
 	s := newTestStore(t)
 	for _, k := range []string{"a", "b", "c"} {
 		if _, err := s.Put([]byte(k), []byte("v"), 0); err != nil {
 			t.Fatalf("Put %s: %v", k, err)
 		}
 	}
-	batch := &eachFaultBatch{Batch: s.Storage().Batch(), failData: DataKeyPrefix([]byte("b"))}
+	batch := &eachFaultBatch{Batch: s.Storage().Batch(), failGet: EncodeMetaKey([]byte("b"))}
 	defer func() { _ = batch.Close() }()
 
-	keys, _, err := eachKeys(t, s, batch, s.CurrentRevision(), false)
+	keys, _, err := eachKeys(t, s, batch, false)
 	if !errors.Is(err, errEachFault) {
-		t.Fatalf("EachInBatchAt = %v, want the read fault", err)
+		t.Fatalf("EachLiveInBatch = %v, want the read fault", err)
 	}
 	if len(keys) != 1 || keys[0] != "a" {
 		t.Fatalf("visited %q before the fault, want [a]", keys)
 	}
 }
 
-// TestEachInBatchAt_ScanFaultIsAStoreError: a fault of the metadata scan is
+// TestEachLiveInBatch_ScanFaultIsAStoreError: a fault of the metadata scan is
 // the range scan's StoreError, never an empty, successful answer.
-func TestEachInBatchAt_ScanFaultIsAStoreError(t *testing.T) {
+func TestEachLiveInBatch_ScanFaultIsAStoreError(t *testing.T) {
 	s := newTestStore(t)
 	if _, err := s.Put([]byte("a"), []byte("v"), 0); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -127,10 +161,10 @@ func TestEachInBatchAt_ScanFaultIsAStoreError(t *testing.T) {
 	batch := &eachFaultBatch{Batch: s.Storage().Batch(), failMeta: true}
 	defer func() { _ = batch.Close() }()
 
-	keys, _, err := eachKeys(t, s, batch, s.CurrentRevision(), false)
+	keys, _, err := eachKeys(t, s, batch, false)
 	var se *StoreError
 	if !errors.As(err, &se) || se.Op != "range scan" {
-		t.Fatalf("EachInBatchAt = %T (%v), want a range scan StoreError", err, err)
+		t.Fatalf("EachLiveInBatch = %T (%v), want a range scan StoreError", err, err)
 	}
 	if len(keys) != 0 {
 		t.Fatalf("visited %q through a failing scan, want none", keys)

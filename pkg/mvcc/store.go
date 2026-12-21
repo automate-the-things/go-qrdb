@@ -417,24 +417,44 @@ func (s *Store) RangeInBatchAt(batch storage.Batch, rev int64, start, end []byte
 	return s.RangeFrom(batch, rev, start, end, opts...)
 }
 
-// EachInBatchAt visits the keys live at rev in [start, end) through batch,
-// as RangeInBatchAt reads them, one at a time in key order, and stops at the
-// first visit that returns false. A visit sees the key's metadata (version,
-// create and mod revision, lease) and its value only when withValue is set.
+// EachLiveInBatch visits the keys live in batch's current state in
+// [start, end), one at a time, and stops at the first visit that returns
+// false. It reads each key's live metadata record (version, create and mod
+// revision, lease) directly, and its value only when withValue is set, so a
+// metadata compare fetches no value. It answers the current state alone:
+// a deleted key has no metadata record, so no past revision can be read
+// through it. Keys are visited in the metadata namespace's (length, key)
+// order, not in key order; a caller that needs key order reads RangeInBatch.
 // Nothing is collected: the store holds one key at a time, however many lie
 // in the range.
-func (s *Store) EachInBatchAt(batch storage.Batch, rev int64, start, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
+func (s *Store) EachLiveInBatch(batch storage.Batch, start, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
 	iter := batch.NewIterator(&storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()})
 	defer func() { _ = iter.Close() }()
 	var readErr error
 	scanErr := ForEachMetaKeyInRange(iter, start, end, func(userKey []byte) bool {
-		kv, err := s.findEntryAtRevisionFrom(batch, userKey, rev, withValue)
+		meta, err := s.getMetadataFrom(batch, userKey)
 		if err != nil {
-			if absentAtRevision(err) {
-				return true // The key does not exist at this revision.
+			var notFound *KeyNotFoundError
+			if errors.As(err, &notFound) {
+				return true // Deleted since the scan reached it.
 			}
 			readErr = err
 			return false
+		}
+		kv := &service.KeyValue{
+			Key:            bytes.Clone(userKey),
+			CreateRevision: meta.CreateRevision,
+			ModRevision:    meta.ModRevision,
+			Version:        meta.Version,
+			LeaseID:        meta.LeaseID,
+		}
+		if withValue {
+			value, err := s.getDataAtRevisionFrom(batch, userKey, meta.ModRevision)
+			if err != nil {
+				readErr = err
+				return false
+			}
+			kv.Value = value
 		}
 		return visit(kv)
 	})

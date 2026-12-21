@@ -2558,7 +2558,7 @@ func txnTreeKeys(txn *protocol.DecodedTransaction) (compares, ops [][]byte) {
 func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.DecodedTransaction, overlay map[string]bool) (*txnPlan, error) {
 	plan := &txnPlan{succeeded: true}
 	for _, dc := range txn.Compares {
-		ok, err := evaluateTxnCompare(s, batch, cur, dc)
+		ok, err := evaluateTxnCompare(s, batch, dc)
 		if err != nil {
 			return nil, err
 		}
@@ -2600,12 +2600,12 @@ func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.Decode
 	return plan, nil
 }
 
-// evaluateTxnCompare decides one compare at revision cur. A range compare
+// evaluateTxnCompare decides one compare against the live state in batch. A range compare
 // holds when every visible key in [key, range_end) satisfies it; an empty
 // range compares as one absent key (every field 0). A range compare is
 // decided key by key: a key's value is read only for a value compare, the
 // first key that fails decides it, and no list of the range's keys is held.
-func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protocol.DecodedCompare) (bool, error) {
+func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, dc protocol.DecodedCompare) (bool, error) {
 	cmp := decodedCompareToService(dc)
 	if len(dc.RangeEnd) == 0 {
 		kvResult, err := getInBatchAllowingAbsence(s, batch, dc.Key)
@@ -2615,7 +2615,7 @@ func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protoc
 		return mvcc.Evaluate(&cmp, kvResult), nil
 	}
 	holds, seen := true, false
-	err := eachVisibleKey(s, batch, cur, dc.Key, dc.RangeEnd, cmp.Target == service.CompareValue, func(kvResult *service.KeyValue) bool {
+	err := eachVisibleKey(s, batch, dc.Key, dc.RangeEnd, cmp.Target == service.CompareValue, func(kvResult *service.KeyValue) bool {
 		seen = true
 		holds = mvcc.Evaluate(&cmp, kvResult)
 		return holds
@@ -2629,11 +2629,12 @@ func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protoc
 	return holds, nil
 }
 
-// eachVisibleKey visits the keys of [key, end) at rev, without the reserved
-// and forged keys no caller may see, one at a time until visit returns false
-// (mvcc.Store.EachInBatchAt).
-func eachVisibleKey(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
-	return s.EachInBatchAt(batch, rev, key, end, withValue, func(kv *service.KeyValue) bool {
+// eachVisibleKey visits the keys live in batch in [key, end), without the
+// reserved and forged keys no caller may see, one at a time until visit
+// returns false (mvcc.Store.EachLiveInBatch). A transaction's compares are
+// decided before any of its writes, so the live state is the state at cur.
+func eachVisibleKey(s *mvcc.Store, batch storage.Batch, key, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
+	return s.EachLiveInBatch(batch, key, end, withValue, func(kv *service.KeyValue) bool {
 		if statemachine.IsReservedKey(kv.Key) || vector.IsForgedKey(kv.Key) {
 			return true
 		}
