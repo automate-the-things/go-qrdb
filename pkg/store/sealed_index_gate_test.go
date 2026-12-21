@@ -88,7 +88,6 @@ func TestPebbleStateMachine_SealedBarrierGatesIndexDirectly(t *testing.T) {
 	}
 }
 
-
 // TestPebbleStateMachine_SealedBarrierGatesRestoredIndex checks an index
 // reopened from the catalog (restoreIndexes) is gated on the store's seal
 // watch as a created one is: on a sealed barrier the restored handle's Get
