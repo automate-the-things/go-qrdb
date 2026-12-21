@@ -48,12 +48,13 @@ type HomeKVStore interface {
 	kvstore.MultiGuardedBatchKVStore
 }
 
-// HomeGenerationReporter is an optional interface of the store a HomeOpener
-// returns: HomeGeneration names the open home the store serves, nonzero and
-// different for every open of any home, so a caller can tell a home opened
-// anew from the one it used last without comparing or retaining stores.
-type HomeGenerationReporter interface {
-	HomeGeneration() uint64
+// GenerationalHomeOpener is an optional interface of a HomeOpener:
+// OpenHomeGeneration is OpenHome that also returns the generation of the
+// open home the store serves, nonzero and different for every open of any
+// home, so a caller can tell a home opened anew from the one it used last
+// without comparing or retaining stores.
+type GenerationalHomeOpener interface {
+	OpenHomeGeneration(ctx context.Context, tb *seal.TenantBarrier) (store HomeKVStore, gen uint64, release func(), err error)
 }
 
 // ErrHomeUnavailable marks a failure of a home store's availability (a home
@@ -192,27 +193,36 @@ var ErrHomeStoreStale = fmt.Errorf("%w: the home store was handed out for an ear
 // caller's use of it (the opener keeps the home open until it runs). When
 // bound is set, the barrier must serve bound's incarnation of the tenant,
 // else it fails with ErrHomeStoreStale.
-func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.TenantBarrier) (HomeKVStore, func(), error) {
+func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.TenantBarrier) (HomeKVStore, uint64, func(), error) {
 	tb, err := h.registry.GetTenant(tenantID)
 	if err != nil {
-		return nil, nil, err
+		return nil, 0, nil, err
 	}
 	if bound != nil && !bound.SameIncarnation(tb) {
-		return nil, nil, ErrHomeStoreStale
+		return nil, 0, nil, ErrHomeStoreStale
 	}
 	if tb.IsSealed() {
-		return nil, nil, seal.ErrSealed
+		return nil, 0, nil, seal.ErrSealed
 	}
-	store, release, err := h.opener.OpenHome(ctx, tb)
+	var (
+		store   HomeKVStore
+		gen     uint64
+		release func()
+	)
+	if g, ok := h.opener.(GenerationalHomeOpener); ok {
+		store, gen, release, err = g.OpenHomeGeneration(ctx, tb)
+	} else {
+		store, release, err = h.opener.OpenHome(ctx, tb)
+	}
 	if err != nil {
-		return nil, nil, err
+		return nil, 0, nil, err
 	}
 	if release == nil {
 		release = func() {}
 	}
 	if store == nil {
 		release()
-		return nil, nil, ErrHomeStoreUnguarded
+		return nil, 0, nil, ErrHomeStoreUnguarded
 	}
-	return store, release, nil
+	return store, gen, release, nil
 }

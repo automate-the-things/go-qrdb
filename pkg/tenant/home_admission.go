@@ -121,13 +121,13 @@ func admitted[T any](ctx context.Context, s *admittedHomeStore, op func(HomeKVSt
 		}
 		defer release()
 	}
-	home, release, err := s.homes.home(ctx, s.tenantID, s.incarnation)
+	home, gen, release, err := s.homes.home(ctx, s.tenantID, s.incarnation)
 	if err != nil {
 		return zero, err
 	}
 	defer release()
 	if s.homes.admission != nil {
-		if err := s.indexes.apply(home); err != nil {
+		if err := s.indexes.apply(home, gen); err != nil {
 			return zero, err
 		}
 	}
@@ -152,13 +152,13 @@ type homeIndexDecls struct {
 	decls []homeIndexDecl
 	// gen and home name the home the first applied declarations went to; a
 	// new home starts again from the first declaration. gen is the home's
-	// HomeGeneration when its store reports one, and then home is nil: the
-	// declarations retain no engine of a home, which a seal closes and whose
-	// memory records must not stay reachable from here. A store that reports
-	// none is kept in home when it is comparable (kvstore.UsableAsMapKey),
-	// and only while a declaration is queued; one that is neither takes
-	// every declaration again before each operation (registration is
-	// idempotent).
+	// generation when its opener reports one (GenerationalHomeOpener), and
+	// then home is nil: the declarations retain no engine of a home, which a
+	// seal closes and whose memory records must not stay reachable from
+	// here. A store whose opener reports none is kept in home when it is
+	// comparable (kvstore.UsableAsMapKey), and only while a declaration is
+	// queued; one that is neither takes every declaration again before each
+	// operation (registration is idempotent).
 	gen     uint64
 	home    HomeKVStore
 	applied int
@@ -180,16 +180,16 @@ func (d *homeIndexDecls) declare(entityType string, indexes []kvstore.EntityInde
 // operations, including the delete that would clear a duplicate. Only a
 // failure of the home's availability (homeUnavailable) keeps the
 // declaration for the next operation.
-func (d *homeIndexDecls) apply(home HomeKVStore) error {
+func (d *homeIndexDecls) apply(home HomeKVStore, gen uint64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.decls) == 0 {
 		d.gen, d.home, d.applied = 0, nil, 0
 		return nil
 	}
-	if !d.bound(home) {
+	if !d.bound(home, gen) {
 		d.applied = 0
-		d.bind(home)
+		d.bind(home, gen)
 	}
 	var refused []error
 	for d.applied < len(d.decls) {
@@ -210,25 +210,20 @@ func (d *homeIndexDecls) apply(home HomeKVStore) error {
 	return errors.Join(refused...)
 }
 
-// bound reports whether home is the home the applied declarations went to.
-// The caller holds d.mu.
-func (d *homeIndexDecls) bound(home HomeKVStore) bool {
-	if r, ok := home.(HomeGenerationReporter); ok {
-		g := r.HomeGeneration()
-		return g != 0 && g == d.gen
+// bound reports whether home, of generation gen (0 when unknown), is the
+// home the applied declarations went to. The caller holds d.mu.
+func (d *homeIndexDecls) bound(home HomeKVStore, gen uint64) bool {
+	if gen != 0 {
+		return gen == d.gen
 	}
 	return d.home != nil && kvstore.UsableAsMapKey(home) && d.home == home
 }
 
-// bind records home as the home the declarations go to. The caller holds
-// d.mu.
-func (d *homeIndexDecls) bind(home HomeKVStore) {
-	d.gen, d.home = 0, nil
-	if r, ok := home.(HomeGenerationReporter); ok {
-		d.gen = r.HomeGeneration()
-		return
-	}
-	if kvstore.UsableAsMapKey(home) {
+// bind records home, of generation gen, as the home the declarations go
+// to. The caller holds d.mu.
+func (d *homeIndexDecls) bind(home HomeKVStore, gen uint64) {
+	d.gen, d.home = gen, nil
+	if gen == 0 && kvstore.UsableAsMapKey(home) {
 		d.home = home
 	}
 }
@@ -325,7 +320,7 @@ func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []k
 		s.indexes.declare(entityType, indexes)
 		return nil
 	}
-	home, release, err := s.homes.home(context.Background(), s.tenantID, s.incarnation)
+	home, _, release, err := s.homes.home(context.Background(), s.tenantID, s.incarnation)
 	if err != nil {
 		return err
 	}
@@ -393,7 +388,7 @@ func (s *admittedHomeStore) PutAllIfAllUnchanged(ctx context.Context, guards []k
 // HasGuardedBatch reports what the tenant's open home store reports (kvstore.GuardedBatchReporter); false when the tenant's
 // entry cannot be resolved.
 func (s *admittedHomeStore) HasGuardedBatch() bool {
-	home, release, err := s.homes.home(context.Background(), s.tenantID, s.incarnation)
+	home, _, release, err := s.homes.home(context.Background(), s.tenantID, s.incarnation)
 	if err != nil {
 		return false
 	}
