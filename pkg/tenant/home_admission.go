@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -150,17 +151,14 @@ type homeIndexDecl struct {
 type homeIndexDecls struct {
 	mu    sync.Mutex
 	decls []homeIndexDecl
-	// gen and home name the home the first applied declarations went to; a
-	// new home starts again from the first declaration. gen is the home's
-	// generation when its opener reports one (GenerationalHomeOpener), and
-	// then home is nil: the declarations retain no engine of a home, which a
-	// seal closes and whose memory records must not stay reachable from
-	// here. A store whose opener reports none is kept in home when it is
-	// comparable (kvstore.UsableAsMapKey), and only while a declaration is
-	// queued; one that is neither takes every declaration again before each
-	// operation (registration is idempotent).
+	// gen names the home the first applied declarations went to; a new
+	// home starts again from the first declaration. It is the home's
+	// generation when its opener reports one (GenerationalHomeOpener). The
+	// declarations never retain a home's engine, which a seal closes and
+	// whose memory records must not stay reachable from here: a home whose
+	// opener reports no generation (0) takes every declaration again before
+	// each operation (registration is idempotent).
 	gen     uint64
-	home    HomeKVStore
 	applied int
 }
 
@@ -168,34 +166,40 @@ type homeIndexDecls struct {
 func (d *homeIndexDecls) declare(entityType string, indexes []kvstore.EntityIndex) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.decls = append(d.decls, homeIndexDecl{entityType: entityType, indexes: slices.Clone(indexes)})
+	// One declaration per definition: each reaches the home, and succeeds,
+	// is refused or is retried, on its own, so a refusal of one definition
+	// never drops another of the same call.
+	for _, ei := range indexes {
+		d.decls = append(d.decls, homeIndexDecl{entityType: entityType, indexes: []kvstore.EntityIndex{ei}})
+	}
 }
 
-// apply registers on home, in order, the declarations it has not taken.
-// A declaration the home refuses is dropped and reported once, to the
+// apply registers on home, of generation gen (0 when unknown), in order,
+// the declarations it has not taken. A declaration the home refuses
+// permanently (permanentIndexRefusal) is dropped and reported once, to the
 // operation that applied it (HomeIndexRefusedError), since registering it
 // again cannot succeed: an unsupported definition, the index cap, or a
 // unique index over existing duplicates. The operations after it go on,
 // so one refused declaration does not hold up the tenant's unrelated
-// operations, including the delete that would clear a duplicate. Only a
-// failure of the home's availability (homeUnavailable) keeps the
-// declaration for the next operation.
+// operations, including the delete that would clear a duplicate. Any other
+// failure -- the home's availability, a storage read or commit -- fails
+// the operation and keeps the declaration, and those after it, for the
+// next operation: a constraint is never dropped on a transient error.
 func (d *homeIndexDecls) apply(home HomeKVStore, gen uint64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.decls) == 0 {
-		d.gen, d.home, d.applied = 0, nil, 0
+		d.gen, d.applied = 0, 0
 		return nil
 	}
-	if !d.bound(home, gen) {
-		d.applied = 0
-		d.bind(home, gen)
+	if gen == 0 || gen != d.gen {
+		d.gen, d.applied = gen, 0
 	}
 	var refused []error
 	for d.applied < len(d.decls) {
 		decl := d.decls[d.applied]
 		if err := home.RegisterEntityIndexes(decl.entityType, decl.indexes); err != nil {
-			if homeUnavailable(err) {
+			if !permanentIndexRefusal(err) {
 				return errors.Join(append(refused, err)...)
 			}
 			d.decls = slices.Delete(d.decls, d.applied, d.applied+1)
@@ -205,42 +209,31 @@ func (d *homeIndexDecls) apply(home HomeKVStore, gen uint64) error {
 		d.applied++
 	}
 	if len(d.decls) == 0 {
-		d.gen, d.home, d.applied = 0, nil, 0
+		d.gen, d.applied = 0, 0
 	}
 	return errors.Join(refused...)
 }
 
-// bound reports whether home, of generation gen (0 when unknown), is the
-// home the applied declarations went to. The caller holds d.mu.
-func (d *homeIndexDecls) bound(home HomeKVStore, gen uint64) bool {
-	if gen != 0 {
-		return gen == d.gen
-	}
-	return d.home != nil && kvstore.UsableAsMapKey(home) && d.home == home
-}
-
-// bind records home, of generation gen, as the home the declarations go
-// to. The caller holds d.mu.
-func (d *homeIndexDecls) bind(home HomeKVStore, gen uint64) {
-	d.gen, d.home = gen, nil
-	if gen == 0 && kvstore.UsableAsMapKey(home) {
-		d.home = home
-	}
+// permanentIndexRefusal reports whether err is a refusal of an index
+// definition that registering it again cannot overcome: a definition the
+// store cannot maintain (kvstore.ErrIndexUnsupported), a unique index over
+// duplicate values, or a refusal the store marks permanent by wrapping it
+// in *HomeIndexRefusedError (the index cap among them). Every other error
+// is treated as transient.
+func permanentIndexRefusal(err error) bool {
+	var refused *HomeIndexRefusedError
+	var unique *index.UniqueViolationError
+	return errors.Is(err, kvstore.ErrIndexUnsupported) || errors.As(err, &refused) || errors.As(err, &unique)
 }
 
 // homeUnavailable reports whether err is a failure of the home's
 // availability rather than a refusal of the declaration: a sealed or
 // closing home, a stale store, or the caller's context.
-func homeUnavailable(err error) bool {
-	return errors.Is(err, seal.ErrSealed) || errors.Is(err, ErrHomeUnavailable) ||
-		errors.Is(err, ErrHomeStoreStale) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded)
-}
-
 // HomeIndexRefusedError reports an index declaration on an admitted home
-// store that the home refused when the declaration reached it. The
-// declaration is dropped: it is reported once, to the operation that
-// applied it.
+// store that the home refused permanently when the declaration reached it.
+// The declaration is dropped: it is reported once, to the operation that
+// applied it. A home's store wraps a refusal in it to mark the refusal
+// permanent (an index cap reached).
 type HomeIndexRefusedError struct {
 	EntityType string
 	Err        error

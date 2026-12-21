@@ -438,7 +438,7 @@ func TestAttachLocalTenantHomes_OpensHomeOfTenantUnsealedAtBoot(t *testing.T) {
 		t.Fatal("fixture tenant is sealed; want it unsealed as a boot restore leaves it")
 	}
 	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}
-	if !AttachLocalTenantHomes(n, f.reg, qrdbconfig.StorageConfig{}, nil) {
+	if !AttachLocalTenantHomes(n, f.reg, nil) {
 		t.Fatal("AttachLocalTenantHomes refused")
 	}
 	t.Cleanup(func() { _ = n.localHomes.Close() })

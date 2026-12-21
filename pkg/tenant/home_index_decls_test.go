@@ -82,9 +82,6 @@ func TestHomeIndexDecls_NonComparableStoreDoesNotPanic(t *testing.T) {
 	if rec.calls["groups"] != 3 {
 		t.Fatalf("registrations = %d, want 3 (one per operation)", rec.calls["groups"])
 	}
-	if d.home != nil {
-		t.Fatal("declarations retained a store that cannot be compared")
-	}
 }
 
 // A store whose opener reports its generation is matched on it: the declarations
@@ -97,7 +94,7 @@ func TestHomeIndexDecls_GenerationReportingHomeIsNotRetained(t *testing.T) {
 	if err := applyGen(&d, &genHome{rec: rec, gen: 1}); err != nil {
 		t.Fatalf("apply with no declaration: %v", err)
 	}
-	if d.home != nil || d.gen != 0 {
+	if d.gen != 0 {
 		t.Fatal("an apply with no declaration queued retained the home")
 	}
 	d.declare("groups", testDecl)
@@ -106,9 +103,6 @@ func TestHomeIndexDecls_GenerationReportingHomeIsNotRetained(t *testing.T) {
 		if err := applyGen(&d, first); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
-	}
-	if d.home != nil {
-		t.Fatal("declarations retained the home store; want its generation only")
 	}
 	if rec.calls["groups"] != 1 {
 		t.Fatalf("registrations on one open home = %d, want 1", rec.calls["groups"])
@@ -128,7 +122,7 @@ func TestHomeIndexDecls_GenerationReportingHomeIsNotRetained(t *testing.T) {
 func TestHomeIndexDecls_RefusedDeclarationIsTerminal(t *testing.T) {
 	rec := newDeclRecorder()
 	capErr := errors.New("index: create exceeds index.max_indexes")
-	rec.refuse["groups"] = capErr
+	rec.refuse["groups"] = &HomeIndexRefusedError{EntityType: "groups", Err: capErr}
 	var d homeIndexDecls
 	d.declare("groups", testDecl)
 	d.declare("users", testDecl)
@@ -147,6 +141,45 @@ func TestHomeIndexDecls_RefusedDeclarationIsTerminal(t *testing.T) {
 	}
 	if rec.calls["groups"] != 1 {
 		t.Fatalf("groups registrations = %d, want 1 (no retry)", rec.calls["groups"])
+	}
+}
+
+// A transient registration failure is not a refusal: the declaration stays,
+// is retried at the next operation, and the definition after it is tracked
+// on its own.
+func TestHomeIndexDecls_TransientFailureKeepsDeclaration(t *testing.T) {
+	rec := newDeclRecorder()
+	rec.refuse["groups"] = errors.New("raft: proposal dropped")
+	var d homeIndexDecls
+	d.declare("groups", append(testDecl, kvstore.EntityIndex{FieldName: "ID", JSONFieldName: "id", IndexName: "by-id"}))
+	if len(d.decls) != 2 {
+		t.Fatalf("declarations = %d, want one per definition", len(d.decls))
+	}
+	home := &genHome{rec: rec, gen: 5}
+	if err := applyGen(&d, home); err == nil {
+		t.Fatal("apply with a transient failure = nil")
+	}
+	delete(rec.refuse, "groups")
+	if err := applyGen(&d, home); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(d.decls) != 2 || d.applied != 2 {
+		t.Fatalf("declarations = %d applied = %d, want 2 and 2", len(d.decls), d.applied)
+	}
+}
+
+// A generation-0 home is never remembered: every apply starts over.
+func TestHomeIndexDecls_GenerationZeroRetainsNothing(t *testing.T) {
+	rec := newDeclRecorder()
+	var d homeIndexDecls
+	d.declare("groups", testDecl)
+	for range 2 {
+		if err := applyGen(&d, &genHome{rec: rec}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d.gen != 0 || rec.calls["groups"] != 2 {
+		t.Fatalf("gen = %d calls = %d, want 0 and 2", d.gen, rec.calls["groups"])
 	}
 }
 

@@ -513,7 +513,7 @@ func buildRoutedIAMNodeOn(t *testing.T, host service.AdminHost) (*lifecycle.Node
 	}
 	t.Cleanup(func() { _ = node.Stop(context.Background()) })
 	// A standalone node: each isolated tenant's home opens under the data dir.
-	if !lifecycle.AttachLocalTenantHomes(node, registry, qrdbconfig.StorageConfig{}, nil) {
+	if !lifecycle.AttachLocalTenantHomes(node, registry, nil) {
 		t.Fatal("AttachLocalTenantHomes = false")
 	}
 
