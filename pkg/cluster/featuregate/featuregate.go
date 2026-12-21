@@ -170,6 +170,15 @@ const TransactionReads feature.Feature = "transaction-reads"
 // only once every replica of the group can apply it.
 const EtcdTxn feature.Feature = "etcd-txn"
 
+// EtcdTxnReadOptions is protocol.OpFlagReadOptions in the extended
+// transaction format: a Txn read's limit, keys-only and count-only, and the
+// open upper bound of a read or ranged delete, applied by the engine so the
+// reply cap is charged on the answer the client asked for. A replica built
+// before it refuses the flagged op as unknown while its peers apply it, so a
+// transaction using it is proposed only once every replica of the group can
+// apply it.
+const EtcdTxnReadOptions feature.Feature = "etcd-txn-read-options"
+
 // AuditAppend is protocol.OpAuditAppend: a deterministic, apply-time-assigned
 // append (or retention prune) to a tenant's replicated audit hash chain. A
 // replica that does not implement it would apply nothing for an opcode it
@@ -357,6 +366,27 @@ const IndexRescope feature.Feature = "index-rescope"
 // (docs/secondary-indexes/engineering.md).
 const IndexKeyOrder feature.Feature = "index-key-order"
 
+// IndexKeyOrderRecord is the revised form of a key-order OpIndexCreate: a
+// command carrying the protocol.IndexCreateOptions.KeyOrderRecord flag
+// rebuilds an index only one way to the ordered encoding, keeping its
+// definition, builds ordered entries only with their catalog record, and on
+// the Pebble state machine stages the rebuild with that record in the apply
+// batch. A binary from before it refuses the flag, and applies a key-order
+// create by the earlier rules, so until every member of the group advertises
+// this feature the create is proposed without the flag and every replica
+// applies those rules (docs/secondary-indexes/engineering.md).
+const IndexKeyOrderRecord feature.Feature = "index-key-order-record"
+
+// IndexKeyOrderUnique is the revision of the revised key-order create that
+// refuses a unique text create over records holding a value twice: a command
+// carrying the protocol.IndexCreateOptions.KeyOrderUnique flag with
+// KeyOrderRecord is refused as an application conflict there, where the
+// release that introduced KeyOrderRecord skips the second record. A binary
+// from before it refuses the flag, so until every member of the group
+// advertises this feature the create is proposed without the flag and every
+// replica skips duplicates alike (docs/secondary-indexes/engineering.md).
+const IndexKeyOrderUnique feature.Feature = "index-key-order-unique"
+
 // CredentialSealedValues is the sealed credential value format: a value under
 // a credential key written as the sealed magic and an AEAD body under the
 // credential data key (pkg/credentials keywrap.go). A binary without it
@@ -381,7 +411,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, EtcdTxnReadOptions}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

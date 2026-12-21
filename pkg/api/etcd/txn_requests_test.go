@@ -123,6 +123,33 @@ func TestTxnRequests_PutIgnoreValueAndLease(t *testing.T) {
 	}
 }
 
+// TestTxnRequests_PutIgnoreSettledFailure: a compare over [0x00, 0x01), below
+// the floor of a store that keeps the 0x00 namespace, is settled before
+// anything is proposed; when it fails, the failure branch's put keeping the
+// stored value runs alone, and the response says the compares did not hold.
+func TestTxnRequests_PutIgnoreSettledFailure(t *testing.T) {
+	s := newTxnStack(t)
+	s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{putOp("k", "v1")}})
+	resp := s.txn(t, &pb.TxnRequest{
+		Compare: []*pb.Compare{{
+			Key: []byte{0}, RangeEnd: []byte{1}, Target: pb.Compare_VERSION,
+			Result: pb.Compare_GREATER, TargetUnion: &pb.Compare_Version{Version: 0},
+		}},
+		Success: []*pb.RequestOp{putOp("chosen", "s")},
+		Failure: []*pb.RequestOp{keepPutOp("k", "", 0, true, false)},
+	})
+	if resp.Succeeded || len(resp.Responses) != 1 {
+		t.Fatalf("settled-failure keep txn = %+v", resp)
+	}
+	kvs := s.get(t, "k").Kvs
+	if len(kvs) != 1 || string(kvs[0].Value) != "v1" || kvs[0].Version != 2 || kvs[0].ModRevision != resp.Header.Revision {
+		t.Fatalf("k = %+v, want v1 at version 2 written at revision %d", kvs, resp.Header.Revision)
+	}
+	if got := s.get(t, "chosen").Kvs; len(got) != 0 {
+		t.Fatalf("success branch ran: %+v", got)
+	}
+}
+
 // A put with ignore_value or ignore_lease of an absent key answers etcd's
 // key-not-found error and writes nothing, when its branch is the one run.
 func TestTxnRequests_PutIgnoreOnAbsentKeyIsKeyNotFound(t *testing.T) {
@@ -231,22 +258,9 @@ func TestTxnRequests_DuplicateKeyIsRefused(t *testing.T) {
 }
 
 func TestTxnRequests_WriteSetsMatchEtcd(t *testing.T) {
-	// The nested arms' puts and deletes reach the level above.
-	puts, dels, err := txnWriteSets([]*pb.RequestOp{
-		putOp("a", "1"),
-		nestedOp(ops(putOp("b", "1")), ops(deleteOp(&pb.DeleteRangeRequest{Key: []byte("c"), RangeEnd: []byte("e")}))),
-	})
-	if err != nil {
-		t.Fatalf("txnWriteSets: %v", err)
-	}
-	var set txnIntervalSet
-	set.add(dels...)
-	if len(puts) != 2 || len(dels) != 1 || !set.covers([]byte("d")) || set.covers([]byte("e")) {
-		t.Fatalf("puts %v dels %+v", puts, dels)
-	}
-
-	// The client's intervals, not the store's: an all-keys delete covers
-	// a key that begins with a 0x00 byte, which etcdRangeBounds leaves out.
+	// The client's intervals: on a store that accepts a client key in the
+	// 0x00 namespace an all-keys delete covers a key that begins with a
+	// 0x00 byte.
 	refused := map[string][]*pb.RequestOp{
 		"all keys, 0x00 key": {
 			deleteOp(&pb.DeleteRangeRequest{Key: []byte{0}, RangeEnd: []byte{0}}),
@@ -255,6 +269,11 @@ func TestTxnRequests_WriteSetsMatchEtcd(t *testing.T) {
 		"from key on": {
 			deleteOp(&pb.DeleteRangeRequest{Key: []byte("m"), RangeEnd: []byte{0}}),
 			putOp("zzz", "1"),
+		},
+		// A nested arm's put meets the level's delete.
+		"nested put under a delete": {
+			deleteOp(&pb.DeleteRangeRequest{Key: []byte("c"), RangeEnd: []byte("e")}),
+			nestedOp(ops(putOp("d", "1")), nil),
 		},
 		// A later nested delete meets an earlier sibling's put.
 		"nested delete after nested put": {
@@ -267,7 +286,7 @@ func TestTxnRequests_WriteSetsMatchEtcd(t *testing.T) {
 		},
 	}
 	for name, reqs := range refused {
-		if _, _, err := txnWriteSets(reqs); !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) {
+		if _, err := txnBranch(reqs, allKeysStart, true); !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) {
 			t.Errorf("%s: err = %v, want the duplicate-key error", name, err)
 		}
 	}
@@ -286,31 +305,8 @@ func TestTxnRequests_WriteSetsMatchEtcd(t *testing.T) {
 		},
 	}
 	for name, reqs := range allowed {
-		if _, _, err := txnWriteSets(reqs); err != nil {
+		if _, err := txnBranch(reqs, allKeysStart, true); err != nil {
 			t.Errorf("%s: %v", name, err)
-		}
-	}
-}
-
-// The delete index answers as a scan of every interval does, nested,
-// overlapping, unbounded and single-key intervals included.
-func TestTxnRequests_IntervalSetMatchesScan(t *testing.T) {
-	ivs := []txnInterval{
-		etcdInterval([]byte("k"), nil),
-		etcdInterval([]byte("a"), []byte("f")),
-		etcdInterval([]byte("b"), []byte("c")),
-		etcdInterval([]byte("p"), []byte("q")),
-		etcdInterval([]byte("x"), []byte{0}),
-	}
-	var set txnIntervalSet
-	set.add(ivs...)
-	for _, key := range []string{"", "\x00", "a", "b", "bz", "c", "e", "f", "g", "k", "k\x00", "ka", "p", "pz", "q", "w", "x", "zzz"} {
-		want := false
-		for _, iv := range ivs {
-			want = want || iv.covers([]byte(key))
-		}
-		if got := set.covers([]byte(key)); got != want {
-			t.Errorf("covers(%q) = %v, want %v", key, got, want)
 		}
 	}
 }
