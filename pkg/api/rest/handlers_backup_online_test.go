@@ -45,3 +45,20 @@ func TestHandleRestoreBackup_MarksTheRequestOnline(t *testing.T) {
 	}
 	assertStatus(t, rec, http.StatusConflict)
 }
+
+
+// A full standalone backup that meets a database on a dedicated local store
+// refuses with *BackupDedicatedStoreError wrapped in *BackupCreateError: the
+// refusal answers 409 (FailedPrecondition), not the 500 an unclassified
+// error gets.
+func TestHandleCreateBackup_DedicatedStoreRefusalIsConflict(t *testing.T) {
+	svc := newStubBackupService()
+	svc.createFn = func(_ context.Context, _ service.BackupOptions) (*service.BackupInfo, error) {
+		return nil, &service.BackupCreateError{Err: &service.BackupDedicatedStoreError{Unit: "system", Database: "ledger"}}
+	}
+	s := newBackupServer(t, svc)
+	req := httptest.NewRequest(http.MethodPost, "/v1/backups", strings.NewReader(`{"destination":"/tmp"}`))
+	rec := httptest.NewRecorder()
+	s.handleCreateBackup(rec, req)
+	assertStatus(t, rec, http.StatusConflict)
+}
