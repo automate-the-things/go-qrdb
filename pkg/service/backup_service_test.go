@@ -4920,6 +4920,30 @@ func TestTenantTransferStore_RefusesWithoutViews(t *testing.T) {
 	}
 }
 
+// TestTenantTransferStore_RestoreRefusesSignedLockRecord imports a snapshot
+// that carries a lock record, as one signed before the export refused them
+// would: the restore refuses it before creating the database.
+func TestTenantTransferStore_RestoreRefusesSignedLockRecord(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTransferManager(t)
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr))
+	snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory}, []tenantDatabasePair{
+		{Key: []byte("k"), Value: []byte("v")},
+		{Key: []byte(lock.RecordKey("jobs/nightly")), Value: []byte("{}")},
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	var refused *TenantDatabaseLiveLockError
+	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", snap); !errors.As(err, &refused) || refused.Lock != "jobs/nightly" {
+		t.Fatalf("RestoreTenantDatabase = %v, want *TenantDatabaseLiveLockError naming jobs/nightly", err)
+	}
+	if names, _ := mgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+		t.Fatalf("a refused restore created a database: %v", names)
+	}
+}
+
 // vanishingView lists a key its Get then reports missing: a delete
 // between the listing and the read.
 type vanishingView struct{ backendView }

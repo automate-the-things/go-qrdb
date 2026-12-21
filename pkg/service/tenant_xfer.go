@@ -970,6 +970,12 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	if err != nil {
 		return err
 	}
+	// A snapshot signed before the export refused lock records still
+	// decodes: refuse its lock records here too, before anything is
+	// written, since a restored record keeps the source lease id.
+	if err := refuseLiveLocks(tenantID, name, pairs); err != nil {
+		return err
+	}
 	if s.views.Load() == nil {
 		return &TenantTransferViewsNotInstalledError{}
 	}
