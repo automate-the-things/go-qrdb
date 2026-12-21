@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package store
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"testing"
+
+	"github.com/cockroachdb/pebble/v2"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+)
+
+// rawKeys returns every key s's database holds in [start, end).
+func rawKeys(t *testing.T, s *PebbleStateMachine, start, end []byte) []string {
+	t.Helper()
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		t.Fatalf("NewIter: %v", err)
+	}
+	defer func() { _ = iter.Close() }()
+	var keys []string
+	for iter.First(); iter.Valid(); iter.Next() {
+		keys = append(keys, string(iter.Key()))
+	}
+	if err := iter.Error(); err != nil {
+		t.Fatalf("iter: %v", err)
+	}
+	return keys
+}
+
+// storedIndexKeys returns every key the index named name holds in storage.
+func storedIndexKeys(t *testing.T, s *PebbleStateMachine, name string) []string {
+	t.Helper()
+	start, end := pebbleindex.KeyRange(name)
+	return rawKeys(t, s, start, end)
+}
+
+// withChunkKeys sets backfillChunkKeys to n for the test.
+func withChunkKeys(t *testing.T, n int) {
+	t.Helper()
+	prev := backfillChunkKeys
+	backfillChunkKeys = n
+	t.Cleanup(func() { backfillChunkKeys = prev })
+}
+
+// colorPuts returns puts of n members, member/10 on, whose color field
+// holds a small number, so a string and a numeric index both hold them.
+func colorPuts(n int) [][]byte {
+	cmds := make([][]byte, 0, n)
+	for i := 0; i < n; i++ {
+		cmds = append(cmds, putCmd(fmt.Sprintf("member/%d", i+10), fmt.Sprintf(`{"color":"%d"}`, i%3)))
+	}
+	return cmds
+}
+
+// mustHash returns s's replica hash.
+func mustHash(t *testing.T, s *PebbleStateMachine) uint64 {
+	t.Helper()
+	h, err := s.GetHash()
+	if err != nil {
+		t.Fatalf("GetHash: %v", err)
+	}
+	return h
+}
+
+var (
+	colorString  = createCmd("by_color", "color", protocol.IndexCreateOptions{})
+	colorNumeric = createCmd("by_color", "color", protocol.IndexCreateOptions{Numeric: true})
+	colorDrop    = mustEncode(protocol.EncodeIndexDrop("by_color"))
+)
+
+// TestPebbleStateMachine_CreateWritesBoundedChunks creates an index over
+// more records than one chunk holds: its entries are committed in chunks of
+// at most backfillChunkKeys while the update batch holds none of them, and
+// storage then holds every entry under the index's own key range.
+func TestPebbleStateMachine_CreateWritesBoundedChunks(t *testing.T) {
+	const chunkKeys, records = 2, 9
+	withChunkKeys(t, chunkKeys)
+	s, _ := openIndexedSealable(t)
+	if _, err := applyAll(t, s, 2, colorPuts(records)...); err != nil {
+		t.Fatalf("setup puts: %v", err)
+	}
+	chunks, updateMax := 0, 0
+	backfillChunkHook = func(chunk, update *pebble.Batch) {
+		chunks++
+		if n := int(chunk.Count()); n > chunkKeys {
+			t.Errorf("chunk %d holds %d entries; want at most %d", chunks, n, chunkKeys)
+		}
+		updateMax = max(updateMax, int(update.Count()))
+	}
+	defer func() { backfillChunkHook = nil }()
+	if _, err := applyAll(t, s, 20, colorString); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	backfillChunkHook = nil
+	if want := (records + chunkKeys - 1) / chunkKeys; chunks != want {
+		t.Fatalf("the backfill committed %d chunks; want %d", chunks, want)
+	}
+	if updateMax != 0 {
+		t.Errorf("the update batch held %d entries during the backfill; want none", updateMax)
+	}
+	if got := storedIndexKeys(t, s, "by_color"); len(got) != records {
+		t.Errorf("by_color holds %d keys in storage; want %d", len(got), records)
+	}
+}
+
+// TestPebbleStateMachine_IndexCreateKeepsUserKeys stores user keys spelled
+// as index keys of by_color are not (another name sharing its prefix, the
+// retired generation namespace) and checks neither a fresh create, a
+// replace whose commit fails, nor its retry deletes them (finding 1).
+func TestPebbleStateMachine_IndexCreateKeepsUserKeys(t *testing.T) {
+	withChunkKeys(t, 1)
+	s, _ := openIndexedSealable(t)
+	gen := append([]byte("idxg:"), 0, 0, 0, byte(len("by_color")))
+	gen = append(gen, "by_color"...)
+	gen = append(gen, 0, 0, 0, 0, 0, 0, 0, 1)
+	keys := []string{"idx:by_colors:x", "idx:by_color", string(gen) + ":user", "by_color"}
+	cmds := colorPuts(3)
+	for _, k := range keys {
+		cmds = append(cmds, putCmd(k, "v"))
+	}
+	if _, err := applyAll(t, s, 2, cmds...); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if _, err := applyAll(t, s, 10, colorString); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	commit := commitPebbleBatch
+	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
+	_, err := applyAll(t, s, 20, colorNumeric)
+	commitPebbleBatch = commit
+	if err == nil {
+		t.Fatal("Update with a failing commit succeeded")
+	}
+	if _, err := applyAll(t, s, 20, colorNumeric); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	for _, k := range keys {
+		v, closer, err := s.db.Get([]byte(k))
+		if err != nil {
+			t.Errorf("user key %q after a create, a failed replace and its retry: %v; want it kept", k, err)
+			continue
+		}
+		if string(v) != "v" {
+			t.Errorf("user key %q = %q; want v", k, v)
+		}
+		_ = closer.Close()
+	}
+}
+
+// TestPebbleStateMachine_DropThenCreateInOneUpdate drops a populated index
+// and creates it again, without any feature flag, in one update on one
+// replica and in two updates on another (finding 3). A failed commit of the
+// one update leaves the old index whole; once committed both replicas hold
+// every entry, the same index keys and the same hash.
+func TestPebbleStateMachine_DropThenCreateInOneUpdate(t *testing.T) {
+	withChunkKeys(t, 2)
+	one, _ := openIndexedSealable(t)
+	two, _ := openIndexedSealable(t)
+	puts := colorPuts(5)
+	for name, s := range map[string]*PebbleStateMachine{"one update": one, "two updates": two} {
+		if _, err := applyAll(t, s, 2, puts...); err != nil {
+			t.Fatalf("%s: setup puts: %v", name, err)
+		}
+		if _, err := applyAll(t, s, 10, colorString); err != nil {
+			t.Fatalf("%s: setup create: %v", name, err)
+		}
+	}
+	old := one.indexes["by_color"]
+
+	commit := commitPebbleBatch
+	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
+	_, err := applyAll(t, one, 20, colorDrop, colorString)
+	commitPebbleBatch = commit
+	if err == nil {
+		t.Fatal("Update with a failing commit succeeded")
+	}
+	if one.indexes["by_color"] != old {
+		t.Fatal("the failed drop+create left by_color other than the original")
+	}
+	if all, err := old.GetAll(); err != nil || len(all) != len(puts) {
+		t.Errorf("by_color after the failed drop+create = %q, %v; want all %d members", all, err, len(puts))
+	}
+
+	if _, err := applyAll(t, one, 20, colorDrop, colorString); err != nil {
+		t.Fatalf("drop+create in one update: %v", err)
+	}
+	if _, err := applyAll(t, two, 20, colorDrop); err != nil {
+		t.Fatalf("drop: %v", err)
+	}
+	if _, err := applyAll(t, two, 21, colorString); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for name, s := range map[string]*PebbleStateMachine{"one update": one, "two updates": two} {
+		if all, err := s.indexes["by_color"].GetAll(); err != nil || len(all) != len(puts) {
+			t.Errorf("%s: by_color after the drop and create = %q, %v; want all %d members", name, all, err, len(puts))
+		}
+	}
+	if a, b := storedIndexKeys(t, one, "by_color"), storedIndexKeys(t, two, "by_color"); !reflect.DeepEqual(a, b) || len(a) != len(puts) {
+		t.Errorf("by_color keys after one update = %q; after two = %q; want the same %d", a, b, len(puts))
+	}
+	if a, b := mustHash(t, one), mustHash(t, two); a != b {
+		t.Errorf("GetHash after one update = %x; after two = %x", a, b)
+	}
+}

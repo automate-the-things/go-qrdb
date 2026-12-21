@@ -295,20 +295,22 @@ func TestPebbleStateMachine_IndexCreateBackfillRefusedBySeal(t *testing.T) {
 func TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex(t *testing.T) {
 	s, fs := openIndexedSealable(t)
 	const members = 5
-	entries := make([]sm.Entry, 0, members+1)
+	entries := make([]sm.Entry, 0, members)
 	for i := 0; i < members; i++ {
 		put := mustEncode(kv.EncodePut([]byte(fmt.Sprintf("member/%d", i+10)), []byte(fmt.Sprintf(`{"badge":"%d"}`, i+1))))
 		entries = append(entries, sm.Entry{Index: uint64(2 + i), Cmd: put})
 	}
-	// The create backfills the members put earlier in the same update, so
-	// it reads the update batch (BatchBackfill).
-	create, err := protocol.EncodeIndexCreateOpts("by_badge", "badge", protocol.IndexCreateOptions{Unique: true, BatchBackfill: true})
+	if err := s.Update(context.Background(), entries, make([]sm.Result, len(entries))); err != nil {
+		t.Fatalf("Update puts: %v", err)
+	}
+	// Neither the create nor the replace carries a feature flag: the
+	// replace is the generation-0 rebuild every replica applies.
+	create, err := protocol.EncodeIndexCreateOpts("by_badge", "badge", protocol.IndexCreateOptions{Unique: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries = append(entries, sm.Entry{Index: uint64(2 + members), Cmd: create})
-	if err := s.Update(context.Background(), entries, make([]sm.Result, len(entries))); err != nil {
-		t.Fatalf("Update puts and create: %v", err)
+	if err := s.Update(context.Background(), []sm.Entry{{Index: uint64(2 + members), Cmd: create}}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("Update create: %v", err)
 	}
 	old := s.indexes["by_badge"]
 	if all, err := old.GetAll(); err != nil || len(all) != members {
