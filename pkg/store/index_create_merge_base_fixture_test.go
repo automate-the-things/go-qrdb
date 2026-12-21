@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexbatch"
 	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
@@ -35,6 +36,13 @@ import (
 // encoding helpers live in pkg/internal/indexdef, a store-bound index no
 // longer reports its definition (the store keeps it in indexConfigs, which
 // the fixture maintains), and the rescope check names the view it reads.
+// On the merge base every index write reached the database at once, in
+// apply order; on this branch an update stages the index writes of its
+// puts in the apply batch. The fixture therefore stages its own clear and
+// backfill in that batch too (indexbatch.Bind), so they apply in the
+// order the merge base applied them: its clear removes an entry an
+// earlier put of the same update staged, as the merge base's clear
+// removed the entry that put wrote.
 func (s *PebbleStateMachine) mergeBaseHandleIndexCreate(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	name, fieldName, opts, err := protocol.DecodeIndexCreateOpts(payload)
 	if err != nil {
@@ -148,11 +156,22 @@ func (s *PebbleStateMachine) mergeBaseHandleIndexCreate(_ *PebbleStateMachine, b
 	if idxErr != nil {
 		return sm.Result{}, nil, idxErr
 	}
+	// writer stages the clear and the backfill in the apply batch, after
+	// the index writes the update's earlier entries staged there.
+	var writer index.Index = idx
+	if batch != nil {
+		bound, ok := indexbatch.Bind(idx, batch)
+		if !ok {
+			_ = idx.Close()
+			return sm.Result{}, nil, &indexBindError{Name: name}
+		}
+		writer = bound
+	}
 
 	// Entries already stored under the name -- left by a create applied
 	// again over storage that outlived the in-memory index, possibly in an
 	// older term encoding -- are cleared before the backfill rebuilds them.
-	if err := idx.Clear(); err != nil {
+	if err := writer.Clear(); err != nil {
 		return sm.Result{}, nil, err
 	}
 
@@ -184,13 +203,13 @@ func (s *PebbleStateMachine) mergeBaseHandleIndexCreate(_ *PebbleStateMachine, b
 			}
 			record = rebuilt
 		}
-		s.backfillIndex(batch, idx, fieldName, scope)
+		s.backfillIndex(batch, writer, fieldName, scope)
 		if err := batch.Set(index.CatalogKey(name), record, nil); err != nil {
 			return sm.Result{}, nil, err
 		}
 		return sm.Result{Value: 1}, nil, nil
 	}
-	s.backfillIndex(s.db, idx, fieldName, scope)
+	s.backfillIndex(s.db, writer, fieldName, scope)
 	if exists {
 		if err := deleteCatalogRecord(batch, name); err != nil {
 			return sm.Result{}, nil, err
