@@ -289,8 +289,21 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   (`featuregate.IndexKeyOrderUnique`) is enabled for the group. A revised
   create without it applies as that release applies it: the backfill indexes
   the first record of a duplicated value and skips the second, so members of
-  both releases keep equal state. Both forms share these
-  rules. A create over
+  both releases keep equal state. Index entries are keyed `idx:` + name +
+  `:` + value, so the key range of an index `a` holds every entry of an
+  index `a:b`, and neither can tell the other's entries from its own: a
+  create of a new index named another index's name extended by `:`, or
+  whose name extended by `:` is another index's name, is refused as a
+  conflict naming that index, before anything is written, by `KVEngine`,
+  `MVCCEngine` and the Pebble store, when the command carries
+  `protocol.IndexCreateOptions.NameRanges`, the flag
+  `protocol.IndexCreateFlagNameRanges` (0x10), which a decoder that does not
+  know it refuses; the index service sets it on every create only once the
+  cluster feature `index-name-ranges` (`featuregate.IndexNameRanges`) is
+  enabled for the group. A re-create of an index the shard holds is not
+  refused, and a create without the flag applies as the release before
+  applies it (go-qrdb#2753). Indexes that already share a range keep it.
+  Both forms share these rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
   encoding, or a text re-create of the same owner over an ordered index, stays
