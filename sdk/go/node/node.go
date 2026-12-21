@@ -408,6 +408,25 @@ func WithDEKProvider(p dek.Provider) NodeOption {
 	return func(o *nodeOptions) { o.dekProvider = p }
 }
 
+// WithDEKProviderID sets the keywrap.Provider ID the software tenant DEK
+// keyring wraps every new version's key under. The provider must be
+// registered through server.WithKeyWrapRegistry or
+// server.WithKeyWrapProvider, or be the built-in "software" one. Empty keeps
+// the built-in "software" provider. Equivalent to server.WithDEKProviderID;
+// forwarded in both boot paths. A WithDEKProvider device ignores it.
+func WithDEKProviderID(id string) NodeOption {
+	return func(o *nodeOptions) { o.dekProviderID = id }
+}
+
+// WithDEKKeyRef sets the function that maps a tenant ID to the key reference
+// the software tenant DEK keyring wraps that tenant's new versions under. It
+// must return a reference the WithDEKProviderID provider resolves. Nil keeps
+// the tenant ID itself. Equivalent to server.WithDEKKeyRef; forwarded in both
+// boot paths. A WithDEKProvider device ignores it.
+func WithDEKKeyRef(fn func(tenantID string) string) NodeOption {
+	return func(o *nodeOptions) { o.dekKeyRef = fn }
+}
+
 // WithCredentialRotationValueSource supplies the source the credential
 // core draws new values from when a rotation policy falls due. go-qrdb
 // generates no credential values: without this option every due rotation
@@ -482,6 +501,8 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithClock(n.clock),
 		server.WithStorageFactory(n.storageFactory),
 		server.WithDEKProvider(n.dekProvider),
+		server.WithDEKProviderID(n.dekProviderID),
+		server.WithDEKKeyRef(n.dekKeyRef),
 		server.WithHeadSignerProvider(n.headSignerProvider),
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
 		server.WithRegistrationGate(n.registrationGate),
@@ -646,6 +667,8 @@ type nodeOptions struct {
 	objectStorageNamespace  database.ObjectStorageNamespacer
 	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
+	dekProviderID           string
+	dekKeyRef               func(tenantID string) string
 	credentialRotation      credentials.RotationValueSource
 	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
@@ -1168,6 +1191,8 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.StrategyRegistry = crypto.StrategyRegistry
 	infra.BarrierKeyProvider = crypto.BarrierKeyProvider
 	infra.DEKProvider = crypto.DEKProvider
+	infra.DEKProviderID = crypto.DEKProviderID
+	infra.DEKKeyRef = crypto.DEKKeyRef
 	infra.HeadSignerProvider = crypto.HeadSignerProvider
 	infra.InvitationRedeemLimiter = crypto.InvitationRedeemLimiter
 	infra.RegistrationGate = crypto.RegistrationGate
