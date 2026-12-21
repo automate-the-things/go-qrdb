@@ -406,8 +406,8 @@ func TestLocalHome_CloseReleasesHubAndHooks(t *testing.T) {
 func TestAttachLocalTenantHomes_PassesStorageSection(t *testing.T) {
 	f := encryptedHomeFixture(t)
 	cfg := qrdbconfig.StorageConfig{CacheSize: 64 << 20, MaxOpenFiles: 321, WALDir: "/wal"}
-	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory, homeStorage: cfg}
-	if !AttachLocalTenantHomes(n, f.reg, nil) {
+	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}
+	if !AttachLocalTenantHomes(n, f.reg, cfg, nil) {
 		t.Fatal("AttachLocalTenantHomes refused")
 	}
 	t.Cleanup(func() { _ = n.localHomes.Close() })
@@ -427,7 +427,7 @@ func TestAttachLocalTenantHomes_HomeHonorsMaxIndexes(t *testing.T) {
 	ctx := context.Background()
 	f := encryptedHomeFixture(t)
 	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory, homeMaxIndexes: 1}
-	if !AttachLocalTenantHomes(n, f.reg, nil) {
+	if !AttachLocalTenantHomes(n, f.reg, qrdbconfig.StorageConfig{}, nil) {
 		t.Fatal("AttachLocalTenantHomes refused")
 	}
 	t.Cleanup(func() { _ = n.localHomes.Close() })

@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -44,7 +45,7 @@ func TestAttachLocalTenantHomes_AttachesTheStandaloneLogStore(t *testing.T) {
 	if _, _, err := n.logGroups.TenantLogStore(ctx, "vault"); !errors.As(err, &unavailable) || unavailable.TenantID != "vault" {
 		t.Fatalf("TenantLogStore before the attach = %v, want BarrierStoreUnavailableError", err)
 	}
-	if !AttachLocalTenantHomes(n, reg, nil) {
+	if !AttachLocalTenantHomes(n, reg, qrdbconfig.StorageConfig{}, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
 	barrier, kv, err := n.logGroups.TenantLogStore(ctx, "vault")
@@ -90,7 +91,7 @@ func TestAttachLocalTenantHomes_LogStoreAdmitsThroughTheHomeGate(t *testing.T) {
 	}
 	release()
 	gate := &refusingHomeGate{}
-	if !AttachLocalTenantHomes(n, reg, gate) {
+	if !AttachLocalTenantHomes(n, reg, qrdbconfig.StorageConfig{}, gate) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
 	if _, err := n.logGroups.AdmitTenantLog("vault"); !errors.Is(err, errHomeGateFenced) {
@@ -105,7 +106,7 @@ func TestAttachLocalTenantHomes_RefusedAttachesNoLogStore(t *testing.T) {
 	reg := newHomeRegistry(t)
 	registerHomeTenant(t, reg, "vault")
 	n := &Node{StoreResolver: plainResolver{}, logGroups: &logGroups{host: &groupHost{}}, homeBackend: database.BackendMemory}
-	if AttachLocalTenantHomes(n, reg, nil) {
+	if AttachLocalTenantHomes(n, reg, qrdbconfig.StorageConfig{}, nil) {
 		t.Fatal("AttachLocalTenantHomes = true, want false")
 	}
 	var unavailable *service.BarrierStoreUnavailableError
