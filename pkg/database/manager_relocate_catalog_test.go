@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -103,5 +104,62 @@ func TestManager_RelocateTenantDataDirsClosesTheOpenDatabase(t *testing.T) {
 	want := filepath.Join(to, rel)
 	if got := catalogRecord(t, m, meta.TenantID, meta.Name).DataDir; got != want {
 		t.Fatalf("DataDir = %q, want %q", got, want)
+	}
+}
+
+// TestManager_RelocationRebasesTheStoreRootRecord pins D4 across a
+// relocation: the identity record of the store root moves with the
+// catalog record's DataDir, its adopted directory rebased, so a drop of
+// the relocated root still finds the proof the create made it and removes
+// it, store files and all.
+func TestManager_RelocationRebasesTheStoreRootRecord(t *testing.T) {
+	ctx := context.Background()
+	m := newCatalogManager(nil, t.TempDir())
+	defer func() { _ = m.Close() }()
+	cfg := validDedicatedMemoryConfig(t, "dedicated")
+	if _, err := m.Create(cfg); err != nil {
+		t.Fatal(err)
+	}
+	meta := catalogRecord(t, m, "", "dedicated")
+	dbDir := m.dbDir(meta.TenantID, meta.Name)
+	from := filepath.Dir(cfg.DataDir)
+	to := filepath.Join(t.TempDir(), "moved")
+	if err := m.RelocateTenantDataDirs(ctx, meta.TenantID, from, to); err != nil {
+		t.Fatalf("relocate: %v", err)
+	}
+	moved := catalogRecord(t, m, meta.TenantID, meta.Name).DataDir
+	records, err := readAdoptedRoots(dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, stale := records[filepath.Clean(meta.DataDir)]; stale {
+		t.Fatalf("records = %+v still name the old root %q", records, meta.DataDir)
+	}
+	rec, ok := records[filepath.Clean(moved)]
+	if !ok {
+		t.Fatalf("records = %+v, want one for the relocated root %q", records, moved)
+	}
+	if want := filepath.Join(to, filepath.Base(cfg.DataDir)); rec.Adopted != want {
+		t.Fatalf("adopted = %q, want it rebased to %q", rec.Adopted, want)
+	}
+	// The operator moves the files to the new root; the store there holds
+	// more than its marker.
+	if err := os.MkdirAll(to, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(cfg.DataDir, rec.Adopted); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moved, "store.dat"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeStoreRoot(dbDir, moved); err != nil {
+		t.Fatalf("removeStoreRoot of the relocated root: %v", err)
+	}
+	if _, err := os.Lstat(moved); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("relocated store root after the drop: %v, want it removed", err)
+	}
+	if _, err := os.Lstat(rec.Adopted); err != nil {
+		t.Fatalf("adopted directory after the drop: %v, want it kept", err)
 	}
 }

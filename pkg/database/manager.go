@@ -765,6 +765,9 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// numbered this create (invariant D3, docs/plans/923.md): a root never
 	// exists that no generation accounts for, so a name created again after
 	// a drop never opens a directory an earlier generation left.
+	if err := m.recordMadeRoot(dbDir, dataDir); err != nil {
+		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
+	}
 	if err := undo.mkdirAll(dataDir); err != nil {
 		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 	}
@@ -1068,7 +1071,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// store the drop had started removing, which no longer opens: it opens
 	// as a remnant (dropRemnant) that serves nothing, so the drop can be
 	// retried to completion (invariant D2, docs/plans/923.md).
-	rootMade := storeRootFresh(dataDir)
+	rootBefore := probeStoreRoot(dataDir)
 	backend, err := m.factory.Create(cfg, dataDir)
 	remnant := false
 	if err != nil {
@@ -1089,12 +1092,14 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	if err := m.backendRootConflict(key, name, backend); err != nil {
 		return nil, errors.Join(err, backend.Close())
 	}
-	// A store root this open made again, or found empty -- a drop cut off
-	// after removing its entries -- is the database's own: everything in it
-	// is what this open wrote, so it gets its recorded token back, so the
-	// retried drop removes it (removeStoreRoot).
+	// A store root this open made again, or found empty and still the
+	// directory the create marked -- a drop cut off after removing its
+	// entries -- is the database's own: everything in it is what this open
+	// wrote, so it gets its recorded token back, so the retried drop removes
+	// it (removeStoreRoot). An empty directory someone else put at the path
+	// is not marked (restoreStoreMarker).
 	if owner, ok := backend.(DataRootOwner); ok && filepath.Clean(owner.DataRoot()) == filepath.Clean(dataDir) {
-		if err := restoreStoreMarker(dbDir, dataDir, rootMade); err != nil {
+		if err := restoreStoreMarker(dbDir, dataDir, rootBefore); err != nil {
 			return nil, errors.Join(err, backend.Close())
 		}
 	}
@@ -2906,6 +2911,9 @@ func (m *Manager) recordBindingDirs(undo *createUndo, cfg DatabaseConfig) error 
 	}
 	if b == nil || b.DataRoot == "" {
 		return nil
+	}
+	if err := m.recordMadeRoot(m.dbDir(undo.tenantID, undo.name), b.DataRoot); err != nil {
+		return &OpenError{Name: cfg.Name, Err: err}
 	}
 	if err := undo.mkdirAll(b.DataRoot); err != nil {
 		return &OpenError{Name: cfg.Name, Err: err}
