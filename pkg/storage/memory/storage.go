@@ -33,6 +33,11 @@ var _ storage.Storage = (*MemoryStorage)(nil)
 // unexported field name, so the mark adds nothing to its public API.
 type boundedIteration = boundediter.Marker
 
+// The mark is read only at run time (boundediter.Marked asserts an
+// unexported method on the store), which the unused linter cannot see; this
+// selects the embedded field at compile time so the mark counts as used.
+var _ = func(s *MemoryStorage) boundedIteration { return s.boundedIteration }
+
 // entry is a key-value pair stored in the btree.
 type entry struct {
 	key   []byte
