@@ -118,9 +118,15 @@ func (s *Service) Set(ctx context.Context, p Policy) error {
 	return s.claim(ctx, p, t)
 }
 
-// Get returns tenant's current policy, and false when it has none.
+// Get returns tenant's current policy, and false when it has none. The
+// stored policy is verified against the tenant's anchors: one that does not
+// verify is a *CorruptRecordError, never returned as the tenant's policy.
 func (s *Service) Get(ctx context.Context, tenant string) (Policy, bool, error) {
-	return s.book.Current(ctx, tenant)
+	a, err := s.anchors(ctx, tenant)
+	if err != nil {
+		return Policy{}, false, err
+	}
+	return s.book.Current(ctx, tenant, Trust{Anchors: a, Algorithms: s.algorithms})
 }
 
 // Created is a policy CheckCreate admitted, for Claim once its tenant is
@@ -180,7 +186,7 @@ func (s *Service) claim(ctx context.Context, p Policy, t Trust) error {
 	if _, ok := errors.AsType[*PolicyExistsError](err); !ok {
 		return err
 	}
-	current, _, cerr := s.book.Current(ctx, p.Tenant)
+	current, _, cerr := s.book.Current(ctx, p.Tenant, t)
 	if cerr != nil {
 		return cerr
 	}

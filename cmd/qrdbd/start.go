@@ -1496,6 +1496,20 @@ func runStart(f *startFlags) (err error) {
 		return err
 	}
 
+	// ONE user id generator for the process (useridgen.For): BuildServices'
+	// user stores take the same one for this replica id (Infra.ReplicaID
+	// below), and the bootstrap stores draw from it too. Two generators
+	// seeded with the same replica id gave two users one id when both created
+	// in the same millisecond (go-qrdb#2608). It is built here, before
+	// anything with a side effect: a replica id outside the Snowflake node
+	// range is refused before the data plane (Raft host or standalone
+	// storage) is opened, so the refusal leaves no listener or data-directory
+	// lock behind (go-qrdb#2628).
+	userIDGen, err := newNodeUserIDGenerator(f.replicaID)
+	if err != nil {
+		return err
+	}
+
 	budgetMiB := f.secureMemoryBudgetMiB
 	resolved, rerr := resolveSecureMemoryBudget(budgetMiB)
 	if rerr != nil {
@@ -2209,18 +2223,13 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
-			// ONE user id generator for the process (useridgen.For): BuildServices'
-			// user stores take the same one for this replica id, and the
-			// bootstrap stores below draw from it too. Two
-			// generators seeded with the same replica id gave two users one id
-			// when both created in the same millisecond (go-qrdb#2608).
-			userIDGen, err := newNodeUserIDGenerator(f.replicaID)
-			if err != nil {
-				return err
-			}
-
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
-			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
+			svcNode, err := buildNodeServices(sigCtx, lifecycle.Infra{
+				// The replica id seeds BuildServices' user stores' id
+				// generator: useridgen.For(f.replicaID), the one userIDGen
+				// above is. Left zero, it resolved to replica 1, so on any
+				// other replica the two stores' ids could collide (#2628).
+				ReplicaID:            f.replicaID,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
@@ -4616,6 +4625,11 @@ const (
 	pendingSystemSOClearAttempts = 60
 )
 
+// buildNodeServices is the lifecycle.BuildServices runStart composes the
+// node's services with; a seam so a test can read the lifecycle.Infra the
+// daemon wires (go-qrdb#2628).
+var buildNodeServices = lifecycle.BuildServices
+
 // errNoUserIDGenerator is bootstrapUserRoleStores' refusal of a nil
 // generator: the stores it builds cannot create a user without one.
 var errNoUserIDGenerator = errors.New("no user id generator")
@@ -4727,7 +4741,11 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// this daemon writes is placed, including the ones firstboot seeds before
 	// a StoreResolver exists. A write path that skipped it would be the same
 	// divergence, one layer down.
-	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore)
+	//
+	// tenantSvc reads the tombstones: the index refuses a deletable tenant's
+	// claim once the tenant is torn down, and every deletable tenant's claim
+	// when there is no tenant service to ask.
+	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
 	}
@@ -4869,7 +4887,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Same placement index, reached through the system tenant's confined
 	// runtime view: the plain services address the identical keys the boot
 	// services and the routed services do.
-	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore)
+	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}

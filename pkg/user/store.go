@@ -389,7 +389,60 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 		}
 	}()
 
-	// CLAIM both handles atomically, before any record exists. Claiming is what
+	now := time.Now().UTC()
+	user := &User{
+		ID:       userID,
+		Username: req.Username,
+		Email:    email,
+		Name:     req.Name,
+		TenantID: tenantID,
+		RoleIDs:  req.RoleIDs,
+		// Lifecycle is the canonical and only account-state field, so this
+		// is the one place in this function that decides whether the account
+		// can authenticate.
+		//
+		// Pending arrived on main in the deferred tenant-admin enrollment seam
+		// (#193) while this branch was rewriting the surrounding create path to
+		// atomic claims. The conflict presented as "old Get-then-Put vs new
+		// claims", and resolving it by structure alone would have dropped this
+		// field silently — an invited-but-not-yet-enrolled account would come
+		// back ENABLED. It now folds into Lifecycle via initialLifecycle.
+		Lifecycle:        initial,
+		PendingExpiresAt: pendingExpiry(req, initial, now),
+		System:           req.System,
+		AuthMethods:      authMethods,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if user.RoleIDs == nil {
+		user.RoleIDs = []string{}
+	}
+
+	data, err := json.Marshal(user)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "marshal", Err: err}
+	}
+
+	// Write the primary record FIRST, before any handle is claimed: it FENCES
+	// the id (go-qrdb#2628). putPrimaryIfAbsent stores it only where no record
+	// holds the id, so a create handed an id already in use is refused here
+	// with nothing claimed. Claiming handles ahead of it let an existing user
+	// sharing the id adopt a handle this create had claimed under that same id
+	// (an update sees its own id in the index), which the refused create's
+	// rollback then deleted. The record is recorded LAST in `written` so the
+	// rollback removes it last, after the handle claims and the tenant index,
+	// keeping it findable while its indexes are cleaned up.
+	pk := primaryKey(user.ID)
+	stored, err := s.putPrimaryIfAbsent(ctx, pk, data)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "put primary", Err: err}
+	}
+	if !stored {
+		return nil, &UserIDExistsError{ID: user.ID, TenantID: tenantID}
+	}
+	written = append([]string{pk}, written...)
+
+	// CLAIM both handles atomically, before the record is indexed. Claiming is what
 	// makes uniqueness real under concurrency; the previous Get-then-Put let two
 	// concurrent creates both observe the key absent and both proceed.
 	//
@@ -431,64 +484,6 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 		}
 	}
 
-	now := time.Now().UTC()
-	user := &User{
-		ID:       userID,
-		Username: req.Username,
-		Email:    email,
-		Name:     req.Name,
-		TenantID: tenantID,
-		RoleIDs:  req.RoleIDs,
-		// Lifecycle is the canonical and only account-state field, so this
-		// is the one place in this function that decides whether the account
-		// can authenticate.
-		//
-		// Pending arrived on main in the deferred tenant-admin enrollment seam
-		// (#193) while this branch was rewriting the surrounding create path to
-		// atomic claims. The conflict presented as "old Get-then-Put vs new
-		// claims", and resolving it by structure alone would have dropped this
-		// field silently — an invited-but-not-yet-enrolled account would come
-		// back ENABLED. It now folds into Lifecycle via initialLifecycle.
-		Lifecycle:        initial,
-		PendingExpiresAt: pendingExpiry(req, initial, now),
-		System:           req.System,
-		AuthMethods:      authMethods,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-	if user.RoleIDs == nil {
-		user.RoleIDs = []string{}
-	}
-
-	data, err := json.Marshal(user)
-	if err != nil {
-		return nil, &StoreError{Op: "create", Detail: "marshal", Err: err}
-	}
-
-	// Write primary record. Recorded LAST in `written` so the rollback removes
-	// it last, keeping the record findable while its indexes are cleaned up.
-	//
-	// The primary key is CLAIMED, not overwritten (go-qrdb#2608). A tenant
-	// whose records live in its home store takes no identity claim (see
-	// tenant.IdentityIndex.Record), so for it this is the only place an id
-	// already in use can be caught: two generators sharing a node seed, or
-	// any other repeat, would otherwise let the second create replace the
-	// first user's record while both creates report success. The handle
-	// claims above (claimHandle) already require an atomic store.
-	pk := primaryKey(user.ID)
-	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
-	if !ok {
-		return nil, &StoreError{Op: "create", Detail: "put primary", Err: ErrStoreNotAtomic}
-	}
-	stored, err := atomicStore.PutIfAbsent(ctx, pk, data)
-	if err != nil {
-		return nil, &StoreError{Op: "create", Detail: "put primary", Err: err}
-	}
-	if !stored {
-		return nil, &UserIDExistsError{ID: user.ID, TenantID: tenantID}
-	}
-	written = append([]string{pk}, written...)
-
 	// Write tenant index.
 	tenantKey := tenantIndexKey(tenantID, user.ID)
 	if err := s.store.Put(ctx, tenantKey, idBytes); err != nil {
@@ -511,6 +506,52 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 	})
 
 	return user, nil
+}
+
+// putPrimaryIfAbsent CLAIMS a new user's primary key with its record: it is
+// stored only where no record holds the id (go-qrdb#2608). A tenant whose
+// records live in its home store takes no identity claim (see
+// tenant.IdentityIndex.Record), so for it this is the only place an id already
+// in use can be caught: two generators sharing a node seed, or any other
+// repeat, would otherwise let the second create replace the first user's
+// record while both creates report success.
+//
+// A PutIfAbsent error is an UNKNOWN outcome (kvstore.AtomicKVStore): the write
+// may have committed with only its response lost. Compensating on the error
+// alone would release the handles and the identity claim while the record
+// survives, unindexed (go-qrdb#2628). So the key is read back, polled within
+// s.reconcileWindow on a context detached from the caller's: this record's
+// bytes there mean the write landed (stored, no error); another record there
+// means the id was taken (not stored, no error). Nothing visible within the
+// window returns the error, after a compare-and-delete of this record's bytes
+// so a write that lands late does not outlive the compensation. A definite
+// refusal (kvstore.ErrNotApplied) wrote nothing and is returned as is.
+func (s *kvUserStore) putPrimaryIfAbsent(ctx context.Context, pk string, data []byte) (bool, error) {
+	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+	if !ok {
+		return false, ErrStoreNotAtomic
+	}
+	stored, err := atomicStore.PutIfAbsent(ctx, pk, data)
+	if err == nil || errors.Is(err, kvstore.ErrNotApplied) {
+		return stored, err
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.reconcileWindow)
+	defer cancel()
+	var landed bool
+	if s.pollVisible(rctx, func() bool {
+		v, gerr := s.store.Get(rctx, pk)
+		if gerr != nil || v == nil {
+			return false
+		}
+		landed = bytes.Equal(v, data)
+		return true
+	}) {
+		return landed, nil
+	}
+	cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
+	defer ccancel()
+	_, _ = atomicStore.CompareAndDelete(cctx, pk, data)
+	return false, err
 }
 
 // createUserAtomic commits the identity claim, the primary record, the
@@ -538,9 +579,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		// that check is ever bypassed.
 		return nil, &StoreError{Op: "create", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
 	}
-	claimKV, _, err := s.identity.PrepareClaim(tenant.IdentityUser, identityID(userID), tenantID)
+	claimKVs, _, err := s.identity.PrepareClaim(tenant.IdentityUser, identityID(userID), tenantID)
 	if err != nil {
 		return nil, &StoreError{Op: "create", Detail: "prepare claim", Err: err}
+	}
+	// A deletable tenant's claim is fenced against the tenant's teardown, as
+	// Record's own is: a teardown that ran since this read refuses the batch
+	// (go-qrdb#1786).
+	fence, err := tenant.ClaimFenceGuards(ctx, s.identity, tenantID)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "fence claim", Err: err}
 	}
 
 	now := time.Now().UTC()
@@ -571,16 +619,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 	// The primary key is guarded with the claim: an id already holding a
 	// record is refused even where no claim names it (go-qrdb#2608).
 	guards := []kvstore.Guard{
-		{Key: claimKV.Key},
+		{Key: claimKVs[0].Key},
 		{Key: pk},
 		{Key: usernameKey},
 	}
-	writes := []kvstore.KV{
-		claimKV,
-		{Key: usernameKey, Value: idBytes},
-		{Key: pk, Value: data},
-		{Key: tk, Value: idBytes},
-	}
+	writes := append([]kvstore.KV{}, claimKVs...)
+	writes = append(writes,
+		kvstore.KV{Key: usernameKey, Value: idBytes},
+		kvstore.KV{Key: pk, Value: data},
+		kvstore.KV{Key: tk, Value: idBytes},
+	)
 	if emailKey != "" {
 		guards = append(guards, kvstore.Guard{Key: emailKey})
 		writes = append(writes, kvstore.KV{Key: emailKey, Value: idBytes})
@@ -592,6 +640,7 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		guards = append(guards, kvstore.Guard{Key: keySystemSentinel})
 		writes = append(writes, kvstore.KV{Key: keySystemSentinel, Value: idBytes})
 	}
+	guards = append(guards, fence...)
 
 	applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
 	if err != nil {
@@ -604,7 +653,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		return s.reconcileAmbiguousCreate(ctx, u, writes, err)
 	}
 	if !applied {
-		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKV.Key, pk, usernameKey, emailKey, email)
+		// A fence that cannot be read is the error, not a uniqueness
+		// conflict: the refusal may be the teardown's (Codex round 3 on #2075).
+		moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence)
+		if merr != nil {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: merr}
+		}
+		if moved {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: tenant.ErrIdentityTenantRetiring}
+		}
+		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKVs[0].Key, pk, usernameKey, emailKey, email)
 	}
 
 	s.emitAudit(ctx, "create", u.ID, map[string]any{
@@ -800,7 +858,36 @@ func (s *kvUserStore) GetUserByUsername(ctx context.Context, tenantID, username 
 	if u.TenantID != tenantID || u.Username != username {
 		return nil, &UserNotFoundError{Lookup: tenantID + "/" + username}
 	}
+	if err := s.confirmCreateCommitted(ctx, u, "get_by_username", tenantID+"/"+username); err != nil {
+		return nil, err
+	}
 	return u, nil
+}
+
+// confirmCreateCommitted refuses a record whose create has not committed yet:
+// a handle resolves to a user only once that user's tenant index entry exists.
+//
+// CreateUser writes the primary record FIRST, to fence the id (go-qrdb#2628),
+// then claims the handles, then writes the tenant index LAST; the guarded
+// create batch writes all of them at once. Between the record and the tenant
+// index a create is still in flight: a later claim can still be refused (the
+// system sentinel, the email) and its rollback deletes the record. A lookup
+// that resolved the handle to that record would report a user that may never
+// exist, and a racing create that converged on it (first boot's admin,
+// go-qrdb#668) would succeed on a user its rival is about to roll back. So the
+// lookup reports not found until the create is done, which is what a create
+// that claims the handle before writing the record reported as well; the
+// tenant index is also what ListUsers reads, so a user is visible to a lookup
+// exactly when it is listed.
+func (s *kvUserStore) confirmCreateCommitted(ctx context.Context, u *User, op, lookup string) error {
+	v, err := s.store.Get(ctx, tenantIndexKey(u.TenantID, u.ID))
+	if err != nil {
+		return &StoreError{Op: op, Detail: "tenant index lookup", Err: err}
+	}
+	if v == nil {
+		return &UserNotFoundError{Lookup: lookup}
+	}
+	return nil
 }
 
 // GetUserByEmail resolves an email login key within a tenant via the secondary
@@ -845,6 +932,9 @@ func (s *kvUserStore) GetUserByEmail(ctx context.Context, tenantID, email string
 	// (Codex, PR #191).
 	if u.TenantID != tenantID || NormalizeEmail(u.Email) != normalized {
 		return nil, &UserNotFoundError{Lookup: tenantID + "/" + normalized}
+	}
+	if err := s.confirmCreateCommitted(ctx, u, "get_by_email", tenantID+"/"+normalized); err != nil {
+		return nil, err
 	}
 	return u, nil
 }

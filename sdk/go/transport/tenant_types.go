@@ -724,8 +724,9 @@ type TenantBarrierKeyProvider struct {
 	// the custody of the last release, kept across a later refusal.
 	Custody string `json:"custody,omitempty"`
 
-	// AttemptedAt is when the provider was last asked, in UTC to the second.
-	AttemptedAt time.Time `json:"attempted_at"`
+	// AttemptedAt is when the provider was last asked, in UTC to the second;
+	// zero, and omitted, when no attempt is recorded (a marker's outcome).
+	AttemptedAt time.Time `json:"attempted_at,omitzero"`
 }
 
 // TenantBarrierNode is one node serving a tenant barrier. Endpoints maps a

@@ -33,7 +33,7 @@ import (
 // factors, finishes the identity and audits pending_reaped exactly once.
 func TestDeleteUser_ClaimedAccountKeepsMarkerForTheReaper(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
