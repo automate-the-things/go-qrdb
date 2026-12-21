@@ -806,6 +806,19 @@ func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 	return s.lessor.Restore(s.reader.Admitted(adm))
 }
 
+
+// resyncLessor rolls the attached lessor, if any, back to the lease table
+// persisted in the database after an Update that did not commit, reading
+// for adm. Unlike restoreLessor it keeps the deadline and pending checkpoint
+// of every lease the failed batch left unchanged (lease.Lessor.Resync). The
+// CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) resyncLessor(adm *pebbleStorage.Admission) error {
+	if s.lessor == nil {
+		return nil
+	}
+	return s.lessor.Resync(s.reader.Admitted(adm))
+}
+
 // restoreAuditChain rebuilds the attached replicated audit Chain, if any,
 // from the audit table persisted in the database, reading for adm as
 // restoreLessor does. The CALLER MUST HOLD s.mu for writing.
@@ -842,7 +855,9 @@ func (s *PebbleStateMachine) readLastApplied() (uint64, error) {
 // rebuilt the same way: a grant, revoke, keep-alive, checkpoint or binding
 // staged into the discarded batch has already changed its tables in
 // memory, and a lease sequence advanced past what storage holds would give
-// the update's retry a lease ID no other replica grants. When the registry
+// the update's retry a lease ID no other replica grants. Leases the
+// discarded batch did not change keep their deadlines and pending
+// checkpoints (resyncLessor). When the registry
 // cannot be rebuilt either, it returns a *LogsResyncError carrying both
 // errors, and when the lessor cannot, an *engine.LessorResyncError, as
 // the MVCC engine's resyncLessor does.
@@ -850,7 +865,7 @@ func (s *PebbleStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admis
 	if err := s.restoreAuditChain(adm); err != nil {
 		return &LogsResyncError{ApplyErr: applyErr, RestoreErr: err}
 	}
-	if err := s.restoreLessor(adm); err != nil {
+	if err := s.resyncLessor(adm); err != nil {
 		return &engine.LessorResyncError{ApplyErr: applyErr, RestoreErr: err}
 	}
 	return applyErr

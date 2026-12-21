@@ -7,10 +7,12 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
@@ -63,5 +65,51 @@ func TestPebbleStateMachine_FailedUpdateRebuildsTheLessor(t *testing.T) {
 	}
 	if want := first.Value + 1; retry.Value != want {
 		t.Errorf("retried grant got lease %d; want %d, the ID the committed attempt grants", retry.Value, want)
+	}
+}
+
+
+// TestPebbleStateMachine_FailedUpdateKeepsUnrelatedLeaseDeadlines checks
+// that rolling back a failed Update does not re-measure the deadline of a
+// lease the update did not touch: a lease granted 50s into its 60s TTL
+// still has at most 10s left after an unrelated put fails to commit.
+func TestPebbleStateMachine_FailedUpdateKeepsUnrelatedLeaseDeadlines(t *testing.T) {
+	clk := clocktest.New()
+	lr := lease.NewLessor(lease.WithClock(clk))
+	s := NewPebbleStateMachine(nil)
+	s.SetLessor(lr)
+	if _, err := s.Open(context.Background(), filepath.Join(t.TempDir(), "db"), nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+
+	grant, err := protocol.EncodeLeaseGrant(60)
+	if err != nil {
+		t.Fatalf("EncodeLeaseGrant: %v", err)
+	}
+	results := make([]sm.Result, 1)
+	if err := s.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: grant}}, results); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	id := int64(results[0].Value)
+	clk.Advance(50 * time.Second)
+
+	put, err := protocol.EncodeMVCCPut([]byte("k"), []byte("v"), 0)
+	if err != nil {
+		t.Fatalf("EncodeMVCCPut: %v", err)
+	}
+	commit := commitPebbleBatch
+	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
+	err = s.Update(context.Background(), []sm.Entry{{Index: 2, Cmd: put}}, results)
+	commitPebbleBatch = commit
+	if err == nil {
+		t.Fatal("Update with a failing commit succeeded")
+	}
+	got, err := lr.TimeToLive(id)
+	if err != nil {
+		t.Fatalf("TimeToLive: %v", err)
+	}
+	if got.RemainingTTL > 10 {
+		t.Errorf("lease remaining TTL after an unrelated failed update = %ds; want <= 10s", got.RemainingTTL)
 	}
 }
