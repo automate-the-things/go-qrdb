@@ -17,6 +17,8 @@ package storage
 import (
 	"bytes"
 	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/internal/boundediter"
 )
 
 // Reader is the read half of a key-value view: point lookups and ordered
@@ -149,7 +151,6 @@ type Batch interface {
 	Close() error
 }
 
-// Iterator scans key-value pairs within a range.
 // BoundedReader is implemented by a Reader whose iterators read lazily:
 // opening an iterator and stepping it n times reads O(n) entries of the
 // range, never the whole range up front. A reader that loads or enumerates
@@ -162,12 +163,17 @@ type BoundedReader interface {
 }
 
 // IteratesBounded reports whether r's iterators read lazily (see
-// BoundedReader). A reader that does not implement BoundedReader does not.
+// BoundedReader): r implements BoundedReader and reports true, or r is a
+// backend's store marked lazy without a public method (boundediter.Marker).
+// Any other reader does not.
 func IteratesBounded(r Reader) bool {
-	b, ok := r.(BoundedReader)
-	return ok && b.IteratesBounded()
+	if b, ok := r.(BoundedReader); ok {
+		return b.IteratesBounded()
+	}
+	return boundediter.Marked(r)
 }
 
+// Iterator scans key-value pairs within a range.
 type Iterator interface {
 	// SeekToFirst positions the iterator at the first key.
 	SeekToFirst() bool

@@ -7648,7 +7648,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/storage.MemoryStorage.Delete	method (*T)(ke
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.MemoryStorage.DeleteRange	method (*T)(start []byte, end []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.MemoryStorage.Exists	method (*T)(key []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.MemoryStorage.Get	method (*T)(key []byte) ([]byte, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/storage.MemoryStorage.IteratesBounded	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.MemoryStorage.List	method (*T)(prefix []byte) ([][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.MemoryStorage.NewIterator	method (*T)(opts *github.com/jeremyhahn/go-qrdb/pkg/storage.IteratorOptions) github.com/jeremyhahn/go-qrdb/pkg/storage.Iterator
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.MemoryStorage.Set	method (*T)(key []byte, value []byte) error
@@ -7763,7 +7762,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/storage.PebbleStorage.DeleteRange	method (*
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.PebbleStorage.Exists	method (*T)(key []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.PebbleStorage.Flush	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.PebbleStorage.Get	method (*T)(key []byte) ([]byte, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/storage.PebbleStorage.IteratesBounded	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.PebbleStorage.List	method (*T)(prefix []byte) ([][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.PebbleStorage.Metrics	method (*T)() *github.com/cockroachdb/pebble/v2.Metrics
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.PebbleStorage.NewIterator	method (*T)(opts *github.com/jeremyhahn/go-qrdb/pkg/storage.IteratorOptions) github.com/jeremyhahn/go-qrdb/pkg/storage.Iterator

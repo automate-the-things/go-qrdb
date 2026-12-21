@@ -23,10 +23,15 @@ import (
 	"github.com/tidwall/btree"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/internal/boundediter"
 )
 
 // Compile-time interface assertion.
 var _ storage.Storage = (*MemoryStorage)(nil)
+
+// boundedIteration marks MemoryStorage's iterators as lazy under an
+// unexported field name, so the mark adds nothing to its public API.
+type boundedIteration = boundediter.Marker
 
 // entry is a key-value pair stored in the btree.
 type entry struct {
@@ -46,6 +51,10 @@ func entryLess(a, b entry) bool {
 // Thread safety: reads are guarded by RLock, writes by Lock on the RWMutex.
 // The closed flag uses atomic.Bool for lock-free state checking.
 type MemoryStorage struct {
+	// Its iterators step through the key space lazily
+	// (storage.IteratesBounded).
+	boundedIteration
+
 	tree   *btree.BTreeG[entry]
 	mu     sync.RWMutex
 	closed atomic.Bool
@@ -248,10 +257,6 @@ func (s *MemoryStorage) NewIterator(opts *storage.IteratorOptions) storage.Itera
 
 	return newIterator(snapshot, opts)
 }
-
-// IteratesBounded implements storage.BoundedReader: its iterators step
-// through the key space lazily.
-func (s *MemoryStorage) IteratesBounded() bool { return true }
 
 // Snapshot creates a point-in-time snapshot for consistent reads.
 //
