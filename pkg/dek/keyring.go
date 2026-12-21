@@ -621,7 +621,8 @@ func (k *Keyring) Retire(ctx context.Context, tenantID string, version uint64) (
 // key-wrap registry, and the version's key reference. It hands out lookup
 // only; the registry itself stays private, so a holder of the keyring
 // cannot register or remove the providers the keyring wraps through. A
-// tenant with no live current version reports *UnknownVersionError.
+// tenant with no live current version reports *UnknownVersionError; a
+// provider the registry cannot resolve reports *KeyWrapFailedError.
 func (k *Keyring) CurrentKeyWrap(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
 	st, err := k.Status(ctx, tenantID)
 	if err != nil {
@@ -633,7 +634,7 @@ func (k *Keyring) CurrentKeyWrap(ctx context.Context, tenantID string) (keywrap.
 		}
 		provider, err := keywrap.Lookup(k.keyWrap, v.ProviderID)
 		if err != nil {
-			return nil, "", err
+			return nil, "", wrapKeyWrapLookupError(err, tenantID, v.Version)
 		}
 		return provider, v.KeyRef, nil
 	}

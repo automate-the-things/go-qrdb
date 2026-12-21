@@ -124,6 +124,48 @@ func TestCurrentKeyWrapResolvesTheCurrentVersionsKey(t *testing.T) {
 	}
 }
 
+// TestCurrentKeyWrapRefusesAnUnresolvableTenant: no tenant, or a store the
+// keyring cannot use, is an error, never a provider.
+func TestCurrentKeyWrapRefusesAnUnresolvableTenant(t *testing.T) {
+	ctx := context.Background()
+	k, _ := newTestKeyring(t)
+	if p, _, err := k.CurrentKeyWrap(ctx, ""); !errors.Is(err, ErrInvalidInput) || p != nil {
+		t.Fatalf("CurrentKeyWrap(\"\") = (%v, %v), want ErrInvalidInput", p, err)
+	}
+	plain, err := NewKeyring(plainResolver{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err := plain.CurrentKeyWrap(ctx, "acme"); !errors.Is(err, ErrKeyringUnavailable) || p != nil {
+		t.Fatalf("CurrentKeyWrap over a non-atomic store = (%v, %v), want ErrKeyringUnavailable", p, err)
+	}
+}
+
+// TestCurrentKeyWrapOfAnUnregisteredProviderIsAKeyWrapFailure: the current
+// version names a provider this keyring's registry lacks.
+func TestCurrentKeyWrapOfAnUnregisteredProviderIsAKeyWrapFailure(t *testing.T) {
+	ctx := context.Background()
+	stores := newTenantStores()
+	withCustom := keywrap.NewRegistry()
+	_ = withCustom.Register("custom", func() (keywrap.Provider, error) {
+		return &fakeKeyWrapProvider{id: "custom"}, nil
+	})
+	writer, err := NewKeyring(stores, WithKeyWrapRegistry(withCustom), WithProviderID("custom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustEncrypt(t, writer, "acme", []byte("x"), nil)
+
+	reader, err := NewKeyring(stores, WithKeyWrapRegistry(testKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ref, err := reader.CurrentKeyWrap(ctx, "acme")
+	if !errors.Is(err, ErrKeyWrapFailed) || p != nil || ref != "" {
+		t.Fatalf("CurrentKeyWrap = (%v, %q, %v), want ErrKeyWrapFailed", p, ref, err)
+	}
+}
+
 func TestNewKeyringRefusesANilResolver(t *testing.T) {
 	if _, err := NewKeyring(nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("err = %v, want ErrInvalidInput", err)
