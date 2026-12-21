@@ -46,16 +46,31 @@ type kvServer struct {
 	txSvc     service.TransactionServicer
 	clusterID uint64
 	memberID  uint64
+	// floor is the key floor resolved when the listener was wired
+	// (resolveKeyFloor); nil resolves it from mvccSvc on each request.
+	floor []byte
 }
 
 // keyFloor is the lowest key a client can write through this listener, the
-// floor etcdRangeBounds starts a range at. It is read from the resolved
-// database service before anything is proposed: clientKeysStart where the
-// store keeps the 0x00 namespace for its own records, allKeysStart where it
-// accepts a client key there. A request is therefore one proposal, never a
-// refusal and a retry.
+// floor etcdRangeBounds starts a range at: the floor resolved when the
+// listener was wired, before anything is proposed, so a request is one
+// proposal, never a refusal and a retry.
 func (s *kvServer) keyFloor() []byte {
-	if service.ReservesZeroNamespace(s.mvccSvc) {
+	if s.floor != nil {
+		return s.floor
+	}
+	return resolveKeyFloor(s.mvccSvc)
+}
+
+// resolveKeyFloor is the key floor of the database service svc:
+// clientKeysStart where the store behind it reports that it keeps the 0x00
+// namespace for its own records, allKeysStart otherwise. A service that does
+// not report (a decorator that does not forward
+// service.ZeroNamespaceReporter) gets allKeysStart: a range from it names
+// every key a client can write, so none is skipped, and a store that keeps
+// the 0x00 namespace refuses the range rather than answer part of it.
+func resolveKeyFloor(svc service.MVCCKVServicer) []byte {
+	if service.ReservesZeroNamespace(svc) {
 		return clientKeysStart
 	}
 	return allKeysStart
@@ -75,9 +90,14 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 	// past it from the keys' metadata and loads the page's values alone. A
 	// store that does not page answers the whole range, and the bounds and
 	// limit below cut the same page from it.
-	start, end, none := rangeBounds(req.Key, req.RangeEnd, s.keyFloor())
+	floor := s.keyFloor()
+	start, end, none := rangeBounds(req.Key, req.RangeEnd, floor)
 	if none {
-		return s.emptyRange(ctx, req)
+		// The empty interval is read as the empty range [floor, floor):
+		// the same read as any other, so it is held to the requested
+		// revision's compaction floor and to the request's consistency,
+		// and answers no key.
+		start, end = bytes.Clone(floor), bytes.Clone(floor)
 	}
 	opts := rangeOptions(req)
 
@@ -136,19 +156,6 @@ func rangeBounds(key, rangeEnd, floor []byte) (start, end []byte, none bool) {
 		end = append(bytes.Clone(key), 0)
 	}
 	return start, end, none
-}
-
-// emptyRange answers a Range over the empty intersection (see
-// etcdRangeBounds): no key, at the store's current revision.
-func (s *kvServer) emptyRange(ctx context.Context, req *pb.RangeRequest) (*pb.RangeResponse, error) {
-	rev, err := s.mvccSvc.CurrentRevision(ctx)
-	if err != nil {
-		return nil, revisionStatus("range", err)
-	}
-	if req.Revision > rev {
-		return nil, rpctypes.ErrGRPCFutureRev
-	}
-	return &pb.RangeResponse{Header: responseHeader(s.clusterID, s.memberID, rev, 0)}, nil
 }
 
 // rangeUpperBound is the end of a range with no upper key: allKeysEnd, which
@@ -545,9 +552,9 @@ func txnKeepsCurrent(ops []*pb.RequestOp) bool {
 // it is the branch the entry chose the Txn answers etcd's key-not-found
 // error, having written nothing.
 //
-// The branches are planned from floor as executeTxn plans them; when a
-// compare over the empty intersection fails (holds false) the failure branch
-// runs alone. A cluster that has not activated the read options has the
+// The branches are planned from floor as executeTxn plans them; a compare
+// over the empty interval that fails (holds false) is sent as executeTxn
+// sends it, beside the others with both branches. A cluster that has not activated the read options has the
 // branches planned again without them, as Txn does.
 func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, compares []service.Compare, holds bool, floor []byte) (*pb.TxnResponse, error) {
 	// The request is checked before any key is read: a malformed branch is
@@ -556,6 +563,9 @@ func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, co
 		if _, _, err := keptBranch(branch, nil, floor, true); err != nil {
 			return nil, err
 		}
+	}
+	if !holds {
+		compares = append(compares[:len(compares):len(compares)], neverHoldsCompare)
 	}
 	shaped := true
 	for attempt := 0; attempt < putKeepRetries; attempt++ {
@@ -581,7 +591,7 @@ func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, co
 		}
 		// The kept values ride in the entry: it is bounded with them.
 		guards := append(append(append([]service.Compare(nil), compares...), successGuards...), failureGuards...)
-		if txnCommandSize(guards, success.ops, failure.ops) > maxTxnCommandSize {
+		if txnExceedsEntry(guards, success.ops, failure.ops) {
 			return nil, rpctypes.ErrGRPCRequestTooLarge
 		}
 		// Each branch is guarded on its own kept keys: a write to a key
@@ -594,10 +604,6 @@ func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, co
 			Compares: compares,
 			Success:  guarded(successGuards, success.ops),
 			Failure:  guarded(failureGuards, failure.ops),
-		}
-		if !holds {
-			// A compare settled as failing: the failure branch runs alone.
-			chosenOp = &service.TxnOp{Success: guarded(failureGuards, failure.ops)}
 		}
 		resp, err := s.txSvc.Execute(ctx, nil, []service.Op{{Type: service.OpTxn, Txn: chosenOp}}, nil)
 		if err != nil {
@@ -757,9 +763,11 @@ func keptBranch(in []*pb.RequestOp, kept map[string]keptKey, floor []byte, shape
 // executeTxn plans the request's branches from floor, with the etcd read
 // options sent with each range when shaped, and executes them.
 //
-// A compare over the empty intersection is settled by txnCompares: when one
-// fails (holds false) the failure branch runs alone, as the one proposal,
-// and the response says the compares did not hold.
+// A compare over the empty interval is settled by txnCompares. One that
+// fails (holds false) is sent as a compare no key satisfies
+// (neverHoldsCompare), beside the others and with both branches, so the
+// store validates the whole request, as it does any other, before it runs
+// the failure branch.
 func (s *kvServer) executeTxn(ctx context.Context, req *pb.TxnRequest, compares []service.Compare, holds bool, floor []byte, shaped bool) (success, failure *txnPlan, resp *service.TransactionResponse, err error) {
 	if success, err = txnBranch(req.Success, floor, shaped); err != nil {
 		return nil, nil, nil, err
@@ -772,44 +780,52 @@ func (s *kvServer) executeTxn(ctx context.Context, req *pb.TxnRequest, compares 
 	if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
 		return nil, nil, nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
-	if txnCommandSize(compares, success.ops, failure.ops) > maxTxnCommandSize {
-		return nil, nil, nil, rpctypes.ErrGRPCRequestTooLarge
-	}
 	if !holds {
-		resp, err = s.txSvc.Execute(ctx, nil, failure.ops, nil)
-		if resp != nil {
-			resp.Succeeded = false
-		}
-		return success, failure, resp, err
+		compares = append(compares[:len(compares):len(compares)], neverHoldsCompare)
+	}
+	if txnExceedsEntry(compares, success.ops, failure.ops) {
+		return nil, nil, nil, rpctypes.ErrGRPCRequestTooLarge
 	}
 	resp, err = s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
 	return success, failure, resp, err
 }
 
-// maxTxnCommandSize is the largest transaction the listener proposes: one
-// Raft log entry (proto.MaxEntrySize) less a margin for the entry's own
-// framing.
-const maxTxnCommandSize = int(quicraftproto.MaxEntrySize) - 64<<10
+// maxTxnCommandSize is the largest transaction command one Raft log entry
+// (proto.MaxEntrySize) carries.
+const maxTxnCommandSize = int(quicraftproto.MaxEntrySize)
 
-// txnOverheadBytes bounds what the transaction command adds to a compare's
-// or an op's keys and values: its type, target, result, revisions, lease and
-// the length prefixes of its fields.
-const txnOverheadBytes = 64
-
-// txnCommandSize is the size the transaction command of compares and ops
-// grows to once encoded, counted before anything is encoded, so an
-// over-limit transaction is refused without its frames ever being built.
-func txnCommandSize(compares []service.Compare, branches ...[]service.Op) int {
-	n := 0
+// txnExceedsEntry reports whether the transaction command of compares and ops
+// cannot fit in one Raft log entry, decided before anything is encoded. It
+// counts only the keys, range ends and values, every byte of which the
+// encoded command carries, so it never refuses a command that fits: the
+// encoding adds the namespace, framing and fields on top, and a command that
+// passes here but encodes over the entry is refused by the transaction
+// service. It stops counting once the budget is spent, so no sum overflows
+// however many ops share one long range end in memory.
+func txnExceedsEntry(compares []service.Compare, branches ...[]service.Op) bool {
+	budget := maxTxnCommandSize
+	spend := func(parts ...[]byte) bool {
+		for _, p := range parts {
+			if len(p) > budget {
+				return true
+			}
+			budget -= len(p)
+		}
+		return false
+	}
 	for _, c := range compares {
-		n += len(c.Key) + len(c.RangeEnd) + len(c.Value) + txnOverheadBytes
+		if spend(c.Key, c.RangeEnd, c.Value) {
+			return true
+		}
 	}
 	for _, ops := range branches {
 		for _, op := range ops {
-			n += len(op.Key) + len(op.RangeEnd) + len(op.Value) + txnOverheadBytes
+			if spend(op.Key, op.RangeEnd, op.Value) {
+				return true
+			}
 		}
 	}
-	return n
+	return false
 }
 
 // txnCompares translates etcd compares to the transaction service's. A
@@ -817,7 +833,8 @@ func txnCommandSize(compares []service.Compare, branches ...[]service.Op) int {
 // from floor, the keys a Range or a delete of the same key and range_end
 // addresses; a compare over a range holds when every key in it satisfies it.
 //
-// A compare over the empty intersection (a range wholly below floor) reads
+// A compare over the empty interval (a range wholly below floor, or one
+// whose end does not sort after its start, see etcdRangeBounds) reads
 // as a compare on an absent key, as etcd reads a range holding no key: its
 // version, create and mod revision are 0 and a value compare fails. It is
 // settled here and never sent: one that holds is dropped, and holds is false

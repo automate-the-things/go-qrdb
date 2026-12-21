@@ -101,9 +101,10 @@ var clientKeysStart = []byte{1}
 // floor and ends above it starts at floor, so it names no key the store
 // refuses to address; it names no fewer keys a client wrote, as none lies
 // below floor. A range that starts below floor and ends at or below it holds
-// no key a client can write: none reports it as the empty intersection,
-// which reads no key, deletes none and compares as an absent key, and is
-// never sent to the store.
+// no key a client can write, and a range whose end does not sort after its
+// start, [b, b) or [c, b), holds no key at all: none reports either as the
+// empty interval, which every operation treats alike: it reads no key,
+// deletes none and compares as an absent key.
 //
 // start and end are not copies: each is the request's own key or range_end,
 // floor, or the shared allKeysEnd, which no caller modifies.
@@ -123,6 +124,9 @@ func etcdRangeBounds(key, rangeEnd, floor []byte) (start, end []byte, none bool)
 			return nil, nil, true
 		}
 		start = floor
+	}
+	if bytes.Compare(end, start) <= 0 {
+		return nil, nil, true
 	}
 	return start, end, false
 }
