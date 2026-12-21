@@ -2891,7 +2891,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	}
 
 	// A unique value-ordered create of the revised form carrying UniqueStrict
-	// is refused when the records its backfill reads -- the apply batch, so
+	// or KeyOrderUnique (go-qrdb#2752, as both engines) is refused when the records its backfill reads -- the apply batch, so
 	// records earlier entries of the same Update staged count as they do on
 	// a member that applied them in their own Update -- already hold two
 	// equal values in its scope. The check runs before anything is staged
@@ -2912,14 +2912,8 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		opts.UniqueStrict = false
 	}
 	ordered := revised && pebbleOrderedCreate(batch, opts)
-	if ordered && opts.Unique && opts.UniqueStrict {
-		conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), opts.UniqueStrict)
-		if err != nil {
-			return sm.Result{}, nil, err
-		}
-		if conflict {
-			return sm.Result{Data: indexdef.UniqueConflict(name)}, nil, nil
-		}
+	if res, refused, err := s.revisedUniqueDuplicates(batch, name, fieldName, scope, valueType, opts, ordered); err != nil || refused {
+		return res, nil, err
 	}
 	if exists {
 		if err := existing.Close(); err != nil {
@@ -3630,6 +3624,32 @@ func (s *PebbleStateMachine) rescopeHasDuplicates(src pebble.Reader, fieldName s
 		}
 	}
 	return false, iter.Error()
+}
+
+// revisedUniqueDuplicates refuses a unique value-ordered text create of the
+// revised form (ordered: revised and read through the apply batch, see
+// pebbleOrderedCreate) that carries protocol.IndexCreateOptions.KeyOrderUnique
+// or protocol.IndexCreateOptions.UniqueStrict when the records in its scope,
+// read through the apply batch its backfill reads, hold a value twice, as
+// both engines do (go-qrdb#2752, go-qrdb#2675, go-qrdb#2676). The refusal is
+// an application conflict answered before anything is cleared or written,
+// so the create leaves the index set and the catalog as they were. A create
+// without either flag -- every revised create of the release that
+// introduced KeyOrderRecord -- reports false, and its backfill skips the
+// second record of a duplicated value as that release does. Any other create
+// reports false.
+func (s *PebbleStateMachine) revisedUniqueDuplicates(batch *pebble.Batch, name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions, ordered bool) (sm.Result, bool, error) {
+	if !ordered || !opts.Unique || (!opts.KeyOrderUnique && !opts.UniqueStrict) {
+		return sm.Result{}, false, nil
+	}
+	conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), opts.UniqueStrict)
+	if err != nil {
+		return sm.Result{}, false, fmt.Errorf("pebble: unique check of index %s: %w", name, err)
+	}
+	if !conflict {
+		return sm.Result{}, false, nil
+	}
+	return sm.Result{Data: indexdef.UniqueConflict(name)}, true, nil
 }
 
 // pebbleBackfillRange returns the [start, end) key range an index-create
