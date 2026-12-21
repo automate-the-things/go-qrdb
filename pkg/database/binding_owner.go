@@ -114,8 +114,6 @@ func (m *Manager) ownerRefusal(key dbKey, meta DatabaseMeta) (*placement.NotARep
 	}, true
 }
 
-// remoteInfo describes a database another node holds, from its catalog
-// record alone: a listing reports it without opening it here.
 // holdsInMemoryStore reports whether the node's binding factory materializes
 // cfg in a memory store of its own: the database's contents live only in
 // that open store, so it must not be closed to be reopened later.
@@ -134,6 +132,8 @@ func (m *Manager) holdsInMemoryStore(cfg DatabaseConfig) (bool, error) {
 	return b != nil && b.Backend == BackendMemory, nil
 }
 
+// remoteInfo describes a database another node holds, from its catalog
+// record alone: a listing reports it without opening it here.
 func remoteInfo(meta DatabaseMeta) DatabaseInfo {
 	status := StatusRemote
 	if meta.Dropping {
@@ -152,6 +152,7 @@ func remoteInfo(meta DatabaseMeta) DatabaseInfo {
 		DedicatedWAL: meta.DedicatedWAL,
 		Raft:         meta.Raft,
 		Barrier:      meta.Barrier,
+		Connection:   meta.Connection,
 		SQL:          meta.SQL,
 		OwnerNode:    meta.OwnerNode,
 	}
