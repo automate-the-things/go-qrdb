@@ -88,6 +88,53 @@ func TestPebbleStateMachine_SealedBarrierGatesIndexDirectly(t *testing.T) {
 	}
 }
 
+
+// TestPebbleStateMachine_SealedBarrierGatesRestoredIndex checks an index
+// reopened from the catalog (restoreIndexes) is gated on the store's seal
+// watch as a created one is: on a sealed barrier the restored handle's Get
+// refuses with a *SealedError and no keys.
+func TestPebbleStateMachine_SealedBarrierGatesRestoredIndex(t *testing.T) {
+	var gate quiesce.Gate
+	fs := &sealableBarrierFS{FS: vfs.NewMem(), gate: &gate}
+	open := func() *PebbleStateMachine {
+		s := NewPebbleStateMachine(&pebble.Options{FS: fs})
+		if _, err := s.Open(context.Background(), "sm", nil); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		return s
+	}
+	s := open()
+	create, err := protocol.EncodeIndexCreateOpts("by_team", "team", protocol.IndexCreateOptions{Catalog: true, KeyOrder: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: create}}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if err := s.indexes["by_team"].Put([]byte("member/1"), []byte("red")); err != nil {
+		t.Fatalf("index Put: %v", err)
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened := open()
+	t.Cleanup(func() { _ = reopened.Close(context.Background()) })
+	idx, ok := reopened.indexes["by_team"]
+	if !ok {
+		t.Fatal("by_team was not restored from the catalog")
+	}
+	if keys, err := idx.Get([]byte("red")); err != nil || len(keys) != 1 || string(keys[0]) != "member/1" {
+		t.Fatalf("restored index Get before the seal = %q, %v; want member/1", keys, err)
+	}
+	fs.sealed.Store(true)
+	keys, err := idx.Get([]byte("red"))
+	wantSealedErr(t, "restored index Get", err)
+	if len(keys) != 0 {
+		t.Errorf("restored index Get on a sealed barrier answered %q", keys)
+	}
+}
+
 // TestPebbleStateMachine_IndexCreateRefusesBarrierSealedAfterAdmission
 // checks an index create whose Update was admitted before the barrier sealed
 // refuses at its own seal admission, before it closes, clears or backfills
