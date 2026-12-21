@@ -667,3 +667,59 @@ func TestIndex_AdmittedBatchStagesWrites(t *testing.T) {
 		t.Fatalf("database GetAll after the committed clear = %q, %v; want none", all, err)
 	}
 }
+
+// TestIndex_AdmittedViewReportsTextEncoding checks the admitted view
+// reports the underlying index's text encoding: index.TextEncodingOf reads
+// TextEncodingVersion through both handles of an ordered text index.
+func TestIndex_AdmittedViewReportsTextEncoding(t *testing.T) {
+	db := openPebble(t)
+	idx, err := NewWithConfig(db, "by_team", index.IndexConfig{ValueType: index.IndexValueTypeString, TextEncoding: index.TextEncodingVersion})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	batch := db.NewIndexedBatch()
+	defer func() { _ = batch.Close() }()
+	direct, viewed := index.TextEncodingOf(idx), index.TextEncodingOf(idx.Admitted(refusingPass{}, batch))
+	if direct != index.TextEncodingVersion || viewed != direct {
+		t.Fatalf("TextEncodingOf: index %d, admitted view %d; want both %d", direct, viewed, index.TextEncodingVersion)
+	}
+}
+
+// TestIndex_BatchedClearIsOneMutation checks a Clear staged in a caller's
+// batch writes one range deletion after its write check: however many
+// entries the index holds, the batch gains a single operation, and a pass
+// refusing writes leaves the batch untouched.
+func TestIndex_BatchedClearIsOneMutation(t *testing.T) {
+	db := openPebble(t)
+	idx, err := New(db, "by_team", false, index.IndexValueTypeString)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for i := 0; i < 3*gateStride; i++ {
+		if err := idx.Put([]byte(fmt.Sprintf("member/%04d", i)), []byte("red")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+
+	refused := db.NewIndexedBatch()
+	defer func() { _ = refused.Close() }()
+	if err := idx.Admitted(refusingPass{err: errEpisode}, refused).Clear(); !errors.Is(err, errEpisode) {
+		t.Fatalf("batched Clear under a pass refusing writes = %v; want the pass's refusal", err)
+	}
+	if n := refused.Count(); n != 0 {
+		t.Fatalf("refused batched Clear staged %d operations; want none", n)
+	}
+
+	batch := db.NewIndexedBatch()
+	defer func() { _ = batch.Close() }()
+	view := idx.Admitted(refusingPass{}, batch)
+	if err := view.Clear(); err != nil {
+		t.Fatalf("batched Clear: %v", err)
+	}
+	if n := batch.Count(); n != 1 {
+		t.Fatalf("batched Clear staged %d operations; want one range deletion", n)
+	}
+	if keys, err := view.GetAll(); err != nil || len(keys) != 0 {
+		t.Fatalf("view GetAll after the staged Clear = %d keys, %v; want none", len(keys), err)
+	}
+}
