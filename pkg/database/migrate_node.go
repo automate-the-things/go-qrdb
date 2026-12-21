@@ -804,10 +804,14 @@ func removeStaging(j *seal.MigrationJournal, dir string) error {
 			return err
 		}
 	}
-	// A completed copy or a recorded swap proves the claim finished: an
-	// ownerless directory at the staging path is then a replacement, not
-	// a claim a crash cut short.
-	return removeOwnedStaging(dir, id, j.Stores[dir] || j.Swapped[dir], recordedIdentity(j, dir))
+	// A completed copy, a recorded swap, or a recorded copy identity proves
+	// the claim finished: Run records the copy's identity only once
+	// claimStaging has returned it, and a converted legacy record's copy is
+	// moved only into a staging directory it has claimed. An ownerless
+	// directory at the staging path is then a replacement, not a claim a
+	// crash cut short.
+	ident := recordedIdentity(j, dir)
+	return removeOwnedStaging(dir, id, j.Stores[dir] || j.Swapped[dir] || ident != nil, ident)
 }
 
 // recordedIdentity returns the identity j records for dir's staging copy, or
@@ -843,8 +847,9 @@ var stagingPurgeHook = func(string) {}
 // succeeded but whose parent sync failed is durable before the caller
 // retires its record. One that is not this migration's is left in place.
 // claimed reports that the journal proves the claim finished (a completed
-// copy or a recorded swap): an ownerless directory is then a replacement,
-// left in place, not a claim a crash cut short.
+// copy, a recorded swap or a recorded copy identity): an ownerless
+// directory is then a replacement, left in place, not a claim a crash cut
+// short.
 func removeOwnedStaging(dir, id string, claimed bool, copyIdent *seal.DirIdentity) error {
 	root := stagingRoot(dir, id)
 	isolated := stagingIsolated(dir, id)

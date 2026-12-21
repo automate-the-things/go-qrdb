@@ -155,3 +155,39 @@ func TestMoveLegacyStaging_CompletedMoveIgnoresNewSibling(t *testing.T) {
 		t.Fatalf("new sibling = %q, %v; want it left in place", b, err)
 	}
 }
+
+// A rollback during recoding finds the staging root replaced by a directory
+// that looks like an interrupted claim. The journal recorded the copy's
+// identity, which Run does only after the claim finished, so the
+// replacement is left in place rather than removed as the claim's remnant.
+func TestRemoveStaging_RecordedCopyIdentityProvesClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fill func(t *testing.T, root string)
+	}{
+		{"empty directory", func(*testing.T, string) {}},
+		{"partial owner temp file", func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, stagingOwnerTemp), testStagingID[:8])
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "pebble")
+			mkdir(t, dir)
+			root := stagingRoot(dir, testStagingID)
+			mkdir(t, root)
+			tc.fill(t, root)
+			j := &seal.MigrationJournal{
+				StagingOwned:  true,
+				Stores:        map[string]bool{dir: false},
+				Staging:       map[string]string{dir: testStagingID},
+				StoreIdentity: map[string]seal.DirIdentity{dir: identityOf(t, dir)},
+			}
+			if err := removeStaging(j, dir); err != nil {
+				t.Fatalf("removeStaging = %v, want nil", err)
+			}
+			if !exists(root) {
+				t.Fatalf("%s was removed as an interrupted claim", root)
+			}
+		})
+	}
+}
