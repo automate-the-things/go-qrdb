@@ -126,19 +126,26 @@ func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminB
 		}
 		bindErr = &TenantActivationError{TenantID: info.ID, Err: actErr}
 	}
-	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
-	defer cancel()
+	// The cleanup and the undo are each bounded on their own, both detached
+	// from a caller that may have given up: a cleanup that runs long (an
+	// import's handler drops restored databases on its own, longer budget)
+	// must not leave the undo an expired context and the id occupied.
 	var cleanupErr error
 	var act *TenantActivationError
 	if h, ok := binder.(ActivationFailureHandler); ok && errors.As(bindErr, &act) {
 		// The binder's own writes are removed while this create still
 		// holds the id: after the undo below the id may be reused, and a
 		// cleanup then would act on the new tenant.
-		if cleanupErr = h.ActivationFailed(WithTenantID(undoCtx, info.ID), info, bindErr); cleanupErr != nil {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
+		cleanupErr = h.ActivationFailed(WithTenantID(cleanupCtx, info.ID), info, bindErr)
+		cancelCleanup()
+		if cleanupErr != nil {
 			logger.Error("tenant create: cleaning up after a failed activation failed",
 				slog.String("tenant_id", info.ID), slog.Any("cause", bindErr), slog.Any("error", cleanupErr))
 		}
 	}
+	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
+	defer cancel()
 	undoErr := undo(undoCtx, info.ID)
 	if cleanupErr != nil {
 		undoErr = errors.Join(&ActivationCleanupError{TenantID: info.ID, Err: cleanupErr}, undoErr)

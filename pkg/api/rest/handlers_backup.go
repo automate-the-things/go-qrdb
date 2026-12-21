@@ -30,6 +30,13 @@ import (
 // budget is wider than the tenant endpoints'.
 const backupRequestTimeout = 60 * time.Second
 
+// tenantExportWriteBound is how long past its arrival a tenant export may be
+// answered: the service's backupRequestTimeout and room to write the bundle
+// or its transfer ID. It is longer than the server's WriteTimeout, so the
+// handler moves its write deadline to it rather than lose a finished
+// export's answer to a reset stream.
+const tenantExportWriteBound = backupRequestTimeout + 10*time.Second
+
 // ---------------------------------------------------------------------------
 // Backup request/response types
 // ---------------------------------------------------------------------------
@@ -314,7 +321,12 @@ func (s *Server) handleExportTenant(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), backupRequestTimeout)
+	// The service builds the whole bundle before answering, even with a
+	// transfer ID, within backupRequestTimeout: longer than the server's
+	// WriteTimeout, so the write deadline moves past it, counted from the
+	// request's arrival like the service's own bound.
+	extendWriteDeadline(w, r, tenantExportWriteBound)
+	ctx, cancel := requestBoundContext(r, backupRequestTimeout)
 	defer cancel()
 	opts := service.ExportTenantOptions{
 		TenantID:      req.TenantID,
