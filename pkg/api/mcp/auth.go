@@ -106,11 +106,27 @@ func (s *Server) authHTTPContext(ctx context.Context, r *http.Request) context.C
 
 // withSOFactor binds the SO second factor the /mcp request presented. The
 // header is read only from a TLS connection, as REST reads it.
+//
+// A presented PIN is also destroyed when the HTTP request ends, as REST
+// defers its wipe where it binds the factor: mcp-go answers some messages --
+// a notification, an unparseable message, a duplicate request ID -- before
+// any hook or tool middleware of this server sees them, so nothing else would
+// wipe the PIN those carry (#2636).
 func withSOFactor(ctx context.Context, r *http.Request) context.Context {
 	if r == nil {
 		return ctx
 	}
-	return authmw.WithSOFactor(ctx, authmw.SOFactorFromHTTPRequest(r))
+	return authmw.WithSOFactor(ctx, requestSOFactor(r))
+}
+
+// requestSOFactor is the SO factor r presented, its PIN destroyed once r's
+// context ends (withSOFactor).
+func requestSOFactor(r *http.Request) authmw.SOFactor {
+	factor := authmw.SOFactorFromHTTPRequest(r)
+	if factor.PIN != nil {
+		context.AfterFunc(r.Context(), factor.Destroy)
+	}
+	return factor
 }
 
 // withHTTPRequestCredentials binds the request's transport-level credential
@@ -500,6 +516,29 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 	return s.authMW.AuthorizeTenantBarrierSealedOp(ctx, tenantID, perm)
 }
 
+// methodRuleGateMiddleware returns the tool-handler middleware NewServer
+// installs second, directly under errorCodeMiddleware, on every server. It
+// defers the wipe of the SO factor bound for the request before anything can
+// return, so a call refused here, or by any gate below it, never leaves the
+// sealed SO PIN live. It then refuses every call while the middleware the
+// server admits through carries a method rate-limit rule (methodRuleVerdict):
+// MCP would admit every call without charging the rule (#2632). On this
+// server's own mcp-go server refuseForMethodRule refuses such a call first;
+// this gate refuses it in the chain SealedWindowTools hands a host. It sits above the
+// awaiting-admin-credential gate, so a call that gate would answer with its
+// retryable unavailable gets the permanent refusal instead (#2636).
+func (s *Server) methodRuleGateMiddleware() mcpserver.ToolHandlerMiddleware {
+	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
+		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			defer authmw.WipeSOFactor(ctx)
+			if err := s.methodRuleVerdict(); err != nil {
+				return authzToolError(err), nil
+			}
+			return next(ctx, req)
+		}
+	}
+}
+
 // toolAuthzMiddleware returns an mcp-go tool-handler middleware that authorizes
 // every tool invocation against the caller's identity and the tool's required
 // permission BEFORE the tool handler runs. The permission is resolved from
@@ -510,6 +549,11 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
 		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			// The SO PIN bound for this request is wiped once the call is
+			// done, whether or not the tool was SO-gated, on every path out of
+			// this middleware. methodRuleGateMiddleware, outermost, wipes it
+			// too; destroying twice is harmless.
+			defer authmw.WipeSOFactor(ctx)
 			// The awaiting-admin-credential gate (go-qrdb#548 review item 3),
 			// positioned before this middleware in the chain, already
 			// decided this call needs no identity at all -- there is none to
@@ -517,9 +561,6 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 			if awaitingAdminCredentialAdmitted(ctx) {
 				return next(ctx, req)
 			}
-			// The SO PIN bound for this request is wiped once the call is
-			// done, whether or not the tool was SO-gated.
-			defer authmw.WipeSOFactor(ctx)
 			if s.authMW != nil {
 				if err := s.authMW.AuthorizeMCP(ctx, s.toolPerms, req.Params.Name); err != nil {
 					slog.Warn("mcp: tool call denied",
@@ -544,6 +585,43 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 			return next(ctx, req)
 		}
 	}
+}
+
+// refuseForMethodRule is the request hook of every server. On a server
+// refused for a method rate-limit rule (methodRuleVerdict) it refuses every
+// request before mcp-go branches on its type, so no handler -- a module's
+// resource or prompt included, which no tool middleware covers -- runs on a
+// server MCPServer hands an embedder (#2632). A tools/call is refused here
+// too, ahead of mcp-go's tool lookup, so a registered and an unregistered
+// tool name get the same refusal: the lookup would otherwise answer an
+// unknown name with "tool not found" before any tool middleware ran (#2636).
+//
+// The SO factor bound for a refused request is wiped here, at once. An
+// admitted request keeps it live for its handler -- a module's resource or
+// prompt may call SOGate.Enforce -- and has it wiped once dispatch is done,
+// by wipeSOFactorOnSuccess or wipeSOFactorOnError (#2636).
+func (s *Server) refuseForMethodRule(ctx context.Context, _ any, _ any) error {
+	if err := s.methodRuleVerdict(); err != nil {
+		authmw.WipeSOFactor(ctx)
+		return err
+	}
+	return nil
+}
+
+// wipeSOFactorOnSuccess is the success hook of every server: it wipes the SO
+// factor bound for a request once its handler has returned a result. Only
+// the tool middlewares wipe it themselves; a resource read or a prompt would
+// otherwise leave the sealed SO PIN openable (#2636).
+func wipeSOFactorOnSuccess(ctx context.Context, _ any, _ mcpgo.MCPMethod, _ any, _ any) {
+	authmw.WipeSOFactor(ctx)
+}
+
+// wipeSOFactorOnError is the error hook of every server: it wipes the SO
+// factor bound for a request mcp-go refused. A tools/call mcp-go refuses
+// before the tool middlewares run -- an unknown tool, unparseable arguments --
+// reaches no wipe of theirs (#2636).
+func wipeSOFactorOnError(ctx context.Context, _ any, _ mcpgo.MCPMethod, _ any, _ error) {
+	authmw.WipeSOFactor(ctx)
 }
 
 // visibleTools is the tools/list filter installed whenever authentication is

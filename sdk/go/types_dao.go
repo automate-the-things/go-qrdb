@@ -392,6 +392,15 @@ type DAOUnitOfWorkCommitError = dao.UnitOfWorkCommitError
 // non-atomic sequential apply.
 type DAOAtomicBatchUnsupportedError = dao.AtomicBatchUnsupportedError
 
+// DAOGuardRefusedError is DAOUnitOfWork.Commit's refusal when a condition
+// queued by RegisterDAOSaveIfAbsent, RegisterDAOCompareAndSwap or
+// RegisterDAODeleteIfMatch did not hold. The store evaluates every condition
+// in the same proposal as the writes, so nothing in the batch was written.
+// It matches ErrKVNotApplied, and names the entity type, the ID and the
+// condition ("absent" or "matches") when a read after the refusal can tell
+// which one failed.
+type DAOGuardRefusedError = dao.GuardRefusedError
+
 // IsDAOTransactionClosed reports whether the error is a TransactionClosedError.
 var IsDAOTransactionClosed = dao.IsTransactionClosed
 

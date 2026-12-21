@@ -17,6 +17,7 @@ package secret_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
@@ -126,5 +127,36 @@ func TestConfigProcessor_CyclicConfigDepthGuard(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected a MaxDepthExceededError for a cyclic config graph, got %v", result.Errors)
+	}
+}
+
+// TestConfigProcessor_CyclicMapWithTiedKeysDepthGuard pins that ordering the
+// entries of a map whose keys tie (NaNs with the same bits) cannot bypass the
+// depth guard: a map that holds itself under one NaN, beside a second entry
+// under another, reaches MaxDepthExceededError rather than recursing through
+// the comparison until the stack runs out.
+func TestConfigProcessor_CyclicMapWithTiedKeysDepthGuard(t *testing.T) {
+	type cyclicMapConfig struct {
+		M map[float64]any
+	}
+	m := map[float64]any{}
+	m[math.NaN()] = m
+	m[math.NaN()] = "plain"
+	cfg := &cyclicMapConfig{M: m}
+
+	result, err := secret.NewConfigProcessor(secret.NewResolverRegistry()).Process(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Process must not fail outright on a cycle: %v", err)
+	}
+	var depthErr *secret.MaxDepthExceededError
+	found := false
+	for _, e := range result.Errors {
+		if errors.As(e, &depthErr) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected a MaxDepthExceededError for a cyclic map with tied keys, got %v", result.Errors)
 	}
 }
