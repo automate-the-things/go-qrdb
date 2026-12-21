@@ -401,10 +401,13 @@ func (lr *Lessor) KeepAlive(w Writer, id int64) (*Lease, error) {
 		return nil, &LessorClosedError{}
 	}
 
+	// lr.mu is held across the renewal, not only the lookup: an online
+	// restore (Reload) copies each kept lease's expiry into a replacement
+	// under lr.mu, and a renewal of the old object after that copy would be
+	// lost with it.
 	lr.mu.RLock()
+	defer lr.mu.RUnlock()
 	l, ok := lr.leases[id]
-	lr.mu.RUnlock()
-
 	if !ok {
 		return nil, &NotFoundError{ID: id}
 	}
@@ -471,10 +474,10 @@ func (lr *Lessor) RenewLocal(id int64) (*Lease, error) {
 		return nil, &NotPrimaryError{}
 	}
 
+	// lr.mu is held across the renewal for the reason KeepAlive gives.
 	lr.mu.RLock()
+	defer lr.mu.RUnlock()
 	l, ok := lr.leases[id]
-	lr.mu.RUnlock()
-
 	if !ok {
 		return nil, &NotFoundError{ID: id}
 	}
