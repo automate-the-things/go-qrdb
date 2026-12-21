@@ -271,14 +271,22 @@ func (l reconcileLister) TenantDatabases(_ context.Context, id string) ([]string
 }
 
 type reconcileDropper struct {
-	lister  reconcileLister
-	dropped []string
+	lister   reconcileLister
+	implicit map[string][]string
+	dropped  []string
 }
 
 func (d *reconcileDropper) DropProvisioningDatabase(_ context.Context, id, name string) error {
 	d.dropped = append(d.dropped, id+"/"+name)
 	d.lister[id] = slices.DeleteFunc(slices.Clone(d.lister[id]), func(n string) bool { return n == name })
+	if d.implicit != nil {
+		d.implicit[id] = slices.DeleteFunc(slices.Clone(d.implicit[id]), func(n string) bool { return n == name })
+	}
 	return nil
+}
+
+func (d *reconcileDropper) ProvisioningImplicitDatabases(_ context.Context, id string) ([]string, error) {
+	return d.implicit[id], nil
 }
 
 // TestReconcileProvisioning_DropsAbandonedImport: an import the node stopped
@@ -316,6 +324,39 @@ func TestReconcileProvisioning_DropsAbandonedImport(t *testing.T) {
 	assert.Equal(t, []string{"orders"}, lister["importing"], "an import that may still run keeps its databases")
 }
 
+// TestReconcileProvisioning_ImplicitOnlyImportIsAnImport: an import that
+// restores only the implicit default database owns no catalog record. A
+// pass during its restore leaves it alone (it is younger than
+// ProvisioningImportReconcileAge though older than ProvisioningReconcileAge);
+// once abandoned, its implicit content is cleared before the undo.
+func TestReconcileProvisioning_ImplicitOnlyImportIsAnImport(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	infos := []TenantInfo{
+		{ID: "restoring", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningReconcileAge)},
+		{ID: "abandoned", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningImportReconcileAge)},
+	}
+	lister := reconcileLister{}
+	dropper := &reconcileDropper{lister: lister, implicit: map[string][]string{
+		"restoring": {DefaultDatabase}, "abandoned": {DefaultDatabase},
+	}}
+	seams := &teardownSeams{databases: lister}
+	seams.SetProvisioningDatabaseDropper(dropper)
+	var undoneIDs []string
+	undo := func(_ context.Context, id string) error {
+		undoneIDs = append(undoneIDs, id)
+		return nil
+	}
+	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
+
+	undone, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"abandoned"}, undone)
+	assert.Equal(t, []string{"abandoned"}, undoneIDs)
+	assert.Equal(t, []string{"abandoned/" + DefaultDatabase}, dropper.dropped)
+	assert.Equal(t, []string{DefaultDatabase}, dropper.implicit["restoring"], "a live implicit-only import keeps its content")
+}
+
 // hookedDropper records each drop and runs hook before the first one.
 type hookedDropper struct {
 	dropped []string
@@ -329,6 +370,10 @@ func (d *hookedDropper) DropProvisioningDatabase(_ context.Context, tenantID, na
 	}
 	d.dropped = append(d.dropped, tenantID+"/"+name)
 	return nil
+}
+
+func (d *hookedDropper) ProvisioningImplicitDatabases(context.Context, string) ([]string, error) {
+	return nil, nil
 }
 
 // TestReconcileProvisioning_StalePassSparesReplacementTenant runs a pass

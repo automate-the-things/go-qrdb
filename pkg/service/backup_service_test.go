@@ -5343,6 +5343,35 @@ func TestTenantTransferStore_CrashCleanupRevokesItsLeases(t *testing.T) {
 	}
 }
 
+// TestTenantTransferStore_ProvisioningImplicitDatabases reports the implicit
+// default database an interrupted import wrote into, which has no catalog
+// record, and the crash cleanup clears it.
+func TestTenantTransferStore_ProvisioningImplicitDatabases(t *testing.T) {
+	ctx := context.Background()
+	views := newFakeDatabaseViews()
+	store := NewTenantTransferStore(newTransferManager(t), newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix}))
+	store.SetDatabaseViews(views)
+	if names, err := store.ProvisioningImplicitDatabases(ctx, "acme"); err != nil || len(names) != 0 {
+		t.Fatalf("ProvisioningImplicitDatabases before the restore = %v, %v; want none", names, err)
+	}
+	snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{ImplicitDefault: true}, []tenantDatabasePair{{Key: []byte("k"), Value: []byte("v")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RestoreTenantDatabase(ctx, "acme", tenant.DefaultDatabase, snap); err != nil {
+		t.Fatalf("RestoreTenantDatabase: %v", err)
+	}
+	if names, err := store.ProvisioningImplicitDatabases(ctx, "acme"); err != nil || len(names) != 1 || names[0] != tenant.DefaultDatabase {
+		t.Fatalf("ProvisioningImplicitDatabases = %v, %v; want [%s]", names, err, tenant.DefaultDatabase)
+	}
+	if err := store.DropProvisioningDatabase(ctx, "acme", tenant.DefaultDatabase); err != nil {
+		t.Fatalf("DropProvisioningDatabase: %v", err)
+	}
+	if got := readThroughView(t, views, "acme", tenant.DefaultDatabase); len(got) != 0 {
+		t.Fatalf("the implicit default database after the cleanup = %v, want empty", got)
+	}
+}
+
 // TestTenantTransferStore_KVOnlyViewRoundTrip exports and imports through
 // a node whose state machine is not MVCC (--sm pebble): the store reads
 // and writes through the KV view.
