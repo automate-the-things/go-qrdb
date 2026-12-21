@@ -217,6 +217,9 @@ def head_env(src):
         out[k] = m.group(1) if m else ""
     # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
     out["CR_HELD"] = "[]"
+    # v5.22.0: the guard reads the round's scope with REVIEW_SCOPE_JQ (code-review-v5220-tests.py holds its cases).
+    m = re.search(r"\n  REVIEW_SCOPE_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["REVIEW_SCOPE_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
     return out
 
 
