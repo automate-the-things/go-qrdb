@@ -548,7 +548,6 @@ func TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling(t *testing.
 	assert.True(t, db.ProtocolConfig().MySQL)
 }
 
-
 // remoteOwned answers every configured database, and the --sql-database
 // lookup, with the refusal of a record another member owns
 // (*placement.NotAReplicaError), as Manager.Provision and GetOwned do for a
