@@ -94,7 +94,13 @@ func TestManager_RelocateTenantDataDirsClosesTheOpenDatabase(t *testing.T) {
 	if _, open := m.databases.Load(keyFor(meta.TenantID, meta.Name)); open {
 		t.Fatal("database at the old root is still open")
 	}
-	want := filepath.Join(to, filepath.Base(cfg.DataDir))
+	// cfg.DataDir was adopted: the record names the store directory
+	// inside it, and the relocation keeps that path under the new root.
+	rel, err := filepath.Rel(from, meta.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(to, rel)
 	if got := catalogRecord(t, m, meta.TenantID, meta.Name).DataDir; got != want {
 		t.Fatalf("DataDir = %q, want %q", got, want)
 	}
