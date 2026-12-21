@@ -48,14 +48,20 @@ func (m *Manager) LocalNode() string {
 // ownerFor returns the node a database created here from cfg is recorded as
 // held by: this one, for a database that is not raft-placed. A raft-placed
 // database -- backend raft, or any backend with a Raft config, whose shard
-// stores in it -- has none, since its placement names its replicas. A
-// provisioned database is no exception: the catalog is shared, so the first
-// node to provision it records itself as the owner and every other node
-// provisioning the same name finds that record held elsewhere
-// (*placement.NotAReplicaError), rather than each node holding its own
-// diverging copy.
-func (m *Manager) ownerFor(cfg DatabaseConfig) string {
+// stores in it -- has none, since its placement names its replicas; neither
+// has a provisioned one (provisioned), which every node creates and holds for
+// itself from its own configuration, so each node serves it.
+//
+// A provisioned object-storage database is the exception: its backend has a
+// single writer, so the first node to provision it records itself as the
+// owner and every other node provisioning the same name finds that record
+// held elsewhere (*placement.NotAReplicaError) rather than writing the same
+// provider namespace.
+func (m *Manager) ownerFor(cfg DatabaseConfig, provisioned bool) string {
 	if cfg.Backend == BackendRaft || cfg.Raft != nil {
+		return ""
+	}
+	if provisioned && cfg.Backend != BackendObjstore {
 		return ""
 	}
 	// The system database lives on the replicated fallback store every node

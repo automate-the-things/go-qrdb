@@ -119,31 +119,30 @@ func TestManager_GetOwned_OwnerOpensItsOwnRecord(t *testing.T) {
 	assert.Equal(t, ownerNodeA, db.Info().OwnerNode)
 }
 
-// Two nodes over one catalog provision the same local database: the first
-// records itself as its one owner, and the second is refused with the owner
-// named and opens nothing, so the nodes never hold diverging copies.
-func TestManager_Provision_FirstNodeOwnsAndTheOtherForwards(t *testing.T) {
-	a, b, cat, dirB := ownedPair(t)
+// Two nodes over one catalog provision the same local database from their
+// configuration (main's boot provisioning, kept by 2b): the record names no
+// owner, so the second node provisions and serves it too rather than being
+// refused, and a write through either node is not forwarded to the other.
+func TestManager_Provision_LocalDatabaseHasNoOwner(t *testing.T) {
+	a, b, cat, _ := ownedPair(t)
 	ctx := tenantContext("tenant-a")
 	cfg := fileConfig("defaults")
 	cfg.TenantID = "tenant-a"
 	db, err := a.Provision(ctx, cfg)
 	require.NoError(t, err)
-	assert.Equal(t, ownerNodeA, db.Info().OwnerNode)
+	assert.Empty(t, db.Info().OwnerNode)
 
 	meta, err := cat.Get(ctx, "tenant-a", "defaults")
 	require.NoError(t, err)
-	assert.Equal(t, ownerNodeA, meta.OwnerNode)
+	assert.Empty(t, meta.OwnerNode)
 
-	_, err = b.Provision(ctx, cfg)
-	var refusal *placement.NotAReplicaError
-	require.ErrorAs(t, err, &refusal)
-	assert.Equal(t, ownerNodeB, refusal.NodeID)
-	require.Len(t, refusal.Replicas, 1)
-	assert.Equal(t, ownerNodeA, refusal.Replicas[0].NodeID)
-	requireEmptyDir(t, dirB)
+	onB, err := b.Provision(ctx, cfg)
+	require.NoError(t, err, "a second node provisions a configured local database")
+	assert.Empty(t, onB.Info().OwnerNode)
+	_, err = b.GetOwned("defaults", "tenant-a")
+	require.NoError(t, err, "the second node serves it")
 
-	// The owner's own later boot provisions it again, idempotently.
+	// A later boot provisions it again, idempotently.
 	again, err := a.Provision(ctx, cfg)
 	require.NoError(t, err)
 	assert.Same(t, db, again)
@@ -168,7 +167,7 @@ func TestManager_Provision_SystemDatabaseHasNoOwner(t *testing.T) {
 
 	_, err = b.Provision(ctx, cfg)
 	require.NoError(t, err, "a second node provisions the system database")
-	assert.Equal(t, ownerNodeA, a.ownerFor(DatabaseConfig{TenantID: "tenant-a", Name: "orders", Backend: BackendPebble}))
+	assert.Equal(t, ownerNodeA, a.ownerFor(DatabaseConfig{TenantID: "tenant-a", Name: "orders", Backend: BackendPebble}, false))
 }
 
 // A standalone node has no identity and records no owner, provisioned or not.
@@ -187,10 +186,12 @@ func TestManager_OwnerFor_RaftPlacedHaveNoOwner(t *testing.T) {
 	mgr.SetLocalNode(ownerNodeA)
 	defer func() { _ = mgr.Close() }()
 
-	assert.Empty(t, mgr.ownerFor(DatabaseConfig{Backend: BackendRaft}))
-	assert.Empty(t, mgr.ownerFor(DatabaseConfig{Backend: BackendPebble, Raft: validRaftConfig(0)}))
-	assert.Equal(t, ownerNodeA, mgr.ownerFor(fileConfig("x")))
-	assert.Equal(t, ownerNodeA, mgr.ownerFor(DatabaseConfig{Backend: BackendPebble}))
+	assert.Empty(t, mgr.ownerFor(DatabaseConfig{Backend: BackendRaft}, false))
+	assert.Empty(t, mgr.ownerFor(DatabaseConfig{Backend: BackendPebble, Raft: validRaftConfig(0)}, false))
+	assert.Equal(t, ownerNodeA, mgr.ownerFor(fileConfig("x"), false))
+	assert.Empty(t, mgr.ownerFor(fileConfig("x"), true), "a provisioned local database is held by every node")
+	assert.Equal(t, ownerNodeA, mgr.ownerFor(DatabaseConfig{Backend: BackendObjstore}, true), "a provisioned objstore database has one writer")
+	assert.Equal(t, ownerNodeA, mgr.ownerFor(DatabaseConfig{Backend: BackendPebble}, false))
 }
 
 // A database the binding factory leaves to the replicated fallback store (the
@@ -203,8 +204,8 @@ func TestManager_OwnerFor_FallbackStoreHasNoOwner(t *testing.T) {
 	f := &recordBindingFactory{bindings: map[string]*Binding{"local": {Kind: BindingLocal}}}
 	require.NoError(t, mgr.SetBackendFactory(f))
 
-	assert.Empty(t, mgr.ownerFor(DatabaseConfig{TenantID: "system", Name: "system", Backend: BackendPebble}))
-	assert.Equal(t, ownerNodeA, mgr.ownerFor(DatabaseConfig{TenantID: "acme", Name: "local", Backend: BackendPebble}))
+	assert.Empty(t, mgr.ownerFor(DatabaseConfig{TenantID: "system", Name: "system", Backend: BackendPebble}, false))
+	assert.Equal(t, ownerNodeA, mgr.ownerFor(DatabaseConfig{TenantID: "acme", Name: "local", Backend: BackendPebble}, false))
 }
 
 func TestManager_OwnerRefusal_RecordWithoutOwnerOpensAnywhere(t *testing.T) {
