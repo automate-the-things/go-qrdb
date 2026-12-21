@@ -78,6 +78,63 @@ func TestIndexPage_RefusesUnboundedStorage(t *testing.T) {
 	}
 }
 
+// TestIndexPage_LegacyTextRefusedFirst: a page of a text index whose
+// definition records the legacy encoding is refused naming the index and that
+// encoding, through Lookup on both engines, before the refusals of an
+// unbounded store (the file backend) or of an index sharing its key range
+// (#2625, Codex P1 kv_engine.go:2443).
+func TestIndexPage_LegacyTextRefusedFirst(t *testing.T) {
+	engines := map[string]func(t *testing.T, stg storage.Storage) valueTypeEngineCase{
+		"KVEngine": func(_ *testing.T, stg storage.Storage) valueTypeEngineCase {
+			return valueTypeEngineCase{eng: NewKVEngine(stg), put: kvPutEntry}
+		},
+		"MVCCEngine": func(t *testing.T, stg storage.Storage) valueTypeEngineCase {
+			eng, err := NewMVCCEngine(stg)
+			if err != nil {
+				t.Fatalf("NewMVCCEngine: %v", err)
+			}
+			t.Cleanup(func() { _ = eng.Close(context.Background()) })
+			return valueTypeEngineCase{eng: eng, put: func(idx uint64, key, value string) sm.Entry {
+				return mvccPutEntry(idx, []byte(key), []byte(value), 0)
+			}}
+		},
+	}
+	stores := map[string]struct {
+		open    func(t *testing.T) storage.Storage
+		overlap bool
+	}{
+		"unbounded file store": {open: func(t *testing.T) storage.Storage {
+			stg, err := file.New(t.TempDir())
+			if err != nil {
+				t.Fatalf("file.New: %v", err)
+			}
+			return stg
+		}},
+		"sharing key range": {open: func(*testing.T) storage.Storage { return memory.NewStorage() }, overlap: true},
+	}
+	for engName, newEngine := range engines {
+		for stgName, store := range stores {
+			t.Run(engName+"/"+stgName, func(t *testing.T) {
+				stg := store.open(t)
+				t.Cleanup(func() { _ = stg.Close() })
+				c := newEngine(t, stg)
+				creates := []sm.Entry{{Index: 1, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("by_n", "n", protocol.IndexCreateOptions{}))}}
+				if store.overlap {
+					creates = append(creates, sm.Entry{Index: 2, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("by_n:x", "m", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}))})
+				}
+				if err := c.eng.Update(context.Background(), creates, make([]sm.Result, len(creates))); err != nil {
+					t.Fatalf("index create: %v", err)
+				}
+				_, err := c.eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", Limit: 10})
+				var ue *index.PageUnsupportedError
+				if !errors.As(err, &ue) || ue.IndexName != "by_n" || !strings.Contains(ue.Reason, "encoding version 0") {
+					t.Fatalf("page of a legacy text index = %v, want *index.PageUnsupportedError naming by_n and encoding version 0", err)
+				}
+			})
+		}
+	}
+}
+
 // TestIteratesBounded_Backends: the lazy backends and their snapshots report
 // bounded iterators; a memory batch, which sorts its pending writes before
 // the first step, and a reader without the capability do not (#2629).
@@ -324,45 +381,39 @@ func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
 	// The entry of a for "b:z" lies in the key range of a:b.
 	apply("put doc-3", kvPutEntry(0, "doc-3", `{"n":"b:z"}`).Cmd)
 
-	// No other index in its range: the drop clears its entries.
+	// A drop deletes no entry, since no entry can be told from a record at
+	// its key (#2625, Codex P0 kv_engine.go:2330): the next create of the
+	// name clears its range before it builds, so it holds each entry once.
 	create("c:d", "m")
-	if n := stored("idx:c:d:"); n != 1 {
-		t.Fatalf("c:d holds %d entries, want 1", n)
-	}
 	drop("c:d")
-	if n := stored("idx:c:d:"); n != 0 {
-		t.Fatalf("dropped c:d left %d entries in storage", n)
+	if n := stored("idx:c:d:"); n != 1 {
+		t.Fatalf("dropped c:d left %d entries in storage, want its 1 kept", n)
+	}
+	create("c:d", "m")
+	if got := pageKeys("c:d"); !slices.Equal(got, []string{"doc-2"}) {
+		t.Fatalf("page c:d created again = %q, want [doc-2]", got)
 	}
 
-	// Beside a: the entries of a:b go, and a keeps all of its own, the one
-	// in a:b's range included.
+	// Beside a: a page of a reads the entry a:b left in its range, which no
+	// record gives a, and is refused, also once opened again, until a is
+	// created again.
 	create("a", "n")
 	create("a:b", "m")
 	drop("a:b")
-	if got := pageKeys("a"); !slices.Equal(got, []string{"doc-3", "doc-1"}) {
-		t.Fatalf("page a after the drop of a:b = %q, want [doc-3 doc-1]", got)
+	for _, reopen := range []bool{false, true} {
+		if reopen {
+			eng = NewKVEngine(stg)
+		}
+		_, err := eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "a", Limit: 10})
+		var ue *index.PageUnsupportedError
+		if !errors.As(err, &ue) {
+			t.Fatalf("page a after the drop of a:b (reopened %v) = %v, want *index.PageUnsupportedError", reopen, err)
+		}
 	}
-
-	// Opened again over the storage, a is restored from its catalog record
-	// and pages the same entries: nothing of a:b is left to read.
-	eng = NewKVEngine(stg)
-	if got := pageKeys("a"); !slices.Equal(got, []string{"doc-3", "doc-1"}) {
-		t.Fatalf("page a reopened after the drop of a:b = %q, want [doc-3 doc-1]", got)
-	}
-
-	// Dropping a clears its whole range, and rebuilds a:b within it.
-	create("a:b", "m")
 	drop("a")
-	if got := pageKeys("a:b"); !slices.Equal(got, []string{"doc-2"}) {
-		t.Fatalf("page a:b after the drop of a = %q, want [doc-2]", got)
-	}
-	eng = NewKVEngine(stg)
-	if got := pageKeys("a:b"); !slices.Equal(got, []string{"doc-2"}) {
-		t.Fatalf("page a:b reopened after the drop of a = %q, want [doc-2]", got)
-	}
-	drop("a:b")
-	if n := stored("idx:a:"); n != 0 {
-		t.Fatalf("dropped a and a:b left %d entries in storage", n)
+	create("a", "n")
+	if got := pageKeys("a"); !slices.Equal(got, []string{"doc-3", "doc-1"}) {
+		t.Fatalf("page a created again = %q, want [doc-3 doc-1]", got)
 	}
 }
 

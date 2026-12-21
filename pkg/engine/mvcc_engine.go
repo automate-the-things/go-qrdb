@@ -1064,6 +1064,9 @@ func (e *MVCCEngine) pagingIndex(name string) (readerPagingIndex, error) {
 	if !ok {
 		return nil, &index.NotFoundError{Name: name}
 	}
+	if err := pageEncodingError(name, idx); err != nil {
+		return nil, err
+	}
 	pager, ok := idx.(readerPagingIndex)
 	if !ok {
 		return nil, &index.PageUnsupportedError{IndexName: name}
