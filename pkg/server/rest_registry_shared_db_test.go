@@ -29,3 +29,32 @@ func TestRESTRegistry_SharedDatabaseNames(t *testing.T) {
 		t.Fatalf("SharedDatabaseNames = %v, want [qrdb]", got)
 	}
 }
+
+// TestRESTRegistry_SharedDatabaseNamesIncludesRegistered: a database the node
+// pre-registers is one implicitDatabase lets every tenant write without a
+// catalogue entry, so the export must name it too; the default database and
+// the SQL default are named once.
+func TestRESTRegistry_SharedDatabaseNamesIncludesRegistered(t *testing.T) {
+	reg := NewDatabaseServiceRegistry("default")
+	reg.Register("default", &DatabaseServices{Name: "default"})
+	reg.Register("metrics", &DatabaseServices{Name: "metrics"})
+	reg.Register("audit", &DatabaseServices{Name: "audit"})
+	reg.Register("qrdb", &DatabaseServices{Name: "qrdb"})
+	r := &restServiceRegistry{dbReg: reg}
+	WithSharedSQLDefaultDatabase("qrdb")(r)
+	got := r.SharedDatabaseNames()
+	want := []string{"qrdb", "audit", "metrics"}
+	if len(got) != len(want) {
+		t.Fatalf("SharedDatabaseNames = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("SharedDatabaseNames = %v, want %v", got, want)
+		}
+	}
+	for _, name := range got {
+		if !r.implicitDatabase(name) {
+			t.Fatalf("SharedDatabaseNames named %q, which implicitDatabase refuses", name)
+		}
+	}
+}
