@@ -560,6 +560,38 @@ func TestEtcd_RangeBounds(t *testing.T) {
 		}
 	}
 
+	// A compare reaches the boundary keys: with only a boundary key moved to
+	// version 2, a compare whose range includes it fails and one whose range
+	// excludes it holds.
+	compareHolds := func(key, end string, version int64) bool {
+		t.Helper()
+		txn, err := cli.Txn(ctx).If(clientv3.Compare(clientv3.Version(key).WithRange(end), "=", version)).Commit()
+		if err != nil {
+			t.Fatalf("Txn compare over [%q, %q): %v", shortKeys([]string{key}), shortKeys([]string{end}), err)
+		}
+		return txn.Succeeded
+	}
+	if _, err := cli.Put(ctx, longest, "v2"); err != nil {
+		t.Fatalf("Put of the longest key: %v", err)
+	}
+	if compareHolds("\x00", "\x00", 1) || compareHolds("s", "\x00", 1) {
+		t.Fatal("version = 1 over a range including the longest key at version 2 held")
+	}
+	if !compareHolds("\x00", longest, 1) {
+		t.Fatal("version = 1 over the range below the longest key failed")
+	}
+	if slices.Contains(keys, zeroKey) {
+		if _, err := cli.Put(ctx, zeroKey, "v2"); err != nil {
+			t.Fatalf("Put of the 0x00 key: %v", err)
+		}
+		if !compareHolds("\x00", "\x01", 2) {
+			t.Fatal("version = 2 over [0x00, 0x01) failed: the compare skipped the 0x00 key at version 2")
+		}
+		if !compareHolds("\x01", longest, 1) {
+			t.Fatal("version = 1 over [0x01, longest) failed; it excludes both keys at version 2")
+		}
+	}
+
 	// A real SQLite database, written through the VFS by the qrdb CLI into
 	// this same database, puts its meta record and pages under sqlite/app/.
 	cliBin := buildCLIBinary(t)
