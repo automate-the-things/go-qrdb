@@ -75,6 +75,39 @@ func restrictTestPINFile(t testing.TB, path string) {
 	setFileSDDL(t, path, ownerOnlySDDL(t))
 }
 
+func TestCheckPINFileDACL_Windows(t *testing.T) {
+	me := callerSID(t).String()
+	cases := []struct {
+		name, sddl, refusal string
+	}{
+		{"owner only", ownerOnlySDDL(t), ""},
+		{"owner SYSTEM admins plus deny and inherit-only", "O:" + me + "D:P(A;;FA;;;" + me + ")(A;;FA;;;SY)(A;;FA;;;BA)(D;;FA;;;WD)(A;OIIO;FA;;;WD)", ""},
+		{"owned by Administrators", "O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)", ""},
+		{"Everyone may read", "O:" + me + "D:P(A;;FA;;;" + me + ")(A;;FR;;;WD)", "DACL grants S-1-1-0 access"},
+		{"Users may read", "O:" + me + "D:P(A;;FA;;;" + me + ")(A;;FR;;;BU)", "DACL grants S-1-5-32-545 access"},
+		{"NULL DACL", "O:" + me + "D:NO_ACCESS_CONTROL", "has no DACL"},
+		{"owned by Users", "O:BUD:P(A;;FA;;;" + me + ")", "owned by S-1-5-32-545"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sd, err := windows.SecurityDescriptorFromString(tc.sddl)
+			if err != nil {
+				t.Fatalf("SDDL: %v", err)
+			}
+			err = checkPINFileDACL(sd, callerSID(t), `C:\pin`)
+			if tc.refusal == "" {
+				if err != nil {
+					t.Fatalf("want accepted, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.refusal) || !strings.Contains(err.Error(), "icacls") {
+				t.Fatalf("want refusal %q with an icacls fix, got %v", tc.refusal, err)
+			}
+		})
+	}
+}
+
 func TestReadPINFile_WindowsDACL(t *testing.T) {
 	me := callerSID(t).String()
 	write := func(t *testing.T, sddl string) *pinInput {

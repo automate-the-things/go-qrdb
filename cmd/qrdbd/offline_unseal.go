@@ -262,8 +262,8 @@ func bootstrapOffline(ctx context.Context, f *startFlags, bundle *TLSBundle, sub
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreAdminCertFile, Err: err}
 	}
-	// The PIN files pass the same private-file check qrdb applies to its
-	// --so-pin-file and --user-pin-file (pkg/util/pinfile).
+	// The PIN files pass pkg/util/pinfile's private-file check, the same
+	// check qrdb applies to its --so-pin-file and --user-pin-file.
 	soPIN, err := readRestorePIN(f.restoreSOPINFile)
 	if err != nil {
 		return nil, &BootRestoreBootstrapError{Flag: flagRestoreSOPINFile, Err: err}
