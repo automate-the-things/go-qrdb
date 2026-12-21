@@ -264,6 +264,15 @@ func (f *EmbeddedBackendFactory) Create(cfg DatabaseConfig, dataDir string) (Bac
 	return backend, nil
 }
 
+// RecordRoot names the store root Create gives the database cfg describes
+// (RecordRootResolver): its explicit DataDir on a persistent backend, as
+// the record holds it, and none for a default directory or a store with no
+// directory of its own. A record a drop fenced whose store no longer opens
+// keeps it, so the retried drop removes what is left of the store.
+func (f *EmbeddedBackendFactory) RecordRoot(cfg DatabaseConfig) (string, error) {
+	return embeddedDataRoot(cfg, cfg.DataDir), nil
+}
+
 // rootedStandaloneBackend is a StandaloneBackend whose persistent store lives
 // in an explicit data directory outside the Manager's own per-database
 // directory: it reports that root (DataRootOwner), so Drop removes it with
