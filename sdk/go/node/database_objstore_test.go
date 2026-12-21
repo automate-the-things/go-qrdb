@@ -59,11 +59,16 @@ func createObjstoreDatabase(ctx context.Context, t *testing.T, n *Node, dataDir 
 }
 
 // objstoreInstance returns the store instance marker the objstore opener
-// wrote in the database's data directory; its presence proves the store was
-// opened by the objstore opener and not by another engine.
-func objstoreInstance(t *testing.T, dataDir string) string {
+// wrote in the database's store directory; its presence proves the store was
+// opened by the objstore opener and not by another engine. dataDir already
+// existed when the database was created, so the create adopted it and made
+// the store a directory of its own inside it (pkg/database adoptRoot): the
+// catalog names that directory.
+func objstoreInstance(t *testing.T, n *Node, dataDir string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dataDir, objstoreInstanceFile))
+	storeDir := objstoreDatabaseInfo(t, n).DataDir
+	require.Equal(t, filepath.Clean(dataDir), filepath.Dir(storeDir), "the store directory is inside the adopted data directory")
+	raw, err := os.ReadFile(filepath.Join(storeDir, objstoreInstanceFile))
 	require.NoError(t, err, "the objstore opener's instance marker in the database directory")
 	require.NotEmpty(t, raw)
 	return string(raw)
@@ -101,14 +106,14 @@ func TestStandaloneNode_ObjstoreDatabaseSurvivesRestart(t *testing.T) {
 	require.NoError(t, err)
 	createObjstoreDatabase(ctx, t, n, dbDir)
 	require.Equal(t, database.BackendObjstore, objstoreDatabaseInfo(t, n).Backend)
-	instance := objstoreInstance(t, dbDir)
+	instance := objstoreInstance(t, n, dbDir)
 	require.NoError(t, n.Close())
 
 	n, err = NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte(objstoreNodePass)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	readObjstoreDatabase(ctx, t, n)
-	require.Equal(t, instance, objstoreInstance(t, dbDir), "the restart opened another store instance")
+	require.Equal(t, instance, objstoreInstance(t, n, dbDir), "the restart opened another store instance")
 }
 
 func TestClusteredNode_ObjstoreDatabaseSurvivesRestartOnItsOwner(t *testing.T) {
@@ -124,7 +129,7 @@ func TestClusteredNode_ObjstoreDatabaseSurvivesRestartOnItsOwner(t *testing.T) {
 	info := objstoreDatabaseInfo(t, n)
 	require.Equal(t, database.BackendObjstore, info.Backend)
 	require.Equal(t, cfg.Raft.RaftAddress, info.OwnerNode, "a raft-mode node records itself as the objstore database's owner")
-	instance := objstoreInstance(t, dbDir)
+	instance := objstoreInstance(t, n, dbDir)
 	require.NoError(t, n.Close())
 
 	n, err = NewClusteredNode(ctx, cfg, raftMembers(), nil, WithNoSyncWrites())
@@ -132,7 +137,7 @@ func TestClusteredNode_ObjstoreDatabaseSurvivesRestartOnItsOwner(t *testing.T) {
 	t.Cleanup(func() { _ = n.Close() })
 	readObjstoreDatabase(ctx, t, n)
 	require.Equal(t, cfg.Raft.RaftAddress, objstoreDatabaseInfo(t, n).OwnerNode)
-	require.Equal(t, instance, objstoreInstance(t, dbDir), "the restart opened another store instance")
+	require.Equal(t, instance, objstoreInstance(t, n, dbDir), "the restart opened another store instance")
 }
 
 // TestStandaloneNode_ObjstoreDatabaseServedAfterSealedBootUnseal proves the
@@ -147,7 +152,7 @@ func TestStandaloneNode_ObjstoreDatabaseServedAfterSealedBootUnseal(t *testing.T
 	n, err := NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte(objstoreNodePass)))
 	require.NoError(t, err)
 	createObjstoreDatabase(ctx, t, n, dbDir)
-	instance := objstoreInstance(t, dbDir)
+	instance := objstoreInstance(t, n, dbDir)
 	require.NoError(t, n.Close())
 
 	n, err = NewStandaloneNode(ctx, cfg, nil)
@@ -158,5 +163,5 @@ func TestStandaloneNode_ObjstoreDatabaseServedAfterSealedBootUnseal(t *testing.T
 
 	require.NoError(t, n.Unseal(ctx, seal.MustCredentials(ctx, []byte(objstoreNodePass))))
 	readObjstoreDatabase(ctx, t, n)
-	require.Equal(t, instance, objstoreInstance(t, dbDir), "the unseal opened another store instance")
+	require.Equal(t, instance, objstoreInstance(t, n, dbDir), "the unseal opened another store instance")
 }
