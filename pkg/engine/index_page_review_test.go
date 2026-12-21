@@ -60,7 +60,7 @@ func TestIndexPage_RefusesUnboundedStorage(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{KeyOrder: true})
+			applyIndexCreate(t, c.eng, 1, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
 			if err := c.eng.Update(context.Background(), []sm.Entry{c.put(2, "doc-1", `{"n":"a"}`)}, make([]sm.Result, 1)); err != nil {
 				t.Fatalf("put: %v", err)
 			}
@@ -119,7 +119,7 @@ func TestIndexPage_LegacyTextEncodingRefusedUntilRebuilt(t *testing.T) {
 				t.Fatalf("legacy index: err = %v, want *index.PageUnsupportedError", err)
 			}
 
-			applyIndexCreate(t, c.eng, 4, protocol.IndexCreateOptions{KeyOrder: true})
+			applyIndexCreate(t, c.eng, 4, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true})
 			got, err := c.eng.Lookup(context.Background(), index.IndexPageRequest{IndexName: "by_n", End: []byte("a0"), Limit: 10})
 			if err != nil {
 				t.Fatalf("rebuilt index: %v", err)
