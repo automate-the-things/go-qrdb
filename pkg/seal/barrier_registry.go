@@ -61,6 +61,13 @@ type BarrierRegistry struct {
 	// placement-driven barrier shell cannot open the tenant's store while
 	// the move copies its directory.
 	moveHeld sync.Map
+	// movedIncarnation maps a tenant ID to the incarnation its barrier
+	// served when CloseVolumeTenant released it for a move. The move's
+	// reattach registers the same tenant again, so the new barrier takes
+	// that incarnation and handles retained before the move still reach it;
+	// DestroyTenant forgets it, so a tenant destroyed and created again is a
+	// new incarnation.
+	movedIncarnation sync.Map
 	// unsealGate, when set, vetoes a tenant's re-unseal (WithTenantUnsealGate).
 	unsealGate func(tenantID string) bool
 
@@ -776,6 +783,18 @@ func (r *BarrierRegistry) RegisterTenant(
 	tb, err := NewTenantBarrier(tenantID, r.logger, base, config, strategies...)
 	if err != nil {
 		return nil, err
+	}
+
+	if pooledRoot != "" {
+		if _, held := r.moveHeld.Load(tenantID); held {
+			if v, moved := r.movedIncarnation.Load(tenantID); moved {
+				if inc, ok := v.(*tenantIncarnation); ok && inc != nil {
+					// Set before the barrier is published: SameIncarnation
+					// reads the field without a lock.
+					tb.incarnation = inc
+				}
+			}
+		}
 	}
 
 	r.unsealedMu.Lock()
@@ -1551,6 +1570,9 @@ func (r *BarrierRegistry) DestroyTenant(ctx context.Context, tenantID string) er
 		return rootErr
 	}
 
+	// A destroyed tenant is gone: one created again under the ID is a new
+	// incarnation, even if it was destroyed in the middle of a move.
+	r.movedIncarnation.Delete(tenantID)
 	removeErr := r.ReleaseTenant(ctx, tenantID)
 	if removeErr != nil && !errors.Is(removeErr, ErrTenantNotFound) {
 		return removeErr
