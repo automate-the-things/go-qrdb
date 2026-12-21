@@ -17,7 +17,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -352,14 +351,13 @@ func TestTenantPlacementPrepare_NamesTheSignerAndWritesTheMessage(t *testing.T) 
 func TestTenantPlacementPrepare_RefusesBadInput(t *testing.T) {
 	f := newPlacementFixture(t)
 	dir := t.TempDir()
-	x25519, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	xspki, err := x509.MarshalPKIXPublicKey(x25519.PublicKey())
-	if err != nil {
-		t.Fatal(err)
-	}
+	// An X25519 key's SPKI, written out as bytes: FIPS 140-only mode refuses
+	// to generate or parse X25519 keys, and the FIPS job runs this test. Outside
+	// it prepare parses the key and refuses it for naming no signature
+	// algorithm; under it prepare refuses it at the parse.
+	xspki := append([]byte{
+		0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00,
+	}, bytes.Repeat([]byte{0x09}, 32)...)
 	cases := map[string]struct {
 		args []string
 		want func(error) bool
