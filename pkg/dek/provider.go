@@ -71,5 +71,57 @@ type Provider interface {
 	Rewrap(ctx context.Context, tenantID string, ciphertext, aad []byte) (*Rewrapped, error)
 }
 
-// Compile-time check that the software default satisfies the seam.
-var _ Provider = (*Keyring)(nil)
+// NamedProvider is the optional named-key half of the tenant DEK seam: a
+// tenant's named data-encryption keys beside its default keyring. It is a
+// second interface on the same value server.WithDEKProvider supplies, so a
+// composer's Provider that does not implement it still compiles and is
+// answered with *UnsupportedError for every named-key call.
+//
+// Every method takes a non-empty key name: 1 to 128 bytes of
+// [A-Za-z0-9._-], starting with a letter or digit; anything else is
+// *InvalidInputError. The default keyring is reached through Provider, and
+// the service maps an empty key name to it.
+//
+// Semantics every implementation preserves:
+//
+//   - Two names in one tenant, and one name in two tenants, are separate
+//     keys: a ciphertext sealed under one fails to decrypt under the other.
+//   - A ciphertext sealed under a named key never opens under the default
+//     keyring, and the reverse.
+//   - A created name stays taken, destroyed or not (*KeyExistsError).
+//   - A disabled key refuses encrypt, decrypt and rotate with
+//     *KeyDisabledError; disabling is one-way.
+//   - A destroyed key's material is gone; status keeps its versions and
+//     timestamps.
+//   - No method returns a key, wrapped or raw.
+type NamedProvider interface {
+	// CreateKey creates a named key at version 1.
+	CreateKey(ctx context.Context, tenantID, keyName string) (*Status, error)
+
+	// KeyStatus reports a named key's versions and state.
+	KeyStatus(ctx context.Context, tenantID, keyName string) (*Status, error)
+
+	// ListKeys lists the tenant's named keys, sorted by name.
+	ListKeys(ctx context.Context, tenantID string) ([]KeyInfo, error)
+
+	// RotateKey adds a version to a named key and makes it current.
+	RotateKey(ctx context.Context, tenantID, keyName string) (*Status, error)
+
+	// DisableKey disables a named key.
+	DisableKey(ctx context.Context, tenantID, keyName string) (*Status, error)
+
+	// DestroyKey destroys a named key's material, keeping its name taken.
+	DestroyKey(ctx context.Context, tenantID, keyName string) (*Status, error)
+
+	// EncryptKey seals plaintext under a named key's current version.
+	EncryptKey(ctx context.Context, tenantID, keyName string, plaintext, aad []byte) (*Sealed, error)
+
+	// DecryptKey opens a ciphertext sealed under the same named key.
+	DecryptKey(ctx context.Context, tenantID, keyName string, ciphertext, aad []byte) (*Opened, error)
+}
+
+// Compile-time checks that the software default satisfies the seam.
+var (
+	_ Provider      = (*Keyring)(nil)
+	_ NamedProvider = (*Keyring)(nil)
+)
