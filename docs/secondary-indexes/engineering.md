@@ -302,7 +302,7 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   cluster feature `index-name-ranges` (`featuregate.IndexNameRanges`) is
   enabled for the group. A re-create of an index the shard holds is not
   refused, and a create without the flag applies as the release before
-  applies it (go-qrdb#2753). Indexes that already share a range keep it.
+  applies it, so members of both releases keep equal state. Indexes that already share a range keep it.
   Both forms share these rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
