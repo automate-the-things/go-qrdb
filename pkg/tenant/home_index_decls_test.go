@@ -38,7 +38,7 @@ func (r *declRecorder) register(entityType string) error {
 	return r.refuse[entityType]
 }
 
-// genHome is a home store that reports its generation.
+// genHome is a home store whose opener reports its generation.
 type genHome struct {
 	HomeKVStore
 	rec *declRecorder
@@ -49,7 +49,8 @@ func (h *genHome) RegisterEntityIndexes(entityType string, _ []kvstore.EntityInd
 	return h.rec.register(entityType)
 }
 
-func (h *genHome) HomeGeneration() uint64 { return h.gen }
+// applyGen applies d to h with h's generation, as admitted does.
+func applyGen(d *homeIndexDecls, h *genHome) error { return d.apply(h, h.gen) }
 
 // valueHome is a home store whose dynamic value is not comparable: comparing
 // two interfaces holding it panics.
@@ -74,7 +75,7 @@ func TestHomeIndexDecls_NonComparableStoreDoesNotPanic(t *testing.T) {
 	var d homeIndexDecls
 	d.declare("groups", testDecl)
 	for i := range 3 {
-		if err := d.apply(valueHome{rec: rec, extra: []int{i}}); err != nil {
+		if err := d.apply(valueHome{rec: rec, extra: []int{i}}, 0); err != nil {
 			t.Fatalf("apply %d: %v", i, err)
 		}
 	}
@@ -86,14 +87,14 @@ func TestHomeIndexDecls_NonComparableStoreDoesNotPanic(t *testing.T) {
 	}
 }
 
-// A store that reports its generation is matched on it: the declarations
+// A store whose opener reports its generation is matched on it: the declarations
 // keep no reference to its engine (finding 4), a second operation on the
 // same open home registers nothing again, and a home opened anew takes the
 // declarations again.
 func TestHomeIndexDecls_GenerationReportingHomeIsNotRetained(t *testing.T) {
 	rec := newDeclRecorder()
 	var d homeIndexDecls
-	if err := d.apply(&genHome{rec: rec, gen: 1}); err != nil {
+	if err := applyGen(&d, &genHome{rec: rec, gen: 1}); err != nil {
 		t.Fatalf("apply with no declaration: %v", err)
 	}
 	if d.home != nil || d.gen != 0 {
@@ -102,7 +103,7 @@ func TestHomeIndexDecls_GenerationReportingHomeIsNotRetained(t *testing.T) {
 	d.declare("groups", testDecl)
 	first := &genHome{rec: rec, gen: 7}
 	for range 2 {
-		if err := d.apply(first); err != nil {
+		if err := applyGen(&d, first); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
 	}
@@ -112,7 +113,7 @@ func TestHomeIndexDecls_GenerationReportingHomeIsNotRetained(t *testing.T) {
 	if rec.calls["groups"] != 1 {
 		t.Fatalf("registrations on one open home = %d, want 1", rec.calls["groups"])
 	}
-	if err := d.apply(&genHome{rec: rec, gen: 8}); err != nil {
+	if err := applyGen(&d, &genHome{rec: rec, gen: 8}); err != nil {
 		t.Fatalf("apply on the reopened home: %v", err)
 	}
 	if rec.calls["groups"] != 2 {
@@ -133,7 +134,7 @@ func TestHomeIndexDecls_RefusedDeclarationIsTerminal(t *testing.T) {
 	d.declare("users", testDecl)
 	home := &genHome{rec: rec, gen: 3}
 
-	err := d.apply(home)
+	err := applyGen(&d, home)
 	var refused *HomeIndexRefusedError
 	if !errors.As(err, &refused) || refused.EntityType != "groups" || !errors.Is(err, capErr) {
 		t.Fatalf("first apply = %v, want HomeIndexRefusedError for groups wrapping the cap error", err)
@@ -141,7 +142,7 @@ func TestHomeIndexDecls_RefusedDeclarationIsTerminal(t *testing.T) {
 	if rec.calls["users"] != 1 {
 		t.Fatalf("users registrations = %d, want 1 (the declarations after a refused one still apply)", rec.calls["users"])
 	}
-	if err := d.apply(home); err != nil {
+	if err := applyGen(&d, home); err != nil {
 		t.Fatalf("second apply = %v, want nil: a refused declaration must not block later operations", err)
 	}
 	if rec.calls["groups"] != 1 {
@@ -157,11 +158,11 @@ func TestHomeIndexDecls_UnavailableHomeKeepsDeclaration(t *testing.T) {
 	var d homeIndexDecls
 	d.declare("groups", testDecl)
 	home := &genHome{rec: rec, gen: 4}
-	if err := d.apply(home); !errors.Is(err, seal.ErrSealed) {
+	if err := applyGen(&d, home); !errors.Is(err, seal.ErrSealed) {
 		t.Fatalf("apply on a sealed home = %v, want seal.ErrSealed", err)
 	}
 	delete(rec.refuse, "groups")
-	if err := d.apply(home); err != nil {
+	if err := applyGen(&d, home); err != nil {
 		t.Fatalf("apply after unseal: %v", err)
 	}
 	if rec.calls["groups"] != 2 || len(d.decls) != 1 {
