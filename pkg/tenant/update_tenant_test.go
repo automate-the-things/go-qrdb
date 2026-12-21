@@ -525,6 +525,36 @@ func TestUpdateTenant_BarrierWithAssignmentNoLocalPool(t *testing.T) {
 	}
 }
 
+
+// TestUpdateTenant_BarrierWithAssignmentNoPoolConfigured proves a tenant the
+// catalog already placed, on a node configured with no volume pool whose
+// composer still attaches the catalog and an empty resolver (qrdbd and the
+// SDK node, WithConfiguredVolumePools(0)), is refused with
+// seal.ErrPoolNotConfigured (422), not its pool's
+// *volume.PoolUnavailableError, the record unchanged (#2469 round 8
+// finding 1).
+func TestUpdateTenant_BarrierWithAssignmentNoPoolConfigured(t *testing.T) {
+	ctx := context.Background()
+	allocator, _, _ := sealtest.ShareableVolumeComponents(t)
+	perTenantReg := pebblestore.NewPerTenantRegistry()
+	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+	svc, _ := newPoolTestServiceWith(t, &scriptedPools{roots: map[string]string{}}, allocator,
+		[]seal.Option{seal.WithPerTenantRegistry(perTenantReg), seal.WithConfiguredVolumePools(0)})
+	if _, err := svc.CreateTenant(ctx, "t-placed", "Placed", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := allocator.Reserve(ctx, "t-placed", "default", "t-placed", 0); err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+
+	_, err := svc.UpdateTenant(ctx, "t-placed", TenantPatch{IsolationType: IsolationBarrier})
+	var unavailable *volume.PoolUnavailableError
+	if !errors.Is(err, seal.ErrPoolNotConfigured) || errors.As(err, &unavailable) {
+		t.Fatalf("UpdateTenant(barrier, placed, no pool configured) = %v, want seal.ErrPoolNotConfigured without *volume.PoolUnavailableError", err)
+	}
+	requireIsolation(t, svc, "t-placed", IsolationPrefix)
+}
+
 // TestUpdateTenant_BarrierRefusesRegularFileAtTenantPath proves an
 // isolation change to barrier is refused, the record unchanged, when a
 // regular file sits at the path its registration would open as the

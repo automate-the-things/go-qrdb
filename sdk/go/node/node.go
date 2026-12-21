@@ -4473,6 +4473,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	perTenantReg := pebbleStorage.NewPerTenantRegistry()
 	barrierRegistry.Attach(
 		seal.WithVolumeResolver(openVolumes),
+		seal.WithConfiguredVolumePools(len(cfg.Storage.VolumePools)),
 		seal.WithPerTenantRegistry(perTenantReg),
 	)
 
