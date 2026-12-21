@@ -387,7 +387,11 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 	for _, name := range names {
 		owned[name] = true
 	}
-	for _, name := range s.implicitDatabases() {
+	implicit, err := s.implicitDatabases(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range implicit {
 		// A raft-isolated tenant has no implicit database: every database
 		// is its own placed shard, so the catalog lists them all, and no
 		// shard is placed under the default's empty name or a shared SQL
@@ -411,27 +415,45 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 // that names no database writes, and each database the data-plane views
 // share with every tenant (tenantSharedDatabaseViews: the configured
 // default SQL database a MySQL or PostgreSQL client connects to).
-func (s *TenantTransferStore) implicitDatabases() []string {
+func (s *TenantTransferStore) implicitDatabases(ctx context.Context, tenantID string) ([]string, error) {
 	names := []string{tenant.DefaultDatabase}
 	box := s.views.Load()
 	if box == nil {
-		return names
+		return names, nil
 	}
 	shared, ok := box.views.(tenantSharedDatabaseViews)
 	if !ok {
-		return names
+		return names, nil
 	}
-	for _, name := range shared.SharedDatabaseNames() {
+	sharedNames, err := shared.SharedDatabaseNames(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range sharedNames {
 		if name != "" && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
-	return names
+	return names, nil
 }
 
 // implicitDatabase reports whether name is one of implicitDatabases.
-func (s *TenantTransferStore) implicitDatabase(name string) bool {
-	return slices.Contains(s.implicitDatabases(), name)
+func (s *TenantTransferStore) implicitDatabase(ctx context.Context, tenantID, name string) (bool, error) {
+	names, err := s.implicitDatabases(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(names, name), nil
+}
+
+// unownedImplicit reports whether name is one of tenantID's implicit
+// databases (implicitDatabases) that holds no catalog record of the
+// tenant's, so there is no record to drop.
+func (s *TenantTransferStore) unownedImplicit(ctx context.Context, tenantID, name string) (bool, error) {
+	if _, err := s.dbs.GetOwned(name, tenantID); err == nil {
+		return false, nil
+	}
+	return s.implicitDatabase(ctx, tenantID, name)
 }
 
 // implicitPopulated reports whether tenantID's implicit database name holds
@@ -466,14 +488,20 @@ func (s *TenantTransferStore) implicitPopulated(ctx context.Context, tenantID, n
 // "<tenant>/<db>/" namespace. The server's service registry implements it
 // when the node has a SQL surface.
 type tenantSharedDatabaseViews interface {
-	SharedDatabaseNames() []string
+	SharedDatabaseNames(ctx context.Context, tenantID string) ([]string, error)
 }
 
 // SnapshotTenantDatabase reads one of tenantID's databases whole.
 func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenantID, name string) ([]byte, error) {
 	db, err := s.dbs.GetOwned(name, tenantID)
 	var missing *database.NotFoundError
-	implicit := err != nil && s.implicitDatabase(name) && errors.As(err, &missing)
+	implicit := false
+	if err != nil && errors.As(err, &missing) {
+		var lookupErr error
+		if implicit, lookupErr = s.implicitDatabase(ctx, tenantID, name); lookupErr != nil {
+			return nil, lookupErr
+		}
+	}
 	if err != nil && !implicit {
 		return nil, err
 	}
@@ -953,7 +981,11 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
 	if cfg.ImplicitDefault {
-		if !s.implicitDatabase(name) {
+		implicit, err := s.implicitDatabase(ctx, tenantID, name)
+		if err != nil {
+			return err
+		}
+		if !implicit {
 			return &TenantDatabaseSnapshotError{Reason: "database " + name + " has no catalog record on the source, and this node serves it to no tenant without one"}
 		}
 		info, err := s.tenants.GetTenant(ctx, tenantID)
@@ -1385,7 +1417,11 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 	if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
 		return err
 	}
-	if _, err := s.dbs.GetOwned(name, tenantID); err != nil && s.implicitDatabase(name) {
+	implicit, err := s.unownedImplicit(ctx, tenantID, name)
+	if err != nil {
+		return err
+	}
+	if implicit {
 		// An implicit database has no record to drop: the keys the
 		// interrupted restore wrote into it are deleted.
 		return s.clearImplicit(tctx, tenantID, name)
@@ -1404,7 +1440,11 @@ func (s *TenantTransferStore) ProvisioningImplicitDatabases(ctx context.Context,
 		return nil, nil
 	}
 	var names []string
-	for _, name := range s.implicitDatabases() {
+	implicit, err := s.implicitDatabases(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range implicit {
 		populated, err := s.implicitPopulated(ctx, tenantID, name)
 		if err != nil {
 			return nil, err
@@ -1428,7 +1468,12 @@ func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantI
 		if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
 			errs = append(errs, err)
 		}
-		if _, err := s.dbs.GetOwned(name, tenantID); err != nil && s.implicitDatabase(name) {
+		implicit, err := s.unownedImplicit(ctx, tenantID, name)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if implicit {
 			// An implicit database has no record to drop: the keys an
 			// earlier restore wrote into it are deleted. The tenant is the
 			// import's own, so the database held nothing before it.
