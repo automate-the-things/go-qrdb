@@ -216,19 +216,19 @@ func newAdmitRegistry(t *testing.T, allocator volume.Allocator, resolver VolumeR
 	return r
 }
 
-// TestAdmitBarrierRegistration_GenericPool proves an unplaced tenant is
+// TestAdmitRegistration_GenericPool proves an unplaced tenant is
 // admitted on the first pool the resolver lists, that pool's own error
 // answers when it does not resolve while another does, and a node with no
 // pool open is ErrPoolNotConfigured.
-func TestAdmitBarrierRegistration_GenericPool(t *testing.T) {
+func TestAdmitRegistration_GenericPool(t *testing.T) {
 	resolver := newFakeVolumeResolver()
 	resolver.roots["a"] = t.TempDir()
 	resolver.roots["b"] = t.TempDir()
 	r := newAdmitRegistry(t, newFakeAllocator(), resolver)
 	ctx := context.Background()
 
-	if err := r.AdmitBarrierRegistration(ctx, "acme"); err != nil {
-		t.Fatalf("AdmitBarrierRegistration: %v", err)
+	if err := AdmitRegistration(ctx, r, "acme"); err != nil {
+		t.Fatalf("AdmitRegistration: %v", err)
 	}
 	if got, err := r.registrationDataRoot(ctx, newFakeAllocator(), resolver, "acme"); err != nil || got != resolver.roots["a"]+"/acme" {
 		t.Fatalf("registrationDataRoot = (%q, %v), want (%q, nil)", got, err, resolver.roots["a"]+"/acme")
@@ -236,16 +236,16 @@ func TestAdmitBarrierRegistration_GenericPool(t *testing.T) {
 
 	r.Attach(WithVolumeResolver(&lockedFirstResolver{fakeVolumeResolver: resolver}))
 	var unavailable *volume.PoolUnavailableError
-	if err := r.AdmitBarrierRegistration(ctx, "acme"); !errors.As(err, &unavailable) || unavailable.Pool != "a" {
-		t.Fatalf("AdmitBarrierRegistration(first pool locked) = %v, want *volume.PoolUnavailableError for pool a", err)
+	if err := AdmitRegistration(ctx, r, "acme"); !errors.As(err, &unavailable) || unavailable.Pool != "a" {
+		t.Fatalf("AdmitRegistration(first pool locked) = %v, want *volume.PoolUnavailableError for pool a", err)
 	}
 
 	r.Attach(WithVolumeResolver(newFakeVolumeResolver()))
-	if err := r.AdmitBarrierRegistration(ctx, "acme"); !errors.Is(err, ErrPoolNotConfigured) {
-		t.Fatalf("AdmitBarrierRegistration(no pool open) = %v, want ErrPoolNotConfigured", err)
+	if err := AdmitRegistration(ctx, r, "acme"); !errors.Is(err, ErrPoolNotConfigured) {
+		t.Fatalf("AdmitRegistration(no pool open) = %v, want ErrPoolNotConfigured", err)
 	}
-	if err := r.AdmitBarrierRegistration(ctx, ""); !errors.Is(err, ErrEmptyTenantID) {
-		t.Fatalf("AdmitBarrierRegistration(empty id) = %v, want ErrEmptyTenantID", err)
+	if err := AdmitRegistration(ctx, r, ""); !errors.Is(err, ErrEmptyTenantID) {
+		t.Fatalf("AdmitRegistration(empty id) = %v, want ErrEmptyTenantID", err)
 	}
 }
 
@@ -258,16 +258,16 @@ func (a allLockedResolver) Root(_ context.Context, pool string) (string, error) 
 	return "", &volume.PoolUnavailableError{Pool: pool}
 }
 
-// TestAdmitBarrierRegistration_NoPoolResolvesKeepsCause proves a node none
+// TestAdmitRegistration_NoPoolResolvesKeepsCause proves a node none
 // of whose pools resolves is refused with ErrPoolNotConfigured that keeps
 // each pool's own failure (#2469 round 4 finding 1).
-func TestAdmitBarrierRegistration_NoPoolResolvesKeepsCause(t *testing.T) {
+func TestAdmitRegistration_NoPoolResolvesKeepsCause(t *testing.T) {
 	r := newAdmitRegistry(t, newFakeAllocator(), allLockedResolver{pools: []string{"a", "b"}})
-	err := r.AdmitBarrierRegistration(context.Background(), "acme")
+	err := AdmitRegistration(context.Background(), r, "acme")
 	var unresolved *PoolsUnresolvedError
 	var unavailable *volume.PoolUnavailableError
 	if !errors.Is(err, ErrPoolNotConfigured) || !errors.As(err, &unresolved) || !errors.As(err, &unavailable) {
-		t.Fatalf("AdmitBarrierRegistration(no pool resolves) = %v, want ErrPoolNotConfigured as *PoolsUnresolvedError keeping *volume.PoolUnavailableError", err)
+		t.Fatalf("AdmitRegistration(no pool resolves) = %v, want ErrPoolNotConfigured as *PoolsUnresolvedError keeping *volume.PoolUnavailableError", err)
 	}
 	if len(unresolved.Pools) != 2 || unavailable.Pool != "a" {
 		t.Fatalf("refusal = %+v (first cause pool %q), want pools [a b] and pool a's failure first", unresolved, unavailable.Pool)
@@ -290,11 +290,11 @@ func (p pathLeakingResolver) Root(_ context.Context, pool string) (string, error
 		Err: &fs.PathError{Op: "stat", Path: "/srv/secret-mounts/" + pool, Err: fs.ErrPermission}}
 }
 
-// TestAdmitBarrierRegistration_NoPoolResolvesKeepsPathsOffTheWire proves
+// TestAdmitRegistration_NoPoolResolvesKeepsPathsOffTheWire proves
 // the all-pools-failed refusal names the pools but none of their causes'
 // node-local paths, which stay reachable through Unwrap and reach the
 // server log (#2469 round 6 finding 3).
-func TestAdmitBarrierRegistration_NoPoolResolvesKeepsPathsOffTheWire(t *testing.T) {
+func TestAdmitRegistration_NoPoolResolvesKeepsPathsOffTheWire(t *testing.T) {
 	var logged bytes.Buffer
 	perTenantReg := pebblestore.NewPerTenantRegistry()
 	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
@@ -304,11 +304,11 @@ func TestAdmitBarrierRegistration_NoPoolResolvesKeepsPathsOffTheWire(t *testing.
 	if err != nil {
 		t.Fatalf("NewBarrierRegistry: %v", err)
 	}
-	err = r.AdmitBarrierRegistration(context.Background(), "acme")
+	err = AdmitRegistration(context.Background(), r, "acme")
 	var unresolved *PoolsUnresolvedError
 	var pathErr *fs.PathError
 	if !errors.As(err, &unresolved) || !errors.As(err, &pathErr) {
-		t.Fatalf("AdmitBarrierRegistration(no pool resolves) = %v, want *PoolsUnresolvedError keeping the *fs.PathError cause", err)
+		t.Fatalf("AdmitRegistration(no pool resolves) = %v, want *PoolsUnresolvedError keeping the *fs.PathError cause", err)
 	}
 	msg := err.Error()
 	if strings.Contains(msg, "/srv/secret-mounts") {
@@ -326,10 +326,10 @@ func TestAdmitBarrierRegistration_NoPoolResolvesKeepsPathsOffTheWire(t *testing.
 	}
 }
 
-// TestAdmitBarrierRegistration_NeedsPerTenantRegistry proves a node whose
+// TestAdmitRegistration_NeedsPerTenantRegistry proves a node whose
 // pools resolve but has no per-tenant Pebble registry is refused as
 // RegisterBarrierTenant refuses it (#2469 round 4 finding 5).
-func TestAdmitBarrierRegistration_NeedsPerTenantRegistry(t *testing.T) {
+func TestAdmitRegistration_NeedsPerTenantRegistry(t *testing.T) {
 	resolver := newFakeVolumeResolver()
 	resolver.roots["a"] = t.TempDir()
 	r, err := NewBarrierRegistry(testLogger(), newSystemBarrier(t),
@@ -337,20 +337,20 @@ func TestAdmitBarrierRegistration_NeedsPerTenantRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBarrierRegistry: %v", err)
 	}
-	if err := r.AdmitBarrierRegistration(context.Background(), "acme"); !errors.Is(err, ErrPerTenantRegistryNotConfigured) {
-		t.Fatalf("AdmitBarrierRegistration(no per-tenant registry) = %v, want ErrPerTenantRegistryNotConfigured", err)
+	if err := AdmitRegistration(context.Background(), r, "acme"); !errors.Is(err, ErrPerTenantRegistryNotConfigured) {
+		t.Fatalf("AdmitRegistration(no per-tenant registry) = %v, want ErrPerTenantRegistryNotConfigured", err)
 	}
 	if _, err := r.RegisterBarrierTenant(context.Background(), "acme", true); !errors.Is(err, ErrPerTenantRegistryNotConfigured) {
 		t.Fatalf("RegisterBarrierTenant(no per-tenant registry) = %v, want ErrPerTenantRegistryNotConfigured", err)
 	}
 }
 
-// TestAdmitBarrierRegistration_RefusesNonDirectoryBarrierPath proves
+// TestAdmitRegistration_RefusesNonDirectoryBarrierPath proves
 // admission checks the path registration opens as the tenant's Pebble,
 // {tenant directory}/barrier, and not only the tenant directory: a regular
 // file there is refused before an isolation change commits, while an
 // absent or directory barrier path is admitted (#2469 round 6 finding 2).
-func TestAdmitBarrierRegistration_RefusesNonDirectoryBarrierPath(t *testing.T) {
+func TestAdmitRegistration_RefusesNonDirectoryBarrierPath(t *testing.T) {
 	resolver := newFakeVolumeResolver()
 	resolver.roots["a"] = t.TempDir()
 	r := newAdmitRegistry(t, newFakeAllocator(), resolver)
@@ -359,18 +359,18 @@ func TestAdmitBarrierRegistration_RefusesNonDirectoryBarrierPath(t *testing.T) {
 	if err := os.MkdirAll(tenantDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.AdmitBarrierRegistration(ctx, "acme"); err != nil {
-		t.Fatalf("AdmitBarrierRegistration(no barrier path yet) = %v, want nil", err)
+	if err := AdmitRegistration(ctx, r, "acme"); err != nil {
+		t.Fatalf("AdmitRegistration(no barrier path yet) = %v, want nil", err)
 	}
 
 	barrier := filepath.Join(tenantDir, "barrier")
 	if err := os.WriteFile(barrier, []byte("not a store"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := r.AdmitBarrierRegistration(ctx, "acme")
+	err := AdmitRegistration(ctx, r, "acme")
 	var refused *TenantPathIsSymlinkError
 	if !errors.As(err, &refused) || refused.Path != barrier {
-		t.Fatalf("AdmitBarrierRegistration(regular file at barrier) = %v, want *TenantPathIsSymlinkError for %q", err, barrier)
+		t.Fatalf("AdmitRegistration(regular file at barrier) = %v, want *TenantPathIsSymlinkError for %q", err, barrier)
 	}
 	if strings.Contains(err.Error(), barrier) {
 		t.Errorf("refusal %q names the node-local path", err.Error())
@@ -382,8 +382,8 @@ func TestAdmitBarrierRegistration_RefusesNonDirectoryBarrierPath(t *testing.T) {
 	if err := os.Mkdir(barrier, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.AdmitBarrierRegistration(ctx, "acme"); err != nil {
-		t.Fatalf("AdmitBarrierRegistration(barrier directory) = %v, want nil", err)
+	if err := AdmitRegistration(ctx, r, "acme"); err != nil {
+		t.Fatalf("AdmitRegistration(barrier directory) = %v, want nil", err)
 	}
 }
 
@@ -402,11 +402,11 @@ func (c *rootCountingResolver) Root(ctx context.Context, pool string) (string, e
 	return c.VolumeResolver.Root(ctx, pool)
 }
 
-// TestAdmitBarrierRegistration_ProbesOnlyTheSelectedPool proves admission
+// TestAdmitRegistration_ProbesOnlyTheSelectedPool proves admission
 // on a healthy placement resolves only the pool it opens, a placed tenant's
 // Assignment pool or an unplaced one's generic pool, and probes no other
 // pool on the node (#2469 round 5 P2).
-func TestAdmitBarrierRegistration_ProbesOnlyTheSelectedPool(t *testing.T) {
+func TestAdmitRegistration_ProbesOnlyTheSelectedPool(t *testing.T) {
 	ctx := context.Background()
 	inner := newFakeVolumeResolver()
 	for _, name := range []string{"a", "b", "c"} {
@@ -419,23 +419,23 @@ func TestAdmitBarrierRegistration_ProbesOnlyTheSelectedPool(t *testing.T) {
 	for _, tc := range []struct{ tenant, pool string }{{"placed", "b"}, {"fresh", "a"}} {
 		resolver := &rootCountingResolver{VolumeResolver: inner, calls: map[string]int{}}
 		r := newAdmitRegistry(t, allocator, resolver)
-		if err := r.AdmitBarrierRegistration(ctx, tc.tenant); err != nil {
-			t.Fatalf("AdmitBarrierRegistration(%s) = %v, want nil", tc.tenant, err)
+		if err := AdmitRegistration(ctx, r, tc.tenant); err != nil {
+			t.Fatalf("AdmitRegistration(%s) = %v, want nil", tc.tenant, err)
 		}
 		for pool, n := range resolver.calls {
 			if pool != tc.pool {
-				t.Errorf("AdmitBarrierRegistration(%s) resolved pool %q %d time(s), want only %q resolved", tc.tenant, pool, n, tc.pool)
+				t.Errorf("AdmitRegistration(%s) resolved pool %q %d time(s), want only %q resolved", tc.tenant, pool, n, tc.pool)
 			}
 		}
 	}
 }
 
-// TestAdmitBarrierRegistration_RefusesRegularFileAtTenantPath proves
+// TestAdmitRegistration_RefusesRegularFileAtTenantPath proves
 // admission refuses, with *TenantPathIsSymlinkError, a regular file at the
 // path registration would open as the tenant's directory, for a tenant with
 // no placement and a placed one, and admits an existing directory there
 // (#2469 round 5 finding 4).
-func TestAdmitBarrierRegistration_RefusesRegularFileAtTenantPath(t *testing.T) {
+func TestAdmitRegistration_RefusesRegularFileAtTenantPath(t *testing.T) {
 	ctx := context.Background()
 	resolver := newFakeVolumeResolver()
 	resolver.roots["a"] = t.TempDir()
@@ -450,8 +450,8 @@ func TestAdmitBarrierRegistration_RefusesRegularFileAtTenantPath(t *testing.T) {
 			t.Fatalf("WriteFile: %v", err)
 		}
 		var notDir *TenantPathIsSymlinkError
-		if err := r.AdmitBarrierRegistration(ctx, tenant); !errors.As(err, &notDir) || notDir.TenantID != tenant {
-			t.Errorf("AdmitBarrierRegistration(%s, regular file) = %v, want *TenantPathIsSymlinkError", tenant, err)
+		if err := AdmitRegistration(ctx, r, tenant); !errors.As(err, &notDir) || notDir.TenantID != tenant {
+			t.Errorf("AdmitRegistration(%s, regular file) = %v, want *TenantPathIsSymlinkError", tenant, err)
 		}
 		if err := os.Remove(path); err != nil {
 			t.Fatalf("Remove: %v", err)
@@ -459,8 +459,8 @@ func TestAdmitBarrierRegistration_RefusesRegularFileAtTenantPath(t *testing.T) {
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatalf("Mkdir: %v", err)
 		}
-		if err := r.AdmitBarrierRegistration(ctx, tenant); err != nil {
-			t.Errorf("AdmitBarrierRegistration(%s, existing directory) = %v, want nil", tenant, err)
+		if err := AdmitRegistration(ctx, r, tenant); err != nil {
+			t.Errorf("AdmitRegistration(%s, existing directory) = %v, want nil", tenant, err)
 		}
 	}
 }
@@ -516,21 +516,21 @@ func TestBarrierRegistry_PlacementDataRoot_EmptyPoolNeverAnotherTenant(t *testin
 	if got, err := r.registrationDataRoot(ctx, allocator, resolver, "beta"); err != nil || got != resolver.roots["fast"]+"/beta" {
 		t.Fatalf("registrationDataRoot(beta) = (%q, %v), want beta's own directory", got, err)
 	}
-	if err := r.AdmitBarrierRegistration(ctx, "beta"); err != nil {
-		t.Fatalf("AdmitBarrierRegistration(beta) = %v, want nil", err)
+	if err := AdmitRegistration(ctx, r, "beta"); err != nil {
+		t.Fatalf("AdmitRegistration(beta) = %v, want nil", err)
 	}
 	if got, err := r.PlacementDataRoot(ctx, "alpha", "fast", "alpha"); err != nil || got != alphaDir {
 		t.Fatalf("PlacementDataRoot(alpha, its pool) = (%q, %v), want (%q, nil)", got, err, alphaDir)
 	}
 }
 
-// TestAdmitBarrierRegistration_AllocatorBehindItsInterface proves an
+// TestAdmitRegistration_AllocatorBehindItsInterface proves an
 // allocator reached only through volume.Allocator, which registration can
 // reserve through, is admitted too, though the wrapper hides its
 // CheckReserve: the read-only check is optional (reserveChecker), so an
 // embedder's allocator needs no new method (#2469 round 4 finding 2, round 5
 // finding 1).
-func TestAdmitBarrierRegistration_AllocatorBehindItsInterface(t *testing.T) {
+func TestAdmitRegistration_AllocatorBehindItsInterface(t *testing.T) {
 	ctx := context.Background()
 	system := newPoolSystemBarrier(t)
 	if err := system.Initialize(ctx, MustCredentials(ctx, []byte("pool-test-pass"))); err != nil {
@@ -546,8 +546,8 @@ func TestAdmitBarrierRegistration_AllocatorBehindItsInterface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBarrierRegistry: %v", err)
 	}
-	if err := r.AdmitBarrierRegistration(ctx, "acme"); err != nil {
-		t.Fatalf("AdmitBarrierRegistration through a volume.Allocator wrapper = %v, want nil", err)
+	if err := AdmitRegistration(ctx, r, "acme"); err != nil {
+		t.Fatalf("AdmitRegistration through a volume.Allocator wrapper = %v, want nil", err)
 	}
 	if _, err := r.RegisterBarrierTenant(ctx, "acme", true); err != nil {
 		t.Fatalf("RegisterBarrierTenant through the same wrapper = %v, want nil", err)
@@ -592,7 +592,7 @@ func TestRegisterBarrierTenant_RetryWithAssignmentNoLocalPool(t *testing.T) {
 				t.Fatalf("NewBarrierRegistry: %v", err)
 			}
 			for name, call := range map[string]func() error{
-				"AdmitBarrierRegistration": func() error { return reg.AdmitBarrierRegistration(ctx, "retry") },
+				"AdmitRegistration": func() error { return AdmitRegistration(ctx, reg, "retry") },
 				"RegisterBarrierTenant": func() error {
 					_, err := reg.RegisterBarrierTenant(ctx, "retry", true)
 					return err

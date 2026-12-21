@@ -1484,7 +1484,7 @@ func (s *TenantService) barrierPlacementPool(ctx context.Context, id string) (st
 
 // requireBarrierPool refuses an isolation change of tenant id to barrier
 // unless this node could register the tenant's barrier, judged writing
-// nothing by seal.BarrierRegistry.AdmitBarrierRegistration: a node with no
+// nothing by seal.AdmitRegistration: a node with no
 // registry, no local pool, or none of whose pools resolves answers
 // seal.ErrPoolNotConfigured (the last as *seal.PoolsUnresolvedError, which
 // keeps each pool's own failure), a node with no per-tenant Pebble registry
@@ -1494,7 +1494,7 @@ func (s *TenantService) requireBarrierPool(ctx context.Context, id string) error
 	if s.registry == nil {
 		return seal.ErrPoolNotConfigured
 	}
-	if err := s.registry.AdmitBarrierRegistration(ctx, id); err != nil {
+	if err := seal.AdmitRegistration(ctx, s.registry, id); err != nil {
 		return fmt.Errorf("tenant: barrier pool for %s: %w", id, err)
 	}
 	return nil

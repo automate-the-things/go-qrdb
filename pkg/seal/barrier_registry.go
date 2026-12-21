@@ -487,7 +487,7 @@ func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool,
 	return placementRoot(ctx, resolver, tenantID, pool, path)
 }
 
-// AdmitBarrierRegistration reports, writing nothing, whether
+// AdmitRegistration reports, writing nothing, whether r's
 // RegisterBarrierTenant could register tenantID's barrier on this node now,
 // answering the error it would fail with, so a caller refuses a change that
 // registration would refuse before recording it (pkg/tenant.UpdateTenant,
@@ -516,7 +516,10 @@ func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool,
 // lacks. A tenant path that exists and is not a directory (a regular file)
 // is refused with *TenantPathIsSymlinkError, as a symlink there is. It does not judge the seal: a sealed node refuses the registration
 // itself, and the refusal is retryable.
-func (r *BarrierRegistry) AdmitBarrierRegistration(ctx context.Context, tenantID string) error {
+//
+// It is a function, not a BarrierRegistry method, so that sdk/go's alias of
+// BarrierRegistry gains no exported name.
+func AdmitRegistration(ctx context.Context, r *BarrierRegistry, tenantID string) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
@@ -791,7 +794,7 @@ func (r *BarrierRegistry) PoolBasePaths(ctx context.Context) ([]string, error) {
 	}
 	// A pool that was open a moment ago and failed since is reported by
 	// health, not here; skip it rather than failing every other pool's guard
-	// along with it. AdmitBarrierRegistration keeps the failures instead.
+	// along with it. AdmitRegistration keeps the failures instead.
 	out, _, err := poolRoots(ctx, resolver)
 	if err != nil && r.logger != nil {
 		r.logger.Warn("registry: pool base path unavailable", slog.Any("error", err))
@@ -1501,7 +1504,7 @@ func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID st
 	}
 	// A registry with no volume pool wired refuses a barrier with
 	// ErrPoolNotConfigured whatever else it lacks, reserving nothing, as
-	// AdmitBarrierRegistration judges an isolation change: through
+	// AdmitRegistration judges an isolation change: through
 	// CreateTenant a 422, not the per-tenant registry's 500 (go-qrdb#2108).
 	if !r.HasVolumePool() {
 		return nil, ErrPoolNotConfigured

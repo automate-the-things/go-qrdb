@@ -657,7 +657,7 @@ func (e *PoolsUnresolvedError) Unwrap() []error {
 // symlink planted there could redirect create/open/reattach/delete outside
 // the pool entirely, or onto a sibling tenant's directory (so deleting
 // tenant A, for instance, actually deletes tenant B). Admission of a barrier
-// registration (BarrierRegistry.AdmitBarrierRegistration) refuses with it,
+// registration (AdmitRegistration) refuses with it,
 // too, a path that exists and is not a directory (a regular file, say),
 // which registration could never open as the tenant's directory. Error() never
 // includes the resolved path -- only the tenant id -- so a wire response
