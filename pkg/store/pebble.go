@@ -922,8 +922,10 @@ func (s *PebbleStateMachine) settleAbandonedBuilds() error {
 // A build is recorded under s.mu for writing in the same critical section
 // that leaves its chunks unpublished, so while the read lock is held with
 // none recorded, storage holds no entry of an unpublished index: a hash,
-// a snapshot or a state digest taken under it never includes one. On an
-// error it holds no lock.
+// a snapshot or a state digest taken under it never includes one. On a
+// closed store it returns holding the read lock with the builds still
+// recorded; the caller's closed check refuses it. On an error it holds no
+// lock.
 func (s *PebbleStateMachine) rlockSettled() error {
 	for {
 		if err := s.settleAbandonedBuilds(); err != nil {
@@ -933,7 +935,11 @@ func (s *PebbleStateMachine) rlockSettled() error {
 			settledHook()
 		}
 		s.mu.RLock()
-		if len(s.abandonedBuilds) == 0 {
+		// A closed store keeps its abandoned builds recorded for the
+		// recovery on reopen, and settleAbandonedBuilds clears nothing on
+		// it: the caller, holding the read lock, refuses the closed store
+		// (NotOpenError) rather than this loop retrying for ever.
+		if len(s.abandonedBuilds) == 0 || s.db == nil {
 			return nil
 		}
 		s.mu.RUnlock()
