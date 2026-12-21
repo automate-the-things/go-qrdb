@@ -870,6 +870,10 @@ var backupRules = []rule{
 	as(&service.BackupFullRestoreOnlineError{}, FailedPrecondition),
 	as(&service.BackupNotWholeNodeError{}, FailedPrecondition),
 	as(&service.BackupUnitNotFoundError{}, NotFound),
+	// A standalone backup or restore whose selection covers a database on
+	// a dedicated local store: no unit carries it, so the request must
+	// leave it out (it arrives wrapped in *BackupCreateError).
+	as(&service.BackupDedicatedStoreError{}, FailedPrecondition),
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),
