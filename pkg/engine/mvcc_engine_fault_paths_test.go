@@ -84,6 +84,10 @@ func mvccWriteCases(t *testing.T) []mvccWriteCase {
 		{name: "base delete", deletes: true, entry: func(idx uint64, _ string) sm.Entry { return kvDeleteEntry(idx, "user:2") }},
 		{name: "transaction delete", deletes: true, entry: txn(protocol.OpMVCCDelete, "user:2")},
 		{name: "batch delete", deletes: true, entry: batch(protocol.OpMVCCDelete, "user:2")},
+		{name: "transaction ranged delete", deletes: true, entry: func(idx uint64, _ string) sm.Entry {
+			ops := [][]byte{extOp(t, protocol.OpMVCCDelete, "user:2", "", "user:3", 0)}
+			return sm.Entry{Index: idx, Cmd: mustEncode(protocol.EncodeTransactionFlags(nil, ops, nil, protocol.CmdFlagTxnExtended))}
+		}},
 	}
 }
 
