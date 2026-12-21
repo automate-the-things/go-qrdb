@@ -15,9 +15,10 @@
 // Package pinfile reads a secret (a PIN) from a file only when the file is
 // private to its caller: a regular file, never opened through a final
 // symlink, owned by the caller and granting nobody else access (unix: mode
-// 0600 or stricter and the effective uid's; Windows: the DACL check). The
-// qrdb CLI and qrdbd's offline bootstrap read their PIN files through it,
-// so both refuse the same files.
+// 0600 or stricter and the effective uid's; Windows: the DACL check).
+// qrdbd's offline bootstrap reads its --restore-*-pin-file flags through it.
+// The qrdb CLI imports only sdk/go, so cmd/qrdb keeps its own copy of the
+// same check (readPINFile); the two refuse the same files.
 package pinfile
 
 import (

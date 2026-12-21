@@ -45,7 +45,6 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/util/pinfile"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -285,16 +284,44 @@ func readPINLineUntil(ctx context.Context, r io.Reader, p *pinInput) (transport.
 	return transport.Secret(buf[:n:n]), nil
 }
 
-// readPINFile reads the PIN file p.file through pinfile.Read, which
-// refuses anything but a regular file private to the caller (unix: owned
-// by the euid, mode&0o077 == 0; Windows: the DACL check), opened without
-// following a symlink, and strips one trailing newline.
+// readPINFile reads the PIN file p.file. It refuses anything but a
+// regular file owned by the caller with mode&0o077 == 0, opened
+// without following a symlink, and strips one trailing newline.
 func readPINFile(p *pinInput) (transport.Secret, error) {
-	pin, err := pinfile.Read(p.file, maxPINBytes)
-	if err != nil {
-		return nil, &PINInputError{Which: p.label, Source: p.file, Reason: err.Error()}
+	fail := func(reason string) error {
+		return &PINInputError{Which: p.label, Source: p.file, Reason: reason}
 	}
-	return transport.Secret(pin), nil
+	f, err := openPINFile(p.file)
+	if err != nil {
+		return nil, fail(err.Error())
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fail(err.Error())
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fail("not a regular file")
+	}
+	if err := checkPINFileAccess(f, fi); err != nil {
+		return nil, fail(err.Error())
+	}
+	// Room for the PIN, "\r\n" and one byte to detect an oversize file.
+	buf := make([]byte, maxPINBytes+3)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		clear(buf)
+		return nil, fail(err.Error())
+	}
+	if line, ok := bytes.CutSuffix(buf[:n], []byte{'\n'}); ok {
+		n = len(bytes.TrimSuffix(line, []byte{'\r'}))
+	}
+	if n > maxPINBytes {
+		clear(buf)
+		return nil, fail(fmt.Sprintf("longer than %d bytes", maxPINBytes))
+	}
+	clear(buf[n:])
+	return transport.Secret(buf[:n:n]), nil
 }
 
 // readPINPair reads the SO PIN and user PIN of a barrier strategy

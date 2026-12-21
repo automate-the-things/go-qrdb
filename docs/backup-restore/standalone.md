@@ -179,7 +179,8 @@ qrdbd start --mode standalone --data-dir <empty dir> \
 | `--restore-so-pin-file` | the SO PIN |
 | `--restore-user-pin-file` | the user PIN |
 
-A PIN file is read as `qrdb` reads its `--so-pin-file` (`pkg/util/pinfile`):
+A PIN file is read through `pkg/util/pinfile`, the check `qrdb` also applies to
+its `--so-pin-file`:
 a regular file, not a symlink, owned by the user `qrdbd` runs as and private
 to it (mode 0600 or stricter on unix; an owner-only DACL on Windows), holding
 a non-empty PIN of at most 1024 bytes; one trailing newline is dropped.
