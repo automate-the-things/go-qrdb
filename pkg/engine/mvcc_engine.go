@@ -4288,7 +4288,7 @@ func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, field
 	// the release that introduced KeyOrderRecord does not refuse it
 	// (go-qrdb#2752); only its backfill skips the duplicate.
 	strict := revisedStrictBackfill(opts, valueType)
-	if !strict || !opts.Unique || !(opts.KeyOrderUnique || opts.UniqueStrict) {
+	if !strict || !opts.Unique || (!opts.KeyOrderUnique && !opts.UniqueStrict) {
 		return sm.Result{}, false, nil
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
