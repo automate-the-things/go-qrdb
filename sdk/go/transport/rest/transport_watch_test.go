@@ -172,3 +172,89 @@ func TestTransport_Watch_MidStreamCancelPropagated(t *testing.T) {
 		t.Fatalf("resp.Err() = %T (%v), want *transport.WatchCompactedError", resp.Err(), resp.Err())
 	}
 }
+
+// TestTransport_Watch_StreamOutlivesClientTimeout holds a watch stream open
+// past the client's Timeout. The client's Timeout must not end the stream:
+// only the caller's context does, and then the channel closes with no
+// Canceled response. Before the fix, the Timeout cut the stream off as a read
+// error. A replay whose caller deadline equalled that Timeout (the CLI's
+// --timeout) then sometimes ended with "watch canceled: watch stream read"
+// after its last event.
+func TestTransport_Watch_StreamOutlivesClientTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`data: {"watch_id":1,"events":[{"type":"PUT","kv":{"key":"bXlrZXk=","value":"djE="}}],"revision":2}` + "\n"))
+		flusher.Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	rt := newWiredTransport(srv)
+	rt.client.Timeout = 100 * time.Millisecond
+	defer func() { _ = rt.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch, err := rt.Watch(ctx, "mykey", transport.WatchOptions{StartRevision: 1})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+
+	resp, ok := <-ch
+	if !ok || resp.Canceled || len(resp.Events) != 1 {
+		t.Fatalf("first response = %+v (ok=%v), want one event", resp, ok)
+	}
+
+	select {
+	case resp, ok := <-ch:
+		t.Fatalf("stream ended at the client Timeout: %+v (ok=%v), want it open until the caller cancels", resp, ok)
+	case <-time.After(5 * rt.client.Timeout):
+	}
+
+	cancel()
+	select {
+	case resp, ok := <-ch:
+		if ok {
+			t.Fatalf("after the caller canceled: got %+v, want the channel closed with no response", resp)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("channel not closed after the caller canceled")
+	}
+}
+
+// TestTransport_Watch_HeaderWaitBoundedByClientTimeout shows that the client's
+// Timeout still bounds the wait for a watch's response headers. A server that
+// never answers fails the watch with a *WatchHeaderTimeoutError, even though
+// the caller's context has no deadline.
+func TestTransport_Watch_HeaderWaitBoundedByClientTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	rt := newWiredTransport(srv)
+	rt.client.Timeout = 100 * time.Millisecond
+	defer func() { _ = rt.Close() }()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := rt.Watch(context.Background(), "mykey", transport.WatchOptions{})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		var hte *WatchHeaderTimeoutError
+		if !errors.As(err, &hte) {
+			t.Fatalf("Watch error = %T (%v), want *WatchHeaderTimeoutError", err, err)
+		}
+		if hte.After != rt.client.Timeout {
+			t.Fatalf("WatchHeaderTimeoutError.After = %v, want %v", hte.After, rt.client.Timeout)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Watch still waiting for headers well past the client Timeout")
+	}
+}
