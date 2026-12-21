@@ -68,7 +68,6 @@ func (s *memorySnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iter
 	return newIterator(snapshot, opts)
 }
 
-
 // IteratesBounded implements storage.BoundedReader: its iterators step
 // through the key space lazily.
 func (s *memorySnapshot) IteratesBounded() bool { return true }
