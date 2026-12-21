@@ -136,7 +136,7 @@ func TestRecoverInterruptedMigration_ReplacementAfterOwnerCheckSurvives(t *testi
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
 	dir := filepath.Join(t.TempDir(), "pebble")
-	if err := claimStaging(dir, identityTestID); err != nil {
+	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	writeIdentityFile(t, filepath.Join(stagingRoot(dir, identityTestID), stagingStoreName, "live"), "our copy")

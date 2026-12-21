@@ -134,7 +134,7 @@ func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
 	}
-	if err := claimStaging(dirA, identityTestID); err != nil {
+	if _, err := claimStaging(dirA, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	writeIdentityFile(t, filepath.Join(stagingRoot(dirA, identityTestID), stagingStoreName, "partial"), "a")

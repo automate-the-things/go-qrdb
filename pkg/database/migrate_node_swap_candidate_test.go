@@ -48,7 +48,7 @@ func TestRecoverInterruptedMigration_SwapRecordRefusesOtherLive(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
 	dir := filepath.Join(t.TempDir(), "pebble")
-	if err := claimStaging(dir, identityTestID); err != nil {
+	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	writeIdentityFile(t, filepath.Join(dir, "live"), "replacement")
@@ -103,7 +103,7 @@ func TestRecoverInterruptedMigration_ReplacementAfterSwapCheckNotInstalled(t *te
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
 	dir := filepath.Join(t.TempDir(), "pebble")
-	if err := claimStaging(dir, identityTestID); err != nil {
+	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	root := stagingRoot(dir, identityTestID)
