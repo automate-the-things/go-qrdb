@@ -5534,6 +5534,61 @@ func TestTenantTransferStore_SharedSQLDefaultDatabaseRoundTrip(t *testing.T) {
 	}
 }
 
+// registeredDefaultViews are fake data-plane views that, as the server's
+// registry does with a registered default database named "default", serve
+// that name to every tenant without a catalog record, in a namespace apart
+// from the one an empty database name writes (tenant.DefaultDatabase).
+type registeredDefaultViews struct {
+	*fakeDatabaseViews
+}
+
+func (registeredDefaultViews) SharedDatabaseNames(context.Context, string) ([]string, error) {
+	return []string{"default"}, nil
+}
+
+// TestTenantTransferStore_RegisteredDefaultRoundTrip: a tenant holding
+// distinct values under the registered default's namespace and under the
+// empty name's exports both, and the import restores each to its own
+// namespace.
+func TestTenantTransferStore_RegisteredDefaultRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	srcViews := registeredDefaultViews{newFakeDatabaseViews()}
+	named := map[string]string{"k": "named-default"}
+	empty := map[string]string{"k": "empty-name"}
+	orders := map[string]string{"o/1": "widget"}
+	putThroughView(t, srcViews.fakeDatabaseViews, "acme", "default", named)
+	putThroughView(t, srcViews.fakeDatabaseViews, "acme", tenant.DefaultDatabase, empty)
+	putThroughView(t, srcViews.fakeDatabaseViews, "acme", "orders", orders)
+	exported, err := exportAcmeViews(t, srcViews, "orders")
+	if err != nil {
+		t.Fatalf("ExportTenantBundle: %v", err)
+	}
+	for _, want := range []string{"orders", "default", tenant.DefaultDatabase} {
+		if !slices.Contains(exported.Databases, want) {
+			t.Fatalf("exported databases = %v, want %q among them", exported.Databases, want)
+		}
+	}
+
+	dstViews := registeredDefaultViews{newFakeDatabaseViews()}
+	dstMgr := newTransferManager(t)
+	dstTenants := undoingTransferTenants{newFakeTransferTenants()}
+	importer := newTenantExportService(t)
+	provisioned := &recordingProvisioner{mgr: dstMgr}
+	dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants),
+		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
+	dstStore.SetDatabaseViews(dstViews)
+	SetTenantTransferStore(importer, dstStore, dstStore)
+	if _, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationPrefix, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}}); err != nil {
+		t.Fatalf("ImportTenantBundle: %v", err)
+	}
+	if got := readThroughView(t, dstViews.fakeDatabaseViews, "acme", "default"); !equalStringMaps(got, named) {
+		t.Fatalf("registered default = %v, want %v", got, named)
+	}
+	if got := readThroughView(t, dstViews.fakeDatabaseViews, "acme", tenant.DefaultDatabase); !equalStringMaps(got, empty) {
+		t.Fatalf("empty-name default = %v, want %v", got, empty)
+	}
+}
+
 // raftSharedSQLViews are sharedSQLViews whose raft tenants, as the
 // server's raft resolver does, have no shard for a shared SQL name they
 // never created: resolving one fails.
