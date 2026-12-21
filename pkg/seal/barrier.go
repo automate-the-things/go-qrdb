@@ -176,6 +176,10 @@ type StorageBarrier struct {
 	// prevents the wipe: see notifySealing.
 	sealingMu        sync.Mutex
 	sealingObservers []func(context.Context) error
+	// sealBegun is set, under sealingMu, when a seal takes its observers, and
+	// cleared once the barrier is sealed: OnSealingUnlessBegun refuses an
+	// observer that seal would no longer call.
+	sealBegun bool
 
 	// state: 0 = sealed, 1 = unsealed
 	state atomic.Int32
@@ -862,6 +866,9 @@ func (b *StorageBarrier) Seal() error {
 	_ = b.barrier.Seal()
 
 	b.state.Store(stateSealed)
+	b.sealingMu.Lock()
+	b.sealBegun = false
+	b.sealingMu.Unlock()
 
 	// Shares held toward a quorum round do not outlive the unsealed session.
 	b.destroyRounds()
@@ -1789,6 +1796,22 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error) {
 	b.sealingMu.Unlock()
 }
 
+// OnSealingUnlessBegun registers fn as OnSealing does and reports true,
+// unless a seal of b has already taken its observers and not yet sealed
+// the barrier: that seal would not call fn, so fn is not registered and
+// it reports false. A caller that opens something over b once fn is
+// registered thus either has fn called by every seal that has not yet
+// sealed b, or learns the seal has begun and opens nothing.
+func (b *StorageBarrier) OnSealingUnlessBegun(fn func(context.Context) error) bool {
+	b.sealingMu.Lock()
+	defer b.sealingMu.Unlock()
+	if b.sealBegun {
+		return false
+	}
+	b.sealingObservers = append(b.sealingObservers, fn)
+	return true
+}
+
 // notifySealing runs the OnSealing observers and joins their errors. Each
 // failing observer is also audited individually so the record names which
 // one failed, since errors.Join's combined message does not preserve that
@@ -1796,6 +1819,7 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error) {
 func (b *StorageBarrier) notifySealing(ctx context.Context) error {
 	b.sealingMu.Lock()
 	observers := slices.Clone(b.sealingObservers)
+	b.sealBegun = true
 	b.sealingMu.Unlock()
 
 	var joined error
