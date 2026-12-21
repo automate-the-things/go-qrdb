@@ -2946,19 +2946,19 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			redefined = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
-			// The check of a text create reads the view its backfill below
-			// reads (createSource): the apply batch for a key-order create,
-			// or for a create of a name an earlier entry of the same Update
-			// bound to the batch, so a duplicate an earlier entry of the same
-			// Update staged refuses the rescope, and one it deleted no longer
-			// does, as on a member that applied that entry in its own Update.
-			// A numeric create's check, and that of a text create without
-			// the flag, reads committed storage, as on the merge base.
+			// The check reads the apply batch for a key-order create of the
+			// revised form, or for a text create of a name an earlier entry
+			// of the same Update bound to the batch for its reads
+			// (reboundView), so a duplicate an earlier entry of the same
+			// Update staged refuses the rescope as it does on a member that
+			// applied that entry in its own Update. Any other create's check,
+			// a key-order create without KeyOrderRecord included, reads
+			// committed storage, as on the merge base (docs/SPEC.md: a
+			// command form applies the rules it applied before), whatever
+			// its backfill reads.
 			var view pebble.Reader = s.db
-			if reboundView {
+			if reboundView || (revised && pebbleOrderedCreate(batch, opts)) {
 				view = batch
-			} else if valueType != index.IndexValueTypeNumeric {
-				view = s.createSource(batch, opts)
 			}
 			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
 			if err != nil {
@@ -3032,7 +3032,13 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			_ = idx.Close()
 			return sm.Result{}, nil, &indexBindError{Name: name}
 		}
-		s.bindIndex(name, early)
+		// Only a create the merge base bound (ordered, rebound or early)
+		// binds the name for a later create's reads; a replacement, or a
+		// create after a drop, stages its writes in the batch but binds the
+		// name for writes alone (boundIndex.early), so a later text create of
+		// the name reads what it read on the merge base, whichever entries
+		// Raft grouped into this Update.
+		s.bindIndex(name, early || !(ordered || rebound))
 		view := admittedIndex(bound, adm, batch)
 		if err := view.Clear(); err != nil {
 			_ = idx.Close()
@@ -3359,10 +3365,11 @@ func pebbleOrderedCreate(batch *pebble.Batch, opts protocol.IndexCreateOptions) 
 // its batch (updateIndexes), so the record changes only what a later create
 // of the name reads (pebbleHandleIndexCreate).
 type boundIndex struct {
-	// early marks a binding made only so the index writes ahead of a
-	// revised rebuild later in the Update are staged in the apply batch
-	// (bindRevisedRebuilds); a create over it reads what it reads over an
-	// index no earlier entry bound.
+	// early marks a binding made only so the index writes are staged in
+	// the apply batch: ahead of a revised rebuild later in the Update
+	// (bindRevisedRebuilds), or by a replacement or a create after a drop
+	// the merge base did not bind; a create over it reads what it reads
+	// over an index no earlier entry bound.
 	early bool
 }
 
