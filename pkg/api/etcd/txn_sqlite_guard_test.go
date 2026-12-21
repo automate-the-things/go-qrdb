@@ -115,14 +115,10 @@ func TestDeleteRange_RangeSparesSQLiteKeys(t *testing.T) {
 		}
 	}
 
-	// A range over the SQLite key space alone leaves every key a database
-	// owns in place: it deletes none of them.
-	resp, err = s.kv.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: []byte("sqlite/"), RangeEnd: []byte("sqlite0")})
-	if err != nil {
-		t.Fatalf("DeleteRange of the SQLite key space: %v", err)
-	}
-	if resp.Deleted != 0 {
-		t.Fatalf("DeleteRange of the SQLite key space deleted %d keys, want 0", resp.Deleted)
+	_, err = s.kv.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: []byte("sqlite/"), RangeEnd: []byte("sqlite0")})
+	want := (&service.SQLiteKeyError{Key: "sqlite/"}).Error()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("DeleteRange of the SQLite key space = %v, want the key guard's refusal %q", err, want)
 	}
 	if got := s.get(t, string(page)); len(got.Kvs) != 1 {
 		t.Fatalf("SQLite page deleted by a refused range: %v", got.Kvs)

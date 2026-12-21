@@ -281,8 +281,8 @@ func TestRangeBounds_ZeroNamespaceReservedFloorsAtClientKeys(t *testing.T) {
 
 // TestRangeBounds_DeleteRangeSpanningSQLiteSpace: a DeleteRange whose range
 // spans the SQLite key space, in each form, deletes in one entry the keys of
-// the range outside that space and no SQLite key; a range wholly inside it
-// deletes nothing.
+// the range outside that space and no SQLite key; a range wholly inside it is
+// refused and deletes nothing.
 func TestRangeBounds_DeleteRangeSpanningSQLiteSpace(t *testing.T) {
 	ctx := context.Background()
 	page, err := sqlitevfs.PageKey("app", 1)
@@ -331,11 +331,10 @@ func TestRangeBounds_DeleteRangeSpanningSQLiteSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteRange from sqlite/ to the end: %v", err)
 	}
-	// A range wholly inside the SQLite space leaves every key a database
-	// owns in place (service.Op.ExcludeSQLite): it deletes none of them.
-	inside, err := s.kv.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: []byte("sqlite/app"), RangeEnd: []byte("sqlite/apq")})
-	if err != nil || inside.Deleted != 0 {
-		t.Fatalf("DeleteRange wholly inside the SQLite space = deleted %v, %v; want 0, nil", inside.GetDeleted(), err)
+	_, err = s.kv.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: []byte("sqlite/app"), RangeEnd: []byte("sqlite/apq")})
+	want := (&service.SQLiteKeyError{Key: "sqlite/app"}).Error()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("DeleteRange wholly inside the SQLite space = %v, want %q", err, want)
 	}
 	if got := s.get(t, string(page)); len(got.Kvs) != 1 {
 		t.Fatalf("SQLite page deleted: %v", got.Kvs)

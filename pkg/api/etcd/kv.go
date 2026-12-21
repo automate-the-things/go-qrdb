@@ -745,6 +745,27 @@ func refuseSQLiteTxnWrite(op string, key []byte) error {
 	return nil
 }
 
+// refuseSQLiteTxnRangeInside refuses, as InvalidArgument with the
+// *service.SQLiteKeyError the key guard returns, a ranged delete of
+// [start, end) wholly inside the SQLite key space [sqlite/, sqlite0): such a
+// range has no part outside that space to delete (SPEC etcd-range-bounds). A
+// range that spans the space deletes the keys outside it and leaves every
+// SQLite key in place (service.Op.ExcludeSQLite).
+func refuseSQLiteTxnRangeInside(start, end []byte) error {
+	if bytes.Compare(start, sqliteKeysStart) >= 0 && bytes.Compare(end, sqliteKeysEnd) <= 0 {
+		return status.Errorf(codes.InvalidArgument, "txn delete: %v", &service.SQLiteKeyError{Key: string(start)})
+	}
+	return nil
+}
+
+// sqliteKeysStart and sqliteKeysEnd bound the SQLite key space
+// [sqlite/, sqlite0): every key of the sqlitevfs layout (meta, pages, stage
+// keys) sorts inside it.
+var (
+	sqliteKeysStart = []byte("sqlite/")
+	sqliteKeysEnd   = []byte("sqlite0")
+)
+
 // refuseDuplicateTxnKeys refuses, as etcd does (rpctypes.ErrGRPCDuplicateKey),
 // a branch that puts one key twice or puts a key a delete of the same branch
 // covers: every write of a branch lands at one revision, and the revision
@@ -947,6 +968,11 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: start, PrevKV: r.PrevKv, Counted: !r.PrevKv}))
 				p.writes = true
 				break
+			}
+			if !open {
+				if err := refuseSQLiteTxnRangeInside(start, end); err != nil {
+					return nil, err
+				}
 			}
 			del := service.Op{Type: service.OpDelete, Key: start, RangeEnd: end, PrevKV: r.PrevKv}
 			if open {
