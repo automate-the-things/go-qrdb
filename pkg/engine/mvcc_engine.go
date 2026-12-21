@@ -1329,7 +1329,8 @@ func (c clearedIndex) reason() string {
 // index no overlapping create or drop touched pages as before the restart
 // (#2625, Codex P1 mvcc_engine.go:1117). An index whose pages are refused
 // anyway (pageEncodingError) is not read, and one that cannot be read is
-// marked. The caller holds no lock; the engine is not yet shared.
+// marked. The caller holds no lock; the engine is not yet shared, or (from
+// ReloadIndexes) its writes are fenced.
 func (e *MVCCEngine) markRestoredIndexes() {
 	e.indexMu.Lock()
 	defer e.indexMu.Unlock()
@@ -1508,11 +1509,24 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 // It raises the in-memory compaction floors to those persisted too: the same
 // batch carries the floors of the restored records, and a read below one is
 // refused, not answered from the history the source compacted away.
+//
+// It rebuilds the replicated audit chain's in-memory heads (the audit trail
+// and every named verifiable log) from storage as opening the engine does:
+// a database restore imports named-log records, and an append to a restored
+// log consults those heads, not storage (#1777).
 func (e *MVCCEngine) ReloadRevision() error {
 	if err := e.store.ReloadRevision(); err != nil {
 		return err
 	}
-	return e.store.ReloadFloors()
+	if err := e.store.ReloadFloors(); err != nil {
+		return err
+	}
+	if e.auditChain != nil {
+		if err := e.auditChain.Restore(e.stg); err != nil {
+			return fmt.Errorf("engine: reload the audit chain heads: %w", err)
+		}
+	}
+	return nil
 }
 
 // ReloadIndexes rebuilds the engine's index set from the index catalog
@@ -1521,9 +1535,16 @@ func (e *MVCCEngine) ReloadRevision() error {
 // under indexMu held for writing. An online restore that imports index
 // definitions and entries beneath a running engine calls it (with writes
 // fenced) so the restored indexes answer queries and enforce uniqueness at
-// once, not only after a restart.
+// once, not only after a restart. Each reloaded index then gets the
+// completeness check opening the engine applies (markRestoredIndexes), so an
+// index restored without an entry its records give it refuses its pages
+// online as it would after a restart (#1777).
 func (e *MVCCEngine) ReloadIndexes() error {
-	return e.restoreIndexes()
+	if err := e.restoreIndexes(); err != nil {
+		return err
+	}
+	e.markRestoredIndexes()
+	return nil
 }
 
 // ReloadLeases rebuilds the lessor from the lease table in storage, so
