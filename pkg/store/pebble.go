@@ -3201,15 +3201,17 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// it reads what it reads unbound.
 	early := !ordered && !rebound && batch != nil && s.revisedRebuilds[name]
 
-	// So does a create that replaces an index, or that follows a drop of
-	// the name or a create bound to the batch earlier in the same update:
+	// So does a create that replaces an index, or whose key range overlaps
+	// a drop or a staged clear earlier in the same update (the drop of "a"
+	// covers the entries of "a:b"; stagedClearOverlaps), or that follows a
+	// create bound to the batch earlier in the same update:
 	// it stages its clear and its entries in the update batch, after the
 	// writes the update made before it. The entries it replaces stay in
 	// storage, published, until the update commits, so a seal during the
 	// backfill or a failed commit leaves the replaced index whole, and the
 	// earlier drop's deletions, staged in the same batch, come before the
 	// rebuilt entries and never erase them.
-	if batch != nil && (ordered || rebound || early || exists || s.droppedInUpdate(batch, name)) {
+	if batch != nil && (ordered || rebound || early || exists || s.stagedClearOverlaps(batch, name)) {
 		bound, ok := indexbatch.Bind(idx, batch)
 		if !ok {
 			_ = idx.Close()
@@ -3227,6 +3229,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
+		s.noteDropped(batch, name)
 		if err := s.backfillEntries(src, view.Put, fieldName, scope, adm, ordered); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
@@ -3678,10 +3681,11 @@ func (s *PebbleStateMachine) unbindIndexes(_ bool) {
 	clear(s.batchBound)
 }
 
-// noteDropped records that the update in progress dropped the index named
-// name in batch, so a create of the name later in the same update stages
-// its rebuild in that batch after the drop (droppedInUpdate). Outside an
-// update it records nothing.
+// noteDropped records that the update in progress staged in batch the
+// deletion of the entries of the index named name (a drop, or the clear of
+// a create staged in the batch), so a create later in the same update
+// whose key range overlaps it stages its build in that batch after the
+// deletion (stagedClearOverlaps). Outside an update it records nothing.
 func (s *PebbleStateMachine) noteDropped(batch *pebble.Batch, name string) {
 	if s.applying == nil || batch == nil {
 		return
@@ -3692,15 +3696,24 @@ func (s *PebbleStateMachine) noteDropped(batch *pebble.Batch, name string) {
 	s.applyingDropped[name] = struct{}{}
 }
 
-// droppedInUpdate reports whether the update in progress dropped the index
-// named name in batch: its deletions of the index's entries are staged in
-// batch and not yet committed.
-func (s *PebbleStateMachine) droppedInUpdate(batch *pebble.Batch, name string) bool {
+// stagedClearOverlaps reports whether the update in progress staged in
+// batch a deletion (noteDropped) whose key range overlaps the key range of
+// the index named name: the deletion of index "a" covers the entries of
+// index "a:b" too. A build of name committed to the database ahead of the
+// batch would be erased by that deletion when the batch commits, which a
+// member applying the two entries in separate updates does not do.
+func (s *PebbleStateMachine) stagedClearOverlaps(batch *pebble.Batch, name string) bool {
 	if s.applyingDroppedBatch != batch {
 		return false
 	}
-	_, ok := s.applyingDropped[name]
-	return ok
+	start, end := pebbleindex.KeyRange(name)
+	for d := range s.applyingDropped {
+		ds, de := pebbleindex.KeyRange(d)
+		if bytes.Compare(ds, end) < 0 && bytes.Compare(start, de) < 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // recordIndexCatalog writes, in batch, the index-catalog record of the
