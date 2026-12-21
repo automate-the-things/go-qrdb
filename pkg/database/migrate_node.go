@@ -1007,53 +1007,128 @@ func swapStaged(j *seal.MigrationJournal, dir string, persist func() error) erro
 		}
 		return swapDir(dir)
 	}
-	if !j.Swapped[dir] {
-		root := stagingRoot(dir, id)
-		want, ok := j.StoreIdentity[dir]
-		if !ok {
-			return fmt.Errorf("%w: the journal records no identity for the copy in %s", ErrMigrationStagingUnverified, root)
-		}
-		state, err := inspectStaging(dir, id)
-		if err != nil {
+	root := stagingRoot(dir, id)
+	want, ok := j.StoreIdentity[dir]
+	if !ok {
+		return fmt.Errorf("%w: the journal records no identity for the copy in %s", ErrMigrationStagingUnverified, root)
+	}
+	if j.Swapped[dir] {
+		// A recorded swap names the verified copy, not whatever dir holds
+		// now: accept it only while dir is still that copy.
+		if err := verifyLive(dir, want); err != nil {
 			return err
 		}
-		if state != stagingOurs {
-			// Absent, interrupted or replaced, with no record of a swap:
-			// nothing proves the verified copy reached dir.
-			return fmt.Errorf("%w: %s", ErrMigrationStagingUnverified, root)
-		}
-		store := filepath.Join(root, stagingStoreName)
-		got, serr := pathIdentity(store)
-		switch {
-		case serr == nil:
-			if got != want {
-				return fmt.Errorf("%w: %s is not the copy the migration verified", ErrMigrationStagingUnverified, store)
-			}
-			if err := swapInto(dir, store); err != nil {
-				return err
-			}
-		case !errors.Is(serr, fs.ErrNotExist):
-			return fmt.Errorf("%w: inspect staging copy %s: %w", ErrMigrationStagingUnverified, store, serr)
-		}
-		// Swapped now, or before a crash cut the record short: either way
-		// the live directory must be the verified copy itself, never a
-		// replacement and never the source still in place.
-		live, lerr := pathIdentity(dir)
-		if lerr != nil {
-			return fmt.Errorf("%w: inspect %s: %w", ErrMigrationStagingUnverified, dir, lerr)
-		}
-		if live != want {
-			return fmt.Errorf("%w: %s does not hold the copy the migration verified", ErrMigrationStagingUnverified, dir)
-		}
-		if j.Swapped == nil {
-			j.Swapped = map[string]bool{}
-		}
-		j.Swapped[dir] = true
-		if err := persist(); err != nil {
-			return fmt.Errorf("record the swap of %s: %w", dir, err)
-		}
+		return removeOwnedStaging(dir, id, true, &want)
 	}
-	return removeOwnedStaging(dir, id, true, recordedIdentity(j, dir))
+	state, err := inspectStaging(dir, id)
+	if err != nil {
+		return err
+	}
+	if state != stagingOurs {
+		// Absent, interrupted or replaced, with no record of a swap:
+		// nothing proves the verified copy reached dir.
+		return fmt.Errorf("%w: %s", ErrMigrationStagingUnverified, root)
+	}
+	if err := installCandidate(dir, root, want); err != nil {
+		return err
+	}
+	// Swapped now, or before a crash cut the record short: either way
+	// the live directory must be the verified copy itself, never a
+	// replacement and never the source still in place.
+	if err := verifyLive(dir, want); err != nil {
+		return err
+	}
+	// The record claims the renames happened; it must not outlive them.
+	// A recovered swap may follow a crash that left both renames in the
+	// page cache only, so both parents are synced before it is recorded.
+	if err := fsync.Dir(filepath.Dir(dir)); err != nil {
+		return fmt.Errorf("sync the parent of %s: %w", dir, err)
+	}
+	if err := fsync.Dir(root); err != nil {
+		return fmt.Errorf("sync staging %s: %w", root, err)
+	}
+	if j.Swapped == nil {
+		j.Swapped = map[string]bool{}
+	}
+	j.Swapped[dir] = true
+	if err := persist(); err != nil {
+		return fmt.Errorf("record the swap of %s: %w", dir, err)
+	}
+	return removeOwnedStaging(dir, id, true, &want)
+}
+
+
+// swapCandidateSuffix names the private sibling a verified copy is moved to
+// before the live store is touched: the copy is checked again there, so a
+// replacement of the staging store after its first check is caught while
+// the live store is still in place.
+const swapCandidateSuffix = ".candidate"
+
+// swapCheckedHook runs after the staging store passed its identity check
+// and before it is isolated. Tests use it to replace the store there.
+var swapCheckedHook = func(string) {}
+
+// installCandidate moves the verified copy in root into dir. The copy is
+// first renamed to a private candidate path and verified there; only a
+// candidate that is the verified copy displaces the live store. A crash
+// after isolation leaves the candidate, which the next attempt verifies
+// and installs; with neither store nor candidate present the swap already
+// happened and the caller checks dir.
+func installCandidate(dir, root string, want seal.DirIdentity) error {
+	store := filepath.Join(root, stagingStoreName)
+	candidate := root + swapCandidateSuffix
+	got, serr := pathIdentity(store)
+	switch {
+	case serr == nil:
+		if got != want {
+			return fmt.Errorf("%w: %s is not the copy the migration verified", ErrMigrationStagingUnverified, store)
+		}
+		swapCheckedHook(store)
+		if _, cerr := os.Lstat(candidate); !errors.Is(cerr, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s is occupied", ErrMigrationForeignStaging, candidate)
+		}
+		if err := fsync.Rename(store, candidate); err != nil {
+			return fmt.Errorf("isolate staging copy %s: %w", store, err)
+		}
+	case !errors.Is(serr, fs.ErrNotExist):
+		return fmt.Errorf("%w: inspect staging copy %s: %w", ErrMigrationStagingUnverified, store, serr)
+	}
+	got, cerr := pathIdentity(candidate)
+	switch {
+	case errors.Is(cerr, fs.ErrNotExist):
+		return nil
+	case cerr != nil:
+		return fmt.Errorf("%w: inspect swap candidate %s: %w", ErrMigrationStagingUnverified, candidate, cerr)
+	case got != want:
+		return fmt.Errorf("%w: %s is not the copy the migration verified", ErrMigrationStagingUnverified, candidate)
+	}
+	if err := swapInto(dir, candidate); err != nil {
+		return err
+	}
+	if lerr := verifyLive(dir, want); lerr != nil {
+		// Replaced between the candidate check and its rename: put the
+		// occupant back where it came from and restore the live store.
+		if err := fsync.Rename(dir, candidate); err != nil {
+			return errors.Join(lerr, fmt.Errorf("move the replacement out of %s: %w", dir, err))
+		}
+		if err := fsync.Rename(dir+backupSuffix, dir); err != nil {
+			return errors.Join(lerr, fmt.Errorf("restore %s: %w", dir, err))
+		}
+		return lerr
+	}
+	return nil
+}
+
+// verifyLive reports whether dir is the verified copy want.
+func verifyLive(dir string, want seal.DirIdentity) error {
+	live, err := pathIdentity(dir)
+	if err != nil {
+		return fmt.Errorf("%w: inspect %s: %w", ErrMigrationStagingUnverified, dir, err)
+	}
+	if live != want {
+		return fmt.Errorf("%w: %s does not hold the copy the migration verified", ErrMigrationStagingUnverified, dir)
+	}
+	return nil
 }
 
 // errDirIdentityUnsupported is returned where the platform reports no

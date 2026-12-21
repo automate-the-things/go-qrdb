@@ -128,6 +128,7 @@ func TestRecoverInterruptedMigration_CommittedSkipsReplacementAtConsumedStaging(
 				StoreDirs:      []string{dir},
 				Stores:         map[string]bool{dir: true},
 				Staging:        map[string]string{dir: identityTestID},
+				StoreIdentity:  map[string]seal.DirIdentity{dir: identityOf(t, dir)},
 				Swapped:        map[string]bool{dir: true},
 			})
 
