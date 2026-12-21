@@ -2629,8 +2629,9 @@ func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protoc
 	return holds, nil
 }
 
-// eachVisibleKey visits the keys of [key, end) at rev, as visibleRange reads
-// them, one at a time until visit returns false (mvcc.Store.EachInBatchAt).
+// eachVisibleKey visits the keys of [key, end) at rev, without the reserved
+// and forged keys no caller may see, one at a time until visit returns false
+// (mvcc.Store.EachInBatchAt).
 func eachVisibleKey(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
 	return s.EachInBatchAt(batch, rev, key, end, withValue, func(kv *service.KeyValue) bool {
 		if statemachine.IsReservedKey(kv.Key) || vector.IsForgedKey(kv.Key) {
@@ -2638,23 +2639,6 @@ func eachVisibleKey(s *mvcc.Store, batch storage.Batch, rev int64, key, end []by
 		}
 		return visit(kv)
 	})
-}
-
-// visibleRange reads [key, end) at rev without the reserved and forged keys
-// no caller may see.
-func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, error) {
-	kvs, _, _, err := s.RangeInBatchAt(batch, rev, key, end, opts...)
-	if err != nil {
-		return nil, err
-	}
-	visible := kvs[:0]
-	for _, e := range kvs {
-		if statemachine.IsReservedKey(e.Key) || vector.IsForgedKey(e.Key) {
-			continue
-		}
-		visible = append(visible, e)
-	}
-	return visible, nil
 }
 
 // txnDeleteKeys resolves a delete to the live keys it removes, in key order:
