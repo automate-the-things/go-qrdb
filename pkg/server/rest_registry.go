@@ -17,6 +17,8 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
+	"sort"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
@@ -224,10 +226,25 @@ func WithSharedSQLDefaultDatabase(name string) RESTRegistryOption {
 // so a tenant export finds the content a MySQL or PostgreSQL client wrote
 // there.
 func (r *restServiceRegistry) SharedDatabaseNames() []string {
-	if r.sqlDefaultDB == "" {
-		return nil
+	var names []string
+	if r.sqlDefaultDB != "" {
+		names = append(names, r.sqlDefaultDB)
 	}
-	return []string{r.sqlDefaultDB}
+	if r.dbReg == nil {
+		return names
+	}
+	// Every name implicitDatabase accepts without a catalogue entry is a
+	// database the tenant can write, so the export reads it too: the
+	// node's pre-registered databases are served to every tenant.
+	registered := r.dbReg.List()
+	sort.Strings(registered)
+	for _, name := range registered {
+		if name == "" || name == r.dbReg.DefaultName() || slices.Contains(names, name) {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 // withTenantHostRegistry sets the per-tenant volume Host registry. When
