@@ -245,7 +245,6 @@ func TestManager_Drop_Objstore_RemovesTheAdoptedStoreDir(t *testing.T) {
 	require.Equal(t, "keep", string(data))
 }
 
-
 // TestManager_Drop_BarrierObjstore_RemovesTheAdoptedStoreDir is the drop of
 // an adopted objstore database whose barrier wraps its store in a
 // BarrierBackend: the drop still finds the store's root through the
