@@ -264,7 +264,6 @@ func (d *Device) Rewrap(_ context.Context, tenantID string, ciphertext, aad []by
 	return &dek.Rewrapped{Ciphertext: out, FromVersion: e.version, ToVersion: r.current}, nil
 }
 
-
 // validKeyName is the key-name rule dek.NamedProvider documents: 1 to 128
 // bytes of [A-Za-z0-9._-], starting with a letter or digit.
 func validKeyName(op, keyName string) error {

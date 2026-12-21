@@ -327,7 +327,6 @@ func (e *CryptoError) Is(target error) bool { return target == ErrCrypto }
 // Unwrap returns the primitive's error.
 func (e *CryptoError) Unwrap() error { return e.Err }
 
-
 // UnknownKeyError reports a key name the tenant has never created.
 type UnknownKeyError struct {
 	TenantID string
