@@ -1,6 +1,6 @@
 # Backup and Restore — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-21
 > Conflicts with this document are defects. Fix them here first.
 
 Test reference: `make integration-test-backup-restore`; coverage row: `test/integration/COVERAGE.md` `[backup-restore](../../docs/backup-restore/)`.
@@ -11,8 +11,12 @@ This is disaster recovery. For undoing a handful of keys, use
 
 ## Prerequisites
 
-- **Raft mode.** Backups are shard snapshots; a standalone server has no
-  shards to snapshot and runs without the backup service.
+- **Either run mode.** In raft mode a backup is a set of shard snapshots. A
+  standalone node (`mode: standalone`) has no shards: its backup is a set of
+  units (the `system` unit, one `tenant` unit per isolated tenant, and the
+  `audit` trail) through the same `qrdb backup` commands; see
+  [standalone.md](standalone.md) for what a unit holds, restore by tenant and
+  database, and boot restore.
 - A reachable server, client certificates, and the relevant `backup:*`
   permissions. Note `backup:restore` is a separate grant from `backup:create` —
   restore overwrites shard state.
@@ -302,8 +306,12 @@ shard data is stored uncompressed (`--compression` is recorded, not applied).
 Prune old ones.
 
 **`qrdb backup` says the backup service is not configured or not
-implemented.** The server is standalone. Backups operate on shard snapshots
-and there are none.
+implemented.** The server was started without a backup service; a standalone
+node has one (see [standalone.md](standalone.md)), so check the server's
+version and its startup log. A standalone full backup that names a database
+on a dedicated local store is refused with `BackupCreateError` (409 over
+REST) naming that database
+([standalone.md](standalone.md)).
 
 **Restore fails with a format-marker error (`FormatMarkerMissingError`).**
 `qrdbd start --restore-backup-id <id> --backup-dir <dir>` and any
