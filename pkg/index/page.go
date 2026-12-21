@@ -131,6 +131,13 @@ func (idx *StoragePebbleIndex) PageFrom(reader storage.Reader, start, end, after
 	if !storage.IteratesBounded(reader) {
 		return nil, &PageUnsupportedError{IndexName: idx.config.Name, Reason: "its storage cannot read a bounded range"}
 	}
+	// The legacy text encoding stores the raw value followed by ':', which
+	// does not sort by value ("a0:" sorts before "a:") and makes an exclusive
+	// end drop values it should keep. Such an index is refused until it is
+	// rebuilt with TextEncodingVersion.
+	if idx.config.ValueType != IndexValueTypeNumeric && !idx.config.OrdersText() {
+		return nil, &PageUnsupportedError{IndexName: idx.config.Name, Reason: "its text entries use the legacy encoding, which does not sort by value; rebuild the index"}
+	}
 
 	prefix := idx.buildIndexPrefix()
 
