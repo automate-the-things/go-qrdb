@@ -403,3 +403,97 @@ func TestIndexPage_MVCCFailedDirectDropRefused(t *testing.T) {
 		t.Fatalf("page of a created again = %q (refused %v), want %q", keys, refused, want)
 	}
 }
+
+// TestIndexPage_IncompleteBackfillRefused: the backfill of a create other
+// than the strict one logs and skips an entry it cannot write -- here the
+// second record of a unique index's duplicate value -- so the index it
+// leaves is incomplete. Its pages must be refused until a create rebuilds
+// it whole, never answered short and reported complete (#2625, Codex P1
+// kv_engine.go:1247), on the KV engine and on both MVCC create paths. A
+// create without the catalog pages nothing anyway, so for it the test reads
+// the mark that refuses its pages (clearedByDrop) itself.
+func TestIndexPage_IncompleteBackfillRefused(t *testing.T) {
+	const name = "users.Email"
+	unique := map[string]protocol.IndexCreateOptions{
+		"kv":            {KeyOrder: true, Catalog: true, Unique: true},
+		"mvcc in batch": {KeyOrder: true, Catalog: true, Unique: true},
+		"mvcc direct":   {KeyOrder: true, Unique: true},
+	}
+	for caseName, opts := range unique {
+		t.Run(caseName, func(t *testing.T) {
+			stg := memory.NewStorage()
+			t.Cleanup(func() { _ = stg.Close() })
+			var (
+				apply  func(entry uint64, what string, cmd []byte)
+				lookup func(context.Context, interface{}) (interface{}, error)
+				// marked reports the mark of an incomplete backfill on
+				// the live index of name.
+				marked func() bool
+			)
+			if caseName == "kv" {
+				eng := NewKVEngine(stg)
+				apply = func(entry uint64, what string, cmd []byte) {
+					t.Helper()
+					if err := eng.Update(context.Background(), []sm.Entry{{Index: entry, Cmd: cmd}}, make([]sm.Result, 1)); err != nil {
+						t.Fatalf("%s: %v", what, err)
+					}
+				}
+				lookup = eng.Lookup
+				marked = func() bool {
+					eng.indexMu.RLock()
+					defer eng.indexMu.RUnlock()
+					c, ok := eng.clearedIndexes[name]
+					return ok && c.idx == eng.indexes[name] && c.why == incompleteBackfill
+				}
+				apply(1, "put users/1", kvPutEntry(0, "users/1", `{"email":"u"}`).Cmd)
+				apply(2, "put users/2", kvPutEntry(0, "users/2", `{"email":"u"}`).Cmd)
+			} else {
+				eng, err := NewMVCCEngine(stg)
+				if err != nil {
+					t.Fatalf("NewMVCCEngine: %v", err)
+				}
+				t.Cleanup(func() { _ = eng.Close(context.Background()) })
+				apply = func(entry uint64, what string, cmd []byte) {
+					t.Helper()
+					if err := eng.Update(context.Background(), []sm.Entry{{Index: entry, Cmd: cmd}}, make([]sm.Result, 1)); err != nil {
+						t.Fatalf("%s: %v", what, err)
+					}
+				}
+				lookup = eng.Lookup
+				marked = func() bool {
+					eng.indexMu.RLock()
+					defer eng.indexMu.RUnlock()
+					c, ok := eng.clearedByDrop[name]
+					return ok && c.idx == eng.indexes[name] && c.why == incompleteBackfill
+				}
+				applyMVCCEntries(t, eng, []sm.Entry{
+					mvccPutEntry(1, []byte("users/1"), []byte(`{"email":"u"}`), 0),
+					mvccPutEntry(2, []byte("users/2"), []byte(`{"email":"u"}`), 0),
+				})
+			}
+
+			apply(3, "unique create", mustEncode(protocol.EncodeIndexCreateOpts(name, "email", opts)))
+			if !marked() {
+				t.Fatal("the unique index its backfill could not complete is not marked incomplete")
+			}
+			if keys, _, refused := pageKeysOrRefusal(t, lookup, name); !refused {
+				t.Fatalf("page of the unique index its backfill could not complete = %q, want a refusal", keys)
+			}
+
+			// A create the records give every entry rebuilds it, and it pages.
+			rebuilt := opts
+			rebuilt.Unique = false
+			apply(4, "drop", mustEncode(protocol.EncodeIndexDropOpts(name, protocol.IndexDropOptions{Catalog: opts.Catalog})))
+			apply(5, "create again", mustEncode(protocol.EncodeIndexCreateOpts(name, "email", rebuilt)))
+			if marked() {
+				t.Fatal("the rebuilt index is still marked incomplete")
+			}
+			if !opts.Catalog {
+				return
+			}
+			if keys, _, refused := pageKeysOrRefusal(t, lookup, name); refused || !slices.Equal(keys, []string{"users/1", "users/2"}) {
+				t.Fatalf("page after the rebuild = %q (refused %v), want [users/1 users/2]", keys, refused)
+			}
+		})
+	}
+}
