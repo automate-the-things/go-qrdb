@@ -1121,22 +1121,44 @@ func (c clearedIndex) reason() string {
 func (e *MVCCEngine) markRestoredIndexes() {
 	e.indexMu.Lock()
 	defer e.indexMu.Unlock()
+	targets := make(map[string]restoreTarget, len(e.indexes))
 	for name, idx := range e.indexes {
-		if pageEncodingError(name, idx) != nil {
-			continue
+		if t, ok := restoreTargetOf(name, idx, e.indexFields[name], e.indexScopes[name]); ok {
+			targets[name] = t
 		}
-		field, scope := e.indexFields[name], e.indexScopes[name]
-		start, end := backfillRange(scope)
-		kvs, _, _, err := e.store.Range(start, end)
-		complete := false
-		if err == nil {
-			if complete, err = indexEntriesComplete(idx, e.stg, kvs, field, scope); err != nil {
-				complete = false
+	}
+	rev := e.store.CommittedRevision()
+	value := func(key []byte) ([]byte, bool, error) {
+		kvs, _, _, err := e.store.RangeFrom(e.stg, rev, key, nil)
+		if err != nil || len(kvs) == 0 {
+			return nil, false, err
+		}
+		return kvs[0].Value, true, nil
+	}
+	records := restoredRecords{
+		value: value,
+		each: func(visit func(key, value []byte) bool) error {
+			// The live keys, one metadata record at a time: a Range of
+			// the store would load every record first.
+			iter := e.stg.NewIterator(&storage.IteratorOptions{LowerBound: mvcc.MetaLowerBound(), UpperBound: mvcc.MetaUpperBound()})
+			defer func() { _ = iter.Close() }()
+			var readErr error
+			err := mvcc.ForEachMetaKeyInRange(iter, []byte{0x00}, nil, func(key []byte) bool {
+				v, found, err := value(key)
+				if err != nil {
+					readErr = err
+					return false
+				}
+				return !found || visit(key, v)
+			})
+			if err != nil {
+				return err
 			}
-		}
-		if !complete {
-			e.markClearedIndex(name, "")
-		}
+			return readErr
+		},
+	}
+	for name := range indexesMissingEntries(targets, e.stg, records) {
+		e.markClearedIndex(name, "")
 	}
 }
 
