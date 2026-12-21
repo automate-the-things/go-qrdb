@@ -290,7 +290,6 @@ func TestLocalHomes_WithHomeAdmission_DeclaredIndexReachesTheHomeWhenAdmitted(t 
 	}
 }
 
-
 // TestLocalHomes_MigrationKeepsTheHandleAndItsDeclarations: a barrier a
 // migration installs (ReplaceTenantBarrier) serves the same incarnation of
 // the tenant, so HomeStore keeps handing out the store the declarations
