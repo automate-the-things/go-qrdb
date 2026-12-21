@@ -135,6 +135,65 @@ func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
 	}
 }
 
+
+// TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyPool: a configured
+// volume-pool root outside the data dir that holds a tenant volume refuses
+// the boot restore with RestoreTargetNotEmptyError naming the root before the
+// audit phase imports anything; an empty root (or one holding only
+// lost+found) and an absent root admit it.
+func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyPool(t *testing.T) {
+	srcStore := memory.NewStorage()
+	t.Cleanup(func() { _ = srcStore.Close() })
+	src := server.NewStandaloneUnits([]string{"default"})
+	src.AttachSystem(srcStore, &countingFencer{})
+	srcTrail := complianceAuditPath(t.TempDir())
+	trail := []byte("rec-1\n")
+	if err := os.WriteFile(srcTrail, trail, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := t.TempDir()
+	keyDir, _ := seedStandaloneBackupFrom(t, backupDir, "boot", src.Provider(srcTrail))
+	ctx := context.Background()
+
+	dataDir := t.TempDir()
+	if err := os.WriteFile(complianceAuditPath(dataDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	poolRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(poolRoot, "acme", "barrier"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := &startFlags{dataDir: dataDir, backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "boot"}
+	f.storageConfig.VolumePools = []qrdbconfig.VolumePoolConfig{
+		{Name: "absent", Path: filepath.Join(t.TempDir(), "missing")},
+		{Name: "pool-a", Path: poolRoot},
+	}
+	err := bootRestoreAudit(ctx, f, server.NewStandaloneUnits(nil), audit.FailClosed)
+	var notEmpty *service.RestoreTargetNotEmptyError
+	if !errors.As(err, &notEmpty) || notEmpty.Unit != poolRoot {
+		t.Fatalf("boot restore with a pool root holding a tenant volume = %v, want *service.RestoreTargetNotEmptyError naming %s", err, poolRoot)
+	}
+	if got, err := os.ReadFile(complianceAuditPath(dataDir)); err != nil || len(got) != 0 {
+		t.Fatalf("trail after the refusal = %q, %v; want untouched and empty", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(poolRoot, "acme", "barrier")); err != nil {
+		t.Fatalf("the surviving tenant volume after the refusal: %v; want it kept", err)
+	}
+
+	if err := os.RemoveAll(filepath.Join(poolRoot, "acme")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(poolRoot, "lost+found"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := bootRestoreAudit(ctx, f, server.NewStandaloneUnits(nil), audit.FailClosed); err != nil {
+		t.Fatalf("retry with an empty pool root: %v", err)
+	}
+	if got, err := os.ReadFile(complianceAuditPath(dataDir)); err != nil || !bytes.Equal(got, trail) {
+		t.Fatalf("trail after the retry = %q, %v; want %q", got, err, trail)
+	}
+}
+
 // TestStandaloneUnits_BootRestorePreflightRefusesEveryRealStore builds each
 // local store lifecycle opens under a data dir -- every local backend's
 // system store (the objstore backend's Pebble state included) and the

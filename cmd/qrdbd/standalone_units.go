@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -51,11 +52,43 @@ func checkBootRestoreTarget(dataDir string) error {
 	return nil
 }
 
+// checkBootRestorePools is the boot restore's emptiness preflight over the
+// volume-pool roots this node's configuration maps (storage.volume_pools):
+// a tenant volume on a pool root outside the data dir survives the loss of
+// the data dir, and a restore that reattached it would take it for one it
+// created. Any entry under a pool root (other than a filesystem's
+// lost+found) refuses with service.RestoreTargetNotEmptyError naming the
+// root, before anything is imported. A root that does not exist holds
+// nothing; one that cannot be read refuses.
+func checkBootRestorePools(pools []qrdbconfig.VolumePoolConfig) error {
+	for _, pool := range pools {
+		if pool.Path == "" {
+			continue
+		}
+		entries, err := os.ReadDir(pool.Path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return &DataDirError{Path: pool.Path, Err: err}
+		}
+		for _, e := range entries {
+			if e.Name() != "lost+found" {
+				return &service.RestoreTargetNotEmptyError{Unit: pool.Path}
+			}
+		}
+	}
+	return nil
+}
+
 // bootRestoreAudit is a standalone boot restore's first phase: the
 // boot-wide emptiness preflight over every data unit, then the compliance
 // trail's import, so a refused target leaves the trail untouched.
 func bootRestoreAudit(ctx context.Context, f *startFlags, units *server.StandaloneUnits, policy audit.FailurePolicy) error {
 	if err := checkBootRestoreTarget(f.dataDir); err != nil {
+		return err
+	}
+	if err := checkBootRestorePools(f.storageConfig.VolumePools); err != nil {
 		return err
 	}
 	return restoreStandaloneFromBackup(ctx, f, units.Provider(complianceAuditPath(f.dataDir)),

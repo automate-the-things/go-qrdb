@@ -139,6 +139,48 @@ func TestRegisterFreshBarrierTenant_UnreadableLocationRefused(t *testing.T) {
 	}
 }
 
+
+// A registration that fails after the location check (here the migration
+// recovery that runs once the tenant's store is open) takes back what it
+// made: the store it opened, everything it wrote at the location, and the
+// assignment it reserved; a retry then registers on the empty location.
+func TestRegisterFreshBarrierTenant_FailedRegistrationRollsBack(t *testing.T) {
+	ctx := context.Background()
+	reg, roots, _ := newPooledRegistryUnsealed(t)
+	const tenantID = "rollback"
+	cause := errors.New("migration recovery refused")
+	fail := true
+	reg.Attach(WithMigrationRecoverer(func(context.Context, StorageBackend, string) error {
+		if fail {
+			return cause
+		}
+		return nil
+	}))
+
+	_, err := reg.RegisterFreshBarrierTenant(ctx, tenantID, false)
+	if !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want the registration's failure %v", err, cause)
+	}
+	if !assignmentAbsent(t, reg, tenantID) {
+		t.Fatal("the assignment the failed registration reserved was kept")
+	}
+	if _, err := reg.GetTenant(tenantID); err == nil {
+		t.Fatal("a failed registration left a barrier registered")
+	}
+	if _, err := reg.perTenantRegistry().Get(tenantID); err == nil {
+		t.Fatal("a failed registration left its store open")
+	}
+	if _, err := os.Stat(filepath.Join(roots[0], tenantID)); !os.IsNotExist(err) {
+		t.Fatalf("the failed registration's location: %v; want it removed", err)
+	}
+
+	fail = false
+	if _, err := reg.RegisterFreshBarrierTenant(ctx, tenantID, false); err != nil {
+		t.Fatalf("retry after the failed registration: %v", err)
+	}
+	assertPebbleAtPath(t, filepath.Join(roots[0], tenantID, "barrier"))
+}
+
 func TestCarriedKeyringInstallError_NamesTenantAndWrapsCause(t *testing.T) {
 	cause := errors.New("record refused")
 	err := error(&CarriedKeyringInstallError{TenantID: "t9", Err: cause})
