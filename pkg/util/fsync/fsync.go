@@ -163,6 +163,26 @@ func RemoveAllIn(r *os.Root, dir, name string) error {
 	return SyncRoot(r, dir)
 }
 
+// RemoveEntryIn removes the single file or empty directory name from the
+// directory r holds, never recursively, and reports the removal of
+// dir/name to a RemoveObserver. dir is the path r was opened at and is never
+// resolved. A name that does not exist is no error; a nonempty directory is
+// refused by the file system and left in place.
+func RemoveEntryIn(r *os.Root, dir, name string) error {
+	if err := r.Remove(name); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if o := observer.Load(); o != nil {
+		if ro, ok := (*o).(RemoveObserver); ok {
+			ro.Removed(filepath.Join(dir, name))
+		}
+	}
+	return nil
+}
+
 // removeTreeIn is removeTree resolved inside r. Symbolic links are removed,
 // never followed.
 func removeTreeIn(r *os.Root, dir, name string) error {

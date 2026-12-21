@@ -285,6 +285,15 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 			err = &MigrateStoreDirError{Dir: s.dir, Err: ierr}
 			return err
 		}
+		// Persisted BEFORE anything is written into the copy: a rollback
+		// deletes the copy's contents only while the directory at the
+		// staging path is this one, so a replacement put there is left. A
+		// crash before this checkpoint leaves the copy empty, and recovery
+		// then removes it only without recursion.
+		if cerr := m.journalStore().CheckpointMigration(ctx, j); cerr != nil {
+			err = cerr
+			return err
+		}
 		if _, cerr := s.recode(ctx, s.dir, src, stagingDir(j, s.dir), dst); cerr != nil {
 			err = &MigrateStoreDirError{Dir: s.dir, Err: cerr}
 			return err
@@ -731,7 +740,17 @@ func removeStaging(j *seal.MigrationJournal, dir string) error {
 	// A completed copy or a recorded swap proves the claim finished: an
 	// ownerless directory at the staging path is then a replacement, not
 	// a claim a crash cut short.
-	return removeOwnedStaging(dir, id, j.Stores[dir] || j.Swapped[dir])
+	return removeOwnedStaging(dir, id, j.Stores[dir] || j.Swapped[dir], recordedIdentity(j, dir))
+}
+
+// recordedIdentity returns the identity j records for dir's staging copy, or
+// nil when it records none (the copy was created but a crash came before its
+// identity was persisted, so nothing was written into it).
+func recordedIdentity(j *seal.MigrationJournal, dir string) *seal.DirIdentity {
+	if ident, ok := j.StoreIdentity[dir]; ok {
+		return &ident
+	}
+	return nil
 }
 
 // stagingIsolated names the path removeOwnedStaging moves the staging
@@ -759,11 +778,11 @@ var stagingPurgeHook = func(string) {}
 // claimed reports that the journal proves the claim finished (a completed
 // copy or a recorded swap): an ownerless directory is then a replacement,
 // left in place, not a claim a crash cut short.
-func removeOwnedStaging(dir, id string, claimed bool) error {
+func removeOwnedStaging(dir, id string, claimed bool, copyIdent *seal.DirIdentity) error {
 	root := stagingRoot(dir, id)
 	isolated := stagingIsolated(dir, id)
 	// A removal a crash cut short left its isolated directory: finish it.
-	if err := purgeIsolated(isolated, root, id, claimed); err != nil {
+	if err := purgeIsolated(isolated, root, id, claimed, copyIdent); err != nil {
 		return err
 	}
 	state, err := inspectStagingAt(root, id)
@@ -786,7 +805,7 @@ func removeOwnedStaging(dir, id string, claimed bool) error {
 	if err := fsync.Rename(root, isolated); err != nil {
 		return fmt.Errorf("isolate staging directory %s: %w", root, err)
 	}
-	return purgeIsolated(isolated, root, id, claimed)
+	return purgeIsolated(isolated, root, id, claimed, copyIdent)
 }
 
 // purgeIsolated removes the staging directory removeOwnedStaging isolated at
@@ -798,7 +817,7 @@ func removeOwnedStaging(dir, id string, claimed bool) error {
 // recursion, so an entry that is not the migration's is never deleted. An
 // isolated entry that is not this migration's is returned to root when root
 // is free and refused with ErrMigrationForeignStaging.
-func purgeIsolated(isolated, root, id string, claimed bool) error {
+func purgeIsolated(isolated, root, id string, claimed bool, copyIdent *seal.DirIdentity) error {
 	r, fi, err := openStagingRoot(isolated)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -836,8 +855,8 @@ func purgeIsolated(isolated, root, id string, claimed bool) error {
 		// one directory r holds: a directory renamed into the isolated
 		// path after the check is never reached.
 		stagingPurgeHook(isolated)
-		if err := fsync.RemoveAllIn(r, isolated, stagingStoreName); err != nil {
-			return fmt.Errorf("remove staging copy %s: %w", filepath.Join(isolated, stagingStoreName), err)
+		if err := removeStagingCopy(r, isolated, copyIdent); err != nil {
+			return err
 		}
 		if err := r.Remove(stagingOwnerFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove staging owner file in %s: %w", isolated, err)
@@ -860,6 +879,69 @@ func purgeIsolated(isolated, root, id string, claimed bool) error {
 	}
 	if err := fsync.Dir(filepath.Dir(isolated)); err != nil {
 		return fmt.Errorf("sync the parent of removed staging directory %s: %w", isolated, err)
+	}
+	return nil
+}
+
+// removeStagingCopy removes the copy directory (stagingStoreName) from the
+// staging directory r holds (opened at isolated) only when it is the copy
+// the journal records. With an identity recorded (copyIdent), the copy is
+// opened inside r, checked to be that very directory, and emptied through
+// that open handle, so a directory renamed into its place afterwards is
+// never reached; the emptied copy is then removed without recursion. With no
+// identity recorded, nothing was written into the copy, so it is removed
+// only while empty. Anything else (not a directory, a different directory,
+// or a nonempty one with no recorded identity) is a replacement: it is left
+// in place and refused with ErrMigrationForeignStaging.
+func removeStagingCopy(r *os.Root, isolated string, copyIdent *seal.DirIdentity) error {
+	path := filepath.Join(isolated, stagingStoreName)
+	fi, err := r.Lstat(stagingStoreName)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("inspect staging copy %s: %w", path, err)
+	case !fi.IsDir():
+		return fmt.Errorf("%w: %s is not the copy the migration created and is left in place", ErrMigrationForeignStaging, path)
+	}
+	if copyIdent == nil {
+		if err := fsync.RemoveEntryIn(r, isolated, stagingStoreName); err != nil {
+			return fmt.Errorf("%w: %s holds entries the migration never recorded writing and is left in place: %w", ErrMigrationForeignStaging, path, err)
+		}
+		return nil
+	}
+	c, err := r.OpenRoot(stagingStoreName)
+	if err != nil {
+		return fmt.Errorf("open staging copy %s: %w", path, err)
+	}
+	defer func() { _ = c.Close() }()
+	d, err := c.Open(".")
+	if err != nil {
+		return fmt.Errorf("open staging copy %s: %w", path, err)
+	}
+	got, ierr := openDirIdentity(d, fi, path)
+	var names []string
+	if ierr == nil {
+		var entries []fs.DirEntry
+		entries, ierr = d.ReadDir(-1)
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+	}
+	_ = d.Close()
+	if ierr != nil {
+		return fmt.Errorf("%w: inspect staging copy %s: %w", ErrMigrationForeignStaging, path, ierr)
+	}
+	if got != *copyIdent {
+		return fmt.Errorf("%w: %s is not the copy the migration created and is left in place", ErrMigrationForeignStaging, path)
+	}
+	for _, name := range names {
+		if err := fsync.RemoveAllIn(c, path, name); err != nil {
+			return fmt.Errorf("remove staging copy %s: %w", path, err)
+		}
+	}
+	if err := fsync.RemoveEntryIn(r, isolated, stagingStoreName); err != nil {
+		return fmt.Errorf("remove staging copy %s: %w", path, err)
 	}
 	return nil
 }
@@ -971,7 +1053,7 @@ func swapStaged(j *seal.MigrationJournal, dir string, persist func() error) erro
 			return fmt.Errorf("record the swap of %s: %w", dir, err)
 		}
 	}
-	return removeOwnedStaging(dir, id, true)
+	return removeOwnedStaging(dir, id, true, recordedIdentity(j, dir))
 }
 
 // errDirIdentityUnsupported is returned where the platform reports no
@@ -980,7 +1062,8 @@ var errDirIdentityUnsupported = errors.New("the platform reports no directory id
 
 // pathIdentity returns the identity of the directory at path, without
 // following a symbolic link. An absent path returns an error wrapping
-// fs.ErrNotExist; anything other than a directory is refused.
+// fs.ErrNotExist; anything other than a directory, or a directory replaced
+// between its inspection and its opening, is refused.
 func pathIdentity(path string) (seal.DirIdentity, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -989,7 +1072,29 @@ func pathIdentity(path string) (seal.DirIdentity, error) {
 	if !fi.IsDir() {
 		return seal.DirIdentity{}, fmt.Errorf("%s is not a directory", path)
 	}
-	return dirIdentity(fi)
+	f, err := os.Open(path)
+	if err != nil {
+		return seal.DirIdentity{}, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	return openDirIdentity(f, fi, path)
+}
+
+// openDirIdentity returns the identity of the directory f holds, which must
+// be the one fi (its Lstat at path) describes.
+func openDirIdentity(f *os.File, fi fs.FileInfo, path string) (seal.DirIdentity, error) {
+	ofi, err := f.Stat()
+	if err != nil {
+		return seal.DirIdentity{}, fmt.Errorf("inspect %s: %w", path, err)
+	}
+	if !ofi.IsDir() || !os.SameFile(fi, ofi) {
+		return seal.DirIdentity{}, fmt.Errorf("%s was replaced while its identity was read", path)
+	}
+	ident, err := handleIdentity(f)
+	if err != nil {
+		return seal.DirIdentity{}, fmt.Errorf("identify %s: %w", path, err)
+	}
+	return ident, nil
 }
 
 // recordStoreIdentity records in j the identity of the staging copy
@@ -1488,7 +1593,7 @@ func moveLegacyStaging(j *seal.MigrationJournal, dir string) error {
 	}
 	switch state {
 	case stagingClaimInterrupted:
-		if err := removeOwnedStaging(dir, id, false); err != nil {
+		if err := removeOwnedStaging(dir, id, false, nil); err != nil {
 			return err
 		}
 		fallthrough

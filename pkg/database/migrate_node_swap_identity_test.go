@@ -26,15 +26,21 @@ import (
 )
 
 // replaceStoreAtCommitJournal replaces the verified store inside dir's
-// (still owned) staging directory when the commit phase is checkpointed.
+// (still owned) staging directory when the commit phase (or the phase at
+// names) is checkpointed.
 type replaceStoreAtCommitJournal struct {
 	*seal.StorageBarrier
 	dir      string
+	at       seal.MigrationPhase
 	replaced bool
 }
 
 func (r *replaceStoreAtCommitJournal) CheckpointMigration(ctx context.Context, j *seal.MigrationJournal) error {
-	if j.Phase == seal.PhaseCommitting && !r.replaced {
+	at := r.at
+	if at == "" {
+		at = seal.PhaseCommitting
+	}
+	if j.Phase == at && !r.replaced {
 		r.replaced = true
 		store := stagingDir(j, r.dir)
 		if err := os.Rename(store, store+".verified"); err != nil {
@@ -85,6 +91,45 @@ func TestNodeStoreMigration_CommitRefusesReplacedVerifiedStore(t *testing.T) {
 	}
 }
 
+// A store that replaced the copy inside the migration's own staging
+// directory after the copy was written fails verification, and the rollback
+// that failure starts leaves the replacement and everything in it: the
+// owner file matches, but the store is not the directory the migration
+// created, so nothing in it is deleted. The journal keeps the record.
+func TestNodeStoreMigration_RollbackLeavesReplacedStore(t *testing.T) {
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	source := initNoneBarrier(t, backend, "root-key")
+	target := initKeyedBarrier(t, backend, "root-key.migrating", "pw")
+	dir := filepath.Join(t.TempDir(), "pebble")
+	writeStore(t, dir, atrest.New(source), map[string]string{"a": "1"})
+	rj := &replaceStoreAtCommitJournal{StorageBarrier: source, dir: dir, at: seal.PhaseVerifying}
+	mig := &NodeStoreMigration{Source: source, Target: target, StoreDirs: []string{dir}, Logger: reencTestLogger(), journal: rj}
+
+	err := mig.Run(ctx, stagingTestOpts())
+	if !rj.replaced {
+		t.Fatal("the store was never replaced")
+	}
+	var dirErr *MigrateStoreDirError
+	if !errors.As(err, &dirErr) || dirErr.Dir != dir || !errors.Is(err, ErrMigrationForeignStaging) {
+		t.Fatalf("Run err = %v, want the verification failure of %s joined with the refused removal", err, dir)
+	}
+	jj := keptJournal(t, backend)
+	id := jj.Staging[dir]
+	if id == "" || !jj.StagingOutstanding() {
+		t.Fatalf("kept journal = %+v, want it failed and recording the staging copy of %s", jj, dir)
+	}
+	survived := false
+	for _, root := range []string{stagingRoot(dir, id), stagingIsolated(dir, id)} {
+		if _, serr := os.Stat(filepath.Join(root, stagingStoreName, "replacement")); serr == nil {
+			survived = true
+		}
+	}
+	if !survived {
+		t.Fatal("the replacement store must survive the rollback")
+	}
+}
+
 // Cleanup removes only the directory whose owner file it verified: a
 // directory renamed into the isolated path after that check keeps its store.
 func TestRecoverInterruptedMigration_ReplacementAfterOwnerCheckSurvives(t *testing.T) {
@@ -105,8 +150,9 @@ func TestRecoverInterruptedMigration_ReplacementAfterOwnerCheckSurvives(t *testi
 		}
 		writeIdentityFile(t, filepath.Join(isolated, stagingStoreName, "live"), "foreign store")
 	}
+	j := withCopyIdentity(t, copyingJournal(dir), dir)
 	t.Cleanup(func() { stagingPurgeHook = prev })
-	putIdentityJournal(t, backend, copyingJournal(dir))
+	putIdentityJournal(t, backend, j)
 
 	err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil)
 	if !errors.Is(err, ErrMigrationForeignStaging) {

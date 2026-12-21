@@ -17,7 +17,7 @@
 package database
 
 import (
-	"io/fs"
+	"os"
 	"syscall"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -28,13 +28,22 @@ import (
 // Lstat.
 const ownerOpenFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
-// dirIdentity returns the device and inode fi describes.
-func dirIdentity(fi fs.FileInfo) (seal.DirIdentity, error) {
+// handleIdentity returns the device and inode of the directory f holds, with
+// its birth time where the platform and file system record one.
+func handleIdentity(f *os.File) (seal.DirIdentity, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return seal.DirIdentity{}, err
+	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return seal.DirIdentity{}, errDirIdentityUnsupported
 	}
-	return seal.DirIdentity{Dev: widen(st.Dev), Ino: widen(st.Ino)}, nil
+	birth, err := birthTime(f)
+	if err != nil {
+		return seal.DirIdentity{}, err
+	}
+	return seal.DirIdentity{Dev: widen(st.Dev), Ino: widen(st.Ino), Birth: birth}, nil
 }
 
 // widen converts a Stat_t field, whose integer type differs by platform, to
