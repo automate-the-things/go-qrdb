@@ -14,6 +14,8 @@
 
 package fsync
 
+import "os"
+
 // SetForTest replaces the directory-fsync step of Dir and Rename and returns a
 // function restoring the original.
 //
@@ -67,4 +69,14 @@ func SetRemoveForTest(fn func(string) error) (restore func()) {
 	prev := removeFn
 	removeFn = fn
 	return func() { removeFn = prev }
+}
+
+// SetRemoveInForTest replaces the single-entry removal RemoveAllIn uses
+// with fn, called with the entry's path, and returns a function restoring
+// the original. Tests in other packages use it to fail (or race) one
+// removal of a descriptor-relative tree removal.
+func SetRemoveInForTest(fn func(string) error) (restore func()) {
+	prev := removeInFn
+	removeInFn = func(_ *os.Root, _, path string) error { return fn(path) }
+	return func() { removeInFn = prev }
 }

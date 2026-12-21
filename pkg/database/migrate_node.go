@@ -1424,7 +1424,12 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 				_ = fsync.Rename(dir+backupSuffix, dir)
 			}
 		}
-		if len(outstanding) > 0 {
+		if len(outstanding) > 0 || len(removeErrs) > 0 {
+			// Convert to an ownership-aware journal whenever a removal
+			// failed, even with no tree of this migration's left to move:
+			// a sibling found to be a different directory is excluded only
+			// by being absent from the converted record, so a later boot
+			// never scans the fixed <dir>.keyed paths again and removes it.
 			removeErrs = append(removeErrs, adoptLegacyOutstanding(ctx, backend, canonicalRootKeyPath, j, outstanding)...)
 		}
 	}
@@ -1535,7 +1540,7 @@ func adoptLegacyOutstanding(ctx context.Context, backend seal.StorageBackend, ca
 func removeLegacyStaging(dir string, outstanding map[string]*seal.DirIdentity) error {
 	keyedDir := dir + keyedSuffix
 	before, berr := pathIdentity(keyedDir)
-	rerr := fsync.RemoveAll(keyedDir)
+	rerr := removeTreeAt(keyedDir)
 	if rerr == nil {
 		return nil
 	}
@@ -1555,6 +1560,30 @@ func removeLegacyStaging(dir string, outstanding map[string]*seal.DirIdentity) e
 	}
 	outstanding[dir] = &before
 	return fmt.Errorf("remove staging copy %s: %w", keyedDir, rerr)
+}
+
+// removeTreeAt removes the tree at path through a descriptor-relative,
+// no-follow traversal of its parent (fsync.RemoveAllIn) and syncs the
+// parent, so a directory component replaced by a symbolic link during the
+// removal is never followed into an unrelated tree. An absent parent or
+// path is no error.
+func removeTreeAt(path string) error {
+	parent := filepath.Dir(path)
+	r, err := os.OpenRoot(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open %s: %w", parent, err)
+	}
+	defer func() { _ = r.Close() }()
+	if err := fsync.RemoveAllIn(r, parent, filepath.Base(path)); err != nil {
+		return err
+	}
+	// The parent's sync through its path as well: Dir is the sync every
+	// other durable step of the migration takes, and the one recovery's
+	// retry repeats when it finds the tree already gone.
+	return fsync.Dir(parent)
 }
 
 // moveLegacyStaging moves a converted legacy record's <dir>.keyed copy into
