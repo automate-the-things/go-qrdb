@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/index/internal/indexkey"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexbatch"
 )
 
 // entityKeyLenSize is the byte length of the uint32 big-endian length suffix
@@ -65,8 +66,10 @@ type Index struct {
 	// (index.EncodeTextValue), in value order; without it a text entry is the
 	// raw value, as an index recorded at text encoding 0 was written.
 	orderText bool
-	// config is the definition the index was built from (Config).
-	config index.IndexConfig
+	// batch, when set, is the apply batch the index is bound to
+	// (pkg/internal/indexbatch): its reads see the batch and its writes are
+	// staged in it, committing with the batch or not at all.
+	batch  *pebble.Batch
 	closed atomic.Bool
 	// gate, when set, admits every call that touches p.db: the in-depth
 	// seal gate, so a store whose barrier seals refuses index reads and
@@ -137,17 +140,18 @@ var getAllSortedHook func()
 func admitAll() error { return nil }
 
 // enter admits one call through the gate and returns the call's checks,
-// and the release that ends it.
+// and the release that ends it. The call reads and writes where p does: the
+// apply batch p is bound to (indexbatch.Bind), else p.db.
 // An index without a gate admits every call.
 func (p *Index) enter() (call, func(), error) {
 	if p.gate == nil {
-		return call{readable: admitAll, writable: admitAll}, func() {}, nil
+		return call{readable: admitAll, writable: admitAll, batch: p.batch}, func() {}, nil
 	}
 	pass, err := p.gate.Enter()
 	if err != nil {
 		return call{}, nil, err
 	}
-	return call{readable: pass.Readable, writable: pass.Writable}, pass.Done, nil
+	return call{readable: pass.Readable, writable: pass.Writable, batch: p.batch}, pass.Done, nil
 }
 
 // call is one admitted call: the checks it runs and where it reads and
@@ -211,6 +215,34 @@ func (p *Index) del(c call, key []byte) error {
 	return p.db.Delete(key, pebble.Sync)
 }
 
+func init() {
+	indexbatch.Register(func(idx index.Index, b indexbatch.Batch) (index.Index, bool) {
+		p, ok := idx.(*Index)
+		if !ok {
+			return nil, false
+		}
+		pb, ok := b.(*pebble.Batch)
+		if !ok || pb == nil {
+			return nil, false
+		}
+		return p.bound(pb), true
+	})
+}
+
+// bound returns an index with p's definition bound to b.
+func (p *Index) bound(b *pebble.Batch) *Index {
+	return &Index{
+		db:              p.db,
+		name:            p.name,
+		unique:          p.unique,
+		valueType:       p.valueType,
+		caseInsensitive: p.caseInsensitive,
+		orderText:       p.orderText,
+		gate:            p.gate,
+		batch:           b,
+	}
+}
+
 // New creates a new PebbleDB-backed index with the given name. The caller
 // retains ownership of the PebbleDB instance. Returns an index.NilDBError if
 // db is nil or an index.EmptyNameError if name is empty.
@@ -260,14 +292,7 @@ func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig, opts ..
 		caseInsensitive: !config.CaseSensitive && config.ValueType != index.IndexValueTypeNumeric,
 		gate:            o.gate,
 		orderText:       config.OrdersText(),
-		config:          config,
 	}, nil
-}
-
-// Config returns the definition the index was built from, so a re-create
-// that rebuilds it can keep that definition.
-func (idx *Index) Config() index.IndexConfig {
-	return idx.config
 }
 
 // encodeValue encodes a raw field value according to the index value type.
@@ -963,15 +988,25 @@ func (a *admittedIndex) enter() (call, func(), error) {
 	if a.batch != nil && !a.p.ownsBatch(a.batch) {
 		return call{}, nil, ErrForeignBatch
 	}
+	batch := a.writesTo()
 	if a.pass != nil && (a.p.gate == nil || a.p.gate.Issued(a.pass)) {
-		return call{readable: a.pass.Readable, writable: a.pass.Writable, batch: a.batch}, func() {}, nil
+		return call{readable: a.pass.Readable, writable: a.pass.Writable, batch: batch}, func() {}, nil
 	}
 	c, done, err := a.p.enter()
 	if err != nil {
 		return call{}, nil, err
 	}
-	c.batch = a.batch
+	c.batch = batch
 	return c, done, nil
+}
+
+// writesTo is the batch the view reads through and stages into: its own,
+// else the apply batch its index is bound to; nil for p's database.
+func (a *admittedIndex) writesTo() *pebble.Batch {
+	if a.batch != nil {
+		return a.batch
+	}
+	return a.p.batch
 }
 
 // enterWrite admits one mutation of the view. A batched mutation stages
@@ -983,7 +1018,7 @@ func (a *admittedIndex) enter() (call, func(), error) {
 // mutation runs under the view's pass: one whose Writable refuses refuses
 // the mutation before it writes, as it refuses the view's reads.
 func (a *admittedIndex) enterWrite() (call, func(), error) {
-	if a.batch != nil {
+	if a.writesTo() != nil {
 		return a.enter()
 	}
 	if a.p.closed.Load() {

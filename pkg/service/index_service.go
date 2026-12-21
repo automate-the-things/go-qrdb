@@ -76,6 +76,8 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 	// flag marks the positive claim so an absent bit means case-sensitive,
 	// which is what every command written before the flag existed meant
 	// (go-qrdb#34).
+	keyOrder := s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder)
+	keyOrderRecord := keyOrder && s.featureEnabled(featuregate.IndexKeyOrderRecord)
 	cmd, err := protocol.EncodeIndexCreateOpts(name, fieldName, protocol.IndexCreateOptions{
 		Unique:          config.Unique,
 		Sparse:          config.Sparse,
@@ -107,7 +109,18 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// ordered entries only through the recorded definition, so the
 		// engines build at the raw encoding a key-order create without it
 		// (go-qrdb#2601).
-		KeyOrder: s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder),
+		KeyOrder: keyOrder,
+		// The revised key-order form (one-way rebuild that keeps the
+		// definition, entries staged with their catalog record) is proposed
+		// only once every member applies it alike
+		// (featuregate.IndexKeyOrderRecord); until then a key-order create
+		// applies the earlier rules on every member.
+		KeyOrderRecord: keyOrderRecord,
+		// A unique revised create over records holding a value twice is
+		// refused only once every member refuses it alike
+		// (featuregate.IndexKeyOrderUnique); until then every member skips
+		// the duplicate, as the release that introduced KeyOrderRecord does.
+		KeyOrderUnique: keyOrderRecord && s.featureEnabled(featuregate.IndexKeyOrderUnique),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}

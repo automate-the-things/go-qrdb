@@ -335,7 +335,7 @@ func TestTenantBarrierSelfInit_PlatformCustody(t *testing.T) {
 		t.Fatalf("RemoveAll: %v", err)
 	}
 	for range 2 {
-		if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, ""); err != nil {
+		if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, "", 1); err != nil {
 			t.Fatalf("TenantBarrierSelfInit: %v", err)
 		}
 		tb, err := reg.GetTenant("acme")
@@ -359,7 +359,7 @@ func TestTenantBarrierSelfInit_PlatformStatementForAnOwnersBarrier(t *testing.T)
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var berr *BarrierError
-	err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, "")
+	err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, "", 1)
 	if !errors.Is(err, ErrNotPlatformCustody) || !errors.As(err, &berr) || berr.Op != "initialize" {
 		t.Fatalf("SelfInit = %v, want an initialize *BarrierError wrapping ErrNotPlatformCustody", err)
 	}
@@ -392,7 +392,7 @@ func TestTenantBarrierUnseal_PlatformCustody(t *testing.T) {
 				}
 				if joined {
 					joinWithoutBarrier(t, reg, "acme")
-					if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, ""); err != nil {
+					if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, "", 1); err != nil {
 						t.Fatalf("TenantBarrierSelfInit: %v", err)
 					}
 				}
