@@ -19,7 +19,9 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -178,12 +180,31 @@ func TestAdmit_PublicThrottledBySource(t *testing.T) {
 	}
 }
 
+// countingLimiter is a ratelimit.Limiter that counts its Allow calls.
+type countingLimiter struct {
+	ratelimit.Limiter
+	allows atomic.Int64
+}
+
+func (c *countingLimiter) Allow(key string, policy ratelimit.Policy) (bool, time.Duration) {
+	c.allows.Add(1)
+	return c.Limiter.Allow(key, policy)
+}
+
 // TestAdmit_PublicZoneLookupFails: a link-local peer whose bucket is spent
 // stays throttled when the interface lookup then fails (the name is never a
-// second, full bucket), a zone never learned is refused before any bucket is
-// charged, and a call no rule throttles is never looked up.
+// second, full bucket); a zone never learned is refused, classified
+// unavailable and audited under its reported source, with no Allow call on
+// the limiter; a failed audit sink surfaces as the refusal; and a call no
+// rule throttles is never looked up.
 func TestAdmit_PublicZoneLookupFails(t *testing.T) {
-	m := admitLimited(t, &mockAuthorizer{err: auth.ErrUnauthorized}, nil, permission.AdminHealth)
+	logger := &mockAuditLogger{}
+	limiter := &countingLimiter{Limiter: ratelimit.NewTokenBucketLimiter()}
+	t.Cleanup(func() { _ = limiter.Close() })
+	policies := ratelimit.NewRegistry()
+	policies.Register(permission.AdminHealth, ratelimit.Policy{RatePerSecond: 0.001, Burst: 1})
+	m := newTestMiddleware(&mockAuthorizer{err: auth.ErrUnauthorized},
+		WithRateLimiter(limiter), WithRateLimitPolicies(policies), WithAuditLogger(logger))
 	call := func(source string) Call {
 		return Call{Method: admitTestMethod, Transport: TransportQUIC, Permission: permission.AdminHealth, Public: true, Source: source}
 	}
@@ -202,12 +223,39 @@ func TestAdmit_PublicZoneLookupFails(t *testing.T) {
 	m.zones.interfaces = failing
 	requireRateLimited(t, m.Admit(context.Background(), call("[fe80::1%eth7]:5001")))
 
-	var zoneErr *ZoneLookupError
-	if err := m.Admit(context.Background(), call("[fe80::1%eth8]:5000")); !errors.As(err, &zoneErr) {
-		t.Fatalf("a never-learned zone on a failed lookup: err = %T(%v), want *ZoneLookupError", err, err)
+	allows, audited := limiter.allows.Load(), len(logger.entries)
+	source := "[fe80::1%eth8]:5000"
+	err := m.Admit(context.Background(), call(source))
+	var zoneErr *zoneLookupError
+	if !errors.As(err, &zoneErr) || zoneErr.zone != "eth8" || !errors.Is(err, lookupErr) {
+		t.Fatalf("a never-learned zone on a failed lookup: err = %T(%v), want *zoneLookupError for eth8", err, err)
 	}
-	// The refusal charged no bucket: once the lookup works, the peer's
-	// first call is admitted.
+	if got := ClassifyAuthError(err); got != AuthFailureUnavailable || !got.Retryable() {
+		t.Fatalf("a zone lookup refusal is classified %v, want a retryable AuthFailureUnavailable", got)
+	}
+	if got := limiter.allows.Load(); got != allows {
+		t.Fatalf("the refused call made %d Allow calls, want 0", got-allows)
+	}
+	if len(logger.entries) != audited+1 {
+		t.Fatalf("the refusal wrote %d audit records, want 1", len(logger.entries)-audited)
+	}
+	if e := logger.entries[audited]; e.Subject != source || e.Result != audit.ResultDenied ||
+		e.Metadata[admitMethodAuditKey] != admitTestMethod || e.Metadata[admitTransportAuditKey] != string(TransportQUIC) {
+		t.Fatalf("audit record of the refusal = %+v, want a denial of %s over %s from %s", e, admitTestMethod, TransportQUIC, source)
+	}
+
+	// A failed audit sink fails the refusal closed, still with no charge.
+	logger.err = errors.New("disk full")
+	var gate *audit.GateError
+	if err := m.Admit(context.Background(), call(source)); !errors.As(err, &gate) {
+		t.Fatalf("a zone lookup refusal with a failed audit sink: err = %T(%v), want *audit.GateError", err, err)
+	}
+	if got := limiter.allows.Load(); got != allows {
+		t.Fatalf("the refused calls made %d Allow calls, want 0", got-allows)
+	}
+	logger.err = nil
+
+	// Once the lookup works, the peer's first call is admitted.
 	m.zones.interfaces = table
 	if err := m.Admit(context.Background(), call("fe80::1%eth8")); err != nil {
 		t.Fatalf("first call after the failed lookup refused: %v", err)
@@ -257,7 +305,6 @@ func TestPublicSourceKey(t *testing.T) {
 		{"fe80::1%002", "fe80::1%2"},
 		{"[fe80::1%2]:5000", "fe80::1%2"},
 		{"[fe80::1%2]", "fe80::1%2"},
-		{"[fe80::1%no-such-link0]:5000", "fe80::1%no-such-link0"},
 		{"example.com:443", "example.com"},
 		{"example.com", "example.com"},
 	} {
@@ -282,16 +329,54 @@ func TestPublicSourceKey(t *testing.T) {
 		}
 	})
 
-	t.Run("a name no interface has keeps one key", func(t *testing.T) {
+	t.Run("a name no interface has is refused", func(t *testing.T) {
+		// A peer keyed by its index (fe80::1%7) whose interface is gone
+		// before an adapter's name for it is first looked up: the name is
+		// refused, never a second, full bucket keyed by the name.
 		var missing zoneTable
 		missing.interfaces = func() ([]net.Interface, error) {
+			return []net.Interface{{Index: 9, Name: "eth9"}}, nil
+		}
+		for _, source := range []string{"[fe80::1%eth7]:5000", "fe80::1%no-such-link0"} {
+			got, err := missing.publicSourceKey(source)
+			var zoneErr *zoneLookupError
+			if !errors.As(err, &zoneErr) || !errors.Is(err, errZoneNoInterface) {
+				t.Fatalf("publicSourceKey(%q) = %q, %v, want a *zoneLookupError for no interface", source, got, err)
+			}
+		}
+	})
+
+	t.Run("an older snapshot never replaces a newer index", func(t *testing.T) {
+		// eth7 is recreated as index 17 while a read that started before
+		// the recreation, and saw index 7, is still in flight.
+		var zones zoneTable
+		started, release := make(chan struct{}), make(chan struct{})
+		zones.interfaces = func() ([]net.Interface, error) {
+			close(started)
+			<-release
 			return []net.Interface{{Index: 7, Name: "eth7"}}, nil
 		}
-		for i := 0; i < 3; i++ {
-			got, err := missing.publicSourceKey("[fe80::1%no-such-link0]:500" + strconv.Itoa(i))
-			if err != nil || got != "fe80::1%no-such-link0" {
-				t.Fatalf("lookup %d: publicSourceKey = %q, %v, want fe80::1%%no-such-link0", i, got, err)
-			}
+		done := make(chan string)
+		go func() {
+			got, _ := zones.publicSourceKey("fe80::1%eth7")
+			done <- got
+		}()
+		<-started
+		zones.mu.Lock()
+		zones.interfaces = func() ([]net.Interface, error) {
+			return []net.Interface{{Index: 17, Name: "eth7"}}, nil
+		}
+		zones.mu.Unlock()
+		if got, err := zones.publicSourceKey("fe80::1%eth7"); err != nil || got != "fe80::1%17" {
+			t.Fatalf("newer read: publicSourceKey = %q, %v, want fe80::1%%17", got, err)
+		}
+		close(release)
+		if got := <-done; got != "fe80::1%17" {
+			t.Fatalf("older read: publicSourceKey = %q, want the newer fe80::1%%17", got)
+		}
+		zones.interfaces = func() ([]net.Interface, error) { return nil, errors.New("netlink: no buffer space available") }
+		if got, err := zones.publicSourceKey("fe80::1%eth7"); err != nil || got != "fe80::1%17" {
+			t.Fatalf("failed lookup: publicSourceKey = %q, %v, want the newer fe80::1%%17", got, err)
 		}
 	})
 
@@ -316,9 +401,9 @@ func TestPublicSourceKey(t *testing.T) {
 		// A name never learned is refused, never keyed by the name.
 		flaky.interfaces = func() ([]net.Interface, error) { return nil, lookupErr }
 		_, err := flaky.publicSourceKey("fe80::1%eth8")
-		var zoneErr *ZoneLookupError
-		if !errors.As(err, &zoneErr) || zoneErr.Zone != "eth8" || !errors.Is(err, lookupErr) {
-			t.Fatalf("unlearned name on a failed lookup: err = %T(%v), want *ZoneLookupError for eth8", err, err)
+		var zoneErr *zoneLookupError
+		if !errors.As(err, &zoneErr) || zoneErr.zone != "eth8" || !errors.Is(err, lookupErr) {
+			t.Fatalf("unlearned name on a failed lookup: err = %T(%v), want *zoneLookupError for eth8", err, err)
 		}
 	})
 }

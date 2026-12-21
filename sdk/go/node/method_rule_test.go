@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -102,6 +104,68 @@ func TestNewStandaloneNode_UnauthenticatedFreezesMethodRules(t *testing.T) {
 	require.Empty(t, policies.MethodEntries(), "a rule registered after start joined the registry")
 }
 
+// TestNewStandaloneNode_OperatorUnsealMethodRuleRefusedWithoutAuthentication:
+// a standalone node that would wait for operator unseal refuses a method rule
+// while authentication is disabled before it returns, as an auto-unsealed one
+// does: the unseal-time wiring that refuses it otherwise would run only after
+// ServeSealedWindow had started the node's listeners (#2636).
+func TestNewStandaloneNode_OperatorUnsealMethodRuleRefusedWithoutAuthentication(t *testing.T) {
+	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	n, err := NewStandaloneNode(context.Background(), sealedStandaloneConfig(t, t.TempDir()), nil, WithRateLimitPolicies(policies))
+	if n != nil {
+		t.Cleanup(func() { _ = n.Close() })
+	}
+	var e *UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *UnenforcedMethodRuleError", err, err)
+	require.Equal(t, misspelt, e.Method)
+	require.Empty(t, e.Transport, "with authentication off no listener enforces a method rule")
+	require.Nil(t, n)
+}
+
+// TestNewClusteredNode_OperatorUnsealMethodRuleRefusedWithoutAuthentication:
+// a clustered node that would wait for operator unseal refuses a method rule
+// while authentication is disabled before it returns (#2636).
+func TestNewClusteredNode_OperatorUnsealMethodRuleRefusedWithoutAuthentication(t *testing.T) {
+	ca := newOperatorCA(t)
+	raftPorts, err := qrdbdharness.ReserveUDPPorts(1)
+	require.NoError(t, err)
+	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPorts[0])
+	certPEM, keyPEM := ca.nodeIdentity(t, raftAddr)
+	provider, err := cakey.NewStaticProvider(ca.key, ca.cert)
+	require.NoError(t, err)
+
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Raft.ReplicaID = 1
+	cfg.Raft.RaftAddress = raftAddr
+	cfg.Raft.ListenAddress = raftAddr
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendPebble)}}
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "passphrase"
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+
+	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	n, err := NewClusteredNode(context.Background(), cfg, map[uint64]string{1: raftAddr}, nil,
+		WithRaftMTLS(&RaftMTLSConfig{CACert: ca.certPEM, Cert: certPEM, Key: keyPEM}),
+		WithClusterCAKeyProvider(provider),
+		WithRateLimitPolicies(policies))
+	if n != nil {
+		t.Cleanup(func() { _ = n.Close() })
+	}
+	var e *UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "NewClusteredNode = %T(%v), want *UnenforcedMethodRuleError", err, err)
+	require.Equal(t, misspelt, e.Method)
+	require.Empty(t, e.Transport, "with authentication off no listener enforces a method rule")
+	require.Nil(t, n)
+}
+
 // TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin: a clustered node
 // whose boot is refused on a method rule after its cluster join listener
 // started stops that listener, so its port is free for a corrected retry in
@@ -148,6 +212,165 @@ func TestNewClusteredNode_MethodRuleRefusalStopsClusterJoin(t *testing.T) {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(joinPort)))
 	require.NoError(t, err, "the refused boot left its cluster join listener on port %d", joinPort)
 	_ = ln.Close()
+}
+
+// TestNewStandaloneNode_MethodRuleRefusalClosesLimiter: a standalone node
+// with node-level rate-limit policies and no WithRateLimiter builds the
+// limiter itself, and a boot refused on a misspelt method rule closes it, so
+// no reap goroutine outlives the refused boot (#2632). A module charges the
+// limiter through the node's middleware before the refusal, so the limiter
+// runs its reaper and a refused boot that left it open would show (#2636).
+func TestNewStandaloneNode_MethodRuleRefusalClosesLimiter(t *testing.T) {
+	const misspelt = "/acme.widgets.v1.WidgetService/GetWidgt"
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(misspelt, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	policies.Register(permission.AdminStatus, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+
+	before := tokenBucketReapers()
+	mod := &chargeOnRegisterModule{before: before}
+	n, err := NewStandaloneNode(context.Background(), cfg,
+		[]server.ServerOption{server.WithModule(mod)}, WithRateLimitPolicies(policies))
+	if n != nil {
+		t.Cleanup(func() { _ = n.Close() })
+	}
+	var e *UnknownMethodError
+	require.True(t, errors.As(err, &e), "NewStandaloneNode = %T(%v), want *UnknownMethodError", err, err)
+	require.Nil(t, n)
+	require.NoError(t, mod.chargeErr, "the module's request was not charged through the node's middleware")
+	require.True(t, mod.reaperStarted, "the charged limiter started no reaper, so the cleanup under test closes nothing")
+
+	// A closed limiter's reaper has returned when Close does; this covers
+	// only the goroutine leaving the scheduler after that.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := tokenBucketReapers()
+		if got <= before {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d limiter reap goroutines after the refused boot, want %d: the limiter the node built was never closed", got, before)
+		}
+		runtime.Gosched()
+	}
+}
+
+// TestNewStandaloneNode_AuthDisabledBuildsNoLimiter: an auth-disabled node
+// with rate-limit policies and no WithRateLimiter builds no limiter: no
+// middleware runs, so its reap goroutine would serve nothing (#2636).
+func TestNewStandaloneNode_AuthDisabledBuildsNoLimiter(t *testing.T) {
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+
+	n, err := NewStandaloneNode(context.Background(), cfg, nil, WithRateLimitPolicies(ratelimit.NewRegistry()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	require.Nil(t, n.ownedRateLimiter, "the auth-disabled node built a limiter nothing charges")
+}
+
+// waitLimiterReapers waits until tokenBucketReapers is want, failing with what
+// after five seconds. A closed limiter's reaper has returned when Close does;
+// the wait covers only the goroutine leaving the scheduler after that.
+func waitLimiterReapers(t *testing.T, want int, what string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := tokenBucketReapers()
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d limiter reap goroutines %s, want %d", got, what, want)
+		}
+		runtime.Gosched()
+	}
+}
+
+// authenticatedLimiterConfig is an auth-enabled standalone config with no
+// listener, so the node builds its own limiter when no WithRateLimiter is
+// supplied.
+func authenticatedLimiterConfig(t *testing.T) *qrdbconfig.Config {
+	t.Helper()
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false, false
+	return cfg
+}
+
+// TestNewStandaloneNode_OwnedLimiterClosedOnTeardownAndClose: the limiter an
+// authenticated node builds itself is closed when its data plane is torn
+// down, a rebuild builds one in its place, and Close closes that one, so no
+// reap goroutine outlives the graph it served (#2636).
+func TestNewStandaloneNode_OwnedLimiterClosedOnTeardownAndClose(t *testing.T) {
+	before := tokenBucketReapers()
+	n, err := NewStandaloneNode(context.Background(), authenticatedLimiterConfig(t), nil,
+		WithRateLimitPolicies(ratelimit.NewRegistry()))
+	require.NoError(t, err)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = n.Close()
+		}
+	})
+	require.NotNil(t, n.ownedRateLimiter, "the authenticated node built no limiter; the test no longer covers the owned one")
+	// A limiter reaps from its first charge on; charge the node's own one as
+	// a request would, so its reaper runs. The data plane owns it.
+	n.ownedRateLimiter.Allow("k", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	// Allow starts the reaper on its own goroutine: wait, bounded, for it to
+	// show rather than read the count once (#2636).
+	booted := before + 1
+	waitLimiterReapers(t, booted, "after the boot's limiter charged")
+
+	pending := n.retainedStandalone
+	require.NotNil(t, pending, "the booted node retained no boot to rebuild from")
+	n.teardownDataPlane()
+	waitLimiterReapers(t, before, "after the data plane was torn down")
+
+	require.NoError(t, n.completeStandaloneBoot(context.Background(), pending))
+	require.NotNil(t, n.ownedRateLimiter, "the rebuild built no limiter")
+	n.ownedRateLimiter.Allow("k", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	waitLimiterReapers(t, booted, "after the data plane was rebuilt")
+
+	closed = true
+	require.NoError(t, n.Close())
+	waitLimiterReapers(t, before, "after Close")
+}
+
+// TestNewStandaloneNode_CallerLimiterOutlivesClose: a limiter the caller
+// supplies through WithRateLimiter is the caller's: Close leaves its reap
+// goroutine running (#2636).
+func TestNewStandaloneNode_CallerLimiterOutlivesClose(t *testing.T) {
+	before := tokenBucketReapers()
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	// A limiter reaps from its first charge on: charge it so a Close that
+	// stopped it would show, and wait, bounded, for its reaper to run before
+	// the node exists, so the count below is the caller's reaper and nothing
+	// still starting.
+	limiter.Allow("k", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	waitLimiterReapers(t, before+1, "after the caller's limiter charged")
+	n, err := NewStandaloneNode(context.Background(), authenticatedLimiterConfig(t), nil,
+		WithRateLimiter(limiter), WithRateLimitPolicies(ratelimit.NewRegistry()))
+	require.NoError(t, err)
+	require.Nil(t, n.ownedRateLimiter, "the node built a limiter of its own beside the caller's")
+	require.NoError(t, n.Close())
+
+	// Close returns only once a limiter it closes has stopped reaping, so one
+	// count after it shows whether it stopped the caller's.
+	require.Equal(t, before+1, tokenBucketReapers(), "limiter reap goroutines after Close: Close stopped the caller's limiter")
+	require.NoError(t, limiter.Close())
+	waitLimiterReapers(t, before, "after the caller closed its limiter")
 }
 
 // TestNewClusteredNode_SealDisabledRefusesMethodRuleBeforeRaftHost: a
