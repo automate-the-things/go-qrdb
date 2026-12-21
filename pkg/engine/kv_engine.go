@@ -1120,6 +1120,14 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	if index.CreateExceedsCap(exists, len(e.indexes), opts.MaxIndexes) {
 		return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitIndexes, opts.MaxIndexes)}, nil
 	}
+	// A new index whose entries would share a key range with one the shard
+	// holds is refused before anything is written, for a command carrying
+	// protocol.IndexCreateOptions.NameRanges (go-qrdb#2753).
+	if !exists && opts.NameRanges {
+		if other, collides := index.NameRangeCollision(name, e.indexes); collides {
+			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeConflictMessage(name, other))}, nil
+		}
+	}
 	if exists {
 		owner := e.indexOwners[name]
 		if index.CheckCreateOwner(name, owner, opts.Owner) != nil {
