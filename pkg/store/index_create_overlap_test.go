@@ -21,12 +21,20 @@ import (
 // committed ahead of the batch. Applying the two entries in separate
 // updates and in one update must reach the same index.
 func TestPebbleStateMachine_CreateAfterOverlappingClearIsGroupingIndependent(t *testing.T) {
+	// The replacement rescopes "a" (a definition change the create handler
+	// rebuilds, unlike a field change alone, which it treats as an
+	// idempotent re-create) after a put indexed under "a" in the same
+	// update, so the replacement stages its clear in the update batch
+	// (replacesInPlace refuses the in-place build) rather than building
+	// in place.
+	rescope := protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "member/"}
 	cases := []struct {
-		name  string
-		clear []byte
+		name    string
+		clear   [][]byte
+		rescope bool
 	}{
-		{"drop", mustEncode(protocol.EncodeIndexDrop("a"))},
-		{"replacement", createCmd("a", "team", protocol.IndexCreateOptions{})},
+		{"drop", [][]byte{mustEncode(protocol.EncodeIndexDrop("a"))}, false},
+		{"replacement", [][]byte{putCmd("member/2", `{"email":"y"}`), createCmd("a", "email", rescope)}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -40,21 +48,30 @@ func TestPebbleStateMachine_CreateAfterOverlappingClearIsGroupingIndependent(t *
 				if _, err := applyAll(t, s, 1, createCmd("a", "email", protocol.IndexCreateOptions{}), putCmd("member/1", `{"email":"x","team":"red"}`)); err != nil {
 					t.Fatalf("setup Update: %v", err)
 				}
+				scopeBefore := string(s.indexScopes["a"])
 				create := createCmd("a:b", "email", protocol.IndexCreateOptions{})
 				if grouped {
-					res, err := applyAll(t, s, 10, tc.clear, create)
+					res, err := applyAll(t, s, 10, append(append([][]byte{}, tc.clear...), create)...)
 					if err != nil {
 						t.Fatalf("Update: %v", err)
 					}
-					if res[0].Value != 1 || res[1].Value != 1 {
-						t.Fatalf("%s, create a:b = %+v, %+v; want 1, 1", tc.name, res[0], res[1])
+					if res[len(res)-1].Value != 1 || (tc.rescope && res[len(res)-2].Value != 1) {
+						t.Fatalf("%s, create a:b = %+v; want Value 1 for each create", tc.name, res)
 					}
 				} else {
-					if _, err := applyAll(t, s, 10, tc.clear); err != nil {
+					if _, err := applyAll(t, s, 10, tc.clear...); err != nil {
 						t.Fatalf("Update %s: %v", tc.name, err)
 					}
-					if _, err := applyAll(t, s, 11, create); err != nil {
+					if _, err := applyAll(t, s, 20, create); err != nil {
 						t.Fatalf("Update create: %v", err)
+					}
+				}
+				if tc.rescope {
+					// The replacement changed the definition: a re-create
+					// treated as idempotent would leave the scope as it was
+					// and clear nothing.
+					if got := string(s.indexScopes["a"]); got == scopeBefore {
+						t.Fatalf("index a scope after the replacement = %q; want it changed from %q", got, scopeBefore)
 					}
 				}
 				idx, ok := s.indexes["a:b"]

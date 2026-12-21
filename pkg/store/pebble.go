@@ -1146,14 +1146,43 @@ func clearIndexBuild(db *pebble.DB, adm *pebbleStorage.Admission, name string) e
 // holds the marker of no other build of the update whose key range
 // overlaps it (the undo of one would erase or restore the other's
 // entries).
+// batchTouchesRange reports whether batch holds any mutation of a key in
+// [start, end): a set, a point deletion or a range deletion overlapping it.
+// It reads the batch's records rather than an iterator over it, which
+// hides a deletion's tombstone: a staged deletion of a key the build then
+// writes in place would erase the rebuilt entry when the batch commits.
+// A record it cannot place (a range key) counts as touching the range.
+func batchTouchesRange(batch *pebble.Batch, start, end []byte) (bool, error) {
+	r := batch.Reader()
+	for {
+		kind, ukey, value, ok, err := r.Next()
+		if err != nil {
+			return false, fmt.Errorf("read the update batch: %w", err)
+		}
+		if !ok {
+			return false, nil
+		}
+		switch kind {
+		case pebble.InternalKeyKindLogData:
+			continue
+		case pebble.InternalKeyKindRangeDelete:
+			if bytes.Compare(ukey, end) < 0 && bytes.Compare(start, value) < 0 {
+				return true, nil
+			}
+		case pebble.InternalKeyKindRangeKeySet, pebble.InternalKeyKindRangeKeyUnset, pebble.InternalKeyKindRangeKeyDelete:
+			return true, nil
+		default:
+			if bytes.Compare(start, ukey) <= 0 && bytes.Compare(ukey, end) < 0 {
+				return true, nil
+			}
+		}
+	}
+}
+
 func replacesInPlace(db *pebble.DB, batch *pebble.Batch, adm *pebbleStorage.Admission, name string) (bool, error) {
 	start, end := pebbleindex.KeyRange(name)
-	staged, err := batch.NewBatchOnlyIter(context.Background(), &pebble.IterOptions{LowerBound: start, UpperBound: end})
-	if err != nil {
-		return false, err
-	}
-	held := staged.First()
-	if err := errors.Join(staged.Error(), staged.Close()); err != nil || held {
+	held, err := batchTouchesRange(batch, start, end)
+	if err != nil || held {
 		return false, err
 	}
 	if err := adm.Readable(); err != nil {
