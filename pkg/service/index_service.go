@@ -116,11 +116,16 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// (featuregate.IndexKeyOrderRecord); until then a key-order create
 		// applies the earlier rules on every member.
 		KeyOrderRecord: keyOrderRecord,
+		// A unique revised create over records holding a value twice is
+		// refused only once every member refuses it alike
+		// (featuregate.IndexKeyOrderUnique); until then every member skips
+		// the duplicate, as the release that introduced KeyOrderRecord does.
+		KeyOrderUnique: keyOrderRecord && s.featureEnabled(featuregate.IndexKeyOrderUnique),
 		// The strict unique form (a create over duplicate values refused,
 		// no entry skipped) is proposed only with the revised form and once
 		// every member applies it alike (featuregate.IndexUniqueStrict);
-		// until then a revised create skips a violating entry on every
-		// member, as the release before it does. Every text create carries
+		// until then a revised create applies the rules of the release
+		// before it on every member. Every text create carries
 		// it, unique or not: a same-owner re-create keeps the existing
 		// definition's uniqueness, so one asking for none -- the default --
 		// re-creates a unique index as unique, and the apply handler, which
