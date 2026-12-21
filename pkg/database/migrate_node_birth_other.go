@@ -12,12 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build unix && !linux
+//go:build unix && !linux && !darwin && !freebsd && !netbsd
 
 package database
 
-import "os"
+import (
+	"fmt"
+	"os"
+)
 
-// birthTime reports no creation time where the identity is read without
-// statx: the device and inode alone identify the directory.
-func birthTime(*os.File) (int64, error) { return 0, nil }
+// birthTime refuses where the identity is read without a creation time: on
+// these platforms device and inode alone do not tell a reused inode from
+// the directory a journal identified, so a migration does not trust them.
+func birthTime(*os.File) (int64, error) {
+	return 0, fmt.Errorf("%w: the platform reports no creation time, so a reused inode cannot be told from the directory it identified", errDirIdentityUnsupported)
+}
