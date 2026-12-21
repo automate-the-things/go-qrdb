@@ -382,15 +382,15 @@ func TestKVEngine_IndexCreate_KeyOrderRecordRestoredOnReopen(t *testing.T) {
 }
 
 // TestKVEngine_IndexCreate_KeyOrderRecordUniqueDuplicatesRefused proves a
-// unique text create of the revised form over records holding a value twice
-// is refused as a conflict before anything is written (go-qrdb#2677): no
-// index, no catalog record, storage unchanged.
+// unique text create of the revised form carrying KeyOrderUnique over
+// records holding a value twice is refused as a conflict before anything is
+// written (go-qrdb#2677): no index, no catalog record, storage unchanged.
 func TestKVEngine_IndexCreate_KeyOrderRecordUniqueDuplicatesRefused(t *testing.T) {
 	eng := newKVKeyOrderRecordEngine(t)
 	applyKVEntries(t, eng, []sm.Entry{kvPutEntry(3, "user:3", `{"name":"bob"}`)})
 	before := kvStorageState(t, eng)
 
-	res := applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(4, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, Unique: true})})
+	res := applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(4, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, KeyOrderUnique: true, Unique: true})})
 	if !bytes.HasPrefix(res[0].Data, protocol.EncodeAppError(protocol.AppErrorConflict, "")) {
 		t.Fatalf("unique revised create over duplicates: result = %q, want a conflict refusal", res[0].Data)
 	}
@@ -399,5 +399,33 @@ func TestKVEngine_IndexCreate_KeyOrderRecordUniqueDuplicatesRefused(t *testing.T
 	}
 	if after := kvStorageState(t, eng); !maps.Equal(before, after) {
 		t.Fatal("a refused revised create changed storage")
+	}
+}
+
+// TestKVEngine_IndexCreate_KeyOrderRecordUniqueDuplicatesSkippedWithoutFlag
+// proves a unique revised create without KeyOrderUnique -- the command form
+// the release that introduced KeyOrderRecord proposes and applies -- over
+// records holding a value twice is applied as that release applies it
+// (go-qrdb#2752): the index is built, recorded and published, the first
+// record of the duplicated value is indexed and the second skipped.
+func TestKVEngine_IndexCreate_KeyOrderRecordUniqueDuplicatesSkippedWithoutFlag(t *testing.T) {
+	eng := newKVKeyOrderRecordEngine(t)
+	applyKVEntries(t, eng, []sm.Entry{kvPutEntry(3, "user:3", `{"name":"bob"}`)})
+
+	res := applyKVEntries(t, eng, []sm.Entry{kvRevisedCreate(4, protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, KeyOrderRecord: true, Unique: true})})
+	if len(res[0].Data) != 0 {
+		t.Fatalf("unique revised create without KeyOrderUnique over duplicates: result = %q, want applied", res[0].Data)
+	}
+	if _, built := eng.indexes["by_name"]; !built {
+		t.Fatal("the create without KeyOrderUnique did not publish the index")
+	}
+	if kvCatalogRecord(t, eng, "by_name") == nil {
+		t.Fatal("the create without KeyOrderUnique wrote no catalog record")
+	}
+	if got := lookupIndex(t, eng, "by_name", "bob"); got != 1 {
+		t.Fatalf("lookup bob matched %d keys, want 1: the second record of the value is skipped", got)
+	}
+	if got := lookupIndex(t, eng, "by_name", "Alice"); got != 1 {
+		t.Fatalf("lookup Alice matched %d keys, want 1", got)
 	}
 }
