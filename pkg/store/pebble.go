@@ -1111,6 +1111,11 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	batch := s.db.NewIndexedBatch()
 	defer func() { _ = batch.Close() }()
 	s.bindRevisedRebuilds(batch, entries)
+	// A renewal this Update applies is undone by resyncLessor if the Update
+	// does not commit (lease.Lessor.BeginBatch).
+	if s.lessor != nil {
+		s.lessor.BeginBatch()
+	}
 
 	var lastIndex uint64
 	var notifications []pebbleNotification

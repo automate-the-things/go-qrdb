@@ -208,6 +208,13 @@ type Lessor struct {
 	// nil means not primary. A renewal of an expired lease waits on it (see
 	// ExpiredError), as etcd's lessor.Renew waits on its demotec.
 	demotec atomic.Pointer[chan struct{}]
+
+	// renewedFrom holds, for each lease a replicated renewal (KeepAlive)
+	// extended since the batch in progress began (BeginBatch), the deadline
+	// it had before the batch's first renewal of it, so a Resync after the
+	// batch fails puts that deadline back. Guarded by renewedMu.
+	renewedMu   sync.Mutex
+	renewedFrom map[int64]time.Time
 }
 
 // closedChan stands in for demotec when there is none: a renewal waiting on
@@ -425,6 +432,7 @@ func (lr *Lessor) KeepAlive(w Writer, id int64) (*Lease, error) {
 		l.renewIndex = index
 	}
 	l.checkpointTTL = 0
+	lr.noteRenewed(id, l.expiry)
 	l.extendLocked(lr.now())
 	l.mu.Unlock()
 	lr.applied.Store(index)
@@ -804,8 +812,33 @@ func (lr *Lessor) Restore(r storage.Reader) error {
 // TTL, checkpoint and renewal index) still matches its in-memory one keeps
 // its expiry and its pending checkpoint token, so rolling back an unrelated
 // failed batch neither extends a lease's deadline nor forgets a checkpoint
-// the leader still waits on. Every other lease is rebuilt as Restore builds
+// the leader still waits on; a lease the failed batch renewed (KeepAlive
+// since BeginBatch) gets back the deadline it had before the renewal. Every other lease is rebuilt as Restore builds
 // it.
+// BeginBatch marks the start of an apply batch whose changes may not
+// commit: the deadlines KeepAlive extends from here on are recorded, as they
+// were before the batch, for Resync to put back if it fails. A batch that
+// commits needs nothing more; the next BeginBatch forgets them.
+func (lr *Lessor) BeginBatch() {
+	lr.renewedMu.Lock()
+	lr.renewedFrom = nil
+	lr.renewedMu.Unlock()
+}
+
+// noteRenewed records expiry as lease id's deadline before the batch in
+// progress renewed it, unless the batch renewed it already.
+func (lr *Lessor) noteRenewed(id int64, expiry time.Time) {
+	lr.renewedMu.Lock()
+	defer lr.renewedMu.Unlock()
+	if _, ok := lr.renewedFrom[id]; ok {
+		return
+	}
+	if lr.renewedFrom == nil {
+		lr.renewedFrom = make(map[int64]time.Time)
+	}
+	lr.renewedFrom[id] = expiry
+}
+
 func (lr *Lessor) Resync(r storage.Reader) error {
 	t, err := readTable(r)
 	if err != nil {
@@ -822,6 +855,11 @@ func (lr *Lessor) Resync(r storage.Reader) error {
 		leases[id].keys[k] = struct{}{}
 	}
 
+	lr.renewedMu.Lock()
+	renewedFrom := lr.renewedFrom
+	lr.renewedFrom = nil
+	lr.renewedMu.Unlock()
+
 	lr.mu.Lock()
 	defer lr.mu.Unlock()
 	for id, old := range lr.leases {
@@ -836,6 +874,12 @@ func (lr *Lessor) Resync(r storage.Reader) error {
 		old.mu.RLock()
 		if old.ttl == l.ttl && old.checkpointTTL == l.checkpointTTL && old.renewIndex == l.renewIndex {
 			l.expiry = old.expiry
+			// A renewal the failed batch applied (KeepAlive before the
+			// first checkpoint changes none of the three fields) gives
+			// back the deadline the lease had before it.
+			if before, renewed := renewedFrom[id]; renewed {
+				l.expiry = before
+			}
 			l.pending = old.pending
 		}
 		old.mu.RUnlock()

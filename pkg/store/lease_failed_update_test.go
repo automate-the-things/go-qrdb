@@ -112,3 +112,71 @@ func TestPebbleStateMachine_FailedUpdateKeepsUnrelatedLeaseDeadlines(t *testing.
 		t.Errorf("lease remaining TTL after an unrelated failed update = %ds; want <= 10s", got.RemainingTTL)
 	}
 }
+
+// TestPebbleStateMachine_FailedKeepAliveKeepsTheOldDeadline renews a nearly
+// expired lease, before any checkpoint, in an Update whose commit fails: the
+// renewal changes none of the lease's stored fields, and the rollback must
+// still give back the deadline the lease had before it, not the full TTL
+// the failed renewal granted.
+func TestPebbleStateMachine_FailedKeepAliveKeepsTheOldDeadline(t *testing.T) {
+	clk := clocktest.New()
+	lr := lease.NewLessor(lease.WithClock(clk))
+	s := NewPebbleStateMachine(nil)
+	s.SetLessor(lr)
+	if _, err := s.Open(context.Background(), filepath.Join(t.TempDir(), "db"), nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+
+	grant, err := protocol.EncodeLeaseGrant(60)
+	if err != nil {
+		t.Fatalf("EncodeLeaseGrant: %v", err)
+	}
+	results := make([]sm.Result, 1)
+	if err := s.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: grant}}, results); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	id := int64(results[0].Value)
+	clk.Advance(55 * time.Second)
+
+	keepAlive, err := protocol.EncodeLeaseKeepAlive(id)
+	if err != nil {
+		t.Fatalf("EncodeLeaseKeepAlive: %v", err)
+	}
+	commit := commitPebbleBatch
+	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
+	err = s.Update(context.Background(), []sm.Entry{{Index: 2, Cmd: keepAlive}}, results)
+	commitPebbleBatch = commit
+	if err == nil {
+		t.Fatal("Update with a failing commit succeeded")
+	}
+	got, err := lr.TimeToLive(id)
+	if err != nil {
+		t.Fatalf("TimeToLive: %v", err)
+	}
+	if got.RemainingTTL > 5 {
+		t.Errorf("lease remaining TTL after a failed keep-alive = %ds; want <= 5s, the deadline before it", got.RemainingTTL)
+	}
+
+	// A keep-alive that commits renews the lease; a later unrelated failed
+	// Update keeps that renewal.
+	if err := s.Update(context.Background(), []sm.Entry{{Index: 2, Cmd: keepAlive}}, results); err != nil {
+		t.Fatalf("keep-alive: %v", err)
+	}
+	put, err := protocol.EncodeMVCCPut([]byte("k"), []byte("v"), 0)
+	if err != nil {
+		t.Fatalf("EncodeMVCCPut: %v", err)
+	}
+	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
+	err = s.Update(context.Background(), []sm.Entry{{Index: 3, Cmd: put}}, results)
+	commitPebbleBatch = commit
+	if err == nil {
+		t.Fatal("Update with a failing commit succeeded")
+	}
+	if got, err = lr.TimeToLive(id); err != nil {
+		t.Fatalf("TimeToLive: %v", err)
+	}
+	if got.RemainingTTL < 55 {
+		t.Errorf("lease remaining TTL after a committed keep-alive and an unrelated failed update = %ds; want >= 55s", got.RemainingTTL)
+	}
+}
