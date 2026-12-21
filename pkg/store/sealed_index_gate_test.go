@@ -388,6 +388,12 @@ func TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex(t *testin
 	if s.indexValueTypes["by_badge"] != index.IndexValueTypeString {
 		t.Fatalf("by_badge value type after the refused replace = %v; want the old string type", s.indexValueTypes["by_badge"])
 	}
+	// The replace built in place: the first reader after the unseal, here
+	// the settle every read path runs first (rlockSettled), puts the
+	// replaced entries back from their backup.
+	if err := s.settleAbandonedBuilds(); err != nil {
+		t.Fatalf("settle after the unseal: %v", err)
+	}
 	all, err := old.GetAll()
 	if err != nil || len(all) != members {
 		t.Fatalf("old by_badge after the refused replace = %q, %v; want all %d members", all, err, members)

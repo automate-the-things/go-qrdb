@@ -267,8 +267,9 @@ func TestPebbleStateMachine_FailedCommitUnwindsIndexChanges(t *testing.T) {
 	commit := commitPebbleBatch
 	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
 	defer func() { commitPebbleBatch = commit }()
-	// The replacement of by_team stages its clear and rebuild in the update
-	// batch, so the failed commit leaves its original entries in storage.
+	// The replacement of by_team builds in place and the failed commit
+	// records it abandoned: the settle every read path runs first
+	// (rlockSettled) puts its original entries back from their backup.
 	_, err := applyAll(t, s, 10,
 		createCmd("by_new", "team", protocol.IndexCreateOptions{}),
 		createCmd("by_team", "team", protocol.IndexCreateOptions{Numeric: true}),
@@ -278,6 +279,9 @@ func TestPebbleStateMachine_FailedCommitUnwindsIndexChanges(t *testing.T) {
 	commitPebbleBatch = commit
 	if err == nil {
 		t.Fatal("Update with a failing commit succeeded")
+	}
+	if err := s.settleAbandonedBuilds(); err != nil {
+		t.Fatalf("settle after the failed update: %v", err)
 	}
 
 	if _, ok := s.indexes["by_new"]; ok {

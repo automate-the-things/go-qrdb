@@ -887,7 +887,7 @@ func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) 
 			return err
 		}
 		r := s.abandonedBuilds[0]
-		if err := clearIndexBuild(s.db, r.name); err != nil {
+		if err := clearIndexBuild(s.db, adm, r.name); err != nil {
 			return &WriteError{Err: &abandonedBuildClearError{Name: r.name, Err: err}}
 		}
 		s.abandonedBuilds = s.abandonedBuilds[1:]
@@ -965,19 +965,215 @@ func beginIndexBuild(db *pebble.DB, name string, start, end []byte) error {
 	return b.Commit(pebble.NoSync)
 }
 
-// clearIndexBuild deletes an abandoned build's key range (KeyRange of
-// name) and its marker in one commit.
-func clearIndexBuild(db *pebble.DB, name string) error {
-	start, end := pebbleindex.KeyRange(name)
+// indexBackupPrefix prefixes the node-local copy of the entries an
+// in-place replacement of an index replaces (indexBackupRange): a \x00 key
+// outside every replicated table, as the build marker is, so neither a
+// hash nor a snapshot reads it.
+const indexBackupPrefix = "\x00__qrdb_index_backup__/"
+
+// A fresh build's marker is empty. A replacement's marker
+// (beginIndexReplace) says how far it got, so its undo (clearIndexBuild)
+// knows whether the live key range still holds the replaced entries.
+var (
+	// markerBackingUp: the replaced entries still stand in the live range
+	// while they are copied to their backup; the undo drops the copy.
+	markerBackingUp = []byte("b")
+	// markerReplaced: the copy is whole and the live range holds the
+	// replacement's chunks; the undo puts the copy back.
+	markerReplaced = []byte("r")
+)
+
+// indexBackupRange is the key range holding the backup of the key range
+// of index name: every key of KeyRange(name) under indexBackupPrefix.
+func indexBackupRange(name string) (start, end []byte) {
+	ls, le := pebbleindex.KeyRange(name)
+	return append([]byte(indexBackupPrefix), ls...), append([]byte(indexBackupPrefix), le...)
+}
+
+// commitIndexBuildBatch builds a batch with fill and commits it once adm
+// still writes.
+func commitIndexBuildBatch(db *pebble.DB, adm *pebbleStorage.Admission, opts *pebble.WriteOptions, fill func(b *pebble.Batch) error) error {
 	b := db.NewBatch()
 	defer func() { _ = b.Close() }()
-	if err := b.DeleteRange(start, end, nil); err != nil {
+	if err := fill(b); err != nil {
 		return err
 	}
-	if err := b.Delete(indexBuildMarkerKey(name), nil); err != nil {
+	if err := adm.Writable(); err != nil {
 		return err
 	}
-	return b.Commit(pebble.Sync)
+	return b.Commit(opts)
+}
+
+// copyRangeChunked copies every key committed storage holds in
+// [start, end) to rekey(key), committing at most backfillChunkKeys keys
+// at a time, each commit once adm still writes, so the memory a copy holds
+// stays bounded however many keys the range holds.
+func copyRangeChunked(db *pebble.DB, adm *pebbleStorage.Admission, start, end []byte, rekey func([]byte) []byte) error {
+	if err := adm.Readable(); err != nil {
+		return err
+	}
+	iter, err := db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = iter.Close() }()
+	b := db.NewBatch()
+	defer func() { _ = b.Close() }()
+	commit := func() error {
+		if b.Empty() {
+			return nil
+		}
+		if err := adm.Writable(); err != nil {
+			return err
+		}
+		if err := b.Commit(pebble.NoSync); err != nil {
+			return err
+		}
+		b.Reset()
+		return nil
+	}
+	for iter.First(); iter.Valid(); iter.Next() {
+		v, err := iter.ValueAndErr()
+		if err != nil {
+			return err
+		}
+		if err := b.Set(rekey(iter.Key()), v, nil); err != nil {
+			return err
+		}
+		if int(b.Count()) >= backfillChunkKeys {
+			if err := commit(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := iter.Error(); err != nil {
+		return err
+	}
+	return commit()
+}
+
+// beginIndexReplace starts an in-place replacement of index name: it
+// marks the build backing up, copies the entries committed storage holds
+// in the index's key range to their backup (indexBackupRange) in bounded
+// chunks, then clears the range and marks the build replaced in one
+// commit, so the replacement's chunks build into an empty range while the
+// replaced entries stay in storage until the update publishing the
+// replacement commits, or the undo puts them back (clearIndexBuild).
+// begun reports whether the marker was committed: from then on a failure
+// abandons the build (abandonBuild).
+func beginIndexReplace(db *pebble.DB, adm *pebbleStorage.Admission, name string) (begun bool, err error) {
+	start, end := pebbleindex.KeyRange(name)
+	bs, be := indexBackupRange(name)
+	marker := indexBuildMarkerKey(name)
+	if err := commitIndexBuildBatch(db, adm, pebble.NoSync, func(b *pebble.Batch) error {
+		if err := b.DeleteRange(bs, be, nil); err != nil {
+			return err
+		}
+		return b.Set(marker, markerBackingUp, nil)
+	}); err != nil {
+		return false, err
+	}
+	if err := copyRangeChunked(db, adm, start, end, func(k []byte) []byte {
+		return append([]byte(indexBackupPrefix), k...)
+	}); err != nil {
+		return true, err
+	}
+	return true, commitIndexBuildBatch(db, adm, pebble.NoSync, func(b *pebble.Batch) error {
+		if err := b.DeleteRange(start, end, nil); err != nil {
+			return err
+		}
+		return b.Set(marker, markerReplaced, nil)
+	})
+}
+
+// indexBuildMarker reads the marker of a build of index name: nil for a
+// fresh build's, or for none.
+func indexBuildMarker(db *pebble.DB, name string) ([]byte, error) {
+	v, closer, err := db.Get(indexBuildMarkerKey(name))
+	if errors.Is(err, pebble.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = closer.Close() }()
+	return bytes.Clone(v), nil
+}
+
+// clearIndexBuild undoes an abandoned build of index name under adm. A
+// fresh build's key range (KeyRange of name) and marker are deleted in one
+// commit. An in-place replacement still backing up keeps the live range,
+// which holds the replaced entries, and drops the backup with the marker;
+// one that replaced the range clears it, copies the backup back in bounded
+// chunks, and drops the backup with the marker in the last commit, so an
+// undo a seal interrupts starts over from the whole backup.
+func clearIndexBuild(db *pebble.DB, adm *pebbleStorage.Admission, name string) error {
+	start, end := pebbleindex.KeyRange(name)
+	bs, be := indexBackupRange(name)
+	marker, err := indexBuildMarker(db, name)
+	if err != nil {
+		return err
+	}
+	switch {
+	case bytes.Equal(marker, markerReplaced):
+		if err := commitIndexBuildBatch(db, adm, pebble.NoSync, func(b *pebble.Batch) error {
+			return b.DeleteRange(start, end, nil)
+		}); err != nil {
+			return err
+		}
+		if err := copyRangeChunked(db, adm, bs, be, func(k []byte) []byte {
+			return k[len(indexBackupPrefix):]
+		}); err != nil {
+			return err
+		}
+		start, end = bs, be
+	case bytes.Equal(marker, markerBackingUp):
+		start, end = bs, be
+	}
+	return commitIndexBuildBatch(db, adm, pebble.Sync, func(b *pebble.Batch) error {
+		if err := b.DeleteRange(start, end, nil); err != nil {
+			return err
+		}
+		return b.Delete(indexBuildMarkerKey(name), nil)
+	})
+}
+
+// replacesInPlace reports whether a replacement of index name, applied in
+// the update staging batch, can build in place (beginIndexReplace) rather
+// than in the batch: batch holds no key in the index's key range (an
+// earlier write of the update maintaining the replaced index would land
+// over the rebuilt entries when the batch commits), and committed storage
+// holds the marker of no other build of the update whose key range
+// overlaps it (the undo of one would erase or restore the other's
+// entries).
+func replacesInPlace(db *pebble.DB, batch *pebble.Batch, adm *pebbleStorage.Admission, name string) (bool, error) {
+	start, end := pebbleindex.KeyRange(name)
+	staged, err := batch.NewBatchOnlyIter(context.Background(), &pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return false, err
+	}
+	held := staged.First()
+	if err := errors.Join(staged.Error(), staged.Close()); err != nil || held {
+		return false, err
+	}
+	if err := adm.Readable(); err != nil {
+		return false, err
+	}
+	lo := []byte(indexBuildMarkerPrefix)
+	hi := append([]byte(indexBuildMarkerPrefix[:len(indexBuildMarkerPrefix)-1]), indexBuildMarkerPrefix[len(indexBuildMarkerPrefix)-1]+1)
+	iter, err := db.NewIter(&pebble.IterOptions{LowerBound: lo, UpperBound: hi})
+	if err != nil {
+		return false, err
+	}
+	overlap := false
+	for iter.First(); iter.Valid() && !overlap; iter.Next() {
+		ms, me := pebbleindex.KeyRange(string(iter.Key()[len(lo):]))
+		overlap = bytes.Compare(ms, end) < 0 && bytes.Compare(start, me) < 0
+	}
+	if err := errors.Join(iter.Error(), iter.Close()); err != nil {
+		return false, err
+	}
+	return !overlap, adm.Readable()
 }
 
 // committedRangeHeld reports whether committed storage holds any key in
@@ -1272,12 +1468,18 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 	// store's lease with another store's reads. The state digest reads the
 	// replicated keyspace as a hash does, so it takes the lock with no
 	// abandoned build's chunks left in storage (rlockSettled).
+	// Any other query takes it so too once an abandoned build is recorded:
+	// the undo of an in-place replacement (clearIndexBuild) may not have put
+	// the replaced index's entries back yet.
 	if _, digest := query.(statedigest.Query); digest {
 		if err := s.rlockSettled(); err != nil {
 			return nil, err
 		}
-	} else {
-		s.mu.RLock()
+	} else if s.mu.RLock(); len(s.abandonedBuilds) > 0 {
+		s.mu.RUnlock()
+		if err := s.rlockSettled(); err != nil {
+			return nil, err
+		}
 	}
 	if s.db == nil {
 		s.mu.RUnlock()
@@ -1667,7 +1869,13 @@ func getEmptyKeyIn(rd storage.Reader) ([]byte, error) {
 // BytesLookup performs a zero-allocation byte-slice lookup for the NALookup
 // interface. Returns a defensive copy of the value.
 func (s *PebbleStateMachine) BytesLookup(key []byte) ([]byte, error) {
-	s.mu.RLock()
+	// It reads under no abandoned build, as Lookup does.
+	if s.mu.RLock(); len(s.abandonedBuilds) > 0 {
+		s.mu.RUnlock()
+		if err := s.rlockSettled(); err != nil {
+			return nil, err
+		}
+	}
 	defer s.mu.RUnlock()
 
 	if s.db == nil {
@@ -3305,7 +3513,25 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			return sm.Result{}, nil, err
 		}
 	}
-	if batch != nil && (ordered || rebound || early || exists || held || s.stagedClearOverlaps(batch, name)) {
+	overlaps := batch != nil && s.stagedClearOverlaps(batch, name)
+	// A replacement neither of the revised forms reads (ordered, rebound
+	// or early) builds in place instead, when nothing of its update stands
+	// in the way (replacesInPlace): the entries it replaces move to a
+	// node-local backup and its own commit to the emptied key range, both
+	// in bounded chunks, and the update publishing it drops the backup, so
+	// the memory it holds stays bounded however many records it indexes.
+	// The replaced entries stay in storage until that update commits: a
+	// seal during the build or a failed commit puts them back
+	// (clearIndexBuild), and every read waits for that (rlockSettled).
+	replace := false
+	if batch != nil && !ordered && !rebound && !early && !overlaps && (exists || held) {
+		var err error
+		if replace, err = replacesInPlace(s.db, batch, adm, name); err != nil {
+			_ = idx.Close()
+			return sm.Result{}, nil, err
+		}
+	}
+	if batch != nil && !replace && (ordered || rebound || early || exists || held || overlaps) {
 		bound, ok := indexbatch.Bind(idx, batch)
 		if !ok {
 			_ = idx.Close()
@@ -3335,7 +3561,9 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		return sm.Result{Value: 1}, nil, nil
 	}
 
-	// A create of a name no index holds writes the clear of the entries
+	// A create of a name no index holds, or a replacement building in place
+	// (replace, after moving the entries it replaces to their backup),
+	// writes the clear of the entries
 	// already stored under the name (left by a create applied again over
 	// storage that outlived the in-memory index, possibly in an older term
 	// encoding) and the backfill's entries to the database incrementally,
@@ -3351,8 +3579,20 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	start, end := pebbleindex.KeyRange(name)
 	// The clear and the build's marker commit together: from here until the
 	// update that publishes the index deletes the marker, a reopen finds the
-	// build unpublished and clears it (recoverAbandonedBuilds).
-	if err := beginIndexBuild(s.db, name, start, end); err != nil {
+	// build unpublished and clears it, or puts back the entries a replacement
+	// replaced (recoverAbandonedBuilds).
+	if replace {
+		if begun, err := beginIndexReplace(s.db, adm, name); err != nil {
+			_ = idx.Close()
+			if begun {
+				s.abandonBuild(name, adm)
+			}
+			return sm.Result{}, nil, err
+		}
+		// A later create of the update whose key range overlaps this one
+		// stages its build in the batch, as after a drop.
+		s.noteDropped(batch, name)
+	} else if err := beginIndexBuild(s.db, name, start, end); err != nil {
 		_ = idx.Close()
 		return sm.Result{}, nil, err
 	}
@@ -3377,6 +3617,12 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	s.publishIndex(c, idx, func() { s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: name}) })
 	if err := batch.Delete(indexBuildMarkerKey(name), nil); err != nil {
 		return sm.Result{}, nil, err
+	}
+	if replace {
+		bs, be := indexBackupRange(name)
+		if err := batch.DeleteRange(bs, be, nil); err != nil {
+			return sm.Result{}, nil, err
+		}
 	}
 	if err := recordIndexCatalog(batch, c, opts, record, redefined); err != nil {
 		return sm.Result{}, nil, err
