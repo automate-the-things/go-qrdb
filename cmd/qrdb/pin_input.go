@@ -39,13 +39,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jeremyhahn/go-qrdb/pkg/util/pinfile"
 	"io"
 	"os"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/util/pinfile"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
