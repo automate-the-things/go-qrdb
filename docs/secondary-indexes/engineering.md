@@ -294,7 +294,7 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   skips the later record in its backfill and commits the index without it,
   and every engine's backfill skips an entry a unique violation refuses,
   unless the create also carries `protocol.IndexCreateOptions.UniqueStrict`,
-  the flag `protocol.IndexCreateFlagUniqueStrict` (0x10), which a decoder
+  the flag `protocol.IndexCreateFlagUniqueStrict` (0x20), which a decoder
   that does not know it refuses: that create is refused by every engine, and
   its backfill fails rather than skip an entry. A refusal stages nothing, so the existing
   index, its entries and its catalog record stay as they were. The first
@@ -333,8 +333,21 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   (`featuregate.IndexUniqueStrict`) is enabled for the group, unique or not,
   since only the apply handler knows the definition a re-create keeps; a
   create whose applied definition is not unique drops the flag and applies as
-  one without it. Both forms share
-  these rules. A create over
+  one without it. Index entries are keyed `idx:` + name +
+  `:` + value, so the key range of an index `a` holds every entry of an
+  index `a:b`, and neither can tell the other's entries from its own: a
+  create of a new index named another index's name extended by `:`, or
+  whose name extended by `:` is another index's name, is refused as a
+  conflict naming that index, before anything is written, by `KVEngine`,
+  `MVCCEngine` and the Pebble store, when the command carries
+  `protocol.IndexCreateOptions.NameRanges`, the flag
+  `protocol.IndexCreateFlagNameRanges` (0x10), which a decoder that does not
+  know it refuses; the index service sets it on every create only once the
+  cluster feature `index-name-ranges` (`featuregate.IndexNameRanges`) is
+  enabled for the group. A re-create of an index the shard holds is not
+  refused, and a create without the flag applies as the release before
+  applies it, so members of both releases keep equal state. Indexes that already share a range keep it.
+  Both forms share these rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
   encoding, or a text re-create of the same owner over an ordered index, stays

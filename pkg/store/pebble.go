@@ -2788,6 +2788,14 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	if index.CreateExceedsCap(exists, len(s.indexes), opts.MaxIndexes) {
 		return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitIndexes, opts.MaxIndexes)}, nil, nil
 	}
+	// A new index whose entries would share a key range with one the shard
+	// holds is refused before anything is written, for a command carrying
+	// protocol.IndexCreateOptions.NameRanges (go-qrdb#2753).
+	if !exists && opts.NameRanges {
+		if other, collides := index.NameRangeCollision(name, s.indexes); collides {
+			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeConflictMessage(name, other))}, nil, nil
+		}
+	}
 	if exists {
 		// A create naming an index ANOTHER owner holds is refused rather than
 		// adopted (go-qrdb#426), as an application error so consensus advances.
