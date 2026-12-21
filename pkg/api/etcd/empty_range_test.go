@@ -17,6 +17,7 @@
 package etcd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -27,43 +28,117 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// TestEmptyRange_RevisionErrors: a Range wholly below the key floor reads no
-// key, but still answers at the store's current revision: a failure to read
-// that revision is the Range's error, and a revision past it is etcd's
-// future-revision error.
-func TestEmptyRange_RevisionErrors(t *testing.T) {
-	ctx := context.Background()
-	below := &pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{1}}
+// reservingMVCC is a service that reports its store keeps the 0x00
+// namespace, as the raw MVCC service does.
+type reservingMVCC struct {
+	service.MVCCKVServicer
+}
 
-	readErr := errors.New("revision unavailable")
-	failing := newTestKVServer(&mockMVCCKVServicer{
-		currentRevisionFn: func(context.Context) (int64, error) { return 0, readErr },
-		rangeFn: func(context.Context, []byte, []byte, ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
-			t.Fatal("a range below the floor reached the store")
-			return nil, 0, 0, nil
+func (reservingMVCC) ReservesZeroNamespace() bool { return true }
+
+// TestEmptyRange_ReadsThroughTheStore: a Range wholly below the key floor, or
+// over [b, b) or [c, b), is read as the empty range [floor, floor) through the
+// store like any other: its revision reaches the store, so a compacted
+// revision is refused; a serializable one is answered by the local replica;
+// a revision past the store's is etcd's future-revision error; and it answers
+// no key at the store's revision.
+func TestEmptyRange_ReadsThroughTheStore(t *testing.T) {
+	ctx := context.Background()
+	compacted := errors.New("revision compacted")
+	var gotStart, gotEnd []byte
+	var gotRev int64
+	var linearizable, serializable int
+	read := func(start, end []byte, opts []service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
+		gotStart, gotEnd = start, end
+		ro := service.ApplyRangeOptions(opts)
+		gotRev = ro.Revision
+		if ro.Revision == 2 {
+			return nil, 0, 0, compacted
+		}
+		return nil, 0, 7, nil
+	}
+	srv := newTestKVServer(&mockMVCCKVServicer{
+		rangeFn: func(_ context.Context, start, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
+			linearizable++
+			return read(start, end, opts)
+		},
+		rangeConsistentFn: func(_ context.Context, start, end []byte, _ consistency.ReadOptions, opts ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
+			serializable++
+			return read(start, end, opts)
+		},
+		currentRevisionFn: func(context.Context) (int64, error) {
+			t.Fatal("an empty range read the revision outside the range")
+			return 0, nil
 		},
 	}, nil)
-	if resp, err := failing.Range(ctx, below); err == nil || resp != nil {
-		t.Fatalf("Range with a failing revision read = %v, %v; want an error", resp, err)
+	srv.mvccSvc = reservingMVCC{srv.mvccSvc}
+
+	for _, empty := range []*pb.RangeRequest{
+		{Key: []byte{0}, RangeEnd: []byte{1}},
+		{Key: []byte("b"), RangeEnd: []byte("b")},
+		{Key: []byte("c"), RangeEnd: []byte("b")},
+	} {
+		linearizable, serializable = 0, 0
+		resp, err := srv.Range(ctx, empty)
+		if err != nil {
+			t.Fatalf("Range [%q, %q): %v", empty.Key, empty.RangeEnd, err)
+		}
+		if resp.Header.Revision != 7 || resp.Count != 0 || len(resp.Kvs) != 0 {
+			t.Fatalf("Range [%q, %q) = revision %d, %d keys (count %d); want 7, 0, 0",
+				empty.Key, empty.RangeEnd, resp.Header.Revision, len(resp.Kvs), resp.Count)
+		}
+		if linearizable != 1 || serializable != 0 || !bytes.Equal(gotStart, clientKeysStart) || !bytes.Equal(gotEnd, clientKeysStart) {
+			t.Fatalf("Range [%q, %q) read [%x, %x) (%d linearizable, %d serializable); want [01, 01) once, linearizable",
+				empty.Key, empty.RangeEnd, gotStart, gotEnd, linearizable, serializable)
+		}
 	}
 
-	atSeven := newTestKVServer(&mockMVCCKVServicer{
-		currentRevisionFn: func(context.Context) (int64, error) { return 7, nil },
-	}, nil)
-	future := &pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{1}, Revision: 8}
-	if _, err := atSeven.Range(ctx, future); !errors.Is(err, rpctypes.ErrGRPCFutureRev) {
-		t.Fatalf("Range at revision 8 of 7 = %v, want ErrGRPCFutureRev", err)
+	below := &pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{1}, Revision: 2}
+	if _, err := srv.Range(ctx, below); err == nil || gotRev != 2 {
+		t.Fatalf("Range below the floor at a compacted revision = %v (read at %d); want the store's refusal", err, gotRev)
 	}
-	resp, err := atSeven.Range(ctx, &pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{1}, Revision: 7})
-	if err != nil {
-		t.Fatalf("Range at the current revision: %v", err)
+
+	linearizable, serializable = 0, 0
+	below = &pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{1}, Serializable: true}
+	if _, err := srv.Range(ctx, below); err != nil || serializable != 1 || linearizable != 0 {
+		t.Fatalf("serializable Range below the floor = %v (%d serializable, %d linearizable reads); want one serializable read",
+			err, serializable, linearizable)
 	}
-	if resp.Header.Revision != 7 || resp.Count != 0 || len(resp.Kvs) != 0 {
-		t.Fatalf("Range below the floor = revision %d, %d keys (count %d); want 7, 0, 0",
-			resp.Header.Revision, len(resp.Kvs), resp.Count)
+
+	below = &pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{1}, Revision: 8}
+	if _, err := srv.Range(ctx, below); !errors.Is(err, rpctypes.ErrGRPCFutureRev) {
+		t.Fatalf("Range below the floor at revision 8 of 7 = %v, want ErrGRPCFutureRev", err)
+	}
+}
+
+// TestResolveKeyFloor: the listener resolves its key floor when it is wired.
+// A service that reports its store keeps the 0x00 namespace starts ranges at
+// 0x01; one that reports it does not, or a decorator that does not forward
+// the report, starts them at 0x00, so no key a client wrote there is skipped.
+func TestResolveKeyFloor(t *testing.T) {
+	type silentDecorator struct{ service.MVCCKVServicer }
+	cases := []struct {
+		name string
+		svc  service.MVCCKVServicer
+		want []byte
+	}{
+		{"reporting store", reservingMVCC{&mockMVCCKVServicer{}}, clientKeysStart},
+		{"accepting view", acceptingMVCC{&mockMVCCKVServicer{}}, allKeysStart},
+		{"decorator that does not forward", silentDecorator{reservingMVCC{&mockMVCCKVServicer{}}}, allKeysStart},
+	}
+	for _, tc := range cases {
+		if got := resolveKeyFloor(tc.svc); !bytes.Equal(got, tc.want) {
+			t.Fatalf("%s: floor %x, want %x", tc.name, got, tc.want)
+		}
+	}
+	// The floor resolved at wiring is the one every request uses.
+	wired := &kvServer{mvccSvc: reservingMVCC{&mockMVCCKVServicer{}}, floor: allKeysStart}
+	if got := wired.keyFloor(); !bytes.Equal(got, allKeysStart) {
+		t.Fatalf("wired listener's floor %x, want the wired %x", got, allKeysStart)
 	}
 }
 

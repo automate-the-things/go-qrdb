@@ -198,6 +198,7 @@ func (s *Server) Start() error {
 			txSvc:     s.opts.txSvc,
 			clusterID: s.opts.clusterID,
 			memberID:  s.opts.memberID,
+			floor:     resolveKeyFloor(s.opts.mvccSvc),
 		}
 		pb.RegisterKVServer(s.grpcServer, kvSrv)
 	}
