@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -43,6 +44,15 @@ func (d *deleteRefusingStorage) Delete(key []byte) error {
 	return d.Storage.Delete(key)
 }
 
+// IteratesBounded keeps the bounded iteration of the storage the wrapped
+// failingStorage wraps, so the indexes of an engine over it page.
+func (d *deleteRefusingStorage) IteratesBounded() bool {
+	if fs, ok := d.Storage.(*failingStorage); ok {
+		return storage.IteratesBounded(fs.Storage)
+	}
+	return storage.IteratesBounded(d.Storage)
+}
+
 // TestKVEngine_IndexCreate_NumericRecreateFailureKeepsCatalogWithEntries
 // proves a numeric re-create of a text index the revised form recorded
 // (go-qrdb#2677) never leaves the index catalog recording a definition whose
@@ -55,6 +65,10 @@ func TestKVEngine_IndexCreate_NumericRecreateFailureKeepsCatalogWithEntries(t *t
 		"catalog delete refused": func(d *deleteRefusingStorage, _ *failingStorage) { d.refuse = true },
 		"batch delete refused":   func(_ *deleteRefusingStorage, fs *failingStorage) { fs.failBatchDelete = true },
 		"batch commit refused":   func(_ *deleteRefusingStorage, fs *failingStorage) { fs.failBatchCommit = true },
+		// The clear commits and still fails (a sync failing after the
+		// write applied): the entries of the index the engine still
+		// publishes are gone (#2625, Codex P1 kv_engine.go:1231).
+		"batch commit applied, failed": func(_ *deleteRefusingStorage, fs *failingStorage) { fs.failBatchCommitApplied = true },
 	}
 	numeric := mustEncode(protocol.EncodeIndexCreateOpts("by_name", "name", protocol.IndexCreateOptions{Numeric: true}))
 	for mode, fail := range modes {
@@ -71,7 +85,19 @@ func TestKVEngine_IndexCreate_NumericRecreateFailureKeepsCatalogWithEntries(t *t
 
 			fail(ds, fs)
 			_ = eng.Update(context.Background(), []sm.Entry{{Index: 4, Cmd: numeric}}, make([]sm.Result, 1))
-			ds.refuse, fs.failBatchDelete, fs.failBatchCommit = false, false, false
+			ds.refuse, fs.failBatchDelete, fs.failBatchCommit, fs.failBatchCommitApplied = false, false, false, false
+
+			// Whatever the failed write left, a page of the index the engine
+			// publishes holds every entry its records give it or is refused:
+			// never a short page reported whole. The numeric index, when the
+			// re-create took, indexes no name.
+			want := []string{"user:1", "user:2"}
+			if eng.indexValueTypes["by_name"] == index.IndexValueTypeNumeric {
+				want = nil
+			}
+			if keys, _, refused := pageKeysOrRefusal(t, eng.Lookup, "by_name"); !refused && !slices.Equal(keys, want) {
+				t.Fatalf("page of by_name after the failed re-create = %q, want %q or a refusal", keys, want)
+			}
 
 			if kvCatalogRecord(t, eng, "by_name") == nil {
 				if eng.indexKeyOrderRecord["by_name"] {
@@ -163,6 +189,7 @@ func TestKVEngine_RestoreFailureRefusesIndexReads(t *testing.T) {
 	reads := map[string]any{
 		"IndexQueryRequest":         index.IndexQueryRequest{IndexName: "by_name", Value: []byte("Alice")},
 		"IndexScanRequest":          index.IndexScanRequest{IndexName: "by_name", Start: []byte("A"), End: []byte("z")},
+		"IndexPageRequest":          index.IndexPageRequest{IndexName: "by_name", Limit: 10},
 		"IndexListRequest":          index.IndexListRequest{},
 		"CompoundIndexQueryRequest": index.CompoundIndexQueryRequest{IndexName: "by_name", Values: [][]byte{[]byte("Alice")}},
 		"CompoundIndexScanRequest":  index.CompoundIndexScanRequest{IndexName: "by_name", PrefixValues: [][]byte{[]byte("Alice")}},
@@ -248,6 +275,7 @@ func TestKVEngine_IndexCreate_KeyOrderRecordUnknownCommitRefuses(t *testing.T) {
 	for name, query := range map[string]any{
 		"IndexQueryRequest": index.IndexQueryRequest{IndexName: "by_name", Value: []byte("alice")},
 		"IndexScanRequest":  index.IndexScanRequest{IndexName: "by_name", Start: []byte("a"), End: []byte("z")},
+		"IndexPageRequest":  index.IndexPageRequest{IndexName: "by_name", Limit: 10},
 		"IndexListRequest":  index.IndexListRequest{},
 	} {
 		if got, err := eng.Lookup(context.Background(), query); err == nil {

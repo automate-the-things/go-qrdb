@@ -22,6 +22,7 @@ import (
 	"errors"
 	"sort"
 
+	quicraftproto "github.com/jeremyhahn/go-quicraft/pkg/proto"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	kv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
@@ -43,6 +45,19 @@ type kvServer struct {
 	txSvc     service.TransactionServicer
 	clusterID uint64
 	memberID  uint64
+}
+
+// keyFloor is the lowest key a client can write through this listener, the
+// floor etcdRangeBounds starts a range at. It is read from the resolved
+// database service before anything is proposed: clientKeysStart where the
+// store keeps the 0x00 namespace for its own records, allKeysStart where it
+// accepts a client key there. A request is therefore one proposal, never a
+// refusal and a retry.
+func (s *kvServer) keyFloor() []byte {
+	if service.ReservesZeroNamespace(s.mvccSvc) {
+		return clientKeysStart
+	}
+	return allKeysStart
 }
 
 // Range handles etcd Range (get/list/scan) requests.
@@ -59,7 +74,10 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 	// past it from the keys' metadata and loads the page's values alone. A
 	// store that does not page answers the whole range, and the bounds and
 	// limit below cut the same page from it.
-	start, end := rangeBounds(req.Key, req.RangeEnd)
+	start, end, none := rangeBounds(req.Key, req.RangeEnd, s.keyFloor())
+	if none {
+		return s.emptyRange(ctx, req)
+	}
 	opts := rangeOptions(req)
 
 	var (
@@ -105,23 +123,31 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 	return resp, nil
 }
 
-// rangeBounds maps an etcd key and range_end onto the store's half-open
-// interval. An empty range_end is the single key, sent as [key, key+"\x00"):
-// a nil end means the single key to the store but every key to the end of
-// the namespace to a namespaced service, so the explicit successor is the
-// one bound both read as exactly one key. A range_end of "\x00" is every key
-// from key on, and key "\x00" with it is every key.
-func rangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
-	switch {
-	case len(rangeEnd) == 0:
-		return key, append(bytes.Clone(key), 0)
-	case isAllKeys(key, rangeEnd):
-		return []byte{0}, rangeUpperBound()
-	case bytes.Equal(rangeEnd, []byte{0}):
-		return key, rangeUpperBound()
-	default:
-		return key, rangeEnd
+// rangeBounds is etcdRangeBounds for Range, which reads through the MVCC
+// service. An empty range_end is the single key, sent as [key, key+"\x00"): a
+// nil end means the single key to the store but every key to the end of the
+// namespace to a namespaced service, so the explicit successor is the one
+// bound both read as exactly one key. none is a range wholly below floor,
+// which holds no key a client can write.
+func rangeBounds(key, rangeEnd, floor []byte) (start, end []byte, none bool) {
+	start, end, none = etcdRangeBounds(key, rangeEnd, floor)
+	if !none && end == nil {
+		end = append(bytes.Clone(key), 0)
 	}
+	return start, end, none
+}
+
+// emptyRange answers a Range over the empty intersection (see
+// etcdRangeBounds): no key, at the store's current revision.
+func (s *kvServer) emptyRange(ctx context.Context, req *pb.RangeRequest) (*pb.RangeResponse, error) {
+	rev, err := s.mvccSvc.CurrentRevision(ctx)
+	if err != nil {
+		return nil, revisionStatus("range", err)
+	}
+	if req.Revision > rev {
+		return nil, rpctypes.ErrGRPCFutureRev
+	}
+	return &pb.RangeResponse{Header: responseHeader(s.clusterID, s.memberID, rev, 0)}, nil
 }
 
 // rangeUpperBound is the end of a range with no upper key: allKeysEnd, which
@@ -401,21 +427,22 @@ func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (
 // etcd's does.
 //
 // What the translation cannot carry is refused with Unimplemented, never run
-// outside the transaction: a compare with a range end, a compare on a lease,
-// a range op at a past revision, and a nested txn.
+// outside the transaction: a compare on a lease, a range op at a past
+// revision, and a nested txn.
 func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse, error) {
 	if s.txSvc == nil {
 		return nil, status.Error(codes.Unimplemented, "transactions not available")
 	}
-	compares, err := txnCompares(req.Compare)
+	floor := s.keyFloor()
+	compares, holds, err := txnCompares(req.Compare, floor)
 	if err != nil {
 		return nil, err
 	}
-	success, err := txnBranch(req.Success)
+	success, err := txnBranch(req.Success, floor)
 	if err != nil {
 		return nil, err
 	}
-	failure, err := txnBranch(req.Failure)
+	failure, err := txnBranch(req.Failure, floor)
 	if err != nil {
 		return nil, err
 	}
@@ -424,8 +451,23 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
 		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
+	if txnCommandSize(compares, success.ops, failure.ops) > maxTxnCommandSize {
+		return nil, rpctypes.ErrGRPCRequestTooLarge
+	}
 
-	resp, err := s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
+	// A compare over the empty intersection is settled here (see
+	// txnCompares). One that fails decides the transaction: the failure
+	// branch runs alone, as the one proposal, and the response says the
+	// compares did not hold.
+	var resp *service.TransactionResponse
+	if holds {
+		resp, err = s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
+	} else {
+		resp, err = s.txSvc.Execute(ctx, nil, failure.ops, nil)
+		if resp != nil {
+			resp.Succeeded = false
+		}
+	}
 	if err != nil {
 		return nil, revisionStatus("txn", err)
 	}
@@ -441,17 +483,59 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	}, nil
 }
 
-// txnCompares translates etcd compares to the transaction service's.
-func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
-	out := make([]service.Compare, 0, len(in))
+// maxTxnCommandSize is the largest transaction the listener proposes: one
+// Raft log entry (proto.MaxEntrySize) less a margin for the entry's own
+// framing.
+const maxTxnCommandSize = int(quicraftproto.MaxEntrySize) - 64<<10
+
+// txnOverheadBytes bounds what the transaction command adds to a compare's
+// or an op's keys and values: its type, target, result, revisions, lease and
+// the length prefixes of its fields.
+const txnOverheadBytes = 64
+
+// txnCommandSize is the size the transaction command of compares and ops
+// grows to once encoded, counted before anything is encoded, so an
+// over-limit transaction is refused without its frames ever being built.
+func txnCommandSize(compares []service.Compare, branches ...[]service.Op) int {
+	n := 0
+	for _, c := range compares {
+		n += len(c.Key) + len(c.RangeEnd) + len(c.Value) + txnOverheadBytes
+	}
+	for _, ops := range branches {
+		for _, op := range ops {
+			n += len(op.Key) + len(op.RangeEnd) + len(op.Value) + txnOverheadBytes
+		}
+	}
+	return n
+}
+
+// txnCompares translates etcd compares to the transaction service's. A
+// compare's key and range_end address the keys etcdRangeBounds maps them to
+// from floor, the keys a Range or a delete of the same key and range_end
+// addresses; a compare over a range holds when every key in it satisfies it.
+//
+// A compare over the empty intersection (a range wholly below floor) reads
+// as a compare on an absent key, as etcd reads a range holding no key: its
+// version, create and mod revision are 0 and a value compare fails. It is
+// settled here and never sent: one that holds is dropped, and holds is false
+// when one fails.
+func txnCompares(in []*pb.Compare, floor []byte) (out []service.Compare, holds bool, err error) {
+	out = make([]service.Compare, 0, len(in))
+	holds = true
 	for _, c := range in {
 		if len(c.Key) == 0 {
-			return nil, status.Error(codes.InvalidArgument, "txn compare: key is required")
+			return nil, false, status.Error(codes.InvalidArgument, "txn compare: key is required")
 		}
-		if len(c.RangeEnd) != 0 {
-			return nil, status.Error(codes.Unimplemented, "txn compare with a range_end is not supported")
+		key, end, none := etcdRangeBounds(c.Key, c.RangeEnd, floor)
+		if none {
+			ok, err := absentCompareHolds(c)
+			if err != nil {
+				return nil, false, err
+			}
+			holds = holds && ok
+			continue
 		}
-		cmp := service.Compare{Key: c.Key}
+		cmp := service.Compare{Key: key, RangeEnd: end}
 		switch c.Target {
 		case pb.Compare_VERSION:
 			cmp.Target, cmp.Version = service.CompareVersion, c.GetVersion()
@@ -463,13 +547,14 @@ func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
 			cmp.Target, cmp.Value = service.CompareValue, c.GetValue()
 			// etcd fails a value compare on an absent key whatever its
 			// result, where the service reads the absent value as empty:
-			// the key must exist (create revision above 0) as well.
+			// the key must exist (create revision above 0) as well; over a
+			// range, every key in it exists and the range is not empty.
 			out = append(out, service.Compare{
-				Key: c.Key, Target: service.CompareCreateRevision,
+				Key: key, RangeEnd: end, Target: service.CompareCreateRevision,
 				Result: service.CompareGreater, CreateRevision: 0,
 			})
 		default:
-			return nil, status.Errorf(codes.Unimplemented, "txn compare on target %s is not supported", c.Target)
+			return nil, false, status.Errorf(codes.Unimplemented, "txn compare on target %s is not supported", c.Target)
 		}
 		switch c.Result {
 		case pb.Compare_EQUAL:
@@ -481,11 +566,45 @@ func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
 		case pb.Compare_NOT_EQUAL:
 			cmp.Result = service.CompareNotEqual
 		default:
-			return nil, status.Errorf(codes.InvalidArgument, "txn compare: unknown result %s", c.Result)
+			return nil, false, status.Errorf(codes.InvalidArgument, "txn compare: unknown result %s", c.Result)
 		}
 		out = append(out, cmp)
 	}
-	return out, nil
+	return out, holds, nil
+}
+
+// absentCompareHolds evaluates an etcd compare against an absent key, as
+// etcd evaluates one over a range holding no key: a value compare fails, and
+// the version, create and mod revision read 0. A target or result the
+// service compares cannot carry is refused as txnCompares refuses it.
+func absentCompareHolds(c *pb.Compare) (bool, error) {
+	var want int64
+	switch c.Target {
+	case pb.Compare_VERSION:
+		want = c.GetVersion()
+	case pb.Compare_CREATE:
+		want = c.GetCreateRevision()
+	case pb.Compare_MOD:
+		want = c.GetModRevision()
+	case pb.Compare_VALUE:
+		want = 0
+	default:
+		return false, status.Errorf(codes.Unimplemented, "txn compare on target %s is not supported", c.Target)
+	}
+	var holds bool
+	switch c.Result {
+	case pb.Compare_EQUAL:
+		holds = want == 0
+	case pb.Compare_GREATER:
+		holds = 0 > want
+	case pb.Compare_LESS:
+		holds = 0 < want
+	case pb.Compare_NOT_EQUAL:
+		holds = want != 0
+	default:
+		return false, status.Errorf(codes.InvalidArgument, "txn compare: unknown result %s", c.Result)
+	}
+	return holds && c.Target != pb.Compare_VALUE, nil
 }
 
 // txnStep is one etcd op of a branch and where its answers are among the
@@ -513,8 +632,8 @@ type txnPlan struct {
 }
 
 // txnBranch translates one branch of an etcd Txn.
-func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
-	if err := txnDuplicateKeys(in); err != nil {
+func txnBranch(in []*pb.RequestOp, floor []byte) (*txnPlan, error) {
+	if err := txnDuplicateKeys(in, floor); err != nil {
 		return nil, err
 	}
 	p := &txnPlan{}
@@ -529,7 +648,11 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			if r.Revision != 0 {
 				return nil, status.Error(codes.Unimplemented, "txn range at a past revision is not supported")
 			}
-			step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
+			// A range over the empty intersection reads nothing: the step
+			// has no read and answers no key.
+			if read, ok := txnReadOp(r.Key, r.RangeEnd, floor); ok {
+				step.read = p.add(read)
+			}
 		case *pb.RequestOp_RequestPut:
 			r := o.RequestPut
 			if len(r.Key) == 0 {
@@ -541,7 +664,8 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 				return nil, revisionStatus("txn put", err)
 			}
 			if r.PrevKv {
-				step.read = p.add(txnReadOp(r.Key, nil))
+				read, _ := txnReadOp(r.Key, nil, floor)
+				step.read = p.add(read)
 			}
 			step.write = p.add(service.Op{Type: service.OpPut, Key: r.Key, Value: r.Value, LeaseID: r.Lease})
 			p.writes = true
@@ -557,7 +681,14 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 					return nil, revisionStatus("txn delete", err)
 				}
 			}
-			start, end := etcdRangeBounds(r.Key, r.RangeEnd)
+			start, end, none := etcdRangeBounds(r.Key, r.RangeEnd, floor)
+			p.writes = true
+			if none {
+				// A delete over the empty intersection deletes nothing: the
+				// step has no service op and answers 0 deleted.
+				p.steps = append(p.steps, step)
+				continue
+			}
 			single := end == nil
 			if single {
 				// One key is the range [key, key+"\x00"): a ranged delete
@@ -579,7 +710,7 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 				if r.PrevKv {
 					read := service.Op{Type: service.OpRange, Key: part[0], RangeEnd: part[1]}
 					if single {
-						read = txnReadOp(r.Key, nil)
+						read, _ = txnReadOp(r.Key, nil, floor)
 					}
 					step.prevReads = append(step.prevReads, p.add(read))
 				}
@@ -601,7 +732,7 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 // delete-range of the same branch covers. Both writes would land at the
 // branch's one revision, where the MVCC record and the watch replay index of
 // the key hold one entry, so the second would erase the first.
-func txnDuplicateKeys(in []*pb.RequestOp) error {
+func txnDuplicateKeys(in []*pb.RequestOp, floor []byte) error {
 	puts := make(map[string]struct{})
 	var dels [][2][]byte
 	for _, op := range in {
@@ -613,7 +744,10 @@ func txnDuplicateKeys(in []*pb.RequestOp) error {
 			}
 			puts[k] = struct{}{}
 		case *pb.RequestOp_RequestDeleteRange:
-			start, end := etcdRangeBounds(o.RequestDeleteRange.Key, o.RequestDeleteRange.RangeEnd)
+			start, end, none := etcdRangeBounds(o.RequestDeleteRange.Key, o.RequestDeleteRange.RangeEnd, floor)
+			if none {
+				continue
+			}
 			if end == nil {
 				end = append(bytes.Clone(start), 0)
 			}
@@ -662,9 +796,13 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 				del.Deleted += deletedCount(resp, i)
 			}
 			if o.RequestDeleteRange.PrevKv {
+				// The prev_kvs of every read of the range, in key order as
+				// etcd answers them.
+				var prev []*kv.KeyValue
 				for _, i := range step.prevReads {
-					del.PrevKvs = append(del.PrevKvs, kvsToEtcd(resp.Responses[i].Kvs)...)
+					prev = append(prev, resp.Responses[i].Kvs...)
 				}
+				del.PrevKvs = kvsToEtcd(sortedByKey(prev))
 			}
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
 		}
@@ -737,33 +875,18 @@ func cmpInt64(a, b int64) int {
 }
 
 // txnReadOp is the service read of an etcd key and range end: a get of one
-// key when the range end is empty, else a range over etcdRangeBounds.
-func txnReadOp(key, rangeEnd []byte) service.Op {
-	start, end := etcdRangeBounds(key, rangeEnd)
-	if end == nil {
-		return service.Op{Type: service.OpGet, Key: start}
+// key when the range end is empty, else a range over etcdRangeBounds from
+// floor. ok is false for a range over the empty intersection, which has no
+// read.
+func txnReadOp(key, rangeEnd, floor []byte) (op service.Op, ok bool) {
+	start, end, none := etcdRangeBounds(key, rangeEnd, floor)
+	switch {
+	case none:
+		return service.Op{}, false
+	case end == nil:
+		return service.Op{Type: service.OpGet, Key: start}, true
 	}
-	return service.Op{Type: service.OpRange, Key: start, RangeEnd: end}
-}
-
-// etcdRangeBounds maps an etcd key and range end to the [start, end) the
-// store reads: an empty range end is the one key (end nil); a range end of a
-// single 0x00 byte is every key from key on, and with key "\x00" every key,
-// as Range reads them.
-func etcdRangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
-	if len(rangeEnd) == 0 {
-		return key, nil
-	}
-	if isAllKeys(key, rangeEnd) {
-		// etcd's all-keys range starts at "\x00", which is the reserved
-		// 0x00 namespace here; a transaction naming it is refused. Every
-		// client key sorts at or above "\x01".
-		return []byte{1}, allKeysEnd
-	}
-	if len(rangeEnd) == 1 && rangeEnd[0] == 0 {
-		return key, allKeysEnd
-	}
-	return key, rangeEnd
+	return service.Op{Type: service.OpRange, Key: start, RangeEnd: end}, true
 }
 
 // sqliteKeysStart and sqliteKeysEnd bound the SQLite key space

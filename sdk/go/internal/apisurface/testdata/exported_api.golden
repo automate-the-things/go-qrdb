@@ -1352,6 +1352,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.DefaultPartition	field str
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.EntityPartitions	field github.com/jeremyhahn/go-qrdb/pkg/dao.EntityPartitionMapping
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.KVStoreProvider	field github.com/jeremyhahn/go-qrdb/pkg/dao.KVStoreProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.PartitionedProvider	field github.com/jeremyhahn/go-qrdb/pkg/dao.PartitionedKVStoreProvider
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/dao.GuardRefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Condition	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.EntityType	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.ID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Is	method (*T)(target error) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError	type = github.com/jeremyhahn/go-qrdb/pkg/dao.IDCollisionError
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError.EntityType	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError.Error	method (*T)() string
@@ -4684,8 +4690,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.ShareCount	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.Threshold	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.Total	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterCredentialBackend	var func(name string, factory github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendFactory) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOCompareAndSwap	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], expected E, next E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAODelete	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAODeleteIfMatch	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOSave	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOSaveIfAbsent	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest	type = github.com/jeremyhahn/go-qrdb/pkg/ceremony.RegisterOfficerRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest.CSRPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest.Designated	field string
@@ -6693,7 +6702,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithClusterCAMaterial	func(caCertPEM [
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithContextBinder	func(b github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ContextBinder) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCredentialKeyWrapper	func(w github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCredentialRotationValueSource	func(src github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationValueSource) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKKeyRef	func(fn func(tenantID string) string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/dek.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProviderID	func(id string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDefaultTenantEntitlements	func(ent *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithEmbeddedCaller	func(cert crypto/tls.Certificate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHTTP3	func(enabled bool) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -7082,7 +7093,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ClusterSealer	field g
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ClusterTrustDomain	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.CredentialCoreSvc	field *github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKKeyDir	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKKeyRef	field func(tenantID string) string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKProvider	field github.com/jeremyhahn/go-qrdb/pkg/dek.Provider
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKProviderID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DataDir	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseDefaults	field github.com/jeremyhahn/go-qrdb/pkg/database.Defaults
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseManager	field *github.com/jeremyhahn/go-qrdb/pkg/database.Manager
