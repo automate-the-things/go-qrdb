@@ -76,14 +76,14 @@ func TestReplaceTenantBarrierKeepsTheIncarnation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterVolumeTenant: %v", err)
 	}
-	if other := seal.WrapTenantBarrier("vt", tb.Barrier()); other.SameIncarnation(tb) {
+	if other := seal.WrapTenantBarrier("vt", tb.Barrier()); seal.SameIncarnation(other, tb) {
 		t.Fatal("a barrier the registry never installed shares the tenant's incarnation")
 	}
 	replacement := seal.WrapTenantBarrier("vt", tb.Barrier())
 	if err := reg.ReplaceTenantBarrier("vt", replacement); err != nil {
 		t.Fatalf("ReplaceTenantBarrier: %v", err)
 	}
-	if !replacement.SameIncarnation(tb) || !tb.SameIncarnation(replacement) {
+	if !seal.SameIncarnation(replacement, tb) || !seal.SameIncarnation(tb, replacement) {
 		t.Fatal("the migration's replacement barrier is a new incarnation of the tenant")
 	}
 	if err := reg.UnregisterTenant("vt"); err != nil {
@@ -93,7 +93,7 @@ func TestReplaceTenantBarrierKeepsTheIncarnation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterVolumeTenant again: %v", err)
 	}
-	if again.SameIncarnation(tb) || again.SameIncarnation(replacement) {
+	if seal.SameIncarnation(again, tb) || seal.SameIncarnation(again, replacement) {
 		t.Fatal("a tenant registered again under the ID shares the removed incarnation")
 	}
 }

@@ -152,7 +152,7 @@ func (h *LocalHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVSt
 		return nil, err
 	}
 	// The handle is matched on the tenant's incarnation
-	// (seal.TenantBarrier.SameIncarnation): a reused id (an undone create
+	// (seal.SameIncarnation): a reused id (an undone create
 	// made again) gets a store of its own, and the store handed out before
 	// is refused from then on (ErrHomeStoreStale), while a barrier a
 	// migration installed keeps the handle, and with it the index
@@ -166,7 +166,7 @@ func (h *LocalHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVSt
 		if !loaded {
 			return hd.store, nil
 		}
-		if c, ok := cached.(homeHandle); ok && c.barrier.SameIncarnation(tb) {
+		if c, ok := cached.(homeHandle); ok && seal.SameIncarnation(c.barrier, tb) {
 			return c.store, nil
 		}
 		if h.handles.CompareAndSwap(tenantID, cached, hd) {
@@ -198,7 +198,7 @@ func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.Tena
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	if bound != nil && !bound.SameIncarnation(tb) {
+	if bound != nil && !seal.SameIncarnation(bound, tb) {
 		return nil, 0, nil, ErrHomeStoreStale
 	}
 	if tb.IsSealed() {

@@ -38,8 +38,10 @@ type tenantIncarnation struct{ _ byte }
 // tenant: they are the same barrier, or one replaced the other through
 // BarrierRegistry.ReplaceTenantBarrier (an encryption migration). A tenant
 // removed and registered again under the same ID is a new incarnation, so a
-// handle bound to the first never reaches the second.
-func (t *TenantBarrier) SameIncarnation(other *TenantBarrier) bool {
+// handle bound to the first never reaches the second. It is a function, not
+// a TenantBarrier method, so it stays off the SDK's aliased TenantBarrier
+// surface.
+func SameIncarnation(t, other *TenantBarrier) bool {
 	return t != nil && other != nil && t.tenantID == other.tenantID && t.incarnation == other.incarnation
 }
 

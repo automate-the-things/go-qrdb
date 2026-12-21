@@ -97,7 +97,7 @@ type admittedHomeStore struct {
 	tenantID string
 	// incarnation is the barrier the store was handed out over: every
 	// operation requires the tenant's current barrier to serve the same
-	// incarnation (seal.TenantBarrier.SameIncarnation), so a store kept
+	// incarnation (seal.SameIncarnation), so a store kept
 	// past the tenant's removal never reaches a tenant later registered
 	// under its ID. Nil binds none.
 	incarnation *seal.TenantBarrier
@@ -307,7 +307,7 @@ func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []k
 		if err != nil {
 			return err
 		}
-		if s.incarnation != nil && !s.incarnation.SameIncarnation(tb) {
+		if s.incarnation != nil && !seal.SameIncarnation(s.incarnation, tb) {
 			return ErrHomeStoreStale
 		}
 		// The capability is answered here, at the call, as the home's own
