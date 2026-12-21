@@ -9,9 +9,13 @@
 package dek
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,18 +23,32 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
-// namedFaultStore is a MemoryKVStore whose Get, PutIfAbsent and Scan fail
-// with the error set for them.
+// namedFaultStore is a MemoryKVStore whose Get, PutIfAbsent, Scan and List
+// fail with the error set for them. getErrKey, when set, fails Get of that
+// one key alone; phantom, when set, is listed though no record holds it.
 type namedFaultStore struct {
 	*kvstore.MemoryKVStore
-	getErr, putErr, scanErr error
+	getErr, putErr, scanErr, listErr error
+	getErrKey                        string
+	phantom                          string
 }
 
 func (f *namedFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
-	if f.getErr != nil {
+	if f.getErr != nil && (f.getErrKey == "" || f.getErrKey == key) {
 		return nil, f.getErr
 	}
 	return f.MemoryKVStore.Get(ctx, key)
+}
+
+func (f *namedFaultStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	keys, err := f.MemoryKVStore.List(ctx, prefix)
+	if f.phantom != "" {
+		keys = append(keys, f.phantom)
+	}
+	return keys, err
 }
 
 func (f *namedFaultStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
@@ -188,15 +206,43 @@ func TestNamedStoreFailuresAreStoreErrorsNamingTheStep(t *testing.T) {
 		}
 	})
 
-	t.Run("list scan", func(t *testing.T) {
+	t.Run("list", func(t *testing.T) {
 		k, store := newNamedFaultKeyring(t)
 		mustCreateKey(t, k, "acme", "orders")
 		cause := errors.New("iterator failed")
-		store.scanErr = cause
+		store.listErr = cause
 		keys, err := k.ListKeys(ctx, "acme")
 		assertStoreErr(t, "list", err, "list", cause)
 		if keys != nil {
-			t.Fatalf("ListKeys on a failed scan returned %v, want nil", keys)
+			t.Fatalf("ListKeys on a failed listing returned %v, want nil", keys)
+		}
+	})
+
+	t.Run("list read of one record", func(t *testing.T) {
+		k, store := newNamedFaultKeyring(t)
+		for _, name := range []string{"a", "b", "c"} {
+			mustCreateKey(t, k, "acme", name)
+		}
+		cause := errors.New("value read failed")
+		store.getErr, store.getErrKey = cause, recordKey("b")
+		keys, err := k.ListKeys(ctx, "acme")
+		assertStoreErr(t, "list", err, "read", cause)
+		if keys != nil {
+			t.Fatalf("ListKeys with one unreadable record returned %v, want nil, not a subset", keys)
+		}
+	})
+
+	t.Run("listed name with no record", func(t *testing.T) {
+		k, store := newNamedFaultKeyring(t)
+		mustCreateKey(t, k, "acme", "orders")
+		store.phantom = recordKey("ghost")
+		keys, err := k.ListKeys(ctx, "acme")
+		var se *StoreError
+		if !errors.As(err, &se) || se.TenantID != "acme" || se.Op != "list" || !strings.Contains(err.Error(), `"ghost"`) {
+			t.Fatalf("ListKeys over a listed name with no record: err = %v, want *StoreError list naming the key", err)
+		}
+		if keys != nil {
+			t.Fatalf("ListKeys over a listed name with no record returned %v, want nil", keys)
 		}
 	})
 }
@@ -306,5 +352,203 @@ func TestMisshapenNamedStateIsACorruptRecord(t *testing.T) {
 				t.Fatalf("CreateKey over the corrupt tombstone: err = %v, want ErrCorruptKeyring", err)
 			}
 		})
+	}
+}
+
+// lendingStore models a store whose Scan lends its own cached values, as the
+// fast state machine backend's Scan does: the slice a scan hands out is the
+// one a later Get copies from, until a write replaces it. With scanLimit > 0
+// a scan also stops, without an error, after that many entries, as a capped
+// scan does.
+type lendingStore struct {
+	*kvstore.MemoryKVStore
+	mu        sync.Mutex
+	lent      map[string][]byte
+	scanLimit int
+}
+
+func newLendingStore() *lendingStore {
+	return &lendingStore{MemoryKVStore: kvstore.NewMemoryKVStore(), lent: map[string][]byte{}}
+}
+
+func (l *lendingStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	var keys []string
+	var values [][]byte
+	if err := l.MemoryKVStore.Scan(ctx, prefix, func(key string, value []byte) error {
+		keys, values = append(keys, key), append(values, value)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for i, key := range keys {
+		if l.scanLimit > 0 && i >= l.scanLimit {
+			return nil
+		}
+		l.mu.Lock()
+		v, ok := l.lent[key]
+		if !ok {
+			v = values[i]
+			l.lent[key] = v
+		}
+		l.mu.Unlock()
+		if err := fn(key, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *lendingStore) Get(ctx context.Context, key string) ([]byte, error) {
+	l.mu.Lock()
+	v, ok := l.lent[key]
+	l.mu.Unlock()
+	if ok {
+		return append([]byte(nil), v...), nil
+	}
+	return l.MemoryKVStore.Get(ctx, key)
+}
+
+func (l *lendingStore) forget(key string) {
+	l.mu.Lock()
+	delete(l.lent, key)
+	l.mu.Unlock()
+}
+
+func (l *lendingStore) Put(ctx context.Context, key string, value []byte) error {
+	l.forget(key)
+	return l.MemoryKVStore.Put(ctx, key, value)
+}
+
+func (l *lendingStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	l.forget(key)
+	return l.MemoryKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (l *lendingStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	l.forget(key)
+	return l.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+type lendingResolver struct{ store *lendingStore }
+
+func (r lendingResolver) Resolve(context.Context, string) (kvstore.KVStore, error) {
+	return r.store, nil
+}
+
+func newLendingNamedKeyring(t *testing.T, store *lendingStore) *Keyring {
+	t.Helper()
+	r := keywrap.NewRegistry()
+	if err := r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) {
+		return &recordingKeyWrapProvider{}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	k, err := NewKeyring(lendingResolver{store: store}, WithKeyWrapRegistry(r))
+	if err != nil {
+		t.Fatalf("NewKeyring: %v", err)
+	}
+	return k
+}
+
+// TestListKeysLeavesAStoresLentValuesIntact lists named keys on a store
+// whose scan lends its cached values and proves the records are unchanged
+// and every key still works afterwards: listing never wipes a value it does
+// not own.
+func TestListKeysLeavesAStoresLentValuesIntact(t *testing.T) {
+	ctx := context.Background()
+	store := newLendingStore()
+	k := newLendingNamedKeyring(t, store)
+	aad := []byte("aad")
+	mustCreateKey(t, k, "acme", "orders")
+	mustCreateKey(t, k, "acme", "invoices")
+	sealed := mustEncryptKey(t, k, "acme", "orders", []byte("pay me"), aad)
+
+	before := map[string][]byte{}
+	if err := store.Scan(ctx, namedKeyPrefix, func(key string, value []byte) error {
+		before[key] = append([]byte(nil), value...)
+		return nil
+	}); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		keys, err := k.ListKeys(ctx, "acme")
+		if err != nil || len(keys) != 2 {
+			t.Fatalf("ListKeys #%d = %v, %v; want two keys", i+1, keys, err)
+		}
+	}
+	for key, want := range before {
+		got, err := store.Get(ctx, key)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("record %s after ListKeys = %q, %v; want it unchanged", key, got, err)
+		}
+	}
+	if opened, err := k.DecryptKey(ctx, "acme", "orders", sealed.Ciphertext, aad); err != nil || string(opened.Plaintext) != "pay me" {
+		t.Fatalf("DecryptKey after ListKeys = %+v, %v", opened, err)
+	}
+	for _, name := range []string{"orders", "invoices"} {
+		if _, err := k.RotateKey(ctx, "acme", name); err != nil {
+			t.Fatalf("RotateKey(%s) after ListKeys: %v", name, err)
+		}
+	}
+}
+
+// TestListKeysIsCompleteWhenAScanStopsEarly lists more keys than a capped
+// scan returns and proves every one is listed.
+func TestListKeysIsCompleteWhenAScanStopsEarly(t *testing.T) {
+	ctx := context.Background()
+	store := newLendingStore()
+	store.scanLimit = 1
+	k := newLendingNamedKeyring(t, store)
+	want := []string{"a", "b", "c", "d"}
+	for _, name := range want {
+		mustCreateKey(t, k, "acme", name)
+	}
+	keys, err := k.ListKeys(ctx, "acme")
+	if err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+	var got []string
+	for _, ki := range keys {
+		got = append(got, ki.Name)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListKeys names = %v, want %v", got, want)
+	}
+}
+
+// TestDecryptKeyReportsTheKeysStateBeforeTheCiphertexts checks a disabled,
+// destroyed or unknown key refuses any ciphertext, malformed or not, with
+// its own state's error.
+func TestDecryptKeyReportsTheKeysStateBeforeTheCiphertexts(t *testing.T) {
+	k, _, _ := newNamedTestKeyring(t)
+	ctx := context.Background()
+	mustCreateKey(t, k, "acme", "off")
+	mustCreateKey(t, k, "acme", "gone")
+	good := mustEncryptKey(t, k, "acme", "off", []byte("x"), nil).Ciphertext
+	defaultCT := mustEncrypt(t, k, "acme", []byte("x"), nil).Ciphertext
+	if _, err := k.DisableKey(ctx, "acme", "off"); err != nil {
+		t.Fatalf("DisableKey: %v", err)
+	}
+	if _, err := k.DestroyKey(ctx, "acme", "gone"); err != nil {
+		t.Fatalf("DestroyKey: %v", err)
+	}
+	ciphertexts := map[string][]byte{
+		"nil":                      nil,
+		"short":                    []byte("QR"),
+		"bad magic":                bytes.Repeat([]byte{0xFF}, 64),
+		"default keyring format":   defaultCT,
+		"its own ciphertext":       good,
+		"truncated own ciphertext": good[:len(good)-1],
+	}
+	for label, ct := range ciphertexts {
+		if _, err := k.DecryptKey(ctx, "acme", "off", ct, nil); !errors.Is(err, ErrKeyDisabled) {
+			t.Errorf("disabled key, %s: err = %v, want ErrKeyDisabled", label, err)
+		}
+		if _, err := k.DecryptKey(ctx, "acme", "gone", ct, nil); !errors.Is(err, ErrKeyDestroyed) {
+			t.Errorf("destroyed key, %s: err = %v, want ErrKeyDestroyed", label, err)
+		}
+		if _, err := k.DecryptKey(ctx, "acme", "never", ct, nil); !errors.Is(err, ErrUnknownKey) {
+			t.Errorf("unknown key, %s: err = %v, want ErrUnknownKey", label, err)
+		}
 	}
 }

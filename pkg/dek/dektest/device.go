@@ -311,8 +311,20 @@ func (d *Device) usableKey(op, tenantID, keyName string) (*namedRing, error) {
 	return n, nil
 }
 
+// copyTime returns a pointer to a copy of *t, or nil: a response never
+// shares a timestamp the device keeps, so a caller that changes one cannot
+// change the device's state.
+func copyTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	return &c
+}
+
+// namedStatus reports n. The caller holds d.mu.
 func namedStatus(tenantID, keyName string, n *namedRing) *dek.Status {
-	st := &dek.Status{TenantID: tenantID, Algorithm: "device", KeyName: keyName, DisabledAt: n.disabled, DestroyedAt: n.destroyed}
+	st := &dek.Status{TenantID: tenantID, Algorithm: "device", KeyName: keyName, DisabledAt: copyTime(n.disabled), DestroyedAt: copyTime(n.destroyed)}
 	ringStatus(st, n.ring, n.destroyed != nil)
 	return st
 }
@@ -358,7 +370,7 @@ func (d *Device) ListKeys(_ context.Context, tenantID string) ([]dek.KeyInfo, er
 		}
 		ki := dek.KeyInfo{
 			TenantID: tenantID, Name: id.name, Algorithm: "device", Current: n.ring.current,
-			CreatedAt: n.ring.created[1], DisabledAt: n.disabled, DestroyedAt: n.destroyed,
+			CreatedAt: n.ring.created[1], DisabledAt: copyTime(n.disabled), DestroyedAt: copyTime(n.destroyed),
 		}
 		if n.destroyed == nil {
 			ki.ProviderID, ki.KeyRef = "device", tenantID

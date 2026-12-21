@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -182,6 +183,12 @@ func (k *Keyring) KeyStatus(ctx context.Context, tenantID, keyName string) (*Sta
 
 // ListKeys lists every named key of the tenant, destroyed ones included,
 // sorted by name. The default keyring is not a named key and is not listed.
+//
+// The names come from the store's key listing and each record is then read
+// on its own, so a record that cannot be read fails the whole call: the
+// listing is complete or it is an error, never a silent subset. Values are
+// read with Get, which hands back the caller's own copy; nothing a store
+// lends during a scan is held or wiped.
 func (k *Keyring) ListKeys(ctx context.Context, tenantID string) ([]KeyInfo, error) {
 	if tenantID == "" {
 		return nil, &InvalidInputError{Op: "ListKeys", Field: "tenant ID"}
@@ -190,30 +197,27 @@ func (k *Keyring) ListKeys(ctx context.Context, tenantID string) ([]KeyInfo, err
 	if err != nil {
 		return nil, err
 	}
-	keys := []KeyInfo{}
-	// decodeErr keeps a record's own refusal apart from the store's scan
-	// failure, whatever the store does with the error fn returns.
-	var decodeErr error
-	err = store.Scan(ctx, namedKeyPrefix, func(key string, value []byte) error {
-		defer secure.Wipe(value)
-		name := strings.TrimPrefix(key, namedKeyPrefix)
-		if err := validateKeyName("ListKeys", name); err != nil {
-			decodeErr = &CorruptKeyringError{TenantID: tenantID, Err: err}
-			return decodeErr
-		}
-		rec, err := decodeRecord(tenantID, name, value)
-		if err != nil {
-			decodeErr = err
-			return err
-		}
-		keys = append(keys, rec.info(tenantID))
-		return nil
-	})
-	if decodeErr != nil {
-		return nil, decodeErr
-	}
+	stored, err := store.List(ctx, namedKeyPrefix)
 	if err != nil {
 		return nil, &StoreError{TenantID: tenantID, Op: "list", Err: err}
+	}
+	keys := make([]KeyInfo, 0, len(stored))
+	for _, key := range stored {
+		name := strings.TrimPrefix(key, namedKeyPrefix)
+		if err := validateKeyName("ListKeys", name); err != nil {
+			return nil, &CorruptKeyringError{TenantID: tenantID, Err: err}
+		}
+		rec, _, err := k.readAt(ctx, tenantID, store, name)
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil {
+			// Named records are never deleted (a destroyed key keeps its
+			// tombstone), so a listed name with no record is a store that
+			// disagrees with itself.
+			return nil, &StoreError{TenantID: tenantID, Op: "list", Err: &recordShapeError{reason: "listed key " + strconv.Quote(name) + " has no record"}}
+		}
+		keys = append(keys, rec.info(tenantID))
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].Name < keys[j].Name })
 	return keys, nil
@@ -326,21 +330,24 @@ func (k *Keyring) EncryptKey(ctx context.Context, tenantID, keyName string, plai
 }
 
 // DecryptKey opens a ciphertext EncryptKey sealed under the same tenant, key
-// name and aad.
+// name and aad. An unknown, destroyed or disabled key is refused before the
+// ciphertext is parsed, so a malformed ciphertext never masks that refusal.
 func (k *Keyring) DecryptKey(ctx context.Context, tenantID, keyName string, ciphertext, aad []byte) (*Opened, error) {
 	store, err := k.namedStore(ctx, "DecryptKey", tenantID, keyName)
 	if err != nil {
 		return nil, err
 	}
-	version, err := parseVersionAs(ciphertext, keyName)
-	if err != nil {
-		return nil, err
-	}
+	// The key's state is checked before the ciphertext is looked at, so an
+	// unknown, destroyed or disabled key reports that, whatever is passed.
 	rec, _, err := k.readAt(ctx, tenantID, store, keyName)
 	if err != nil {
 		return nil, err
 	}
 	if err := usable(tenantID, keyName, rec); err != nil {
+		return nil, err
+	}
+	version, err := parseVersionAs(ciphertext, keyName)
+	if err != nil {
 		return nil, err
 	}
 	plaintext, err := k.openAs(ctx, tenantID, keyName, rec, version, ciphertext, aad)

@@ -170,7 +170,9 @@ destroying one leaves the other untouched.
   already taken, is `*dek.KeyExistsError`. An unknown name is
   `*dek.UnknownKeyError` on every other verb.
 - **RotateKey**, **EncryptKey** and **DecryptKey** work as their
-  default-keyring counterparts.
+  default-keyring counterparts. DecryptKey checks the key before it parses
+  the ciphertext: an unknown, disabled or destroyed key reports its own
+  error for any ciphertext, malformed or not.
 - **DisableKey** is one-way: it stamps `disabled_at`, and from then on
   encrypt, decrypt and rotate are refused with `*dek.KeyDisabledError`, which
   carries the timestamp. Disabling again keeps the first timestamp. **Disable
@@ -184,7 +186,10 @@ destroying one leaves the other untouched.
   disabled key can be destroyed; a destroyed key cannot be disabled.
 - **KeyStatus** and **ListKeys** (sorted by name, never the default keyring)
   return names, versions, timestamps, provider IDs and key references, never
-  a raw or wrapped key.
+  a raw or wrapped key. ListKeys takes the names from the store's key
+  listing and reads each record with its own `Get`: a record it cannot read
+  fails the call (`*dek.StoreError`) rather than being left out, and it never
+  holds or wipes a value a store's scan lends it.
 
 No service, API or CLI reaches named keys yet. When the service does, it
 answers `*dek.UnsupportedError` if the configured DEK provider does not

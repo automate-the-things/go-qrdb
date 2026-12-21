@@ -91,6 +91,12 @@ type Provider interface {
 //   - A created name stays taken, destroyed or not (*KeyExistsError).
 //   - A disabled key refuses encrypt, decrypt and rotate with
 //     *KeyDisabledError; disabling is one-way.
+//   - DecryptKey checks the key before the ciphertext: an unknown,
+//     destroyed or disabled key reports *UnknownKeyError,
+//     *KeyDestroyedError or *KeyDisabledError for any ciphertext,
+//     malformed or not.
+//   - ListKeys is complete or an error: a record it cannot read fails the
+//     call rather than being left out.
 //   - A destroyed key's material is gone; status keeps its versions and
 //     timestamps.
 //   - No method returns a key, wrapped or raw.

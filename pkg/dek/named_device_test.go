@@ -10,13 +10,20 @@
 package dek_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // TestDeviceImplementsNamedProvider checks dektest.Device keeps the
@@ -99,5 +106,167 @@ func TestDeviceImplementsNamedProvider(t *testing.T) {
 	}
 	if keys[1].DestroyedAt == nil || keys[1].ProviderID != "" {
 		t.Fatalf("destroyed key info = %+v", keys[1])
+	}
+}
+
+// memResolver is a StoreResolver with one MemoryKVStore per tenant.
+type memResolver struct {
+	mu     sync.Mutex
+	stores map[string]*kvstore.MemoryKVStore
+}
+
+func (r *memResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.stores[tenantID]
+	if !ok {
+		s = kvstore.NewMemoryKVStore()
+		r.stores[tenantID] = s
+	}
+	return s, nil
+}
+
+// newSoftwareKeyring is a Keyring over memory stores whose "software"
+// provider holds one key file, for tenant acme.
+func newSoftwareKeyring(t *testing.T) *dek.Keyring {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "acme"), bytes.Repeat([]byte{0x42}, dek.KeySize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k, err := dek.NewKeyring(&memResolver{stores: map[string]*kvstore.MemoryKVStore{}}, dek.WithKeyDir(dir))
+	if err != nil {
+		t.Fatalf("NewKeyring: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := k.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	return k
+}
+
+// TestDecryptKeyChecksTheKeyBeforeTheCiphertextOnBothProviders runs one
+// table against the keyring and the device: a disabled, destroyed or unknown
+// key refuses every ciphertext, malformed or not, with its own state's
+// error, so service tests on the device see the keyring's precedence.
+func TestDecryptKeyChecksTheKeyBeforeTheCiphertextOnBothProviders(t *testing.T) {
+	providers := map[string]dek.NamedProvider{
+		"keyring": newSoftwareKeyring(t),
+		"device":  dektest.New(),
+	}
+	for pname, p := range providers {
+		t.Run(pname, func(t *testing.T) {
+			ctx := context.Background()
+			for _, name := range []string{"off", "gone"} {
+				if _, err := p.CreateKey(ctx, "acme", name); err != nil {
+					t.Fatalf("CreateKey(%s): %v", name, err)
+				}
+			}
+			sealed, err := p.EncryptKey(ctx, "acme", "off", []byte("x"), nil)
+			if err != nil {
+				t.Fatalf("EncryptKey: %v", err)
+			}
+			good := sealed.Ciphertext
+			if _, err := p.DisableKey(ctx, "acme", "off"); err != nil {
+				t.Fatalf("DisableKey: %v", err)
+			}
+			if _, err := p.DestroyKey(ctx, "acme", "gone"); err != nil {
+				t.Fatalf("DestroyKey: %v", err)
+			}
+			for label, ct := range map[string][]byte{
+				"nil":                      nil,
+				"short":                    []byte("QR"),
+				"garbage":                  bytes.Repeat([]byte{0xFF}, 64),
+				"its own ciphertext":       good,
+				"truncated own ciphertext": good[:len(good)-1],
+			} {
+				if _, err := p.DecryptKey(ctx, "acme", "off", ct, nil); !errors.Is(err, dek.ErrKeyDisabled) {
+					t.Errorf("disabled key, %s: err = %v, want ErrKeyDisabled", label, err)
+				}
+				if _, err := p.DecryptKey(ctx, "acme", "gone", ct, nil); !errors.Is(err, dek.ErrKeyDestroyed) {
+					t.Errorf("destroyed key, %s: err = %v, want ErrKeyDestroyed", label, err)
+				}
+				if _, err := p.DecryptKey(ctx, "acme", "never", ct, nil); !errors.Is(err, dek.ErrUnknownKey) {
+					t.Errorf("unknown key, %s: err = %v, want ErrUnknownKey", label, err)
+				}
+			}
+		})
+	}
+}
+
+// TestDeviceResponsesShareNoTimestamps changes every timestamp a device
+// response carries and proves the device's own state is untouched: disable
+// and destroy stay idempotent with their first timestamps.
+func TestDeviceResponsesShareNoTimestamps(t *testing.T) {
+	d := dektest.New()
+	ctx := context.Background()
+	if _, err := d.CreateKey(ctx, "acme", "orders"); err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+	disabled, err := d.DisableKey(ctx, "acme", "orders")
+	if err != nil || disabled.DisabledAt == nil {
+		t.Fatalf("DisableKey = %+v, %v", disabled, err)
+	}
+	firstDisabled := *disabled.DisabledAt
+	destroyed, err := d.DestroyKey(ctx, "acme", "orders")
+	if err != nil || destroyed.DestroyedAt == nil {
+		t.Fatalf("DestroyKey = %+v, %v", destroyed, err)
+	}
+	firstDestroyed := *destroyed.DestroyedAt
+
+	var zero time.Time
+	*disabled.DisabledAt, *destroyed.DisabledAt, *destroyed.DestroyedAt = zero, zero, zero
+	st, err := d.KeyStatus(ctx, "acme", "orders")
+	if err != nil {
+		t.Fatalf("KeyStatus: %v", err)
+	}
+	*st.DisabledAt, *st.DestroyedAt = zero, zero
+	keys, err := d.ListKeys(ctx, "acme")
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("ListKeys = %v, %v", keys, err)
+	}
+	*keys[0].DisabledAt, *keys[0].DestroyedAt = zero, zero
+
+	for label, check := range map[string]func() (*time.Time, *time.Time, error){
+		"KeyStatus": func() (*time.Time, *time.Time, error) {
+			st, err := d.KeyStatus(ctx, "acme", "orders")
+			if err != nil {
+				return nil, nil, err
+			}
+			return st.DisabledAt, st.DestroyedAt, nil
+		},
+		"ListKeys": func() (*time.Time, *time.Time, error) {
+			keys, err := d.ListKeys(ctx, "acme")
+			if err != nil || len(keys) != 1 {
+				return nil, nil, fmt.Errorf("ListKeys = %v, %w", keys, err)
+			}
+			return keys[0].DisabledAt, keys[0].DestroyedAt, nil
+		},
+		"DisableKey again": func() (*time.Time, *time.Time, error) {
+			if _, err := d.DisableKey(ctx, "acme", "orders"); !errors.Is(err, dek.ErrKeyDestroyed) {
+				return nil, nil, fmt.Errorf("DisableKey of a destroyed key err = %v, want ErrKeyDestroyed", err)
+			}
+			st, err := d.KeyStatus(ctx, "acme", "orders")
+			if err != nil {
+				return nil, nil, err
+			}
+			return st.DisabledAt, st.DestroyedAt, nil
+		},
+		"DestroyKey again": func() (*time.Time, *time.Time, error) {
+			st, err := d.DestroyKey(ctx, "acme", "orders")
+			if err != nil {
+				return nil, nil, err
+			}
+			return st.DisabledAt, st.DestroyedAt, nil
+		},
+	} {
+		dis, des, err := check()
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		if dis == nil || !dis.Equal(firstDisabled) || des == nil || !des.Equal(firstDestroyed) {
+			t.Fatalf("%s: disabled %v, destroyed %v; want the first timestamps %v, %v", label, dis, des, firstDisabled, firstDestroyed)
+		}
 	}
 }
