@@ -124,10 +124,17 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	case heldElsewhere(f.sqlDatabase, err):
 		return nil
 	case errors.As(err, &nfe):
-		return server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
+		// Another member can provision the database between the lookup
+		// and this create: an objstore default then makes it that
+		// member's, and its refusal here is no reason to fail boot.
+		err := server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
 			_, err := dbs.Provision(ctx, sqlDatabaseConfig(f))
 			return err
 		})
+		if err != nil && heldElsewhere(f.sqlDatabase, err) {
+			return nil
+		}
+		return err
 	case errors.As(err, &dde):
 		// The SQL database is fenced by a drop still in flight, most likely
 		// one a crash interrupted. Failing boot would leave the node

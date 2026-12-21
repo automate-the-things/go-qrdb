@@ -159,6 +159,101 @@ func TestKVCatalog_RelocationLosingTheRaceRestoresTheClaim(t *testing.T) {
 	}
 }
 
+// newSealableFaultCatalog is newSealableCatalog over a home store whose
+// writes can be failed.
+func newSealableFaultCatalog(t *testing.T) (*KVCatalog, *kvstore.MemoryKVStore, *faultStore, *sealableHomes) {
+	t.Helper()
+	home := newFaultStore()
+	homes := &sealableHomes{
+		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
+		sealed:        map[string]bool{},
+	}
+	cat, system := newTestCatalog(t, homes)
+	return cat, system, home, homes
+}
+
+// TestKVCatalog_RelocationOfUnknownOutcomeClaimsBothRoots pins D3 across a
+// relocation whose record swap returns an error: the record may hold either
+// root, so the claim keeps both reserved -- a sealed tenant's root listing
+// names the old root the record still holds -- until a later update of the
+// record settles the claim to the root the record holds, even an update
+// that changes no root.
+func TestKVCatalog_RelocationOfUnknownOutcomeClaimsBothRoots(t *testing.T) {
+	ctx := context.Background()
+	cat, _, home, homes := newSealableFaultCatalog(t)
+	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	boom := errors.New("swap outcome unknown")
+	home.failOn("CompareAndSwap", CatalogKeyPrefix, boom)
+	if err := cat.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); !errors.Is(err, boom) {
+		t.Fatalf("Update err = %v, want %v", err, boom)
+	}
+	home.failOn("", "", nil)
+	homes.sealed["iso"] = true
+	if dirs := sealedRootDirs(t, cat); !containsDir(dirs, "/old/app") || !containsDir(dirs, "/new/app") {
+		t.Fatalf("sealed roots after an update of unknown outcome = %v, want /old/app and /new/app", dirs)
+	}
+	homes.sealed["iso"] = false
+	// A later update that moves no root settles the claim to the root
+	// the record holds: the swap above did not commit.
+	if err := cat.Update(ctx, "iso", "app", "i1", func(rec *DatabaseMeta) error { rec.Dropping = true; return nil }); err != nil {
+		t.Fatalf("settling Update: %v", err)
+	}
+	homes.sealed["iso"] = true
+	if dirs := sealedRootDirs(t, cat); len(dirs) != 1 || dirs[0] != "/old/app" {
+		t.Fatalf("sealed roots after the settling update = %v, want [/old/app]", dirs)
+	}
+}
+
+// TestKVCatalog_ReadOfTheTenantSettlesAClaimAMoveLeft pins that the next
+// listing of every tenant's records (ListAll) settles the claim an update of
+// unknown outcome left: the record's root alone stays claimed.
+func TestKVCatalog_ReadOfTheTenantSettlesAClaimAMoveLeft(t *testing.T) {
+	ctx := context.Background()
+	cat, _, home, homes := newSealableFaultCatalog(t)
+	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	boom := errors.New("swap outcome unknown")
+	home.failOn("CompareAndSwap", CatalogKeyPrefix, boom)
+	if err := cat.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); !errors.Is(err, boom) {
+		t.Fatalf("Update err = %v, want %v", err, boom)
+	}
+	home.failOn("", "", nil)
+	if _, err := cat.ListAll(ctx); err != nil {
+		t.Fatalf("ListAll: %v", err)
+	}
+	homes.sealed["iso"] = true
+	if dirs := sealedRootDirs(t, cat); len(dirs) != 1 || dirs[0] != "/old/app" {
+		t.Fatalf("sealed roots after the read = %v, want [/old/app]", dirs)
+	}
+}
+
+// TestKVCatalog_RelocationSettlesTheClaimToTheNewRoot pins that a
+// relocation that commits leaves its claim naming the new root alone.
+func TestKVCatalog_RelocationSettlesTheClaimToTheNewRoot(t *testing.T) {
+	ctx := context.Background()
+	cat, system, _, _ := newSealableCatalog(t)
+	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := cat.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	data, err := system.Get(ctx, rootClaimKey("iso", "i1", "app"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := decodeRootClaim("claim", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.Prior != nil || claim.DataDir != "/new/app" {
+		t.Fatalf("claim after the relocation = %+v, want /new/app alone", claim)
+	}
+}
+
 func containsDir(dirs []string, dir string) bool {
 	for _, d := range dirs {
 		if d == dir {

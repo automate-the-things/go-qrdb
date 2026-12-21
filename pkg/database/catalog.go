@@ -150,19 +150,52 @@ func rootClaimIndexedKey(tenantID string) string {
 // rootClaim is the placement-only projection of meta a root claim stores.
 func rootClaim(meta DatabaseMeta, state string, claimedAt time.Time) ([]byte, error) {
 	return json.Marshal(rootClaimRecord{
-		DatabaseMeta: DatabaseMeta{
-			TenantID:       meta.TenantID,
-			Name:           meta.Name,
-			Incarnation:    meta.Incarnation,
-			Backend:        meta.Backend,
-			Protocol:       meta.Protocol,
-			Mode:           meta.Mode,
-			DataDir:        meta.DataDir,
-			DataDirDefault: meta.DataDirDefault,
-		},
-		State:     state,
-		ClaimedAt: claimedAt.UTC(),
+		DatabaseMeta: claimPlacement(meta),
+		State:        state,
+		ClaimedAt:    claimedAt.UTC(),
 	})
+}
+
+// movingRootClaim is the committed claim of an update moving before's root
+// to after's: it holds both, so a sealed-tenant root listing sees whichever
+// root the record holds until the update's outcome is established
+// (updateOnce), and both while it cannot be.
+func movingRootClaim(before, after DatabaseMeta, claimedAt time.Time) ([]byte, error) {
+	prior := claimPlacement(before)
+	return json.Marshal(rootClaimRecord{
+		DatabaseMeta: claimPlacement(after),
+		Prior:        &prior,
+		State:        claimCommitted,
+		ClaimedAt:    claimedAt.UTC(),
+	})
+}
+
+// claimPlacement is the placement-only projection of meta a claim holds.
+func claimPlacement(meta DatabaseMeta) DatabaseMeta {
+	return DatabaseMeta{
+		TenantID:       meta.TenantID,
+		Name:           meta.Name,
+		Incarnation:    meta.Incarnation,
+		Backend:        meta.Backend,
+		Protocol:       meta.Protocol,
+		Mode:           meta.Mode,
+		DataDir:        meta.DataDir,
+		DataDirDefault: meta.DataDirDefault,
+	}
+}
+
+// claimMatches reports whether claim names exactly meta's placement: a
+// committed claim of meta's root alone, with no prior root a move left.
+func claimMatches(claim rootClaimRecord, meta DatabaseMeta) bool {
+	if claim.Prior != nil || claim.State != claimCommitted {
+		return false
+	}
+	have, err := json.Marshal(claim.DatabaseMeta)
+	if err != nil {
+		return false
+	}
+	want, err := json.Marshal(claimPlacement(meta))
+	return err == nil && bytes.Equal(have, want)
 }
 
 // Root claim states: Create writes a claim pending and marks it committed
@@ -181,8 +214,11 @@ const pendingClaimReapAge = 10 * time.Minute
 // record's root fields, its state and its creation time.
 type rootClaimRecord struct {
 	DatabaseMeta
-	State     string    `json:"claim_state"`
-	ClaimedAt time.Time `json:"claimed_at"`
+	// Prior is the placement an update moving the record's root replaces,
+	// kept claimed until the update's outcome is established (updateOnce).
+	Prior     *DatabaseMeta `json:"prior,omitempty"`
+	State     string        `json:"claim_state"`
+	ClaimedAt time.Time     `json:"claimed_at"`
 }
 
 func decodeRootClaim(key string, data []byte) (rootClaimRecord, error) {
@@ -207,6 +243,9 @@ func (c *KVCatalog) scanRootClaims(ctx context.Context, prefix string) ([]Databa
 			return err
 		}
 		metas = append(metas, claim.DatabaseMeta)
+		if claim.Prior != nil {
+			metas = append(metas, *claim.Prior)
+		}
 		return nil
 	})
 	if err != nil {
@@ -376,16 +415,16 @@ func (c *KVCatalog) releaseClaim(ctx context.Context, claimKey string) error {
 // is unreadable.
 func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store kvstore.KVStore, records []DatabaseMeta) error {
 	type claimID struct{ incarnation, name string }
-	live := make(map[claimID]struct{}, len(records))
+	live := make(map[claimID]DatabaseMeta, len(records))
 	for _, meta := range records {
-		live[claimID{meta.Incarnation, meta.Name}] = struct{}{}
+		live[claimID{meta.Incarnation, meta.Name}] = meta
 	}
 	type staleClaim struct {
 		key   string
 		value []byte
 		claim rootClaimRecord
 	}
-	var stale []staleClaim
+	var stale, drifted []staleClaim
 	now := time.Now()
 	prefix := RootClaimKeyPrefix + tenantid.Normalize(tenantID) + "/"
 	err := c.system.Scan(ctx, prefix, func(key string, value []byte) error {
@@ -393,7 +432,13 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 		if err != nil {
 			return err
 		}
-		if _, ok := live[claimID{claim.Incarnation, claim.Name}]; ok {
+		if rec, ok := live[claimID{claim.Incarnation, claim.Name}]; ok {
+			// A committed claim that names another root than its record,
+			// or a prior root too, is what an update of unknown outcome
+			// left (updateOnce): it is settled to the record's root.
+			if claim.State == claimCommitted && !claimMatches(claim, rec) {
+				drifted = append(drifted, staleClaim{key: key, value: bytes.Clone(value), claim: claim})
+			}
 			return nil
 		}
 		if claim.State == claimPending && now.Sub(claim.ClaimedAt) < pendingClaimReapAge {
@@ -427,6 +472,31 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 			}
 		}
 		if _, err := c.system.CompareAndDelete(ctx, s.key, s.value); err != nil {
+			return &CatalogWriteError{Key: s.key, Err: err}
+		}
+	}
+	for _, s := range drifted {
+		// Settled against the record as it is now, not the snapshot.
+		recordKey := CatalogKey(tenantID, s.claim.Name)
+		data, err := store.Get(ctx, recordKey)
+		if err != nil {
+			return &CatalogWriteError{Key: s.key, Err: &CatalogReadError{Key: recordKey, Err: err}}
+		}
+		if data == nil {
+			continue
+		}
+		recorded, err := decodeCatalogRecord(recordKey, data)
+		if err != nil {
+			return &CatalogWriteError{Key: s.key, Err: err}
+		}
+		if recorded.Incarnation != s.claim.Incarnation {
+			continue
+		}
+		settled, err := rootClaim(recorded, claimCommitted, now)
+		if err != nil {
+			return &CatalogWriteError{Key: s.key, Err: err}
+		}
+		if _, err := c.system.CompareAndSwap(ctx, s.key, s.value, settled); err != nil {
 			return &CatalogWriteError{Key: s.key, Err: err}
 		}
 	}
@@ -768,16 +838,64 @@ func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore,
 	}
 	swapped, err := store.CompareAndSwap(ctx, key, current, data)
 	if err != nil {
-		// The record may hold either value: the claim keeps the new
-		// root, and the next update or reap reconciles it.
+		// The record may hold either value: the claim keeps both roots
+		// (movingRootClaim), and the next update of the record, or the
+		// next read of the tenant's records (reapStaleClaims), settles it
+		// to the root the record holds.
 		return false, &CatalogWriteError{Key: key, Err: err}
 	}
-	if !swapped && claimKey != "" {
-		if err := c.system.Put(ctx, claimKey, previous); err != nil {
-			return false, &CatalogWriteError{Key: claimKey, Err: err}
+	if !swapped {
+		if claimKey != "" {
+			if err := c.system.Put(ctx, claimKey, previous); err != nil {
+				return false, &CatalogWriteError{Key: claimKey, Err: err}
+			}
+		}
+		return false, nil
+	}
+	if inHome {
+		// The record now holds recorded's root: the claim names it alone,
+		// whether this update moved it or an earlier one whose outcome
+		// was unknown left both roots claimed.
+		if err := c.settleClaim(ctx, recorded); err != nil {
+			return true, err
 		}
 	}
-	return swapped, nil
+	return true, nil
+}
+
+// settleClaim rewrites the root claim of the committed record meta to name
+// meta's placement alone, when it names anything else: a prior root an
+// update of unknown outcome kept, or another root. An absent claim is
+// written. The caller holds the tenant's claim lock.
+func (c *KVCatalog) settleClaim(ctx context.Context, meta DatabaseMeta) error {
+	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	current, err := c.system.Get(ctx, claimKey)
+	if err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: &CatalogReadError{Key: claimKey, Err: err}}
+	}
+	settled, err := rootClaim(meta, claimCommitted, time.Now())
+	if err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	if current == nil {
+		if _, err := c.system.PutIfAbsent(ctx, claimKey, settled); err != nil {
+			return &CatalogWriteError{Key: claimKey, Err: err}
+		}
+		return nil
+	}
+	claim, err := decodeRootClaim(claimKey, current)
+	if err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	if claimMatches(claim, meta) {
+		return nil
+	}
+	// A claim another process rewrote since the read is that process's
+	// to settle.
+	if _, err := c.system.CompareAndSwap(ctx, claimKey, current, settled); err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	return nil
 }
 
 // moveClaim rewrites the committed root claim of before to name after's
@@ -805,7 +923,7 @@ func (c *KVCatalog) moveClaim(ctx context.Context, before, after DatabaseMeta) (
 			return "", nil, &CatalogWriteError{Key: claimKey, Err: err}
 		}
 	}
-	next, err := rootClaim(after, claimCommitted, time.Now())
+	next, err := movingRootClaim(before, after, time.Now())
 	if err != nil {
 		return "", nil, &CatalogWriteError{Key: claimKey, Err: err}
 	}

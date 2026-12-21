@@ -72,6 +72,13 @@ func (s *faultStore) CompareAndDelete(ctx context.Context, key string, expected 
 	return s.MemoryKVStore.CompareAndDelete(ctx, key, expected)
 }
 
+func (s *faultStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if err := s.fault("CompareAndSwap", key); err != nil {
+		return false, err
+	}
+	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
 func (s *faultStore) Exists(ctx context.Context, key string) (bool, error) {
 	if err := s.fault("Exists", key); err != nil {
 		return false, err
