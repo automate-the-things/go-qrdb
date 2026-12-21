@@ -45,6 +45,37 @@ import (
 // (MetaLowerBound, MetaUpperBound); records that do not decode are skipped,
 // as the full scan skipped them.
 func ForEachMetaKeyInRange(iter storage.Iterator, start, end []byte, visit func(userKey []byte) bool) error {
+	return forEachMetaKeyByLength(iter, start, end, stepOf(visit))
+}
+
+// keyStep is what a by-length scan does after visiting a key.
+type keyStep int
+
+const (
+	// keyNext visits the next key.
+	keyNext keyStep = iota
+	// keyNextLength leaves the rest of this key length's run unread and
+	// seeks on to the next length.
+	keyNextLength
+	// keyStop ends the scan.
+	keyStop
+)
+
+// stepOf adapts a visit that returns false to stop to a by-length scan's.
+func stepOf(visit func(userKey []byte) bool) func(userKey []byte) keyStep {
+	return func(userKey []byte) keyStep {
+		if visit(userKey) {
+			return keyNext
+		}
+		return keyStop
+	}
+}
+
+// forEachMetaKeyByLength is ForEachMetaKeyInRange whose visit may also leave
+// the rest of a key length's run unread (keyNextLength): within one length
+// the keys sort by their bytes, so a reader that needs only the run's first
+// keys in key order stops each run there.
+func forEachMetaKeyByLength(iter storage.Iterator, start, end []byte, visit func(userKey []byte) keyStep) error {
 	// Seek's answer, not Valid alone, says whether anything is at or beyond
 	// the target: an iterator that finds nothing may still be positioned on
 	// the key it held before.
@@ -62,6 +93,7 @@ func ForEachMetaKeyInRange(iter storage.Iterator, start, end []byte, visit func(
 			keyLen = landed
 			continue
 		}
+	run:
 		for ; iter.Valid(); iter.Next() {
 			encoded := iter.Key()
 			if length, ok := metaKeyLen(encoded); !ok || length != keyLen {
@@ -80,8 +112,11 @@ func ForEachMetaKeyInRange(iter storage.Iterator, start, end []byte, visit func(
 				// The rest of this length's run sorts higher still.
 				break
 			}
-			if !visit(userKey) {
+			switch visit(userKey) {
+			case keyStop:
 				return iter.Error()
+			case keyNextLength:
+				break run
 			}
 		}
 		keyLen++
@@ -100,6 +135,13 @@ func ForEachMetaKeyInRange(iter storage.Iterator, start, end []byte, visit func(
 // namespace holds the CURRENT keys only, so a key deleted since that
 // revision has no metadata and would be missed.
 func forEachDataKeyInRange(iter storage.Iterator, start, end []byte, visit func(userKey []byte) bool) error {
+	return forEachDataKeyByLength(iter, start, end, stepOf(visit))
+}
+
+// forEachDataKeyByLength is forEachDataKeyInRange whose visit may also
+// leave the rest of a key length's run unread (keyNextLength), as
+// forEachMetaKeyByLength's may.
+func forEachDataKeyByLength(iter storage.Iterator, start, end []byte, visit func(userKey []byte) keyStep) error {
 	keyLen := 0
 	for iter.Seek(dataSeekKey(keyLen, lowerBoundAtLen(start, keyLen))) && iter.Valid() {
 		landed, ok := dataKeyLen(iter.Key())
@@ -128,8 +170,12 @@ func forEachDataKeyInRange(iter storage.Iterator, start, end []byte, visit func(
 				break
 			}
 			owned := append([]byte(nil), userKey...)
-			if !visit(owned) {
+			step := visit(owned)
+			if step == keyStop {
 				return iter.Error()
+			}
+			if step == keyNextLength {
+				break
 			}
 			// Past this key's every revision, to the next key of this length.
 			if !iter.Seek(DataKeyUpperBound(owned)) {

@@ -329,6 +329,14 @@ type RangePage struct {
 	MaxModRevision    int64
 	MinCreateRevision int64
 	MaxCreateRevision int64
+
+	// Uncounted says the caller reads no count from the answer: a store
+	// then reads the range only as far as the page and the key past it,
+	// not to its end, when the order lets it stop there (no sort, or by key
+	// ascending), and the count it answers is of the keys it read, not of
+	// the range. A caller paging through a large range by continuation key
+	// sets it, so that each page costs the page and not the remainder.
+	Uncounted bool
 }
 
 // Holds reports whether a key with these mod and create revisions lies

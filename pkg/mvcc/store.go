@@ -592,7 +592,9 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 // values of the page's keys alone are then loaded, through the same reader,
 // so the page is one read at one revision and holds the values of its own
 // keys, not of the range's. A sort by value reads the values of the range to
-// order it and keeps those of the page.
+// order it and keeps those of the page. An uncounted page (RangePage.Uncounted)
+// in key order reads only as far as the page and the key past it, and
+// counts the keys it read.
 func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, start, end []byte, ro service.RangeOptions) ([]*service.KeyValue, int64, int64, error) {
 	page := ro.Page
 	byValue := ro.SortTarget == service.SortByValue && !ro.KeysOnly
@@ -601,13 +603,23 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	// The keys are enumerated as RangeFrom enumerates them.
 	historical := targetRev < currentRev
 	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()}
-	forEachKey := ForEachMetaKeyInRange
+	forEachKey := forEachMetaKeyByLength
 	if historical {
 		bounds = &storage.IteratorOptions{LowerBound: []byte{prefixData}, UpperBound: []byte{prefixData + 1}}
-		forEachKey = forEachDataKeyInRange
+		forEachKey = forEachDataKeyByLength
 	}
 	iter := r.NewIterator(bounds)
 	defer func() { _ = iter.Close() }()
+
+	// bounded: the caller reads no count (RangePage.Uncounted), so the scan
+	// reads only as far as the page and the key past it. Unsorted, the keys
+	// arrive in the page's order and the scan stops there. By key
+	// ascending, each key length's run arrives in key order, so the first
+	// Limit+1 held keys of every run hold the range's first Limit+1, and
+	// each run is left there.
+	byKeyAscend := ro.SortOrder == service.SortAscend && ro.SortTarget == service.SortByKey
+	bounded := page.Uncounted && page.Limit > 0 && (!sorting || byKeyAscend)
+	runKeyLen, runHeld := -1, int64(0)
 
 	// held is the keys within the page's bounds, by their metadata. Without
 	// a sort, the key past the limit closes it: every later key is only
@@ -615,25 +627,35 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	var held []*service.KeyValue
 	var count int64
 	var readErr error
-	scanErr := forEachKey(iter, start, end, func(userKey []byte) bool {
+	scanErr := forEachKey(iter, start, end, func(userKey []byte) keyStep {
+		if len(userKey) != runKeyLen {
+			runKeyLen, runHeld = len(userKey), 0
+		}
 		full := !sorting && page.Limit > 0 && int64(len(held)) > page.Limit
 		if full && !historical {
 			count++
-			return true
+			return keyNext
 		}
 		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, byValue)
 		if err != nil {
 			if absentAtRevision(err) {
-				return true // The key does not exist at this revision.
+				return keyNext // The key does not exist at this revision.
 			}
 			readErr = err
-			return false
+			return keyStop
 		}
 		count++
 		if !full && page.Holds(kv.ModRevision, kv.CreateRevision) {
 			held = append(held, kv)
+			runHeld++
+			switch {
+			case bounded && !sorting && int64(len(held)) > page.Limit:
+				return keyStop
+			case bounded && runHeld > page.Limit:
+				return keyNextLength
+			}
 		}
-		return true
+		return keyNext
 	})
 	if err := scanErr; err != nil {
 		return nil, 0, 0, &StoreError{Op: "range scan", Err: err}

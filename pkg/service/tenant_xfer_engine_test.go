@@ -140,3 +140,57 @@ func TestSnapshotMVCCPages_ExhaustedBudgetRefusesNextPage(t *testing.T) {
 		t.Fatalf("shard reads = %d, want 1: a page past an exhausted budget is never asked for", host.reads)
 	}
 }
+
+// pageCountingMVCC records the count each range read of the view answers:
+// for a page, the keys the store read to answer it.
+type pageCountingMVCC struct {
+	service.MVCCKVServicer
+	counts []int64
+}
+
+func (v *pageCountingMVCC) Range(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
+	kvs, count, rev, err := v.MVCCKVServicer.Range(ctx, start, end, opts...)
+	v.counts = append(v.counts, count)
+	return kvs, count, rev, err
+}
+
+// TestSnapshotMVCCPages_PageReadsNoRemainder exports a database of two key
+// lengths, several pages long. Every page read counted the whole rest of
+// the database, which the export discards, so an export of many small
+// records took scan work quadratic in its keys. A page now reads each key
+// length's run only as far as the page and the key past it.
+func TestSnapshotMVCCPages_PageReadsNoRemainder(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newReadingEngineMVCC(t)
+	const perLength = 600
+	for i := 0; i < perLength; i++ {
+		for _, k := range []string{fmt.Sprintf("k%04d", i), fmt.Sprintf("a-longer-key-%04d", i)} {
+			if err := svc.Put(ctx, k, []byte("v")); err != nil {
+				t.Fatalf("Put %q: %v", k, err)
+			}
+		}
+	}
+	view := &pageCountingMVCC{MVCCKVServicer: svc}
+	kvs, err := service.SnapshotMVCCPagesForTest(ctx, view, 0, 0, false)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if len(kvs) != 2*perLength {
+		t.Fatalf("snapshot holds %d keys, want %d", len(kvs), 2*perLength)
+	}
+	for i := 1; i < len(kvs); i++ {
+		if bytes.Compare(kvs[i-1].Key, kvs[i].Key) >= 0 {
+			t.Fatalf("keys out of order at %d: %q then %q", i, kvs[i-1].Key, kvs[i].Key)
+		}
+	}
+	if len(view.counts) < 2 {
+		t.Fatalf("snapshot read %d pages, want several", len(view.counts))
+	}
+	// Two key lengths, each read up to a page and the key past it.
+	const pageKeys = 256
+	for i, count := range view.counts {
+		if count > 2*(pageKeys+1) {
+			t.Fatalf("page %d read %d keys, want at most %d: a page reads no remainder", i, count, 2*(pageKeys+1))
+		}
+	}
+}

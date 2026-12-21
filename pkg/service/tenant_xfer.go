@@ -1340,7 +1340,10 @@ func snapshotMVCCPages(ctx context.Context, mvcc mvccRanger, rev, budget int64, 
 			// unread. Sorted by key, every key below the continuation is
 			// in this page or an earlier one.
 			WithSort(SortAscend, SortByKey),
-			WithPage(RangePage{Limit: tenantSnapshotPageKeys}),
+			// The count is discarded: uncounted, the store reads each page
+			// only as far as its continuation key, not the rest of the
+			// database, so an export's scan work is linear in its keys.
+			WithPage(RangePage{Limit: tenantSnapshotPageKeys, Uncounted: true}),
 		}
 		if bounded {
 			if budget-read <= 0 {
