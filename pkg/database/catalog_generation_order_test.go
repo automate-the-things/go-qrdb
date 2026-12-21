@@ -161,7 +161,6 @@ func TestSettleGeneration_ReplacedRecordIsRefused(t *testing.T) {
 	}
 }
 
-
 func mustJSON(t *testing.T, meta DatabaseMeta) []byte {
 	t.Helper()
 	data, err := json.Marshal(meta)

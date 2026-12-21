@@ -80,7 +80,6 @@ func nextGeneration(ctx context.Context, store kvstore.AtomicKVStore, key string
 	}
 }
 
-
 // settleGeneration keeps the generation of the record create just
 // published at key (data, numbered meta.Generation) the highest its name's
 // counter has issued. A later number issued while the record was written
