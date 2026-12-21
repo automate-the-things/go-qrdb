@@ -1305,19 +1305,39 @@ func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string
 const tenantSnapshotPageKeys = 256
 
 // snapshotMVCCPages reads the database through mvcc at revision rev, page
-// by page (WithPage), so a bounded read holds no more than one page past
-// budget whatever the shard does with WithMaxResultBytes: the production
-// MVCC service does not carry that bound into its shard query. Each page
-// also asks for the bound, for a store that honours it. A store that does
+// by page (WithPage) in key order, so a bounded read holds no more than one
+// page past budget whatever the store does with WithMaxResultBytes. Each
+// page asks for what is left of the bound, which the shard enforces while
+// it loads the page's values. A store that does
 // not page answers the whole range at once, and the budget is checked
 // over it.
-func snapshotMVCCPages(ctx context.Context, mvcc MVCCKVServicer, rev, budget int64, bounded bool) ([]*KeyValue, error) {
+// mvccRanger is the read snapshotMVCCPages pages through: an MVCC view's
+// Range.
+type mvccRanger interface {
+	Range(ctx context.Context, start, end []byte, opts ...RangeOption) ([]*KeyValue, int64, int64, error)
+}
+
+func snapshotMVCCPages(ctx context.Context, mvcc mvccRanger, rev, budget int64, bounded bool) ([]*KeyValue, error) {
 	var out []*KeyValue
 	var read int64
 	start := []byte(nil)
 	for {
-		opts := []RangeOption{WithRevision(rev), WithPage(RangePage{Limit: tenantSnapshotPageKeys})}
+		opts := []RangeOption{
+			WithRevision(rev),
+			// The store visits an unsorted range by key length, then by
+			// key bytes, so the key past an unsorted page is no
+			// lexicographic bound: a longer key below it would be left
+			// unread. Sorted by key, every key below the continuation is
+			// in this page or an earlier one.
+			WithSort(SortAscend, SortByKey),
+			WithPage(RangePage{Limit: tenantSnapshotPageKeys}),
+		}
 		if bounded {
+			if budget-read <= 0 {
+				// WithMaxResultBytes(0) is no bound at all; with nothing
+				// left, any further key crosses the cap.
+				return nil, &RangeResultTooLargeError{Limit: budget, Read: read}
+			}
 			opts = append(opts, WithMaxResultBytes(budget-read))
 		}
 		kvs, _, _, err := mvcc.Range(ctx, start, tenantSnapshotKeyEnd, opts...)

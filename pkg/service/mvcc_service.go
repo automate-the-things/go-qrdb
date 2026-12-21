@@ -844,6 +844,9 @@ func (s *MVCCKVService) Range(ctx context.Context, start, end []byte, opts ...Ra
 		SortOrder:  ro.SortOrder,
 		SortTarget: ro.SortTarget,
 		Page:       ro.Page,
+		// The shard bounds the bytes it loads, so a page of large
+		// values is refused before it is held whole.
+		MaxResultBytes: ro.MaxResultBytes,
 	})
 	if err != nil {
 		return nil, 0, 0, s.translateReadError(err)
@@ -875,6 +878,9 @@ func (s *MVCCKVService) RangeWithConsistency(ctx context.Context, start, end []b
 		SortOrder:  ro.SortOrder,
 		SortTarget: ro.SortTarget,
 		Page:       ro.Page,
+		// The shard bounds the bytes it loads, so a page of large
+		// values is refused before it is held whole.
+		MaxResultBytes: ro.MaxResultBytes,
 	}, opts)
 	if err != nil {
 		return nil, 0, 0, s.translateReadError(err)
