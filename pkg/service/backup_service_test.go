@@ -3393,13 +3393,13 @@ type fakeDatabaseViews struct {
 	// most keys one Range answered.
 	pageOnly     bool
 	largestRange int
-	raft      map[string]bool // tenant -> served from per-database shards
-	stores    map[string]map[string][]fakeVersion
-	rev       int64
-	compacted int64
-	leases    map[int64]int64 // lease id -> remaining TTL
-	granted   map[int64]int64 // lease id -> granted TTL, a KeepAlive's renewal
-	nextLease int64
+	raft         map[string]bool // tenant -> served from per-database shards
+	stores       map[string]map[string][]fakeVersion
+	rev          int64
+	compacted    int64
+	leases       map[int64]int64 // lease id -> remaining TTL
+	granted      map[int64]int64 // lease id -> granted TTL, a KeepAlive's renewal
+	nextLease    int64
 	// grantsLeft, when positive, is how many more grants succeed; the
 	// one after them fails with errFakeGrant.
 	grantsLeft int
