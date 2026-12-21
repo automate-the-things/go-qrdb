@@ -1009,6 +1009,11 @@ func TestCLI_BarrierOfficerRegister_SealedWindow_CLI_PerProtocol(t *testing.T) {
 	}
 }
 
+// recoveryFlowPassphrase is the system barrier passphrase of the nodes
+// TestCLI_RecoveryOfficerFlow_CLI_PerProtocol boots. The recovery round
+// unseals without it.
+const recoveryFlowPassphrase = "recovery-officer-flow-passphrase"
+
 // TestCLI_RecoveryOfficerFlow_CLI_PerProtocol drives the recovery domain end
 // to end on every CLI-selectable transport: enrol three recovery holders,
 // generate a 2-of-3 recovery key, claim two envelopes (a second claim and a
@@ -1027,14 +1032,18 @@ func TestCLI_RecoveryOfficerFlow_CLI_PerProtocol(t *testing.T) {
 		t.Run(proto.name, func(t *testing.T) {
 			t.Parallel()
 			workDir := t.TempDir()
-			node := startFreshSealedNode(t, "none", 0, 0)
+			// The recovery key wraps the barrier's root key, so the node
+			// runs a key-holding strategy: under "none" go-quicraft
+			// v1.0.0-rc.2 keeps no root key, and a recovery key cannot be
+			// generated (pkg/seal TestGenerateRecoveryKeys_NoneStrategy_NoRootKey).
+			node := startFreshSealedNode(t, "passphrase", 0, 0)
 			noAuth := node.noAuthFlagsFor(proto)
 			waitForBarrierReachable(t, node.cli, noAuth, 60*time.Second)
 
 			// `qrdb init` is the only system bootstrap (go-qrdb#548): it
-			// brings the system barrier up itself (strategy "none" here),
-			// so no separate barrier-init call precedes it.
-			node.initSystem(t, proto, "--barrier-strategy", "none")
+			// brings the system barrier up itself (strategy "passphrase"
+			// here), so no separate barrier-init call precedes it.
+			node.initSystem(t, proto, "--barrier-strategy", "passphrase", "--passphrase", recoveryFlowPassphrase)
 			node.waitForFullBoot(t)
 			flags := node.flagsFor(proto)
 			ep := endpoint{serverURL: node.serverURLFor(proto), caFile: node.ca.CertPath}
@@ -1073,8 +1082,8 @@ func TestCLI_RecoveryOfficerFlow_CLI_PerProtocol(t *testing.T) {
 			}
 
 			// The recover op requires the barrier SEALED; this node's
-			// primary strategy is "none", so the single-caller seal
-			// applies.
+			// primary strategy is "passphrase", not Shamir, so the
+			// single-caller seal applies.
 			if out, err := runQRDB(t, node.cli, flags, "barrier", "seal", "-y", "--so-pin-file", pinFile(t, sealNodeSOPIN)); err != nil {
 				t.Fatalf("[%s] barrier seal: %v\noutput: %s", proto.name, err, out)
 			}
