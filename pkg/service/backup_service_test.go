@@ -4015,6 +4015,72 @@ func TestTenantTransferStore_RefusesRemoteDatabase(t *testing.T) {
 	}
 }
 
+// barrierConfiguredDatabases serves acme/vault from a database whose
+// configuration enables its own barrier, before the barrier is unsealed.
+type barrierConfiguredDatabases struct {
+	*database.Manager
+	vault *database.Database
+}
+
+func (b barrierConfiguredDatabases) GetOwned(name, tenantID string) (*database.Database, error) {
+	if name == "vault" && tenantID == "acme" {
+		return b.vault, nil
+	}
+	return b.Manager.GetOwned(name, tenantID)
+}
+
+func (b barrierConfiguredDatabases) TenantDatabases(ctx context.Context, tenantID string) ([]string, error) {
+	names, err := b.Manager.TenantDatabases(ctx, tenantID)
+	if err != nil || tenantID != "acme" {
+		return names, err
+	}
+	return append(names, "vault"), nil
+}
+
+// TestTenantTransferStore_RefusesBarrierDatabase refuses, at export, a
+// database sealed under its own barrier, whether its live state or its
+// configuration says so: the bundle records neither the barrier nor its
+// dedicated store, so an import would recreate the content unprotected.
+func TestTenantTransferStore_RefusesBarrierDatabase(t *testing.T) {
+	ctx := context.Background()
+	newStore := func(t *testing.T, dbs TenantTransferDatabases, mgr *database.Manager) *BackupService {
+		tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+		store := NewTenantTransferStore(dbs, tenants, withBackendViews(mgr))
+		exporter := newTenantExportService(t)
+		SetTenantTransferStore(exporter, store, store)
+		return exporter
+	}
+	refused := func(t *testing.T, exporter *BackupService) {
+		t.Helper()
+		_, err := exporter.ExportTenantBundle(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE5)})
+		var barrier *TenantDatabaseBarrierError
+		if !errors.As(err, &barrier) || barrier.TenantID != "acme" || barrier.Database != "vault" {
+			t.Fatalf("ExportTenantBundle = %v, want a TenantDatabaseBarrierError for acme/vault", err)
+		}
+	}
+	t.Run("unsealed barrier", func(t *testing.T) {
+		mgr := newTransferManager(t)
+		db, err := mgr.Create(database.DatabaseConfig{TenantID: "acme", Name: "vault", Backend: database.BackendMemory})
+		if err != nil {
+			t.Fatalf("create database: %v", err)
+		}
+		exporter := newStore(t, mgr, mgr)
+		if _, err := exporter.ExportTenantBundle(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE5)}); err != nil {
+			t.Fatalf("ExportTenantBundle without a barrier = %v, want success", err)
+		}
+		db.SetBarrierEnabled(true)
+		refused(t, exporter)
+	})
+	t.Run("configured barrier", func(t *testing.T) {
+		mgr := newTransferManager(t)
+		vault := database.NewDatabase(database.DatabaseConfig{
+			TenantID: "acme", Name: "vault", Backend: database.BackendMemory,
+			Barrier: &database.DatabaseBarrierConfig{Enabled: true, Mode: database.BarrierModePassphrase},
+		}, nil, t.TempDir())
+		refused(t, newStore(t, barrierConfiguredDatabases{Manager: mgr, vault: vault}, mgr))
+	})
+}
+
 // dedicatedWALSnapshot exports acme/orders, created with a dedicated WAL.
 func dedicatedWALSnapshot(t *testing.T) []byte {
 	t.Helper()

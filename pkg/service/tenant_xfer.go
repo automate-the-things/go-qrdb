@@ -480,6 +480,13 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 	if !implicit && db.Config().Mode == database.ModeRemote {
 		return nil, &TenantDatabaseRemoteError{TenantID: tenantID, Database: name}
 	}
+	// A database sealed under its own barrier keeps its content on a
+	// dedicated store behind that barrier. The bundle records neither, so
+	// an import would recreate it unprotected on the shared store: refuse
+	// before reading a pair.
+	if !implicit && databaseBarrierProtected(db) {
+		return nil, &TenantDatabaseBarrierError{TenantID: tenantID, Database: name}
+	}
 	if err := s.refuseEngineContent(ctx, tenantID, name); err != nil {
 		return nil, err
 	}
@@ -695,6 +702,31 @@ type TenantDatabaseRemoteError struct {
 func (e *TenantDatabaseRemoteError) Error() string {
 	return "service: tenant " + e.TenantID + " database " + e.Database +
 		" is in remote mode; a tenant bundle carries no connection to restore it with"
+}
+
+// databaseBarrierProtected reports whether db is sealed under its own
+// encryption barrier, by its live state or by its configuration: either
+// alone means its content must not leave that barrier.
+func databaseBarrierProtected(db *database.Database) bool {
+	if db.BarrierEnabled() {
+		return true
+	}
+	b := db.Config().Barrier
+	return b != nil && b.Enabled
+}
+
+// TenantDatabaseBarrierError refuses to export a database sealed under its
+// own encryption barrier: a tenant bundle carries neither the barrier nor
+// the dedicated store it guards, so the destination would hold the
+// database's content without that protection.
+type TenantDatabaseBarrierError struct {
+	TenantID string
+	Database string
+}
+
+func (e *TenantDatabaseBarrierError) Error() string {
+	return "service: tenant " + e.TenantID + " database " + e.Database +
+		" is sealed under its own barrier; a tenant bundle cannot carry that protection to restore it with"
 }
 
 // TenantDatabaseDefaultUnsupportedError refuses to import a tenant's
