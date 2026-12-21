@@ -460,6 +460,10 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 		return []*service.KeyValue{kv}, 1, currentRev, nil
 	}
 
+	if ro.Page != nil && !ro.CountOnly {
+		return s.rangePageFrom(r, currentRev, targetRev, start, end, ro)
+	}
+
 	// A non-default sort request requires the full match set before Limit is
 	// applied, since Limit must select from the SORTED order, not from
 	// whatever order the storage iterator produces.
@@ -552,6 +556,104 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 		results = []*service.KeyValue{}
 	}
 
+	return results, count, currentRev, nil
+}
+
+// rangePageFrom answers one page of [start, end) at targetRev through r
+// (service.WithPage). Every key in the range is counted, and the page's
+// bounds, the sort and the limit are applied to the keys' metadata; the
+// values of the page's keys alone are then loaded, through the same reader,
+// so the page is one read at one revision and holds the values of its own
+// keys, not of the range's. A sort by value reads the values of the range to
+// order it and keeps those of the page.
+func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, start, end []byte, ro service.RangeOptions) ([]*service.KeyValue, int64, int64, error) {
+	page := ro.Page
+	byValue := ro.SortTarget == service.SortByValue && !ro.KeysOnly
+	sorting := ro.SortOrder != service.SortNone || ro.SortTarget != service.SortByKey
+
+	// The keys are enumerated as RangeFrom enumerates them.
+	historical := targetRev < currentRev
+	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()}
+	forEachKey := ForEachMetaKeyInRange
+	if historical {
+		bounds = &storage.IteratorOptions{LowerBound: []byte{prefixData}, UpperBound: []byte{prefixData + 1}}
+		forEachKey = forEachDataKeyInRange
+	}
+	iter := r.NewIterator(bounds)
+	defer func() { _ = iter.Close() }()
+
+	// held is the keys within the page's bounds, by their metadata. Without
+	// a sort, the key past the limit closes it: every later key is only
+	// counted.
+	var held []*service.KeyValue
+	var count int64
+	var readErr error
+	scanErr := forEachKey(iter, start, end, func(userKey []byte) bool {
+		full := !sorting && page.Limit > 0 && int64(len(held)) > page.Limit
+		if full && !historical {
+			count++
+			return true
+		}
+		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, byValue)
+		if err != nil {
+			if absentAtRevision(err) {
+				return true // The key does not exist at this revision.
+			}
+			readErr = err
+			return false
+		}
+		count++
+		if !full && page.Holds(kv.ModRevision, kv.CreateRevision) {
+			held = append(held, kv)
+		}
+		return true
+	})
+	if err := scanErr; err != nil {
+		return nil, 0, 0, &StoreError{Op: "range scan", Err: err}
+	}
+	if refused := s.refusedAfterRead(start, end, ro.Revision); refused != nil {
+		return nil, 0, 0, refused
+	}
+	if readErr != nil {
+		return nil, 0, 0, readErr
+	}
+
+	if sorting {
+		if err := sortKeyValues(held, ro.SortOrder, ro.SortTarget); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+	answered := len(held)
+	kept := answered
+	if page.Limit > 0 && int64(answered) > page.Limit {
+		// The key past the page says more keys lie past it.
+		answered = int(page.Limit)
+		kept = answered + 1
+	}
+	// A fresh slice, so the range's keys past the page, and a sort by
+	// value's values with them, are not held by the answer.
+	results := make([]*service.KeyValue, kept)
+	copy(results, held[:kept])
+	if kept > answered {
+		results[answered].Value = nil
+	}
+
+	var resultBytes int64
+	for i, kv := range results[:answered] {
+		if !ro.KeysOnly && !byValue {
+			loaded, err := s.findAtRevisionFrom(r, kv.Key, targetRev)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			results[i] = loaded
+		}
+		if tooLarge := resultBytesCrossed(&resultBytes, results[i], ro.MaxResultBytes); tooLarge != nil {
+			return nil, 0, 0, tooLarge
+		}
+	}
+	if refused := s.refusedAfterRead(start, end, ro.Revision); refused != nil {
+		return nil, 0, 0, refused
+	}
 	return results, count, currentRev, nil
 }
 
@@ -804,6 +906,13 @@ func (s *Store) getDataAtRevisionFrom(r storage.Reader, key []byte, revision int
 // through r. Uses storage.Iterator's Seek with complement encoding to find the
 // correct entry.
 func (s *Store) findAtRevisionFrom(r storage.Reader, key []byte, revision int64) (*service.KeyValue, error) {
+	return s.findEntryAtRevisionFrom(r, key, revision, true)
+}
+
+// findEntryAtRevisionFrom is findAtRevisionFrom; withValue false answers the
+// key's metadata alone, without copying its value into the answer, so a
+// caller holds no value it does not answer with.
+func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision int64, withValue bool) (*service.KeyValue, error) {
 	prefix := DataKeyPrefix(key)
 	upper := DataKeyUpperBound(key)
 	seekKey := EncodeDataKey(key, revision)
@@ -854,7 +963,6 @@ func (s *Store) findAtRevisionFrom(r storage.Reader, key []byte, revision int64)
 	if metaErr == nil {
 		kv = service.KeyValue{
 			Key:            key,
-			Value:          make([]byte, len(value)),
 			CreateRevision: meta.CreateRevision,
 			ModRevision:    entryRev,
 			Version:        meta.Version,
@@ -864,13 +972,15 @@ func (s *Store) findAtRevisionFrom(r storage.Reader, key []byte, revision int64)
 		// Key was deleted; provide revision info from the data entry.
 		kv = service.KeyValue{
 			Key:            key,
-			Value:          make([]byte, len(value)),
 			CreateRevision: entryRev,
 			ModRevision:    entryRev,
 			Version:        1,
 		}
 	}
-	copy(kv.Value, value)
+	if withValue {
+		kv.Value = make([]byte, len(value))
+		copy(kv.Value, value)
+	}
 
 	return &kv, nil
 }
