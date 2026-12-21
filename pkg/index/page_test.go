@@ -173,8 +173,28 @@ func TestPage_PositionNeverNamesHiddenEntry(t *testing.T) {
 	if len(page.Entries) != 0 || !page.More || page.Position == nil {
 		t.Fatalf("page = %+v position=%q more=%v, want empty, a position and more", page.Entries, page.Position, page.More)
 	}
-	if _, _, ok := only.decodePosition(page.Position); ok || bytes.Contains(page.Position, []byte("s1")) {
-		t.Fatalf("position %q names the hidden entry s1", page.Position)
+	// The position is a seek position of the index -- its header in the
+	// clear, the rest sealed -- naming no entry in the clear, and it opens,
+	// authenticated, to t1's entry, the first the page did not read, never
+	// to s1. A sealed byte changed, it no longer opens.
+	layout, _, ok := only.positionBody(page.Position)
+	if !ok || layout != pageSeekPositionVersion || !bytes.HasPrefix(page.Position, only.appendPositionHeader(nil, pageSeekPositionVersion)) {
+		t.Fatalf("position %q is not a seek position of the index", page.Position)
+	}
+	if _, _, ok := only.decodePosition(page.Position); ok {
+		t.Fatalf("position %q names an entry in the clear", page.Position)
+	}
+	next, ok := only.decodeSeekPosition(page.Position)
+	if !ok {
+		t.Fatalf("seek position %q does not open", page.Position)
+	}
+	if _, key, err := only.parseKey(next); err != nil || string(key) != "t1" {
+		t.Fatalf("seek position opens to the entry of %q (err %v), want t1's", key, err)
+	}
+	tampered := bytes.Clone(page.Position)
+	tampered[len(tampered)-1] ^= 0x01
+	if _, ok := only.decodeSeekPosition(tampered); ok {
+		t.Fatal("a seek position with a sealed byte changed still opens")
 	}
 	page, err = only.Page(nil, nil, page.Position, 1, hide)
 	if err != nil {
