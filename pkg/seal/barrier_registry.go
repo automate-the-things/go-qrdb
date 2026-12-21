@@ -1226,8 +1226,13 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	// data stores) must come up over the reconciled state, so a recovery
 	// failure fails the registration closed. The tenant's stores are not yet
 	// open here — registration precedes every host/shard attach.
+	//
+	// The recovery reads the journal, the root keys and the staged records
+	// through the tenant's own namespace, the one NewTenantBarrier gives the
+	// barrier that wrote them: the raw backend holds them under the tenant
+	// ID's prefix, and a lookup outside it finds no journal at all.
 	if rec := r.migrationRecovererHook(); rec != nil {
-		if rerr := rec(ctx, backend, cfg.RootKeyPath); rerr != nil {
+		if rerr := rec(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath); rerr != nil {
 			return "", nil, &MigrationRecoveryError{TenantID: tenantID, Err: rerr}
 		}
 	}

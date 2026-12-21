@@ -56,8 +56,16 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// set, Services returns ErrTenantMigrationInProgress instead of wrapping a new
 	// host with the stale source barrier. Cleared explicitly before the final
 	// Attach (once the keyed barrier is installed) and via defer on any error path.
-	r.migrating.Store(tenantID, struct{}{})
-	defer r.migrating.Delete(tenantID)
+	//
+	// The claim is exclusive: a second MigrateEncryption of the same tenant
+	// is refused while the first runs, so the journal check below and the
+	// mint that follows it cannot interleave with another run's. The token
+	// is this run's own, so its release never clears a later run's claim.
+	claim := new(byte)
+	if _, running := r.migrating.LoadOrStore(tenantID, claim); running {
+		return &TenantHostError{TenantID: tenantID, Op: "migrate", Err: seal.ErrMigrationInProgress}
+	}
+	defer r.migrating.CompareAndDelete(tenantID, claim)
 	// The tenant's dedicated raft shards -- its home group -- run beside the
 	// Host under the same barrier: hold them stopped until the keyed barrier is
 	// installed. keyedSealed is set once a Shamir target installs a SEALED keyed
@@ -82,6 +90,17 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		// Registered tenant whose inner barrier isn't built/attached yet — return a
 		// typed error rather than nil-deref in MintKeyedSibling below.
 		return &TenantHostError{TenantID: tenantID, Op: "migrate-barrier-lookup", Err: ErrTenantHostUnavailable}
+	}
+
+	// A journal that is not terminal belongs to a migration that has not
+	// finished: one past its commit whose store swap failed keeps its
+	// staging root key, the only key some swapped stores are under, until
+	// the journal's recovery adopts it. Refuse here, before the home hold
+	// and before either mint path below clears the staging path.
+	if existing, lerr := source.LoadMigrationJournal(ctx); lerr != nil {
+		return &TenantHostError{TenantID: tenantID, Op: "migrate-journal", Err: lerr}
+	} else if existing != nil && !existing.Terminal() {
+		return &TenantHostError{TenantID: tenantID, Op: "migrate-journal", Err: seal.ErrMigrationInProgress}
 	}
 
 	dataRoot, err := r.tenants.dataRootOf(ctx, tenantID)
@@ -390,7 +409,7 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// The keyed barrier is now installed; allow Host (re)builds again before the
 	// eager Attach so the rebuild — and any concurrent Services — uses the keyed
 	// barrier. (defer also deletes it; double-delete is harmless.)
-	r.migrating.Delete(tenantID)
+	r.migrating.CompareAndDelete(tenantID, claim)
 
 	// A Shamir target reopens SEALED (see ReopenKeyed): by design it never
 	// auto-unseals from disk, migration or not. The migration itself is
