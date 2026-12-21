@@ -62,11 +62,11 @@ func indexKeys(t *testing.T, idx index.Index, value string) []string {
 // deleted earlier in the same update no longer does, the rebuilt index
 // holding every remaining record.
 func TestPebbleStateMachine_RescopeReadsTheUpdateBatch(t *testing.T) {
-	rescope := protocol.IndexCreateOptions{Unique: true, KeyPrefix: "member/", Rescope: true, KeyOrder: true}
+	rescope := protocol.IndexCreateOptions{Unique: true, KeyPrefix: "member/", Rescope: true, KeyOrder: true, KeyOrderRecord: true}
 	setup := func(t *testing.T, records ...string) *PebbleStateMachine {
 		t.Helper()
 		s, _ := openIndexedSealable(t)
-		cmds := [][]byte{createCmd("by_email", "email", protocol.IndexCreateOptions{Unique: true, KeyPrefix: "other/", Rescope: true, KeyOrder: true})}
+		cmds := [][]byte{createCmd("by_email", "email", protocol.IndexCreateOptions{Unique: true, KeyPrefix: "other/", Rescope: true, KeyOrder: true, KeyOrderRecord: true})}
 		for i := 0; i+1 < len(records); i += 2 {
 			cmds = append(cmds, putCmd(records[i], records[i+1]))
 		}
@@ -88,6 +88,31 @@ func TestPebbleStateMachine_RescopeReadsTheUpdateBatch(t *testing.T) {
 		}
 		if got := string(s.indexScopes["by_email"]); got != scope {
 			t.Fatalf("refused rescope changed the scope from %q to %q", scope, got)
+		}
+	})
+
+	// A key-order rescope without KeyOrderRecord checks committed storage,
+	// as the merge base does (docs/SPEC.md: a command form keeps its rules
+	// across a rolling upgrade), so a duplicate put staged earlier in the
+	// same Update does not refuse it.
+	t.Run("legacy key-order rescope checks committed storage", func(t *testing.T) {
+		s, _ := openIndexedSealable(t)
+		legacy := rescope
+		legacy.KeyOrderRecord = false
+		created := legacy
+		created.KeyPrefix = "other/"
+		if _, err := applyAll(t, s, 2, createCmd("by_email", "email", created), putCmd("member/1", `{"email":"a"}`)); err != nil {
+			t.Fatalf("setup Update: %v", err)
+		}
+		res, err := applyAll(t, s, 10, putCmd("member/2", `{"email":"a"}`), createCmd("by_email", "email", legacy))
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if res[1].Value != 1 || len(res[1].Data) != 0 {
+			t.Fatalf("legacy rescope over a duplicate put in the same update = %+v; want success, as on the merge base", res[1])
+		}
+		if got := string(s.indexScopes["by_email"]); got != "member/" {
+			t.Fatalf("legacy rescope scope = %q; want member/", got)
 		}
 	})
 

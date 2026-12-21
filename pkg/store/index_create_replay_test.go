@@ -141,3 +141,64 @@ func TestIndexCreateReplay_MergeBase(t *testing.T) {
 		}
 	})
 }
+
+
+// TestIndexCreateReplay_GroupingIndependent replays logs whose outcome a
+// create's read source decides, through the merge-base create handler and
+// the current one, applied a command per Update, as one Update, and split
+// where an apply batch could split them. Each grouping leaves the state the
+// merge base leaves under the same grouping (a member of either applies the
+// log in whatever Updates its apply loop forms):
+//   - a unique rescope of a key-order index without KeyOrderRecord, after a
+//     put in the same Update that makes the proposed scope hold a duplicate,
+//     checks committed storage, as the merge base does;
+//   - an unflagged numeric replacement, a put of a new record and an
+//     unflagged text replacement backfill the same index whether the first
+//     replacement shares an Update with the last two or not.
+func TestIndexCreateReplay_GroupingIndependent(t *testing.T) {
+	logs := map[string][]sm.Entry{
+		"pending duplicate before a legacy key-order rescope": {
+			keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}),
+			replayPut(t, 11, "doc/05", "dup"),
+			replayPut(t, 12, "doc/06", "dup"),
+			keyOrderCreate(13, "n", protocol.IndexCreateOptions{KeyOrder: true, Catalog: true, Rescope: true, Unique: true, KeyPrefix: "doc/0"}),
+			replayPut(t, 14, "doc/07", "dup"),
+		},
+		"unflagged replacements around a put": {
+			keyOrderCreate(10, "n", protocol.IndexCreateOptions{Catalog: true}),
+			keyOrderCreate(11, "n", protocol.IndexCreateOptions{Numeric: true, Catalog: true}),
+			replayPut(t, 12, "doc/9", "pending"),
+			keyOrderCreate(13, "n", protocol.IndexCreateOptions{Catalog: true}),
+		},
+	}
+	open := func(mergeBase bool) *PebbleStateMachine {
+		s := openExtendedStore(t)
+		if mergeBase {
+			s.updateHandlers[protocol.OpIndexCreate] = s.mergeBaseHandleIndexCreate
+		}
+		return s
+	}
+	for name, log := range logs {
+		t.Run(name, func(t *testing.T) {
+			n := len(log)
+			groupings := map[string][][]sm.Entry{
+				"a command per update": nil,
+				"one update":           {log},
+				"last two together":    {log[:n-2], log[n-2:]},
+				"third last alone":     {log[:n-3], log[n-3 : n-2], log[n-2:]},
+				"first two alone":      {log[:1], log[1:2], log[2:]},
+			}
+			for _, e := range log {
+				groupings["a command per update"] = append(groupings["a command per update"], []sm.Entry{e})
+			}
+			for g, steps := range groupings {
+				steps = append([][]sm.Entry{keyOrderPuts(t, 1)}, steps...)
+				want := replay(t, open(true), steps)
+				got := replay(t, open(false), steps)
+				if got[len(got)-1] != want[len(want)-1] {
+					t.Fatalf("%s: current handler leaves\n%s\nmerge base leaves\n%s", g, got[len(got)-1], want[len(want)-1])
+				}
+			}
+		})
+	}
+}
