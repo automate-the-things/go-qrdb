@@ -316,7 +316,6 @@ func TestReconcileProvisioning_DropsAbandonedImport(t *testing.T) {
 	assert.Equal(t, []string{"orders"}, lister["importing"], "an import that may still run keeps its databases")
 }
 
-
 // hookedDropper records each drop and runs hook before the first one.
 type hookedDropper struct {
 	dropped []string
