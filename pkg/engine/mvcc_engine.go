@@ -4129,6 +4129,15 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		e.indexMu.Unlock()
 		return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitIndexes, opts.MaxIndexes)}, nil, nil
 	}
+	// A new index whose entries would share a key range with one the shard
+	// holds is refused before anything is written, for a command carrying
+	// protocol.IndexCreateOptions.NameRanges (go-qrdb#2753).
+	if !exists && opts.NameRanges {
+		if other, collides := index.NameRangeCollision(name, e.indexes); collides {
+			e.indexMu.Unlock()
+			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeConflictMessage(name, other))}, nil, nil
+		}
+	}
 	if exists {
 		owner := e.indexOwners[name]
 		// A create naming an index ANOTHER owner holds is refused rather than
