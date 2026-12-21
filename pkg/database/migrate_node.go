@@ -1765,9 +1765,11 @@ func removeTreeAt(path string) error {
 
 // moveLegacyStaging moves a converted legacy record's <dir>.keyed copy into
 // the staging directory its identity names, claiming that directory first.
-// The tree is moved only while it is the one the journal recorded: a
-// different directory at <dir>.keyed is refused and left, and so is any
-// directory there when the journal records no identity to compare it with.
+// The tree is moved only while it is the one the journal recorded: a copy
+// found already at its destination ends the move, leaving whatever has since
+// appeared at <dir>.keyed. Otherwise a different directory at <dir>.keyed is
+// refused and left, and so is any directory there when the journal records
+// no identity to compare it with.
 // An absent sibling means the move (or the removal) already happened.
 func moveLegacyStaging(j *seal.MigrationJournal, dir string) error {
 	id := j.Staging[dir]
@@ -1775,6 +1777,14 @@ func moveLegacyStaging(j *seal.MigrationJournal, dir string) error {
 	root := stagingRoot(dir, id)
 	store := filepath.Join(root, stagingStoreName)
 	want, ok := j.StoreIdentity[dir]
+	if ok {
+		// The recorded copy already at its destination: the move completed
+		// before a crash cut its record short. Make it durable; whatever
+		// now occupies <dir>.keyed is not the copy and is left in place.
+		if at, err := pathIdentity(store); err == nil && at == want {
+			return syncLegacyMove(keyedDir, root)
+		}
+	}
 	got, err := pathIdentity(keyedDir)
 	switch {
 	case !ok && errors.Is(err, fs.ErrNotExist):
@@ -1788,13 +1798,7 @@ func moveLegacyStaging(j *seal.MigrationJournal, dir string) error {
 		return fmt.Errorf("%w: the journal records no identity for %s, so whether it is the migration's copy cannot be established; left in place", ErrMigrationStagingUnverified, keyedDir)
 	case errors.Is(err, fs.ErrNotExist):
 		// Moved (or removed) before: make the move durable.
-		if err := fsync.Dir(filepath.Dir(keyedDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("sync the parent of moved staging copy %s: %w", keyedDir, err)
-		}
-		if err := fsync.Dir(root); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("sync staging directory %s: %w", root, err)
-		}
-		return nil
+		return syncLegacyMove(keyedDir, root)
 	case err != nil:
 		return fmt.Errorf("inspect staging copy %s: %w", keyedDir, err)
 	case got != want:
@@ -1830,6 +1834,18 @@ func moveLegacyStaging(j *seal.MigrationJournal, dir string) error {
 			return fmt.Errorf("%w: %s replaced the recorded copy and could not be returned: %w", ErrMigrationForeignStaging, keyedDir, rerr)
 		}
 		return fmt.Errorf("%w: %s replaced the recorded copy and is left in place", ErrMigrationForeignStaging, keyedDir)
+	}
+	return nil
+}
+
+// syncLegacyMove makes a completed move of the legacy copy at keyedDir into
+// the staging directory root durable: it syncs both parents of the rename.
+func syncLegacyMove(keyedDir, root string) error {
+	if err := fsync.Dir(filepath.Dir(keyedDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("sync the parent of moved staging copy %s: %w", keyedDir, err)
+	}
+	if err := fsync.Dir(root); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("sync staging directory %s: %w", root, err)
 	}
 	return nil
 }
