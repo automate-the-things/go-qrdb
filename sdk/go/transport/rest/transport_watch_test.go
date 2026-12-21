@@ -227,7 +227,7 @@ func TestTransport_Watch_StreamOutlivesClientTimeout(t *testing.T) {
 
 // TestTransport_Watch_HeaderWaitBoundedByClientTimeout shows that the client's
 // Timeout still bounds the wait for a watch's response headers. A server that
-// never answers fails the watch with a *WatchHeaderTimeoutError, even though
+// never answers fails the watch with a *watchHeaderTimeoutError, even though
 // the caller's context has no deadline.
 func TestTransport_Watch_HeaderWaitBoundedByClientTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -247,12 +247,17 @@ func TestTransport_Watch_HeaderWaitBoundedByClientTimeout(t *testing.T) {
 
 	select {
 	case err := <-done:
-		var hte *WatchHeaderTimeoutError
+		var hte *watchHeaderTimeoutError
 		if !errors.As(err, &hte) {
-			t.Fatalf("Watch error = %T (%v), want *WatchHeaderTimeoutError", err, err)
+			t.Fatalf("Watch error = %T (%v), want *watchHeaderTimeoutError", err, err)
 		}
 		if hte.After != rt.client.Timeout {
-			t.Fatalf("WatchHeaderTimeoutError.After = %v, want %v", hte.After, rt.client.Timeout)
+			t.Fatalf("watchHeaderTimeoutError.After = %v, want %v", hte.After, rt.client.Timeout)
+		}
+		// A caller outside the package sees it through net.Error-style Timeout().
+		var te interface{ Timeout() bool }
+		if !errors.As(err, &te) || !te.Timeout() {
+			t.Fatalf("Watch error = %T (%v), want an error whose Timeout() reports true", err, err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Watch still waiting for headers well past the client Timeout")
