@@ -254,6 +254,16 @@ func (e *ProvisioningReconcileError) Error() string {
 	return "tenant: undo unfinished creates: " + errors.Join(errs...).Error()
 }
 
+// Unwrap returns every tenant's undo error, so errors.Is and errors.As
+// reach each cause.
+func (e *ProvisioningReconcileError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Failed))
+	for _, err := range e.Failed {
+		errs = append(errs, err)
+	}
+	return errs
+}
+
 // reconcileProvisioning undoes every tenant record list returns that is
 // still StatusProvisioning and was created at least ProvisioningReconcileAge
 // before now, through undo (the service's UndoCreateTenant, the same undo a
@@ -317,6 +327,7 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 func (s *TenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
 	now := time.Now().UTC()
 	undone, next, err := s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, now, s.swapRecord)
+	next = s.provisioningRetry.backoff(next, now, err)
 	s.provisioningRetry.arm(s.logger, next, now, s.ReconcileProvisioning)
 	return undone, err
 }
@@ -326,6 +337,7 @@ func (s *TenantService) ReconcileProvisioning(ctx context.Context) ([]string, er
 func (s *kvTenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
 	now := time.Now().UTC()
 	undone, next, err := s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, now, s.swapRecord)
+	next = s.provisioningRetry.backoff(next, now, err)
 	s.provisioningRetry.arm(s.logger, next, now, s.ReconcileProvisioning)
 	return undone, err
 }
@@ -445,6 +457,41 @@ type provisioningRetry struct {
 	mu    sync.Mutex
 	timer *time.Timer
 	at    time.Time
+	// failures counts the consecutive passes that failed, for backoff.
+	failures int
+}
+
+// Provisioning reconcile retry backoff after a failed pass: the first retry
+// waits provisioningRetryBase, each later one twice the last, up to
+// provisioningRetryMax.
+const (
+	provisioningRetryBase = 30 * time.Second
+	provisioningRetryMax  = 10 * time.Minute
+)
+
+// backoff returns when the next pass runs: next (the earliest skipped
+// record's age), or, when this pass failed (err, a listing, a view or a
+// revoke failure), no later than a bounded backoff from now, so a transient
+// failure never consumes the only scheduled retry. A pass that succeeds
+// resets the backoff.
+func (r *provisioningRetry) backoff(next, now time.Time, err error) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil {
+		r.failures = 0
+		return next
+	}
+	delay := provisioningRetryBase
+	for i := 0; i < r.failures && delay < provisioningRetryMax; i++ {
+		delay *= 2
+	}
+	delay = min(delay, provisioningRetryMax)
+	r.failures++
+	at := now.Add(delay)
+	if next.IsZero() || at.Before(next) {
+		return at
+	}
+	return next
 }
 
 // arm schedules run for at (zero: nothing to wait for), unless a pass is
