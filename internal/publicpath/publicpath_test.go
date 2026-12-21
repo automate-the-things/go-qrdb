@@ -31,3 +31,30 @@ func TestIs_ExactMatchOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestPaths_SortedAllowlist(t *testing.T) {
+	want := []string{"/v1/ca/bootstrap", "/v1/cluster/keydelivery", "/v1/cluster/nodekey", "/v1/config/initialized"}
+	got := Paths()
+	if len(got) != len(want) {
+		t.Fatalf("Paths() = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("Paths() = %q, want %q", got, want)
+		}
+		if !Is(got[i]) {
+			t.Errorf("Is(%q) = false for a path Paths returned", got[i])
+		}
+	}
+}
+
+func TestPaths_ReturnsCopy(t *testing.T) {
+	got := Paths()
+	got[0] = "/v1/kv"
+	if Is("/v1/kv") {
+		t.Fatal("changing the slice Paths returned changed the allowlist")
+	}
+	if again := Paths(); again[0] != "/v1/ca/bootstrap" {
+		t.Fatalf("Paths()[0] = %q after a caller changed its copy, want /v1/ca/bootstrap", again[0])
+	}
+}
