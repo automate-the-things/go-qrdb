@@ -691,12 +691,16 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		return nil, &OpenError{Name: cfg.Name, Err: err}
 	}
 	// An explicit data directory that already exists is adopted, not owned:
-	// what it holds now is noted, so Drop removes only what the store puts
-	// there (removeStoreRoot).
+	// the store opens in a directory of its own the create makes inside it,
+	// and that directory is what the catalog records and Drop removes
+	// (adoptRoot, removeStoreRoot). The adopted directory, and every entry
+	// put in it before or after, stays.
 	if cfg.DataDir != "" && !cfg.DataDirDefault {
-		if err := m.noteAdoptedRoot(dbDir, dataDir); err != nil {
+		storeRoot, err := m.adoptRoot(dbDir, cfg.Name, dataDir)
+		if err != nil {
 			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 		}
+		cfg.DataDir, dataDir = storeRoot, storeRoot
 	}
 
 	// Default mode for backward compat.
@@ -812,6 +816,13 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	}
 	if err := m.ownedRecordRootConflict(ctx, keyFor(cfg.TenantID, cfg.Name), cfg.Name, backend); err != nil {
 		return nil, undo.run(ctx, err)
+	}
+	// The root the store opened is recorded by identity, so a drop removes
+	// it only while it is still this directory (invariant D4).
+	if owner, ok := backend.(DataRootOwner); ok {
+		if err := m.noteStoreRoot(dbDir, owner.DataRoot()); err != nil {
+			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
+		}
 	}
 
 	// Register a dedicated per-database barrier when enabled, and wrap the
@@ -1055,6 +1066,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// store the drop had started removing, which no longer opens: it opens
 	// as a remnant (dropRemnant) that serves nothing, so the drop can be
 	// retried to completion (invariant D2, docs/plans/923.md).
+	rootMade := storeRootFresh(dataDir)
 	backend, err := m.factory.Create(cfg, dataDir)
 	remnant := false
 	if err != nil {
@@ -1074,6 +1086,15 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	}
 	if err := m.backendRootConflict(key, name, backend); err != nil {
 		return nil, errors.Join(err, backend.Close())
+	}
+	// A store root this open made again, or found empty -- a drop cut off
+	// after removing its entries -- is the database's own: everything in it
+	// is what this open wrote, so it gets its recorded token back, so the
+	// retried drop removes it (removeStoreRoot).
+	if owner, ok := backend.(DataRootOwner); ok && filepath.Clean(owner.DataRoot()) == filepath.Clean(dataDir) {
+		if err := restoreStoreMarker(dbDir, dataDir, rootMade); err != nil {
+			return nil, errors.Join(err, backend.Close())
+		}
 	}
 
 	// Register the per-database barrier when enabled and wrap the
@@ -3314,7 +3335,9 @@ func (m *Manager) heldByOtherCreate(self dbKey, dir string) bool {
 // ownedByAnother reports whether removing dir would remove a store another
 // database owns: a root an in-flight create of another name holds, another
 // registered database's catalog or data directory, or a root another
-// catalog record names. A failed create's rollback keeps such a directory.
+// catalog record names. A failed create's rollback keeps such a directory,
+// and one whose ownership could not be established: any failure of the
+// check reports it owned.
 func (m *Manager) ownedByAnother(ctx context.Context, self dbKey, dir string) bool {
 	if m.heldByOtherCreate(self, dir) {
 		return true
@@ -3341,8 +3364,10 @@ func (m *Manager) ownedByAnother(ctx context.Context, self dbKey, dir string) bo
 	if owned {
 		return true
 	}
-	var conflict *DataDirConflictError
-	return errors.As(m.recordRootConflict(ctx, self, self.name, dir), &conflict)
+	// A check that did not complete (an unreadable catalog, an ended
+	// context, a record whose root cannot be resolved) has not shown the
+	// directory is this create's alone: it is kept.
+	return m.recordRootConflict(ctx, self, self.name, dir) != nil
 }
 
 // validateDataDir enforces that a caller-supplied per-database DataDir

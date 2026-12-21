@@ -672,11 +672,16 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 		}
 	}
 	self := keyFor(u.tenantID, u.name)
+	// The ownership checks read the catalog within the rollback bound, not
+	// under the create's context, which may be what ended.
+	dirCtx, cancelDirs := DropRollbackContext(ctx)
+	defer cancelDirs()
 	for i := len(u.dirs) - 1; i >= 0; i-- {
 		// A directory this create made may since hold another database's
 		// store: an in-flight create of another name, a registered database
-		// or a catalog record under it keeps it.
-		if u.m != nil && u.m.ownedByAnother(ctx, self, u.dirs[i]) {
+		// or a catalog record under it keeps it, and so does a check that
+		// could not tell.
+		if u.m != nil && u.m.ownedByAnother(dirCtx, self, u.dirs[i]) {
 			u.m.logger.Warn("create rollback kept a directory another database owns",
 				"database", u.name, "dir", u.dirs[i])
 			continue

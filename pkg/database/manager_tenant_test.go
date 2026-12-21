@@ -833,15 +833,25 @@ func TestTenantDatabases_ReflectsADrop(t *testing.T) {
 }
 
 // TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases covers a tenant
-// home's close: the tenant's open databases close and leave the manager,
-// while another tenant's database stays open.
+// home's close through the default factory: the tenant's open on-disk
+// databases close and leave the manager, its memory database, whose only
+// copy is its open store, stays open with every record written to it, and
+// another tenant's database stays open.
 func TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases(t *testing.T) {
+	ctx := context.Background()
 	m := newCatalogManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = m.Close() })
 
-	acme, err := m.Create(DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: BackendMemory})
+	acme, err := m.Create(DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: BackendPebble})
 	if err != nil {
 		t.Fatalf("Create acme: %v", err)
+	}
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create acme cache: %v", err)
+	}
+	if err := cache.Backend().Put(ctx, []byte("k"), []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
 	}
 	globex, err := m.Create(DatabaseConfig{Name: "orders", TenantID: "globex", Backend: BackendMemory})
 	if err != nil {
@@ -863,7 +873,14 @@ func TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases(t *testing.T) {
 	if _, ok := m.databases.Load(dbKey{tenant: "globex", name: "orders"}); !ok {
 		t.Error("globex database dropped from the manager by closing acme")
 	}
-	// A second close of a tenant with nothing open is a no-op.
+	// The memory database is kept, with what was written to it.
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatalf("acme memory database evicted by CloseTenant (held %v)", ok)
+	}
+	if v, err := cache.Backend().Get(ctx, []byte("k")); err != nil || string(v) != "v" {
+		t.Fatalf("memory database record after CloseTenant = %q, %v; want \"v\"", v, err)
+	}
+	// A second close of a tenant with nothing on disk open is a no-op.
 	if err := m.CloseTenant("acme"); err != nil {
 		t.Fatalf("second CloseTenant: %v", err)
 	}

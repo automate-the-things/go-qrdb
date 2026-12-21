@@ -1331,7 +1331,7 @@ func (e *InvalidRaftStateStorageError) Error() string {
 		of = " of database " + strconv.Quote(e.Name)
 	}
 	return "database: raft state storage " + strconv.Quote(string(e.StateStorage)) + of +
-		" is not one of pebble, memory"
+		" is not one of pebble, memory, file"
 }
 
 // BackendFactoryInUseError is returned by Manager.SetBackendFactory while
@@ -1357,15 +1357,22 @@ func (e *CatalogGenerationCorruptError) Error() string {
 
 // StoreRootSwappedError is returned by a drop when the store root it would
 // remove is no longer a directory of its own: it was replaced by a symlink
-// or another kind of file since the create recorded it. Nothing under the
-// root, or under a symlink's target, is removed (invariant D4,
-// docs/plans/923.md); the database stays fenced for an operator to resolve.
+// or another kind of file, or by another directory (Replaced: it does not
+// hold the token the create recorded), since the create recorded it.
+// Nothing under the root, or under a symlink's target, is removed (invariant
+// D4, docs/plans/923.md); the database stays fenced for an operator to
+// resolve.
 type StoreRootSwappedError struct {
-	Root string
-	Mode os.FileMode
+	Root     string
+	Mode     os.FileMode
+	Replaced bool
 }
 
 func (e *StoreRootSwappedError) Error() string {
+	if e.Replaced {
+		return "database: store root " + strconv.Quote(e.Root) +
+			" is not the directory the create recorded (its marker is missing or names another token); refusing to remove it"
+	}
 	return "database: store root " + strconv.Quote(e.Root) + " is no longer a directory (mode " +
 		e.Mode.Type().String() + "); refusing to remove through it"
 }
