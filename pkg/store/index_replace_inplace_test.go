@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package store
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/cockroachdb/pebble/v2"
+)
+
+// replaceSetup opens a store holding records members and the string index
+// by_color over them, and returns it with its barrier, the index's keys
+// and the replica hash.
+func replaceSetup(t *testing.T, records int) (*PebbleStateMachine, *sealableBarrierFS, []string, uint64) {
+	t.Helper()
+	s, fs := openIndexedSealable(t)
+	if _, err := applyAll(t, s, 2, colorPuts(records)...); err != nil {
+		t.Fatalf("setup puts: %v", err)
+	}
+	if _, err := applyAll(t, s, 20, colorString); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	keys := storedIndexKeys(t, s, "by_color")
+	if len(keys) != records {
+		t.Fatalf("by_color holds %d keys; want %d", len(keys), records)
+	}
+	return s, fs, keys, mustHash(t, s)
+}
+
+// assertNoReplaceLeftovers fails when s still holds the backup of a
+// replacement of by_color or the marker of its build.
+func assertNoReplaceLeftovers(t *testing.T, s *PebbleStateMachine) {
+	t.Helper()
+	bs, be := indexBackupRange("by_color")
+	if got := rawKeys(t, s, bs, be); len(got) != 0 {
+		t.Errorf("the backup of by_color holds %d keys; want none", len(got))
+	}
+	if _, closer, err := s.db.Get(indexBuildMarkerKey("by_color")); err == nil {
+		_ = closer.Close()
+		t.Error("by_color still has a build marker")
+	}
+}
+
+// TestPebbleStateMachine_ReplaceWritesBoundedChunks replaces a string
+// index of more records than one chunk holds by a numeric one: the
+// replacement's entries are committed in chunks of at most
+// backfillChunkKeys while the update batch holds none of them, and storage
+// then holds the entries and the hash a fresh numeric create reaches, with
+// no backup or marker left.
+func TestPebbleStateMachine_ReplaceWritesBoundedChunks(t *testing.T) {
+	const chunkKeys, records = 2, 9
+	withChunkKeys(t, chunkKeys)
+	s, _, stringKeys, _ := replaceSetup(t, records)
+
+	chunks, updateMax := 0, 0
+	backfillChunkHook = func(chunk, update *pebble.Batch) {
+		chunks++
+		if n := int(chunk.Count()); n > chunkKeys {
+			t.Errorf("chunk %d holds %d entries; want at most %d", chunks, n, chunkKeys)
+		}
+		updateMax = max(updateMax, int(update.Count()))
+	}
+	defer func() { backfillChunkHook = nil }()
+	if _, err := applyAll(t, s, 30, colorNumeric); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	backfillChunkHook = nil
+	if want := (records + chunkKeys - 1) / chunkKeys; chunks != want {
+		t.Fatalf("the replacement committed %d chunks; want %d", chunks, want)
+	}
+	if updateMax != 0 {
+		t.Errorf("the update batch held %d entries during the replacement's backfill; want none", updateMax)
+	}
+	assertNoReplaceLeftovers(t, s)
+
+	fresh, _ := openIndexedSealable(t)
+	if _, err := applyAll(t, fresh, 2, colorPuts(records)...); err != nil {
+		t.Fatalf("fresh puts: %v", err)
+	}
+	if _, err := applyAll(t, fresh, 30, colorNumeric); err != nil {
+		t.Fatalf("fresh create: %v", err)
+	}
+	got, want := storedIndexKeys(t, s, "by_color"), storedIndexKeys(t, fresh, "by_color")
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("by_color keys after the replace = %q; want %q, a fresh numeric create's", got, want)
+	}
+	if reflect.DeepEqual(got, stringKeys) {
+		t.Error("the replace left the string index's keys")
+	}
+	if h, fh := mustHash(t, s), mustHash(t, fresh); h != fh {
+		t.Errorf("hash after the replace = %x; want %x, a fresh numeric create's", h, fh)
+	}
+}
+
+// TestPebbleStateMachine_FailedReplacePutsReplacedEntriesBack fails a
+// replacement spanning several chunks three ways (its update's commit, a
+// seal during its backfill, a seal during its backfill then a reopen): the
+// replaced index's entries are back in storage, the hash is the one before
+// the replacement, and no backup or marker is left.
+func TestPebbleStateMachine_FailedReplacePutsReplacedEntriesBack(t *testing.T) {
+	const records = 2 * backfillSealStride
+	sealAfter := func(fs *sealableBarrierFS, n int) func(_, _ *pebble.Batch) {
+		chunks := 0
+		return func(_, _ *pebble.Batch) {
+			if chunks++; chunks == n {
+				fs.sealed.Store(true)
+			}
+		}
+	}
+	cases := []struct {
+		name string
+		fail func(t *testing.T, s *PebbleStateMachine, fs *sealableBarrierFS) *PebbleStateMachine
+	}{
+		{"commit", func(t *testing.T, s *PebbleStateMachine, _ *sealableBarrierFS) *PebbleStateMachine {
+			commit := commitPebbleBatch
+			commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
+			defer func() { commitPebbleBatch = commit }()
+			if _, err := applyAll(t, s, 30, colorNumeric); err == nil {
+				t.Fatal("Update with a failing commit succeeded")
+			}
+			return s
+		}},
+		{"seal", func(t *testing.T, s *PebbleStateMachine, fs *sealableBarrierFS) *PebbleStateMachine {
+			backfillChunkHook = sealAfter(fs, 2)
+			defer func() { backfillChunkHook = nil }()
+			_, err := applyAll(t, s, 30, colorNumeric)
+			fs.sealed.Store(false)
+			if err == nil {
+				t.Fatal("replace on a barrier sealed during its backfill succeeded")
+			}
+			if len(s.abandonedBuilds) == 0 {
+				t.Fatal("the refused replace recorded no abandoned build")
+			}
+			return s
+		}},
+		{"seal then reopen", func(t *testing.T, s *PebbleStateMachine, fs *sealableBarrierFS) *PebbleStateMachine {
+			backfillChunkHook = sealAfter(fs, 2)
+			_, err := applyAll(t, s, 30, colorNumeric)
+			backfillChunkHook = nil
+			if err == nil {
+				t.Fatal("replace on a barrier sealed during its backfill succeeded")
+			}
+			_ = s.Close(context.Background())
+			fs.sealed.Store(false)
+			r := NewPebbleStateMachine(&pebble.Options{FS: fs})
+			if _, err := r.Open(context.Background(), "sm", nil); err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close(context.Background()) })
+			return r
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withChunkKeys(t, 2)
+			s, fs, keys, before := replaceSetup(t, records)
+			s = tc.fail(t, s, fs)
+			if after := mustHash(t, s); after != before {
+				t.Errorf("hash after the failed replace = %x; want %x, the hash before it", after, before)
+			}
+			if got := storedIndexKeys(t, s, "by_color"); !reflect.DeepEqual(got, keys) {
+				t.Errorf("by_color keys after the failed replace = %d keys; want the %d replaced", len(got), len(keys))
+			}
+			assertNoReplaceLeftovers(t, s)
+		})
+	}
+}
