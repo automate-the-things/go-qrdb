@@ -1326,7 +1326,7 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 // of a duplicated value as that release does (go-qrdb#2752). Any other
 // create reports false.
 func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
-	if !opts.Unique || !(opts.KeyOrderUnique || opts.UniqueStrict) {
+	if !opts.Unique || (!opts.KeyOrderUnique && !opts.UniqueStrict) {
 		return sm.Result{}, false, nil
 	}
 	check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
