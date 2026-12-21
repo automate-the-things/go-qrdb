@@ -99,7 +99,6 @@ func TestIteratesBounded_Backends(t *testing.T) {
 	}
 }
 
-
 // TestIndexPage_LegacyTextEncodingRefusedUntilRebuilt: a text index created
 // without the key-order flag stores the raw value, which does not sort by
 // value, so it is refused; re-created with the flag it is rebuilt and paged
