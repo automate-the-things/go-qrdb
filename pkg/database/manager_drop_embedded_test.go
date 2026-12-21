@@ -36,6 +36,8 @@ func TestEmbeddedBackendFactory_RecordRoot(t *testing.T) {
 	}{
 		{"pebble explicit", DatabaseConfig{Name: "a", Backend: BackendPebble, DataDir: dir}, dir},
 		{"file explicit", DatabaseConfig{Name: "a", Backend: BackendFile, DataDir: dir}, dir},
+		{"objstore explicit", DatabaseConfig{Name: "a", Backend: BackendObjstore, DataDir: dir}, dir},
+		{"objstore default dir", DatabaseConfig{Name: "a", Backend: BackendObjstore, DataDir: dir, DataDirDefault: true}, ""},
 		{"pebble default dir", DatabaseConfig{Name: "a", Backend: BackendPebble, DataDir: dir, DataDirDefault: true}, ""},
 		{"pebble no dir", DatabaseConfig{Name: "a", Backend: BackendPebble}, ""},
 		{"memory", DatabaseConfig{Name: "a", Backend: BackendMemory, DataDir: dir}, ""},
