@@ -116,11 +116,11 @@ func TestTenantHostRegistry_MigrateEncryption_ReattachRecoversFailedSwap(t *test
 	if _, _, err := reg.ReattachVolumeTenant(ctx, "vt", false); err != nil {
 		t.Fatalf("ReattachVolumeTenant: %v", err)
 	}
-	strat, err := reopenStrategyFor(opts)
+	reopenStrat, err := reopenStrategyFor(opts)
 	if err != nil {
 		t.Fatalf("reopenStrategyFor: %v", err)
 	}
-	if err := reg.UnsealTenantWithStrategy(ctx, "vt", strat, opts.Credentials); err != nil {
+	if err := reg.UnsealTenantWithStrategy(ctx, "vt", reopenStrat, opts.Credentials); err != nil {
 		t.Fatalf("UnsealTenantWithStrategy after recovery: %v", err)
 	}
 	tb, err := reg.GetTenant("vt")
