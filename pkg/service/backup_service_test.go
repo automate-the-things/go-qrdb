@@ -5307,6 +5307,42 @@ func TestTenantTransferStore_FailedImportRevokesItsLeases(t *testing.T) {
 	}
 }
 
+// TestTenantTransferStore_CrashCleanupRevokesItsLeases drops a database an
+// interrupted import left, as the tenant reconcile does: the leases its
+// restore granted are revoked before the drop, as a rollback's are.
+func TestTenantTransferStore_CrashCleanupRevokesItsLeases(t *testing.T) {
+	ctx := context.Background()
+	src := newFakeDatabaseViews()
+	data, err := snapshotThroughFake(t, src, func(view *fakeDatabaseView) {
+		l, err := fakeLeases{views: src}.Grant(ctx, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := view.PutWithLease(ctx, "a", []byte("a"), l.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("SnapshotTenantDatabase: %v", err)
+	}
+	dst := newFakeDatabaseViews()
+	tenants := undoingTransferTenants{newFakeTransferTenants()}
+	store := NewTenantTransferStore(newTransferManager(t), tenants, fakeTransferOnboarding(tenants))
+	store.SetDatabaseViews(dst)
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil, nil); err != nil {
+		t.Fatalf("CreateImportedTenant: %v", err)
+	}
+	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", data); err != nil {
+		t.Fatalf("RestoreTenantDatabase: %v", err)
+	}
+	if err := store.DropProvisioningDatabase(ctx, "acme", "orders"); err != nil {
+		t.Fatalf("DropProvisioningDatabase: %v", err)
+	}
+	if len(dst.leases) != 0 || len(dst.revoked) != 1 {
+		t.Fatalf("after the crash cleanup: leases %v, revoked %v; want none left, one revoked", dst.leases, dst.revoked)
+	}
+}
+
 // TestTenantTransferStore_KVOnlyViewRoundTrip exports and imports through
 // a node whose state machine is not MVCC (--sm pebble): the store reads
 // and writes through the KV view.

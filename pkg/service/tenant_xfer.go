@@ -1374,8 +1374,18 @@ func (s *TenantTransferStore) dropDatabase(tctx context.Context, name string) er
 // DropProvisioningDatabase drops a database an import created under a
 // tenant it never activated, for the tenant reconcile that undoes an import
 // the node stopped in the middle of (tenant.ProvisioningDatabaseDropper).
+//
+// The leases the interrupted restore granted are revoked first, as an
+// ordinary rollback does: on a shared store their ownership records live
+// outside the database's namespace, so a retried import of the same names
+// would otherwise inherit them. A revoke that fails leaves the database for
+// the next pass rather than dropping it with its leases live.
 func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tenantID, name string) error {
-	return s.dropDatabase(tenant.WithTenantID(ctx, tenantID), name)
+	tctx := tenant.WithTenantID(ctx, tenantID)
+	if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
+		return err
+	}
+	return s.dropDatabase(tctx, name)
 }
 
 // DropImportedDatabases drops the named databases of tenantID: the ones a
