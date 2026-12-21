@@ -980,6 +980,28 @@ func clearIndexBuild(db *pebble.DB, name string) error {
 	return b.Commit(pebble.Sync)
 }
 
+// committedRangeHeld reports whether committed storage holds any key in
+// the key range of index name, read under adm.
+func committedRangeHeld(db *pebble.DB, adm *pebbleStorage.Admission, name string) (bool, error) {
+	if err := adm.Readable(); err != nil {
+		return false, err
+	}
+	start, end := pebbleindex.KeyRange(name)
+	iter, err := db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return false, err
+	}
+	held := iter.First()
+	if err := iter.Error(); err != nil {
+		_ = iter.Close()
+		return false, err
+	}
+	if err := iter.Close(); err != nil {
+		return false, err
+	}
+	return held, adm.Readable()
+}
+
 // recoverAbandonedBuilds records, for clearAbandonedBuilds, every fresh
 // index build whose marker the database still holds: a build no update
 // published before the store last closed or crashed, whose committed chunks
@@ -3270,7 +3292,20 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// backfill or a failed commit leaves the replaced index whole, and the
 	// earlier drop's deletions, staged in the same batch, come before the
 	// rebuilt entries and never erase them.
-	if batch != nil && (ordered || rebound || early || exists || s.stagedClearOverlaps(batch, name)) {
+	// So does a create of a name whose key range committed storage already
+	// holds entries under (an index created without a catalog record,
+	// absent from s.indexes after a reopen): those entries are replicated
+	// state, and a fresh build would delete them before its update
+	// publishes, so a failed commit would leave the replica without them.
+	held := false
+	if batch != nil && !(ordered || rebound || early || exists) {
+		var err error
+		if held, err = committedRangeHeld(s.db, adm, name); err != nil {
+			_ = idx.Close()
+			return sm.Result{}, nil, err
+		}
+	}
+	if batch != nil && (ordered || rebound || early || exists || held || s.stagedClearOverlaps(batch, name)) {
 		bound, ok := indexbatch.Bind(idx, batch)
 		if !ok {
 			_ = idx.Close()

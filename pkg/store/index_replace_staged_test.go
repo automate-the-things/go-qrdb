@@ -306,6 +306,52 @@ func TestPebbleStateMachine_AbandonedChunksNeverReachAReader(t *testing.T) {
 	}
 }
 
+// TestPebbleStateMachine_FailedRecreateKeepsUncataloguedEntries reopens a
+// store holding the entries of an index no catalog record names, so the
+// reopened store does not serve it, and re-creates it in an update whose
+// commit fails: the entries committed before stay in storage and the hash
+// is the one before the re-create.
+func TestPebbleStateMachine_FailedRecreateKeepsUncataloguedEntries(t *testing.T) {
+	withChunkKeys(t, 2)
+	s, fs := openIndexedSealable(t)
+	const records = 5
+	if _, err := applyAll(t, s, 2, colorPuts(records)...); err != nil {
+		t.Fatalf("setup puts: %v", err)
+	}
+	if _, err := applyAll(t, s, 10, colorString); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// A create without KeyOrder records no catalog entry, so a reopen
+	// does not restore the index and its entries outlive it.
+	_ = s.Close(context.Background())
+	r := NewPebbleStateMachine(&pebble.Options{FS: fs})
+	if _, err := r.Open(context.Background(), "sm", nil); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close(context.Background()) })
+	if _, ok := r.indexes["by_color"]; ok {
+		t.Fatal("the reopened store serves by_color without a catalog record")
+	}
+	before, keys := mustHash(t, r), storedIndexKeys(t, r, "by_color")
+	if len(keys) != records {
+		t.Fatalf("by_color holds %d keys after the reopen; want %d", len(keys), records)
+	}
+
+	commit := commitPebbleBatch
+	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
+	_, err := applyAll(t, r, 20, colorString)
+	commitPebbleBatch = commit
+	if err == nil {
+		t.Fatal("Update with a failing commit succeeded")
+	}
+	if got := storedIndexKeys(t, r, "by_color"); !reflect.DeepEqual(got, keys) {
+		t.Errorf("by_color keys after the failed re-create = %q; want %q", got, keys)
+	}
+	if after := mustHash(t, r); after != before {
+		t.Errorf("hash after the failed re-create = %x; want %x", after, before)
+	}
+}
+
 // TestPebbleStateMachine_IndexCreateKeepsUserKeys stores user keys spelled
 // as index keys of by_color are not (another name sharing its prefix, the
 // retired generation namespace) and checks neither a fresh create, a
