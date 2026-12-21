@@ -1453,6 +1453,7 @@ func (r *BarrierRegistry) RegisterFreshBarrierTenant(ctx context.Context, tenant
 		return nil, takeBack(err)
 	}
 	entries, err := os.ReadDir(path)
+	existed := err == nil
 	switch {
 	case err != nil && !os.IsNotExist(err):
 		return nil, takeBack(err)
@@ -1460,7 +1461,42 @@ func (r *BarrierRegistry) RegisterFreshBarrierTenant(ctx context.Context, tenant
 		return nil, takeBack(&TenantLocationOccupiedError{TenantID: tenantID, Path: path})
 	}
 	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false)
-	return tb, err
+	if err != nil {
+		// The location held nothing before this call: everything in it
+		// now is the failed registration's, as is the store it opened, so
+		// both go with the assignment it reserved and a retry meets an
+		// empty location.
+		return nil, takeBack(errors.Join(err, r.discardFreshLocation(ctx, tenantID, path, existed)))
+	}
+	return tb, nil
+}
+
+// discardFreshLocation takes back what a failed RegisterFreshBarrierTenant
+// left at path, a location that was empty (existed) or absent before it:
+// the per-tenant store it opened and everything below path.
+func (r *BarrierRegistry) discardFreshLocation(ctx context.Context, tenantID, path string, existed bool) error {
+	var errs []error
+	if reg := r.perTenantRegistry(); reg != nil {
+		if err := reg.Close(ctx, tenantID); err != nil {
+			errs = append(errs, fmt.Errorf("seal: close the failed registration's store of tenant %s: %w", tenantID, err))
+		}
+	}
+	if !existed {
+		if err := os.RemoveAll(path); err != nil {
+			errs = append(errs, fmt.Errorf("seal: remove the failed registration's location %s: %w", path, err))
+		}
+		return errors.Join(errs...)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil && !os.IsNotExist(err) {
+		return errors.Join(append(errs, fmt.Errorf("seal: read the failed registration's location %s: %w", path, err))...)
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(path, e.Name())); err != nil {
+			errs = append(errs, fmt.Errorf("seal: remove %s from the failed registration's location: %w", e.Name(), err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // RegisterTenantPooledWithStrategy creates and registers a durable,

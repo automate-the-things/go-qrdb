@@ -2164,6 +2164,13 @@ func runStart(f *startFlags) (err error) {
 					// yet: import the system unit before the catalog,
 					// users and roles are read or bootstrapped (#1777).
 					restoreSystem = func() error {
+						// The pools are open now (a luks2 root is
+						// mounted): a root holding data refuses before
+						// the system import, so no surviving tenant
+						// volume is reattached as one this restore made.
+						if err := checkBootRestorePools(f.storageConfig.VolumePools); err != nil {
+							return err
+						}
 						var present []string
 						if sealSub != nil && sealSub.BarrierRegistry != nil {
 							present = sealSub.BarrierRegistry.ListTenants()
