@@ -597,6 +597,15 @@ func AdmitRegistration(ctx context.Context, r *BarrierRegistry, tenantID string)
 	if r.perTenantRegistry() == nil {
 		return ErrPerTenantRegistryNotConfigured
 	}
+	// The selected pool's own failure answers (another pool resolves); its
+	// message names only the pool and node, and its cause stays here.
+	var redacted *PlacementPoolUnavailableError
+	if errors.As(placeErr, &redacted) && r.logger != nil {
+		r.logger.Warn("registry: refusing barrier admission, the tenant's volume pool does not resolve",
+			slog.String("tenant", tenantID),
+			slog.String("pool", redacted.Pool),
+			slog.Any("error", redacted.Err))
+	}
 	return placeErr
 }
 
@@ -751,7 +760,7 @@ func genericPool(resolver VolumeResolver) (string, error) {
 func placementRoot(ctx context.Context, resolver VolumeResolver, tenantID, pool, path string) (string, error) {
 	root, err := resolver.Root(ctx, pool)
 	if err != nil {
-		return "", err
+		return "", redactPoolUnavailable(err)
 	}
 
 	joined := filepath.Join(root, path)
@@ -771,6 +780,20 @@ func placementRoot(ctx context.Context, resolver VolumeResolver, tenantID, pool,
 		return "", err
 	}
 	return joined, nil
+}
+
+// redactPoolUnavailable returns err, a resolver's failure to open a pool,
+// as a caller may see it: a *volume.PoolUnavailableError carrying a cause
+// (which can embed a node-local path) is wrapped in
+// *PlacementPoolUnavailableError, whose message names only the pool and the
+// node while the chain, and so the 503 classification and the cause, stays
+// intact. Any other error is returned as is.
+func redactPoolUnavailable(err error) error {
+	var unavailable *volume.PoolUnavailableError
+	if !errors.As(err, &unavailable) || unavailable.Err == nil {
+		return err
+	}
+	return &PlacementPoolUnavailableError{Pool: unavailable.Pool, NodeID: unavailable.NodeID, Err: err}
 }
 
 // requireNotSymlinked refuses joined (root's assignment.Path child) when it

@@ -1219,6 +1219,9 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		// An isolation change to barrier whose selected pool will not resolve
 		// (a locked volume) answers that pool's error, as UpdateTenant wraps it.
 		{"barrier pool unavailable on update", fmt.Errorf("tenant: barrier pool for t: %w", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"}), http.StatusServiceUnavailable},
+		// The same pool's failure with a cause, as the registry renders it
+		// for a caller (the message names only pool and node): still the 503.
+		{"barrier pool unavailable on update, cause redacted", fmt.Errorf("tenant: barrier pool for t: %w", &seal.PlacementPoolUnavailableError{Pool: "a", NodeID: "n1", Err: &volume.PoolUnavailableError{Pool: "a", NodeID: "n1", Err: errSentinel}}), http.StatusServiceUnavailable},
 		// A node configured with no storage.volume_pools refuses the change
 		// for a tenant the catalog already placed as for one it has not; one
 		// that skipped the tenant's pool at boot answers that pool's 503
