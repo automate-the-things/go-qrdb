@@ -1360,6 +1360,35 @@ func TestStandaloneBackup_RunModeMismatchBothWays(t *testing.T) {
 	}
 }
 
+// TestStandaloneBackup_RaftNodeVerifyAuthenticatesManifest: a raft node
+// asked to verify a standalone backup opens its sealed manifest too, so a
+// corrupted manifest is invalid there as it is on a standalone node, and an
+// intact one is valid.
+func TestStandaloneBackup_RaftNodeVerifyAuthenticatesManifest(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	node := newStandaloneNode(t)
+	node.put(t, "default/x", "1", node.system)
+	standalone := newStandaloneService(t, node, sink)
+	raft := mustNewBackupService(t, &oneShardProvider{data: []byte("shard")}, WithBackupSink(sink))
+	info, err := standalone.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("standalone CreateBackup: %v", err)
+	}
+	if vr, err := raft.VerifyBackup(ctx, info.ID); err != nil || !vr.Valid {
+		t.Fatalf("raft VerifyBackup of an intact standalone backup = %+v, %v; want valid", vr, err)
+	}
+	manifest := sink.envs[info.ID].SealedManifest
+	manifest[len(manifest)/2] ^= 0xff
+	vr, err := raft.VerifyBackup(ctx, info.ID)
+	if err != nil {
+		t.Fatalf("raft VerifyBackup: %v", err)
+	}
+	if vr.Valid || !vr.ChecksumMatch || len(vr.Errors) == 0 {
+		t.Fatalf("raft VerifyBackup of a corrupted standalone manifest = %+v; want invalid with a reason, checksum matching", vr)
+	}
+}
+
 func TestStandaloneBackup_Refusals(t *testing.T) {
 	ctx := context.Background()
 	node := newStandaloneNode(t, "acme")
