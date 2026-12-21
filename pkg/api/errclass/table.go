@@ -922,6 +922,7 @@ var backupRules = []rule{
 	as(&service.TenantImportUndoUnavailableError{}, FailedPrecondition),
 	as(&service.TenantDatabaseRemoteError{}, FailedPrecondition),
 	as(&service.TenantDatabaseBarrierError{}, FailedPrecondition),
+	as(&service.TenantDatabaseLiveLockError{}, FailedPrecondition),
 	as(&service.TenantDatabaseDedicatedWALError{}, FailedPrecondition),
 	as(&service.TenantDatabaseDefaultUnsupportedError{}, FailedPrecondition),
 	as(&service.TenantBundleMalformedError{}, InvalidArgument),
