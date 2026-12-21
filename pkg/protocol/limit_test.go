@@ -144,7 +144,7 @@ func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, flags := range []byte{0x10, 0x80, 0x1f} {
+	for _, flags := range []byte{0x20, 0x80, 0x3f} {
 		bad := append([]byte(nil), cmd...)
 		bad[len(bad)-1] = flags
 		_, _, _, err := DecodeIndexCreateOpts(bad[1:])
