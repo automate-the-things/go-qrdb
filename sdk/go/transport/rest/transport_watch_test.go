@@ -17,6 +17,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -254,12 +255,62 @@ func TestTransport_Watch_HeaderWaitBoundedByClientTimeout(t *testing.T) {
 		if hte.After != rt.client.Timeout {
 			t.Fatalf("watchHeaderTimeoutError.After = %v, want %v", hte.After, rt.client.Timeout)
 		}
-		// A caller outside the package sees it through net.Error-style Timeout().
-		var te interface{ Timeout() bool }
-		if !errors.As(err, &te) || !te.Timeout() {
-			t.Fatalf("Watch error = %T (%v), want an error whose Timeout() reports true", err, err)
-		}
+		assertWatchTimeoutClassified(t, err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("Watch still waiting for headers well past the client Timeout")
+	}
+}
+
+// assertWatchTimeoutClassified fails unless err, as Watch returns it, is a
+// *transport.RequestError that the standard checks see as a timeout: a
+// net.Error whose Timeout() reports true, and context.DeadlineExceeded.
+func assertWatchTimeoutClassified(t *testing.T, err error) {
+	t.Helper()
+	var re *transport.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("Watch error = %T (%v), want a *transport.RequestError", err, err)
+	}
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("Watch error = %T (%v), want a net.Error whose Timeout() reports true", err, err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Watch error = %T (%v), want errors.Is context.DeadlineExceeded", err, err)
+	}
+}
+
+// TestTransport_Watch_ErrorBodyBoundedByClientTimeout answers a watch with
+// the headers of a 503 and then stalls its body: the client's Timeout
+// still bounds the read of the error body, so the watch fails to open with
+// a timeout rather than blocking a caller whose context has no deadline.
+func TestTransport_Watch_ErrorBodyBoundedByClientTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":`))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	rt := newWiredTransport(srv)
+	rt.client.Timeout = 100 * time.Millisecond
+	defer func() { _ = rt.Close() }()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := rt.Watch(context.Background(), "mykey", transport.WatchOptions{})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		var hte *watchHeaderTimeoutError
+		if !errors.As(err, &hte) {
+			t.Fatalf("Watch error = %T (%v), want *watchHeaderTimeoutError", err, err)
+		}
+		assertWatchTimeoutClassified(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Watch still reading a stalled error body well past the client Timeout")
 	}
 }
