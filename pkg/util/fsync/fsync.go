@@ -178,7 +178,7 @@ func removeTreeIn(r *os.Root, dir, name string) error {
 		if err != nil {
 			return err
 		}
-		des, err := d.ReadDir(-1)
+		des, err := readDirFn(d, -1)
 		if cerr := d.Close(); err == nil {
 			err = cerr
 		}
@@ -213,7 +213,7 @@ func SyncRoot(r *os.Root, dir string) error {
 	if err != nil {
 		return err
 	}
-	serr := d.Sync()
+	serr := syncHandleFn(d)
 	if cerr := d.Close(); serr == nil {
 		serr = cerr
 	}
@@ -229,6 +229,15 @@ func SyncRoot(r *os.Root, dir string) error {
 // removeFn removes one file or empty directory. It is os.Remove; a test
 // replaces it through SetRemoveForTest to inject a failure.
 var removeFn = os.Remove
+
+// readDirFn lists the directory removeTreeIn opened. It is (*os.File).ReadDir;
+// a test replaces it to fail a listing whose open succeeded, which no real
+// filesystem does on demand.
+var readDirFn = (*os.File).ReadDir
+
+// syncHandleFn fsyncs the directory SyncRoot opened. It is (*os.File).Sync; a
+// test replaces it to fail the sync, which no real filesystem does on demand.
+var syncHandleFn = (*os.File).Sync
 
 // RemoveObserver is an Observer that is also told of every single removal
 // RemoveAll makes. Removed is called after path is gone and before its
