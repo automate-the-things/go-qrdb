@@ -43,6 +43,14 @@ func (m *Manager) RelocateTenantDataDirs(ctx context.Context, tenantID, fromRoot
 		if !ok {
 			continue
 		}
+		// The store root's identity record (adoptedRootsFile) follows the
+		// record's DataDir: it is recorded under the new path before the
+		// update, and under the old one until the update has committed,
+		// so a drop finds it whichever path the catalog names (D4).
+		dbDir := m.dbDir(meta.TenantID, meta.Name)
+		if err := m.relocateStoreRoots(dbDir, fromRoot, toRoot, false); err != nil {
+			return fmt.Errorf("database: relocate the store root records of %s of tenant %s: %w", meta.Name, tenantID, err)
+		}
 		if err := cat.Update(ctx, meta.TenantID, meta.Name, meta.Incarnation, func(rec *DatabaseMeta) error {
 			if next, under := relocatedPath(rec.DataDir, fromRoot, toRoot); under {
 				rec.DataDir = next
@@ -50,6 +58,9 @@ func (m *Manager) RelocateTenantDataDirs(ctx context.Context, tenantID, fromRoot
 			return nil
 		}); err != nil {
 			return fmt.Errorf("database: relocate %s of tenant %s to %s: %w", meta.Name, tenantID, moved, err)
+		}
+		if err := m.relocateStoreRoots(dbDir, fromRoot, toRoot, true); err != nil {
+			return fmt.Errorf("database: forget the old store root records of %s of tenant %s: %w", meta.Name, tenantID, err)
 		}
 		key := keyFor(meta.TenantID, meta.Name)
 		val, open := m.databases.Load(key)
