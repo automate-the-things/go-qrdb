@@ -1,0 +1,82 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+)
+
+// catalogRecorded reports whether the store's committed storage holds an
+// index-catalog record for by_n.
+func catalogRecorded(t *testing.T, s *PebbleStateMachine) bool {
+	t.Helper()
+	_, closer, err := s.db.Get(index.CatalogKey("by_n"))
+	if errors.Is(err, pebble.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("catalog read: %v", err)
+	}
+	_ = closer.Close()
+	return true
+}
+
+// TestPebbleStateMachine_KeyOrderNumericKeepsOldPath proves the key-order
+// flag changes nothing for a numeric definition (go-qrdb#2633): a numeric
+// create carrying it backfills from committed storage, as before the flag,
+// so a record staged earlier in the same Update is not indexed, and it
+// records no definition, so the index does not come back on reopen. A
+// value-type change from an ordered text index to numeric, which keeps the
+// flag (engine.IndexKeepTextEncoding), removes the text definition's record.
+func TestPebbleStateMachine_KeyOrderNumericKeepsOldPath(t *testing.T) {
+	numeric := protocol.IndexCreateOptions{Numeric: true, KeyOrder: true}
+
+	t.Run("create", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "db")
+		s := NewPebbleStateMachine(nil)
+		if _, err := s.Open(context.Background(), dir, nil); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		applyExtEntries(t, s, []sm.Entry{keyOrderPut(t, 1, 0, "7"), keyOrderCreate(2, "n", numeric)})
+		got, err := s.Lookup(context.Background(), index.IndexScanRequest{IndexName: "by_n"})
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if n := len(got.(map[string][][]byte)); n != 0 {
+			t.Errorf("numeric create indexed %d terms staged in its own Update, want 0", n)
+		}
+		if catalogRecorded(t, s) {
+			t.Error("numeric create recorded a catalog definition")
+		}
+		if err := s.Close(context.Background()); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		s = NewPebbleStateMachine(nil)
+		if _, err := s.Open(context.Background(), dir, nil); err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		defer func() { _ = s.Close(context.Background()) }()
+		if _, ok := s.indexes["by_n"]; ok {
+			t.Error("numeric index restored on reopen")
+		}
+	})
+
+	t.Run("text to numeric", func(t *testing.T) {
+		s := openExtendedStore(t)
+		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(1, "n", protocol.IndexCreateOptions{KeyOrder: true})})
+		if !catalogRecorded(t, s) {
+			t.Fatal("ordered text create recorded no catalog definition")
+		}
+		applyExtEntries(t, s, []sm.Entry{keyOrderCreate(2, "n", protocol.IndexCreateOptions{Numeric: true})})
+		if catalogRecorded(t, s) {
+			t.Error("numeric rebuild kept the text definition's catalog record")
+		}
+	})
+}
