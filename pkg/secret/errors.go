@@ -78,12 +78,16 @@ var ErrTenantScopedRetrieveUnavailable = errors.New("secret: tenant-scoped crede
 // invalid — for example when the name portion after stripping the scheme prefix
 // is empty.
 type InvalidSecretURIError struct {
-	// Raw is the original unresolved reference string.
+	// Raw is the original unresolved reference string. It is empty in the
+	// category a ReferenceOutcome carries, which withholds the reference.
 	Raw string
 }
 
 // Error implements the error interface.
 func (e *InvalidSecretURIError) Error() string {
+	if e.Raw == "" {
+		return "secret: invalid secret reference"
+	}
 	return "secret: invalid secret reference: " + e.Raw
 }
 
@@ -93,12 +97,16 @@ type SecretNotFoundError struct {
 	// Scheme is the URI scheme of the resolver that reported the miss.
 	Scheme string
 
-	// Name is the credential name that was not found.
+	// Name is the credential name that was not found. It is empty in the
+	// category a ReferenceOutcome carries, which withholds the name.
 	Name string
 }
 
 // Error implements the error interface.
 func (e *SecretNotFoundError) Error() string {
+	if e.Name == "" {
+		return "secret: " + e.Scheme + ": not found"
+	}
 	return "secret: " + e.Scheme + ": not found: " + e.Name
 }
 
@@ -223,9 +231,12 @@ func (e *UnresolvableTargetError) Error() string {
 	return "secret: processor: protected target must reference a resolvable secret at " + e.Path
 }
 
-// UnwritableTargetError is recorded by ConfigProcessor.Process when a
-// SecretValue holding a known reference is reachable but cannot be written to
-// — a value stored in an interface the walk cannot set, for example. The
+// UnwritableTargetError is recorded by ConfigProcessor.Process when a target
+// holding a known reference — a SecretValue or a plain string — is reachable
+// but cannot be written to
+// — a value stored in an interface the walk cannot set, for example, or any
+// reference in a map entry whose key does not equal itself (a NaN), which
+// can be neither looked up nor written back. The
 // reference is reported rather than silently skipped, so a fail-closed walk can
 // never mistake an unresolvable target for a resolved one.
 type UnwritableTargetError struct {
@@ -235,7 +246,7 @@ type UnwritableTargetError struct {
 
 // Error implements the error interface.
 func (e *UnwritableTargetError) Error() string {
-	return "secret: processor: protected target cannot be written at " + e.Path
+	return "secret: processor: secret reference target cannot be written at " + e.Path
 }
 
 // SecretValueDecodeError is returned when a configuration node cannot be
