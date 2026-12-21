@@ -107,38 +107,47 @@ func vlogRefusal(err error) (string, map[string]string, bool) {
 // placementPolicyRefusal carries a refused placement policy as the
 // transport's typed refusal, so a client on any transport rebuilds it.
 func placementPolicyRefusal(err error) (string, map[string]string, bool) {
-	if e := PlacementPolicyWireError(err); e != nil {
-		switch w := e.(type) {
-		case *transport.PlacementPolicyRefusedError:
-			return transport.ReasonPlacementPolicyRefused, w.Metadata(), true
-		case *transport.PlacementPolicyEpochConflictError:
-			return transport.ReasonPlacementPolicyEpochConflict, w.Metadata(), true
-		case *transport.PlacementPolicyTooFewNodesError:
-			return transport.ReasonPlacementPolicyTooFewNodes, w.Metadata(), true
-		case *transport.PlacementPolicyTenantMismatchError:
-			return transport.ReasonPlacementPolicyTenantMismatch, w.Metadata(), true
-		}
+	w, reason := placementPolicyWire(err)
+	if w == nil {
+		return "", nil, false
 	}
-	return "", nil, false
+	return reason, w.Metadata(), true
 }
 
 // PlacementPolicyWireError returns the transport's typed error for the
 // placement-policy refusal err wraps, or nil: the error a remote client
 // rebuilds, which an in-process caller is given too.
 func PlacementPolicyWireError(err error) error {
-	if e, ok := errors.AsType[*placementpolicy.PolicyError](err); ok {
-		return &transport.PlacementPolicyRefusedError{Tenant: e.Tenant, Epoch: e.Epoch, Reason: string(e.Reason)}
-	}
-	if e, ok := errors.AsType[*placementpolicy.EpochConflictError](err); ok {
-		return &transport.PlacementPolicyEpochConflictError{Tenant: e.Tenant, Epoch: e.Epoch, Current: e.Current}
-	}
-	if e, ok := errors.AsType[*placementpolicy.TooFewNodesError](err); ok {
-		return &transport.PlacementPolicyTooFewNodesError{Tenant: e.Tenant, Epoch: e.Epoch, Admitted: e.Admitted, Needed: e.Needed}
-	}
-	if e, ok := errors.AsType[*placementpolicy.TenantMismatchError](err); ok {
-		return &transport.PlacementPolicyTenantMismatchError{Tenant: e.Tenant, Policy: e.Policy}
+	if w, _ := placementPolicyWire(err); w != nil {
+		return w
 	}
 	return nil
+}
+
+// placementPolicyWire returns the transport's typed error for the
+// placement-policy refusal err wraps and the reason that names it on the
+// wire, or nil.
+func placementPolicyWire(err error) (interface {
+	error
+	Metadata() map[string]string
+}, string) {
+	if e, ok := errors.AsType[*placementpolicy.PolicyError](err); ok {
+		return &transport.PlacementPolicyRefusedError{Tenant: e.Tenant, Epoch: e.Epoch, Reason: string(e.Reason)},
+			transport.ReasonPlacementPolicyRefused
+	}
+	if e, ok := errors.AsType[*placementpolicy.EpochConflictError](err); ok {
+		return &transport.PlacementPolicyEpochConflictError{Tenant: e.Tenant, Epoch: e.Epoch, Current: e.Current},
+			transport.ReasonPlacementPolicyEpochConflict
+	}
+	if e, ok := errors.AsType[*placementpolicy.TooFewNodesError](err); ok {
+		return &transport.PlacementPolicyTooFewNodesError{Tenant: e.Tenant, Epoch: e.Epoch, Admitted: e.Admitted, Needed: e.Needed},
+			transport.ReasonPlacementPolicyTooFewNodes
+	}
+	if e, ok := errors.AsType[*placementpolicy.TenantMismatchError](err); ok {
+		return &transport.PlacementPolicyTenantMismatchError{Tenant: e.Tenant, Policy: e.Policy},
+			transport.ReasonPlacementPolicyTenantMismatch
+	}
+	return nil, ""
 }
 
 // Refusal returns the structured refusal err carries -- a reason and its
