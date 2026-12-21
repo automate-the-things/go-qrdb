@@ -137,3 +137,40 @@ func TextKeyOrder(t *testing.T, newIndex Factory) {
 		}
 	})
 }
+
+
+// TextEncodingRecorded checks that an index built by newIndex reports, through
+// index.TextEncodingOf, the text encoding its definition records: version 0
+// for a text index recorded before index.TextEncodingVersion, the new version
+// for one recorded at it, and 0 for a numeric index, whose entries the text
+// encoding never touches. An engine compares this value with the encoding a
+// create asks for to decide whether the index is rebuilt.
+func TextEncodingRecorded(t *testing.T, newIndex Factory) {
+	t.Helper()
+
+	legacy := textConfig(false)
+	legacy.TextEncoding = 0
+	numeric := index.IndexConfig{
+		Name:            "n",
+		Type:            index.IndexTypeNormal,
+		ValueType:       index.IndexValueTypeNumeric,
+		EncodingVersion: index.NumericEncodingVersion,
+		TextEncoding:    index.TextEncodingVersion,
+	}
+	cases := []struct {
+		name string
+		cfg  index.IndexConfig
+		want int
+	}{
+		{"Legacy", legacy, 0},
+		{"Current", textConfig(false), index.TextEncodingVersion},
+		{"Numeric", numeric, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := index.TextEncodingOf(newIndex(t, c.cfg)); got != c.want {
+				t.Errorf("TextEncodingOf = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
