@@ -898,6 +898,12 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if err != nil {
 			return nil, err
 		}
+		e.indexMu.RLock()
+		err = pageOverlapError(q.IndexName, maps.Keys(e.readerIndexSet()))
+		e.indexMu.RUnlock()
+		if err != nil {
+			return nil, err
+		}
 		return idx.PageFrom(r, q.Start, q.End, q.After, q.Limit, IsSystemKey)
 
 	case service.IndexListRequest:
