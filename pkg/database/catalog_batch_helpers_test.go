@@ -86,6 +86,10 @@ func (b *testBatch) apply(ctx context.Context, s kvstore.AtomicKVStore, raw *kvs
 		}
 		applied, err := b.write(ctx, s, guardOf, w)
 		if err != nil {
+			// The failing write may have landed before it erred (a store
+			// that writes, then fails to persist): its saved prior is
+			// restored with the rest.
+			done = append(done, w.Key)
 			return false, failed(err)
 		}
 		if !applied {

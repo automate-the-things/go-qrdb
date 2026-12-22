@@ -1,0 +1,53 @@
+package database
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+)
+
+// writeThenFailStore is a store whose PutIfAbsent stores the value and then
+// reports an error, as a store that updates memory before it persists can.
+type writeThenFailStore struct {
+	*kvstore.MemoryKVStore
+	batch testBatch
+}
+
+var errPersistAfterWrite = errors.New("persist failed after the write")
+
+func (s *writeThenFailStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if _, err := s.MemoryKVStore.PutIfAbsent(ctx, key, value); err != nil {
+		return false, err
+	}
+	return false, errPersistAfterWrite
+}
+
+func (s *writeThenFailStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+}
+
+// TestTestBatch_UndoesAWriteThatLandedBeforeItsError pins round 7 finding 6
+// of go-qrdb#923: a batch write that stores its value and then errs is
+// undone with the writes before it, so the batch's kvstore.ErrNotApplied
+// holds: nothing it wrote stays visible.
+func TestTestBatch_UndoesAWriteThatLandedBeforeItsError(t *testing.T) {
+	ctx := context.Background()
+	s := &writeThenFailStore{MemoryKVStore: kvstore.NewMemoryKVStore()}
+	if err := s.MemoryKVStore.Put(ctx, "before", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := s.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: "before", Value: []byte("old")}, {Key: "failing"}},
+		[]kvstore.KV{{Key: "before", Value: []byte("new")}, {Key: "failing", Value: []byte("v")}})
+	if applied || !errors.Is(err, kvstore.ErrNotApplied) || !errors.Is(err, errPersistAfterWrite) {
+		t.Fatalf("batch = %v, %v; want not applied with kvstore.ErrNotApplied and the write's error", applied, err)
+	}
+	if present, err := s.MemoryKVStore.Exists(ctx, "failing"); err != nil || present {
+		t.Fatalf("the failing write is still visible (present %v, err %v) after a batch reported not applied", present, err)
+	}
+	if v, err := s.MemoryKVStore.Get(ctx, "before"); err != nil || string(v) != "old" {
+		t.Fatalf("earlier write = %q, %v; want it undone to old", v, err)
+	}
+}
