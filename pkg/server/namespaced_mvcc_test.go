@@ -15,6 +15,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -83,6 +84,62 @@ func TestNamespacedMVCC_Compact_CompactsOnlyItsOwnPrefix(t *testing.T) {
 				t.Fatalf("CompactPrefix calls = %q at %v, want exactly [%q] at 42", inner.prefixes, inner.revisions, prefix)
 			}
 		})
+	}
+}
+
+// byteBoundMVCC is an inner store that pages and charges WithMaxResultBytes
+// as the MVCC store does: on the keys it holds, namespace prefix included,
+// the key past a page's limit carried without a value.
+type byteBoundMVCC struct {
+	service.MVCCKVServicer
+	kvs []*service.KeyValue
+}
+
+func (m *byteBoundMVCC) Range(_ context.Context, start, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
+	ro := service.ApplyRangeOptions(opts)
+	var out []*service.KeyValue
+	var read int64
+	for _, kv := range m.kvs {
+		if bytes.Compare(kv.Key, start) < 0 || bytes.Compare(kv.Key, end) >= 0 {
+			continue
+		}
+		if ro.Page != nil && int64(len(out)) == ro.Page.Limit {
+			out = append(out, &service.KeyValue{Key: kv.Key})
+			break
+		}
+		if read += int64(len(kv.Key) + len(kv.Value)); ro.MaxResultBytes > 0 && read > ro.MaxResultBytes {
+			return nil, 0, 0, &service.RangeResultTooLargeError{Limit: ro.MaxResultBytes, Read: read}
+		}
+		out = append(out, kv)
+	}
+	return out, int64(len(out)), 1, nil
+}
+
+// TestNamespacedMVCC_RangeChargesKeysWithoutTheNamespace: a page whose keys
+// and values, as the view returns them, fit WithMaxResultBytes exactly is
+// answered, though the store holds each key under the namespace prefix; one
+// byte less is refused.
+func TestNamespacedMVCC_RangeChargesKeysWithoutTheNamespace(t *testing.T) {
+	prefix := tenant.ComposeNamespace("acme", "orders")
+	inner := &byteBoundMVCC{}
+	for _, k := range []string{"a", "b", "c"} {
+		inner.kvs = append(inner.kvs, &service.KeyValue{Key: []byte(prefix + k), Value: []byte("1")})
+	}
+	w := newNamespacedMVCCService(inner, prefix, nil)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	page := service.WithPage(service.RangePage{Limit: 2, Uncounted: true})
+
+	// a=1 and b=1 are four bytes as the view returns them.
+	kvs, _, _, err := w.Range(ctx, []byte("a"), []byte{0xff}, page, service.WithMaxResultBytes(4))
+	if err != nil {
+		t.Fatalf("page within the bound: %v", err)
+	}
+	if len(kvs) != 3 || string(kvs[0].Key) != "a" || string(kvs[1].Key) != "b" || string(kvs[2].Key) != "c" {
+		t.Fatalf("page = %d keys, want a, b and c past the page", len(kvs))
+	}
+	var tooLarge *service.RangeResultTooLargeError
+	if _, _, _, err := w.Range(ctx, []byte("a"), []byte{0xff}, page, service.WithMaxResultBytes(3)); !errors.As(err, &tooLarge) || tooLarge.Limit != 3 {
+		t.Fatalf("page past the bound: err = %v, want *RangeResultTooLargeError at limit 3", err)
 	}
 }
 
