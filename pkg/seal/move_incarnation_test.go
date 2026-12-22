@@ -16,6 +16,7 @@ package seal_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -61,7 +62,9 @@ func TestVolumeMoveKeepsTheIncarnation(t *testing.T) {
 	if err := reg.CloseVolumeTenant(ctx, "vt"); err != nil {
 		t.Fatalf("CloseVolumeTenant again: %v", err)
 	}
-	if err := reg.DestroyTenant(ctx, "vt"); err != nil {
+	// The closed tenant is not registered here: DestroyTenant removes its
+	// records and directory and reports it was not registered.
+	if err := reg.DestroyTenant(ctx, "vt"); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		t.Fatalf("DestroyTenant: %v", err)
 	}
 	if err := reg.ReopenVolumeTenant(ctx, "vt"); err == nil {
