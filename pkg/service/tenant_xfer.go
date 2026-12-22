@@ -1572,11 +1572,18 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 		}
 		return nil
 	}
-	if err := fence("revoke leases"); err != nil {
-		return err
-	}
-	if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
-		return err
+	// A database already fenced for its drop is a drop an earlier pass (or
+	// the import's own rollback) began after revoking its leases: both
+	// fence a database only once its revoke succeeded. The registry no
+	// longer resolves the lease view of a fenced database, so the revoke is
+	// not repeated and the drop is resumed.
+	if !s.dropFenced(tenantID, name) {
+		if err := fence("revoke leases"); err != nil {
+			return err
+		}
+		if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
+			return err
+		}
 	}
 	implicit, err := s.unownedImplicit(ctx, tenantID, name)
 	if err != nil {
@@ -1592,6 +1599,16 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 		return err
 	}
 	return s.dropDatabase(tctx, name)
+}
+
+// dropFenced reports whether tenantID's catalog record of name is fenced
+// for a drop (*database.DroppingError). Any other answer, a failed lookup
+// included, reports false: the caller then revokes as for an unfenced
+// database, which never skips a revoke.
+func (s *TenantTransferStore) dropFenced(tenantID, name string) bool {
+	_, err := s.dbs.GetOwned(name, tenantID)
+	var dropping *database.DroppingError
+	return errors.As(err, &dropping)
 }
 
 // provisioningFenceEvery is how many keys deletePairs deletes between two
@@ -1646,9 +1663,17 @@ func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantI
 	var errs []error
 	for _, name := range names {
 		// The leases the restore granted outlive the database's keys and
-		// namespace on a shared store; revoke them first.
-		if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
-			errs = append(errs, err)
+		// namespace on a shared store; revoke them first. A database whose
+		// revoke failed is not dropped: it is left unfenced, its leases
+		// listable, for the provisioning reconcile, which resumes a fenced
+		// drop without revoking again (DropProvisioningDatabase).
+		// One already fenced was fenced by an earlier rollback after its
+		// revoke succeeded.
+		if !s.dropFenced(tenantID, name) {
+			if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
 		implicit, err := s.unownedImplicit(ctx, tenantID, name)
 		if err != nil {
