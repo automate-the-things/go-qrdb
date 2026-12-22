@@ -66,6 +66,38 @@ type ProvisioningDropWiring interface {
 // may belong to an import still running: reconcile skips it this pass.
 var errProvisioningImportInFlight = errors.New("tenant: provisioning tenant's import may still be running")
 
+// provisioningClaimHeldError is the in-flight refusal (it unwraps to
+// errProvisioningImportInFlight) of a record another pass holds an
+// unexpired cleanup claim on: the scheduler retries it once the claim
+// lapses, not at the record's import age, which may be long past.
+type provisioningClaimHeldError struct {
+	until time.Time
+}
+
+func (e *provisioningClaimHeldError) Error() string {
+	return fmt.Sprintf("%v: another reconcile pass holds its cleanup claim until %s",
+		errProvisioningImportInFlight, e.until.Format(time.RFC3339Nano))
+}
+
+func (e *provisioningClaimHeldError) Unwrap() error { return errProvisioningImportInFlight }
+
+// provisioningSkipRetry is when reconcile retries a record it skipped as
+// in flight: at the lapse of another pass's claim on it, else at its import
+// age; never sooner than provisioningRetryBase from now, so a deadline
+// already past (an abandoned import whose record still changes, a claim
+// lapsing as it is read) does not re-run the pass at once, again and again.
+func provisioningSkipRetry(err error, created, now time.Time) time.Time {
+	at := created.Add(ProvisioningImportReconcileAge)
+	var held *provisioningClaimHeldError
+	if errors.As(err, &held) {
+		at = held.until
+	}
+	if floor := now.Add(provisioningRetryBase); at.Before(floor) {
+		return floor
+	}
+	return at
+}
+
 // provisioningRecordSwap commits a mutation against a tenant's record (the
 // service's swapRecord): reconcile claims an unfinished create through it.
 type provisioningRecordSwap func(ctx context.Context, tenantID string, mutate tenantRecordMutation) (*TenantInfo, error)
@@ -197,7 +229,7 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 			return nil, errProvisioningImportInFlight
 		}
 		if cl := info.cleanupClaim; cl != nil && cl.Holder != c.token && time.Now().Before(cl.Until) {
-			return nil, errProvisioningImportInFlight
+			return nil, &provisioningClaimHeldError{until: cl.Until}
 		}
 		info.cleanupClaim = &ProvisioningCleanupClaim{Holder: c.token, Until: until}
 		return nil, nil
@@ -439,7 +471,7 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 		}
 		if err := undo(ctx, info.ID); err != nil {
 			if errors.Is(err, errProvisioningImportInFlight) {
-				later(info.CreatedAt.Add(ProvisioningImportReconcileAge))
+				later(provisioningSkipRetry(err, info.CreatedAt, now))
 				continue
 			}
 			if failed == nil {
