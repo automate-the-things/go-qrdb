@@ -172,6 +172,8 @@ The cluster engine and database system for every project in the stack: embedded,
 ## Next
 
 
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#2818](../../issues/2818) — planned
+
 ## Later
 
 - **release-readiness** — release readiness for the public release — [#565](../../issues/565), [docs/release/](docs/release/) — open
