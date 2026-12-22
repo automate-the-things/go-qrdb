@@ -5506,6 +5506,53 @@ func TestTenantTransferStore_ProvisioningCleanupNeedsTheLeaseInventory(t *testin
 	}
 }
 
+// fencedDatabases answers every GetOwned as a database fenced for its drop
+// and records the drops it is asked for.
+type fencedDatabases struct {
+	TenantTransferDatabases
+	dropped []string
+}
+
+func (f *fencedDatabases) GetOwned(name, tenantID string) (*database.Database, error) {
+	return nil, &database.DroppingError{Name: name, TenantID: tenantID}
+}
+
+func (f *fencedDatabases) DropForTenant(_ context.Context, name string) error {
+	f.dropped = append(f.dropped, name)
+	return nil
+}
+
+// fencedLeaseViews refuses the lease view of every database, as the
+// registry does for one fenced for its drop.
+type fencedLeaseViews struct {
+	*fakeDatabaseViews
+}
+
+func (fencedLeaseViews) LeaseService(tenantID, name string) (LeaseServicer, error) {
+	return nil, &database.DroppingError{Name: name, TenantID: tenantID}
+}
+
+// TestTenantTransferStore_CleanupResumesAFencedDrop: a database whose drop
+// was fenced (by a cleanup that revoked its leases, then stopped) is
+// dropped by the next cleanup, which does not stop at the lease view the
+// registry refuses for a fenced database.
+func TestTenantTransferStore_CleanupResumesAFencedDrop(t *testing.T) {
+	ctx := context.Background()
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	dbs := &fencedDatabases{TenantTransferDatabases: newTransferManager(t)}
+	store := NewTenantTransferStore(dbs, tenants)
+	store.SetDatabaseViews(fencedLeaseViews{newFakeDatabaseViews()})
+	if err := store.DropProvisioningDatabase(ctx, "acme", "orders"); err != nil {
+		t.Fatalf("DropProvisioningDatabase of a fenced database: %v", err)
+	}
+	if err := store.DropImportedDatabases(ctx, "acme", []string{"ledger"}); err != nil {
+		t.Fatalf("DropImportedDatabases of a fenced database: %v", err)
+	}
+	if !slices.Equal(dbs.dropped, []string{"orders", "ledger"}) {
+		t.Fatalf("drops resumed = %v; want [orders ledger]", dbs.dropped)
+	}
+}
+
 // failingLookupDatabases answers every GetOwned with a transient error.
 type failingLookupDatabases struct {
 	TenantTransferDatabases
