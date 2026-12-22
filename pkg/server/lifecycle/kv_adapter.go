@@ -444,10 +444,15 @@ func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvst
 			// A refusal that a retry cannot change (the index cap, or data
 			// already violating a unique definition) is marked permanent, so
 			// a tenant home drops the declaration instead of re-applying it
-			// on every admission. Anything else stays retryable.
+			// on every admission. Anything else stays retryable. The index
+			// service reports duplicates found while building a unique index
+			// as the command conflict the engine encodes them as
+			// (*service.CommandConflictError), the engine's embedded call as
+			// *engine.UniqueConstraintError: both are the same refusal.
 			var limit *service.IndexLimitError
 			var unique *engine.UniqueConstraintError
-			if errors.As(err, &limit) || errors.As(err, &unique) {
+			var conflict *service.CommandConflictError
+			if errors.As(err, &limit) || errors.As(err, &unique) || errors.As(err, &conflict) {
 				err = &tenant.HomeIndexRefusedError{EntityType: entityType, Err: err}
 			}
 			return &kvstore.IndexRegistrationError{EntityType: entityType, Err: err}

@@ -1,8 +1,11 @@
 package lifecycle
 
 import (
+	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // A hold that waits for a close another caller began refuses when that
@@ -29,5 +32,26 @@ func TestLocalHome_HoldRefusesAFailedPriorClose(t *testing.T) {
 	f.homes.mu.Unlock()
 	if held != 0 {
 		t.Fatalf("a refused hold left the tenant held (%d)", held)
+	}
+}
+
+// A unique index declared over values a home already holds twice is
+// refused by the real adapter as a permanent refusal, so the tenant's
+// declarations drop it instead of failing every later operation on the
+// home -- including the delete that would clear the duplicate (#2615
+// review 8, finding 3).
+func TestLocalHome_UniqueIndexOverDuplicatesIsAPermanentRefusal(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	store := openHome(t, f.homes, f.addTenant(t, "acme")).Store()
+	for _, key := range []string{"member/1", "member/2"} {
+		if err := store.Put(ctx, key, []byte(`{"email":"a@example.com"}`)); err != nil {
+			t.Fatalf("Put(%s): %v", key, err)
+		}
+	}
+	err := store.RegisterEntityIndexes("member", emailIndex)
+	var refused *tenant.HomeIndexRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("RegisterEntityIndexes over duplicates = %v, want a *tenant.HomeIndexRefusedError", err)
 	}
 }
