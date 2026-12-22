@@ -108,20 +108,34 @@ func TestManager_RelocateTenantDataDirsClosesTheOpenDatabase(t *testing.T) {
 }
 
 // TestManager_RelocationRebasesTheStoreRootRecord pins D4 across a
-// relocation: the identity record of the store root moves with the
-// catalog record's DataDir, its adopted directory rebased, so a drop of
-// the relocated root still finds the proof the create made it and removes
-// it, store files and all.
+// relocation of a persistent store (round 5 P1, earlier 9, of go-qrdb#923):
+// the identity record of the store root moves with the catalog record's
+// DataDir, its adopted directory rebased. The store the operator moves to
+// the new root keeps its marker, so the record still proves the create
+// made it; a directory someone else put at the relocated path is refused,
+// its files kept; and a drop of the real relocated root removes it, store
+// files and all.
 func TestManager_RelocationRebasesTheStoreRootRecord(t *testing.T) {
 	ctx := context.Background()
 	m := newCatalogManager(nil, t.TempDir())
 	defer func() { _ = m.Close() }()
-	cfg := validDedicatedMemoryConfig(t, "dedicated")
-	if _, err := m.Create(cfg); err != nil {
+	cfg := DatabaseConfig{Name: "dedicated", Backend: BackendPebble, DataDir: t.TempDir()}
+	db, err := m.Create(cfg)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, owns := db.storeBackend().(DataRootOwner); !owns {
+		t.Fatalf("backend %T owns no store root: the test needs a persistent store", db.storeBackend())
+	}
+	if err := db.Backend().Put(ctx, []byte("acked"), []byte("kept")); err != nil {
+		t.Fatalf("Put: %v", err)
 	}
 	meta := catalogRecord(t, m, "", "dedicated")
 	dbDir := m.dbDir(meta.TenantID, meta.Name)
+	made := mustRootRecord(t, dbDir, filepath.Clean(meta.DataDir))
+	if !made.Made || made.Token == "" {
+		t.Fatalf("store root record after the create = %+v, want one the create made and marked", made)
+	}
 	from := filepath.Dir(cfg.DataDir)
 	to := filepath.Join(t.TempDir(), "moved")
 	if err := m.RelocateTenantDataDirs(ctx, meta.TenantID, from, to); err != nil {
@@ -142,17 +156,53 @@ func TestManager_RelocationRebasesTheStoreRootRecord(t *testing.T) {
 	if want := filepath.Join(to, filepath.Base(cfg.DataDir)); rec.Adopted != want {
 		t.Fatalf("adopted = %q, want it rebased to %q", rec.Adopted, want)
 	}
-	// The operator moves the files to the new root; the store there holds
-	// more than its marker.
+	if rec.Token != made.Token || !rec.Made {
+		t.Fatalf("relocated record = %+v, want the create's token %q and made", rec, made.Token)
+	}
+	// The operator moves the files to the new root: the store there keeps
+	// the marker the create wrote.
 	if err := os.MkdirAll(to, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(cfg.DataDir, rec.Adopted); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(moved, "store.dat"), []byte("x"), 0o600); err != nil {
+	if token, err := markerToken(moved); err != nil || token != rec.Token {
+		t.Fatalf("marker of the relocated store = %q, %v; want the create's token %q", token, err, rec.Token)
+	}
+	entries, err := os.ReadDir(moved)
+	if err != nil || len(entries) < 2 {
+		t.Fatalf("relocated store root holds %d entries, %v; want the store's files beside its marker", len(entries), err)
+	}
+
+	// A directory someone else put at the relocated path is not the
+	// store's: it is refused and keeps its files.
+	aside := moved + ".store"
+	if err := os.Rename(moved, aside); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(moved, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(moved, "theirs")
+	if err := os.WriteFile(foreign, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireReplaced(t, removeStoreRoot(dbDir, moved))
+	requireReplaced(t, m.prepareStoreRoot(dbDir, moved))
+	if data, err := os.ReadFile(foreign); err != nil || string(data) != "keep" {
+		t.Fatalf("the replacement's own file after the refusals = %q, %v; want it kept", data, err)
+	}
+	if token, err := markerToken(moved); err != nil || token != "" {
+		t.Fatalf("marker of the replacement = %q, %v; want none", token, err)
+	}
+	if err := os.RemoveAll(moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(aside, moved); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := removeStoreRoot(dbDir, moved); err != nil {
 		t.Fatalf("removeStoreRoot of the relocated root: %v", err)
 	}
