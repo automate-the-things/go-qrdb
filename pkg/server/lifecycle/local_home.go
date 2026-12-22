@@ -63,13 +63,16 @@ type LocalTenantHome struct {
 	tenantID string
 	barrier  *seal.TenantBarrier
 
-	stg      storage.Storage
-	host     *backend.LocalBackend
-	hub      *watch.Hub
-	lessor   *lease.Lessor
-	stopExp  func()
-	services LocalTenantHomeServices
-	store    tenant.HomeKVStore
+	stg     storage.Storage
+	host    *backend.LocalBackend
+	hub     *watch.Hub
+	lessor  *lease.Lessor
+	stopExp func()
+	// cancelExp stops the lease sweeper's expiry without waiting for it
+	// to exit (close's drain deadline); stopExp joins it.
+	cancelExp context.CancelFunc
+	services  LocalTenantHomeServices
+	store     tenant.HomeKVStore
 	// memory is set on a memory home: its records live only in this
 	// process, so close returns them encrypted under the tenant's barrier
 	// (sealMemory) and LocalTenantHomes restores them at the next open over
@@ -163,10 +166,21 @@ func (h *LocalTenantHome) close(deadline <-chan time.Time) ([]byte, error) {
 		select {
 		case <-idle:
 		case <-deadline:
-			// The operations did not end in time: a memory home's records are
-			// taken now, under the still-live key, and the engine is closed
-			// once they end. The caller (a seal) goes on.
-			sealed, serr := h.seal()
+			// The operations did not end in time: expiry is cancelled without
+			// waiting for the sweeper (a revoke it queued may wait behind a
+			// stuck write, and release joins it), a memory home's writes are
+			// fenced and its records taken now, under the still-live key, and
+			// the engine is closed once the operations end. The caller (a
+			// seal) goes on, within its deadline.
+			if h.cancelExp != nil {
+				h.cancelExp()
+			}
+			var sealed []byte
+			var serr error
+			if h.writes != nil {
+				h.writes.fence()
+				sealed, serr = h.sealMemory()
+			}
 			go func() {
 				<-idle
 				_ = h.release()
@@ -279,8 +293,18 @@ type LocalTenantHomes struct {
 	// tenant's teardown destroys next, which ends the process. A new
 	// incarnation of the tenant registers a new barrier, which opens.
 	retired map[string]*seal.StorageBarrier
-	closed  bool
-	opens   sync.WaitGroup
+	// reopen names each tenant an open was refused for while its home was
+	// closing: once that close ends (endClose), the home is opened again if
+	// the tenant's registered barrier is unsealed, so an unseal that ran
+	// during a timed-out close does not leave the tenant without a lease
+	// sweeper until its next request.
+	reopen map[string]struct{}
+	closed bool
+	opens  sync.WaitGroup
+	// closes counts the homes detached and not yet released (detachLocked
+	// to endClose): Close waits for every one, including those a seal, a
+	// hold or a retire detached before it, before it returns.
+	closes sync.WaitGroup
 }
 
 // Compile-time interface check.
@@ -352,6 +376,7 @@ func NewLocalTenantHomes(cfg LocalTenantHomesConfig) (*LocalTenantHomes, error) 
 		closing:    map[string]*LocalTenantHome{},
 		mem:        map[string][]byte{},
 		retired:    map[string]*seal.StorageBarrier{},
+		reopen:     map[string]struct{}{},
 	}, nil
 }
 
@@ -449,10 +474,19 @@ func (l *LocalTenantHomes) openLocked(tb *seal.TenantBarrier) (h, old *LocalTena
 	if l.held[id] > 0 {
 		return nil, nil, &LocalTenantHomeError{TenantID: id, Err: ErrLocalHomeHeld}
 	}
+	b := tb.Barrier()
+	// Only the tenant's registered barrier changes the homes' state: an
+	// open that captured a barrier since replaced (a background open
+	// queued before a replacement or a retire) is refused before it can
+	// lift the retirement fence of the current incarnation or open over
+	// files it no longer owns.
+	if cur, gerr := l.registry.GetTenant(id); gerr != nil || cur.Barrier() != b {
+		return nil, nil, &LocalTenantHomeError{TenantID: id, Err: seal.ErrSealed}
+	}
 	if _, ok := l.closing[id]; ok {
+		l.reopen[id] = struct{}{}
 		return nil, nil, &LocalTenantHomeError{TenantID: id, Err: ErrLocalHomeClosing}
 	}
-	b := tb.Barrier()
 	if fenced, ok := l.retired[id]; ok {
 		if fenced == b {
 			return nil, nil, &LocalTenantHomeError{TenantID: id, Err: errLocalHomeRetired}
@@ -499,6 +533,7 @@ func (l *LocalTenantHomes) detachLocked(h *LocalTenantHome) {
 		delete(l.homes, h.tenantID)
 	}
 	l.closing[h.tenantID] = h
+	l.closes.Add(1)
 }
 
 // closeDetached closes h, which detachLocked took out of the open set,
@@ -524,10 +559,22 @@ func (l *LocalTenantHomes) closeDetached(h *LocalTenantHome, deadline <-chan tim
 
 // endClose lifts the closing mark of h, released.
 func (l *LocalTenantHomes) endClose(h *LocalTenantHome) {
+	defer l.closes.Done()
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closing[h.tenantID] == h {
-		delete(l.closing, h.tenantID)
+	if l.closing[h.tenantID] != h {
+		l.mu.Unlock()
+		return
+	}
+	delete(l.closing, h.tenantID)
+	_, retry := l.reopen[h.tenantID]
+	delete(l.reopen, h.tenantID)
+	retry = retry && !l.closed
+	l.mu.Unlock()
+	if !retry {
+		return
+	}
+	if tb, err := l.registry.GetTenant(h.tenantID); err == nil && !tb.IsSealed() {
+		l.openInBackground(context.Background(), h.tenantID)
 	}
 }
 
@@ -625,6 +672,15 @@ func (l *LocalTenantHomes) HoldHome(tenantID string) (string, func(), error) {
 		return "", nil, err
 	}
 	l.mu.Lock()
+	// A home still closing is checked under the same lock: a memory home
+	// between its detach and its snapshot is in neither homes nor mem, so
+	// it is refused rather than reported absent; a Pebble home's files are
+	// returned only once it has released them (below).
+	prior := l.closing[tenantID]
+	if prior != nil && prior.memory {
+		l.mu.Unlock()
+		return "", nil, &LocalTenantHomeError{TenantID: tenantID, Err: ErrLocalHomeClosing}
+	}
 	// Refused before anything is closed: a home the migration cannot
 	// re-encrypt stays open, with its lease sweeper.
 	dir, err := l.recodableStoreDir(tenantID)
@@ -667,6 +723,9 @@ func (l *LocalTenantHomes) HoldHome(tenantID string) (string, func(), error) {
 			l.mu.Unlock()
 			return "", nil, &LocalTenantHomeError{TenantID: tenantID, Err: err}
 		}
+	}
+	if prior != nil {
+		<-prior.released
 	}
 	return dir, unhold, nil
 }
@@ -840,6 +899,11 @@ func (l *LocalTenantHomes) Close() error {
 	for _, h := range open {
 		errs = append(errs, l.closeDetached(h, nil))
 	}
+	// Every close already running -- a seal's, a hold's, a retire's or a
+	// replacement's -- is joined outside the lock, so no engine outlives
+	// Close and no snapshot is published after the retained ones are
+	// cleared.
+	l.closes.Wait()
 	l.mu.Lock()
 	clear(l.mem)
 	l.mu.Unlock()
@@ -913,20 +977,25 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 	if !ok {
 		return fail(tenant.ErrHomeStoreUnguarded)
 	}
+	// expCtx is cancelled on a drain deadline (close) without waiting for
+	// the sweeper, whose revoke may be queued behind a stuck write; release
+	// joins it.
+	expCtx, cancelExp := context.WithCancel(context.Background())
 	return &LocalTenantHome{
-		tenantID: id,
-		barrier:  tb,
-		stg:      stg,
-		host:     host,
-		hub:      hub,
-		lessor:   lr,
-		stopExp:  StartLocalLeaseExpiry(context.Background(), lr, svcs.Lease, l.logger),
-		services: svcs,
-		store:    store,
-		memory:   memory,
-		writes:   writes,
-		gen:      localHomeGen.Add(1),
-		released: make(chan struct{}),
+		tenantID:  id,
+		barrier:   tb,
+		stg:       stg,
+		host:      host,
+		hub:       hub,
+		lessor:    lr,
+		stopExp:   StartLocalLeaseExpiry(expCtx, lr, svcs.Lease, l.logger),
+		cancelExp: cancelExp,
+		services:  svcs,
+		store:     store,
+		memory:    memory,
+		writes:    writes,
+		gen:       localHomeGen.Add(1),
+		released:  make(chan struct{}),
 	}, nil
 }
 
