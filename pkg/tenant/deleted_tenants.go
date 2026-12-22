@@ -658,7 +658,7 @@ func (s *TenantService) liveTenantRootsStrict(ctx context.Context) ([]string, er
 			return nil, &StoreError{Op: "get", Err: err}
 		}
 		var info TenantInfo
-		if err := json.Unmarshal(data, &info); err != nil {
+		if err := unmarshalTenantRecord(data, &info); err != nil {
 			return nil, &StoreError{Op: "decode " + key, Err: err}
 		}
 		id := strings.TrimPrefix(key, metadataPrefix)

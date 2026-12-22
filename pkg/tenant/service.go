@@ -144,11 +144,12 @@ type TenantInfo struct {
 	// existed decodes with it empty and inherits.
 	RegistrationMode RegistrationMode `json:"registration_mode,omitempty"`
 
-	// CleanupClaim is set only on a StatusProvisioning record a
+	// cleanupClaim is set only on a StatusProvisioning record a
 	// provisioning reconcile pass is undoing: the pass's exclusive hold
 	// while it drops the unfinished create's databases and undoes it (see
-	// ProvisioningCleanupClaim). Nil otherwise.
-	CleanupClaim *ProvisioningCleanupClaim `json:"cleanup_claim,omitempty"`
+	// ProvisioningCleanupClaim). Nil otherwise. Internal state, kept off
+	// the tenant's API: the stored form carries it (tenantRecordJSON).
+	cleanupClaim *ProvisioningCleanupClaim
 
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
@@ -1574,7 +1575,7 @@ func (s *TenantService) readTenantRecord(ctx context.Context, tenantID string) (
 		return nil, nil, newStoreError("get", err)
 	}
 	var info TenantInfo
-	if err := json.Unmarshal(data, &info); err != nil {
+	if err := unmarshalTenantRecord(data, &info); err != nil {
 		return nil, nil, &StoreError{Op: "unmarshal", Err: err}
 	}
 	return data, &info, nil
@@ -1680,7 +1681,7 @@ func (s *TenantService) ListTenants(ctx context.Context) ([]TenantInfo, error) {
 		}
 
 		var info TenantInfo
-		if err := json.Unmarshal(data, &info); err != nil {
+		if err := unmarshalTenantRecord(data, &info); err != nil {
 			s.logger.Warn("skipping corrupt tenant metadata",
 				slog.String("key", key),
 				slog.String("error", err.Error()))

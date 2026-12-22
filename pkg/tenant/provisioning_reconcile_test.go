@@ -2,7 +2,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -468,7 +467,7 @@ func abandonedImport(t *testing.T, ctx context.Context, now time.Time) (*TenantS
 	svc, _ := newTestServiceWithStore(t, store)
 	old := TenantInfo{ID: "reused", Name: "reused", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningImportReconcileAge)}
 	putRecord := func(info TenantInfo) {
-		raw, err := json.Marshal(info)
+		raw, err := marshalTenantRecord(&info)
 		require.NoError(t, err)
 		require.NoError(t, store.Put(ctx, MetadataKey(info.ID), raw))
 	}
@@ -515,7 +514,7 @@ func TestReconcileProvisioning_OverlappingPassIsExcluded(t *testing.T) {
 	assert.Equal(t, []string{"reused/orders", "reused/users"}, dropper.dropped, "only the claiming pass drops")
 	info, err := svc.GetTenant(ctx, "reused")
 	require.NoError(t, err)
-	assert.Nil(t, info.CleanupClaim, "the pass releases its claim when it ends")
+	assert.Nil(t, info.cleanupClaim, "the pass releases its claim when it ends")
 }
 
 // TestReconcileProvisioning_LapsedClaimSparesReplacementTenant pauses a

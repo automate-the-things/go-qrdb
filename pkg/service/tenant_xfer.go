@@ -1334,11 +1334,29 @@ type TenantDatabaseSnapshotUnsupportedError struct {
 // (KVSnapshotReader), or refuses with TenantDatabaseSnapshotUnsupportedError
 // when view cannot read one.
 func SnapshotKVPairsOf(ctx context.Context, view KVServicer, prefix string) ([]*KeyValue, error) {
-	reader, ok := view.(KVSnapshotReader)
+	reader, ok := kvSnapshotReaderOf(view)
 	if !ok {
 		return nil, &TenantDatabaseSnapshotUnsupportedError{}
 	}
 	return reader.SnapshotPairs(ctx, prefix)
+}
+
+// kvServiceSnapshot adapts *KVService's unexported point-in-time read to
+// KVSnapshotReader, so the method stays off the sdk/go public surface.
+type kvServiceSnapshot struct{ kv *KVService }
+
+func (k kvServiceSnapshot) SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
+	return k.kv.snapshotPairs(ctx, prefix)
+}
+
+// kvSnapshotReaderOf returns view's point-in-time reader: *KVService's
+// own, or the KVSnapshotReader a view wrapper implements.
+func kvSnapshotReaderOf(view KVServicer) (KVSnapshotReader, bool) {
+	if kv, ok := view.(*KVService); ok && kv != nil {
+		return kvServiceSnapshot{kv: kv}, true
+	}
+	reader, ok := view.(KVSnapshotReader)
+	return reader, ok
 }
 
 func (e *TenantDatabaseSnapshotUnsupportedError) Error() string {
@@ -1350,7 +1368,7 @@ func (e *TenantDatabaseSnapshotUnsupportedError) Error() string {
 // to. A view that cannot read one refuses the export
 // (TenantDatabaseSnapshotUnsupportedError).
 func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string, budget int64, bounded bool) ([]tenantDatabasePair, error) {
-	reader, ok := view.(KVSnapshotReader)
+	reader, ok := kvSnapshotReaderOf(view)
 	if !ok {
 		return nil, &TenantDatabaseSnapshotUnsupportedError{TenantID: tenantID, Database: name}
 	}

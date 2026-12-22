@@ -617,8 +617,9 @@ func (s *KVService) ListAll(ctx context.Context, prefix string) ([]string, error
 // keys included (as ListAll lists them), from one read of the state
 // machine: one PrefixQuery is answered from one scan of its backend, so a
 // multi-key write is wholly in it or wholly out of it. It is the KV-only
-// tenant export's point-in-time read (KVSnapshotReader).
-func (s *KVService) SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
+// tenant export's point-in-time read (kvSnapshotReaderOf); it is
+// unexported so it stays off the sdk/go public surface.
+func (s *KVService) snapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
 	result, err := s.host.SyncRead(ctx, s.shardID, &statemachine.PrefixQuery{Prefix: []byte(prefix)})
 	if err != nil {
 		return nil, s.translateReadError(err)
