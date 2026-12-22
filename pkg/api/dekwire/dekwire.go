@@ -115,9 +115,11 @@ func KeyProto(ki dek.KeyInfo) *pb.TenantDEKKey {
 		Name:           ki.Name,
 		Algorithm:      ki.Algorithm,
 		CurrentVersion: ki.Current,
-		CreatedAtUnix:  ki.CreatedAt.Unix(),
 		ProviderId:     ki.ProviderID,
 		KeyRef:         ki.KeyRef,
+	}
+	if !ki.CreatedAt.IsZero() {
+		out.CreatedAtUnix = ki.CreatedAt.Unix()
 	}
 	if ki.DisabledAt != nil {
 		out.DisabledAtUnix = ki.DisabledAt.Unix()

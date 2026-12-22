@@ -23,6 +23,47 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 )
 
+func TestNamedKeyConversions(t *testing.T) {
+	created := time.Unix(100, 0).UTC()
+	disabled := created.Add(time.Hour)
+	st := &dek.Status{
+		TenantID: "acme", KeyName: "payments", Algorithm: dek.Algorithm, Current: 2, DisabledAt: &disabled,
+		Versions: []dek.VersionInfo{
+			{Version: 1, CreatedAt: created, ProviderID: "old", KeyRef: "acme-old"},
+			{Version: 2, CreatedAt: created.Add(time.Minute), ProviderID: "software", KeyRef: "acme"},
+		},
+	}
+	ki := KeyInfoOf(st)
+	if ki.Name != "payments" || ki.TenantID != "acme" || ki.Current != 2 || !ki.CreatedAt.Equal(created) ||
+		ki.ProviderID != "software" || ki.KeyRef != "acme" || ki.DisabledAt == nil || ki.DestroyedAt != nil {
+		t.Fatalf("KeyInfoOf = %+v, want version 1's creation and the current version's KEK", ki)
+	}
+	if k := Key(ki); k.Name != "payments" || k.CurrentVersion != 2 || !k.CreatedAt.Equal(created) || k.DisabledAt == nil || k.KeyRef != "acme" {
+		t.Fatalf("Key = %+v", k)
+	}
+	if p := KeyProto(ki); p.GetName() != "payments" || p.GetCreatedAtUnix() != 100 || p.GetDisabledAtUnix() != disabled.Unix() ||
+		p.GetDestroyedAtUnix() != 0 || p.GetProviderId() != "software" {
+		t.Fatalf("KeyProto = %v", p)
+	}
+	// An unknown creation time is 0 on the wire, not year 1's seconds.
+	if p := KeyProto(dek.KeyInfo{Name: "x"}); p.GetCreatedAtUnix() != 0 {
+		t.Fatalf("KeyProto zero CreatedAt = %d, want 0", p.GetCreatedAtUnix())
+	}
+	if l := ListKeysProto([]dek.KeyInfo{ki}); len(l.GetKeys()) != 1 || l.GetKeys()[0].GetName() != "payments" {
+		t.Fatalf("ListKeysProto = %v", l)
+	}
+	raw, err := json.Marshal(ListKeys(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"keys":[]}` {
+		t.Fatalf("ListKeys(nil) encodes %s, want an empty list", raw)
+	}
+	if l := ListKeysProto(nil); l.GetKeys() == nil {
+		t.Fatal("ListKeysProto(nil).Keys is nil")
+	}
+}
+
 func TestStatusCarriesEveryVersion(t *testing.T) {
 	created := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	retired := created.Add(time.Hour)
