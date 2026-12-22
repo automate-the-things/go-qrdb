@@ -723,18 +723,27 @@ func (l *LocalTenantHomes) HoldHome(tenantID string) (string, func(), error) {
 		})
 	}
 	l.mu.Unlock()
+	unwind := func(err error) (string, func(), error) {
+		l.mu.Lock()
+		if l.held[tenantID]--; l.held[tenantID] <= 0 {
+			delete(l.held, tenantID)
+		}
+		l.mu.Unlock()
+		return "", nil, &LocalTenantHomeError{TenantID: tenantID, Err: err}
+	}
 	if open {
 		if err := l.closeDetached(h, nil); err != nil {
-			l.mu.Lock()
-			if l.held[tenantID]--; l.held[tenantID] <= 0 {
-				delete(l.held, tenantID)
-			}
-			l.mu.Unlock()
-			return "", nil, &LocalTenantHomeError{TenantID: tenantID, Err: err}
+			return unwind(err)
 		}
 	}
+	// A close another caller began is waited for, and its failure refuses
+	// the hold as a close this hold began would: the files of a home whose
+	// engine or store did not close cleanly are not handed to a migration.
 	if prior != nil {
 		<-prior.released
+		if prior.releaseErr != nil {
+			return unwind(prior.releaseErr)
+		}
 	}
 	return dir, unhold, nil
 }
