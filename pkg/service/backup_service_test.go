@@ -5372,6 +5372,64 @@ func TestTenantTransferStore_ProvisioningImplicitDatabases(t *testing.T) {
 	}
 }
 
+
+// TestTenantTransferStore_ProvisioningImplicitDatabasesSkipsRaft: a
+// raft-isolated tenant has no implicit database, and the crash cleanup of
+// one never probes the default's empty name, which has no placement.
+func TestTenantTransferStore_ProvisioningImplicitDatabasesSkipsRaft(t *testing.T) {
+	ctx := context.Background()
+	views := newFakeDatabaseViews()
+	views.raft["acme"] = true
+	store := NewTenantTransferStore(newTransferManager(t), newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationRaft}))
+	store.SetDatabaseViews(views)
+	names, err := store.ProvisioningImplicitDatabases(ctx, "acme")
+	if err != nil || len(names) != 0 {
+		t.Fatalf("ProvisioningImplicitDatabases of a raft tenant = %v, %v; want none and no error", names, err)
+	}
+}
+
+// failingLookupDatabases answers every GetOwned with a transient error.
+type failingLookupDatabases struct {
+	TenantTransferDatabases
+}
+
+var errFakeCatalogLookup = errors.New("catalog: lookup timed out")
+
+func (failingLookupDatabases) GetOwned(string, string) (*database.Database, error) {
+	return nil, errFakeCatalogLookup
+}
+
+// TestTenantTransferStore_CrashCleanupPropagatesLookupFailure: a catalog
+// lookup that fails for any reason but a typed absence is not proof that
+// the database is implicit. The cleanup returns the failure and deletes no
+// key, so it never clears a catalogued database's content and leaves its
+// record behind.
+func TestTenantTransferStore_CrashCleanupPropagatesLookupFailure(t *testing.T) {
+	ctx := context.Background()
+	views := newFakeDatabaseViews()
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	store := NewTenantTransferStore(newTransferManager(t), tenants)
+	store.SetDatabaseViews(views)
+	snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{ImplicitDefault: true}, []tenantDatabasePair{{Key: []byte("k"), Value: []byte("v")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RestoreTenantDatabase(ctx, "acme", tenant.DefaultDatabase, snap); err != nil {
+		t.Fatalf("RestoreTenantDatabase: %v", err)
+	}
+	failing := NewTenantTransferStore(failingLookupDatabases{newTransferManager(t)}, tenants)
+	failing.SetDatabaseViews(views)
+	if err := failing.DropProvisioningDatabase(ctx, "acme", tenant.DefaultDatabase); !errors.Is(err, errFakeCatalogLookup) {
+		t.Fatalf("DropProvisioningDatabase with a failing lookup = %v; want the lookup failure", err)
+	}
+	if err := failing.DropImportedDatabases(ctx, "acme", []string{tenant.DefaultDatabase}); !errors.Is(err, errFakeCatalogLookup) {
+		t.Fatalf("DropImportedDatabases with a failing lookup = %v; want the lookup failure", err)
+	}
+	if got := readThroughView(t, views, "acme", tenant.DefaultDatabase); len(got) != 1 {
+		t.Fatalf("the database after a failed lookup = %v; want its key kept", got)
+	}
+}
+
 // TestTenantTransferStore_KVOnlyViewRoundTrip exports and imports through
 // a node whose state machine is not MVCC (--sm pebble): the store reads
 // and writes through the KV view.
