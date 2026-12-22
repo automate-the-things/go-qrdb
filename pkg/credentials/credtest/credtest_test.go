@@ -35,7 +35,8 @@ var remoteDescriptor = credentials.BackendDescriptor{
 
 // plaintextName is a second remote backend, of provider-plaintext custody:
 // the provider holds the plaintext, as a secret manager without envelope
-// encryption does, so the service refuses it release-on-evidence policies.
+// encryption does. The service refuses it release-on-evidence policies, as
+// it refuses the provider-envelope remote: only platform custody keeps one.
 const plaintextName = "credtest-remote-plaintext"
 
 var plaintextDescriptor = credentials.BackendDescriptor{

@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -84,7 +86,10 @@ func Run(t *testing.T, target Target) {
 	t.Run("rotation without grace", func(t *testing.T) { testRotationNoGrace(t, target.Backend, nodes) })
 	t.Run("delete removes every version", func(t *testing.T) { testDelete(t, nodes) })
 	t.Run("rotation claim", func(t *testing.T) { testRotationClaim(t, target.Backend, nodes, draws) })
-	t.Run("release on evidence", func(t *testing.T) { testReleaseOnEvidence(t, target.Backend, nodes) })
+	t.Run("release on evidence", func(t *testing.T) {
+		t.Run("create and policy", func(t *testing.T) { testReleaseOnEvidence(t, target.Backend, nodes) })
+		t.Run("move", func(t *testing.T) { testReleaseOnEvidenceMove(t, target.Backend, nodes) })
+	})
 	t.Run("tenants stay apart", func(t *testing.T) { testTenants(t, target.Backend, nodes, other) })
 }
 
@@ -116,12 +121,13 @@ func testTenants(t *testing.T, want credentials.BackendDescriptor, tenantA, tena
 	}
 }
 
-// testReleaseOnEvidence proves the release-on-evidence rule: a
-// provider-plaintext backend refuses such a policy with
+// testReleaseOnEvidence proves the release-on-evidence rule: a backend
+// whose custody class is not platform (provider-plaintext or
+// provider-envelope) refuses such a policy with
 // *credentials.ReleaseOnEvidenceCustodyError, on create (nothing is
 // written) and when it is added to an existing credential (the credential
-// keeps no policy); every other backend keeps the policy, visible from
-// every node.
+// keeps no policy); a platform backend keeps the policy, visible from every
+// node.
 func testReleaseOnEvidence(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService) {
 	ctx := context.Background()
 	policy := credentials.ReleasePolicy{Evidence: []string{"attestation"}}
@@ -130,7 +136,7 @@ func testReleaseOnEvidence(t *testing.T, want credentials.BackendDescriptor, nod
 	mustStore(t, nodes[0], added, "v1")
 	addErr := nodes[0].SetReleasePolicy(ctx, added, policy)
 
-	if want.Custody == credentials.CustodyProviderPlaintext {
+	if want.Custody != credentials.CustodyPlatform {
 		for what, err := range map[string]error{"create": createErr, "add": addErr} {
 			var refused *credentials.ReleaseOnEvidenceCustodyError
 			if !errors.As(err, &refused) || !errors.Is(err, credentials.ErrReleaseOnEvidenceCustody) {
@@ -163,6 +169,98 @@ func testReleaseOnEvidence(t *testing.T, want credentials.BackendDescriptor, nod
 		}
 	}
 	expectRead(t, nodes[1], created, 0, "v1", 1, want)
+}
+
+// MoveSourceBackend is the backend the suite moves credentials from: a
+// platform-custody backend that keeps the records in the store the service
+// binds, as local does, under its own name, so a move into any backend
+// under test, local included, is a move between two backends. Run registers
+// it on first use.
+const MoveSourceBackend = "credtest-move-source"
+
+var registerMoveSource = sync.OnceValue(func() error {
+	return credentials.RegisterBackend(MoveSourceBackend, func(map[string]string) (credentials.Backend, error) {
+		return moveSource{}, nil
+	})
+})
+
+type moveSource struct{}
+
+func (moveSource) Descriptor() credentials.BackendDescriptor {
+	return credentials.BackendDescriptor{Name: MoveSourceBackend, Provider: "credtest", Custody: credentials.CustodyPlatform}
+}
+
+func (moveSource) Open(_ string, local credentials.Store) (credentials.Store, error) {
+	return local, nil
+}
+
+// openMoveSource returns a barrier-strategy service of tenant on
+// MoveSourceBackend over a fresh in-memory store.
+func openMoveSource(t *testing.T, tenant string) *credentials.CredentialService {
+	t.Helper()
+	if err := registerMoveSource(); err != nil {
+		t.Fatalf("credtest: register the move source backend: %v", err)
+	}
+	st, err := credentials.NewKVStore(kvstoretest.NewGuardedMemoryStore())
+	if err != nil {
+		t.Fatalf("credtest: move source store: %v", err)
+	}
+	svc, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier, Backend: MoveSourceBackend},
+		st, slog.New(slog.DiscardHandler), credentials.WithTenant(tenant))
+	if err != nil {
+		t.Fatalf("credtest: move source service: %v", err)
+	}
+	return svc
+}
+
+// testReleaseOnEvidenceMove proves the release-on-evidence rule on a move:
+// a release-on-evidence credential moved from a platform backend into a
+// backend whose custody class is not platform is refused with
+// *credentials.ReleaseOnEvidenceCustodyError, and nothing moves (the
+// source keeps the value and the policy, no node of the target reads it);
+// a platform backend takes it, value and policy, and the source keeps no
+// copy.
+func testReleaseOnEvidenceMove(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService) {
+	ctx := context.Background()
+	policy := credentials.ReleasePolicy{Evidence: []string{"attestation"}}
+	const name = "credtest-release-move"
+	src := openMoveSource(t, TenantA)
+	if err := src.CreateCredential(ctx, name, []byte("v1"), credentials.CreateOptions{Release: &policy}); err != nil {
+		t.Fatalf("create the release-on-evidence credential in the move source: %v", err)
+	}
+	moveErr := src.MoveCredential(ctx, name, nodes[0])
+
+	if want.Custody != credentials.CustodyPlatform {
+		var refused *credentials.ReleaseOnEvidenceCustodyError
+		if !errors.As(moveErr, &refused) || !errors.Is(moveErr, credentials.ErrReleaseOnEvidenceCustody) {
+			t.Fatalf("move of a release-on-evidence credential: %v, want *ReleaseOnEvidenceCustodyError", moveErr)
+		}
+		if refused.Backend != want.Name || refused.Custody != want.Custody {
+			t.Errorf("move refusal names backend %q custody %q, want %q %q", refused.Backend, refused.Custody, want.Name, want.Custody)
+		}
+		for i, n := range nodes {
+			if _, err := n.ReadCredential(ctx, name, 0); !errors.Is(err, credentials.ErrCredentialNotFound) {
+				t.Errorf("node %d read after the refused move: %v, want ErrCredentialNotFound", i, err)
+			}
+		}
+		expectRead(t, src, name, 0, "v1", 1, src.Backend())
+		if got, err := src.ReleasePolicyOf(ctx, name); err != nil || !slices.Equal(got.Evidence, policy.Evidence) {
+			t.Errorf("source policy after the refused move: %+v, %v, want %+v", got, err, policy)
+		}
+		return
+	}
+	if moveErr != nil {
+		t.Fatalf("move of a release-on-evidence credential into a %s backend: %v", want.Custody, moveErr)
+	}
+	if _, err := src.ReadCredential(ctx, name, 0); !errors.Is(err, credentials.ErrCredentialNotFound) {
+		t.Errorf("source read after the move: %v, want ErrCredentialNotFound", err)
+	}
+	for i, n := range nodes {
+		expectRead(t, n, name, 0, "v1", 1, want)
+		if got, err := n.ReleasePolicyOf(ctx, name); err != nil || !slices.Equal(got.Evidence, policy.Evidence) {
+			t.Errorf("node %d policy after the move: %+v, %v, want %+v", i, got, err, policy)
+		}
+	}
 }
 
 func testDescriptor(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService) {

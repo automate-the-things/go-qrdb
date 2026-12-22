@@ -36,8 +36,9 @@ import (
 // whose current version was destroyed moves with its surviving versions,
 // and its current value stays absent at the target.
 //
-// A release-on-evidence credential is refused by a provider-plaintext
-// target with *ReleaseOnEvidenceCustodyError; a target that already holds
+// A release-on-evidence credential is refused by a target whose custody
+// class is not platform (provider-plaintext or provider-envelope) with
+// *ReleaseOnEvidenceCustodyError, and nothing is moved; a target that already holds
 // the name returns ErrMoveTargetExists; a credential with a scheduled
 // rotation in progress returns ErrRotationMetaContended. Both services use
 // the barrier strategy and different backends, and serve the same tenant:

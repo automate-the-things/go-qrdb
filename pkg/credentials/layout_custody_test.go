@@ -27,7 +27,7 @@ func TestBindStoreFrom_ProviderPlaintextCustody(t *testing.T) {
 	ctx := context.Background()
 	from := memStore(t)
 	src := newMoveService(t, from, nil, &fakeAuditLogger{})
-	seedMoved(t, src, "guarded")
+	seedGuarded(t, src, "guarded")
 	require.NoError(t, src.StoreCredential(ctx, "open", []byte("v1")))
 	_, err := src.RotateCredential(ctx, "open", RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour})
 	require.NoError(t, err)
@@ -70,7 +70,7 @@ func TestMoveLayoutInto_RefusedNamesReported(t *testing.T) {
 	ctx := context.Background()
 	from := memStore(t)
 	src := newMoveService(t, from, nil, &fakeAuditLogger{})
-	seedMoved(t, src, "guarded")
+	seedGuarded(t, src, "guarded")
 	dest := memStore(t)
 
 	err := moveLayoutInto(ctx, src.sealStore(from), src.sealStore(dest), plaintextDescriptor)
@@ -80,9 +80,17 @@ func TestMoveLayoutInto_RefusedNamesReported(t *testing.T) {
 	assert.Equal(t, []string{"guarded"}, conflict.Refused)
 	assert.Contains(t, err.Error(), "refuses the release-on-evidence policy of guarded")
 
-	require.NoError(t, moveLayoutInto(ctx, src.sealStore(from), src.sealStore(dest), remoteDescriptor),
-		"a provider-envelope store takes the same credential")
+	err = moveLayoutInto(ctx, src.sealStore(from), src.sealStore(dest), remoteDescriptor)
+	require.ErrorAs(t, err, &conflict, "a provider-envelope store refuses the same credential")
+	assert.Equal(t, []string{"guarded"}, conflict.Refused)
 	held, err := holdsKey(ctx, dest, credentialPrefix+"guarded")
+	require.NoError(t, err)
+	assert.False(t, held, "the refused credential is not copied")
+
+	platform := BackendDescriptor{Name: "layout-platform", Provider: "qrdb", Custody: CustodyPlatform}
+	require.NoError(t, moveLayoutInto(ctx, src.sealStore(from), src.sealStore(dest), platform),
+		"a platform store takes the same credential")
+	held, err = holdsKey(ctx, dest, credentialPrefix+"guarded")
 	require.NoError(t, err)
 	assert.True(t, held)
 }
