@@ -9,10 +9,11 @@ import (
 // ReleasePolicy is a credential's release policy. A policy that names
 // evidence is a release-on-evidence policy: the value is for release only
 // to a caller that presents that evidence (for example an attestation the
-// composing service verifies). Such a credential is never kept in a store
-// of custody class provider-plaintext, whose provider can read the value
-// without any evidence: create, SetReleasePolicy and MoveCredential refuse
-// it there with *ReleaseOnEvidenceCustodyError.
+// composing service verifies). Such a credential is kept only in a store
+// of custody class platform: a provider-plaintext store's provider reads
+// the value in the clear and a provider-envelope store's provider can open
+// its envelope, both without any evidence, so create, SetReleasePolicy and
+// MoveCredential refuse it in either with *ReleaseOnEvidenceCustodyError.
 type ReleasePolicy struct {
 	// Evidence names the kinds of evidence release requires. Empty means
 	// no release-on-evidence policy.
@@ -32,9 +33,12 @@ type CreateOptions struct {
 }
 
 // refuseReleaseOnEvidence returns *ReleaseOnEvidenceCustodyError when a
-// release-on-evidence policy p would be kept by a backend of descriptor d.
+// release-on-evidence policy p would be kept by a backend of descriptor d
+// whose custody class is not platform: every other class, and a class that
+// is not one of the three, lets a provider read the value without the
+// evidence.
 func refuseReleaseOnEvidence(name string, p *ReleasePolicy, d BackendDescriptor) error {
-	if p == nil || !p.OnEvidence() || d.Custody != CustodyProviderPlaintext {
+	if p == nil || !p.OnEvidence() || d.Custody == CustodyPlatform {
 		return nil
 	}
 	return &ReleaseOnEvidenceCustodyError{Name: name, Backend: d.Name, Custody: d.Custody}
@@ -42,7 +46,8 @@ func refuseReleaseOnEvidence(name string, p *ReleasePolicy, d BackendDescriptor)
 
 // CreateCredential stores value under name, as StoreCredential does, with
 // the release policy of opts written in the same batch. A
-// release-on-evidence policy in a provider-plaintext backend is refused
+// release-on-evidence policy in a backend whose custody class is not
+// platform (provider-plaintext or provider-envelope) is refused
 // with *ReleaseOnEvidenceCustodyError, and nothing is written. The manual
 // strategy keeps no release policy and refuses one.
 func (s *CredentialService) CreateCredential(ctx context.Context, name string, value []byte, opts CreateOptions) error {
@@ -79,7 +84,7 @@ func (s *CredentialService) CreateCredential(ctx context.Context, name string, v
 
 // SetReleasePolicy sets the release policy of the existing credential
 // name; a policy with no evidence clears it. A release-on-evidence policy
-// in a provider-plaintext backend is refused with
+// in a backend whose custody class is not platform is refused with
 // *ReleaseOnEvidenceCustodyError and the credential is left as it is.
 func (s *CredentialService) SetReleasePolicy(ctx context.Context, name string, policy ReleasePolicy) error {
 	if err := validateName(name); err != nil {

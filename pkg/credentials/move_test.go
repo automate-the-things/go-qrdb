@@ -93,13 +93,23 @@ func countAction(al *fakeAuditLogger, action string) int {
 	return n
 }
 
-// seedMoved stores name with two versions, a rotation policy and a
-// release policy.
+// seedMoved stores name with two versions and a rotation policy.
 func seedMoved(t *testing.T, svc *CredentialService, name string) {
 	t.Helper()
+	seedWith(t, svc, name, nil)
+}
+
+// seedGuarded stores name as seedMoved does, with a release-on-evidence
+// policy, which only a platform-custody backend keeps.
+func seedGuarded(t *testing.T, svc *CredentialService, name string) {
+	t.Helper()
+	seedWith(t, svc, name, &ReleasePolicy{Evidence: []string{"attestation"}})
+}
+
+func seedWith(t *testing.T, svc *CredentialService, name string, release *ReleasePolicy) {
+	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, svc.CreateCredential(ctx, name, []byte("v1"),
-		CreateOptions{Release: &ReleasePolicy{Evidence: []string{"attestation"}}}))
+	require.NoError(t, svc.CreateCredential(ctx, name, []byte("v1"), CreateOptions{Release: release}))
 	_, err := svc.RotateCredential(ctx, name, RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour})
 	require.NoError(t, err)
 	require.NoError(t, svc.SetRotationPolicy(ctx, name, RotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 2}))
@@ -160,9 +170,6 @@ func TestMoveCredential_BetweenLocalAndRemote(t *testing.T) {
 		policy, err := step.to.RotationPolicy(ctx, name)
 		require.NoError(t, err)
 		assert.True(t, policy.Enabled)
-		release, err := step.to.ReleasePolicyOf(ctx, name)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"attestation"}, release.Evidence)
 	}
 	ev, ok := al.findByAction("move")
 	require.True(t, ok)
@@ -341,31 +348,69 @@ func TestMoveCredential_TargetWriteFailsLeavesSourceIntact(t *testing.T) {
 	assert.Zero(t, countAction(al, "move"))
 }
 
-func TestReleaseOnEvidence_RefusedInProviderPlaintext(t *testing.T) {
+// TestReleaseOnEvidence_RefusedInProviderCustody: a backend of either
+// provider custody class refuses a release-on-evidence policy on create, on
+// adding it and on a move into it; only platform custody keeps one.
+func TestReleaseOnEvidence_RefusedInProviderCustody(t *testing.T) {
+	for _, d := range []BackendDescriptor{plaintextDescriptor, remoteDescriptor} {
+		t.Run(string(d.Custody), func(t *testing.T) {
+			ctx := context.Background()
+			al := &fakeAuditLogger{}
+			providerStore := memStore(t)
+			provider := newMoveService(t, providerStore, &d, al)
+			local := newMoveService(t, memStore(t), nil, al)
+			evidence := ReleasePolicy{Evidence: []string{"attestation"}}
+
+			err := provider.CreateCredential(ctx, "c", []byte("v"), CreateOptions{Release: &evidence})
+			var refused *ReleaseOnEvidenceCustodyError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, d.Name, refused.Backend)
+			assert.Equal(t, d.Custody, refused.Custody)
+			keys, err := providerStore.List(ctx, "")
+			require.NoError(t, err)
+			assert.Empty(t, keys, "a refused create writes nothing")
+
+			require.NoError(t, provider.StoreCredential(ctx, "a", []byte("v")))
+			require.ErrorIs(t, provider.SetReleasePolicy(ctx, "a", evidence), ErrReleaseOnEvidenceCustody)
+			got, err := provider.ReleasePolicyOf(ctx, "a")
+			require.NoError(t, err)
+			assert.False(t, got.OnEvidence(), "a refused add leaves no policy")
+			require.NoError(t, provider.SetReleasePolicy(ctx, "a", ReleasePolicy{}), "a policy without evidence is kept")
+
+			// A move into the provider store is refused too, and leaves
+			// the source as it was.
+			seedGuarded(t, local, "m")
+			require.ErrorIs(t, local.MoveCredential(ctx, "m", provider), ErrReleaseOnEvidenceCustody)
+			_, value := readValue(t, local, "m", 0)
+			assert.Equal(t, "v2", value)
+			kept, err := local.ReleasePolicyOf(ctx, "m")
+			require.NoError(t, err)
+			assert.Equal(t, evidence.Evidence, kept.Evidence)
+			_, err = provider.ReadCredential(ctx, "m", 0)
+			require.ErrorIs(t, err, ErrCredentialNotFound)
+			assert.Zero(t, countAction(al, "move"))
+		})
+	}
+}
+
+// TestReleaseOnEvidence_MovesBetweenPlatformBackends: a platform-custody
+// target takes a release-on-evidence credential with its policy.
+func TestReleaseOnEvidence_MovesBetweenPlatformBackends(t *testing.T) {
 	ctx := context.Background()
 	al := &fakeAuditLogger{}
-	plaintextStore := memStore(t)
-	plain := newMoveService(t, plaintextStore, &plaintextDescriptor, al)
 	local := newMoveService(t, memStore(t), nil, al)
-	evidence := ReleasePolicy{Evidence: []string{"attestation"}}
+	other := BackendDescriptor{Name: "move-platform", Provider: "qrdb", Custody: CustodyPlatform}
+	platform := newMoveService(t, memStore(t), &other, al)
+	seedGuarded(t, local, "m")
 
-	err := plain.CreateCredential(ctx, "c", []byte("v"), CreateOptions{Release: &evidence})
-	var refused *ReleaseOnEvidenceCustodyError
-	require.ErrorAs(t, err, &refused)
-	assert.Equal(t, "move-plaintext", refused.Backend)
-	keys, err := plaintextStore.List(ctx, "")
+	require.NoError(t, local.MoveCredential(ctx, "m", platform))
+	read, value := readValue(t, platform, "m", 0)
+	assert.Equal(t, "v2", value)
+	assert.Equal(t, CustodyPlatform, read.Custody)
+	got, err := platform.ReleasePolicyOf(ctx, "m")
 	require.NoError(t, err)
-	assert.Empty(t, keys, "a refused create writes nothing")
-
-	require.NoError(t, plain.StoreCredential(ctx, "a", []byte("v")))
-	require.ErrorIs(t, plain.SetReleasePolicy(ctx, "a", evidence), ErrReleaseOnEvidenceCustody)
-	require.NoError(t, plain.SetReleasePolicy(ctx, "a", ReleasePolicy{}), "a policy without evidence is kept")
-
-	// A move into the plaintext store is refused too, and leaves the
-	// source as it was.
-	require.NoError(t, local.CreateCredential(ctx, "m", []byte("v"), CreateOptions{Release: &evidence}))
-	require.ErrorIs(t, local.MoveCredential(ctx, "m", plain), ErrReleaseOnEvidenceCustody)
-	_, got := readValue(t, local, "m", 0)
-	assert.Equal(t, "v", got)
-	assert.Zero(t, countAction(al, "move"))
+	assert.Equal(t, []string{"attestation"}, got.Evidence)
+	_, err = local.ReadCredential(ctx, "m", 0)
+	require.ErrorIs(t, err, ErrCredentialNotFound)
+	assert.Equal(t, 1, countAction(al, "move"))
 }

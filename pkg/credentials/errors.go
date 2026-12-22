@@ -132,8 +132,8 @@ var (
 
 	// ErrReleaseOnEvidenceCustody is the sentinel of
 	// *ReleaseOnEvidenceCustodyError: a credential with a release-on-evidence
-	// policy cannot be kept in a provider-plaintext store.
-	ErrReleaseOnEvidenceCustody = errors.New("credentials: release-on-evidence credential refused in a provider-plaintext store")
+	// policy cannot be kept in a store whose custody class is not platform.
+	ErrReleaseOnEvidenceCustody = errors.New("credentials: release-on-evidence credential refused in a store whose provider can read it")
 
 	// ErrMoveTargetExists is returned by MoveCredential when the target
 	// backend already holds a credential of the name; nothing is moved.
@@ -146,11 +146,12 @@ var (
 )
 
 // ReleaseOnEvidenceCustodyError refuses a credential with a
-// release-on-evidence policy in a store of custody class
-// provider-plaintext, whose provider reads the value without the evidence
-// the policy requires. It is returned on create, when the policy is added
-// to an existing credential, and when a move targets such a store. It
-// unwraps to ErrReleaseOnEvidenceCustody.
+// release-on-evidence policy in a store whose custody class is not
+// platform: provider-plaintext, whose provider reads the value in the
+// clear, or provider-envelope, whose provider can open the envelope; both
+// without the evidence the policy requires. It is returned on create, when
+// the policy is added to an existing credential, and when a move targets
+// such a store. It unwraps to ErrReleaseOnEvidenceCustody.
 type ReleaseOnEvidenceCustodyError struct {
 	// Name is the credential's name.
 	Name string
@@ -298,8 +299,8 @@ type LayoutConflictError struct {
 	// Names are the conflicting credential names, sorted.
 	Names []string
 	// Refused are the credentials, sorted, whose release-on-evidence
-	// policy the new store's backend refuses (a provider-plaintext
-	// custody class), or whose metadata does not decode so that policy
+	// policy the new store's backend refuses (a custody class other than
+	// platform), or whose metadata does not decode so that policy
 	// cannot be read: they are not moved.
 	Refused []string
 }
