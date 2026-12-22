@@ -166,28 +166,35 @@ func (s *Service) Get(ctx context.Context, tenantID string) (Setting, error) {
 	if err != nil {
 		return Setting{}, err
 	}
+	return read(ctx, kv, "get", tenantID)
+}
+
+// read reads the tenant's record from kv; op names the caller's operation in
+// an error.
+func read(ctx context.Context, kv kvStore, op, tenantID string) (Setting, error) {
 	raw, err := kv.Get(ctx, key(tenantID))
 	if err != nil {
-		return Setting{}, &Error{Op: "get", TenantID: tenantID, Err: err}
+		return Setting{}, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("read record: %w", err)}
 	}
 	if raw == nil {
 		return Setting{TenantID: tenantID, EKRequired: DefaultEKRequired}, nil
 	}
 	var rec record
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return Setting{}, &Error{Op: "get", TenantID: tenantID, Err: fmt.Errorf("decode record: %w", err)}
+		return Setting{}, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("decode record: %w", err)}
 	}
 	return Setting{TenantID: tenantID, EKRequired: rec.EKRequired, Set: true, UpdatedAt: rec.UpdatedAt, UpdatedBy: rec.UpdatedBy}, nil
 }
 
 // SetEKRequired stores enrollment.ek_required for the tenant and audits the
 // change with the previous and new values. It returns the setting as stored.
+// It refuses, writing nothing, when the current record cannot be read.
 func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required bool) (Setting, error) {
-	prev, err := s.Get(ctx, tenantID)
+	kv, err := s.storeFor(ctx, "set", tenantID)
 	if err != nil {
 		return Setting{}, err
 	}
-	kv, err := s.storeFor(ctx, "set", tenantID)
+	prev, err := read(ctx, kv, "set", tenantID)
 	if err != nil {
 		return Setting{}, err
 	}
@@ -201,7 +208,7 @@ func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required b
 		return Setting{}, &Error{Op: "set", TenantID: tenantID, Err: fmt.Errorf("encode record: %w", err)}
 	}
 	if err := kv.Put(ctx, key(tenantID), raw); err != nil {
-		return Setting{}, &Error{Op: "set", TenantID: tenantID, Err: err}
+		return Setting{}, &Error{Op: "set", TenantID: tenantID, Err: fmt.Errorf("write record: %w", err)}
 	}
 	audit.EmitBestEffort(ctx, s.audit, auditComponent, audit.AuditEvent{
 		Actor:    actor,
