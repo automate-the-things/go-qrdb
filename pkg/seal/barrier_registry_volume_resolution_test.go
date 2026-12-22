@@ -373,6 +373,58 @@ func TestAdmitRegistration_NoPoolResolvesKeepsPathsOffTheWire(t *testing.T) {
 	}
 }
 
+// selectedPoolLeakingResolver lists a first pool that fails with a cause
+// embedding a node-local mount path and a healthy second pool.
+type selectedPoolLeakingResolver struct{ healthy string }
+
+func (s selectedPoolLeakingResolver) Pools() []string { return []string{"a-locked", "b-healthy"} }
+
+func (s selectedPoolLeakingResolver) Root(_ context.Context, pool string) (string, error) {
+	if pool == "b-healthy" {
+		return s.healthy, nil
+	}
+	return "", &volume.PoolUnavailableError{Pool: pool, NodeID: "n1",
+		Err: &fs.PathError{Op: "stat", Path: "/srv/secret-mounts/" + pool, Err: fs.ErrPermission}}
+}
+
+// TestAdmitRegistration_SelectedPoolFailureKeepsPathOffTheWire proves that
+// when the selected pool fails while another resolves, the refusal keeps the
+// pool's *volume.PoolUnavailableError (the 503) and its *fs.PathError cause
+// in the chain, names the pool and node, and carries no node-local path in
+// its message, which the server log keeps (#2469 round 8 finding 3).
+func TestAdmitRegistration_SelectedPoolFailureKeepsPathOffTheWire(t *testing.T) {
+	var logged bytes.Buffer
+	perTenantReg := pebblestore.NewPerTenantRegistry()
+	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+	r, err := NewBarrierRegistry(slog.New(slog.NewTextHandler(&logged, nil)), newSystemBarrier(t),
+		WithPerTenantRegistry(perTenantReg), WithVolumeAllocator(newFakeAllocator()),
+		WithVolumeResolver(selectedPoolLeakingResolver{healthy: t.TempDir()}))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	err = AdmitRegistration(context.Background(), r, "acme")
+	var unavailable *volume.PoolUnavailableError
+	var pathErr *fs.PathError
+	if !errors.As(err, &unavailable) || unavailable.Pool != "a-locked" || !errors.As(err, &pathErr) {
+		t.Fatalf("AdmitRegistration(selected pool locked) = %v, want *volume.PoolUnavailableError for a-locked keeping the *fs.PathError cause", err)
+	}
+	if errors.Is(err, ErrPoolNotConfigured) {
+		t.Fatalf("AdmitRegistration(selected pool locked, another healthy) = %v, want no ErrPoolNotConfigured", err)
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "/srv/secret-mounts") {
+		t.Errorf("refusal %q discloses a node-local path", msg)
+	}
+	for _, want := range []string{`pool "a-locked"`, `node "n1"`} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal %q does not name %s", msg, want)
+		}
+	}
+	if !strings.Contains(logged.String(), "/srv/secret-mounts/a-locked") {
+		t.Errorf("server log does not keep the cause: %q", logged.String())
+	}
+}
+
 // TestAdmitRegistration_NeedsPerTenantRegistry proves a node whose
 // pools resolve but has no per-tenant Pebble registry is refused as
 // RegisterBarrierTenant refuses it (#2469 round 4 finding 5).
