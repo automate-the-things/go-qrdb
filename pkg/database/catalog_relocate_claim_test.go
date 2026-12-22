@@ -348,7 +348,6 @@ func TestKVCatalog_ReapKeepsAnotherCatalogsRelocationInFlight(t *testing.T) {
 	}
 }
 
-
 // TestKVCatalog_ReapFencesAPausedRelocationBeforeNarrowing pins round 6
 // finding 3 of go-qrdb#923 (D3): a writer paused between moveClaim and its
 // record swap, whose claim another catalog's clock already sees as older
