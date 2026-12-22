@@ -1,0 +1,111 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package fsync
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+func openRootForTest(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	return r
+}
+
+// RemoveAllIn removes a tree through the opened directory, children first,
+// and reports each removal under the path the directory was opened at.
+func TestRemoveAllIn_RemovesTheTreeChildrenFirst(t *testing.T) {
+	at := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(at, "d", "e"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(at, "d", "e", "f"))
+	obs := &removingObserver{}
+	t.Cleanup(ObserveForTest(obs))
+
+	if err := RemoveAllIn(openRootForTest(t, at), "d", at); err != nil {
+		t.Fatalf("RemoveAllIn: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(at, "d")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Lstat(d) err = %v, want it gone", err)
+	}
+	want := []string{
+		"remove " + filepath.Join(at, "d", "e", "f"),
+		"remove " + filepath.Join(at, "d", "e"),
+		"remove " + filepath.Join(at, "d"),
+	}
+	if !slices.Equal(obs.events, want) {
+		t.Fatalf("removals = %v, want %v", obs.events, want)
+	}
+	if err := RemoveAllIn(openRootForTest(t, at), "d", at); err != nil {
+		t.Fatalf("RemoveAllIn of a name that is gone = %v, want nil", err)
+	}
+}
+
+// A directory renamed into the opened directory's path is never touched:
+// every removal goes through the directory opened.
+func TestRemoveAllIn_ActsOnTheOpenedDirectoryNotItsPath(t *testing.T) {
+	base := t.TempDir()
+	at := filepath.Join(base, "root")
+	if err := os.Mkdir(at, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(at, "x"))
+	dir := openRootForTest(t, at)
+	if err := os.Rename(at, at+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(at, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(at, "x"))
+
+	if err := RemoveAllIn(dir, "x", at); err != nil {
+		t.Fatalf("RemoveAllIn: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(at+".moved", "x")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the opened directory's x: Lstat err = %v, want it gone", err)
+	}
+	if _, err := os.Lstat(filepath.Join(at, "x")); err != nil {
+		t.Fatalf("the replacement's x: %v, want it kept", err)
+	}
+}
+
+// A test's remove seam sees each removal by its full path, and its failure
+// stops the walk.
+func TestRemoveAllIn_UsesTheTestSeam(t *testing.T) {
+	at := t.TempDir()
+	write(t, filepath.Join(at, "x"))
+	boom := errors.New("remove failed")
+	var seen []string
+	t.Cleanup(SetRemoveForTest(func(p string) error {
+		seen = append(seen, p)
+		return boom
+	}))
+	if err := RemoveAllIn(openRootForTest(t, at), "x", at); !errors.Is(err, boom) {
+		t.Fatalf("RemoveAllIn = %v, want the seam's failure", err)
+	}
+	if want := []string{filepath.Join(at, "x")}; !slices.Equal(seen, want) {
+		t.Fatalf("seam saw %v, want %v", seen, want)
+	}
+}

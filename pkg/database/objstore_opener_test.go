@@ -438,16 +438,22 @@ func TestManager_Drop_Objstore_LegacyReplacedRootRefused(t *testing.T) {
 // TestManager_Drop_Objstore_DestroysThroughTheProvedRoot pins round 7
 // finding 2 of go-qrdb#923: the drop hands Destroy the data directory it
 // opened and proved, so a directory renamed into the path while Destroy
-// runs is not the one Destroy acts on.
+// runs is not the one Destroy acts on. Round 8 finding 2: nor is it
+// removed by name after Destroy returns -- the drop is refused at the
+// final removal, and everything the replacement holds survives the
+// complete manager drop.
 func TestManager_Drop_Objstore_DestroysThroughTheProvedRoot(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	var swapped, proved bool
+	var foreign string
 	opener := &fakeObjstoreOpener{}
 	opener.onDestroy = func(s ObjstoreStore) {
 		require.NotNil(t, s.Root, "the drop passes the directory it proved")
 		require.NoError(t, os.Rename(s.DataDir, s.DataDir+".moved"))
 		require.NoError(t, os.MkdirAll(s.DataDir, 0o750))
+		foreign = filepath.Join(s.DataDir, "QRDB-OBJSTORE-INSTANCE")
+		require.NoError(t, os.WriteFile(foreign, []byte("theirs"), 0o600))
 		swapped = true
 		opened, err := s.Root.Stat(".")
 		require.NoError(t, err)
@@ -459,8 +465,12 @@ func TestManager_Drop_Objstore_DestroysThroughTheProvedRoot(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 	_, err := mgr.Create(objstoreConfig("orders"))
 	require.NoError(t, err)
-	require.NoError(t, mgr.Drop(ctx, "orders"))
+	var replaced *StoreRootSwappedError
+	require.ErrorAs(t, mgr.Drop(ctx, "orders"), &replaced, "the replacement is refused at the final removal")
 	require.True(t, swapped)
 	require.True(t, proved, "Root is the directory proved, not the one renamed into place")
 	require.Equal(t, []bool{true}, opener.rooted)
+	data, err := os.ReadFile(foreign)
+	require.NoError(t, err, "the replacement's file survives the drop")
+	require.Equal(t, "theirs", string(data))
 }

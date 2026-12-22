@@ -153,6 +153,62 @@ func removeTree(p string) error {
 // replaces it through SetRemoveForTest to inject a failure.
 var removeFn = os.Remove
 
+// RemoveAllIn removes name, inside the opened directory dir, and
+// everything under it, one entry at a time and children before their
+// directory, every step through dir: a directory renamed into dir's path
+// meanwhile is never touched. at is the path dir was opened at; each
+// removal is reported under it, as RemoveAll reports, to a RemoveObserver
+// and to a test's remove seam (SetRemoveForTest). The caller syncs dir: no
+// path names it once it may have been renamed. A name that does not exist
+// is no error.
+func RemoveAllIn(dir *os.Root, name, at string) error {
+	fi, err := dir.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		f, err := dir.Open(name)
+		if err != nil {
+			return err
+		}
+		names, err := f.Readdirnames(-1)
+		_ = f.Close()
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			if err := RemoveAllIn(dir, filepath.Join(name, n), at); err != nil {
+				return err
+			}
+		}
+	}
+	p := filepath.Join(at, name)
+	if removeInFn != nil {
+		err = removeInFn(p)
+	} else {
+		err = dir.Remove(name)
+	}
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if o := observer.Load(); o != nil {
+		if ro, ok := (*o).(RemoveObserver); ok {
+			ro.Removed(p)
+		}
+	}
+	return nil
+}
+
+// removeInFn is nil in production, where RemoveAllIn removes through its
+// directory; SetRemoveForTest sets it to the test's removal, by path.
+var removeInFn func(string) error
+
 // RemoveObserver is an Observer that is also told of every single removal
 // RemoveAll makes. Removed is called after path is gone and before its
 // parent is synced: the removal is issued but not yet durable.
