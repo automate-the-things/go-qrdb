@@ -90,3 +90,10 @@ func TestHardConfinedKV_SnapshotPairsDropsConfinedRecords(t *testing.T) {
 		t.Fatalf("snapshot over a view with none: err = %v, want *TenantDatabaseSnapshotUnsupportedError", err)
 	}
 }
+
+// SnapshotMVCCPagesForTest runs the export's MVCC page read for the
+// external tests, which drive it against the production engine (pkg/engine
+// imports this package, so only an external test can build one).
+func SnapshotMVCCPagesForTest(ctx context.Context, view MVCCKVServicer, rev, budget int64, bounded bool) ([]*KeyValue, error) {
+	return snapshotMVCCPages(ctx, view, rev, budget, bounded)
+}
