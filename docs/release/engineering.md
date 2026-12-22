@@ -24,7 +24,8 @@ limitations under the License.
 | File | Holds |
 |---|---|
 | `Makefile` — `release-alpha` | the release recipe, run by hand: explicit version, lockstep audit, CHANGELOG reconciliation, standalone resolution of each nested module, duplicate-tag check, signed annotated tags, one atomic push, and a probe that asks the remote what it holds when a push reports failure |
-| `.github/workflows/release.yml` | the Release workflow: `push: branches: [main], tags: ["v*"]`, `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`) and `publish`, no bot secret of any kind |
+| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `image` (`ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
+| `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main` (#2815): `workflow_run` of CI on `main`, success and push only; stops on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>` |
 | `scripts/check-tag-lockstep.sh`, `scripts/lockstep-modules.sh`, `lockstep-baseline` | the lockstep audit and the module-set derivation both the publisher and the auditor read |
 | `scripts/check-version-reconciled.sh` | VERSION/CHANGELOG/tag reconciliation, run by `release-alpha`, by the Release Lockstep workflow, and by `validate` above |
 | `.github/workflows/release-lockstep.yml` | the defence-in-depth audit on every tag push |
@@ -32,16 +33,32 @@ limitations under the License.
 
 ## Invariants
 
-- **No workflow writes module tags by hand or runs `make release-alpha`.** `test/buildgates`
-  scans every workflow file, `release.yml` included, for a hand-written
-  `git tag`/`git push --tags`/`refs/tags/` write or a `make release-alpha`
-  invocation, and fails if it finds either anywhere.
-- **`release.yml` publishes on pushes to `main` and root tags matching `v*`**
-  (ruling 2123). The main release tag `main-<commit SHA>-<VERSION>` is created
-  by the release API at the checked-out commit, outside the Go module tag
-  namespaces. Each build uses an alpha version. The registry path comes from
-  `github.repository_owner` and the main image tag is commit-specific.
-  `test/buildgates` enforces the trigger and registry namespace.
+- **Only release-on-push.yml's two tag steps write tags, and no workflow runs
+  `make release-alpha`.** `test/buildgates` scans every workflow file,
+  `release.yml` included, for a `git tag`/`git push --tags`/`refs/tags/`
+  write (a `-C` or `-c` option before the subcommand included) or a
+  `make release-alpha` invocation, and fails if it finds either anywhere but
+  the steps `Choose the next alpha tag` and `Push the alpha tags` of
+  `release-on-push.yml`.
+- **`release.yml`'s triggers are `push: tags: ["v*"]` and
+  `workflow_dispatch:` with no inputs.** Not the lockstep modules' own tags
+  (`sdk/go/v*` does not match the glob `v*`), not a push to `main` (that is
+  released through release-on-push.yml's tag), and nothing else —
+  `test/buildgates` fails on an added trigger, and `validate` fails a
+  dispatch on a ref that is not a tag.
+- **release-on-push.yml is the 17:05Z form of #2815.** `test/buildgates`
+  (`releaseOnPushDefects`) holds it to: `workflow_run` of `CI`,
+  `types: [completed]`, `branches: [main]`; the job's
+  `if: conclusion == 'success' && event == 'push'`; checkout of
+  `head_sha` with `fetch-depth: 0`; the stop on an existing `v*` tag; the
+  version-sort command; the lockstep module tags and
+  `check-tag-lockstep.sh`; `git push --atomic` with no force or delete;
+  `gh workflow run release.yml --ref "${TAG}"`; job permissions exactly
+  `contents: write, actions: write`; and
+  `concurrency: {group: release-on-push, cancel-in-progress: false}`.
+  `TestReleaseOnPushChoosesTheNextAlphaTag` runs the version step on fixture
+  histories and `TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne` runs
+  the push step against a bare origin.
 - **`release-alpha` never writes VERSION and never commits.** It tags `HEAD`
   and refuses, before anything is fetched or written, unless three things
   hold: `VERSION` on `HEAD` already names the requested release (otherwise:
@@ -62,7 +79,7 @@ limitations under the License.
   re-audits up to ten times, three seconds apart, before failing.
 - **The gate jobs run the same commands as the lint, build and unit-test
   stages of ci.yml's `lint`, `lint-gates`, `image` and unit-suite jobs**
-  against the exact release tree, not a re-run of every ci.yml step — see
+  against the exact tagged tree, not a re-run of every ci.yml step — see
   architecture.md for why the rest is skipped. They run side by side, each
   under its own limit on a hosted runner: `gate` runs `make fmt`,
   `make vet`, `make lint`, `go build ./...` and `make build-server`;
@@ -81,7 +98,7 @@ limitations under the License.
   the pin; ci.yml carries none). The tool is baked into the runner and lane images and never installed over the
   network; a missing or mismatched actionlint fails the gate.
 - **`publish` needs `validate`, `gate`, `gate-sweeps`, `gate-tags` and
-  `coverage-merge` and `image`**, and addresses the forge's
+  `coverage-merge`**, and addresses the forge's
   own releases API through `${{ github.api_url }}` rather than a hardcoded
   host, so the same workflow file publishes correctly on Gitea and on
   GitHub. It authenticates with the run's own token

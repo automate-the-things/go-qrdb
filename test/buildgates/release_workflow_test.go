@@ -14,10 +14,12 @@
 
 package buildgates
 
-// release.yml publishes on main pushes (ruling 2123) and validates module
-// release tags after the project agent pushes them with make release-alpha.
-// Main releases use a commit-specific tag outside the module namespaces.
-// There is no release bot and no workflow writes module tags by hand.
+// release.yml is tag-driven: it validates a release tag after it is pushed
+// (by the operator's make release-alpha, or by release-on-push.yml) and
+// publishes it. release-on-push.yml cuts one -alpha tag per green push to
+// main (#2815, ruling 2123) and dispatches release.yml for it. There is no
+// release bot, and release-on-push.yml's tag step is the only workflow step
+// that writes tags.
 
 import (
 	"fmt"
@@ -34,6 +36,7 @@ import (
 // releaseStep is the part of a step this gate rules on.
 type releaseStep struct {
 	Name            string            `yaml:"name"`
+	If              string            `yaml:"if"`
 	Uses            string            `yaml:"uses"`
 	Run             string            `yaml:"run"`
 	With            map[string]string `yaml:"with"`
@@ -77,7 +80,18 @@ const releaseAlphaMention = "make release-alpha"
 // such as `git push "$GIT_URL" "HEAD:refs/heads/$name"`, does not write a
 // tag and must not match -- that is the merge train landing a branch, not
 // a release.
-var tagWrite = regexp.MustCompile(`(^|[;&|\s])git\s+(-C\s+\S+\s+)?(tag(\s|$)|push\b[^;&|\n]*(--tags\b|refs/tags/))`)
+// A -C or -c option before the subcommand does not hide it.
+var tagWrite = regexp.MustCompile(`(^|[;&|\s])git\s+(-[Cc]\s+\S+\s+)*(tag(\s|$)|push\b[^;&|\n]*(--tags\b|refs/tags/))`)
+
+// releaseOnPushFile is the one workflow that writes tags, and
+// releaseOnPushTagSteps are the only steps in it that may: the one that reads
+// the tags to choose the next version, and the one that pushes it (#2815).
+const releaseOnPushFile = "release-on-push.yml"
+
+var releaseOnPushTagSteps = map[string]bool{
+	"Choose the next alpha tag": true,
+	"Push the alpha tags":       true,
+}
 
 // releaseGateJobs are release.yml's gate jobs.
 var releaseGateJobs = []string{"gate", "gate-sweeps", "gate-tags", "coverage", "coverage-merge"}
@@ -107,11 +121,16 @@ func releaseWorkflowDefects(src []byte) []string {
 		defects = append(defects, "RELEASE_BOT still appears; there is no release bot in this path (release-versioning.md §1a)")
 	}
 
-	if len(wf.On) != 1 {
-		defects = append(defects, "the only trigger must be push; an extra trigger key fires a release run nobody asked for")
+	if len(wf.On) != 2 {
+		defects = append(defects, "the only triggers must be push and workflow_dispatch; an extra trigger key fires a release run nobody asked for")
+	}
+	if dispatch, ok := wf.On["workflow_dispatch"]; !ok {
+		defects = append(defects, "the triggers must include workflow_dispatch, which release-on-push.yml uses to release the tag it pushed")
+	} else if dispatch.Kind != 0 && !(dispatch.Kind == yaml.ScalarNode && dispatch.Tag == "!!null") {
+		defects = append(defects, "workflow_dispatch must take no inputs; the dispatched ref is the release tag")
 	}
 	if pushNode, ok := wf.On["push"]; !ok {
-		defects = append(defects, "the trigger must be push to main or tags matching v*")
+		defects = append(defects, "the trigger must be push of tags matching v*")
 	} else {
 		var push struct {
 			Tags     []string `yaml:"tags"`
@@ -121,8 +140,8 @@ func releaseWorkflowDefects(src []byte) []string {
 			defects = append(defects, "on.push is not parseable: "+err.Error())
 		} else if len(push.Tags) != 1 || push.Tags[0] != "v*" {
 			defects = append(defects, fmt.Sprintf("on.push.tags must be exactly [\"v*\"], got %v; a wider pattern also fires on a lockstep module's own tag", push.Tags))
-		} else if len(push.Branches) != 1 || push.Branches[0] != "main" {
-			defects = append(defects, fmt.Sprintf("on.push.branches must be exactly [main], got %v", push.Branches))
+		} else if len(push.Branches) != 0 {
+			defects = append(defects, fmt.Sprintf("on.push.branches must be absent, got %v; a main push is released through release-on-push.yml's tag", push.Branches))
 		}
 	}
 
@@ -158,6 +177,9 @@ func releaseWorkflowDefects(src []byte) []string {
 		if !strings.Contains(all, "-alpha") {
 			defects = append(defects, "validate must accept the -alpha pre-release suffix this repository's tags use")
 		}
+		if !strings.Contains(all, `[ "${GITHUB_REF_TYPE}" = tag ]`) {
+			defects = append(defects, "validate must refuse a dispatch on a ref that is not a tag")
+		}
 	}
 
 	// The release gate is ci.yml's checks, split over jobs that each fit a
@@ -181,9 +203,6 @@ func releaseWorkflowDefects(src []byte) []string {
 		job := wf.Jobs[name]
 		if job.Env["IMAGE"] != "ghcr.io/${{ github.repository_owner }}/go-qrdb" {
 			defects = append(defects, name+" must use the repository owner's GHCR image namespace")
-		}
-		if job.Env["RELEASE_VERSION"] != "${{ needs.validate.outputs.version }}" || job.Env["RELEASE_TAG"] != "${{ needs.validate.outputs.tag }}" {
-			defects = append(defects, name+" must use the validated release version and tag")
 		}
 	}
 
@@ -299,60 +318,42 @@ func TestTheReleaseWorkflowIsTheRulingsReleasePath(t *testing.T) {
 	}
 }
 
-// TestReleaseIdentity runs the version selection step with the push inputs
-// supplied by Actions. Main releases use a tag outside the module namespaces,
-// anchored to the exact commit, even when VERSION has not changed.
-func TestReleaseIdentity(t *testing.T) {
+// TestTheReleaseRunsOnlyForAReleaseTag runs validate's first step with the
+// inputs Actions supplies. A dispatch names any ref, so a branch, and a tag
+// that is not a vX.Y.Z or vX.Y.Z-alpha release, must fail the run.
+func TestTheReleaseRunsOnlyForAReleaseTag(t *testing.T) {
 	var run string
 	for _, step := range parseReleaseWorkflow(t).Jobs["validate"].Steps {
-		if step.Name == "Resolve the release version" {
+		if step.Name == "The tag is a well-formed release version" {
 			run = step.Run
 			break
 		}
 	}
 	if run == "" {
-		t.Fatal("validate has no release version selection step")
+		t.Fatal("validate has no release tag check")
 	}
-	const sha = "0123456789abcdef0123456789abcdef01234567"
 	for _, tc := range []struct {
-		name, ref, version, want string
+		name, refType, refName string
+		ok                     bool
 	}{
-		{"main", "refs/heads/main", "0.59.1-alpha", "version=0.59.1-alpha\ntag=main-" + sha + "-0.59.1-alpha\n"},
-		{"tag", "refs/tags/v0.59.2-alpha", "0.59.1-alpha", "version=0.59.2-alpha\ntag=v0.59.2-alpha\n"},
-		{"stable main", "refs/heads/main", "0.59.1", ""},
-		{"release candidate", "refs/tags/v0.59.2-rc.1", "0.59.1-alpha", ""},
-		{"other branch", "refs/heads/staging", "0.59.1-alpha", ""},
-		{"empty version", "refs/heads/main", "", ""},
-		{"multiline version", "refs/heads/main", "0.59.1-alpha\ninvalid", ""},
+		{"an alpha tag", "tag", "v0.59.2-alpha", true},
+		{"a release tag", "tag", "v0.60.0", true},
+		{"a dispatch on main", "branch", "main", false},
+		{"a branch named like a tag", "branch", "v0.59.2-alpha", false},
+		{"a release candidate", "tag", "v0.59.2-rc.1", false},
+		{"build metadata", "tag", "v0.59.2-alpha+abc", false},
+		{"a module tag", "tag", "sdk/go/v0.59.2-alpha", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte(tc.version+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			output := filepath.Join(dir, "output")
 			cmd := exec.Command("bash", "-c", run)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GITHUB_REF="+tc.ref, "GITHUB_SHA="+sha, "GITHUB_OUTPUT="+output)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "GITHUB_REF_TYPE="+tc.refType, "GITHUB_REF_NAME="+tc.refName)
 			log, err := cmd.CombinedOutput()
-			if tc.want == "" {
-				if err == nil {
-					t.Fatalf("accepted invalid release: %s", log)
-				}
-				if _, err := os.Stat(output); !os.IsNotExist(err) {
-					t.Fatalf("invalid release produced outputs: %v", err)
-				}
-				return
+			if tc.ok && err != nil {
+				t.Fatalf("refused %s %s: %v: %s", tc.refType, tc.refName, err, log)
 			}
-			if err != nil {
-				t.Fatalf("resolve release identity: %v: %s", err, log)
-			}
-			got, err := os.ReadFile(output)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != tc.want {
-				t.Fatalf("outputs = %q, want %q", got, tc.want)
+			if !tc.ok && err == nil {
+				t.Fatalf("accepted %s %s: %s", tc.refType, tc.refName, log)
 			}
 		})
 	}
@@ -364,20 +365,30 @@ func TestReleaseIdentity(t *testing.T) {
 func TestTheReleaseGateSeesEachWayTheWorkflowCanDrift(t *testing.T) {
 	real := string(readReleaseWorkflow(t))
 	for name, tc := range map[string]struct{ from, to, want string }{
-		"a second trigger": {
-			"on:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n",
-			"on:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  workflow_dispatch:\n",
+		"a third trigger": {
+			"on:\n  push:\n    tags: [\"v*\"]\n  workflow_dispatch:\n",
+			"on:\n  push:\n    tags: [\"v*\"]\n  workflow_dispatch:\n  schedule:\n    - cron: \"0 0 * * *\"\n",
 			"trigger",
 		},
-		"a missing main trigger": {
-			"    branches: [main]\n",
-			"",
+		"a main push trigger": {
+			"    tags: [\"v*\"]\n",
+			"    branches: [main]\n    tags: [\"v*\"]\n",
 			"branches",
 		},
-		"a widened branch trigger": {
-			"branches: [main]",
-			"branches: [main, staging]",
-			"branches",
+		"no dispatch trigger": {
+			"  workflow_dispatch:\n",
+			"",
+			"workflow_dispatch",
+		},
+		"a dispatch with inputs": {
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      version:\n        type: string\n",
+			"no inputs",
+		},
+		"a dispatch on a branch": {
+			"[ \"${GITHUB_REF_TYPE}\" = tag ]",
+			"true",
+			"not a tag",
 		},
 		"a hardcoded image namespace": {
 			"IMAGE: ghcr.io/${{ github.repository_owner }}/go-qrdb",
@@ -473,7 +484,8 @@ func TestTheReleaseGateSeesEachWayTheWorkflowCanDrift(t *testing.T) {
 }
 
 // tagWriteViolations scans every workflow file under root's workflowDirs,
-// release.yml included now that it creates no tag either, and returns one
+// release.yml included, skipping only release-on-push.yml's tag steps
+// (releaseOnPushTagSteps), and returns one
 // message per step whose shell `run` writes a tag or calls release-alpha,
 // plus the count of files scanned. Factored out of
 // TestNoWorkflowCreatesTags so a fixture tree, not just the real one, can
@@ -511,6 +523,9 @@ func tagWriteViolations(t *testing.T, root string) (violations []string, seen in
 					if strings.Contains(s.Run, releaseAlphaMention) {
 						violations = append(violations, e.Name()+" job "+job+" runs "+releaseAlphaMention+"; only the operator's own shell may")
 					}
+					if e.Name() == releaseOnPushFile && releaseOnPushTagSteps[s.Name] {
+						continue
+					}
 					for _, line := range strings.Split(s.Run, "\n") {
 						if tagWrite.MatchString(line) {
 							violations = append(violations, e.Name()+" job "+job+" step "+s.Name+" writes tags: "+strings.TrimSpace(line))
@@ -523,8 +538,9 @@ func tagWriteViolations(t *testing.T, root string) (violations []string, seen in
 	return violations, seen
 }
 
-// TestNoWorkflowCreatesTags: module tags are written only by release-alpha.
-// Workflows must not write Git tags by hand or invoke that recipe.
+// TestNoWorkflowCreatesTags: tags are written only by release-alpha, run by
+// the operator, and by release-on-push.yml's tag steps. No other workflow
+// step writes Git tags, and no workflow invokes that recipe.
 func TestNoWorkflowCreatesTags(t *testing.T) {
 	violations, seen := tagWriteViolations(t, repoRoot(t))
 	for _, v := range violations {
@@ -560,17 +576,477 @@ jobs:
       - name: land a merge-train branch
         run: |
           git -C "$repo" push -q "$GIT_URL" "HEAD:refs/heads/merge-train/x" || die "cannot push"
+      - name: Push the alpha tags
+        run: |
+          git -c user.name=x tag -a -m v9.9.9 v9.9.9
 `
 	if err := os.WriteFile(filepath.Join(dir, "rogue.yml"), []byte(fixture), 0o600); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
 	violations, _ := tagWriteViolations(t, root)
-	if len(violations) != 2 {
-		t.Fatalf("want exactly 2 tag-write violations (git tag, git push --tags), got %d: %v", len(violations), violations)
+	// The third is a -c option before tag, in a step named like
+	// release-on-push.yml's: the exemption is that file's, not that name's.
+	if len(violations) != 3 {
+		t.Fatalf("want exactly 3 tag-write violations (git tag, git push --tags, git -c ... tag), got %d: %v", len(violations), violations)
 	}
 	for _, v := range violations {
 		if strings.Contains(v, "refs/heads") {
 			t.Fatalf("a plain branch push was flagged as a tag write: %s", v)
 		}
+	}
+}
+
+// releaseOnPushWorkflow is the part of release-on-push.yml this gate rules on.
+type releaseOnPushWorkflow struct {
+	On          map[string]yaml.Node `yaml:"on"`
+	Permissions map[string]string    `yaml:"permissions"`
+	Concurrency struct {
+		Group            string `yaml:"group"`
+		CancelInProgress string `yaml:"cancel-in-progress"`
+	} `yaml:"concurrency"`
+	Jobs map[string]struct {
+		If          string            `yaml:"if"`
+		Permissions map[string]string `yaml:"permissions"`
+		Steps       []releaseStep     `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+// The step names release-on-push.yml's contract and tests find its steps by.
+const (
+	nextTagStep  = "Choose the next alpha tag"
+	pushTagsStep = "Push the alpha tags"
+	dispatchStep = "Dispatch the release workflow"
+)
+
+// highestTagCommand is the version sort the 17:05Z design names: -alpha
+// sorts below its release, so v0.60.0 is above v0.60.0-alpha, and v0.59.10
+// is above v0.59.9.
+const highestTagCommand = "git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1"
+
+// releaseOnPushDefects returns violations of the #2815 per-push contract:
+// one -alpha tag per green push to main, then a dispatch of release.yml.
+func releaseOnPushDefects(src []byte) []string {
+	var wf releaseOnPushWorkflow
+	if err := yaml.Unmarshal(src, &wf); err != nil {
+		return []string{"not parseable YAML: " + err.Error()}
+	}
+	var defects []string
+
+	if len(wf.On) != 1 {
+		defects = append(defects, "the only trigger must be workflow_run; another trigger tags a commit CI has not passed")
+	}
+	if node, ok := wf.On["workflow_run"]; !ok {
+		defects = append(defects, "the trigger must be workflow_run of CI")
+	} else {
+		var run struct {
+			Workflows []string `yaml:"workflows"`
+			Types     []string `yaml:"types"`
+			Branches  []string `yaml:"branches"`
+		}
+		if err := node.Decode(&run); err != nil {
+			defects = append(defects, "on.workflow_run is not parseable: "+err.Error())
+		} else {
+			if strings.Join(run.Workflows, ",") != "CI" {
+				defects = append(defects, fmt.Sprintf("on.workflow_run.workflows must be exactly [CI], got %v", run.Workflows))
+			}
+			if strings.Join(run.Types, ",") != "completed" {
+				defects = append(defects, fmt.Sprintf("on.workflow_run.types must be exactly [completed], got %v", run.Types))
+			}
+			if strings.Join(run.Branches, ",") != "main" {
+				defects = append(defects, fmt.Sprintf("on.workflow_run.branches must be exactly [main], got %v", run.Branches))
+			}
+		}
+	}
+
+	if wf.Concurrency.Group != "release-on-push" || wf.Concurrency.CancelInProgress != "false" {
+		defects = append(defects, "concurrency must be {group: release-on-push, cancel-in-progress: false}, so two pushes never take one version")
+	}
+	for k, v := range wf.Permissions {
+		if v != "read" && v != "none" {
+			defects = append(defects, "the workflow-level permission "+k+" is "+v+"; only the job writes")
+		}
+	}
+	if len(wf.Jobs) != 1 {
+		defects = append(defects, fmt.Sprintf("release-on-push.yml must have exactly one job, got %d", len(wf.Jobs)))
+	}
+
+	for name, job := range wf.Jobs {
+		if !strings.Contains(job.If, "github.event.workflow_run.conclusion == 'success'") ||
+			!strings.Contains(job.If, "github.event.workflow_run.event == 'push'") ||
+			strings.Contains(job.If, "||") || !strings.Contains(job.If, "&&") {
+			defects = append(defects, "job "+name+" must run only when CI succeeded on a push: if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'")
+		}
+		if job.Permissions["contents"] != "write" || job.Permissions["actions"] != "write" || len(job.Permissions) != 2 {
+			defects = append(defects, fmt.Sprintf("job %s permissions must be exactly contents: write, actions: write, got %v", name, job.Permissions))
+		}
+
+		steps := map[string]int{}
+		checkout := -1
+		for i, s := range job.Steps {
+			steps[s.Name] = i
+			if strings.HasPrefix(s.Uses, "actions/checkout@") && checkout < 0 {
+				checkout = i
+			}
+			if strings.Contains(s.Run, "${{") {
+				defects = append(defects, "job "+name+" step "+s.Name+" expands an expression inside run; pass it through env")
+			}
+		}
+		if checkout < 0 {
+			defects = append(defects, "job "+name+" must check out the commit CI ran on")
+		} else {
+			with := job.Steps[checkout].With
+			if with["ref"] != "${{ github.event.workflow_run.head_sha }}" {
+				defects = append(defects, "the checkout must take ref: ${{ github.event.workflow_run.head_sha }}, the commit CI passed, not the branch tip")
+			}
+			if with["fetch-depth"] != "0" {
+				defects = append(defects, "the checkout must take fetch-depth: 0, for every tag")
+			}
+		}
+
+		next, okNext := steps[nextTagStep]
+		push, okPush := steps[pushTagsStep]
+		dispatch, okDispatch := steps[dispatchStep]
+		if !okNext || !okPush || !okDispatch {
+			defects = append(defects, "job "+name+" must have the steps "+nextTagStep+", "+pushTagsStep+" and "+dispatchStep)
+			continue
+		}
+		if !(checkout < next && next < push && push < dispatch) {
+			defects = append(defects, "the steps must run checkout, choose, push, dispatch, in that order")
+		}
+
+		n := job.Steps[next]
+		if n.Env["HEAD_SHA"] != "${{ github.event.workflow_run.head_sha }}" {
+			defects = append(defects, nextTagStep+" must read HEAD_SHA from github.event.workflow_run.head_sha")
+		}
+		if !strings.Contains(n.Run, `git tag --list 'v*' --points-at "${HEAD_SHA}"`) {
+			defects = append(defects, nextTagStep+" must stop when a v* tag already names the commit, so a hand tag is not tagged twice")
+		}
+		if !strings.Contains(n.Run, highestTagCommand) {
+			defects = append(defects, nextTagStep+" must take the highest tag with "+highestTagCommand)
+		}
+
+		p := job.Steps[push]
+		for _, s := range []releaseStep{p, job.Steps[dispatch]} {
+			if s.Env["TAG"] != "${{ steps.next.outputs.tag }}" || strings.TrimSpace(s.If) == "" {
+				defects = append(defects, s.Name+" must take TAG from steps.next.outputs.tag and run only when one was chosen")
+			}
+		}
+		if p.Env["HEAD_SHA"] != "${{ github.event.workflow_run.head_sha }}" {
+			defects = append(defects, pushTagsStep+" must tag HEAD_SHA from github.event.workflow_run.head_sha")
+		}
+		for _, want := range []string{"./scripts/lockstep-modules.sh", `TAGS+=("${m}/${TAG}")`, "./scripts/check-tag-lockstep.sh", `"${HEAD_SHA}"`, `git push --atomic origin "${REFS[@]}"`} {
+			if !strings.Contains(p.Run, want) {
+				defects = append(defects, pushTagsStep+" must run "+want+": the root tag and every lockstep module's tag, on the one commit, in one atomic push")
+			}
+		}
+		for _, bad := range []string{"--force", " -f ", "+refs/", "tag -d", "--delete"} {
+			if strings.Contains(p.Run, bad) {
+				defects = append(defects, pushTagsStep+" runs "+strings.TrimSpace(bad)+"; a tag that exists must fail the push, never move")
+			}
+		}
+
+		d := job.Steps[dispatch]
+		if !strings.Contains(d.Run, `gh workflow run release.yml --ref "${TAG}"`) {
+			defects = append(defects, dispatchStep+` must run gh workflow run release.yml --ref "${TAG}"; a tag pushed with the workflow token starts no workflow`)
+		}
+		if d.Env["GH_TOKEN"] != "${{ github.token }}" {
+			defects = append(defects, dispatchStep+" must dispatch with GH_TOKEN: ${{ github.token }}")
+		}
+	}
+	return defects
+}
+
+func readReleaseOnPushWorkflow(t *testing.T) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", releaseOnPushFile))
+	if err != nil {
+		t.Fatalf("read the Release on push workflow: %v", err)
+	}
+	return raw
+}
+
+// releaseOnPushStep is the run script and env of one of its steps.
+func releaseOnPushStep(t *testing.T, name string) releaseStep {
+	t.Helper()
+	var wf releaseOnPushWorkflow
+	if err := yaml.Unmarshal(readReleaseOnPushWorkflow(t), &wf); err != nil {
+		t.Fatalf("parse %s: %v", releaseOnPushFile, err)
+	}
+	for _, job := range wf.Jobs {
+		for _, s := range job.Steps {
+			if s.Name == name {
+				return s
+			}
+		}
+	}
+	t.Fatalf("%s has no step %q", releaseOnPushFile, name)
+	return releaseStep{}
+}
+
+// TestReleaseOnPushIsTheDesignedForm is the gate on the real file.
+func TestReleaseOnPushIsTheDesignedForm(t *testing.T) {
+	if d := releaseOnPushDefects(readReleaseOnPushWorkflow(t)); len(d) != 0 {
+		t.Fatalf("%s:\n  %s", releaseOnPushFile, strings.Join(d, "\n  "))
+	}
+}
+
+// TestTheReleaseOnPushGateSeesEachWayItCanDrift is its negative control.
+func TestTheReleaseOnPushGateSeesEachWayItCanDrift(t *testing.T) {
+	real := string(readReleaseOnPushWorkflow(t))
+	for name, tc := range map[string]struct{ from, to, want string }{
+		"a push trigger": {
+			"on:\n  workflow_run:\n",
+			"on:\n  push:\n    branches: [main]\n  workflow_run:\n",
+			"only trigger",
+		},
+		"another workflow": {"workflows: [CI]", "workflows: [CI, Nightly]", "[CI]"},
+		"requested runs":   {"types: [completed]", "types: [completed, requested]", "[completed]"},
+		"any branch":       {"    branches: [main]\n", "", "[main]"},
+		"a failed CI run": {
+			"github.event.workflow_run.conclusion == 'success' && ",
+			"",
+			"CI succeeded on a push",
+		},
+		"a pull request's CI run": {
+			" && github.event.workflow_run.event == 'push'",
+			"",
+			"CI succeeded on a push",
+		},
+		"either guard": {
+			"'success' && github",
+			"'success' || github",
+			"CI succeeded on a push",
+		},
+		"a cancelled run":  {"cancel-in-progress: false", "cancel-in-progress: true", "concurrency"},
+		"a per-ref group":  {"group: release-on-push", "group: release-on-push-${{ github.ref }}", "concurrency"},
+		"no actions write": {"      actions: write\n", "", "actions: write"},
+		"no contents write": {
+			"      contents: write\n      actions: write\n",
+			"      contents: read\n      actions: write\n",
+			"contents: write",
+		},
+		"a workflow-wide write": {"permissions:\n  contents: read\n", "permissions:\n  contents: write\n", "only the job writes"},
+		"the branch tip": {
+			"          ref: ${{ github.event.workflow_run.head_sha }}\n",
+			"",
+			"head_sha",
+		},
+		"a shallow checkout": {"fetch-depth: 0", "fetch-depth: 1", "fetch-depth: 0"},
+		"a hand tag tagged twice": {
+			`EXISTING=$(git tag --list 'v*' --points-at "${HEAD_SHA}")`,
+			`EXISTING=""`,
+			"already names the commit",
+		},
+		"a lexical sort": {"git -c versionsort.suffix=- tag", "git tag", "highest tag"},
+		"a moved tag": {
+			`git push --atomic origin "${REFS[@]}"`,
+			`git push --atomic --force origin "${REFS[@]}"`,
+			"never move",
+		},
+		"no lockstep module tags": {
+			`TAGS+=("${m}/${TAG}")`,
+			`:`,
+			"every lockstep module's tag",
+		},
+		"no lockstep check": {"./scripts/check-tag-lockstep.sh\n", "\n", "check-tag-lockstep.sh"},
+		"no dispatch": {
+			`run: gh workflow run release.yml --ref "${TAG}" --repo "${GITHUB_REPOSITORY}"`,
+			`run: echo tagged`,
+			"gh workflow run release.yml",
+		},
+		"an expression in run": {
+			`--ref "${TAG}" --repo`,
+			`--ref "${{ steps.next.outputs.tag }}" --repo`,
+			"through env",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(real, tc.from) {
+				t.Fatalf("the real workflow no longer contains %q; update this mutation", tc.from)
+			}
+			d := strings.Join(releaseOnPushDefects([]byte(strings.Replace(real, tc.from, tc.to, 1))), "\n")
+			if !strings.Contains(d, tc.want) {
+				t.Fatalf("mutation %q not caught; defects:\n%s", name, d)
+			}
+		})
+	}
+}
+
+// gitFixture is a fresh repository in dir with no user or system git
+// configuration, and a git runner for it.
+func gitFixture(t *testing.T, dir string) func(args ...string) string {
+	t.Helper()
+	env := append(os.Environ(),
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
+	)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "-b", "main")
+	return git
+}
+
+// commitVersion commits VERSION holding version and returns the commit.
+func commitVersion(t *testing.T, dir string, git func(...string) string, version string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte(version+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "VERSION")
+	git("commit", "-q", "--allow-empty", "-m", "VERSION "+version)
+	return git("rev-parse", "HEAD")
+}
+
+// runStep runs a step's script in dir as Actions would, with env added.
+func runStep(dir, run string, env ...string) (string, error) {
+	cmd := exec.Command("bash", "-e", "-c", run)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), append([]string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, env...)...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestReleaseOnPushChoosesTheNextAlphaTag runs the version step on fixture
+// histories: the highest v* tag with PATCH bumped and -alpha appended, never
+// below VERSION, never a +metadata form, and nothing for a commit a v* tag
+// already names.
+func TestReleaseOnPushChoosesTheNextAlphaTag(t *testing.T) {
+	step := releaseOnPushStep(t, nextTagStep)
+	for _, tc := range []struct {
+		name    string
+		tags    []string // on the parent commit
+		version string   // VERSION on the head commit
+		onHead  string   // a tag already on the head commit
+		want    string   // "" when no tag is chosen
+	}{
+		{"the next patch", []string{"v0.59.0-alpha", "v0.59.1-alpha"}, "0.59.1", "", "v0.59.2-alpha"},
+		{"a numeric sort", []string{"v0.59.9-alpha", "v0.59.10-alpha"}, "0.59.1", "", "v0.59.11-alpha"},
+		{"a release above its alpha", []string{"v0.60.0-alpha", "v0.60.0"}, "0.60.0", "", "v0.60.1-alpha"},
+		{"module tags are not root tags", []string{"v0.59.1-alpha", "sdk/go/v0.99.0-alpha"}, "0.59.1", "", "v0.59.2-alpha"},
+		{"VERSION above the tags", []string{"v0.59.1-alpha"}, "0.60.0", "", "v0.60.0-alpha"},
+		{"no tags yet", nil, "0.1.0", "", "v0.1.0-alpha"},
+		{"a hand-tagged commit", []string{"v0.59.1-alpha"}, "0.59.2", "v0.59.2-alpha", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			git := gitFixture(t, dir)
+			commitVersion(t, dir, git, "0.0.1")
+			for _, tag := range tc.tags {
+				git("tag", tag)
+			}
+			head := commitVersion(t, dir, git, tc.version)
+			if tc.onHead != "" {
+				git("tag", tc.onHead)
+			}
+			output := filepath.Join(t.TempDir(), "output")
+			log, err := runStep(dir, step.Run, "HEAD_SHA="+head, "GITHUB_OUTPUT="+output)
+			if err != nil {
+				t.Fatalf("choose the next tag: %v: %s", err, log)
+			}
+			got, err := os.ReadFile(output)
+			if tc.want == "" {
+				if err == nil && len(got) != 0 {
+					t.Fatalf("tagged a commit a v* tag already names: %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("no tag chosen: %v: %s", err, log)
+			}
+			if string(got) != "tag="+tc.want+"\n" {
+				t.Fatalf("outputs = %q, want tag=%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne runs the push step, with
+// the real lockstep scripts, against a bare origin: the root tag and every
+// lockstep module's tag land on the commit, annotated; a tag origin already
+// holds fails the whole atomic push and keeps its commit.
+func TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne(t *testing.T) {
+	step := releaseOnPushStep(t, pushTagsStep)
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	work := filepath.Join(root, "work")
+	for _, d := range []string{origin, filepath.Join(work, "scripts"), filepath.Join(work, "sdk", "go")} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitFixture(t, origin)("config", "core.bare", "true")
+	git := gitFixture(t, work)
+	for _, script := range []string{"lockstep-modules.sh", "check-tag-lockstep.sh"} {
+		raw, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(work, "scripts", script), raw, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, body := range map[string]string{
+		"lockstep-baseline": "sdk/go v0.1.0-alpha\n",
+		"sdk/go/go.mod":     "module example.invalid/sdk/go\n\ngo 1.27\n",
+	} {
+		if err := os.WriteFile(filepath.Join(work, path), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	first := commitVersion(t, work, git, "0.1.0")
+	git("remote", "add", "origin", origin)
+	git("tag", "v0.1.0-alpha")
+	git("tag", "sdk/go/v0.1.0-alpha")
+	git("push", "-q", "origin", "main", "refs/tags/v0.1.0-alpha", "refs/tags/sdk/go/v0.1.0-alpha")
+
+	peeled := func(ref string) string {
+		t.Helper()
+		cmd := exec.Command("git", "rev-parse", "-q", "--verify", ref+"^{commit}")
+		cmd.Dir = origin
+		out, _ := cmd.Output()
+		return strings.TrimSpace(string(out))
+	}
+
+	second := commitVersion(t, work, git, "0.1.0")
+	if log, err := runStep(work, step.Run, "TAG=v0.1.1-alpha", "HEAD_SHA="+second); err != nil {
+		t.Fatalf("push the alpha tags: %v: %s", err, log)
+	}
+	for _, tag := range []string{"v0.1.1-alpha", "sdk/go/v0.1.1-alpha"} {
+		if got := peeled("refs/tags/" + tag); got != second {
+			t.Fatalf("origin's %s names %q, want the pushed commit %s", tag, got, second)
+		}
+		cmd := exec.Command("git", "cat-file", "-t", "refs/tags/"+tag)
+		cmd.Dir = origin
+		if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != "tag" {
+			t.Fatalf("origin's %s is not an annotated tag: %q %v", tag, out, err)
+		}
+	}
+
+	// Another run pushed v0.1.2-alpha to origin, root only, after this clone
+	// fetched: the push fails, origin's tag keeps its commit, and the atomic
+	// push writes no module tag either.
+	git("tag", "v0.1.2-alpha", first)
+	git("push", "-q", "origin", "refs/tags/v0.1.2-alpha")
+	git("tag", "-d", "v0.1.2-alpha")
+	third := commitVersion(t, work, git, "0.1.0")
+	if log, err := runStep(work, step.Run, "TAG=v0.1.2-alpha", "HEAD_SHA="+third); err == nil {
+		t.Fatalf("pushed over a tag origin already holds: %s", log)
+	}
+	if got := peeled("refs/tags/v0.1.2-alpha"); got != first {
+		t.Fatalf("origin's v0.1.2-alpha moved to %q; it must keep %s", got, first)
+	}
+	if got := peeled("refs/tags/sdk/go/v0.1.2-alpha"); got != "" {
+		t.Fatalf("a failed atomic push still wrote sdk/go/v0.1.2-alpha at %s", got)
 	}
 }

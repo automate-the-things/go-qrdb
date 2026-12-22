@@ -306,12 +306,9 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	}
 	runs := concatRuns(publish.Steps)
 	for _, want := range []string{
-		`make release-assets BUILD_VERSION="${RELEASE_VERSION}"`,
-		`./scripts/release-assets.sh prerelease "v${RELEASE_VERSION}"`,
+		`make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
+		`./scripts/release-assets.sh prerelease "${GITHUB_REF_NAME}"`,
 		`./scripts/release-assets.sh integrity`,
-		`--arg tag "${RELEASE_TAG}"`,
-		`--arg target "${GITHUB_SHA}"`,
-		`target_commitish: $target`,
 		"for f in dist/*",
 	} {
 		if !strings.Contains(runs, want) {
@@ -325,14 +322,12 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	if image.Permissions["packages"] != "write" {
 		t.Error("the image job must set permissions: packages: write to push to ghcr.io")
 	}
-	for _, want := range []string{
-		`make docker-build-release BUILD_VERSION="${RELEASE_VERSION}"`,
-		`docker tag "qrdbd:${RELEASE_VERSION}" "${IMAGE}:${RELEASE_TAG#v}"`,
-		`docker push "${IMAGE}:${RELEASE_TAG#v}"`,
-	} {
-		if !strings.Contains(concatRuns(image.Steps), want) {
-			t.Errorf("image does not run %s", want)
-		}
+	if !strings.Contains(concatRuns(image.Steps), `docker push "${IMAGE}:${VER}"`) {
+		t.Error("the image job does not push the tag's image")
+	}
+	// A registry path is lower case, and the owner namespace may not be.
+	if !strings.Contains(concatRuns(image.Steps), `IMAGE="${IMAGE,,}"`) {
+		t.Error("the image job does not lower-case the owner's image namespace before pushing")
 	}
 	for name, job := range wf.Jobs {
 		if name != "image" && job.Permissions["packages"] != "" {

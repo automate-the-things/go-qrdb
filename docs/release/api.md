@@ -23,18 +23,31 @@ limitations under the License.
 tooling, not a capability of a running node, so none of the six transports
 (REST, gRPC, Unix, QUIC, MCP, embedded) exposes it.
 
-**The entry points are pushes to main and root module tags.**
-`make release-alpha`, run by hand, creates and pushes the module tags
-(architecture.md). Main pushes automatically publish a commit-specific alpha
-pre-release, using VERSION at the pushed commit. The workflow has no
-workflow-dispatch input.
+**A release starts from a `v*` tag, and nothing else.** There are two ways a
+tag is made (architecture.md): `make release-alpha`, run by hand, creates and
+pushes the tags, and the push starts `.github/workflows/release.yml`; and
+`.github/workflows/release-on-push.yml`, after CI passes on a push to `main`,
+creates the next `-alpha` tags on that commit and then runs
+`gh workflow run release.yml --ref <tag>`, because a tag pushed with the
+workflow's own token starts no workflow. `release.yml` declares
+`workflow_dispatch:` for that call, with no inputs, and its `validate` job
+fails a dispatch on any ref that is not a tag. Either way the workflow takes
+no inputs of its own — everything it checks comes from the tag
+(`${{ github.ref_name }}`) and the repository content at the commit it
+points to.
 
-`release.yml` validates and gates the commit, then pushes the image to
-`ghcr.io/<repository owner>/go-qrdb`. The publish job calls the forge's releases
-API (`POST {{ github.api_url }}/repos/{owner}/{repo}/releases`) and attaches
-all the checked `make release-assets` outputs, including binaries and
-checksums. Main releases use a commit-specific tag and notes from Git history.
-Root module tag releases use the tag version and the matching CHANGELOG.md
-section when present. Consumers can obtain the image, binaries and checksums
-from each alpha pre-release. Module versions continue to be published in
-lockstep as described in [architecture.md](architecture.md).
+`release.yml` exposes two indirect side effects a caller can observe: its
+`image` job pushes `ghcr.io/<repository owner>/go-qrdb:<version>` (the owner
+lower-cased), and once its `validate` and `gate` jobs pass, `publish` calls
+the forge's own releases API
+(`POST {{ github.api_url }}/repos/{owner}/{repo}/releases`) with the matching
+`CHANGELOG.md` section as the release body (or, for an `-alpha` tag with no
+section, the commits since the previous release tag), then attaches the
+`make release-artifacts` binaries and `SHA256SUMS` to that release
+(`.../releases/{id}/assets`). Those are the workflow's only writes;
+everything before them is read-only re-verification of the tags already
+published.
+
+What a consumer sees is the published result: three Go module versions at one
+commit, plus a release object carrying that version's notes, its binaries
+and its image, as described in [architecture.md](architecture.md).

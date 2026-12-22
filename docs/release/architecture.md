@@ -27,7 +27,7 @@ of SPEC row `release-readiness` (#566), is recorded in
 
 ## What a release is
 
-A Go module release is one version, published as a set of tags that all point at the
+A release is one version, published as a set of tags that all point at the
 same commit:
 
 | Tag | Module |
@@ -48,11 +48,15 @@ once a consumer has recorded it in `go.sum` nobody can take it back.
 
 This equality is about module tags: which `go-qrdb` and `sdk/go` versions a consumer builds together. Whether two running `qrdbd` releases may share one cluster during an upgrade is a different rule, the adjacency rule of [rolling upgrades](../rolling-upgrades/engineering.md#adjacent-releases), and every node-to-node channel refuses a release outside it with a typed error.
 
-## Who creates module tags
+## Who creates a tag
 
 **The project agent, by hand, with `make release-alpha`**, any time CI is
-green on `main` (handbook release-versioning.md §1a, the "Alpha" row). There
-is no release bot, no bot secret and no workflow that writes module tags:
+green on `main` (handbook release-versioning.md §1a, the "Alpha" row), and
+**`.github/workflows/release-on-push.yml`, on every push to `main` whose CI
+run succeeded** (owner ruling 2123, #2815; see
+[Release on push](#release-on-push) below). There is no release bot and no
+bot secret; release-on-push.yml uses the run's own token, and no other
+workflow creates a tag. The hand path:
 
 ```
  release PR (VERSION + CHANGELOG)  ──review──▶  main  ──CI green──▶
@@ -91,38 +95,74 @@ is no release bot, no bot secret and no workflow that writes module tags:
 
 ## What the Release workflow does
 
-`.github/workflows/release.yml` triggers on every push to `main` (owner
-ruling 2123) and on `push: tags: ["v*"]` for the root module tag. The lockstep
-module tags do not themselves start with `v`. Each main commit acquires a
-GitHub alpha pre-release named `main-<commit SHA>-<VERSION>`, outside the Go
-module tag namespaces. Its binaries and SDK use the checked-out `VERSION`.
-The forge creates the release's tag at that exact commit. A root tag release
-uses the tag's version and name.
+`.github/workflows/release.yml` triggers on `push: tags: ["v*"]` — the root
+tag only, since the lockstep tags (`sdk/go/v*`, `sdk/go/gorm/conformance/v*`)
+do not themselves start with `v` — and on `workflow_dispatch:` with no
+inputs, which release-on-push.yml uses for the tag it pushed; a dispatch on
+a ref that is not a tag fails `validate`. It does not create anything; it
+validates what was just published and, once validated, publishes the
+release notes, the release binaries and the image
+(`ghcr.io/<repository owner>/go-qrdb:<version>`, the owner from
+`github.repository_owner`, lower-cased):
 
-1. **`validate`** — resolves an `X.Y.Z-alpha` version from `VERSION` for main
-   or the tag for a root tag push. It checks ancestry on main and reconciles
-   VERSION and CHANGELOG.md (including the tag when applicable) using
-   `scripts/check-version-reconciled.sh`. It then fetches and audits the
+1. **`validate`** — re-derives the facts `release-alpha` already checked
+   locally, against what the server now holds: the tag is a well-formed
+   semver (optionally `-alpha`), `VERSION` at the tagged commit is byte-equal
+   to it, and `CHANGELOG.md`'s newest released section names it too
+   (`scripts/check-version-reconciled.sh`). It then fetches and audits the
    lockstep tags with a bounded retry: the atomic push makes the server apply
    every tag together, but says nothing about how soon a *fetch* on a
    different connection observes all of them.
 2. **`gate`** — re-runs the functional build/lint/test signal from ci.yml's
-   `lint`, `image` and unit-suite jobs (lint, build and the unit suites) against the exact release tree. It does not
+   `lint`, `image` and unit-suite jobs (lint, build and the unit suites) against the exact tagged tree. It does not
    repeat every ci.yml step: `release-alpha` refuses to tag anything but the
    commit `main`'s own `ci-gate` already verified clean, so re-running a
    guard's self-test or a whole-tree scan against the same tree would answer
    a question that cannot have changed. What is worth re-running is the
    functional result — a checkout resolving the wrong object, a toolchain
    mismatch on this runner, a race the first run got lucky on.
-3. **`image`** — after all validation and gate jobs pass, builds and pushes
-   the image to `ghcr.io/<repository owner>/go-qrdb` using the root tag's
-   version or the commit-specific main release tag as the image tag.
-4. **`publish`** — needs every gate and the image push green, builds the
-   binaries, SDK, server tarballs and checksums with `make release-assets`,
-   writes the release notes (commits since the previous module release for
-   main, the matching CHANGELOG.md section when present for tag releases),
-   publishes the alpha pre-release through the forge's releases API, and
-   attaches the checked assets through its `upload_url`.
+3. **`publish`** — needs both of the above green, then builds the release
+   artifacts (`make release-artifacts`, below), lifts the matching
+   `## [X.Y.Z]` section out of `CHANGELOG.md`, publishes it as this tag's
+   release notes through the forge's own releases API, and attaches every
+   artifact to that release through the release's own `upload_url`. The
+   artifacts are built first, so a build failure publishes nothing.
+
+## Release on push
+
+`.github/workflows/release-on-push.yml` cuts one `-alpha` tag per green push
+to `main` and hands it to the Release workflow:
+
+1. It runs on `workflow_run` of the `CI` workflow (`types: [completed]`,
+   `branches: [main]`), and its one job proceeds only when that run's
+   `conclusion` is `success` and its `event` is `push`. A failed CI run, or a
+   CI run for a pull request, publishes nothing.
+2. It checks out the run's `head_sha`, the commit CI passed, with full
+   history and every tag. If a `v*` tag already names that commit (a hand
+   `release-alpha` cut), it stops: a commit is not tagged twice.
+3. The version is the highest `v*` tag
+   (`git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1`,
+   so `v0.60.0` sorts above `v0.60.0-alpha` and `v0.59.10` above `v0.59.9`)
+   with PATCH bumped and `-alpha` appended. `VERSION` at the commit is the
+   floor: when it names a higher X.Y.Z, the tag is that version's `-alpha`,
+   because `validate` refuses a tag below VERSION. A version therefore never
+   goes below the last tag, and an `-alpha` tag above VERSION is what
+   release-versioning.md §1a allows. There is no `+metadata` form: Go module
+   versions carry none.
+4. It creates the root tag and one tag per lockstep module
+   (`scripts/lockstep-modules.sh`: `sdk/go/<tag>`,
+   `sdk/go/gorm/conformance/<tag>`), annotated, by `github-actions[bot]`, on
+   that commit; runs `scripts/check-tag-lockstep.sh`; and pushes them in one
+   `git push --atomic`, without force. A tag the remote already holds fails
+   the whole push; no tag is ever moved.
+5. It runs `gh workflow run release.yml --ref <tag>`: a tag pushed with the
+   workflow token starts no workflow by itself. The job's permissions are
+   `contents: write` (the tags) and `actions: write` (the dispatch).
+
+`concurrency: {group: release-on-push, cancel-in-progress: false}` runs one
+at a time and cancels none in progress, so two pushes never choose one
+version; a run still pending when a newer push's run arrives is replaced by
+it, and the newer commit's tag covers both.
 
 ## Release artifacts
 
@@ -158,8 +198,10 @@ qrdbd and the headless qrdb CLI twice:
   into a second FIPS binary. The enforcement level stays the operator's
   `GODEBUG` ([seal/fips140-mode.md](../seal/fips140-mode.md)).
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
-  release carries no separate signature; the release tag identifies the tree the binaries were built from. Module
-  release tags are signed.
+  release carries no separate signature; the tag is the provenance of the
+  tree the binaries were built from: signed by the operator for a
+  `release-alpha` cut, annotated by `github-actions[bot]` after a green CI
+  run for a release-on-push cut.
 - **Every artifact is checked before it publishes.** `make
   check-release-artifacts` runs last in both `release-artifacts` and
   `release-cross`: each binary x platform x variant exists, its recorded
