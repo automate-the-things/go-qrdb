@@ -2,62 +2,53 @@ package database
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
-// delayedPublishStore holds the first publish of the catalog record at key
-// until release is closed, so a second create can be numbered, publish and
-// be dropped while the first is between its numbering and its publish.
+// delayedPublishStore holds the first numbered publish of the catalog
+// record at key until release is closed, so a second create can be
+// numbered, publish and be dropped while the first is between reading the
+// counter and its publish.
 type delayedPublishStore struct {
-	*kvstore.MemoryKVStore
+	*kvstoretest.GuardedMemoryStore
 	key     string
 	once    sync.Once
 	held    chan struct{}
 	release chan struct{}
 }
 
-func (s *delayedPublishStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if key == s.key {
+func (s *delayedPublishStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	for _, w := range writes {
+		if w.Key != s.key {
+			continue
+		}
 		first := false
 		s.once.Do(func() { first = true })
 		if first {
 			close(s.held)
 			<-s.release
 		}
+		break
 	}
-	return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
-}
-
-// casFailStore fails every compare-and-swap of key with err, as a
-// replicated store answers a write whose outcome is unknown.
-type casFailStore struct {
-	*kvstore.MemoryKVStore
-	key string
-	err error
-}
-
-func (s *casFailStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	if key == s.key {
-		return false, s.err
-	}
-	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+	return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // TestKVCatalog_DelayedCreateNeverPublishesALowerGeneration pins D3's
-// monotonic generations across creates on different nodes: a create
-// numbered 1 that publishes after a create numbered 2 published and was
-// dropped ends with a generation higher than 2.
+// monotonic generations across creates on different nodes: a create that
+// read the counter before a second create was numbered, published and
+// dropped ends with a generation higher than the dropped one.
 func TestKVCatalog_DelayedCreateNeverPublishesALowerGeneration(t *testing.T) {
 	store := &delayedPublishStore{
-		MemoryKVStore: kvstore.NewMemoryKVStore(),
-		key:           CatalogKey("acme", "orders"),
-		held:          make(chan struct{}),
-		release:       make(chan struct{}),
+		GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(),
+		key:                CatalogKey("acme", "orders"),
+		held:               make(chan struct{}),
+		release:            make(chan struct{}),
 	}
 	cat, err := NewKVCatalog(store, nil)
 	if err != nil {
@@ -70,9 +61,7 @@ func TestKVCatalog_DelayedCreateNeverPublishesALowerGeneration(t *testing.T) {
 	}()
 	<-store.held
 
-	if g := createGeneration(t, cat, "acme", "orders", "i2"); g != 2 {
-		t.Fatalf("second create: generation = %d, want 2", g)
-	}
+	dropped := createGeneration(t, cat, "acme", "orders", "i2")
 	dropGeneration(t, cat, "acme", "orders", "i2")
 
 	close(store.release)
@@ -86,86 +75,68 @@ func TestKVCatalog_DelayedCreateNeverPublishesALowerGeneration(t *testing.T) {
 	if got.Incarnation != "i1" {
 		t.Fatalf("record incarnation = %q, want i1", got.Incarnation)
 	}
-	if got.Generation <= 2 {
-		t.Fatalf("delayed create published generation %d, want > 2 (a dropped create already had 2)", got.Generation)
+	if got.Generation <= dropped {
+		t.Fatalf("delayed create published generation %d, want > %d (a dropped create already had it)", got.Generation, dropped)
 	}
 }
 
-// TestKVCatalog_RenumberOfUnknownOutcomeRollsTheCreateBack pins that a
-// create whose renumbering write fails leaves no record behind, under
-// either the bytes it published or the ones the renumber may have written.
-func TestKVCatalog_RenumberOfUnknownOutcomeRollsTheCreateBack(t *testing.T) {
-	boom := errors.New("raft: outcome unknown")
-	store := &casFailStore{MemoryKVStore: kvstore.NewMemoryKVStore(), key: CatalogKey("acme", "orders"), err: boom}
-	cat, err := NewKVCatalog(store, nil)
-	if err != nil {
-		t.Fatalf("NewKVCatalog: %v", err)
-	}
-	ctx := context.Background()
-	// A counter ahead of the number this create gets forces a renumber.
-	if err := cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i0", Dropping: true, DropClaim: "c-i0"}); err != nil {
-		t.Fatalf("seed Create: %v", err)
-	}
-	dropGeneration(t, cat, "acme", "orders", "i0")
-	genKey := catalogGenerationKey("acme", "orders")
-	if _, err := nextGeneration(ctx, store, genKey); err != nil {
-		t.Fatalf("nextGeneration: %v", err)
-	}
-	// Publish a record numbered below the counter, as a delayed create
-	// does, then settle it.
-	meta := DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1", Generation: 1}
-	key := CatalogKey("acme", "orders")
-	if _, err := store.PutIfAbsent(ctx, key, mustJSON(t, meta)); err != nil {
-		t.Fatalf("PutIfAbsent: %v", err)
-	}
-	_, unknown, err := settleGeneration(ctx, store, key, mustJSON(t, meta), meta)
-	if !errors.Is(err, boom) {
-		t.Fatalf("settleGeneration err = %v, want %v", err, boom)
-	}
-	if len(unknown) != 1 {
-		t.Fatalf("settleGeneration returned %d unknown values, want 1", len(unknown))
-	}
-	rbErr := cat.rollbackCreate(ctx, store, key, mustJSON(t, meta), "", err, unknown...)
-	if !errors.Is(rbErr, boom) {
-		t.Fatalf("rollbackCreate err = %v, want the cause", rbErr)
-	}
-	if v, _ := store.Get(ctx, key); v != nil {
-		t.Fatalf("record left after the rollback: %s", v)
-	}
+// noBatchStore is a store that has the multi-key guarded batch methods but
+// reports that it cannot apply them atomically.
+type noBatchStore struct {
+	*kvstoretest.GuardedMemoryStore
 }
 
-// TestSettleGeneration_ReplacedRecordIsRefused pins that a record that
-// changed between its publish and its renumbering fails the create.
-func TestSettleGeneration_ReplacedRecordIsRefused(t *testing.T) {
-	store := kvstore.NewMemoryKVStore()
+func (noBatchStore) HasGuardedBatch() bool { return false }
+
+// TestKVCatalog_CreateRefusesAStoreWithoutAGuardedBatch pins the round 5
+// P1 of go-qrdb#923: a store that cannot number and publish a record in
+// one write is refused before anything is written, so no reader ever sees
+// a record whose generation is not final and no crash leaves one.
+func TestKVCatalog_CreateRefusesAStoreWithoutAGuardedBatch(t *testing.T) {
 	ctx := context.Background()
-	genKey := catalogGenerationKey("acme", "orders")
-	for i := 0; i < 2; i++ {
-		if _, err := nextGeneration(ctx, store, genKey); err != nil {
-			t.Fatalf("nextGeneration: %v", err)
+	stores := map[string]kvstore.AtomicKVStore{
+		"plain":     kvstore.NewMemoryKVStore(),
+		"reportsNo": noBatchStore{kvstoretest.NewGuardedMemoryStore()},
+	}
+	for name, store := range stores {
+		t.Run(name, func(t *testing.T) {
+			cat, err := NewKVCatalog(store, nil)
+			if err != nil {
+				t.Fatalf("NewKVCatalog: %v", err)
+			}
+			err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
+			var refused *CatalogStoreNoGuardedBatchError
+			if !errors.As(err, &refused) || refused.TenantID != "acme" {
+				t.Fatalf("Create = %v, want *CatalogStoreNoGuardedBatchError for acme", err)
+			}
+			if !strings.Contains(refused.Error(), "acme") {
+				t.Fatalf("error %q does not name the tenant", refused.Error())
+			}
+			for _, key := range []string{CatalogKey("acme", "orders"), catalogGenerationKey("acme", "orders")} {
+				if v, _ := store.Get(ctx, key); v != nil {
+					t.Fatalf("%s written by a refused create: %s", key, v)
+				}
+			}
+		})
+	}
+
+	t.Run("isolatedHome", func(t *testing.T) {
+		home := kvstore.NewMemoryKVStore()
+		system := kvstoretest.NewGuardedMemoryStore()
+		cat, err := NewKVCatalog(system, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}})
+		if err != nil {
+			t.Fatalf("NewKVCatalog: %v", err)
 		}
-	}
-	meta := DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1", Generation: 1}
-	key := CatalogKey("acme", "orders")
-	other := DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i9", Generation: 2}
-	if err := store.Put(ctx, key, mustJSON(t, other)); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	_, _, err := settleGeneration(ctx, store, key, mustJSON(t, meta), meta)
-	if !errors.Is(err, errRecordReplacedWhileNumbered) {
-		t.Fatalf("settleGeneration err = %v, want errRecordReplacedWhileNumbered", err)
-	}
-	var we *CatalogWriteError
-	if !errors.As(err, &we) || we.Key != key {
-		t.Fatalf("settleGeneration err = %v, want a *CatalogWriteError naming %s", err, key)
-	}
-}
-
-func mustJSON(t *testing.T, meta DatabaseMeta) []byte {
-	t.Helper()
-	data, err := json.Marshal(meta)
-	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
-	}
-	return data
+		err = cat.Create(ctx, DatabaseMeta{Name: "app", TenantID: "iso", Backend: BackendMemory, Incarnation: "i1"})
+		var refused *CatalogStoreNoGuardedBatchError
+		if !errors.As(err, &refused) || refused.TenantID != "iso" {
+			t.Fatalf("Create = %v, want *CatalogStoreNoGuardedBatchError for iso", err)
+		}
+		if v, _ := home.Get(ctx, CatalogKey("iso", "app")); v != nil {
+			t.Fatalf("record written by a refused create: %s", v)
+		}
+		if v, _ := system.Get(ctx, rootClaimKey("iso", "i1", "app")); v != nil {
+			t.Fatalf("claim left by a refused create: %s", v)
+		}
+	})
 }

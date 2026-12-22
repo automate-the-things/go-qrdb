@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // This file covers the drop-ordering half of go-qrdb#412. The reclamation
@@ -851,7 +851,7 @@ func TestManager_Drop_InMemoryFenceAloneAlreadyRefusesUpdates(t *testing.T) {
 // the name again. A resumes into a store whose marker holds B's
 // incarnation, and nothing of B's is deleted, closed or uncatalogued.
 func TestManager_Drop_StaleDropperLeavesTheSuccessorIntact(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	require.NoError(t, err)
 	spy := &spyReclaimer{}
 	a := NewManager(nil, t.TempDir(), WithKeyspaceReclaimer(spy))
@@ -900,7 +900,7 @@ func TestManager_Drop_StaleDropperLeavesTheSuccessorIntact(t *testing.T) {
 // record was meanwhile finished by another drop and created again, takes
 // none of the node-local steps that act by name.
 func TestManager_Drop_SupersededLocallyLeavesTheNameAlone(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	require.NoError(t, err)
 	spy := &spyReclaimer{}
 	m := NewManager(nil, t.TempDir(), WithKeyspaceReclaimer(spy))

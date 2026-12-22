@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 var errClaimSwap = errors.New("system store: claim swap failed")
@@ -16,7 +17,7 @@ var errClaimSwap = errors.New("system store: claim swap failed")
 // same name succeeds instead of being refused as AlreadyExists.
 func TestManager_CreateClaimCommitFailureLeavesNoRecord(t *testing.T) {
 	system := &swapHookStore{MemoryKVStore: kvstore.NewMemoryKVStore()}
-	home := kvstore.NewMemoryKVStore()
+	home := kvstoretest.NewGuardedMemoryStore()
 	cat, err := NewKVCatalog(system, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}})
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)

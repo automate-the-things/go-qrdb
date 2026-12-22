@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // This file covers an entry this node holds open after the catalog moved on
@@ -50,7 +50,7 @@ func (c *laterGetFaultCatalog) Get(ctx context.Context, tenantID, name string) (
 // records a successor incarnation created through another node.
 func newStaleEntry(t *testing.T) (*Manager, *laterGetFaultCatalog, *Database) {
 	t.Helper()
-	inner, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	inner, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	require.NoError(t, err)
 	cat := &laterGetFaultCatalog{Catalog: inner, failAfter: 1}
 	mgr := NewManager(nil, t.TempDir(), WithKeyspaceReclaimer(&spyReclaimer{}))

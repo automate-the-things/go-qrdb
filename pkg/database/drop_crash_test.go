@@ -44,8 +44,9 @@ const (
 // the Manager's drop, not the catalog's storage.
 type dropCrashKV struct {
 	*kvstore.MemoryKVStore
-	mu   sync.Mutex
-	path string
+	batch testBatch
+	mu    sync.Mutex
+	path  string
 }
 
 func openDropCrashKV(path string) (*dropCrashKV, error) {
@@ -379,3 +380,13 @@ func runDropCrashChild(t *testing.T) {
 	dropStepHook = nil
 	fmt.Fprintln(os.Stdout, "dropped")
 }
+
+func (s *dropCrashKV) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+}
+
+func (s *dropCrashKV) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (*dropCrashKV) HasGuardedBatch() bool { return true }

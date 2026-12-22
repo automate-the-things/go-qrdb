@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // A database dropped through a manager with a reclaimer leaves a tombstone
@@ -114,7 +114,7 @@ func TestManager_ShardIDsNeverRepeatAcrossDropAndRestart(t *testing.T) {
 		return DatabaseConfig{Name: name, Backend: BackendMemory, Raft: &DatabaseRaftConfig{ClusterMode: "none"}}
 	}
 
-	replicated := kvstore.NewMemoryKVStore()
+	replicated := kvstoretest.NewGuardedMemoryStore()
 	mgr := newCatalogManager(nil, dir)
 	mgr.SetShardIDClaimer(claimerOver(t, replicated))
 	first, err := mgr.Create(raftCfg("a"))

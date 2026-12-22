@@ -8,17 +8,18 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 func newSealableCatalog(t *testing.T) (*KVCatalog, *kvstore.MemoryKVStore, kvstore.KVStore, *sealableHomes) {
 	t.Helper()
-	home := kvstore.NewMemoryKVStore()
+	home := kvstoretest.NewGuardedMemoryStore()
 	homes := &sealableHomes{
 		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
 		sealed:        map[string]bool{},
 	}
 	cat, system := newTestCatalog(t, homes)
-	return cat, system, home, homes
+	return cat, system.MemoryKVStore, home, homes
 }
 
 func sealedRootDirs(t *testing.T, cat *KVCatalog) []string {
@@ -171,7 +172,7 @@ func newSealableFaultCatalog(t *testing.T) (*KVCatalog, *kvstore.MemoryKVStore, 
 		sealed:        map[string]bool{},
 	}
 	cat, system := newTestCatalog(t, homes)
-	return cat, system, home, homes
+	return cat, system.MemoryKVStore, home, homes
 }
 
 // TestKVCatalog_RelocationOfUnknownOutcomeClaimsBothRoots pins D3 across a
@@ -273,6 +274,7 @@ func ageClaim(t *testing.T, system kvstore.KVStore, tenantID, incarnation, name 
 // its record swap.
 type recordSwapHookStore struct {
 	*kvstore.MemoryKVStore
+	batch  testBatch
 	key    string
 	before func()
 }
@@ -295,7 +297,7 @@ func (s *recordSwapHookStore) CompareAndSwap(ctx context.Context, key string, ex
 // its claim names the new root alone.
 func TestKVCatalog_ReapKeepsAnotherCatalogsRelocationInFlight(t *testing.T) {
 	ctx := context.Background()
-	system := kvstore.NewMemoryKVStore()
+	system := kvstoretest.NewGuardedMemoryStore()
 	home := &recordSwapHookStore{MemoryKVStore: kvstore.NewMemoryKVStore(), key: CatalogKey("iso", "app")}
 	homes := &sealableHomes{
 		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
@@ -372,3 +374,13 @@ func containsDir(dirs []string, dir string) bool {
 	}
 	return false
 }
+
+func (s *recordSwapHookStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+}
+
+func (s *recordSwapHookStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (*recordSwapHookStore) HasGuardedBatch() bool { return true }

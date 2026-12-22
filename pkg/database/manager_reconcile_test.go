@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // hookCatalog is a Catalog whose ListTenant runs afterList between reading
@@ -57,7 +57,7 @@ func (catalogGetFailedError) Error() string { return "catalog get failed" }
 
 func newHookCatalog(t *testing.T) *hookCatalog {
 	t.Helper()
-	inner, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	inner, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
