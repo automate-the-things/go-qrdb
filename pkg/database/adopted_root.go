@@ -217,9 +217,10 @@ func (m *Manager) makeStoreRoot(undo *createUndo, dbDir, root string) error {
 // the old path too: a relocation whose catalog update has an unknown
 // outcome leaves the record whichever path the catalog names. forget
 // removes the old paths once the catalog names the new ones. A relocation
-// runs once the move has copied the tenant's tree to toRoot: a marked
-// root's marker came with the copy, and an unmarked one's record takes
-// the copy's identity (copiedRootIdentity).
+// runs once the move has copied the tenant's tree to toRoot: a root's
+// record takes the copy's identity only when the copy holds the root's
+// marker, and a directory at the new path that does not is refused
+// (copiedRootIdentity).
 func (m *Manager) relocateStoreRoots(dbDir, fromRoot, toRoot string, forget bool) error {
 	records, err := readAdoptedRoots(dbDir)
 	if err != nil {
@@ -269,29 +270,54 @@ func (m *Manager) relocateStoreRoots(dbDir, fromRoot, toRoot string, forget bool
 	return nil
 }
 
-// copiedRootIdentity gives rec, the record of a Made root with no marker
-// (a default store, whose backend reports no DataRootOwner), the device
-// and inode of the directory the move copied it to at moved: the copy is
-// a new directory, and the identity the create recorded is the source's,
-// so without it every open of the relocated root would refuse it as
-// swapped (prepareStoreRoot). The relocation vouches for the copy, as the
-// create vouched for the root it made: it runs once the move has put the
-// copy there, before the stores reopen. A marked root keeps its record:
-// its marker came with the copy. A copy not in place keeps the source's
-// identity, so the root is still refused rather than taken on trust.
+// copiedRootIdentity gives rec, the record of a Made root, the device and
+// inode of the copy the move put at moved, on the evidence the copy
+// carried: the opened directory at moved holds the root's marker with the
+// recorded token. The copy is a new directory, so without its identity the
+// relocated root, its marker once lost, would be refused as swapped
+// (prepareStoreRoot). A directory at moved whose marker names no token or
+// another one is not the copy -- it replaced it after the copy step
+// verified it -- and is refused (*StoreRootSwappedError) before the record
+// vouches for it. A root with no token has no evidence to carry and keeps
+// the source's identity, as does a copy not in place: either is refused at
+// moved rather than taken on trust. Every root the create made is marked
+// at the create or its first open (noteStoreRoot, prepareStoreRoot), so a
+// root a move copies carries its marker.
 func copiedRootIdentity(rec *storeRootRecord, moved string) error {
-	if !rec.Made || rec.Token != "" {
+	if !rec.Made {
 		return nil
 	}
 	exists, err := lstatDir(moved)
-	if err != nil || !exists {
+	if err != nil || !exists || rec.Token == "" {
 		return err
 	}
-	dev, ino, known, err := dirIdentity(moved)
+	dir, err := os.OpenRoot(moved)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check copied store root %q: %w", moved, err)
+	}
+	defer func() { _ = dir.Close() }()
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return fmt.Errorf("check copied store root %q: %w", moved, err)
+	}
+	atPath, err := os.Lstat(moved)
+	if err != nil {
+		return fmt.Errorf("check copied store root %q: %w", moved, err)
+	}
+	if !atPath.IsDir() || !os.SameFile(opened, atPath) {
+		return &StoreRootSwappedError{Root: moved, Mode: atPath.Mode(), Replaced: true}
+	}
+	token, err := openedMarkerToken(moved, dir)
 	if err != nil {
 		return err
 	}
-	if known {
+	if token != rec.Token {
+		return &StoreRootSwappedError{Root: moved, Mode: os.ModeDir, Replaced: true}
+	}
+	if dev, ino, known := fileIdentity(opened); known {
 		rec.Dev, rec.Ino = dev, ino
 	}
 	return nil
@@ -335,7 +361,12 @@ func (m *Manager) prepareStoreRoot(dbDir, root string) error {
 		return &StoreRootMissingError{Root: root}
 	}
 	if rec.Token == "" {
-		return requireOwnStoreRoot(root, rec)
+		// Proven by its identity, the root is marked now, so a move's copy
+		// carries the evidence the relocation checks (copiedRootIdentity).
+		if err := requireOwnStoreRoot(root, rec); err != nil {
+			return err
+		}
+		return m.noteStoreRoot(dbDir, root)
 	}
 	token, err := markerToken(root)
 	if err != nil {
