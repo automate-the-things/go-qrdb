@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -224,7 +225,9 @@ func TestIndexCreateReplay_GroupingIndependent(t *testing.T) {
 // once would diverge from it under one of them; the grouping-independent
 // form is the key-order create (TestPebbleStateMachine_ReplaceAfterStaged
 // RecordDeleteIsGroupingIndependent), proposed once every member applies
-// it (featuregate.IndexKeyOrder).
+// it (featuregate.IndexKeyOrder), and the only form a rescope is proposed
+// in (service.IndexService.CreateIndex): the unflagged one is replayed, not
+// proposed.
 func TestIndexCreateReplay_UnflaggedRescopeAfterDeleteFollowsMergeBase(t *testing.T) {
 	create := keyOrderCreate(10, "n", protocol.IndexCreateOptions{Catalog: true})
 	del := sm.Entry{Index: 11, Cmd: mustEncode(kv.EncodeDelete([]byte("doc/1")))}
@@ -240,18 +243,46 @@ func TestIndexCreateReplay_UnflaggedRescopeAfterDeleteFollowsMergeBase(t *testin
 		"apart":    {keyOrderPuts(t, 1), {create}, {del}, {rescope}},
 		"together": {keyOrderPuts(t, 1), {create}, {del, rescope}},
 	}
-	mergeBase := map[string]string{}
+	// The command results are compared within a grouping only: the last
+	// Update of "together" carries two results and that of "apart" one.
+	// Across groupings the index answers are compared directly.
+	answers := map[string]map[string]map[string][]string{}
+	a1 := map[string]bool{}
 	for g, steps := range groupings {
-		want := replay(t, open(true), steps)
-		got := replay(t, open(false), steps)
+		mb, cur := open(true), open(false)
+		want := replay(t, mb, steps)
+		got := replay(t, cur, steps)
 		if got[len(got)-1] != want[len(want)-1] {
 			t.Fatalf("%s: current handler leaves\n%s\nmerge base leaves\n%s", g, got[len(got)-1], want[len(want)-1])
 		}
-		mergeBase[g] = want[len(want)-1]
+		mbAnswers, curAnswers := storeAnswers(t, mb), storeAnswers(t, cur)
+		if !reflect.DeepEqual(curAnswers, mbAnswers) {
+			t.Fatalf("%s: current handler answers %v; merge base answers %v", g, curAnswers, mbAnswers)
+		}
+		answers[g] = mbAnswers
+		holds := map[string]bool{}
+		for name, st := range map[string]*PebbleStateMachine{"merge base": mb, "current": cur} {
+			got, err := st.Lookup(context.Background(), index.IndexQueryRequest{IndexName: "by_n", Value: []byte("a1")})
+			if err != nil {
+				t.Fatalf("%s: %s a1 lookup: %v", g, name, err)
+			}
+			holds[name] = slices.ContainsFunc(got.([][]byte), func(k []byte) bool { return string(k) == "doc/1" })
+		}
+		if holds["current"] != holds["merge base"] {
+			t.Fatalf("%s: a1 lookup holds doc/1 = %v on the current handler, %v on the merge base", g, holds["current"], holds["merge base"])
+		}
+		a1[g] = holds["merge base"]
 	}
-	if mergeBase["apart"] == mergeBase["together"] {
+	// The merge base indexes the deleted doc/1 under a1 when the delete and
+	// the rescope share an Update, and not when they apply apart.
+	for g, want := range map[string]bool{"apart": false, "together": true} {
+		if a1[g] != want {
+			t.Errorf("%s: a1 lookup holds doc/1 = %v; want %v", g, a1[g], want)
+		}
+	}
+	if reflect.DeepEqual(answers["apart"], answers["together"]) {
 		// Should the merge base ever agree under both groupings, the
 		// current handler can be made grouping-independent here too.
-		t.Errorf("the merge base leaves the same state under both groupings, so the unflagged rescope need no longer depend on the grouping:\n%s", mergeBase["apart"])
+		t.Errorf("the merge base answers the same under both groupings, so the unflagged rescope need no longer depend on the grouping: %v", answers["apart"])
 	}
 }
