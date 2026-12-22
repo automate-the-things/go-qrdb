@@ -14,18 +14,15 @@
 
 package buildgates
 
-// release.yml validates a release tag AFTER the project agent has already
-// pushed it with `make release-alpha` (owner ruling 2026-10-06: "all our
-// projects should follow the same standards" as go-quicraft, go-xkms and
-// go-quicbaas). There is no release bot and no workflow that creates a tag
-// anymore -- this gate keeps it that way, because every property below is
-// one edit away from silently not holding: a `push: tags` trigger widened
-// "for convenience" so it also fires on a lockstep module's own tag, a
-// hand-written `git push --tags`, a RELEASE_BOT secret creeping back in.
+// release.yml publishes on main pushes (ruling 2123) and validates module
+// release tags after the project agent pushes them with make release-alpha.
+// Main releases use a commit-specific tag outside the module namespaces.
+// There is no release bot and no workflow writes module tags by hand.
 
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -46,6 +43,7 @@ type releaseStep struct {
 
 // releaseJob is the part of a job this gate rules on.
 type releaseJob struct {
+	Env         map[string]string `yaml:"env"`
 	Needs       []string          `yaml:"needs"`
 	Permissions map[string]string `yaml:"permissions"`
 	Steps       []releaseStep     `yaml:"steps"`
@@ -97,9 +95,7 @@ var releaseGateCommands = map[string][]string{
 	"coverage-merge": {"make coverage-merge"},
 }
 
-// releaseWorkflowDefects returns every way src fails to be the validation-only
-// path the 2026-10-06 ruling describes. An empty result is what the workflow
-// is supposed to be.
+// releaseWorkflowDefects returns violations of the release workflow contract.
 func releaseWorkflowDefects(src []byte) []string {
 	var wf releaseWorkflow
 	if err := yaml.Unmarshal(src, &wf); err != nil {
@@ -112,18 +108,21 @@ func releaseWorkflowDefects(src []byte) []string {
 	}
 
 	if len(wf.On) != 1 {
-		defects = append(defects, "the only trigger must be the tag push; an extra trigger key fires a release run nobody asked for")
+		defects = append(defects, "the only trigger must be push; an extra trigger key fires a release run nobody asked for")
 	}
 	if pushNode, ok := wf.On["push"]; !ok {
-		defects = append(defects, "the trigger must be push: tags: [\"v*\"]")
+		defects = append(defects, "the trigger must be push to main or tags matching v*")
 	} else {
 		var push struct {
-			Tags []string `yaml:"tags"`
+			Tags     []string `yaml:"tags"`
+			Branches []string `yaml:"branches"`
 		}
 		if err := pushNode.Decode(&push); err != nil {
 			defects = append(defects, "on.push is not parseable: "+err.Error())
 		} else if len(push.Tags) != 1 || push.Tags[0] != "v*" {
 			defects = append(defects, fmt.Sprintf("on.push.tags must be exactly [\"v*\"], got %v; a wider pattern also fires on a lockstep module's own tag", push.Tags))
+		} else if len(push.Branches) != 1 || push.Branches[0] != "main" {
+			defects = append(defects, fmt.Sprintf("on.push.branches must be exactly [main], got %v", push.Branches))
 		}
 	}
 
@@ -147,7 +146,7 @@ func releaseWorkflowDefects(src []byte) []string {
 		defects = append(defects, "no `validate` job")
 	} else {
 		all := concatRuns(validate.Steps)
-		if !strings.Contains(all, "check-version-reconciled.sh") {
+		if !strings.Contains(all, `check-version-reconciled.sh . "${GITHUB_REF_NAME}"`) {
 			defects = append(defects, "validate must check VERSION and CHANGELOG.md against the tag with check-version-reconciled.sh")
 		}
 		if !strings.Contains(all, "check-tag-lockstep.sh") {
@@ -175,6 +174,16 @@ func releaseWorkflowDefects(src []byte) []string {
 			if !strings.Contains(all, want) {
 				defects = append(defects, job+" must run `"+want+"`, the matching ci.yml command")
 			}
+		}
+	}
+
+	for _, name := range []string{"image", "publish"} {
+		job := wf.Jobs[name]
+		if job.Env["IMAGE"] != "ghcr.io/${{ github.repository_owner }}/go-qrdb" {
+			defects = append(defects, name+" must use the repository owner's GHCR image namespace")
+		}
+		if job.Env["RELEASE_VERSION"] != "${{ needs.validate.outputs.version }}" || job.Env["RELEASE_TAG"] != "${{ needs.validate.outputs.tag }}" {
+			defects = append(defects, name+" must use the validated release version and tag")
 		}
 	}
 
@@ -290,6 +299,65 @@ func TestTheReleaseWorkflowIsTheRulingsReleasePath(t *testing.T) {
 	}
 }
 
+// TestReleaseIdentity runs the version selection step with the push inputs
+// supplied by Actions. Main releases use a tag outside the module namespaces,
+// anchored to the exact commit, even when VERSION has not changed.
+func TestReleaseIdentity(t *testing.T) {
+	var run string
+	for _, step := range parseReleaseWorkflow(t).Jobs["validate"].Steps {
+		if step.Name == "Resolve the release version" {
+			run = step.Run
+			break
+		}
+	}
+	if run == "" {
+		t.Fatal("validate has no release version selection step")
+	}
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name, ref, version, want string
+	}{
+		{"main", "refs/heads/main", "0.59.1-alpha", "version=0.59.1-alpha\ntag=main-" + sha + "-0.59.1-alpha\n"},
+		{"tag", "refs/tags/v0.59.2-alpha", "0.59.1-alpha", "version=0.59.2-alpha\ntag=v0.59.2-alpha\n"},
+		{"stable main", "refs/heads/main", "0.59.1", ""},
+		{"release candidate", "refs/tags/v0.59.2-rc.1", "0.59.1-alpha", ""},
+		{"other branch", "refs/heads/staging", "0.59.1-alpha", ""},
+		{"empty version", "refs/heads/main", "", ""},
+		{"multiline version", "refs/heads/main", "0.59.1-alpha\ninvalid", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte(tc.version+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(dir, "output")
+			cmd := exec.Command("bash", "-c", run)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GITHUB_REF="+tc.ref, "GITHUB_SHA="+sha, "GITHUB_OUTPUT="+output)
+			log, err := cmd.CombinedOutput()
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("accepted invalid release: %s", log)
+				}
+				if _, err := os.Stat(output); !os.IsNotExist(err) {
+					t.Fatalf("invalid release produced outputs: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve release identity: %v: %s", err, log)
+			}
+			got, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("outputs = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestTheReleaseGateSeesEachWayTheWorkflowCanDrift is the negative control: a
 // gate that cannot go red proves nothing, so each mutation of the real file
 // must produce the defect it names.
@@ -297,9 +365,24 @@ func TestTheReleaseGateSeesEachWayTheWorkflowCanDrift(t *testing.T) {
 	real := string(readReleaseWorkflow(t))
 	for name, tc := range map[string]struct{ from, to, want string }{
 		"a second trigger": {
-			"on:\n  push:\n    tags: [\"v*\"]\n",
-			"on:\n  push:\n    tags: [\"v*\"]\n  workflow_dispatch:\n",
+			"on:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n",
+			"on:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  workflow_dispatch:\n",
 			"trigger",
+		},
+		"a missing main trigger": {
+			"    branches: [main]\n",
+			"",
+			"branches",
+		},
+		"a widened branch trigger": {
+			"branches: [main]",
+			"branches: [main, staging]",
+			"branches",
+		},
+		"a hardcoded image namespace": {
+			"IMAGE: ghcr.io/${{ github.repository_owner }}/go-qrdb",
+			"IMAGE: ghcr.io/jeremyhahn/go-qrdb",
+			"GHCR image namespace",
 		},
 		"a widened tag pattern": {
 			"tags: [\"v*\"]",
@@ -440,8 +523,8 @@ func tagWriteViolations(t *testing.T, root string) (violations []string, seen in
 	return violations, seen
 }
 
-// TestNoWorkflowCreatesTags: release-alpha, run by hand, is the only tag
-// writer. No workflow -- release.yml included -- may create one or call it.
+// TestNoWorkflowCreatesTags: module tags are written only by release-alpha.
+// Workflows must not write Git tags by hand or invoke that recipe.
 func TestNoWorkflowCreatesTags(t *testing.T) {
 	violations, seen := tagWriteViolations(t, repoRoot(t))
 	for _, v := range violations {

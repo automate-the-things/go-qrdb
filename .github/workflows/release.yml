@@ -1,10 +1,11 @@
-# Release: validates a release tag after it is published, then publishes the
-# GitHub release (a pre-release for an -alpha tag), its assets and the image.
+# Release: publishes an alpha pre-release, its assets and the image for every
+# main push (ruling 2123) and every validated root release tag.
 
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
 
 # No concurrency block.
@@ -21,7 +22,10 @@ env:
 
 jobs:
   validate:
-    name: Validate the tag, VERSION and CHANGELOG
+    name: Validate the release version, VERSION and CHANGELOG
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+      tag: ${{ steps.identity.outputs.tag }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,17 +34,34 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: The tag is a well-formed release version
+      - name: Resolve the release version
+        id: identity
         run: |
           set -eu
-          TAG="${GITHUB_REF_NAME}"
-          printf '%s' "${TAG}" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-alpha)?$' || {
-            echo "::error::${TAG} does not name a vX.Y.Z or vX.Y.Z-alpha release"
+          case "${GITHUB_REF}" in
+            refs/heads/main)
+              VER=$(<VERSION)
+              # Commit-specific alpha releases live outside the Go module
+              # tag namespaces; VERSION still names the binaries and SDK.
+              TAG="main-${GITHUB_SHA}-${VER}"
+              ;;
+            refs/tags/v*)
+              TAG="${GITHUB_REF#refs/tags/}"
+              VER="${TAG#v}"
+              ;;
+            *)
+              echo "::error::Unexpected release ref ${GITHUB_REF}"
+              exit 1
+              ;;
+          esac
+          [[ "${VER}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha$ ]] || {
+            echo "::error::${VER} does not name an X.Y.Z-alpha release"
             exit 1
           }
+          printf 'version=%s\ntag=%s\n' "${VER}" "${TAG}" >> "${GITHUB_OUTPUT}"
 
       # A release is cut from main (handbook gui-projects.md §5).
-      - name: The tag's commit is on main
+      - name: The release commit is on main
         run: |
           set -eu
           git merge-base --is-ancestor "${GITHUB_SHA}" origin/main || {
@@ -51,7 +72,12 @@ jobs:
       # VERSION and CHANGELOG.md must name the tag's version; an -alpha tag may
       # be above them (release-versioning.md §1a).
       - name: VERSION and CHANGELOG.md agree with the tag
+        if: github.ref_type == 'tag'
         run: ./scripts/check-version-reconciled.sh . "${GITHUB_REF_NAME}"
+
+      - name: VERSION and CHANGELOG.md agree on main
+        if: github.ref_type == 'branch'
+        run: ./scripts/check-version-reconciled.sh .
 
       # Retries the fetch, since a newly pushed tag can take a moment to become visible.
       - name: Fetch and audit the lockstep tags
@@ -74,7 +100,7 @@ jobs:
           done
 
   gate:
-    name: Build and lint the tagged tree
+    name: Build and lint the release tree
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -190,7 +216,7 @@ jobs:
       - name: Coverage gate
         run: make coverage-merge
 
-  # The container image, from the repository Dockerfile, at the tag's version.
+  # The container image, from the repository Dockerfile, at the resolved version.
   # This job alone may write packages.
   image:
     name: Build and push the container image
@@ -206,21 +232,23 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ghcr.io/automate-the-things/go-qrdb
+      IMAGE: ghcr.io/${{ github.repository_owner }}/go-qrdb
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
-      # The same build as ci.yml's cluster-proof job, at the tag's version.
+      # The same build as ci.yml's cluster-proof job, at the resolved version.
       - name: Build the release image
         run: |
           set -eu
-          make docker-build-release BUILD_VERSION="${GITHUB_REF_NAME#v}"
+          make docker-build-release BUILD_VERSION="${RELEASE_VERSION}"
 
       # #2061: no cache address in the image's history or config.
       - name: Check the release image's history and config
-        run: scripts/ci-image-history.sh "qrdbd:${GITHUB_REF_NAME#v}"
+        run: scripts/ci-image-history.sh "qrdbd:${RELEASE_VERSION}"
 
       # The login lives in a config this step creates and deletes.
       - name: Push the image to ghcr.io
@@ -228,16 +256,16 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          VER="${GITHUB_REF_NAME#v}"
+          IMAGE="${IMAGE,,}"
           DOCKER_CONFIG=$(mktemp -d "${RUNNER_TEMP}/docker-config.XXXXXX")
           export DOCKER_CONFIG
           trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-          docker tag "qrdbd:${VER}" "${IMAGE}:${VER}"
-          docker push "${IMAGE}:${VER}"
+          docker tag "qrdbd:${RELEASE_VERSION}" "${IMAGE}:${RELEASE_TAG#v}"
+          docker push "${IMAGE}:${RELEASE_TAG#v}"
           docker logout ghcr.io
 
-  # The GitHub release: a pre-release for an -alpha tag, published with no
+  # The GitHub alpha pre-release, published with no
   # manual step (owner ruling 2015). Its assets are exactly the ones
   # `make release-assets-check` names (handbook gui-projects.md §4).
   publish:
@@ -248,7 +276,9 @@ jobs:
     permissions:
       contents: write
     env:
-      IMAGE: ghcr.io/automate-the-things/go-qrdb
+      IMAGE: ghcr.io/${{ github.repository_owner }}/go-qrdb
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
     steps:
       # No persisted credentials: this job's token can write releases. The
       # whole history, for the notes since the previous release tag.
@@ -269,7 +299,7 @@ jobs:
       # The binaries and SHA256SUMS, the server tarballs, the SDK tarball and
       # a .sha256 beside each, then the check that dist/ holds exactly those.
       - name: Build the release assets
-        run: make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"
+        run: make release-assets BUILD_VERSION="${RELEASE_VERSION}"
 
       # This version's CHANGELOG section when the release cut wrote one;
       # otherwise (an -alpha cut from main, release-versioning.md §5) the
@@ -277,14 +307,18 @@ jobs:
       - name: Write the release notes
         run: |
           set -eu
-          VER="${GITHUB_REF_NAME#v}"
+          VER="${RELEASE_VERSION}"
           NOTES="${RUNNER_TEMP}/release-notes.md"
-          awk -v ver="${VER}" '
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            awk -v ver="${VER}" '
             $0 ~ "^## \\[" ver "\\]" { found=1; next }
             found && /^## \[/ { exit }
             found { print }
-          ' CHANGELOG.md > "${NOTES}"
-          if [ ! -s "${NOTES}" ]; then
+            ' CHANGELOG.md > "${NOTES}"
+          else
+            printf 'Alpha build from main commit %s.\n\n' "${GITHUB_SHA}" > "${NOTES}"
+          fi
+          if [ "${GITHUB_REF_TYPE}" = branch ] || [ ! -s "${NOTES}" ]; then
             PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${GITHUB_SHA}^" 2>/dev/null || true)
             {
               if [ -n "${PREV}" ]; then
@@ -296,7 +330,7 @@ jobs:
                 echo
                 git log --no-merges --format='- %s' "${GITHUB_SHA}"
               fi
-            } > "${NOTES}"
+            } >> "${NOTES}"
           fi
           SDK="dist/go-qrdb-sdk-${VER}.tgz"
           {
@@ -304,7 +338,7 @@ jobs:
             echo "## Assets"
             echo
             echo "- Server for a GUI's e2e tests: \`go-qrdb-server-${VER}-linux-amd64.tar.gz\`, \`go-qrdb-server-${VER}-linux-arm64.tar.gz\`"
-            echo "- Container image: \`${IMAGE}:${VER}\`"
+            echo "- Container image: \`${IMAGE,,}:${RELEASE_TAG#v}\`"
             echo "- TypeScript SDK: \`go-qrdb-sdk-${VER}.tgz\`, npm integrity \`$(./scripts/release-assets.sh integrity "${SDK}")\`"
             echo "- Every asset has a \`.sha256\` beside it; SHA256SUMS lists the qrdbd and qrdb binaries."
           } >> "${NOTES}"
@@ -316,11 +350,12 @@ jobs:
         run: |
           set -eu
           jq -n \
-            --arg tag "${GITHUB_REF_NAME}" \
-            --arg name "${GITHUB_REF_NAME}" \
+            --arg tag "${RELEASE_TAG}" \
+            --arg name "${RELEASE_TAG}" \
+            --arg target "${GITHUB_SHA}" \
             --rawfile body "${RUNNER_TEMP}/release-notes.md" \
-            --argjson prerelease "$(./scripts/release-assets.sh prerelease "${GITHUB_REF_NAME}")" \
-            '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: $prerelease}' \
+            --argjson prerelease "$(./scripts/release-assets.sh prerelease "v${RELEASE_VERSION}")" \
+            '{tag_name: $tag, name: $name, target_commitish: $target, body: $body, draft: false, prerelease: $prerelease}' \
             > "${RUNNER_TEMP}/release-payload.json"
           curl -fsS -X POST \
             -H "Authorization: Bearer ${FORGE_TOKEN}" \
