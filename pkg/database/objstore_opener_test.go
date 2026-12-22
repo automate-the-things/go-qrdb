@@ -17,10 +17,10 @@ import (
 // fakeObjstoreOpener is an ObjstoreOpener over in-memory stores that records
 // every call, in order, in events.
 type fakeObjstoreOpener struct {
-	mu         sync.Mutex
-	events     []string
-	opened     []ObjstoreStore
-	destroyed  []ObjstoreStore
+	mu        sync.Mutex
+	events    []string
+	opened    []ObjstoreStore
+	destroyed []ObjstoreStore
 	// rooted reports, per Destroy, whether it was given an open Root.
 	rooted     []bool
 	openErr    error
@@ -394,7 +394,6 @@ func TestManager_Drop_Objstore_RefusesAReplacedRootBeforeDestroy(t *testing.T) {
 		})
 	}
 }
-
 
 // TestManager_Drop_Objstore_LegacyReplacedRootRefused pins round 7 finding
 // 1 of go-qrdb#923: an object-storage database no ownership record proves

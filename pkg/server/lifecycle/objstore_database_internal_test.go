@@ -591,7 +591,6 @@ func TestDatabaseObjstore_DestroyTwice(t *testing.T) {
 	}
 }
 
-
 // TestDatabaseObjstore_DestroyKeepsADirectorySwappedInDuringDelete pins
 // round 7 finding 2 of go-qrdb#923: Destroy removes the local state of the
 // directory it read the instance marker from, through the directory it

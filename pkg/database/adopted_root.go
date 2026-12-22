@@ -401,7 +401,6 @@ func checkStoreRoot(dbDir, root string) error {
 	return requireOwnStoreRoot(root, rec)
 }
 
-
 // openOwnStoreRoot opens root, the data directory of a database a drop
 // destroys through its ObjstoreOpener, and returns it only on positive
 // evidence that the open directory is the database's own (invariants D1
@@ -505,7 +504,6 @@ func openedMarkerToken(root string, dir *os.Root) (string, error) {
 	}
 	return string(data), nil
 }
-
 
 // openedEntries counts the entries of dir, an open directory.
 func openedEntries(dir *os.Root) (int, error) {
