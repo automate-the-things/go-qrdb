@@ -18,6 +18,7 @@ package dektest
 import (
 	"bytes"
 	"context"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,9 +42,23 @@ const handlePrefix = "device-handle:"
 type Device struct {
 	mu      sync.Mutex
 	tenants map[string]*tenantRing
+	named   map[namedID]*namedRing
 	sealed  map[string]sealedEntry
 	next    uint64
 	ops     []string
+}
+
+// namedID names one named key of one tenant.
+type namedID struct {
+	tenant string
+	name   string
+}
+
+// namedRing is a named key: its versions and its one-way states.
+type namedRing struct {
+	ring      *tenantRing
+	disabled  *time.Time
+	destroyed *time.Time
 }
 
 type tenantRing struct {
@@ -55,17 +70,21 @@ type tenantRing struct {
 
 type sealedEntry struct {
 	tenant    string
+	keyName   string
 	version   uint64
 	aad       []byte
 	plaintext []byte
 }
 
-// Compile-time check that the fake satisfies the seam.
-var _ dek.Provider = (*Device)(nil)
+// Compile-time checks that the fake satisfies the seam.
+var (
+	_ dek.Provider      = (*Device)(nil)
+	_ dek.NamedProvider = (*Device)(nil)
+)
 
 // New returns an empty Device.
 func New() *Device {
-	return &Device{tenants: map[string]*tenantRing{}, sealed: map[string]sealedEntry{}}
+	return &Device{tenants: map[string]*tenantRing{}, named: map[namedID]*namedRing{}, sealed: map[string]sealedEntry{}}
 }
 
 // Ops returns the operations the device served, in order, as "<op>:<tenant>".
@@ -81,10 +100,16 @@ func (d *Device) Ops() []string {
 func (d *Device) ring(tenantID string) *tenantRing {
 	r, ok := d.tenants[tenantID]
 	if !ok {
-		r = &tenantRing{created: map[uint64]time.Time{}, retired: map[uint64]time.Time{}}
+		r = d.newRing()
 		d.tenants[tenantID] = r
-		d.addVersion(r)
 	}
+	return r
+}
+
+// newRing returns a keyring at version 1.
+func (d *Device) newRing() *tenantRing {
+	r := &tenantRing{created: map[uint64]time.Time{}, retired: map[uint64]time.Time{}}
+	d.addVersion(r)
 	return r
 }
 
@@ -100,19 +125,25 @@ func (d *Device) status(tenantID string) *dek.Status {
 	if !ok {
 		return st
 	}
+	ringStatus(st, r, false)
+	return st
+}
+
+// ringStatus fills st's versions from r. A destroyed key's versions carry no
+// provider ID or key reference, as a retired version's do not.
+func ringStatus(st *dek.Status, r *tenantRing, destroyed bool) {
 	st.Current = r.current
 	for _, v := range r.versions {
 		info := dek.VersionInfo{Version: v, CreatedAt: r.created[v]}
 		if at, gone := r.retired[v]; gone {
 			at := at
 			info.RetiredAt = &at
-		} else {
+		} else if !destroyed {
 			info.ProviderID = "device"
-			info.KeyRef = tenantID
+			info.KeyRef = st.TenantID
 		}
 		st.Versions = append(st.Versions, info)
 	}
-	return st
 }
 
 // Status implements dek.Provider.
@@ -151,7 +182,7 @@ func (d *Device) Retire(_ context.Context, tenantID string, version uint64) (*de
 	if _, gone := r.retired[version]; !gone {
 		r.retired[version] = time.Now()
 		for h, e := range d.sealed {
-			if e.tenant == tenantID && e.version == version {
+			if e.tenant == tenantID && e.keyName == "" && e.version == version {
 				delete(d.sealed, h)
 			}
 		}
@@ -171,10 +202,17 @@ func (d *Device) Encrypt(_ context.Context, tenantID string, plaintext, aad []by
 // seal stores plaintext on the device and returns its handle. The caller holds
 // d.mu.
 func (d *Device) seal(tenantID string, version uint64, plaintext, aad []byte) []byte {
+	return d.sealAs(tenantID, "", version, plaintext, aad)
+}
+
+// sealAs is seal under keyName (empty for the default keyring). The caller
+// holds d.mu.
+func (d *Device) sealAs(tenantID, keyName string, version uint64, plaintext, aad []byte) []byte {
 	d.next++
 	handle := handlePrefix + strconv.FormatUint(d.next, 10)
 	d.sealed[handle] = sealedEntry{
 		tenant:    tenantID,
+		keyName:   keyName,
 		version:   version,
 		aad:       append([]byte(nil), aad...),
 		plaintext: append([]byte(nil), plaintext...),
@@ -182,8 +220,9 @@ func (d *Device) seal(tenantID string, version uint64, plaintext, aad []byte) []
 	return []byte(handle)
 }
 
-// open resolves a handle for tenantID and aad. The caller holds d.mu.
-func (d *Device) open(tenantID string, ciphertext, aad []byte) (sealedEntry, error) {
+// open resolves a handle for tenantID, keyName (empty for the default
+// keyring) and aad. The caller holds d.mu.
+func (d *Device) open(tenantID, keyName string, ciphertext, aad []byte) (sealedEntry, error) {
 	handle := string(ciphertext)
 	if !strings.HasPrefix(handle, handlePrefix) {
 		return sealedEntry{}, &dek.MalformedCiphertextError{Reason: "not a device ciphertext"}
@@ -192,7 +231,7 @@ func (d *Device) open(tenantID string, ciphertext, aad []byte) (sealedEntry, err
 	if !ok {
 		return sealedEntry{}, &dek.AuthenticationFailedError{TenantID: tenantID}
 	}
-	if e.tenant != tenantID || !bytes.Equal(e.aad, aad) {
+	if e.tenant != tenantID || e.keyName != keyName || !bytes.Equal(e.aad, aad) {
 		return sealedEntry{}, &dek.AuthenticationFailedError{TenantID: tenantID, Version: e.version}
 	}
 	return e, nil
@@ -203,7 +242,7 @@ func (d *Device) Decrypt(_ context.Context, tenantID string, ciphertext, aad []b
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "decrypt:"+tenantID)
-	e, err := d.open(tenantID, ciphertext, aad)
+	e, err := d.open(tenantID, "", ciphertext, aad)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +254,7 @@ func (d *Device) Rewrap(_ context.Context, tenantID string, ciphertext, aad []by
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "rewrap:"+tenantID)
-	e, err := d.open(tenantID, ciphertext, aad)
+	e, err := d.open(tenantID, "", ciphertext, aad)
 	if err != nil {
 		return nil, err
 	}
@@ -223,4 +262,202 @@ func (d *Device) Rewrap(_ context.Context, tenantID string, ciphertext, aad []by
 	// The plaintext moves from one device slot to another and never leaves it.
 	out := d.seal(tenantID, r.current, e.plaintext, aad)
 	return &dek.Rewrapped{Ciphertext: out, FromVersion: e.version, ToVersion: r.current}, nil
+}
+
+// validKeyName is the key-name rule dek.NamedProvider documents: 1 to 128
+// bytes of [A-Za-z0-9._-], starting with a letter or digit.
+func validKeyName(op, keyName string) error {
+	if keyName == "" {
+		return &dek.InvalidInputError{Op: op, Field: "key name"}
+	}
+	ok := len(keyName) <= 128
+	for i := 0; ok && i < len(keyName); i++ {
+		c := keyName[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		ok = alnum || (i > 0 && (c == '.' || c == '_' || c == '-'))
+	}
+	if !ok {
+		return &dek.InvalidInputError{Op: op, Field: "key name", Reason: "is not a valid key name"}
+	}
+	return nil
+}
+
+// namedKey returns the tenant's named key after checking the name, or
+// *dek.UnknownKeyError. The caller holds d.mu.
+func (d *Device) namedKey(op, tenantID, keyName string) (*namedRing, error) {
+	if err := validKeyName(op, keyName); err != nil {
+		return nil, err
+	}
+	n, ok := d.named[namedID{tenantID, keyName}]
+	if !ok {
+		return nil, &dek.UnknownKeyError{TenantID: tenantID, KeyName: keyName}
+	}
+	return n, nil
+}
+
+// usableKey is namedKey that also refuses a destroyed or disabled key. The
+// caller holds d.mu.
+func (d *Device) usableKey(op, tenantID, keyName string) (*namedRing, error) {
+	n, err := d.namedKey(op, tenantID, keyName)
+	if err != nil {
+		return nil, err
+	}
+	if n.destroyed != nil {
+		return nil, &dek.KeyDestroyedError{TenantID: tenantID, KeyName: keyName}
+	}
+	if n.disabled != nil {
+		return nil, &dek.KeyDisabledError{TenantID: tenantID, KeyName: keyName, DisabledAt: *n.disabled}
+	}
+	return n, nil
+}
+
+// copyTime returns a pointer to a copy of *t, or nil: a response never
+// shares a timestamp the device keeps, so a caller that changes one cannot
+// change the device's state.
+func copyTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	return &c
+}
+
+// namedStatus reports n. The caller holds d.mu.
+func namedStatus(tenantID, keyName string, n *namedRing) *dek.Status {
+	st := &dek.Status{TenantID: tenantID, Algorithm: "device", KeyName: keyName, DisabledAt: copyTime(n.disabled), DestroyedAt: copyTime(n.destroyed)}
+	ringStatus(st, n.ring, n.destroyed != nil)
+	return st
+}
+
+// CreateKey implements dek.NamedProvider.
+func (d *Device) CreateKey(_ context.Context, tenantID, keyName string) (*dek.Status, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "create-key:"+tenantID)
+	if err := validKeyName("CreateKey", keyName); err != nil {
+		return nil, err
+	}
+	id := namedID{tenantID, keyName}
+	if _, taken := d.named[id]; taken {
+		return nil, &dek.KeyExistsError{TenantID: tenantID, KeyName: keyName}
+	}
+	n := &namedRing{ring: d.newRing()}
+	d.named[id] = n
+	return namedStatus(tenantID, keyName, n), nil
+}
+
+// KeyStatus implements dek.NamedProvider.
+func (d *Device) KeyStatus(_ context.Context, tenantID, keyName string) (*dek.Status, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "key-status:"+tenantID)
+	n, err := d.namedKey("KeyStatus", tenantID, keyName)
+	if err != nil {
+		return nil, err
+	}
+	return namedStatus(tenantID, keyName, n), nil
+}
+
+// ListKeys implements dek.NamedProvider.
+func (d *Device) ListKeys(_ context.Context, tenantID string) ([]dek.KeyInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "list-keys:"+tenantID)
+	keys := []dek.KeyInfo{}
+	for id, n := range d.named {
+		if id.tenant != tenantID {
+			continue
+		}
+		ki := dek.KeyInfo{
+			TenantID: tenantID, Name: id.name, Algorithm: "device", Current: n.ring.current,
+			CreatedAt: n.ring.created[1], DisabledAt: copyTime(n.disabled), DestroyedAt: copyTime(n.destroyed),
+		}
+		if n.destroyed == nil {
+			ki.ProviderID, ki.KeyRef = "device", tenantID
+		}
+		keys = append(keys, ki)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].Name < keys[j].Name })
+	return keys, nil
+}
+
+// RotateKey implements dek.NamedProvider.
+func (d *Device) RotateKey(_ context.Context, tenantID, keyName string) (*dek.Status, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "rotate-key:"+tenantID)
+	n, err := d.usableKey("RotateKey", tenantID, keyName)
+	if err != nil {
+		return nil, err
+	}
+	d.addVersion(n.ring)
+	return namedStatus(tenantID, keyName, n), nil
+}
+
+// DisableKey implements dek.NamedProvider.
+func (d *Device) DisableKey(_ context.Context, tenantID, keyName string) (*dek.Status, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "disable-key:"+tenantID)
+	n, err := d.namedKey("DisableKey", tenantID, keyName)
+	if err != nil {
+		return nil, err
+	}
+	if n.destroyed != nil {
+		return nil, &dek.KeyDestroyedError{TenantID: tenantID, KeyName: keyName}
+	}
+	if n.disabled == nil {
+		at := time.Now()
+		n.disabled = &at
+	}
+	return namedStatus(tenantID, keyName, n), nil
+}
+
+// DestroyKey implements dek.NamedProvider. The key's sealed entries are
+// dropped, so its ciphertexts never open again.
+func (d *Device) DestroyKey(_ context.Context, tenantID, keyName string) (*dek.Status, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "destroy-key:"+tenantID)
+	n, err := d.namedKey("DestroyKey", tenantID, keyName)
+	if err != nil {
+		return nil, err
+	}
+	if n.destroyed == nil {
+		at := time.Now()
+		n.destroyed = &at
+		for h, e := range d.sealed {
+			if e.tenant == tenantID && e.keyName == keyName {
+				delete(d.sealed, h)
+			}
+		}
+	}
+	return namedStatus(tenantID, keyName, n), nil
+}
+
+// EncryptKey implements dek.NamedProvider.
+func (d *Device) EncryptKey(_ context.Context, tenantID, keyName string, plaintext, aad []byte) (*dek.Sealed, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "encrypt-key:"+tenantID)
+	n, err := d.usableKey("EncryptKey", tenantID, keyName)
+	if err != nil {
+		return nil, err
+	}
+	return &dek.Sealed{Ciphertext: d.sealAs(tenantID, keyName, n.ring.current, plaintext, aad), Version: n.ring.current}, nil
+}
+
+// DecryptKey implements dek.NamedProvider.
+func (d *Device) DecryptKey(_ context.Context, tenantID, keyName string, ciphertext, aad []byte) (*dek.Opened, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "decrypt-key:"+tenantID)
+	if _, err := d.usableKey("DecryptKey", tenantID, keyName); err != nil {
+		return nil, err
+	}
+	e, err := d.open(tenantID, keyName, ciphertext, aad)
+	if err != nil {
+		return nil, err
+	}
+	return &dek.Opened{Plaintext: append([]byte(nil), e.plaintext...), Version: e.version}, nil
 }
