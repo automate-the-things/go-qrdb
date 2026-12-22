@@ -483,10 +483,9 @@ func checkStoreRoot(dbDir, root string) error {
 // path by then -- holds the recorded token or, its marker gone, is the
 // directory the create made (its recorded device and inode). A root no
 // record proves (a database a create of an earlier version made) is
-// accepted only while it is empty or lies inside dbDir, the database's own
-// directory, as removeUnprovenRoot accepts it, and is otherwise refused
-// (*StoreRootUnprovenError): its marker could name another store's
-// objects. The returned directory is the one checked, so a directory
+// accepted only while it is empty, and is otherwise refused
+// (*StoreRootUnprovenError) wherever it lies, inside dbDir too: its marker
+// could name another store's objects. The returned directory is the one checked, so a directory
 // renamed into root's place afterwards is never acted on. A root that is
 // gone returns nil: nothing of it is left to destroy. The caller closes
 // the directory.
@@ -508,7 +507,7 @@ func openOwnStoreRoot(dbDir, root string) (*os.Root, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open store root %q: %w", root, err)
 	}
-	if err := ownOpenedRoot(dbDir, root, rec, recorded, dir); err != nil {
+	if err := ownOpenedRoot(root, rec, recorded, dir); err != nil {
 		_ = dir.Close()
 		return nil, err
 	}
@@ -516,7 +515,7 @@ func openOwnStoreRoot(dbDir, root string) (*os.Root, error) {
 }
 
 // ownOpenedRoot is openOwnStoreRoot's check of dir, root opened.
-func ownOpenedRoot(dbDir, root string, rec storeRootRecord, recorded bool, dir *os.Root) error {
+func ownOpenedRoot(root string, rec storeRootRecord, recorded bool, dir *os.Root) error {
 	opened, err := dir.Stat(".")
 	if err != nil {
 		return fmt.Errorf("check store root %q: %w", root, err)
@@ -531,15 +530,16 @@ func ownOpenedRoot(dbDir, root string, rec storeRootRecord, recorded bool, dir *
 		return &StoreRootSwappedError{Root: root, Mode: atPath.Mode(), Replaced: true}
 	}
 	if !recorded || !rec.Made {
+		// No record of the create's Mkdir: nothing proves the directory
+		// the database's, wherever it lies. A directory at the database's
+		// default path may be another store's, put there since; its marker
+		// would name that store's objects. Only an empty one, which holds
+		// no marker and no state, is acted on (invariants D1 and D4).
 		entries, err := openedEntries(dir)
 		if err != nil {
 			return fmt.Errorf("list store root %q: %w", root, err)
 		}
 		if entries == 0 {
-			return nil
-		}
-		if rel, rerr := filepath.Rel(filepath.Clean(dbDir), root); rerr == nil && rel != "." && rel != ".." &&
-			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return nil
 		}
 		return &StoreRootUnprovenError{Root: root, Entries: entries}
