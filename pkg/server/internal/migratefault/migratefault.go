@@ -14,7 +14,8 @@
 // limitations under the License.
 
 // Package migratefault lets the tests of pkg/server's packages fail a
-// tenant encryption migration's store swap, so a test that runs the
+// tenant encryption migration's store swap, or the journal read that
+// releases a failed migration's home hold, so a test that runs the
 // migration over a real standalone home (pkg/server/lifecycle) can drive the
 // failure past the journal's commit and the recovery that follows it. It is
 // internal to pkg/server: no caller outside the module can set it, and with
@@ -41,6 +42,30 @@ func SetSwapStoreDir(fn func(dir string) error) (restore func()) {
 // is set.
 func SwapStoreDir() func(dir string) error {
 	if fn := swap.Load(); fn != nil {
+		return *fn
+	}
+	return nil
+}
+
+var journalRead atomic.Pointer[func(tenantID string) error]
+
+// SetJournalReadFault makes the check that releases a failed migration's
+// retained home hold call fn before each read of a tenant's migration
+// journal, until the returned restore runs: a non-nil error from fn fails
+// that read, and nil lets it run as built. A nil fn restores the real read.
+func SetJournalReadFault(fn func(tenantID string) error) (restore func()) {
+	if fn == nil {
+		prev := journalRead.Swap(nil)
+		return func() { journalRead.Store(prev) }
+	}
+	prev := journalRead.Swap(&fn)
+	return func() { journalRead.Store(prev) }
+}
+
+// JournalReadFault returns the fault SetJournalReadFault installed, or nil
+// when none is set.
+func JournalReadFault() func(tenantID string) error {
+	if fn := journalRead.Load(); fn != nil {
 		return *fn
 	}
 	return nil

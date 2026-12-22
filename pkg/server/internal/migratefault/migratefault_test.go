@@ -87,3 +87,41 @@ func TestSetSwapStoreDir_NilClearsAndRestores(t *testing.T) {
 		t.Fatalf("reinstated swap returned %v, want %v", err, errSet)
 	}
 }
+
+// TestSetJournalReadFault_InstallsClearsAndRestores: with nothing set no
+// fault is reported; an installed fn is the one JournalReadFault returns; a
+// nil fn clears it; and each restore puts back what was set before.
+func TestSetJournalReadFault_InstallsClearsAndRestores(t *testing.T) {
+	if JournalReadFault() != nil {
+		t.Fatal("JournalReadFault returned a fault with nothing set")
+	}
+	errRead := errors.New("read")
+	restoreSet := SetJournalReadFault(func(id string) error {
+		if id != "t1" {
+			t.Errorf("tenantID = %q, want t1", id)
+		}
+		return errRead
+	})
+	defer restoreSet()
+	fn := JournalReadFault()
+	if fn == nil {
+		t.Fatal("JournalReadFault returned nil after SetJournalReadFault")
+	}
+	if err := fn("t1"); !errors.Is(err, errRead) {
+		t.Fatalf("installed fault returned %v, want %v", err, errRead)
+	}
+
+	restoreNil := SetJournalReadFault(nil)
+	if JournalReadFault() != nil {
+		t.Fatal("SetJournalReadFault(nil) left a fault in place")
+	}
+	restoreNil()
+	if fn := JournalReadFault(); fn == nil || !errors.Is(fn("t1"), errRead) {
+		t.Fatal("the nil setter's restore did not reinstate the previous fault")
+	}
+
+	restoreSet()
+	if JournalReadFault() != nil {
+		t.Fatal("after the last restore JournalReadFault still returns a fault")
+	}
+}
