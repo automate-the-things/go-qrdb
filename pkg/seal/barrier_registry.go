@@ -1410,17 +1410,23 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyPath string, strategies []SealingStrategy) ([]SealingStrategy, error) {
 	blob, err := backend.Get(ctx, rootKeyPath)
 	switch {
-	case errors.Is(err, ErrSecretNotFound), err == nil && len(blob) == 0:
-		// No root key yet: an uninitialized tenant has nothing to add.
+	case errors.Is(err, ErrSecretNotFound), err == nil && blob == nil:
+		// No root key yet: an uninitialized tenant has nothing to add. A
+		// missing key reads as ErrSecretNotFound from a memory backend and
+		// as a nil value from a Pebble one (persistedRootKeyBlob); a
+		// stored zero-length value is a present record, and malformed.
 		return strategies, nil
 	case err != nil:
 		return nil, fmt.Errorf("seal: read root key %q for its persisted strategy: %w", rootKeyPath, err)
 	}
-	var sealed struct {
-		Strategy StrategyID `json:"strategy"`
-	}
+	// Decoded as the envelope unseal decodes, so a record unseal would
+	// refuse is refused here too, and the barrier is not published over it.
+	var sealed SealedRootKey
 	if uerr := json.Unmarshal(blob, &sealed); uerr != nil {
-		return nil, fmt.Errorf("seal: decode root key %q for its persisted strategy: %w", rootKeyPath, uerr)
+		return nil, fmt.Errorf("seal: decode root key %q for its persisted strategy: %w: %w", rootKeyPath, ErrCorruptRootKey, uerr)
+	}
+	if sealed.Strategy == "" {
+		return nil, fmt.Errorf("seal: root key %q names no strategy: %w", rootKeyPath, ErrCorruptRootKey)
 	}
 	for _, st := range strategies {
 		if st != nil && st.ID() == sealed.Strategy {
