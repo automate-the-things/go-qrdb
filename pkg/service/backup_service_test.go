@@ -5552,6 +5552,10 @@ func TestTenantTransferStore_ProvisioningCleanupNeedsTheLeaseInventory(t *testin
 	views := newFakeDatabaseViews()
 	store := NewTenantTransferStore(newTransferManager(t), tenants)
 	store.SetDatabaseViews(views)
+	// The restore records its import incarnation before its first grant.
+	if err := store.markImportIncarnation(tenant.WithTenantID(ctx, "acme"), "acme", tenant.DefaultDatabase); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := (fakeLeases{views: views}).Grant(ctx, 30); err != nil {
 		t.Fatal(err)
 	}
@@ -5751,8 +5755,8 @@ func TestTenantTransferStore_CrashCleanupPropagatesLookupFailure(t *testing.T) {
 	if err := failing.DropImportedDatabases(ctx, "acme", []string{tenant.DefaultDatabase}); !errors.Is(err, errFakeCatalogLookup) {
 		t.Fatalf("DropImportedDatabases with a failing lookup = %v; want the lookup failure", err)
 	}
-	if got := readThroughView(t, views, "acme", tenant.DefaultDatabase); len(got) != 1 {
-		t.Fatalf("the database after a failed lookup = %v; want its key kept", got)
+	if got := readThroughView(t, views, "acme", tenant.DefaultDatabase); got["k"] != "v" || got[tenantImportIncarnationKey] == "" {
+		t.Fatalf("the database after a failed lookup = %v; want its key and import incarnation kept", got)
 	}
 }
 
@@ -5807,6 +5811,22 @@ func (f *fakeDatabaseView) Delete(_ context.Context, key string) error {
 	k := f.prefix + key
 	f.views.stores[f.store][k] = append(f.views.stores[f.store][k], fakeVersion{rev: f.views.rev, deleted: true})
 	return nil
+}
+
+// CompareAndDelete deletes key only while it holds expected. A guard the
+// context carries (WriteGuard) is not evaluated: the apply-time refusal is
+// the state machine's, proved through a real one in pkg/server.
+func (f *fakeDatabaseView) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	f.views.mu.Lock()
+	defer f.views.mu.Unlock()
+	k := f.prefix + key
+	ver, ok := f.at(k, f.views.rev)
+	if !ok || !bytes.Equal(ver.value, expected) {
+		return false, nil
+	}
+	f.views.rev++
+	f.views.stores[f.store][k] = append(f.views.stores[f.store][k], fakeVersion{rev: f.views.rev, deleted: true})
+	return true, nil
 }
 
 // TestTenantTransferStore_SharedSQLDefaultDatabaseRoundTrip: a table a
@@ -5963,10 +5983,16 @@ func TestTenantTransferStore_RaftTenantSkipsSharedSQLNames(t *testing.T) {
 // record to drop, so nothing of the tenant is left behind.
 func TestTenantTransferStore_DropImportedClearsImplicitDatabases(t *testing.T) {
 	views := sharedSQLViews{newFakeDatabaseViews()}
-	putThroughView(t, views.fakeDatabaseViews, "acme", "qrdb", map[string]string{"a": "1"})
-	putThroughView(t, views.fakeDatabaseViews, "acme", "", map[string]string{"b": "2"})
 	store := NewTenantTransferStore(newTransferManager(t), newFakeTransferTenants())
 	store.SetDatabaseViews(views)
+	// As the restore does, the import's incarnation record goes in first.
+	for _, db := range []string{"qrdb", tenant.DefaultDatabase} {
+		if err := store.markImportIncarnation(tenant.WithTenantID(context.Background(), "acme"), "acme", db); err != nil {
+			t.Fatalf("markImportIncarnation(%s): %v", db, err)
+		}
+	}
+	putThroughView(t, views.fakeDatabaseViews, "acme", "qrdb", map[string]string{"a": "1"})
+	putThroughView(t, views.fakeDatabaseViews, "acme", "", map[string]string{"b": "2"})
 	if err := store.DropImportedDatabases(context.Background(), "acme", []string{"qrdb", tenant.DefaultDatabase}); err != nil {
 		t.Fatalf("DropImportedDatabases: %v", err)
 	}
