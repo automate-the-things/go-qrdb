@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -17,12 +18,15 @@ type swapHookStore struct {
 	*kvstore.MemoryKVStore
 	batch      testBatch
 	beforeSwap func()
-	swaps      int
-	swapErr    error
+	// swaps counts the swaps of records, not of their revisions.
+	swaps   int
+	swapErr error
 }
 
 func (s *swapHookStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	s.swaps++
+	if strings.HasPrefix(key, CatalogKeyPrefix) {
+		s.swaps++
+	}
 	if s.swapErr != nil {
 		return false, s.swapErr
 	}

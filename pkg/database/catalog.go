@@ -101,8 +101,15 @@ func requireCounterPresent(ctx context.Context, store kvstore.KVStore, key strin
 // corrupt counter's cause names the counter.
 func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, key string, meta DatabaseMeta) ([]byte, bool, error) {
 	genKey := catalogGenerationKey(meta.TenantID, meta.Name)
+	revKey := catalogRevisionKey(meta.TenantID, meta.Name)
 	for {
 		current, err := store.Get(ctx, genKey)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		// The record's revision advances with it (catalogRevisionKey): a
+		// name created again counts on from its last record's revision.
+		rev, nextRev, err := readRevision(ctx, store, revKey)
 		if err != nil {
 			return nil, false, &CatalogWriteError{Key: key, Err: err}
 		}
@@ -118,8 +125,8 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 			return nil, false, &CatalogWriteError{Key: key, Err: err}
 		}
 		applied, err := store.PutAllIfAllUnchanged(ctx,
-			[]kvstore.Guard{{Key: genKey, Value: current}, {Key: key}},
-			[]kvstore.KV{{Key: genKey, Value: next}, {Key: key, Value: data}})
+			[]kvstore.Guard{{Key: genKey, Value: current}, {Key: key}, {Key: revKey, Value: rev}},
+			[]kvstore.KV{{Key: genKey, Value: next}, {Key: key, Value: data}, {Key: revKey, Value: nextRev}})
 		if err != nil {
 			// An unmarked batch error is an unknown outcome (kvstore
 			// MultiGuardedBatchKVStore): the batch may have committed, so the
@@ -208,25 +215,91 @@ func movingRootClaim(before, after DatabaseMeta, claimedAt time.Time) ([]byte, e
 	})
 }
 
-// fenceRecordWriter swaps the record at key from data to a value that
-// decodes to the same record but differs in its bytes (a trailing newline
-// added or removed), so a writer that read data before the swap -- an
-// update paused between moveClaim and its record swap -- has its
-// compare-and-swap refused and retries from the record as it is now. It
-// reports false when the record changed since data was read, or when the
-// store has no compare-and-swap: the claim then keeps both roots.
-func fenceRecordWriter(ctx context.Context, store kvstore.KVStore, key string, data []byte) (bool, error) {
-	atomic, ok := store.(kvstore.AtomicKVStore)
-	if !ok {
+// catalogRevisionPrefix is the key prefix of the per-name record revisions
+// (catalogRevisionKey).
+const catalogRevisionPrefix = "__sys:dbrevision/"
+
+// catalogRevisionKey is the key of the revision of tenantID's record name:
+// a count, as 8 big-endian bytes, that every write of the record advances
+// from the value it read, in the same guarded batch as the record write
+// (Create, updateOnce -- a drop's fence and its rollback are updates --
+// and fenceRecordWriter). It only ever grows, so no later write can bring
+// back a (record, revision) pair a paused writer is guarded on, as the
+// record's bytes alone can come back (a reverted update, a second fence): a
+// writer whose read predates any other write of the record is refused (D3,
+// docs/plans/923.md). It lives in the record's store and, like the
+// generation counter, Delete never removes it.
+func catalogRevisionKey(tenantID, name string) string {
+	return catalogRevisionPrefix + tenantid.Normalize(tenantID) + "/" + name
+}
+
+// nextRevision is the revision after current, the value read at key: one
+// for an absent revision (a record written before revisions existed, or
+// none yet), the big-endian successor of an 8-byte one. Any other value
+// cannot be advanced past every earlier one and is refused.
+func nextRevision(key string, current []byte) ([]byte, error) {
+	var last uint64
+	switch {
+	case current == nil:
+	case len(current) == 8:
+		last = binary.BigEndian.Uint64(current)
+	default:
+		return nil, &CatalogReadError{Key: key, Err: fmt.Errorf("record revision holds %d bytes, want 8", len(current))}
+	}
+	next := make([]byte, 8)
+	binary.BigEndian.PutUint64(next, last+1)
+	return next, nil
+}
+
+// readRevision reads the revision at key and its successor.
+func readRevision(ctx context.Context, store kvstore.KVStore, key string) ([]byte, []byte, error) {
+	current, err := store.Get(ctx, key)
+	if err != nil {
+		return nil, nil, &CatalogReadError{Key: key, Err: err}
+	}
+	next, err := nextRevision(key, current)
+	if err != nil {
+		return nil, nil, err
+	}
+	return current, next, nil
+}
+
+// swapRecord replaces the record at key, read as current with the revision
+// rev, by data, and advances the revision, in one guarded batch applied only
+// while both still hold what was read. A store without a multi-key guarded
+// batch swaps the record alone (its records are never fenced:
+// fenceRecordWriter).
+func swapRecord(ctx context.Context, store kvstore.AtomicKVStore, key string, current []byte, revKey string, rev, next, data []byte) (bool, error) {
+	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return store.CompareAndSwap(ctx, key, current, data)
+	}
+	return batch.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: current}, {Key: revKey, Value: rev}},
+		[]kvstore.KV{{Key: key, Value: data}, {Key: revKey, Value: next}})
+}
+
+// fenceRecordWriter advances the revision of tenantID's record name, at key,
+// while the record still holds data, so a writer that read the record
+// before -- an update paused between moveClaim and its record swap -- has
+// its guarded swap refused (swapRecord) and retries from the record as it
+// is now. The revision never returns to a value a writer read, whatever
+// later fences or updates write (catalogRevisionKey). It reports false when
+// the record changed since data was read, or when the store has no
+// multi-key guarded batch: the claim then keeps both roots.
+func fenceRecordWriter(ctx context.Context, store kvstore.KVStore, tenantID, name, key string, data []byte) (bool, error) {
+	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok || !kvstore.HasGuardedBatch(store) {
 		return false, nil
 	}
-	next := bytes.TrimSuffix(data, []byte("\n"))
-	if len(next) == len(data) {
-		next = append(bytes.Clone(data), '\n')
-	} else {
-		next = bytes.Clone(next)
+	revKey := catalogRevisionKey(tenantID, name)
+	rev, next, err := readRevision(ctx, store, revKey)
+	if err != nil {
+		return false, err
 	}
-	return atomic.CompareAndSwap(ctx, key, data, next)
+	return batch.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: data}, {Key: revKey, Value: rev}},
+		[]kvstore.KV{{Key: revKey, Value: next}})
 }
 
 // claimPlacement is the placement-only projection of meta a claim holds.
@@ -563,11 +636,12 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 		// A moving claim may still be an update in flight that paused
 		// between moveClaim and its record swap: narrowed now, the swap
 		// could still commit the root the claim stopped reserving. The
-		// writer is fenced first, by a swap of the record that fails the
-		// paused writer's own (fenceRecordWriter); the reservation is
+		// writer is fenced first, by an advance of the record's revision
+		// that refuses the paused writer's swap (fenceRecordWriter), which
+		// no later fence or update can undo; the reservation is
 		// narrowed only when the fence holds (D3, docs/plans/923.md).
 		if s.claim.Prior != nil {
-			fenced, err := fenceRecordWriter(ctx, store, recordKey, data)
+			fenced, err := fenceRecordWriter(ctx, store, tenantID, s.claim.Name, recordKey, data)
 			if err != nil {
 				return &CatalogWriteError{Key: recordKey, Err: err}
 			}
@@ -886,6 +960,14 @@ func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore,
 	if recorded.Incarnation != incarnation {
 		return false, &NotFoundError{Name: name}
 	}
+	// The revision read with the record guards the swap: a fence or any
+	// other write of the record since this read refuses it, even one that
+	// left the record's bytes as they were (catalogRevisionKey).
+	revKey := catalogRevisionKey(recorded.TenantID, name)
+	rev, nextRev, err := readRevision(ctx, store, revKey)
+	if err != nil {
+		return false, err
+	}
 	before := recorded
 	if err := mutate(&recorded); err != nil {
 		return false, err
@@ -904,7 +986,7 @@ func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore,
 			return false, err
 		}
 	}
-	swapped, err := store.CompareAndSwap(ctx, key, current, data)
+	swapped, err := swapRecord(ctx, store, key, current, revKey, rev, nextRev, data)
 	if err != nil {
 		// The record may hold either value: the claim keeps both roots
 		// (movingRootClaim), and the next update of the record, or the
