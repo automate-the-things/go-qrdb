@@ -9,6 +9,7 @@
 package credentials
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -520,6 +521,11 @@ func (s *CredentialService) rotateManual(ctx context.Context, name string, opts 
 func (s *CredentialService) retrieveManualVersion(ctx context.Context, name string, version uint64) (*secure.Buffer, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.retrieveManualVersionLocked(ctx, name, version)
+}
+
+// retrieveManualVersionLocked is retrieveManualVersion with s.mu held.
+func (s *CredentialService) retrieveManualVersionLocked(ctx context.Context, name string, version uint64) (*secure.Buffer, error) {
 
 	meta := s.manualMeta[name]
 	if meta == nil {
@@ -1002,10 +1008,36 @@ func rotationVersions(current uint64, exists bool) (prev, next uint64) {
 }
 
 func (s *CredentialService) retrieveBarrierVersion(ctx context.Context, name string, version uint64) (*secure.Buffer, error) {
-	meta, err := s.loadBarrierMeta(ctx, name)
-	if err != nil {
-		return nil, err
+	// The metadata is read again after the value, and the read retried
+	// while a write lands between them: a store raises the version and
+	// keeps no copy, so a value read under a record a store has since
+	// replaced may be the next version's, never the one asked for.
+	for range rotationMetaRetries {
+		meta, before, err := s.readBarrierMeta(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		buf, err := s.retrieveBarrierVersionUnder(ctx, name, version, meta)
+		if err != nil {
+			return nil, err
+		}
+		_, after, err := s.readBarrierMeta(ctx, name)
+		if err != nil {
+			buf.Destroy()
+			return nil, err
+		}
+		if bytes.Equal(before, after) && (before == nil) == (after == nil) {
+			return buf, nil
+		}
+		buf.Destroy()
 	}
+	return nil, &OperationError{Op: "retrieve version", Cause: ErrRotationMetaContended}
+}
+
+// retrieveBarrierVersionUnder reads version of name as meta, the record
+// read before it, numbers it. The caller checks the record is unchanged
+// after the read.
+func (s *CredentialService) retrieveBarrierVersionUnder(ctx context.Context, name string, version uint64, meta *credentialMeta) (*secure.Buffer, error) {
 	if err := meta.refuseRead(version); err != nil {
 		return nil, err
 	}

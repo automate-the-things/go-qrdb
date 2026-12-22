@@ -14,8 +14,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // =============================================================================
@@ -1180,6 +1184,132 @@ func TestStoreCredential_OverADestroyedCurrentVersionRaisesOnce(t *testing.T) {
 	requireStoredVersion(t, svc, "k", 0, "third", 3)
 	if _, err := svc.ReadCredential(ctx, "k", 2); !errors.Is(err, ErrVersionDestroyed) {
 		t.Fatalf("read of the destroyed version = %v; want ErrVersionDestroyed", err)
+	}
+}
+
+
+// TestRetrieveCredentialVersion_Barrier_StoreBetweenRecordAndValue proves a
+// version read refuses the value a store wrote between the read of the
+// record and the read of the value: the store raised the version and kept
+// no copy, so version 1 is gone, and the value now current is version 2's.
+func TestRetrieveCredentialVersion_Barrier_StoreBetweenRecordAndValue(t *testing.T) {
+	ctx := t.Context()
+	svc, backend := newFaultBarrierService(t)
+	if err := svc.StoreCredential(ctx, "k", []byte("first")); err != nil {
+		t.Fatalf("first store: %v", err)
+	}
+	fired := false
+	backend.onGet = func(_ context.Context, key string) {
+		if fired || !strings.HasSuffix(key, metaKey("k")) {
+			return
+		}
+		fired = true
+		if err := svc.StoreCredential(ctx, "k", []byte("second")); err != nil {
+			t.Errorf("store between the reads: %v", err)
+		}
+	}
+	buf, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", 1)
+	if err == nil {
+		defer buf.Destroy()
+		var got string
+		_ = buf.WithBytes(func(b []byte) error {
+			got = string(b)
+			return nil
+		})
+		t.Fatalf("version 1 read after a store = %q; want ErrVersionNotFound", got)
+	}
+	if !errors.Is(err, ErrVersionNotFound) {
+		t.Fatalf("version 1 read after a store = %v; want ErrVersionNotFound", err)
+	}
+	if !fired {
+		t.Fatal("the store between the reads never ran")
+	}
+}
+
+// TestReadCredential_VersionNamesTheValueUnderConcurrentStores proves every
+// read returns a value with its own version while plain stores raise the
+// version beside it, under both strategies, for the current read and for
+// a read by version.
+func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) {
+	strategies := []struct {
+		name string
+		new  func(*testing.T) *CredentialService
+	}{
+		{StrategyBarrier, newBarrierService},
+		{StrategyManual, newManualService},
+	}
+	const stores = 200
+	for _, st := range strategies {
+		t.Run(st.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc := st.new(t)
+			if err := svc.StoreCredential(ctx, "k", []byte("v1")); err != nil {
+				t.Fatalf("first store: %v", err)
+			}
+			var stored atomic.Uint64
+			stored.Store(1)
+			done := make(chan error, 1)
+			go func() {
+				for i := uint64(2); i <= stores; i++ {
+					if err := svc.StoreCredential(ctx, "k", fmt.Appendf(nil, "v%d", i)); err != nil {
+						done <- err
+						return
+					}
+					stored.Store(i)
+				}
+				done <- nil
+			}()
+			valueOf := func(buf *secure.Buffer) string {
+				defer buf.Destroy()
+				var got string
+				if err := buf.WithBytes(func(b []byte) error {
+					got = string(b)
+					return nil
+				}); err != nil {
+					t.Fatalf("open read: %v", err)
+				}
+				return got
+			}
+			// A read may refuse as contended while the stores run: it then
+			// returns no value, which pairs nothing.
+			var currentReads, versionReads int
+			for {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatalf("store: %v", err)
+					}
+					if currentReads == 0 || versionReads == 0 {
+						t.Fatalf("%d current and %d version reads returned a value; want some of each", currentReads, versionReads)
+					}
+					return
+				default:
+				}
+				read, err := svc.ReadCredential(ctx, "k", 0)
+				switch {
+				case errors.Is(err, ErrRotationMetaContended):
+					continue
+				case err != nil:
+					t.Fatalf("current read: %v", err)
+				}
+				currentReads++
+				if got, want := valueOf(read.Value), fmt.Sprintf("v%d", read.Version); got != want {
+					t.Fatalf("current read = %q at version %d; want %q", got, read.Version, want)
+				}
+				v := stored.Load()
+				buf, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", v)
+				if errors.Is(err, ErrVersionNotFound) || errors.Is(err, ErrRotationMetaContended) {
+					continue
+				}
+				if err != nil {
+					t.Fatalf("read of version %d: %v", v, err)
+				}
+				versionReads++
+				if got, want := valueOf(buf), fmt.Sprintf("v%d", v); got != want {
+					t.Fatalf("read of version %d = %q; want %q", v, got, want)
+				}
+			}
+		})
 	}
 }
 
