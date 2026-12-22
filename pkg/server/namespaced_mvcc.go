@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -259,11 +260,81 @@ func (s *namespacedMVCCService) GetAtRevisionWithConsistency(ctx context.Context
 // keys have the namespace prefix stripped. The MVCC revision the read was
 // performed at is a store-global value and is passed through unchanged.
 func (s *namespacedMVCCService) Range(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
+	opts, bound := s.relativeResultBytes(opts)
 	kvs, count, revision, err := s.inner.Range(ctx, prefixStartBytes(start, s.prefix), prefixEndBytes(end, s.prefix), opts...)
 	if err != nil {
+		return nil, 0, 0, bound.refusal(err)
+	}
+	out := stripKeyValues(kvs, s.prefix)
+	if err := bound.check(out); err != nil {
 		return nil, 0, 0, err
 	}
-	return stripKeyValues(kvs, s.prefix), count, revision, nil
+	return out, count, revision, nil
+}
+
+// relativeBound is a WithMaxResultBytes bound a namespaced view re-checks
+// on its stripped answer: limit the caller's bytes, answered the most keys
+// the answer charges (a page's key past its limit carries no value and is
+// not charged). A zero limit checks nothing.
+type relativeBound struct {
+	limit    int64
+	answered int64
+}
+
+// check refuses out with *service.RangeResultTooLargeError when its first
+// answered keys and values pass the caller's bound.
+func (b relativeBound) check(out []*service.KeyValue) error {
+	if b.limit <= 0 {
+		return nil
+	}
+	var read int64
+	for i, kv := range out {
+		if int64(i) >= b.answered {
+			break
+		}
+		if read += int64(len(kv.Key) + len(kv.Value)); read > b.limit {
+			return &service.RangeResultTooLargeError{Limit: b.limit, Read: read}
+		}
+	}
+	return nil
+}
+
+// refusal reports an inner refusal at the widened bound against the
+// caller's: its keys, as the view returns them, passed limit (Read is the
+// least that says so; the inner count includes the prefixes). Any other
+// error is returned as is.
+func (b relativeBound) refusal(err error) error {
+	var tooLarge *service.RangeResultTooLargeError
+	if b.limit <= 0 || !errors.As(err, &tooLarge) {
+		return err
+	}
+	return &service.RangeResultTooLargeError{Limit: b.limit, Read: b.limit + 1}
+}
+
+// relativeResultBytes makes a WithMaxResultBytes bound charge keys as this
+// view returns them, not with the namespace prefix the inner store holds on
+// each: an answer that fits the caller's bound is never refused for the
+// prefixes. When the answer's key count is bounded (a page's Limit, else the
+// range's Limit) the inner bound is widened by that many prefixes, which
+// still bounds what the store holds, and the view re-checks the stripped
+// answer against the caller's bound (relativeBound). With no count bound the
+// inner bound is left charging the prefixes, the stricter of the two.
+func (s *namespacedMVCCService) relativeResultBytes(opts []service.RangeOption) ([]service.RangeOption, relativeBound) {
+	ro := service.ApplyRangeOptions(opts)
+	if ro.MaxResultBytes <= 0 || s.prefix == "" {
+		return opts, relativeBound{}
+	}
+	n := ro.Limit
+	if ro.Page != nil {
+		n = ro.Page.Limit
+	}
+	if n <= 0 {
+		return opts, relativeBound{}
+	}
+	widened := make([]service.RangeOption, 0, len(opts)+1)
+	widened = append(widened, opts...)
+	widened = append(widened, service.WithMaxResultBytes(ro.MaxResultBytes+n*int64(len(s.prefix))))
+	return widened, relativeBound{limit: ro.MaxResultBytes, answered: n}
 }
 
 // RangeWithConsistency returns key-value pairs in [start, end) within the
@@ -271,11 +342,16 @@ func (s *namespacedMVCCService) Range(ctx context.Context, start, end []byte, op
 // namespace exactly as in Range. The MVCC revision the read was performed at
 // is a store-global value and is passed through unchanged.
 func (s *namespacedMVCCService) RangeWithConsistency(ctx context.Context, start, end []byte, opts consistency.ReadOptions, rangeOpts ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
+	rangeOpts, bound := s.relativeResultBytes(rangeOpts)
 	kvs, count, revision, err := s.inner.RangeWithConsistency(ctx, prefixStartBytes(start, s.prefix), prefixEndBytes(end, s.prefix), opts, rangeOpts...)
 	if err != nil {
+		return nil, 0, 0, bound.refusal(err)
+	}
+	out := stripKeyValues(kvs, s.prefix)
+	if err := bound.check(out); err != nil {
 		return nil, 0, 0, err
 	}
-	return stripKeyValues(kvs, s.prefix), count, revision, nil
+	return out, count, revision, nil
 }
 
 // Compact compacts THIS namespace's history and nothing else: the inner
