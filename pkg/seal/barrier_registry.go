@@ -873,6 +873,13 @@ func (r *BarrierRegistry) registerTenant(
 	}
 	tb, err := NewTenantBarrier(tenantID, r.logger, base, config, strategies...)
 	if err != nil {
+		// The pooled store opened above is this registration's own (it
+		// holds the tenant's reservation): close it with the failure.
+		if pooledRoot != "" {
+			if perTenantReg := r.perTenantRegistry(); perTenantReg != nil {
+				r.closeUnpublishedStore(ctx, perTenantReg, tenantID)
+			}
+		}
 		return nil, err
 	}
 
@@ -895,6 +902,18 @@ func (r *BarrierRegistry) registerTenant(
 	watchTenantUnsealed(tenantID, tb, r.unsealedObservers)
 
 	return tb, nil
+}
+
+// closeUnpublishedStore closes the per-tenant store a failed registration
+// of tenantID opened. The registration's own error is what its caller
+// sees; a close that fails too is logged, and leaves the handle for the
+// next close of the tenant (ReleaseTenant, DestroyTenant) to retry.
+func (r *BarrierRegistry) closeUnpublishedStore(ctx context.Context, perTenantReg pebblestore.PerTenantRegistry, tenantID string) {
+	if err := perTenantReg.Close(context.WithoutCancel(ctx), tenantID); err != nil && r.logger != nil {
+		r.logger.Warn("registry: failed to close the store of a registration that failed",
+			slog.String("tenant", tenantID),
+			slog.Any("error", err))
+	}
 }
 
 // allocatePooledBackend resolves the local directory the catalog's
@@ -1344,6 +1363,17 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	if err != nil {
 		return "", nil, err
 	}
+	// The store is this registration's own: it holds the tenant's
+	// reservation, so no barrier of the tenant is registered over it. A
+	// registration that fails from here closes it -- before the reservation
+	// is released (the defers run in reverse) -- so no Pebble handle and
+	// directory lock outlive a barrier that was never published.
+	published := false
+	defer func() {
+		if !published {
+			r.closeUnpublishedStore(ctx, perTenantReg, tenantID)
+		}
+	}()
 	backend := NewStorageAdapter(storage)
 
 	cfg := r.tenantBarrierConfig(tenantID)
@@ -1377,6 +1407,7 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	if err != nil {
 		return "", nil, err
 	}
+	published = true
 	r.volumeRoots.Store(tenantID, volumeRoot{dataRoot: dataRoot, barrier: tb})
 	// Persist the posture so RestoreVolumeTenants can recover it on this or
 	// any other node after a restart; WHERE the tenant lives needs nothing
