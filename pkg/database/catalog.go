@@ -208,7 +208,6 @@ func movingRootClaim(before, after DatabaseMeta, claimedAt time.Time) ([]byte, e
 	})
 }
 
-
 // fenceRecordWriter swaps the record at key from data to a value that
 // decodes to the same record but differs in its bytes (a trailing newline
 // added or removed), so a writer that read data before the swap -- an
