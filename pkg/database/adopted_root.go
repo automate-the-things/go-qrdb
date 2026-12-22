@@ -166,22 +166,17 @@ func (m *Manager) noteStoreRoot(dbDir, root string) error {
 		// operator made) is not the create's to mark or remove.
 		return nil
 	}
-	same, err := sameStoreDir(root, rec)
-	if err != nil {
-		return err
-	}
-	if !same {
-		// The directory the store opened is not the one the create made.
-		return &StoreRootSwappedError{Root: root, Mode: os.ModeDir, Replaced: true}
-	}
 	token, err := randomHex(16)
 	if err != nil {
 		return fmt.Errorf("record store root %q: %w", root, err)
 	}
-	if err := m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) { r.Token = token }); err != nil {
-		return err
-	}
-	return writeStoreMarker(root, token)
+	// The directory the store opened must be the one the create made; the
+	// token is recorded, then written through the handle that proof was
+	// made on, so a directory put at the path meanwhile never receives it
+	// (markOwnStoreRoot).
+	return markOwnStoreRoot(root, rec, token, func() error {
+		return m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) { r.Token = token })
+	})
 }
 
 // makeStoreRoot makes root through undo and, only when this call's own
@@ -426,7 +421,7 @@ func (m *Manager) prepareStoreRoot(dbDir, root string) error {
 	if err := requireOwnStoreRoot(root, rec); err != nil {
 		return err
 	}
-	return writeStoreMarker(root, rec.Token)
+	return markOwnStoreRoot(root, rec, rec.Token, nil)
 }
 
 // requireOwnStoreRoot refuses (*StoreRootSwappedError) a store root that
@@ -613,6 +608,89 @@ func sameStoreDir(root string, rec storeRootRecord) (bool, error) {
 func writeStoreMarker(root, token string) error {
 	if err := writeFileAtomic(root, storeRootMarker, []byte(token)); err != nil {
 		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	return nil
+}
+
+// storeRootMarkHook, when set, runs in markOwnStoreRoot once the root's
+// identity is proved and before its marker is written. It is nil outside
+// tests, which set it to swap the directory at the root's path there.
+var storeRootMarkHook func(root string)
+
+// markOwnStoreRoot opens root, proves the open directory the one rec
+// records -- the directory at the path, with the identity the create's
+// Mkdir gave it -- and writes token as its marker through that handle
+// (invariant D4, docs/plans/923.md). record, when set, runs between the
+// proof and the marker: the roots record that names the token is durable
+// before any directory holds it. A directory renamed into root's place
+// after the proof never receives the marker: the write goes to the
+// directory that was proved, wherever it now is.
+func markOwnStoreRoot(root string, rec storeRootRecord, token string, record func() error) error {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	defer func() { _ = dir.Close() }()
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	atPath, err := os.Lstat(root)
+	if err != nil {
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	if !atPath.IsDir() || !os.SameFile(opened, atPath) {
+		return &StoreRootSwappedError{Root: root, Mode: atPath.Mode(), Replaced: true}
+	}
+	dev, ino, known := fileIdentity(opened)
+	if !rec.Made || rec.Ino == 0 || !known || dev != rec.Dev || ino != rec.Ino {
+		// The directory the store opened is not the one the create made.
+		return &StoreRootSwappedError{Root: root, Mode: os.ModeDir, Replaced: true}
+	}
+	if record != nil {
+		if err := record(); err != nil {
+			return err
+		}
+	}
+	if hook := storeRootMarkHook; hook != nil {
+		hook(root)
+	}
+	return writeOpenedMarker(root, dir, token)
+}
+
+// writeOpenedMarker writes token as the marker of the open directory dir,
+// whose path was root when it was opened: a temporary file synced, then
+// renamed onto the marker, then the directory synced.
+func writeOpenedMarker(root string, dir *os.Root, token string) error {
+	suffix, err := randomHex(8)
+	if err != nil {
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	tmp := "." + storeRootMarker + "-" + suffix + ".tmp"
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	defer func() { _ = dir.Remove(tmp) }()
+	if _, err := f.WriteString(token); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	if err := fsync.File(f); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	if err := dir.Rename(tmp, storeRootMarker); err != nil {
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	// The rename is synced by the path, the seam a power-loss test
+	// records directory syncs at; a directory swapped in meanwhile gains
+	// nothing from it, and the marker itself is already in the one proved.
+	if err := fsync.Dir(root); err != nil {
+		return fmt.Errorf("sync store root %q: %w", root, err)
 	}
 	return nil
 }

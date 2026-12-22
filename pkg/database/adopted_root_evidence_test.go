@@ -302,3 +302,46 @@ func TestNoteStoreRoot_RefusesADirectoryTheCreateDidNotMake(t *testing.T) {
 		t.Fatalf("record after the refusal = %+v, want no token", got)
 	}
 }
+
+// TestMarkOwnStoreRoot_SwapAfterTheProofGetsNoMarker pins round 8 finding 4
+// of go-qrdb#923: a directory renamed into the root's place between the
+// identity proof and the marker write receives no marker, on a first open's
+// marking (noteStoreRoot, through prepareStoreRoot) and on a lost marker's
+// rewrite. The proved directory holds the recorded token, and the
+// replacement is refused at the next open.
+func TestMarkOwnStoreRoot_SwapAfterTheProofGetsNoMarker(t *testing.T) {
+	for name, token := range map[string]string{"first marking": "", "marker rewrite": "tok"} {
+		t.Run(name, func(t *testing.T) {
+			m := &Manager{dataDir: t.TempDir()}
+			dbDir := t.TempDir()
+			root := filepath.Join(t.TempDir(), "store")
+			rec := markedRoot(t, root, "unused")
+			rec.Token = token
+			writeRootRecords(t, dbDir, map[string]storeRootRecord{root: rec})
+			if err := os.Remove(filepath.Join(root, storeRootMarker)); err != nil {
+				t.Fatal(err)
+			}
+			proved := root + ".proved"
+			storeRootMarkHook = func(string) {
+				if err := os.Rename(root, proved); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(root, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { storeRootMarkHook = nil })
+			if err := m.prepareStoreRoot(dbDir, root); err != nil {
+				t.Fatalf("prepareStoreRoot = %v, want nil", err)
+			}
+			storeRootMarkHook = nil
+			requireNoEntry(t, filepath.Join(root, storeRootMarker))
+			got := mustRootRecord(t, dbDir, root)
+			data, err := os.ReadFile(filepath.Join(proved, storeRootMarker))
+			if err != nil || got.Token == "" || string(data) != got.Token {
+				t.Fatalf("proved directory's marker = %q, %v; want the recorded token %q", data, err, got.Token)
+			}
+			requireReplaced(t, m.prepareStoreRoot(dbDir, root))
+		})
+	}
+}
