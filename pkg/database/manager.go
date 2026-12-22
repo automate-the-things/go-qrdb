@@ -1719,7 +1719,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if err := m.requireOwnStoreRoots(key, db); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
-	if err := m.destroyObjstore(ctx, db); err != nil {
+	if err := m.destroyObjstore(ctx, key, db); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
 
@@ -1889,10 +1889,12 @@ func ownsObjectStorage(cfg DatabaseConfig) bool {
 // destroyObjstore deletes the store of db when its backend is "objstore":
 // its bucket objects and its local state. The store must already be closed.
 // A node with no opener refuses rather than dropping the record and
-// orphaning the objects. A database with its own Objstore block is not
+// orphaning the objects. The opener acts only through the data directory
+// opened once its ownership is proved (openOwnStoreRoot, invariants D1 and
+// D4). A database with its own Objstore block is not
 // this opener's: its namespace is reclaimed and released by the drop's
 // object-storage release (reclaimDatabaseObjects, the release ledger).
-func (m *Manager) destroyObjstore(ctx context.Context, db *Database) error {
+func (m *Manager) destroyObjstore(ctx context.Context, key dbKey, db *Database) error {
 	cfg := db.Config()
 	if cfg.Backend != BackendObjstore || cfg.Objstore != nil {
 		return nil
@@ -1900,7 +1902,19 @@ func (m *Manager) destroyObjstore(ctx context.Context, db *Database) error {
 	if m.objstore == nil {
 		return &ObjstoreOpenerRequiredError{Name: cfg.Name}
 	}
-	return m.objstore.Destroy(ctx, objstoreStoreFor(cfg, db.DataDir()))
+	store := objstoreStoreFor(cfg, db.DataDir())
+	if strings.TrimSpace(store.DataDir) == "" {
+		return m.objstore.Destroy(ctx, store)
+	}
+	dir, err := openOwnStoreRoot(m.dbDir(key.tenant, key.name), store.DataDir)
+	if err != nil || dir == nil {
+		// A directory that is gone holds neither the marker naming the
+		// store's prefix nor local state: nothing is left to destroy.
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	store.Root = dir
+	return m.objstore.Destroy(ctx, store)
 }
 
 // requireOwnStoreRoots refuses (*StoreRootSwappedError) the drop of a

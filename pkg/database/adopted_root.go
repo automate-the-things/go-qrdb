@@ -401,6 +401,123 @@ func checkStoreRoot(dbDir, root string) error {
 	return requireOwnStoreRoot(root, rec)
 }
 
+
+// openOwnStoreRoot opens root, the data directory of a database a drop
+// destroys through its ObjstoreOpener, and returns it only on positive
+// evidence that the open directory is the database's own (invariants D1
+// and D4, docs/plans/923.md): dbDir's adoptedRootsFile records that the
+// create made it, and the open directory -- not whatever stands at the
+// path by then -- holds the recorded token or, its marker gone, is the
+// directory the create made (its recorded device and inode). A root no
+// record proves (a database a create of an earlier version made) is
+// accepted only while it is empty or lies inside dbDir, the database's own
+// directory, as removeUnprovenRoot accepts it, and is otherwise refused
+// (*StoreRootUnprovenError): its marker could name another store's
+// objects. The returned directory is the one checked, so a directory
+// renamed into root's place afterwards is never acted on. A root that is
+// gone returns nil: nothing of it is left to destroy. The caller closes
+// the directory.
+func openOwnStoreRoot(dbDir, root string) (*os.Root, error) {
+	root = filepath.Clean(root)
+	records, err := readAdoptedRoots(dbDir)
+	if err != nil {
+		return nil, err
+	}
+	rec, recorded := records[root]
+	exists, err := lstatDir(root)
+	if err != nil || !exists {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open store root %q: %w", root, err)
+	}
+	if err := ownOpenedRoot(dbDir, root, rec, recorded, dir); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// ownOpenedRoot is openOwnStoreRoot's check of dir, root opened.
+func ownOpenedRoot(dbDir, root string, rec storeRootRecord, recorded bool, dir *os.Root) error {
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return fmt.Errorf("check store root %q: %w", root, err)
+	}
+	// The open directory is the one at the path, not a symlink's target
+	// or a directory renamed into place between the Lstat and the open.
+	atPath, err := os.Lstat(root)
+	if err != nil {
+		return fmt.Errorf("check store root %q: %w", root, err)
+	}
+	if !atPath.IsDir() || !os.SameFile(opened, atPath) {
+		return &StoreRootSwappedError{Root: root, Mode: atPath.Mode(), Replaced: true}
+	}
+	if !recorded || !rec.Made {
+		entries, err := openedEntries(dir)
+		if err != nil {
+			return fmt.Errorf("list store root %q: %w", root, err)
+		}
+		if entries == 0 {
+			return nil
+		}
+		if rel, rerr := filepath.Rel(filepath.Clean(dbDir), root); rerr == nil && rel != "." && rel != ".." &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil
+		}
+		return &StoreRootUnprovenError{Root: root, Entries: entries}
+	}
+	token, err := openedMarkerToken(root, dir)
+	if err != nil {
+		return err
+	}
+	if token != "" && token == rec.Token {
+		return nil
+	}
+	if token == "" && rec.Ino != 0 {
+		if dev, ino, known := fileIdentity(opened); known && dev == rec.Dev && ino == rec.Ino {
+			return nil
+		}
+	}
+	return &StoreRootSwappedError{Root: root, Mode: os.ModeDir, Replaced: true}
+}
+
+// openedMarkerToken is markerToken read through dir, root opened.
+func openedMarkerToken(root string, dir *os.Root) (string, error) {
+	path := filepath.Join(root, storeRootMarker)
+	fi, err := dir.Lstat(storeRootMarker)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read store root marker %q: %w", path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", nil
+	}
+	data, err := dir.ReadFile(storeRootMarker)
+	if err != nil {
+		return "", fmt.Errorf("read store root marker %q: %w", path, err)
+	}
+	return string(data), nil
+}
+
+
+// openedEntries counts the entries of dir, an open directory.
+func openedEntries(dir *os.Root) (int, error) {
+	f, err := dir.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	entries, err := f.ReadDir(-1)
+	return len(entries), err
+}
+
 // sameStoreDir reports whether root is still the directory rec records the
 // create made: its device and inode. A record without them, or a platform
 // that has none, proves nothing.

@@ -279,16 +279,39 @@ func (o *DatabaseObjstoreOpener) Open(s database.ObjstoreStore) (storage.Storage
 // already destroyed; one with local state but no marker has no known
 // prefix, so only its local state is removed. A provider error is returned
 // with the local state kept for the retry.
+//
+// The data directory is opened once, before anything is read in it, and
+// every step after acts through that open directory alone: the marker the
+// prefix is read from and the local state removed are the same directory's,
+// even when another directory is renamed into DataDir's place while the
+// provider deletes (invariant D4, docs/plans/923.md). s.Root, when set, is
+// that directory, opened by a caller that proved it the database's own.
 func (o *DatabaseObjstoreOpener) Destroy(ctx context.Context, s database.ObjstoreStore) error {
 	if s.DataDir == "" {
 		return &ObjstoreInstanceError{Err: errObjstoreDataDirRequired}
 	}
+	dir := s.Root
+	if dir == nil {
+		opened, err := os.OpenRoot(s.DataDir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return &ObjstoreInstanceError{Path: s.DataDir, Err: err}
+		}
+		defer func() { _ = opened.Close() }()
+		dir = opened
+	}
 	marker := filepath.Join(s.DataDir, objstoreInstanceFile)
-	instance, err := readObjstoreInstance(marker)
+	raw, err := dir.ReadFile(objstoreInstanceFile)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return removeObjstoreLocalState(s.DataDir)
+		return removeObjstoreLocalStateIn(dir)
 	case err != nil:
+		return &ObjstoreInstanceError{Path: marker, Err: err}
+	}
+	instance, err := parseObjstoreInstance(marker, raw)
+	if err != nil {
 		return err
 	}
 	store, err := openObjstoreStore(o.storageCfg, o.nodeDataDir)
@@ -298,14 +321,22 @@ func (o *DatabaseObjstoreOpener) Destroy(ctx context.Context, s database.Objstor
 	if _, err := objstore.DeletePrefix(ctx, store, objstoreDatabasePrefix+instance); err != nil {
 		return err
 	}
-	if err := removeObjstoreLocalState(s.DataDir); err != nil {
+	if hook := objstorePrefixDeletedHook; hook != nil {
+		hook(s)
+	}
+	if err := removeObjstoreLocalStateIn(dir); err != nil {
 		return err
 	}
-	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dir.Remove(objstoreInstanceFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
 }
+
+// objstorePrefixDeletedHook, when set, runs in Destroy once the provider
+// has deleted the store's prefix and before its local state goes. It is nil
+// outside tests, which set it to swap the data directory there.
+var objstorePrefixDeletedHook func(database.ObjstoreStore)
 
 // encryptor resolves the node encryptor; nil means the barrier is off.
 func (o *DatabaseObjstoreOpener) encryptor() *atrest.Encryptor {
@@ -391,6 +422,12 @@ func readObjstoreInstance(marker string) (string, error) {
 	if err != nil {
 		return "", &ObjstoreInstanceError{Path: marker, Err: err}
 	}
+	return parseObjstoreInstance(marker, raw)
+}
+
+// parseObjstoreInstance validates raw, the content of the instance marker
+// at marker.
+func parseObjstoreInstance(marker string, raw []byte) (string, error) {
 	instance := string(raw)
 	if !validObjstoreInstance(instance) {
 		return "", &ObjstoreInstanceError{Path: marker, Err: errObjstoreInstanceMalformed}
@@ -411,11 +448,12 @@ func validObjstoreInstance(s string) bool {
 	return true
 }
 
-// removeObjstoreLocalState removes the store's local Pebble directory and
-// its object cache under dataDir. Missing directories are success.
-func removeObjstoreLocalState(dataDir string) error {
+// removeObjstoreLocalStateIn removes the store's local Pebble directory and
+// its object cache in dataDir, the open data directory: never a directory
+// put at its path since it was opened. Missing directories are success.
+func removeObjstoreLocalStateIn(dataDir *os.Root) error {
 	for _, dir := range []string{objstoreLSMDir, objstoreLSMCacheDir} {
-		if err := os.RemoveAll(filepath.Join(dataDir, dir)); err != nil {
+		if err := dataDir.RemoveAll(dir); err != nil {
 			return err
 		}
 	}
