@@ -277,6 +277,8 @@ type recordSwapHookStore struct {
 	batch  testBatch
 	key    string
 	before func()
+	// after, when set, runs after each swap of key with its outcome.
+	after func(swapped bool)
 }
 
 func (s *recordSwapHookStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
@@ -285,7 +287,11 @@ func (s *recordSwapHookStore) CompareAndSwap(ctx context.Context, key string, ex
 		s.before = nil
 		hook()
 	}
-	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+	swapped, err := s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+	if key == s.key && s.after != nil && err == nil {
+		s.after(swapped)
+	}
+	return swapped, err
 }
 
 // TestKVCatalog_ReapKeepsAnotherCatalogsRelocationInFlight pins the round 5
@@ -336,6 +342,67 @@ func TestKVCatalog_ReapKeepsAnotherCatalogsRelocationInFlight(t *testing.T) {
 	if !listed {
 		t.Fatal("setup: B's read did not run inside A's relocation")
 	}
+	homes.sealed["iso"] = true
+	if dirs := sealedRootDirs(t, catB); len(dirs) != 1 || dirs[0] != "/new/app" {
+		t.Fatalf("sealed roots after the relocation = %v, want [/new/app]", dirs)
+	}
+}
+
+
+// TestKVCatalog_ReapFencesAPausedRelocationBeforeNarrowing pins round 6
+// finding 3 of go-qrdb#923 (D3): a writer paused between moveClaim and its
+// record swap, whose claim another catalog's clock already sees as older
+// than pendingClaimReapAge, cannot commit the new root once the reaper has
+// narrowed the claim to the old one. The reaper fences the record first,
+// so the paused swap is refused and the writer retries with a fresh moving
+// claim: at every committed swap the reservation holds the root the record
+// names.
+func TestKVCatalog_ReapFencesAPausedRelocationBeforeNarrowing(t *testing.T) {
+	ctx := context.Background()
+	system := kvstoretest.NewGuardedMemoryStore()
+	home := &recordSwapHookStore{MemoryKVStore: kvstore.NewMemoryKVStore(), key: CatalogKey("iso", "app")}
+	homes := &sealableHomes{
+		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
+		sealed:        map[string]bool{},
+	}
+	catA, err := NewKVCatalog(system, homes)
+	if err != nil {
+		t.Fatalf("NewKVCatalog A: %v", err)
+	}
+	catB, err := NewKVCatalog(system, homes)
+	if err != nil {
+		t.Fatalf("NewKVCatalog B: %v", err)
+	}
+	if err := catA.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	reaped, committed := false, false
+	home.before = func() {
+		ageClaim(t, system, "iso", "i1", "app")
+		if _, err := catB.readAndReapTenant(ctx, "iso"); err != nil {
+			t.Fatalf("B reap: %v", err)
+		}
+		reaped = true
+		home.after = func(swapped bool) {
+			if !swapped {
+				return
+			}
+			committed = true
+			homes.sealed["iso"] = true
+			dirs := sealedRootDirs(t, catB)
+			homes.sealed["iso"] = false
+			if !containsDir(dirs, "/new/app") {
+				t.Fatalf("sealed roots when the relocation's swap committed = %v, want /new/app reserved", dirs)
+			}
+		}
+	}
+	if err := catA.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if !reaped || !committed {
+		t.Fatalf("setup: reaped %v, committed %v; want both", reaped, committed)
+	}
+	home.after = nil
 	homes.sealed["iso"] = true
 	if dirs := sealedRootDirs(t, catB); len(dirs) != 1 || dirs[0] != "/new/app" {
 		t.Fatalf("sealed roots after the relocation = %v, want [/new/app]", dirs)
