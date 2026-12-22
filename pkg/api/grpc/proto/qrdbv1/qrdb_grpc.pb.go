@@ -243,6 +243,8 @@ const (
 	QRDBService_TenantGet_FullMethodName                          = "/qrdb.v1.QRDBService/TenantGet"
 	QRDBService_TenantList_FullMethodName                         = "/qrdb.v1.QRDBService/TenantList"
 	QRDBService_TenantUpdate_FullMethodName                       = "/qrdb.v1.QRDBService/TenantUpdate"
+	QRDBService_SetTenantPlacementPolicy_FullMethodName           = "/qrdb.v1.QRDBService/SetTenantPlacementPolicy"
+	QRDBService_GetTenantPlacementPolicy_FullMethodName           = "/qrdb.v1.QRDBService/GetTenantPlacementPolicy"
 	QRDBService_TenantDelete_FullMethodName                       = "/qrdb.v1.QRDBService/TenantDelete"
 	QRDBService_TenantUpdateQuotas_FullMethodName                 = "/qrdb.v1.QRDBService/TenantUpdateQuotas"
 	QRDBService_TenantUpdateEntitlements_FullMethodName           = "/qrdb.v1.QRDBService/TenantUpdateEntitlements"
@@ -897,6 +899,14 @@ type QRDBServiceClient interface {
 	TenantList(ctx context.Context, in *TenantListRequest, opts ...grpc.CallOption) (*TenantListResponse, error)
 	// TenantUpdate applies a partial update to an existing tenant.
 	TenantUpdate(ctx context.Context, in *TenantUpdateRequest, opts ...grpc.CallOption) (*TenantResponse, error)
+	// SetTenantPlacementPolicy records a tenant's signed placement policy
+	// (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+	// the current one only when it is the next. The signature is checked
+	// against the tenant's pinned signers before anything is written.
+	SetTenantPlacementPolicy(ctx context.Context, in *SetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error)
+	// GetTenantPlacementPolicy returns a tenant's current signed placement
+	// policy, or found=false when it has none.
+	GetTenantPlacementPolicy(ctx context.Context, in *GetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error)
 	// TenantDelete removes a tenant and its metadata.
 	TenantDelete(ctx context.Context, in *TenantDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// TenantUpdateQuotas sets the resource quotas for a tenant. Quotas are
@@ -3222,6 +3232,26 @@ func (c *qRDBServiceClient) TenantUpdate(ctx context.Context, in *TenantUpdateRe
 	return out, nil
 }
 
+func (c *qRDBServiceClient) SetTenantPlacementPolicy(ctx context.Context, in *SetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantPlacementPolicyResponse)
+	err := c.cc.Invoke(ctx, QRDBService_SetTenantPlacementPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) GetTenantPlacementPolicy(ctx context.Context, in *GetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantPlacementPolicyResponse)
+	err := c.cc.Invoke(ctx, QRDBService_GetTenantPlacementPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) TenantDelete(ctx context.Context, in *TenantDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
@@ -4567,6 +4597,14 @@ type QRDBServiceServer interface {
 	TenantList(context.Context, *TenantListRequest) (*TenantListResponse, error)
 	// TenantUpdate applies a partial update to an existing tenant.
 	TenantUpdate(context.Context, *TenantUpdateRequest) (*TenantResponse, error)
+	// SetTenantPlacementPolicy records a tenant's signed placement policy
+	// (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+	// the current one only when it is the next. The signature is checked
+	// against the tenant's pinned signers before anything is written.
+	SetTenantPlacementPolicy(context.Context, *SetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error)
+	// GetTenantPlacementPolicy returns a tenant's current signed placement
+	// policy, or found=false when it has none.
+	GetTenantPlacementPolicy(context.Context, *GetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error)
 	// TenantDelete removes a tenant and its metadata.
 	TenantDelete(context.Context, *TenantDeleteRequest) (*emptypb.Empty, error)
 	// TenantUpdateQuotas sets the resource quotas for a tenant. Quotas are
@@ -5419,6 +5457,12 @@ func (UnimplementedQRDBServiceServer) TenantList(context.Context, *TenantListReq
 }
 func (UnimplementedQRDBServiceServer) TenantUpdate(context.Context, *TenantUpdateRequest) (*TenantResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantUpdate not implemented")
+}
+func (UnimplementedQRDBServiceServer) SetTenantPlacementPolicy(context.Context, *SetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetTenantPlacementPolicy not implemented")
+}
+func (UnimplementedQRDBServiceServer) GetTenantPlacementPolicy(context.Context, *GetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTenantPlacementPolicy not implemented")
 }
 func (UnimplementedQRDBServiceServer) TenantDelete(context.Context, *TenantDeleteRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantDelete not implemented")
@@ -9427,6 +9471,42 @@ func _QRDBService_TenantUpdate_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_SetTenantPlacementPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetTenantPlacementPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).SetTenantPlacementPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_SetTenantPlacementPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).SetTenantPlacementPolicy(ctx, req.(*SetTenantPlacementPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_GetTenantPlacementPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTenantPlacementPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).GetTenantPlacementPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_GetTenantPlacementPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).GetTenantPlacementPolicy(ctx, req.(*GetTenantPlacementPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_TenantDelete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(TenantDeleteRequest)
 	if err := dec(in); err != nil {
@@ -11651,6 +11731,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TenantUpdate",
 			Handler:    _QRDBService_TenantUpdate_Handler,
+		},
+		{
+			MethodName: "SetTenantPlacementPolicy",
+			Handler:    _QRDBService_SetTenantPlacementPolicy_Handler,
+		},
+		{
+			MethodName: "GetTenantPlacementPolicy",
+			Handler:    _QRDBService_GetTenantPlacementPolicy_Handler,
 		},
 		{
 			MethodName: "TenantDelete",

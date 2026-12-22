@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
@@ -205,6 +206,17 @@ var dominantRules = []rule{
 	as(&barrierinit.EpochConflictError{}, Aborted),
 	as(&barrierinit.CorruptRecordError{}, Internal),
 	as(&barrierinit.GuardedWritesUnavailableError{}, Unavailable),
+
+	// Placement policies. A policy its tenant's signer did not sign, or that
+	// is malformed, is refused outright; one whose epoch does not follow the
+	// recorded one is a conflict the caller re-reads; one that admits too
+	// few nodes, or names another tenant, is an invalid argument.
+	as(&placementpolicy.PolicyError{}, PermissionDenied),
+	as(&placementpolicy.EpochConflictError{}, Aborted),
+	as(&placementpolicy.PolicyExistsError{}, AlreadyExists),
+	as(&placementpolicy.TooFewNodesError{}, InvalidArgument),
+	as(&placementpolicy.TenantMismatchError{}, InvalidArgument),
+	as(&placementpolicy.CorruptRecordError{}, Internal),
 
 	// A system-scope encryption migration is rebuilding the data plane; the
 	// service is back once it finishes. It can arrive wrapped in whatever

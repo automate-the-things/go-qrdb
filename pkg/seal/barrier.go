@@ -176,6 +176,13 @@ type StorageBarrier struct {
 	// prevents the wipe: see notifySealing.
 	sealingMu        sync.Mutex
 	sealingObservers []func(context.Context) error
+	// sealing is, under sealingMu, the seal that has taken the observers
+	// and not yet sealed the barrier, or nil. A Seal called while one runs
+	// joins it -- waits for it and returns its error -- rather than running
+	// the observers again after the first has wiped the key, so overlapping
+	// callers make one transition; onSealingUnlessBegun refuses an observer
+	// while it is set, since that seal would no longer call it.
+	sealing *sealTransition
 
 	// state: 0 = sealed, 1 = unsealed
 	state atomic.Int32
@@ -884,12 +891,47 @@ func (b *StorageBarrier) Seal() error {
 		return nil // already sealed, idempotent
 	}
 
+	// A seal already running is joined, not repeated: its observers have
+	// been taken, and a second run of them would find the key wiped.
+	b.sealingMu.Lock()
+	if t := b.sealing; t != nil {
+		b.sealingMu.Unlock()
+		<-t.done
+		return t.err
+	}
+	if b.state.Load() == stateSealed {
+		// A seal ended between the check above and the lock.
+		b.sealingMu.Unlock()
+		return nil
+	}
+	t := &sealTransition{done: make(chan struct{})}
+	b.sealing = t
+	observers := slices.Clone(b.sealingObservers)
+	b.sealingMu.Unlock()
+	t.err = b.seal(observers)
+	b.sealingMu.Lock()
+	b.sealing = nil
+	b.sealingMu.Unlock()
+	close(t.done)
+	return t.err
+}
+
+// sealTransition is one running Seal, which overlapping Seal calls join:
+// done closes once the barrier is sealed, and err is then that seal's
+// result.
+type sealTransition struct {
+	done chan struct{}
+	err  error
+}
+
+// seal runs one seal transition (Seal) with the observers it took.
+func (b *StorageBarrier) seal(observers []func(context.Context) error) error {
 	// Run the sealing observers (e.g. a VolumeLifecycle locking this node's
 	// pool volumes) while the root key is still live, and BEFORE the
 	// EpochBarrier zeroes it below. A failing observer is reported to the
 	// caller but never blocks the wipe: see notifySealing. They run before
 	// the quiesce gate closes, so a store they close still flushes.
-	sealingErr := b.notifySealing(context.Background())
+	sealingErr := b.notifySealing(context.Background(), observers)
 
 	// Quiesce the encrypted stores: refuse new flushes, durable writes and
 	// compactions at once, then wait, bounded, for the admitted ones to
@@ -1827,15 +1869,29 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error) {
 	b.sealingMu.Unlock()
 }
 
+// onSealingUnlessBegun registers fn as OnSealing does and reports true,
+// unless a seal of b has already taken its observers and not yet sealed
+// the barrier: that seal would not call fn, so fn is not registered and
+// it reports false. A caller that opens something over b once fn is
+// registered thus either has fn called by every seal that has not yet
+// sealed b, or learns the seal has begun and opens nothing. It is not
+// exported: the module reaches it through internal/homecoord only (the
+// hook set in this package's init), so it is no part of the public API.
+func onSealingUnlessBegun(b *StorageBarrier, fn func(context.Context) error) bool {
+	b.sealingMu.Lock()
+	defer b.sealingMu.Unlock()
+	if b.sealing != nil {
+		return false
+	}
+	b.sealingObservers = append(b.sealingObservers, fn)
+	return true
+}
+
 // notifySealing runs the OnSealing observers and joins their errors. Each
 // failing observer is also audited individually so the record names which
 // one failed, since errors.Join's combined message does not preserve that
 // by itself for every renderer.
-func (b *StorageBarrier) notifySealing(ctx context.Context) error {
-	b.sealingMu.Lock()
-	observers := slices.Clone(b.sealingObservers)
-	b.sealingMu.Unlock()
-
+func (b *StorageBarrier) notifySealing(ctx context.Context, observers []func(context.Context) error) error {
 	var joined error
 	for _, fn := range observers {
 		if err := fn(ctx); err != nil {

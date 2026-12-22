@@ -13,6 +13,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
@@ -42,12 +43,19 @@ func TestErrorsMatchTheirClassAndNameTheirSubject(t *testing.T) {
 		{&LegacyKeyringFormatError{TenantID: "a", Format: 1}, ErrLegacyKeyringFormat, "format 1", false},
 		{&KeyDirNotConfiguredError{}, ErrKeyDirNotConfigured, "software", false},
 		{&KeyWrapFailedError{TenantID: "a", Version: 2, Err: cause}, ErrKeyWrapFailed, "version 2", true},
+		{&InvalidInputError{Op: "CreateKey", Field: "key name", Reason: "is longer than 128 bytes"}, ErrInvalidInput, "key name is longer than 128 bytes", false},
+		{&UnknownKeyError{TenantID: "a", KeyName: "orders"}, ErrUnknownKey, `"orders"`, false},
+		{&KeyExistsError{TenantID: "a", KeyName: "orders"}, ErrKeyExists, `"orders"`, false},
+		{&KeyDisabledError{TenantID: "a", KeyName: "orders", DisabledAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}, ErrKeyDisabled, "2026-01-02T03:04:05Z", false},
+		{&KeyDestroyedError{TenantID: "a", KeyName: "orders"}, ErrKeyDestroyed, `"orders"`, false},
+		{&UnsupportedError{Op: "CreateKey"}, ErrUnsupported, "CreateKey", false},
 	}
 	all := []error{
 		ErrInvalidInput, ErrCrossTenant, ErrMalformedCiphertext, ErrAuthenticationFailed,
 		ErrUnknownVersion, ErrVersionRetired, ErrRetireCurrentVersion, ErrKeyringUnavailable,
 		ErrCorruptKeyring, ErrConcurrentUpdate, ErrCrypto,
 		ErrLegacyKeyringFormat, ErrKeyDirNotConfigured, ErrKeyWrapFailed,
+		ErrUnknownKey, ErrKeyExists, ErrKeyDisabled, ErrKeyDestroyed, ErrUnsupported,
 	}
 	for _, c := range cases {
 		if !strings.Contains(c.err.Error(), c.contains) {

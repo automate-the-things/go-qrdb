@@ -540,7 +540,7 @@ func testCredentialLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 	if strings.TrimSpace(out) != "stored-value-1" {
 		t.Fatalf("[%s] credential retrieve (stored) = %q, want %q", proto.name, strings.TrimSpace(out), "stored-value-1")
 	}
-	// store always overwrites, unlike submit.
+	// store always overwrites, unlike submit, and raises the version.
 	out, err = runCLIProto(t, node, proto, "credential", "store", storedName, "--value", "stored-value-1-overwritten")
 	if err != nil {
 		t.Fatalf("[%s] credential store (overwrite): %v\noutput: %s", proto.name, err, out)
@@ -551,6 +551,23 @@ func testCredentialLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 	}
 	if strings.TrimSpace(out) != "stored-value-1-overwritten" {
 		t.Fatalf("[%s] credential retrieve (post-overwrite) = %q, want %q", proto.name, strings.TrimSpace(out), "stored-value-1-overwritten")
+	}
+	// The overwrite is the next version and keeps no copy of the value it
+	// replaced: version 1 no longer reads, and only version 2 is listed.
+	out, err = runCLIProto(t, node, proto, "--output", "json", "credential", "versions", storedName)
+	if err != nil {
+		t.Fatalf("[%s] credential versions (post-overwrite): %v\noutput: %s", proto.name, err, out)
+	}
+	var overwritten credentialVersionsCLIJSON
+	if jerr := json.Unmarshal([]byte(out), &overwritten); jerr != nil {
+		t.Fatalf("[%s] decode credential versions JSON (post-overwrite): %v\noutput: %s", proto.name, jerr, out)
+	}
+	if len(overwritten.Versions) != 1 || overwritten.Versions[0].Version != 2 || !overwritten.Versions[0].IsCurrent {
+		t.Fatalf("[%s] credential versions (post-overwrite) = %+v, want only the current version 2", proto.name, overwritten)
+	}
+	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "1")
+	if err == nil {
+		t.Fatalf("[%s] credential retrieve-version (v1, replaced by the overwrite) should fail, got: %s", proto.name, out)
 	}
 
 	// --- list ------------------------------------------------------------
@@ -579,8 +596,8 @@ func testCredentialLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 	if jerr := json.Unmarshal([]byte(out), &rotated); jerr != nil {
 		t.Fatalf("[%s] decode credential rotate JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
-	if rotated.Name != storedName || rotated.PreviousVersion != 1 || rotated.NewVersion != 2 || rotated.GraceUntilUnix == 0 {
-		t.Fatalf("[%s] credential rotate result = %+v, want name=%q previous_version=1 new_version=2 grace_until_unix>0", proto.name, rotated, storedName)
+	if rotated.Name != storedName || rotated.PreviousVersion != 2 || rotated.NewVersion != 3 || rotated.GraceUntilUnix == 0 {
+		t.Fatalf("[%s] credential rotate result = %+v, want name=%q previous_version=2 new_version=3 grace_until_unix>0", proto.name, rotated, storedName)
 	}
 
 	// --- versions --------------------------------------------------------
@@ -593,24 +610,24 @@ func testCredentialLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 		t.Fatalf("[%s] decode credential versions JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
 	if versions.Name != storedName || len(versions.Versions) != 2 {
-		t.Fatalf("[%s] credential versions result = %+v, want name=%q with 2 entries (v1 grace + v2 current)", proto.name, versions, storedName)
+		t.Fatalf("[%s] credential versions result = %+v, want name=%q with 2 entries (v2 grace + v3 current)", proto.name, versions, storedName)
 	}
-	v1, ok1 := findCredentialVersion(versions.Versions, 1)
 	v2, ok2 := findCredentialVersion(versions.Versions, 2)
-	if !ok1 || v1.IsCurrent || v1.GraceUntilUnix == 0 {
-		t.Fatalf("[%s] credential versions v1 = %+v (found=%v), want is_current=false grace_until_unix>0", proto.name, v1, ok1)
+	v3, ok3 := findCredentialVersion(versions.Versions, 3)
+	if !ok2 || v2.IsCurrent || v2.GraceUntilUnix == 0 {
+		t.Fatalf("[%s] credential versions v2 = %+v (found=%v), want is_current=false grace_until_unix>0", proto.name, v2, ok2)
 	}
-	if !ok2 || !v2.IsCurrent {
-		t.Fatalf("[%s] credential versions v2 = %+v (found=%v), want is_current=true", proto.name, v2, ok2)
+	if !ok3 || !v3.IsCurrent {
+		t.Fatalf("[%s] credential versions v3 = %+v (found=%v), want is_current=true", proto.name, v3, ok3)
 	}
 
-	// --- retrieve-version (v1 still within its grace window) ---------------
-	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "1")
+	// --- retrieve-version (v2 still within its grace window) ---------------
+	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "2")
 	if err != nil {
-		t.Fatalf("[%s] credential retrieve-version (v1, within grace): %v\noutput: %s", proto.name, err, out)
+		t.Fatalf("[%s] credential retrieve-version (v2, within grace): %v\noutput: %s", proto.name, err, out)
 	}
 	if strings.TrimSpace(out) != "stored-value-1-overwritten" {
-		t.Fatalf("[%s] credential retrieve-version (v1) = %q, want %q", proto.name, strings.TrimSpace(out), "stored-value-1-overwritten")
+		t.Fatalf("[%s] credential retrieve-version (v2) = %q, want %q", proto.name, strings.TrimSpace(out), "stored-value-1-overwritten")
 	}
 	// version 0 (the default, omitted) means "current".
 	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName)
@@ -621,13 +638,13 @@ func testCredentialLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 		t.Fatalf("[%s] credential retrieve-version (current) = %q, want %q", proto.name, strings.TrimSpace(out), "stored-value-2")
 	}
 
-	// --- gc: reap v1 once its grace period elapses. The grace period is
+	// --- gc: reap v2 once its grace period elapses. The grace period is
 	// generous (well beyond what a single CLI round trip needs) because each
 	// runCLIProto call spawns a brand-new OS process and (re)dials the
 	// transport from scratch -- QUIC's handshake in particular can push the
-	// rotate -> versions -> retrieve-version(v1) sequence close to a couple
+	// rotate -> versions -> retrieve-version(v2) sequence close to a couple
 	// of seconds of real wall-clock time before gc even runs. gc reaps
-	// nothing while v1 is still in grace, so it is retried until it reaps v1,
+	// nothing while v2 is still in grace, so it is retried until it reaps v2,
 	// bounded by a deadline past the grace period. ------------------------
 	var reaped int
 	if !pollUntil(30*time.Second, time.Second, func() bool {
@@ -641,21 +658,21 @@ func testCredentialLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 		t.Fatalf("[%s] credential gc reaped = %d, want >= 1 after the grace period elapsed", proto.name, reaped)
 	}
 
-	// v1 must now be gone: expired versions are permanently denied even if
+	// v2 must now be gone: expired versions are permanently denied even if
 	// the underlying storage hasn't been swept yet (ErrVersionExpired).
-	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "1")
+	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "2")
 	if err == nil {
-		t.Fatalf("[%s] credential retrieve-version (v1, post-gc) should fail, got: %s", proto.name, out)
+		t.Fatalf("[%s] credential retrieve-version (v2, post-gc) should fail, got: %s", proto.name, out)
 	}
 
 	// --- delete must wipe an in-grace (not yet expired) historical
 	// version too, not just the current value and already-expired
-	// history. Rotate once more so storedName has a fresh v3 current plus
-	// a v2 that is still inside its grace window (long enough that it
+	// history. Rotate once more so storedName has a fresh v4 current plus
+	// a v3 that is still inside its grace window (long enough that it
 	// cannot expire before this test asserts against it), then confirm
 	// delete removes both. This is the blocker scenario: prior to the fix,
 	// DeleteCredential(barrier) only removed the current value, leaving
-	// the #meta sidecar and #v2 history retrievable via
+	// the #meta sidecar and #v3 history retrievable via
 	// retrieve-version/versions after "delete" reported success. ---------
 	out, err = runCLIProto(t, node, proto, "--output", "json", "credential", "rotate", storedName,
 		"--value", "stored-value-3",
@@ -668,15 +685,15 @@ func testCredentialLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 	if jerr := json.Unmarshal([]byte(out), &rotatedAgain); jerr != nil {
 		t.Fatalf("[%s] decode credential rotate JSON (pre-delete): %v\noutput: %s", proto.name, jerr, out)
 	}
-	if rotatedAgain.PreviousVersion != 2 || rotatedAgain.NewVersion != 3 {
-		t.Fatalf("[%s] credential rotate (pre-delete) result = %+v, want previous_version=2 new_version=3", proto.name, rotatedAgain)
+	if rotatedAgain.PreviousVersion != 3 || rotatedAgain.NewVersion != 4 {
+		t.Fatalf("[%s] credential rotate (pre-delete) result = %+v, want previous_version=3 new_version=4", proto.name, rotatedAgain)
 	}
-	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "2")
+	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "3")
 	if err != nil {
-		t.Fatalf("[%s] credential retrieve-version (v2, within grace, pre-delete): %v\noutput: %s", proto.name, err, out)
+		t.Fatalf("[%s] credential retrieve-version (v3, within grace, pre-delete): %v\noutput: %s", proto.name, err, out)
 	}
 	if strings.TrimSpace(out) != "stored-value-2" {
-		t.Fatalf("[%s] credential retrieve-version (v2, pre-delete) = %q, want %q", proto.name, strings.TrimSpace(out), "stored-value-2")
+		t.Fatalf("[%s] credential retrieve-version (v3, pre-delete) = %q, want %q", proto.name, strings.TrimSpace(out), "stored-value-2")
 	}
 
 	// --- delete ----------------------------------------------------------
@@ -695,16 +712,16 @@ func testCredentialLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 		t.Fatalf("[%s] credential delete (stored): expected OK, got: %s", proto.name, out)
 	}
 
-	// The blocker assertion: the in-grace v2 history and the deleted
-	// current (v3) value must both be gone immediately, not merely
+	// The blocker assertion: the in-grace v3 history and the deleted
+	// current (v4) value must both be gone immediately, not merely
 	// unreachable once some later GC runs.
-	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "2")
-	if err == nil {
-		t.Fatalf("[%s] credential retrieve-version (v2, post-delete) should fail, got: %s", proto.name, out)
-	}
 	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "3")
 	if err == nil {
-		t.Fatalf("[%s] credential retrieve-version (v3/current, post-delete) should fail, got: %s", proto.name, out)
+		t.Fatalf("[%s] credential retrieve-version (v3, post-delete) should fail, got: %s", proto.name, out)
+	}
+	out, err = runCLIProto(t, node, proto, "credential", "retrieve-version", storedName, "--version", "4")
+	if err == nil {
+		t.Fatalf("[%s] credential retrieve-version (v4/current, post-delete) should fail, got: %s", proto.name, out)
 	}
 	out, err = runCLIProto(t, node, proto, "credential", "versions", storedName)
 	if err == nil {
