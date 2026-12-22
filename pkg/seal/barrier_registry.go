@@ -1316,6 +1316,7 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	if autoUnseal {
 		strategies = []SealingStrategy{r.systemBarrierStrategy()}
 	}
+	strategies = withPersistedStrategy(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath, strategies)
 	tb, err := r.registerTenant(ctx, tenantID, backend, cfg, inherited, strategies...)
 	if err != nil {
 		return "", nil, err
@@ -1338,6 +1339,29 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 			slog.String("barrier_path", barrierPath))
 	}
 	return dataRoot, tb, nil
+}
+
+
+// withPersistedStrategy returns strategies with the strategy the tenant's
+// persisted root key is sealed under added when none of them has its ID
+// and it needs nothing but the caller's credentials (none, passphrase): a
+// root key an encryption migration -- or its journal's recovery, run just
+// before -- re-sealed under a strategy the registration's defaults do not
+// name is then unsealed by the tenant's ordinary unseal.
+func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyPath string, strategies []SealingStrategy) []SealingStrategy {
+	id := PersistedStrategyFrom(ctx, backend, rootKeyPath)
+	for _, st := range strategies {
+		if st != nil && st.ID() == id {
+			return strategies
+		}
+	}
+	switch id {
+	case StrategyPassphrase:
+		return append(strategies, NewDeferredSoftwareStrategy())
+	case StrategyNone:
+		return append(strategies, NewNoneStrategy())
+	}
+	return strategies
 }
 
 // volumeRoot is the data root a volume-mode tenant barrier was registered
