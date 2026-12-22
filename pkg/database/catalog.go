@@ -525,7 +525,16 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 		if rec, ok := live[claimID{claim.Incarnation, claim.Name}]; ok {
 			// A committed claim that names another root than its record,
 			// or a prior root too, is what an update of unknown outcome
-			// left (updateOnce): it is settled to the record's root.
+			// left (updateOnce): it is settled to the record's root. A
+			// claim holding a prior root is also what an update in flight
+			// writes before its record swap (moveClaim), in this process or
+			// another, whose claim lock does not reach here: it keeps both
+			// roots until it is older than pendingClaimReapAge, as a
+			// pending create's claim does, so no reaper narrows it to the
+			// root the record is about to stop naming.
+			if claim.Prior != nil && now.Sub(claim.ClaimedAt) < pendingClaimReapAge {
+				return nil
+			}
 			if claim.State == claimCommitted && !claimMatches(claim, rec) {
 				drifted = append(drifted, staleClaim{key: key, value: bytes.Clone(value), claim: claim})
 			}
