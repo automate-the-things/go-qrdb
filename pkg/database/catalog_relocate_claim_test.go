@@ -2,8 +2,10 @@ package database
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
@@ -221,12 +223,120 @@ func TestKVCatalog_ReadOfTheTenantSettlesAClaimAMoveLeft(t *testing.T) {
 		t.Fatalf("Update err = %v, want %v", err, boom)
 	}
 	home.failOn("", "", nil)
+	// Until the claim is older than pendingClaimReapAge it may be an
+	// update in flight in another process: the read keeps both roots.
+	if _, err := cat.ListAll(ctx); err != nil {
+		t.Fatalf("ListAll: %v", err)
+	}
+	homes.sealed["iso"] = true
+	if dirs := sealedRootDirs(t, cat); len(dirs) != 2 || !containsDir(dirs, "/old/app") || !containsDir(dirs, "/new/app") {
+		t.Fatalf("sealed roots after a read of a fresh moving claim = %v, want /old/app and /new/app", dirs)
+	}
+	homes.sealed["iso"] = false
+	ageClaim(t, cat.system, "iso", "i1", "app")
 	if _, err := cat.ListAll(ctx); err != nil {
 		t.Fatalf("ListAll: %v", err)
 	}
 	homes.sealed["iso"] = true
 	if dirs := sealedRootDirs(t, cat); len(dirs) != 1 || dirs[0] != "/old/app" {
 		t.Fatalf("sealed roots after the read = %v, want [/old/app]", dirs)
+	}
+}
+
+// ageClaim backdates the root claim of tenantID/incarnation/name past
+// pendingClaimReapAge, as the claim an update of unknown outcome left long
+// ago is.
+func ageClaim(t *testing.T, system kvstore.KVStore, tenantID, incarnation, name string) {
+	t.Helper()
+	ctx := context.Background()
+	key := rootClaimKey(tenantID, incarnation, name)
+	data, err := system.Get(ctx, key)
+	if err != nil || data == nil {
+		t.Fatalf("claim %s = %q, %v", key, data, err)
+	}
+	claim, err := decodeRootClaim(key, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim.ClaimedAt = time.Now().Add(-2 * pendingClaimReapAge).UTC()
+	aged, err := json.Marshal(claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := system.Put(ctx, key, aged); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordSwapHookStore is a home store that runs before ahead of the first
+// compare-and-swap of key: the instant between an update's claim move and
+// its record swap.
+type recordSwapHookStore struct {
+	*kvstore.MemoryKVStore
+	key    string
+	before func()
+}
+
+func (s *recordSwapHookStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if key == s.key && s.before != nil {
+		hook := s.before
+		s.before = nil
+		hook()
+	}
+	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestKVCatalog_ReapKeepsAnotherCatalogsRelocationInFlight pins the round 5
+// P1 (earlier 7) of go-qrdb#923 (D3): a read of the tenant's records by
+// another catalog instance, whose claim lock does not serialize with the
+// relocating one, while a relocation is between its claim move and its
+// record swap keeps both roots claimed, so a sealed tenant's root listing
+// names the root the record is about to hold; once the relocation commits
+// its claim names the new root alone.
+func TestKVCatalog_ReapKeepsAnotherCatalogsRelocationInFlight(t *testing.T) {
+	ctx := context.Background()
+	system := kvstore.NewMemoryKVStore()
+	home := &recordSwapHookStore{MemoryKVStore: kvstore.NewMemoryKVStore(), key: CatalogKey("iso", "app")}
+	homes := &sealableHomes{
+		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
+		sealed:        map[string]bool{},
+	}
+	catA, err := NewKVCatalog(system, homes)
+	if err != nil {
+		t.Fatalf("NewKVCatalog A: %v", err)
+	}
+	catB, err := NewKVCatalog(system, homes)
+	if err != nil {
+		t.Fatalf("NewKVCatalog B: %v", err)
+	}
+	if err := catA.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	listed := false
+	home.before = func() {
+		if _, err := catB.ListAll(ctx); err != nil {
+			t.Fatalf("B ListAll: %v", err)
+		}
+		if _, err := catB.readAndReapTenant(ctx, "iso"); err != nil {
+			t.Fatalf("B reap: %v", err)
+		}
+		homes.sealed["iso"] = true
+		dirs := sealedRootDirs(t, catB)
+		homes.sealed["iso"] = false
+		if !containsDir(dirs, "/old/app") || !containsDir(dirs, "/new/app") {
+			t.Fatalf("sealed roots while A's relocation is in flight = %v, want /old/app and /new/app", dirs)
+		}
+		listed = true
+	}
+	if err := catA.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if !listed {
+		t.Fatal("setup: B's read did not run inside A's relocation")
+	}
+	homes.sealed["iso"] = true
+	if dirs := sealedRootDirs(t, catB); len(dirs) != 1 || dirs[0] != "/new/app" {
+		t.Fatalf("sealed roots after the relocation = %v, want [/new/app]", dirs)
 	}
 }
 
