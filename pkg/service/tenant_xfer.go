@@ -89,6 +89,11 @@ type TenantTransferStore struct {
 	// (dek.Keyring.CurrentKeyWrap). A store without it refuses every strict tenant's
 	// export: the binding to the tenant's key cannot be established.
 	kek func(ctx context.Context, tenantID string) (keywrap.Provider, string, error)
+	// marked names, per tenant, the implicit databases an import running
+	// on this node wrote an import incarnation record into
+	// (markImportIncarnation), for releaseImportIncarnations.
+	markedMu sync.Mutex
+	marked   map[string][]string
 }
 
 // TenantDatabaseProvisioner creates and drops a tenant's databases the way
@@ -958,7 +963,32 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 		}
 		return nil, refused
 	}
+	s.releaseImportIncarnations(ctx, tenantID)
 	return created, nil
+}
+
+// releaseImportIncarnations removes the import incarnation records an
+// activated import left in tenantID's implicit databases
+// (tenantImportIncarnationKey; the ones this node's import marked): the
+// tenant is active, so no provisioning
+// cleanup will act under them, and they are not the tenant's data. Each is
+// removed only while it holds the value read, and a removal that fails
+// leaves an internal record no cleanup of an active tenant consults.
+func (s *TenantTransferStore) releaseImportIncarnations(ctx context.Context, tenantID string) {
+	s.markedMu.Lock()
+	names := s.marked[tenantID]
+	delete(s.marked, tenantID)
+	s.markedMu.Unlock()
+	tctx := tenant.WithTenantID(context.WithoutCancel(ctx), tenantID)
+	for _, name := range names {
+		gctx, token, present, err := s.importIncarnationScope(tctx, tenantID, name)
+		if err != nil || !present {
+			continue
+		}
+		if _, kv, err := s.databaseView(gctx, tenantID, name); err == nil {
+			_, _ = kv.CompareAndDelete(gctx, tenantImportIncarnationKey, token)
+		}
+	}
 }
 
 // discardUnactivated cleans up after an import whose restore completed but
@@ -1038,7 +1068,13 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		if name == tenant.DefaultDatabase && info.IsolationType == tenant.IsolationRaft {
 			return &TenantDatabaseDefaultUnsupportedError{TenantID: tenantID, Isolation: info.IsolationType}
 		}
-		written, err := s.restorePairs(tctx, tenantID, name, cfg, pairs)
+		// The import's incarnation record goes in before any of its keys,
+		// so every key it writes is covered by the record the cleanup's
+		// deletes are guarded on (importIncarnationScope).
+		if err := s.markImportIncarnation(tctx, tenantID, name); err != nil {
+			return err
+		}
+		written, err := s.restorePairs(tctx, tenantID, name, cfg, withoutImportIncarnation(pairs))
 		if err != nil {
 			if undoErr := s.deletePairs(context.WithoutCancel(tctx), tenantID, name, written); undoErr != nil {
 				return errors.Join(err, &TenantImportRollbackError{TenantID: tenantID, Err: undoErr})
@@ -1588,6 +1624,17 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 	// fence a database only once its revoke succeeded. The registry no
 	// longer resolves the lease view of a fenced database, so the revoke is
 	// not repeated and the drop is resumed.
+	implicit, err := s.unownedImplicit(ctx, tenantID, name)
+	if err != nil {
+		return err
+	}
+	if implicit {
+		// An implicit database has no record, and no incarnation of its
+		// own: its lease revokes and key deletes carry the import's
+		// incarnation record instead, so one that applies after the
+		// import's tenant was replaced is refused by the state machine.
+		return s.clearImplicitImport(tctx, tenantID, name, fence)
+	}
 	if !s.dropFenced(tenantID, name) {
 		if err := fence("revoke leases"); err != nil {
 			return err
@@ -1595,16 +1642,6 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 		if err := s.revokeUnlessPlacementFenced(tctx, tenantID, name); err != nil {
 			return err
 		}
-	}
-	implicit, err := s.unownedImplicit(ctx, tenantID, name)
-	if err != nil {
-		return err
-	}
-	if implicit {
-		// An implicit database has no record to drop: the keys the
-		// interrupted restore wrote into it are deleted (deletePairs
-		// fences them as it goes).
-		return s.clearImplicit(tctx, tenantID, name)
 	}
 	if err := fence("drop"); err != nil {
 		return err
@@ -1711,8 +1748,10 @@ func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantI
 		if implicit {
 			// An implicit database has no record to drop: the keys an
 			// earlier restore wrote into it are deleted. The tenant is the
-			// import's own, so the database held nothing before it.
-			if err := s.clearImplicit(tctx, tenantID, name); err != nil {
+			// import's own, so the database held nothing before it. The
+			// deletes are bound to the import's incarnation record as the
+			// provisioning cleanup's are (clearImplicitImport).
+			if err := s.clearImplicitImport(tctx, tenantID, name, func(string) error { return nil }); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -1725,19 +1764,151 @@ func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantI
 }
 
 // clearImplicit deletes every key of tenantID's implicit database name.
-func (s *TenantTransferStore) clearImplicit(tctx context.Context, tenantID, name string) error {
-	if s.views.Load() == nil {
-		return nil
-	}
+// tenantImportIncarnationKey is the record, inside an implicit database's
+// own namespace (and so in the same Raft group as its keys and lease
+// attachments), naming the import that wrote into it: a random value
+// markImportIncarnation writes before the import's first key. An implicit
+// database has no catalog record and so no incarnation of its own (its
+// views carry no drop-fence guard), and a tenant created again under the
+// same id has an implicit database of the same name: only this record
+// tells the two apart where a write applies. The internal prefix keeps it
+// out of the database's user-facing listings.
+const tenantImportIncarnationKey = InternalKeyPrefixSystem + "tenantimport/incarnation"
+
+// markImportIncarnation writes a fresh import incarnation into (tenantID,
+// name)'s implicit database (tenantImportIncarnationKey).
+func (s *TenantTransferStore) markImportIncarnation(tctx context.Context, tenantID, name string) error {
 	_, kv, err := s.databaseView(tctx, tenantID, name)
 	if err != nil {
 		return err
 	}
-	keys, err := kv.ListAll(tctx, "")
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Errorf("service: import incarnation of database %s of tenant %s: %w", name, tenantID, err)
+	}
+	if err := kv.Put(tctx, tenantImportIncarnationKey, []byte(hex.EncodeToString(raw[:]))); err != nil {
+		return fmt.Errorf("service: record the import incarnation of database %s of tenant %s: %w", name, tenantID, err)
+	}
+	s.markedMu.Lock()
+	defer s.markedMu.Unlock()
+	if s.marked == nil {
+		s.marked = make(map[string][]string)
+	}
+	if !slices.Contains(s.marked[tenantID], name) {
+		s.marked[tenantID] = append(s.marked[tenantID], name)
+	}
+	return nil
+}
+
+// withoutImportIncarnation returns pairs without an import incarnation
+// record: one an export carried is its source's, and the destination's
+// import writes its own.
+func withoutImportIncarnation(pairs []tenantDatabasePair) []tenantDatabasePair {
+	out := pairs[:0:0]
+	for _, p := range pairs {
+		if string(p.Key) != tenantImportIncarnationKey {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// importIncarnationMissingError refuses the cleanup of an implicit
+// database that holds content but no import incarnation record: no write
+// of the cleanup can be bound to the import that left the content, so the
+// database, and the tenant id, are kept.
+type importIncarnationMissingError struct {
+	tenantID, name string
+}
+
+func (e *importIncarnationMissingError) Error() string {
+	return "service: implicit database " + e.name + " of tenant " + e.tenantID + " holds content but no import incarnation record; its cleanup is refused"
+}
+
+// importIncarnationScope reads (tenantID, name)'s import incarnation
+// record and returns tctx carrying the write guard "the record still holds
+// it" (WriteGuard: checked by the state machine where each write applies,
+// on every replica), the record's value, and whether it is present.
+func (s *TenantTransferStore) importIncarnationScope(tctx context.Context, tenantID, name string) (context.Context, []byte, bool, error) {
+	_, kv, err := s.databaseView(tctx, tenantID, name)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	token, err := kv.Get(tctx, tenantImportIncarnationKey)
+	if isKeyNotFound(err) {
+		return tctx, nil, false, nil
+	}
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("service: read the import incarnation of database %s of tenant %s: %w", name, tenantID, err)
+	}
+	guard, err := NewWriteGuard(Compare{
+		Key:    []byte(tenant.ComposeNamespace(tenantID, viewDatabase(name)) + tenantImportIncarnationKey),
+		Target: CompareValue,
+		Result: CompareEqual,
+		Value:  token,
+	})
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return WithWriteGuard(tctx, guard), token, true, nil
+}
+
+// clearImplicitImport is the provisioning cleanup of an implicit database
+// an interrupted import wrote into: its leases are revoked and its keys
+// deleted under the import's incarnation (importIncarnationScope), the
+// claim re-taken (fence) before the revoke, and deletePairs re-takes it as
+// it deletes. The record itself is removed last, by a compare-and-delete
+// on the same value, once every revoke and delete has returned without
+// error: from then on a revoke or delete of this cleanup still in flight
+// names a record that is gone and is refused, so the tenant id can be
+// released. A step that fails leaves the record, and the id unreleased.
+// A database with content and no record is refused
+// (importIncarnationMissingError); one with neither has nothing to clear.
+func (s *TenantTransferStore) clearImplicitImport(tctx context.Context, tenantID, name string, fence func(step string) error) error {
+	if s.views.Load() == nil {
+		// No authoritative lease inventory or record: refused, and the
+		// tenant id kept for a later pass.
+		return &TenantTransferViewsNotInstalledError{}
+	}
+	if err := fence("revoke leases"); err != nil {
+		return err
+	}
+	gctx, token, present, err := s.importIncarnationScope(tctx, tenantID, name)
 	if err != nil {
 		return err
 	}
-	return s.deletePairs(tctx, tenantID, name, keys)
+	if !present {
+		populated, err := s.implicitPopulated(tctx, tenantID, name)
+		if err != nil {
+			return err
+		}
+		if populated {
+			return &importIncarnationMissingError{tenantID: tenantID, name: name}
+		}
+		return nil
+	}
+	if err := s.revokeDatabaseLeases(gctx, tenantID, name); err != nil {
+		return err
+	}
+	_, kv, err := s.databaseView(gctx, tenantID, name)
+	if err != nil {
+		return err
+	}
+	keys, err := kv.ListAll(gctx, "")
+	if err != nil {
+		return err
+	}
+	keys = slices.DeleteFunc(keys, func(k string) bool { return k == tenantImportIncarnationKey })
+	if err := s.deletePairs(gctx, tenantID, name, keys); err != nil {
+		return err
+	}
+	if err := fence("release the import incarnation"); err != nil {
+		return err
+	}
+	if _, err := kv.CompareAndDelete(gctx, tenantImportIncarnationKey, token); err != nil {
+		return fmt.Errorf("service: remove the import incarnation of database %s of tenant %s: %w", name, tenantID, err)
+	}
+	return nil
 }
 
 // tenantDatabaseSnapshotVersion is the format version of a tenant
