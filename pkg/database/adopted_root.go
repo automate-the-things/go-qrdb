@@ -896,20 +896,34 @@ func removeStoreRoot(dbDir, root string) error {
 	}
 	// Without the recorded token the root is the create's only while it
 	// is still the directory the create made. Anything else at the path
-	// was put there by someone else and is not touched.
-	if err := requireOwnStoreRoot(root, rec); err != nil {
+	// was put there by someone else and is not touched: the check is made
+	// on the directory opened, and every removal goes through it
+	// (removeOwnedRoot).
+	return removeOwnedRoot(dbDir, root)
+}
+
+// removeOwnedRoot removes root, a store root dbDir records, through the
+// directory openOwnStoreRoot opened and proved: its entries, then its
+// marker, then the directory itself, which the last step removes only
+// while it is empty -- a directory renamed into root's place after the
+// proof keeps everything it holds (round 8 finding 2 of go-qrdb#923). A
+// root that is gone is not an error.
+func removeOwnedRoot(dbDir, root string) error {
+	dir, err := openOwnStoreRoot(dbDir, root)
+	if err != nil || dir == nil {
 		return err
 	}
-	entries, err := os.ReadDir(root)
+	defer func() { _ = dir.Close() }()
+	names, err := openedNames(dir)
 	if err != nil {
 		return fmt.Errorf("list store root %q: %w", root, err)
 	}
-	for _, e := range entries {
-		if e.Name() == storeRootMarker {
+	for _, name := range names {
+		if name == storeRootMarker {
 			continue
 		}
-		if err := fsync.RemoveAll(filepath.Join(root, e.Name())); err != nil {
-			return fmt.Errorf("remove store entry %q: %w", filepath.Join(root, e.Name()), err)
+		if err := fsync.RemoveAllIn(dir, name, root); err != nil {
+			return fmt.Errorf("remove store entry %q: %w", filepath.Join(root, name), err)
 		}
 		dropStep(dropStepStoreEntry)
 	}
@@ -919,16 +933,26 @@ func removeStoreRoot(dbDir, root string) error {
 	// The marker and the root go between the same two syncs: no durable
 	// image holds the root without its marker, which a copy of the tree
 	// (a restore, which gives it a new inode) could no longer prove.
-	if err := os.Remove(filepath.Join(root, storeRootMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := dir.Remove(storeRootMarker); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove store root marker in %q: %w", root, err)
 	}
-	if err := os.Remove(root); err != nil {
+	if err := os.Remove(root); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove store root %q: %w", root, err)
 	}
 	if err := fsync.Dir(filepath.Dir(root)); err != nil {
 		return fmt.Errorf("sync the parent of store root %q: %w", root, err)
 	}
 	return nil
+}
+
+// openedNames lists the names in dir, an opened directory.
+func openedNames(dir *os.Root) ([]string, error) {
+	f, err := dir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Readdirnames(-1)
 }
 
 // removeUnprovenRoot removes root, a store root no record proves the
@@ -983,7 +1007,8 @@ func removeDurably(path string) error {
 }
 
 // clearDBDir removes every entry of a dropped database's catalog directory
-// but its adoptedRootsFile, and fsyncs the directory. A directory that is
+// but its adoptedRootsFile, and fsyncs the directory. A store root the
+// directory records goes through removeOwnedRoot. A directory that is
 // already gone is not an error.
 func clearDBDir(dbDir string) error {
 	entries, err := os.ReadDir(dbDir)
@@ -993,11 +1018,26 @@ func clearDBDir(dbDir string) error {
 	if err != nil {
 		return err
 	}
+	records, err := readAdoptedRoots(dbDir)
+	if err != nil {
+		return err
+	}
 	for _, e := range entries {
 		if e.Name() == adoptedRootsFile {
 			continue
 		}
-		if err := fsync.RemoveAll(filepath.Join(dbDir, e.Name())); err != nil {
+		path := filepath.Join(dbDir, e.Name())
+		if _, recorded := records[path]; recorded {
+			// A store root in the catalog directory (an object-storage
+			// database's default data directory) is removed only through
+			// the directory proved its own, never by name: another store
+			// may stand at its path now (round 8 finding 2).
+			if err := removeOwnedRoot(dbDir, path); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := fsync.RemoveAll(path); err != nil {
 			return err
 		}
 	}

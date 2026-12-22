@@ -64,7 +64,7 @@ func ObserveForTest(obs Observer) (restore func()) {
 // SetRemoveForTest replaces the single-entry removal RemoveAll uses
 // (os.Remove) with fn and returns a function that restores it.
 func SetRemoveForTest(fn func(string) error) (restore func()) {
-	prev := removeFn
-	removeFn = fn
-	return func() { removeFn = prev }
+	prev, prevIn := removeFn, removeInFn
+	removeFn, removeInFn = fn, fn
+	return func() { removeFn, removeInFn = prev, prevIn }
 }
