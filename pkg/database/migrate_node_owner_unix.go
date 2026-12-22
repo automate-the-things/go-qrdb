@@ -28,8 +28,9 @@ import (
 // Lstat.
 const ownerOpenFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
-// handleIdentity returns the device and inode of the directory f holds, with
-// its birth time where the platform and file system record one.
+// handleIdentity returns the device, inode and birth time of the directory f
+// holds. It refuses where the platform or file system records no birth
+// time (birthTime): device and inode alone can name a reused inode.
 func handleIdentity(f *os.File) (seal.DirIdentity, error) {
 	fi, err := f.Stat()
 	if err != nil {
