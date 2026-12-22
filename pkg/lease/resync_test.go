@@ -109,3 +109,114 @@ func TestResync_RebuildsAChangedLease(t *testing.T) {
 		t.Errorf("changed lease after Resync: checkpointTTL %d, pending %d; want 0, 0 (the stored record)", cp, pending)
 	}
 }
+
+// resyncRemaining grants a 60s lease on storage, lets 50s pass, runs fail
+// as a batch that BeginBatch marked and that never commits, resyncs from
+// storage, and returns the lease's remaining TTL after the rollback.
+func resyncRemaining(t *testing.T, fail func(lr *Lessor, id int64)) int64 {
+	t.Helper()
+	clk := clocktest.New()
+	st := memory.NewStorage()
+	lr := NewLessor(WithClock(clk))
+	a, err := lr.Grant(st, 60)
+	if err != nil {
+		t.Fatalf("Grant A: %v", err)
+	}
+	clk.Advance(50 * time.Second)
+	lr.BeginBatch()
+	fail(lr, a.ID)
+	if err := lr.Resync(st); err != nil {
+		t.Fatalf("Resync: %v", err)
+	}
+	got, err := lr.TimeToLive(a.ID)
+	if err != nil {
+		t.Fatalf("TimeToLive(A) after Resync: %v", err)
+	}
+	return got.RemainingTTL
+}
+
+// TestResync_FailedKeepAliveKeepsDeadline checks that a renewal applied in
+// a batch that fails does not extend the lease once Resync rolls it back:
+// after checkpointing began (the renewal moves the lease's renewal index,
+// so its record no longer matches storage's), and when the same batch
+// revoked the lease after renewing it (the lease is gone from memory).
+// Either way the lease has the deadline it had before the batch, not a
+// full TTL again.
+func TestResync_FailedKeepAliveKeepsDeadline(t *testing.T) {
+	cases := map[string]func(t *testing.T) func(lr *Lessor, id int64){
+		"renewal index moved": func(t *testing.T) func(lr *Lessor, id int64) {
+			return func(lr *Lessor, id int64) {
+				lr.recordFrom.Store(1)
+				lr.applying.Store(9)
+				if _, err := lr.KeepAlive(nopWriter{}, id); err != nil {
+					t.Fatalf("KeepAlive in the failed batch: %v", err)
+				}
+				lr.mu.RLock()
+				idx := lr.leases[id].renewIndex
+				lr.mu.RUnlock()
+				if idx != 9 {
+					t.Fatalf("renewal index after KeepAlive = %d; want 9, so the record differs from storage's", idx)
+				}
+			}
+		},
+		"renewed then revoked": func(t *testing.T) func(lr *Lessor, id int64) {
+			return func(lr *Lessor, id int64) {
+				if _, err := lr.KeepAlive(nopWriter{}, id); err != nil {
+					t.Fatalf("KeepAlive in the failed batch: %v", err)
+				}
+				if _, err := lr.Revoke(nopWriter{}, id); err != nil {
+					t.Fatalf("Revoke in the failed batch: %v", err)
+				}
+			}
+		},
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := resyncRemaining(t, fail(t)); got > 10 {
+				t.Errorf("remaining TTL after the failed batch's rollback = %ds; want <= 10s, the deadline before it", got)
+			}
+		})
+	}
+}
+
+// TestKeepAlive_RecordsOnlyWhileTracking checks that KeepAlive records a
+// renewal for rollback only after BeginBatch asked for it: a lessor whose
+// backend never calls BeginBatch keeps no renewal bookkeeping however many
+// leases it grants, renews and revokes.
+func TestKeepAlive_RecordsOnlyWhileTracking(t *testing.T) {
+	st := memory.NewStorage()
+	lr := NewLessor(WithClock(clocktest.New()))
+	for i := 0; i < 5; i++ {
+		l, err := lr.Grant(st, 60)
+		if err != nil {
+			t.Fatalf("Grant: %v", err)
+		}
+		if _, err := lr.KeepAlive(st, l.ID); err != nil {
+			t.Fatalf("KeepAlive: %v", err)
+		}
+		if _, err := lr.Revoke(st, l.ID); err != nil {
+			t.Fatalf("Revoke: %v", err)
+		}
+	}
+	lr.renewedMu.Lock()
+	n := len(lr.renewedFrom)
+	lr.renewedMu.Unlock()
+	if n != 0 {
+		t.Fatalf("renewals recorded without BeginBatch = %d; want none", n)
+	}
+
+	lr.BeginBatch()
+	l, err := lr.Grant(st, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err := lr.KeepAlive(st, l.ID); err != nil {
+		t.Fatalf("KeepAlive: %v", err)
+	}
+	lr.renewedMu.Lock()
+	_, recorded := lr.renewedFrom[l.ID]
+	lr.renewedMu.Unlock()
+	if !recorded {
+		t.Fatal("a renewal after BeginBatch was not recorded for rollback")
+	}
+}

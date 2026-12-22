@@ -212,8 +212,11 @@ type Lessor struct {
 	// renewedFrom holds, for each lease a replicated renewal (KeepAlive)
 	// extended since the batch in progress began (BeginBatch), the deadline
 	// it had before the batch's first renewal of it, so a Resync after the
-	// batch fails puts that deadline back. Guarded by renewedMu.
+	// batch fails puts that deadline back. Only a batch that asked for
+	// rollback tracking (BeginBatch) records: a backend that never calls it
+	// never grows the map. Both guarded by renewedMu.
 	renewedMu   sync.Mutex
+	tracking    bool
 	renewedFrom map[int64]time.Time
 }
 
@@ -813,23 +816,26 @@ func (lr *Lessor) Restore(r storage.Reader) error {
 // its expiry and its pending checkpoint token, so rolling back an unrelated
 // failed batch neither extends a lease's deadline nor forgets a checkpoint
 // the leader still waits on; a lease the failed batch renewed (KeepAlive
-// since BeginBatch) gets back the deadline it had before the renewal. Every other lease is rebuilt as Restore builds
-// it.
 // BeginBatch marks the start of an apply batch whose changes may not
 // commit: the deadlines KeepAlive extends from here on are recorded, as they
 // were before the batch, for Resync to put back if it fails. A batch that
 // commits needs nothing more; the next BeginBatch forgets them.
 func (lr *Lessor) BeginBatch() {
 	lr.renewedMu.Lock()
+	lr.tracking = true
 	lr.renewedFrom = nil
 	lr.renewedMu.Unlock()
 }
 
 // noteRenewed records expiry as lease id's deadline before the batch in
-// progress renewed it, unless the batch renewed it already.
+// progress renewed it, unless the batch renewed it already or no batch
+// asked for rollback tracking (BeginBatch).
 func (lr *Lessor) noteRenewed(id int64, expiry time.Time) {
 	lr.renewedMu.Lock()
 	defer lr.renewedMu.Unlock()
+	if !lr.tracking {
+		return
+	}
 	if _, ok := lr.renewedFrom[id]; ok {
 		return
 	}
@@ -839,6 +845,17 @@ func (lr *Lessor) noteRenewed(id int64, expiry time.Time) {
 	lr.renewedFrom[id] = expiry
 }
 
+// Resync rebuilds the lessor from the lease table r holds, as Restore does,
+// after an apply that did not commit: the leases it staged changes for in
+// memory go back to what storage holds. A lease whose stored record (its
+// TTL, checkpoint and renewal index) still matches its in-memory one keeps
+// its expiry and its pending checkpoint token, so rolling back an unrelated
+// failed batch neither extends a lease's deadline nor forgets a checkpoint
+// the leader still waits on. Every lease the failed batch renewed
+// (KeepAlive since BeginBatch) that storage still holds gets back the
+// deadline it had before the renewal, whatever else the batch changed of
+// it: a renewal that moved its renewal index, or a revoke after it. Every
+// other lease is rebuilt as Restore builds it.
 func (lr *Lessor) Resync(r storage.Reader) error {
 	t, err := readTable(r)
 	if err != nil {
@@ -874,15 +891,18 @@ func (lr *Lessor) Resync(r storage.Reader) error {
 		old.mu.RLock()
 		if old.ttl == l.ttl && old.checkpointTTL == l.checkpointTTL && old.renewIndex == l.renewIndex {
 			l.expiry = old.expiry
-			// A renewal the failed batch applied (KeepAlive before the
-			// first checkpoint changes none of the three fields) gives
-			// back the deadline the lease had before it.
-			if before, renewed := renewedFrom[id]; renewed {
-				l.expiry = before
-			}
 			l.pending = old.pending
 		}
 		old.mu.RUnlock()
+	}
+	// A renewal the failed batch applied gives back the deadline the lease
+	// had before it, for every lease storage still holds: one whose
+	// renewal moved its renewal index (once recordFrom is set) or that the
+	// batch revoked after renewing it is otherwise rebuilt at its full TTL.
+	for id, before := range renewedFrom {
+		if l, ok := leases[id]; ok {
+			l.expiry = before
+		}
 	}
 	lr.leases = leases
 	lr.bindings = t.bindings
