@@ -161,7 +161,6 @@ func TestRecoverInterruptedMigration_IsolatedCandidateInstalled(t *testing.T) {
 	wantNoJournal(t, backend)
 }
 
-
 // TestRecoverInterruptedMigration_VanishedCandidateLeavesSource: a
 // candidate that disappears after its identity check leaves nothing to
 // install; recovery refuses the swap and never moves the source still in
