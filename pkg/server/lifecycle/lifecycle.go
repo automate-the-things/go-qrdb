@@ -946,10 +946,15 @@ func (n *Node) addCloser(fn func() error) {
 }
 
 // Stop cancels the work the node runs on its own behalf and waits for it,
-// then calls all registered closers in LIFO order. All errors are collected;
+// stops the tenant reconcile's scheduled retries, then calls all registered closers in LIFO order. All errors are collected;
 // the first non-nil error is returned.
 func (n *Node) Stop(_ context.Context) error {
 	n.work.stop()
+	// The tenant reconcile's scheduled retries run against the stores the
+	// closers close: they end first, so none outlives the node.
+	if r, ok := n.Tenant.(tenant.ProvisioningRetryStopper); ok {
+		r.StopProvisioningRetry()
+	}
 	var firstErr error
 	for i := len(n.closers) - 1; i >= 0; i-- {
 		if err := n.closers[i](); err != nil && firstErr == nil {

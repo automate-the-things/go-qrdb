@@ -518,6 +518,18 @@ func (s *kvTenantService) ReconcileProvisioning(ctx context.Context) ([]string, 
 	return undone, err
 }
 
+// ProvisioningRetryStopper is implemented by the tenant services that
+// schedule provisioning reconcile retries; the node stops them at shutdown
+// so no retry outlives it.
+type ProvisioningRetryStopper interface {
+	StopProvisioningRetry()
+}
+
+// StopProvisioningRetry implements ProvisioningRetryStopper: it cancels the
+// scheduled reconcile retry, waits for a running one, and schedules no
+// more.
+func (t *teardownSeams) StopProvisioningRetry() { t.provisioningRetry.stop() }
+
 // SetProvisioningDatabaseDropper implements ProvisioningDropWiring.
 func (t *teardownSeams) SetProvisioningDatabaseDropper(d ProvisioningDatabaseDropper) {
 	t.provisioningDropper = d
@@ -555,8 +567,8 @@ func (t *teardownSeams) reconcileProvisioningWith(ctx context.Context, logger *s
 }
 
 // clearThenUndoClaimed drops the databases of the unfinished create claim
-// holds and undoes it, renewing the claim before each step and running the
-// step under the claim's deadline.
+// holds and undoes it, holding the claim across each step
+// (provisioningClaim.hold).
 func (t *teardownSeams) clearThenUndoClaimed(ctx context.Context, logger *slog.Logger, claim *provisioningClaim,
 	created time.Time, undo func(context.Context, string) error, now time.Time,
 ) error {
@@ -609,8 +621,8 @@ func (t *teardownSeams) clearThenUndoClaimed(ctx context.Context, logger *slog.L
 	return undoClaimed()
 }
 
-// dropClaimed renews claim and drops the database name of its tenant under
-// the claim's deadline.
+// dropClaimed drops the database name of claim's tenant while holding the
+// claim (provisioningClaim.hold).
 func (t *teardownSeams) dropClaimed(ctx context.Context, claim *provisioningClaim, name string) error {
 	return claim.hold(ctx, func(dctx context.Context) error {
 		return t.provisioningDropper.DropProvisioningDatabase(dctx, claim.id, name)
@@ -621,10 +633,19 @@ func (t *teardownSeams) dropClaimed(ctx context.Context, claim *provisioningClai
 // record a pass skipped comes of age. Without it a record skipped at boot
 // (an import interrupted shortly before a restart) waits for a pass that
 // nothing may trigger: the tombstone watch sees no event for it.
+//
+// Its passes run under a context of its own, which stop cancels: a node
+// that shuts down stops the scheduled pass, waits for a running one, and
+// arms no more (StopProvisioningRetry).
 type provisioningRetry struct {
 	mu    sync.Mutex
 	timer *time.Timer
 	at    time.Time
+	// ctx is the context retry passes run under; cancel ends it at stop.
+	ctx     context.Context
+	cancel  context.CancelFunc
+	stopped bool
+	running sync.WaitGroup
 	// failures counts the consecutive passes that failed, for backoff.
 	failures int
 }
@@ -671,20 +692,49 @@ func (r *provisioningRetry) arm(logger *slog.Logger, at, now time.Time, run func
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stopped {
+		return
+	}
 	if r.timer != nil && !r.at.After(at) {
 		return
 	}
 	if r.timer != nil {
 		r.timer.Stop()
 	}
+	if r.ctx == nil {
+		r.ctx, r.cancel = context.WithCancel(context.Background())
+	}
 	r.at = at
 	// A second's slack puts the pass strictly past the record's age.
 	r.timer = time.AfterFunc(at.Sub(now)+time.Second, func() {
 		r.mu.Lock()
 		r.timer, r.at = nil, time.Time{}
+		if r.stopped {
+			r.mu.Unlock()
+			return
+		}
+		ctx := r.ctx
+		r.running.Add(1)
 		r.mu.Unlock()
-		reconcileProvisioningFirst(context.Background(), logger, run)
+		defer r.running.Done()
+		reconcileProvisioningFirst(ctx, logger, run)
 	})
+}
+
+// stop cancels the scheduled pass and the context of a running one, waits
+// for that pass to return, and arms no more passes.
+func (r *provisioningRetry) stop() {
+	r.mu.Lock()
+	r.stopped = true
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer, r.at = nil, time.Time{}
+	}
+	if r.cancel != nil {
+		r.cancel()
+	}
+	r.mu.Unlock()
+	r.running.Wait()
 }
 
 // reconcileProvisioningFirst runs ReconcileProvisioning ahead of the residue

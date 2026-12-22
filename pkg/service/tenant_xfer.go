@@ -1371,7 +1371,7 @@ func (e *TenantDatabaseSnapshotUnsupportedError) Error() string {
 }
 
 // snapshotKVPairs reads every key of a KV-only view from one backend
-// \1KVSnapshotReader\2, sorted, with the lease each key is attached
+// snapshot (KVSnapshotReader), sorted, with the lease each key is attached
 // to. A view that cannot read one refuses the export
 // (TenantDatabaseSnapshotUnsupportedError).
 func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string, budget int64, bounded bool) ([]tenantDatabasePair, error) {
@@ -1505,7 +1505,10 @@ func (s *TenantTransferStore) dropDatabase(tctx context.Context, name string) er
 // The leases the interrupted restore granted are revoked first, as an
 // ordinary rollback does: on a shared store their ownership records live
 // outside the database's namespace, so a retried import of the same names
-// \1 Each\n// destructive step first re-takes the pass's cleanup claim\n// (tenant.CheckProvisioningFence) and stops once it is lost.
+// would otherwise inherit them. A revoke that fails leaves the database for
+// the next pass rather than dropping it with its leases live. Each
+// destructive step first re-takes the pass's cleanup claim
+// (tenant.CheckProvisioningFence) and stops once it is lost.
 func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tenantID, name string) error {
 	tctx := tenant.WithTenantID(ctx, tenantID)
 	fence := func(step string) error {

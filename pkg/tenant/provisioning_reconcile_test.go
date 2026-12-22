@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -651,6 +652,47 @@ func TestProvisioningSkipRetry_NeverAtOnce(t *testing.T) {
 	assert.Equal(t, until, provisioningSkipRetry(held, abandoned, now), "a held claim is retried at its lapse")
 	assert.Equal(t, floor, provisioningSkipRetry(&provisioningClaimHeldError{until: now}, abandoned, now), "a claim lapsing now waits the base delay")
 	assert.ErrorIs(t, held, errProvisioningImportInFlight)
+}
+
+// TestProvisioningRetry_StopEndsRetries: stopping the retry (the node's
+// shutdown) cancels the context of the pass it is running and waits for
+// that pass to return, drops the scheduled pass and arms no more, so no
+// retry outlives the node.
+func TestProvisioningRetry_StopEndsRetries(t *testing.T) {
+	now := time.Now()
+	entered := make(chan struct{})
+	returned := make(chan error, 1)
+	var calls atomic.Int32
+	run := func(ctx context.Context) ([]string, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-ctx.Done()
+			returned <- ctx.Err()
+		}
+		return nil, nil
+	}
+	var retry provisioningRetry
+	retry.arm(testLogger(), now.Add(-time.Second), now, run)
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scheduled provisioning pass never ran")
+	}
+	retry.stop()
+	select {
+	case err := <-returned:
+		assert.ErrorIs(t, err, context.Canceled, "stop cancels the running pass")
+	default:
+		t.Fatal("stop returned before the running pass did")
+	}
+
+	retry.arm(testLogger(), now.Add(-time.Second), now, run)
+	retry.mu.Lock()
+	armed := retry.timer
+	retry.mu.Unlock()
+	assert.Nil(t, armed, "a stopped retry arms no more passes")
+	time.Sleep(1500 * time.Millisecond)
+	assert.Equal(t, int32(1), calls.Load(), "no pass runs after stop")
 }
 
 // TestCreateTenant_SystemTenantMustBePrefix: on the internal bootstrap path,
