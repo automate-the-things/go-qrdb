@@ -151,6 +151,13 @@ func TestTenantHostRegistry_MigrateEncryption_ReattachRecoversFailedSwap(t *test
 func TestTenantHostRegistry_MigrateEncryption_ReplaceFailureKeepsHomeHeld(t *testing.T) {
 	ctx := context.Background()
 	_, hostReg, _ := migrateTestTenant(t, "vt")
+	svcs, err := hostReg.Services(ctx, "vt")
+	if err != nil {
+		t.Fatalf("Services: %v", err)
+	}
+	if err := svcs.KV.Put(ctx, "kv-key", []byte("kv-value")); err != nil {
+		t.Fatalf("KV.Put: %v", err)
+	}
 	holder := &countingHomeHolder{}
 	hostReg.SetLocalHomeHolder(holder)
 	replaceErr := errors.New("injected replace failure")
