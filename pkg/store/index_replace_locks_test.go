@@ -78,6 +78,25 @@ func interruptReplaceA(t *testing.T, s *PebbleStateMachine, fs *sealableBarrierF
 	}
 }
 
+// wantReplaceLockEntries fails unless "a" answers each member under its
+// own badge and "a:b" answers every member under the team. GetAll cannot
+// tell: a GetAll on "a" also scans the range of "a:b" and deduplicates the
+// entity keys, so it answers every member with each badge entry missing.
+func wantReplaceLockEntries(t *testing.T, s *PebbleStateMachine, what string) {
+	t.Helper()
+	for i := 0; i < replaceLockMembers; i++ {
+		badge, member := fmt.Sprintf("%d", i+1), fmt.Sprintf("member/%d", i+10)
+		got, err := s.indexes["a"].Get([]byte(badge))
+		if err != nil || len(got) != 1 || string(got[0]) != member {
+			t.Errorf("%s: a.Get(%q) = %q, %v; want [%s]", what, badge, got, err, member)
+		}
+	}
+	got, err := s.indexes["a:b"].Get([]byte("t"))
+	if err != nil || len(got) != replaceLockMembers {
+		t.Errorf("%s: a:b.Get(\"t\") = %q, %v; want all %d members", what, got, err, replaceLockMembers)
+	}
+}
+
 func wantReplacing(t *testing.T, what string, err error) {
 	t.Helper()
 	var replacing *indexReplacingError
@@ -152,6 +171,7 @@ func TestPebbleStateMachine_SnapshotRecoveryReleasesAbandonedReplacement(t *test
 			t.Errorf("%s GetAll after the recovery = %v; want it served", name, err)
 		}
 	}
+	wantReplaceLockEntries(t, s, "after the recovery")
 	if len(s.replacing.held) != 0 {
 		t.Errorf("names held after the recovery = %v; want none", s.replacing.held)
 	}
@@ -256,12 +276,7 @@ func TestPebbleStateMachine_SnapshotRecoveryHoldsAbandonedRangesUntilRestored(t 
 	if !ran {
 		t.Fatal("recoverClearedHook never ran")
 	}
-	for _, name := range []string{"a", "a:b"} {
-		all, err := s.indexes[name].GetAll()
-		if err != nil || len(all) != replaceLockMembers {
-			t.Errorf("%s after the recovery = %q, %v; want the %d members of the snapshot", name, all, err, replaceLockMembers)
-		}
-	}
+	wantReplaceLockEntries(t, s, "after the recovery")
 }
 
 // TestPebbleStateMachine_ReplaceWaitsForAdmittedOverlappingCall checks a
@@ -369,11 +384,7 @@ func TestPebbleStateMachine_ReplacingGateReturnsCleanupStorageError(t *testing.T
 		t.Fatalf("after the failed undo: a held %v, abandoned builds %v; want both kept", held, s.abandonedBuilds)
 	}
 	abandonedBuildClearFailHook = nil
-	for _, name := range []string{"a", "a:b"} {
-		if all, err := s.indexes[name].GetAll(); err != nil || len(all) != replaceLockMembers {
-			t.Errorf("%s after the retried undo = %q, %v; want all %d members", name, all, err, replaceLockMembers)
-		}
-	}
+	wantReplaceLockEntries(t, s, "after the retried undo")
 	if len(s.abandonedBuilds) != 0 {
 		t.Errorf("abandoned builds after the retried undo = %v; want none", s.abandonedBuilds)
 	}
