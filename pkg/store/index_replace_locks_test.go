@@ -279,6 +279,61 @@ func TestPebbleStateMachine_SnapshotRecoveryHoldsAbandonedRangesUntilRestored(t 
 	wantReplaceLockEntries(t, s, "after the recovery")
 }
 
+// TestPebbleStateMachine_FailedSnapshotRecoveryKeepsRangesHeld checks a
+// snapshot recovery that fails after clearing storage, on a snapshot cut
+// short in its header or in its entries, with or without an interrupted
+// replacement's build to discard, keeps every index range held: a direct
+// read or write on a handle from before the recovery is refused as
+// replacing rather than answering from the cleared range. A retry with the
+// whole snapshot restores the indexes, serves them whole and releases every
+// name.
+func TestPebbleStateMachine_FailedSnapshotRecoveryKeepsRangesHeld(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		for cut, keep := range map[string]func(int) int{
+			"header":  func(int) int { return 0 },
+			"entries": func(n int) int { return n / 2 },
+		} {
+			t.Run(fmt.Sprintf("%s cut, interrupted %v", cut, interrupted), func(t *testing.T) {
+				s, fs := replaceLockSetup(t)
+				snapCtx, err := s.PrepareSnapshot()
+				if err != nil {
+					t.Fatalf("PrepareSnapshot: %v", err)
+				}
+				var snap bytes.Buffer
+				if err := s.SaveSnapshot(context.Background(), snapCtx, &snap, nil); err != nil {
+					t.Fatalf("SaveSnapshot: %v", err)
+				}
+				if interrupted {
+					interruptReplaceA(t, s, fs)
+					fs.sealed.Store(false)
+				}
+				old := map[string]index.Index{"a": s.indexes["a"], "a:b": s.indexes["a:b"]}
+				short := bytes.NewReader(snap.Bytes()[:keep(snap.Len())])
+				if err := s.RecoverFromSnapshot(context.Background(), short, nil); err == nil {
+					t.Fatal("RecoverFromSnapshot of a cut snapshot = nil; want an error")
+				}
+				for name, idx := range old {
+					all, getErr := idx.GetAll()
+					wantReplacing(t, name+" GetAll after the failed recovery", getErr)
+					if getErr == nil {
+						t.Errorf("%s GetAll after the failed recovery answered %q from the cleared range", name, all)
+					}
+					wantReplacing(t, name+" Put after the failed recovery", idx.Put([]byte("member/99"), []byte("t")))
+				}
+				if err := s.RecoverFromSnapshot(context.Background(), bytes.NewReader(snap.Bytes()), nil); err != nil {
+					t.Fatalf("RecoverFromSnapshot retry: %v", err)
+				}
+				wantReplaceLockEntries(t, s, "after the retried recovery")
+				s.replacing.mu.Lock()
+				defer s.replacing.mu.Unlock()
+				if len(s.replacing.held) != 0 || len(s.recoveryHeld) != 0 {
+					t.Errorf("after the retried recovery: held %v, recovery held %v; want none", s.replacing.held, s.recoveryHeld)
+				}
+			})
+		}
+	}
+}
+
 // TestPebbleStateMachine_ReplaceWaitsForAdmittedOverlappingCall checks a
 // replacement of "a" waits, before it empties its range, for a direct call
 // to "a:b" admitted before it began: the replacement holds "a" and goes no
