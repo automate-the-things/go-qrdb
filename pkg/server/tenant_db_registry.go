@@ -127,6 +127,15 @@ type TenantHostRegistry struct {
 	// barrier's replacement after the keyed root key is adopted.
 	replaceBarrier func(tenantID string, tb *seal.TenantBarrier) error
 
+	// retainedHomes holds the standalone-home release of each migration
+	// that failed past its commit before its keyed barrier was installed:
+	// the home stays closed until the journal's recovery registers and
+	// unseals a barrier other than the migration's source, with no
+	// unfinished journal, and releaseRetainedHome releases it then. The
+	// observer that does so is registered once, on the first retained hold.
+	retainedHomes   sync.Map // tenantID -> *retainedHome
+	retainedObserve sync.Once
+
 	// raftShards is the server's raft backend factory, which runs a tenant's
 	// dedicated raft shards -- its home group -- beside its Host under the same
 	// tenant barrier, so the tenant's migration re-encrypts them with its Host's

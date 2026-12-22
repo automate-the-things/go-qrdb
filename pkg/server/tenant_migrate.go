@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/migratefault"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -153,6 +154,7 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// journal's recovery completes the migration.
 	defer func() {
 		if j != nil && j.Committed() && !installed {
+			r.retainHomeRelease(tenantID, source, releaseHome)
 			return
 		}
 		releaseHome()
@@ -455,7 +457,65 @@ func (r *TenantHostRegistry) swapDir(dir string) error {
 	if r.swapStoreDir != nil {
 		return r.swapStoreDir(dir)
 	}
+	if fault := migratefault.SwapStoreDir(); fault != nil {
+		return fault(dir)
+	}
 	return database.SwapStoreDir(dir)
+}
+
+// retainedHome is the standalone-home hold of a migration that failed past
+// its commit before its keyed barrier was installed: source is the barrier
+// the migration ran from, release ends the hold.
+type retainedHome struct {
+	source  *seal.StorageBarrier
+	release func()
+}
+
+// retainHomeRelease keeps tenantID's home held after its migration from
+// source failed past the point of no return, until the journal's recovery
+// installs a barrier the home can open under (releaseRetainedHome). A hold
+// already retained for the tenant is released first: only the latest
+// migration's hold can be outstanding.
+func (r *TenantHostRegistry) retainHomeRelease(tenantID string, source *seal.StorageBarrier, release func()) {
+	if prev, loaded := r.retainedHomes.Swap(tenantID, &retainedHome{source: source, release: release}); loaded {
+		if p, ok := prev.(*retainedHome); ok {
+			p.release()
+		}
+	}
+	r.retainedObserve.Do(func() { r.barrierReg.OnTenantUnsealed(r.releaseRetainedHome) })
+	// A recovery may already have installed and unsealed the barrier.
+	r.releaseRetainedHome(context.Background(), tenantID)
+}
+
+// releaseRetainedHome releases tenantID's retained home hold once the
+// registered barrier is not the failed migration's source and carries no
+// unfinished migration journal: the journal's recovery has rolled the
+// migration forward and installed the barrier the home's files are under.
+// A barrier it cannot read, the source itself or an unfinished journal keeps
+// the hold.
+func (r *TenantHostRegistry) releaseRetainedHome(ctx context.Context, tenantID string) {
+	v, ok := r.retainedHomes.Load(tenantID)
+	if !ok {
+		return
+	}
+	held, ok := v.(*retainedHome)
+	if !ok {
+		return
+	}
+	tb, err := r.barrierReg.GetTenant(tenantID)
+	if err != nil || tb == nil {
+		return
+	}
+	b := tb.Barrier()
+	if b == nil || b == held.source || b.IsSealed() {
+		return
+	}
+	if j, jerr := b.LoadMigrationJournal(ctx); jerr != nil || (j != nil && !j.Terminal()) {
+		return
+	}
+	if r.retainedHomes.CompareAndDelete(tenantID, v) {
+		held.release()
+	}
 }
 
 // migrationPhase reports the durable journal checkpoint phase of tenantID's
