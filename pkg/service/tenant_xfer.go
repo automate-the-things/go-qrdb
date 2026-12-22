@@ -1205,8 +1205,9 @@ func (s *TenantTransferStore) revokeDatabaseLeases(tctx context.Context, tenantI
 // revision, so a concurrent multi-key write is either wholly in the
 // snapshot or wholly out of it; a revision compacted under the read
 // fails the export. A KV-only view (no MVCC state machine) has no
-// revision to pin: a key listed and then gone fails the export with
-// TenantDatabaseChangedError rather than being skipped.
+// revision to pin: it is read from one backend snapshot, with its lease
+// attachments, or the export is refused
+// (TenantDatabaseSnapshotUnsupportedError).
 //
 // The internal records (time-series indexes, collection documents) are
 // the database's data too, so nothing is filtered.
@@ -1219,7 +1220,14 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 	budget, bounded := tenantSnapshotBudget(ctx)
 	if mvcc == nil {
 		pairs, err := snapshotKVPairs(tctx, kv, tenantID, name, budget, bounded)
-		return pairs, nil, err
+		if err != nil {
+			return nil, nil, err
+		}
+		leases, err := s.snapshotLeases(tctx, tenantID, name, pairs)
+		if err != nil {
+			return nil, nil, err
+		}
+		return pairs, leases, nil
 	}
 	if bounded && budget <= 0 {
 		return nil, nil, &RangeResultTooLargeError{Limit: budget}
@@ -1229,40 +1237,12 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 		return nil, nil, err
 	}
 	pairs := make([]tenantDatabasePair, 0, len(kvs))
-	var leases map[int64]tenantSnapshotLease
 	for _, kv := range kvs {
 		pairs = append(pairs, tenantDatabasePair{Key: kv.Key, Value: kv.Value, Lease: kv.LeaseID})
-		if kv.LeaseID == 0 {
-			continue
-		}
-		if leases == nil {
-			leases = map[int64]tenantSnapshotLease{}
-		}
-		leases[kv.LeaseID] = tenantSnapshotLease{}
 	}
-	if len(leases) > 0 {
-		view, err := s.leaseView(tenantID, name)
-		if err != nil {
-			return nil, nil, err
-		}
-		for id := range leases {
-			l, err := view.TimeToLive(tctx, id)
-			if leaseGone(l, err) {
-				// The lease expired after the pinned revision: its keys
-				// are gone, and the snapshot no longer matches the store.
-				return nil, nil, &TenantDatabaseChangedError{TenantID: tenantID, Database: name}
-			}
-			if err != nil {
-				// Any other refusal is returned as is: on a follower the
-				// remaining TTL is the leader's to answer
-				// (*LeaseTTLNotLeaderError), and the transports forward
-				// the request there.
-				return nil, nil, err
-			}
-			// A lease service that reports no granted TTL granted the
-			// advisory one; neither is ever below the time left.
-			leases[id] = tenantSnapshotLease{Granted: max(l.GrantedTTL, l.TTL, l.RemainingTTL), Remaining: l.RemainingTTL}
-		}
+	leases, err := s.snapshotLeases(tctx, tenantID, name, pairs)
+	if err != nil {
+		return nil, nil, err
 	}
 	sort.Slice(pairs, func(i, j int) bool { return bytes.Compare(pairs[i].Key, pairs[j].Key) < 0 })
 	return pairs, leases, nil
@@ -1290,30 +1270,108 @@ func leaseGone(l *Lease, err error) bool {
 // view prefixes it, and it still sorts before the next namespace.
 var tenantSnapshotKeyEnd = bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength+1)
 
-// snapshotKVPairs reads every key of a KV-only view.
-func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string, budget int64, bounded bool) ([]tenantDatabasePair, error) {
-	keys, err := view.ListAll(ctx, "")
-	if err != nil {
-		return nil, err
+// snapshotLeases returns the granted and remaining TTL of every lease a
+// pair of the snapshot is attached to, or nil when none is. A lease gone
+// since the snapshot was read fails it with TenantDatabaseChangedError: its
+// keys are gone, and the snapshot no longer matches the store.
+func (s *TenantTransferStore) snapshotLeases(ctx context.Context, tenantID, name string, pairs []tenantDatabasePair) (map[int64]tenantSnapshotLease, error) {
+	var leases map[int64]tenantSnapshotLease
+	for _, p := range pairs {
+		if p.Lease == 0 {
+			continue
+		}
+		if leases == nil {
+			leases = map[int64]tenantSnapshotLease{}
+		}
+		leases[p.Lease] = tenantSnapshotLease{}
 	}
-	sort.Strings(keys)
-	pairs := make([]tenantDatabasePair, 0, len(keys))
-	var read int64
-	for _, key := range keys {
-		value, err := view.Get(ctx, key)
+	if len(leases) == 0 {
+		return nil, nil
+	}
+	view, err := s.leaseView(tenantID, name)
+	if err != nil {
+		return nil, fmt.Errorf("lease view of exported database %s/%s: %w", tenantID, name, err)
+	}
+	for id := range leases {
+		l, err := view.TimeToLive(ctx, id)
+		if leaseGone(l, err) {
+			return nil, &TenantDatabaseChangedError{TenantID: tenantID, Database: name}
+		}
 		if err != nil {
-			var missing *KeyNotFoundError
-			if errors.As(err, &missing) {
-				return nil, &TenantDatabaseChangedError{TenantID: tenantID, Database: name}
-			}
+			// Any other refusal is returned as is: on a follower the
+			// remaining TTL is the leader's to answer
+			// (*LeaseTTLNotLeaderError), and the transports forward the
+			// request there.
 			return nil, err
 		}
-		// The read stops at the first value that crosses what is left of
-		// the transfer cap, so a database over it is never held whole.
-		if read += int64(len(key) + len(value)); bounded && read > budget {
+		// A lease service that reports no granted TTL granted the advisory
+		// one; neither is ever below the time left.
+		leases[id] = tenantSnapshotLease{Granted: max(l.GrantedTTL, l.TTL, l.RemainingTTL), Remaining: l.RemainingTTL}
+	}
+	return leases, nil
+}
+
+// KVSnapshotReader is a KV-only view that reads every key under prefix,
+// with its value and the lease it is attached to (KeyValue.LeaseID), from
+// one point-in-time read of its store, keys relative to its namespace. A
+// view wrapper forwards it to its inner view (SnapshotKVPairsOf), and
+// answers TenantDatabaseSnapshotUnsupportedError when that view cannot, so
+// the tenant export never seals per-key reads.
+type KVSnapshotReader interface {
+	SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error)
+}
+
+// TenantDatabaseSnapshotUnsupportedError refuses the export of a database
+// whose view can read it neither at one MVCC revision nor from one backend
+// snapshot: a listing followed by a read per key could seal values that
+// never coexisted, and lose the leases their keys are attached to.
+type TenantDatabaseSnapshotUnsupportedError struct {
+	TenantID string
+	Database string
+}
+
+// SnapshotKVPairsOf reads view's point-in-time snapshot under prefix
+// (KVSnapshotReader), or refuses with TenantDatabaseSnapshotUnsupportedError
+// when view cannot read one.
+func SnapshotKVPairsOf(ctx context.Context, view KVServicer, prefix string) ([]*KeyValue, error) {
+	reader, ok := view.(KVSnapshotReader)
+	if !ok {
+		return nil, &TenantDatabaseSnapshotUnsupportedError{}
+	}
+	return reader.SnapshotPairs(ctx, prefix)
+}
+
+func (e *TenantDatabaseSnapshotUnsupportedError) Error() string {
+	return "service: tenant " + e.TenantID + " database " + e.Database + " cannot be read at one point in time on this node, so it cannot be exported"
+}
+
+// snapshotKVPairs reads every key of a KV-only view from one backend
+// \1KVSnapshotReader\2, sorted, with the lease each key is attached
+// to. A view that cannot read one refuses the export
+// (TenantDatabaseSnapshotUnsupportedError).
+func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string, budget int64, bounded bool) ([]tenantDatabasePair, error) {
+	reader, ok := view.(KVSnapshotReader)
+	if !ok {
+		return nil, &TenantDatabaseSnapshotUnsupportedError{TenantID: tenantID, Database: name}
+	}
+	kvs, err := reader.SnapshotPairs(ctx, "")
+	var unsupported *TenantDatabaseSnapshotUnsupportedError
+	if errors.As(err, &unsupported) {
+		return nil, &TenantDatabaseSnapshotUnsupportedError{TenantID: tenantID, Database: name}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("snapshot of tenant %s database %s: %w", tenantID, name, err)
+	}
+	sort.Slice(kvs, func(i, j int) bool { return bytes.Compare(kvs[i].Key, kvs[j].Key) < 0 })
+	pairs := make([]tenantDatabasePair, 0, len(kvs))
+	var read int64
+	for _, kv := range kvs {
+		// The read is refused at the first pair that crosses what is left
+		// of the transfer cap.
+		if read += int64(len(kv.Key) + len(kv.Value)); bounded && read > budget {
 			return nil, &RangeResultTooLargeError{Limit: budget, Read: read}
 		}
-		pairs = append(pairs, tenantDatabasePair{Key: []byte(key), Value: value})
+		pairs = append(pairs, tenantDatabasePair{Key: kv.Key, Value: kv.Value, Lease: kv.LeaseID})
 	}
 	return pairs, nil
 }

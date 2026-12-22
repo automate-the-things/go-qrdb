@@ -3682,6 +3682,13 @@ func (f *fakeDatabaseView) ListAll(_ context.Context, prefix string) ([]string, 
 	return keys, nil
 }
 
+// SnapshotPairs reads the view's keys at the current revision, in one
+// locked read: the KV-only export path's point-in-time snapshot.
+func (f *fakeDatabaseView) SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
+	kvs, _, _, err := f.Range(ctx, []byte(prefix), tenantSnapshotKeyEnd)
+	return kvs, err
+}
+
 func (f *fakeDatabaseView) CurrentRevision(context.Context) (int64, error) {
 	f.views.mu.Lock()
 	rev, hook := f.views.rev, f.views.onRevision
@@ -4945,6 +4952,23 @@ func (b *backendView) Get(ctx context.Context, key string) ([]byte, error) {
 	return v, nil
 }
 
+// SnapshotPairs reads every pair of the backend in one Range: the
+// KV-only export path's point-in-time snapshot.
+func (b *backendView) SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
+	if b.db == nil {
+		return nil, nil
+	}
+	kvs, err := b.db.Backend().Range(ctx, []byte(prefix), nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*KeyValue, 0, len(kvs))
+	for _, kv := range kvs {
+		out = append(out, &KeyValue{Key: kv.Key, Value: kv.Value})
+	}
+	return out, nil
+}
+
 func (b *backendView) ListAll(ctx context.Context, prefix string) ([]string, error) {
 	if b.db == nil {
 		return nil, nil
@@ -5008,9 +5032,9 @@ func TestTenantTransferStore_RestoreRefusesSignedLockRecord(t *testing.T) {
 	}
 }
 
-// vanishingView lists a key its Get then reports missing: a delete
-// between the listing and the read.
-type vanishingView struct{ backendView }
+// vanishingView lists a key its Get then reports missing (a delete between
+// the listing and the read), and offers no point-in-time snapshot.
+type vanishingView struct{ KVServicer }
 
 func (v *vanishingView) ListAll(context.Context, string) ([]string, error) {
 	return []string{"a", "gone"}, nil
@@ -5037,15 +5061,73 @@ func (vanishingViews) KVService(string, string) (KVServicer, error) {
 	return &vanishingView{}, nil
 }
 
-func TestTenantTransferStore_KeyDeletedDuringSnapshotIsAnError(t *testing.T) {
+// TestTenantTransferStore_KVViewWithoutSnapshotRefusesExport exports a
+// database through a KV-only view that can only list and then read key by
+// key: the export is refused (a listing and per-key reads could seal
+// values that never coexisted), never sealed from those reads.
+func TestTenantTransferStore_KVViewWithoutSnapshotRefusesExport(t *testing.T) {
 	mgr := newTransferManager(t)
 	seedTransferDatabase(t, mgr, "acme", "orders", nil)
 	store := NewTenantTransferStore(mgr, newFakeTransferTenants())
 	store.SetDatabaseViews(vanishingViews{})
 	_, err := store.SnapshotTenantDatabase(context.Background(), "acme", "orders")
+	var unsupported *TenantDatabaseSnapshotUnsupportedError
+	if !errors.As(err, &unsupported) || unsupported.TenantID != "acme" || unsupported.Database != "orders" {
+		t.Fatalf("err = %v, want *TenantDatabaseSnapshotUnsupportedError for acme/orders", err)
+	}
+}
+
+// kvOnlyFakeViews serves fakeDatabaseViews' databases as a node whose
+// state machine is not MVCC does: the MVCC handle refuses, and the export
+// reads the KV view's point-in-time snapshot.
+type kvOnlyFakeViews struct{ *fakeDatabaseViews }
+
+func (kvOnlyFakeViews) MVCCService(string, string) (MVCCKVServicer, error) {
+	return nil, &MVCCBackendRequiredError{}
+}
+
+// TestTenantTransferStore_KVSnapshotKeepsLeases exports, through a KV-only
+// view, a key attached to a lease: the snapshot records the key's lease
+// and the lease's granted and remaining TTL, so restore attaches it to a
+// lease rather than making it permanent; a lease gone by the time its TTL
+// is read fails the snapshot as changed.
+func TestTenantTransferStore_KVSnapshotKeepsLeases(t *testing.T) {
+	ctx := context.Background()
+	views := newFakeDatabaseViews()
+	mgr := newTransferManager(t)
+	seedTransferDatabase(t, mgr, "acme", "orders", nil)
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants())
+	store.SetDatabaseViews(kvOnlyFakeViews{views})
+	view := views.view("acme", "orders")
+	l, err := fakeLeases{views: views}.Grant(ctx, 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := view.PutWithLease(ctx, "session", []byte("s"), l.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Put(ctx, "durable", []byte("d")); err != nil {
+		t.Fatal(err)
+	}
+	views.age(l.ID, 5)
+	pairs, leases, err := store.snapshotPairs(ctx, "acme", "orders")
+	if err != nil {
+		t.Fatalf("snapshotPairs: %v", err)
+	}
+	if len(pairs) != 2 || string(pairs[1].Key) != "session" || pairs[1].Lease != l.ID || pairs[0].Lease != 0 {
+		t.Fatalf("pairs = %+v, want durable unleased and session on lease %d", pairs, l.ID)
+	}
+	if got := leases[l.ID]; got.Granted != 45 || got.Remaining != 5 {
+		t.Fatalf("lease %d = %+v, want granted 45, remaining 5", l.ID, got)
+	}
+	// The lease ends between the snapshot read and its TTL lookup: the
+	// key is still in the snapshot, its lease is not.
+	views.mu.Lock()
+	delete(views.leases, l.ID)
+	views.mu.Unlock()
 	var changed *TenantDatabaseChangedError
-	if !errors.As(err, &changed) {
-		t.Fatalf("err = %v, want *TenantDatabaseChangedError", err)
+	if _, _, err := store.snapshotPairs(ctx, "acme", "orders"); !errors.As(err, &changed) {
+		t.Fatalf("snapshot after the lease expired: err = %v, want *TenantDatabaseChangedError", err)
 	}
 }
 
