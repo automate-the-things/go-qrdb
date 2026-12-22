@@ -433,12 +433,16 @@ func TestReconcileProvisioning_FailedPassReArmsWithBackoff(t *testing.T) {
 	assert.False(t, fresh.backoff(next, now, err).IsZero())
 }
 
-// hookedDropper records each drop and runs hook before the first one. A
-// drop whose context has ended (its pass's claim lapsed) is refused, as a
-// store's drop is, and not recorded.
+// hookedDropper records each drop and runs hook before the first one. Like
+// the store's drop, it does not stop when its context ends; with fenced
+// set it checks the pass's claim (CheckProvisioningFence) before it
+// drops, as the store does before each destructive write, and fail makes
+// every drop fail after the hook.
 type hookedDropper struct {
 	dropped []string
 	hook    func()
+	fenced  bool
+	fail    error
 }
 
 func (d *hookedDropper) DropProvisioningDatabase(ctx context.Context, tenantID, name string) error {
@@ -447,8 +451,13 @@ func (d *hookedDropper) DropProvisioningDatabase(ctx context.Context, tenantID, 
 		d.hook = nil
 		hook()
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	if d.fail != nil {
+		return d.fail
+	}
+	if d.fenced {
+		if err := CheckProvisioningFence(ctx); err != nil {
+			return err
+		}
 	}
 	d.dropped = append(d.dropped, tenantID+"/"+name)
 	return nil
@@ -517,56 +526,110 @@ func TestReconcileProvisioning_OverlappingPassIsExcluded(t *testing.T) {
 	assert.Nil(t, info.cleanupClaim, "the pass releases its claim when it ends")
 }
 
-// TestReconcileProvisioning_LapsedClaimSparesReplacementTenant pauses a
-// pass inside its first drop past its claim. Another pass takes the lapsed
-// claim, finishes the cleanup and a new tenant takes the id. The stale
-// pass's drop runs under a deadline that ended before its claim lapsed, so
-// even its first drop, by tenant id and name, never reaches the
-// replacement's database, and it undoes nothing.
-func TestReconcileProvisioning_LapsedClaimSparesReplacementTenant(t *testing.T) {
+// TestReconcileProvisioning_HeldClaimOutlivesSlowDrop pauses a pass inside
+// its first drop for several claim TTLs, with a drop that ignores its
+// context as the store's does. The heartbeat keeps the claim held until the
+// drop returns, so a pass started meanwhile drops and undoes nothing, and
+// the slow pass finishes the cleanup alone.
+func TestReconcileProvisioning_HeldClaimOutlivesSlowDrop(t *testing.T) {
 	ttl := ProvisioningCleanupClaimTTL
 	ProvisioningCleanupClaimTTL = 200 * time.Millisecond
 	t.Cleanup(func() { ProvisioningCleanupClaimTTL = ttl })
 	ctx := context.Background()
 	now := time.Now().UTC()
-	svc, old, putRecord := abandonedImport(t, ctx, now)
+	svc, old, _ := abandonedImport(t, ctx, now)
 	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
 	var secondErr error
-	var secondUndone []string
-	dropper := &hookedDropper{}
+	var secondDone, secondUndone []string
+	dropper := &hookedDropper{fenced: true}
 	dropper.hook = func() {
-		time.Sleep(ProvisioningCleanupClaimTTL + 50*time.Millisecond)
+		time.Sleep(3 * ProvisioningCleanupClaimTTL)
 		undo := func(_ context.Context, id string) error {
-			// The cleanup released the id and a new tenant took it.
 			secondUndone = append(secondUndone, id)
-			putRecord(TenantInfo{ID: "reused", Name: "reused", Status: StatusProvisioning, CreatedAt: now})
 			return nil
 		}
-		_, _, secondErr = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+		secondDone, _, secondErr = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
 	}
 	svc.SetProvisioningDatabaseDropper(dropper)
-	var staleUndone []string
+	var undoneBy []string
 	undo := func(_ context.Context, id string) error {
-		staleUndone = append(staleUndone, id)
+		undoneBy = append(undoneBy, id)
 		return nil
 	}
 
 	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
-	require.NoError(t, secondErr)
-	assert.Equal(t, []string{"reused"}, secondUndone, "the pass that took the lapsed claim finishes the cleanup")
-	assert.Error(t, err, "the stale pass's drop is refused once its claim lapsed")
-	assert.Empty(t, undone)
-	assert.Empty(t, staleUndone, "the replacement tenant is never undone")
-	assert.Equal(t, []string{"reused/orders", "reused/users"}, dropper.dropped,
-		"only the abandoned import's databases are dropped, once each; the stale pass drops none of the replacement's, not even the first")
-
-	// A pass that lists the abandoned record after the id was reused claims
-	// nothing either.
-	dropper.dropped = nil
-	_, _, err = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
 	require.NoError(t, err)
-	assert.Empty(t, dropper.dropped)
-	assert.Empty(t, staleUndone)
+	require.NoError(t, secondErr)
+	assert.Empty(t, secondDone, "the claim never lapsed under the slow drop")
+	assert.Empty(t, secondUndone)
+	assert.Equal(t, []string{"reused"}, undone)
+	assert.Equal(t, []string{"reused"}, undoneBy)
+	assert.Equal(t, []string{"reused/orders", "reused/users"}, dropper.dropped, "only the slow pass drops, once each")
+}
+
+// TestReconcileProvisioning_LostClaimFencesDrop replaces the record with a
+// new tenant on the same id while a pass is inside its first drop (the id
+// was released and reused). The drop's fence re-takes the claim on the
+// incarnation the pass read, which is gone, so the drop writes nothing, the
+// pass undoes nothing and the replacement keeps its record.
+func TestReconcileProvisioning_LostClaimFencesDrop(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	svc, old, putRecord := abandonedImport(t, ctx, now)
+	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
+	dropper := &hookedDropper{fenced: true}
+	dropper.hook = func() {
+		putRecord(TenantInfo{ID: "reused", Name: "reused", Status: StatusProvisioning, CreatedAt: now})
+	}
+	svc.SetProvisioningDatabaseDropper(dropper)
+	var undoneBy []string
+	undo := func(_ context.Context, id string) error {
+		undoneBy = append(undoneBy, id)
+		return nil
+	}
+
+	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	require.NoError(t, err, "the pass skips the tenant whose claim it lost")
+	assert.Empty(t, undone)
+	assert.Empty(t, undoneBy, "the replacement tenant is never undone")
+	assert.Empty(t, dropper.dropped, "the fence refuses the drop once the claimed incarnation is gone")
+	info, err := svc.GetTenant(ctx, "reused")
+	require.NoError(t, err)
+	assert.True(t, info.CreatedAt.Equal(now), "the replacement's record is kept")
+	assert.Nil(t, info.cleanupClaim, "the replacement's record carries no claim of the stale pass")
+}
+
+// TestReconcileProvisioning_FailedDropKeepsClaim fails a pass's drop. Its
+// outcome is unsettled (a write it proposed may still apply), so the pass
+// leaves its claim on the record to lapse rather than releasing it, and a
+// pass started right after drops and undoes nothing.
+func TestReconcileProvisioning_FailedDropKeepsClaim(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	svc, old, _ := abandonedImport(t, ctx, now)
+	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
+	errDrop := errors.New("drop timed out")
+	dropper := &hookedDropper{fail: errDrop}
+	svc.SetProvisioningDatabaseDropper(dropper)
+	var undoneBy []string
+	undo := func(_ context.Context, id string) error {
+		undoneBy = append(undoneBy, id)
+		return nil
+	}
+
+	_, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	require.ErrorIs(t, err, errDrop)
+	info, err := svc.GetTenant(ctx, "reused")
+	require.NoError(t, err)
+	require.NotNil(t, info.cleanupClaim, "a failed drop keeps the claim")
+	assert.True(t, info.cleanupClaim.Until.After(time.Now()), "the kept claim lapses only at its TTL")
+
+	dropper.fail = nil
+	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	require.NoError(t, err)
+	assert.Empty(t, undone)
+	assert.Empty(t, undoneBy)
+	assert.Empty(t, dropper.dropped, "no pass acts while the failed drop's claim is unexpired")
 }
 
 // TestCreateTenant_SystemTenantMustBePrefix: on the internal bootstrap path,

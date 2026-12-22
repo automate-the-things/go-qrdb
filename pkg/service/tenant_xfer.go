@@ -1112,7 +1112,14 @@ func (s *TenantTransferStore) deletePairs(tctx context.Context, tenantID, name s
 		return err
 	}
 	var errs []error
-	for _, key := range keys {
+	for i, key := range keys {
+		// Under a reconcile pass's cleanup claim, the claim is re-taken
+		// before the first delete and every provisioningFenceEvery after.
+		if i%provisioningFenceEvery == 0 {
+			if err := tenant.CheckProvisioningFence(tctx); err != nil {
+				return errors.Join(append(errs, fmt.Errorf("delete keys of database %s of tenant %s: %w", name, tenantID, err))...)
+			}
+		}
 		if err := kv.Delete(tctx, key); err != nil {
 			errs = append(errs, err)
 		}
@@ -1498,10 +1505,18 @@ func (s *TenantTransferStore) dropDatabase(tctx context.Context, name string) er
 // The leases the interrupted restore granted are revoked first, as an
 // ordinary rollback does: on a shared store their ownership records live
 // outside the database's namespace, so a retried import of the same names
-// would otherwise inherit them. A revoke that fails leaves the database for
-// the next pass rather than dropping it with its leases live.
+// \1 Each\n// destructive step first re-takes the pass's cleanup claim\n// (tenant.CheckProvisioningFence) and stops once it is lost.
 func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tenantID, name string) error {
 	tctx := tenant.WithTenantID(ctx, tenantID)
+	fence := func(step string) error {
+		if err := tenant.CheckProvisioningFence(tctx); err != nil {
+			return fmt.Errorf("%s of database %s of tenant %s: %w", step, name, tenantID, err)
+		}
+		return nil
+	}
+	if err := fence("revoke leases"); err != nil {
+		return err
+	}
 	if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
 		return err
 	}
@@ -1511,11 +1526,19 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 	}
 	if implicit {
 		// An implicit database has no record to drop: the keys the
-		// interrupted restore wrote into it are deleted.
+		// interrupted restore wrote into it are deleted (deletePairs
+		// fences them as it goes).
 		return s.clearImplicit(tctx, tenantID, name)
+	}
+	if err := fence("drop"); err != nil {
+		return err
 	}
 	return s.dropDatabase(tctx, name)
 }
+
+// provisioningFenceEvery is how many keys deletePairs deletes between two
+// checks of a reconcile pass's cleanup claim (tenant.CheckProvisioningFence).
+const provisioningFenceEvery = 256
 
 // ProvisioningImplicitDatabases names the implicit databases of tenantID
 // (implicitDatabases) that hold content, for the tenant reconcile: an
