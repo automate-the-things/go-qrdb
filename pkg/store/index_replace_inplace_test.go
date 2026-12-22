@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
@@ -259,5 +260,60 @@ func TestPebbleStateMachine_ReplaceAfterStagedDeleteIsGroupingIndependent(t *tes
 	}
 	if !reflect.DeepEqual(grouped, separate) {
 		t.Errorf("by_color after the put and the rescope in one update = %q; separate updates = %q", grouped, separate)
+	}
+}
+
+
+// TestPebbleStateMachine_ReplaceAfterStagedRecordDeleteIsGroupingIndependent
+// deletes an indexed record and rescopes its index over the record's
+// prefix with a key-order create in one Update, and wants the index to end
+// as it does when the two apply in separate Updates: without the deleted
+// record's entry. The key-order create backfills from the apply batch, so
+// it sees the staged deletion that committed storage does not hold yet.
+// A create without KeyOrder reads committed storage, as the release before
+// does (docs/SPEC.md index-key-order), in place or staged alike.
+func TestPebbleStateMachine_ReplaceAfterStagedRecordDeleteIsGroupingIndependent(t *testing.T) {
+	del := mustEncode(kv.EncodeDelete([]byte("member/10")))
+	rescope := createCmd("by_color", "hue", protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "member/", KeyOrder: true})
+	run := func(t *testing.T, grouped bool) []string {
+		t.Helper()
+		s, _ := openIndexedSealable(t)
+		if _, err := applyAll(t, s, 2, putCmd("member/10", `{"color":"1","hue":"1"}`), putCmd("member/11", `{"color":"2","hue":"2"}`)); err != nil {
+			t.Fatalf("setup puts: %v", err)
+		}
+		if _, err := applyAll(t, s, 4, colorString); err != nil {
+			t.Fatalf("setup create: %v", err)
+		}
+		if before := storedIndexKeys(t, s, "by_color"); len(before) != 2 {
+			t.Fatalf("by_color holds %d keys before the update; want 2", len(before))
+		}
+		if grouped {
+			res, err := applyAll(t, s, 10, del, rescope)
+			if err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if res[1].Value != 1 {
+				t.Fatalf("rescope = %+v; want Value 1", res[1])
+			}
+		} else {
+			if _, err := applyAll(t, s, 10, del); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			if _, err := applyAll(t, s, 20, rescope); err != nil {
+				t.Fatalf("rescope: %v", err)
+			}
+		}
+		if got := s.indexFields["by_color"]; got != "hue" {
+			t.Fatalf("by_color field after the rescope = %q; want hue", got)
+		}
+		assertNoReplaceLeftovers(t, s)
+		return storedIndexKeys(t, s, "by_color")
+	}
+	separate, grouped := run(t, false), run(t, true)
+	if len(separate) != 1 {
+		t.Fatalf("by_color after the delete and the rescope in separate updates holds %d keys; want 1", len(separate))
+	}
+	if !reflect.DeepEqual(grouped, separate) {
+		t.Errorf("by_color after the delete and the rescope in one update = %q; separate updates = %q", grouped, separate)
 	}
 }

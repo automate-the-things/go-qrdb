@@ -22,21 +22,38 @@ func memPebble(t *testing.T) *pebble.DB {
 	return db
 }
 
-// batchRecords lists batch's records as "<kind> <key>" in order.
+// batchRecords lists batch's records as "<kind> <key>" in order, and, for
+// a sized deletion, its encoded size payload as " size=<hex>".
 func batchRecords(t *testing.T, batch *pebble.Batch) []string {
 	t.Helper()
 	var out []string
 	r := batch.Reader()
 	for {
-		kind, ukey, _, ok, err := r.Next()
+		kind, ukey, value, ok, err := r.Next()
 		if err != nil {
 			t.Fatalf("read batch: %v", err)
 		}
 		if !ok {
 			return out
 		}
-		out = append(out, fmt.Sprintf("%s %s", kind, ukey))
+		rec := fmt.Sprintf("%s %s", kind, ukey)
+		if kind == pebble.InternalKeyKindDeleteSized {
+			rec += fmt.Sprintf(" size=%x", value)
+		}
+		out = append(out, rec)
 	}
+}
+
+// sizedRecord is how batchRecords lists a sized deletion of key, staged
+// with deleted value length size, as a fresh batch encodes it.
+func sizedRecord(t *testing.T, db *pebble.DB, key string, size uint32) string {
+	t.Helper()
+	b := db.NewBatch()
+	defer func() { _ = b.Close() }()
+	if err := b.DeleteSized([]byte(key), size, nil); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	return batchRecords(t, b)[0]
 }
 
 var rangeStart, rangeEnd = []byte("k/b"), []byte("k/c")
@@ -83,7 +100,8 @@ func TestBatchTouchesRange(t *testing.T) {
 
 // TestDropBatchRange_DropsPointWritesInRange stages every point-write kind
 // inside and outside the range, and wants the rewritten batch to keep the
-// outside writes, the log data and a disjoint range deletion, in order.
+// outside writes, the log data with its payload, the sized deletion with
+// the size it was staged with, and a disjoint range deletion, in order.
 func TestDropBatchRange_DropsPointWritesInRange(t *testing.T) {
 	db := memPebble(t)
 	b := db.NewBatch()
@@ -112,12 +130,12 @@ func TestDropBatchRange_DropsPointWritesInRange(t *testing.T) {
 		t.Fatalf("dropBatchRange = %v, %v; want true, nil", dropped, err)
 	}
 	want := []string{
-		fmt.Sprintf("%s ", pebble.InternalKeyKindLogData),
+		fmt.Sprintf("%s log", pebble.InternalKeyKindLogData),
 		fmt.Sprintf("%s k/a1", pebble.InternalKeyKindSet),
 		fmt.Sprintf("%s k/a2", pebble.InternalKeyKindDelete),
 		fmt.Sprintf("%s k/a3", pebble.InternalKeyKindSingleDelete),
 		fmt.Sprintf("%s k/a4", pebble.InternalKeyKindMerge),
-		fmt.Sprintf("%s k/a5", pebble.InternalKeyKindDeleteSized),
+		sizedRecord(t, db, "k/a5", 7),
 		fmt.Sprintf("%s k/d", pebble.InternalKeyKindRangeDelete),
 	}
 	if got := batchRecords(t, b); !reflect.DeepEqual(got, want) {

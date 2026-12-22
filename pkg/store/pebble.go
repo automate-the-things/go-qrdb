@@ -1208,7 +1208,8 @@ func dropBatchRange(db *pebble.DB, batch *pebble.Batch, start, end []byte) (bool
 		inRange := bytes.Compare(start, ukey) <= 0 && bytes.Compare(ukey, end) < 0
 		switch kind {
 		case pebble.InternalKeyKindLogData:
-			err = kept.LogData(value, nil)
+			// The batch reader returns a log record's payload as its key.
+			err = kept.LogData(ukey, nil)
 		case pebble.InternalKeyKindRangeDelete:
 			if bytes.Compare(ukey, end) < 0 && bytes.Compare(start, value) < 0 {
 				return false, nil
@@ -1232,11 +1233,13 @@ func dropBatchRange(db *pebble.DB, batch *pebble.Batch, start, end []byte) (bool
 			}
 		case pebble.InternalKeyKindDeleteSized:
 			if !inRange {
+				// The record holds the deleted value's length plus the
+				// key's, and DeleteSized adds the key's length itself.
 				size, n := binary.Uvarint(value)
-				if n <= 0 || size > math.MaxUint32 {
+				if n <= 0 || n != len(value) || size < uint64(len(ukey)) || size-uint64(len(ukey)) > math.MaxUint32 {
 					return false, nil
 				}
-				err = kept.DeleteSized(ukey, uint32(size), nil)
+				err = kept.DeleteSized(ukey, uint32(size-uint64(len(ukey))), nil)
 			}
 		default:
 			return false, nil
