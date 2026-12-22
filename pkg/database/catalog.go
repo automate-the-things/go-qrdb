@@ -67,6 +67,17 @@ func requireCounterPresent(ctx context.Context, store kvstore.KVStore, key strin
 	if current != nil {
 		return nil
 	}
+	// A Get cannot tell an absent counter from a stored empty one; Exists
+	// can. An absent counter -- a record written before counters existed,
+	// dropped since -- is no fault: the create retries. Only a counter that
+	// is present and empty is refused.
+	present, err := store.Exists(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return nil
+	}
 	again, err := store.Get(ctx, key)
 	if err != nil {
 		return err
@@ -110,6 +121,13 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 			[]kvstore.Guard{{Key: genKey, Value: current}, {Key: key}},
 			[]kvstore.KV{{Key: genKey, Value: next}, {Key: key, Value: data}})
 		if err != nil {
+			// An unmarked batch error is an unknown outcome (kvstore
+			// MultiGuardedBatchKVStore): the batch may have committed, so the
+			// create settles it by reading back (createOutcomeUnknown). Only
+			// kvstore.ErrNotApplied proves nothing was written.
+			if !errors.Is(err, kvstore.ErrNotApplied) {
+				err = &batchOutcomeUnknownError{Err: err}
+			}
 			return data, false, &CatalogWriteError{Key: key, Err: err}
 		}
 		if applied {
@@ -130,6 +148,18 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 		}
 	}
 }
+
+
+// batchOutcomeUnknownError marks an error a create's guarded batch returned
+// without kvstore.ErrNotApplied: the batch may have committed, and the
+// caller must read back before it treats the create as failed.
+type batchOutcomeUnknownError struct {
+	Err error
+}
+
+func (e *batchOutcomeUnknownError) Error() string { return e.Err.Error() }
+
+func (e *batchOutcomeUnknownError) Unwrap() error { return e.Err }
 
 // RootClaimKeyPrefix is the system-store key prefix of the root claims of
 // databases whose records live in an isolated tenant's home store. A claim
@@ -654,7 +684,9 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	// unsettled generation: it is refused before anything is written.
 	batch, numberedAtomically := store.(kvstore.MultiGuardedBatchKVStore)
 	if !numberedAtomically || !kvstore.HasGuardedBatch(store) {
-		return &CatalogStoreNoGuardedBatchError{TenantID: meta.TenantID}
+		return &kvstore.GuardedBatchUnsupportedError{
+			Err: fmt.Errorf("database: the catalog store of tenant %q cannot number and publish a record in one write", meta.TenantID),
+		}
 	}
 	// A record in an isolated tenant's home is claimed in the system store
 	// first, so no instant exists in which the record holds a root that a

@@ -15,7 +15,8 @@ import (
 // value through CompareAndSwap, any other through Put or Delete -- so a
 // fault or hook a test sets on those methods fires inside a numbered
 // publish as it did on the single writes it replaces. A batch that fails
-// part way is undone on the raw store, so the store is left unchanged.
+// part way is undone on the raw store, so the store is left unchanged,
+// and its error then carries kvstore.ErrNotApplied.
 type testBatch struct {
 	mu sync.Mutex
 }
@@ -62,21 +63,30 @@ func (b *testBatch) apply(ctx context.Context, s kvstore.AtomicKVStore, raw *kvs
 		}
 		return errors.Join(errs...)
 	}
+	// A write that failed, once undone, proves the batch wrote nothing: the
+	// error carries kvstore.ErrNotApplied, as a refused guarded batch's
+	// does. An undo that failed leaves the outcome unknown.
+	failed := func(err error) error {
+		if undoErr := undo(); undoErr != nil {
+			return errors.Join(err, undoErr)
+		}
+		return &kvstore.NotAppliedError{Err: err}
+	}
 	for _, w := range writes {
 		if _, seen := priors[w.Key]; !seen {
 			v, err := raw.Get(ctx, w.Key)
 			if err != nil {
-				return false, errors.Join(err, undo())
+				return false, failed(err)
 			}
 			exists, err := raw.Exists(ctx, w.Key)
 			if err != nil {
-				return false, errors.Join(err, undo())
+				return false, failed(err)
 			}
 			priors[w.Key] = prior{existed: exists, value: v}
 		}
 		applied, err := b.write(ctx, s, guardOf, w)
 		if err != nil {
-			return false, errors.Join(err, undo())
+			return false, failed(err)
 		}
 		if !applied {
 			return false, undo()

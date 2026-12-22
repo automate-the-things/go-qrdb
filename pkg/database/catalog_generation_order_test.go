@@ -105,9 +105,10 @@ func TestKVCatalog_CreateRefusesAStoreWithoutAGuardedBatch(t *testing.T) {
 				t.Fatalf("NewKVCatalog: %v", err)
 			}
 			err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
-			var refused *CatalogStoreNoGuardedBatchError
-			if !errors.As(err, &refused) || refused.TenantID != "acme" {
-				t.Fatalf("Create = %v, want *CatalogStoreNoGuardedBatchError for acme", err)
+			var refused *kvstore.GuardedBatchUnsupportedError
+			if !errors.As(err, &refused) || !strings.Contains(refused.Error(), `"acme"`) ||
+				!errors.Is(err, kvstore.ErrAtomicWriteUnsupported) || !errors.Is(err, kvstore.ErrNotApplied) {
+				t.Fatalf("Create = %v, want *kvstore.GuardedBatchUnsupportedError naming acme", err)
 			}
 			if !strings.Contains(refused.Error(), "acme") {
 				t.Fatalf("error %q does not name the tenant", refused.Error())
@@ -128,9 +129,10 @@ func TestKVCatalog_CreateRefusesAStoreWithoutAGuardedBatch(t *testing.T) {
 			t.Fatalf("NewKVCatalog: %v", err)
 		}
 		err = cat.Create(ctx, DatabaseMeta{Name: "app", TenantID: "iso", Backend: BackendMemory, Incarnation: "i1"})
-		var refused *CatalogStoreNoGuardedBatchError
-		if !errors.As(err, &refused) || refused.TenantID != "iso" {
-			t.Fatalf("Create = %v, want *CatalogStoreNoGuardedBatchError for iso", err)
+		var refused *kvstore.GuardedBatchUnsupportedError
+		if !errors.As(err, &refused) || !strings.Contains(refused.Error(), `"iso"`) ||
+			!errors.Is(err, kvstore.ErrAtomicWriteUnsupported) || !errors.Is(err, kvstore.ErrNotApplied) {
+			t.Fatalf("Create = %v, want *kvstore.GuardedBatchUnsupportedError naming iso", err)
 		}
 		if v, _ := home.Get(ctx, CatalogKey("iso", "app")); v != nil {
 			t.Fatalf("record written by a refused create: %s", v)
