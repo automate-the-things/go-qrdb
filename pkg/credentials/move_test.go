@@ -24,10 +24,14 @@ func (b storeBackend) Descriptor() BackendDescriptor { return b.d }
 func (b storeBackend) Open(Store) (Store, error)     { return b.st, nil }
 
 // failDeleteStore fails every batch that deletes a key once armed: a store
-// that takes writes and refuses the delete of a move's source.
+// that takes writes and refuses the delete of a move's source. With
+// applyThenFail the batch is applied before the error is returned, an
+// acknowledgment lost after the commit; before runs ahead of the batch.
 type failDeleteStore struct {
 	Store
-	armed bool
+	armed         bool
+	applyThenFail bool
+	before        func()
 }
 
 var errMoveFault = errors.New("injected store fault")
@@ -35,9 +39,18 @@ var errMoveFault = errors.New("injected store fault")
 func (f *failDeleteStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if f.armed {
 		for _, w := range writes {
-			if w.Delete {
-				return false, errMoveFault
+			if !w.Delete {
+				continue
 			}
+			if f.before != nil {
+				f.before()
+			}
+			if f.applyThenFail {
+				if _, err := f.Store.PutAllIfAllUnchanged(ctx, guards, writes); err != nil {
+					return false, err
+				}
+			}
+			return false, errMoveFault
 		}
 	}
 	return f.Store.PutAllIfAllUnchanged(ctx, guards, writes)
@@ -185,6 +198,129 @@ func TestMoveCredential_SourceDeleteFailsLeavesSourceIntact(t *testing.T) {
 	assert.Equal(t, "v1", got)
 	assert.Empty(t, storeKeys(t, remoteStore), "the target copy is withdrawn")
 	assert.Zero(t, countAction(al, "move"), "a failed move writes no move record")
+}
+
+// TestMoveCredential_FailedDeleteKeepsALaterTargetWrite verifies the
+// withdrawal of a failed move is guarded on every record the move wrote: a
+// value stored at the target after the move landed there, which leaves the
+// metadata as it was, is not removed.
+func TestMoveCredential_FailedDeleteKeepsALaterTargetWrite(t *testing.T) {
+	ctx := context.Background()
+	al := &fakeAuditLogger{}
+	faulty := &failDeleteStore{Store: memStore(t)}
+	remoteStore := memStore(t)
+	local := newMoveService(t, faulty, nil, al)
+	remote := newMoveService(t, remoteStore, &remoteDescriptor, al)
+	const name = "raced"
+	seedMoved(t, local, name)
+	metaBefore, err := remoteStore.List(ctx, MetaKeyPrefix)
+	require.NoError(t, err)
+	require.Empty(t, metaBefore)
+
+	faulty.armed = true
+	faulty.before = func() {
+		faulty.before = nil
+		raw, err := remote.store.Get(ctx, metaKey(name))
+		require.NoError(t, err)
+		require.NoError(t, remote.StoreCredential(ctx, name, []byte("newer")))
+		after, err := remote.store.Get(ctx, metaKey(name))
+		require.NoError(t, err)
+		require.Equal(t, string(raw), string(after), "the store leaves the target's metadata as the move wrote it")
+	}
+	err = local.MoveCredential(ctx, name, remote)
+	require.ErrorIs(t, err, errMoveFault)
+	require.ErrorIs(t, err, ErrMoveSourceChanged, "the withdrawal is refused")
+	faulty.armed = false
+
+	_, got := readValue(t, remote, name, 0)
+	assert.Equal(t, "newer", got, "the later target write survives")
+	_, got = readValue(t, local, name, 0)
+	assert.Equal(t, "v2", got, "the source keeps its copy")
+	assert.Zero(t, countAction(al, "move"))
+}
+
+// TestMoveCredential_LostDeleteAckKeepsTheTargetCopy verifies a source
+// delete that commits and then reports an error does not withdraw the
+// target copy, which is by then the only one: the move completes.
+func TestMoveCredential_LostDeleteAckKeepsTheTargetCopy(t *testing.T) {
+	ctx := context.Background()
+	al := &fakeAuditLogger{}
+	faulty := &failDeleteStore{Store: memStore(t), applyThenFail: true}
+	local := newMoveService(t, faulty, nil, al)
+	remote := newMoveService(t, memStore(t), &remoteDescriptor, al)
+	const name = "acked"
+	seedMoved(t, local, name)
+
+	faulty.armed = true
+	require.NoError(t, local.MoveCredential(ctx, name, remote))
+	faulty.armed = false
+
+	_, err := local.ReadCredential(ctx, name, 0)
+	require.ErrorIs(t, err, ErrCredentialNotFound, "the source delete committed")
+	_, got := readValue(t, remote, name, 0)
+	assert.Equal(t, "v2", got)
+	_, got = readValue(t, remote, name, 1)
+	assert.Equal(t, "v1", got)
+	assert.Equal(t, 1, countAction(al, "move"))
+}
+
+// TestMoveCredential_RunsPendingRotationCleanupFirst verifies a move of a
+// credential whose completed scheduled rotation left its retention cleanup
+// pending runs that cleanup first: the target receives the trimmed history
+// and no pending marker.
+func TestMoveCredential_RunsPendingRotationCleanupFirst(t *testing.T) {
+	ctx := context.Background()
+	al := &fakeAuditLogger{}
+	local := newMoveService(t, memStore(t), nil, al)
+	remote := newMoveService(t, memStore(t), &remoteDescriptor, al)
+	const name = "pending"
+	seedMoved(t, local, name)
+	require.NoError(t, local.SetRotationPolicy(ctx, name, RotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 1}))
+	require.NoError(t, local.updateBarrierMeta(ctx, name, "test", func(m *credentialMeta) bool {
+		m.PendingCleanup = "spent"
+		return true
+	}))
+
+	require.NoError(t, local.MoveCredential(ctx, name, remote))
+	meta, err := remote.loadBarrierMeta(ctx, name)
+	require.NoError(t, err)
+	assert.Empty(t, meta.PendingCleanup)
+	assert.Empty(t, meta.History, "the policy keeps only the current version")
+	versions, err := remote.ListCredentialVersions(ctx, name)
+	require.NoError(t, err)
+	assert.Len(t, versions, 1)
+	_, err = remote.ReadCredential(ctx, name, 1)
+	require.Error(t, err, "the trimmed version is not carried")
+}
+
+// TestMoveCredential_DestroyedCurrentMovesItsHistory verifies a credential
+// whose current version was destroyed moves with its surviving versions and
+// tombstones, and its current value stays absent at the target.
+func TestMoveCredential_DestroyedCurrentMovesItsHistory(t *testing.T) {
+	ctx := context.Background()
+	al := &fakeAuditLogger{}
+	remoteStore := memStore(t)
+	local := newMoveService(t, memStore(t), nil, al)
+	remote := newMoveService(t, remoteStore, &remoteDescriptor, al)
+	const name = "hollow"
+	seedMoved(t, local, name)
+	require.NoError(t, local.DestroyCredentialVersions(ctx, name, 2))
+
+	require.NoError(t, local.MoveCredential(ctx, name, remote))
+	_, err := local.DescribeCredential(ctx, name)
+	require.ErrorIs(t, err, ErrCredentialNotFound)
+
+	_, got := readValue(t, remote, name, 1)
+	assert.Equal(t, "v1", got)
+	_, err = remote.ReadCredential(ctx, name, 0)
+	require.ErrorIs(t, err, ErrVersionDestroyed)
+	info, err := remote.DescribeCredential(ctx, name)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), info.CurrentVersion)
+	assert.Equal(t, []uint64{2}, info.Destroyed)
+	_, err = remoteStore.Get(ctx, credentialPrefix+name)
+	require.Error(t, err, "no current value is written at the target")
+	assert.Equal(t, 1, countAction(al, "move"))
 }
 
 func TestMoveCredential_TargetWriteFailsLeavesSourceIntact(t *testing.T) {
