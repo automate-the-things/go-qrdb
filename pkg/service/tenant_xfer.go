@@ -466,9 +466,10 @@ func (s *TenantTransferStore) unownedImplicit(ctx context.Context, tenantID, nam
 }
 
 // implicitPopulated reports whether tenantID's implicit database name holds
-// a key or any engine content (engineContent), so an export never drops it
-// whole: one holding engine content is then refused by
-// SnapshotTenantDatabase.
+// a key, a lease or any engine content (engineContent), so an export never
+// drops it whole (one holding engine content is then refused by
+// SnapshotTenantDatabase), and the provisioning reconcile clears an
+// import that had granted a lease before writing its first key.
 func (s *TenantTransferStore) implicitPopulated(ctx context.Context, tenantID, name string) (bool, error) {
 	_, kv, err := s.databaseView(ctx, tenantID, name)
 	if err != nil {
@@ -481,6 +482,10 @@ func (s *TenantTransferStore) implicitPopulated(ctx context.Context, tenantID, n
 	if len(keys) > 0 {
 		return true, nil
 	}
+	leased, err := s.databaseLeased(ctx, tenantID, name)
+	if err != nil || leased {
+		return leased, err
+	}
 	box := s.views.Load()
 	if box == nil {
 		return false, &TenantTransferViewsNotInstalledError{}
@@ -490,6 +495,32 @@ func (s *TenantTransferStore) implicitPopulated(ctx context.Context, tenantID, n
 		return false, err
 	}
 	return content != "", nil
+}
+
+// databaseLeased reports whether (tenantID, name)'s lease view lists a
+// lease. A database whose store holds no leases (no MVCC state machine)
+// has none.
+func (s *TenantTransferStore) databaseLeased(ctx context.Context, tenantID, name string) (bool, error) {
+	view, err := s.leaseView(tenantID, name)
+	if err != nil {
+		if mvccNotServed(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("lease view of database %s: %w", name, err)
+	}
+	leases, err := view.Leases(tenant.WithTenantID(ctx, tenantID))
+	if err != nil {
+		if mvccNotServed(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("list leases of database %s: %w", name, err)
+	}
+	for _, l := range leases {
+		if l != nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // tenantSharedDatabaseViews names the databases the data-plane views serve
@@ -1178,12 +1209,15 @@ func revokeGrantedLeases(ctx context.Context, view LeaseServicer, granted map[in
 // lists: the leases an earlier restore of a failed import granted. Dropping
 // the database's namespace does not end them, since a shared store keeps
 // lease ownership outside it. A database whose store holds no leases (no
-// views installed, no MVCC state machine) has nothing to revoke.
+// MVCC state machine) has nothing to revoke. A node whose data-plane views
+// are not installed yet has no authoritative lease inventory, so it refuses
+// (TenantTransferViewsNotInstalledError) rather than report the leases
+// revoked: the caller keeps the database, and the tenant id, for a later
+// pass.
 func (s *TenantTransferStore) revokeDatabaseLeases(tctx context.Context, tenantID, name string) error {
 	view, err := s.leaseView(tenantID, name)
 	if err != nil {
-		var notInstalled *TenantTransferViewsNotInstalledError
-		if errors.As(err, &notInstalled) || mvccNotServed(err) {
+		if mvccNotServed(err) {
 			return nil
 		}
 		return fmt.Errorf("lease view of imported database %s: %w", name, err)
@@ -1569,10 +1603,13 @@ const provisioningFenceEvery = 256
 // import restoring only those owns no catalog record, and the content is
 // what marks the unactivated tenant as an import
 // (tenant.ProvisioningDatabaseDropper). A node with no data-plane views
-// installed has none to report.
+// installed cannot tell, so it refuses (TenantTransferViewsNotInstalledError)
+// and the reconcile retries the tenant once they are: reporting none would
+// let the record be undone, and its id released, over content and leases
+// an import left.
 func (s *TenantTransferStore) ProvisioningImplicitDatabases(ctx context.Context, tenantID string) ([]string, error) {
 	if s.views.Load() == nil {
-		return nil, nil
+		return nil, &TenantTransferViewsNotInstalledError{}
 	}
 	info, err := s.tenants.GetTenant(ctx, tenantID)
 	if err != nil {
