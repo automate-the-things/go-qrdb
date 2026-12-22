@@ -568,7 +568,7 @@ var settledHook func()
 // index never empties the range under it, and a call while one holds the
 // range emptied or partly rebuilt (in flight, or abandoned and not yet put
 // back) never reads or writes it: the gate first puts an abandoned build
-// back (trySettle), and refuses with an *IndexReplacingError when it
+// back (trySettle), and refuses with an *indexReplacingError when it
 // cannot.
 type indexGate struct {
 	w    *pebbleStorage.SealWatch
@@ -584,7 +584,7 @@ func (g indexGate) Enter() (pebbleindex.Pass, error) {
 		if unlock, ok = g.s.replacing.enter(g.name); !ok {
 			g.s.trySettle()
 			if unlock, ok = g.s.replacing.enter(g.name); !ok {
-				return nil, &IndexReplacingError{Name: g.name}
+				return nil, &indexReplacingError{Name: g.name}
 			}
 		}
 	}
@@ -615,17 +615,17 @@ func (p *gatePass) Done() {
 	})
 }
 
-// IndexReplacingError refuses a direct call to index Name while an
+// indexReplacingError refuses a direct call to index Name while an
 // in-place replacement holds its key range emptied or partly rebuilt: one
 // in flight in an update, or one a seal or a failure abandoned whose
 // replaced entries are not back yet. The call is refused before it reads
 // or writes anything; it can be retried once the update ends, or once the
 // barrier admits the undo (any later update, hash or snapshot runs it).
-type IndexReplacingError struct {
+type indexReplacingError struct {
 	Name string
 }
 
-func (e *IndexReplacingError) Error() string {
+func (e *indexReplacingError) Error() string {
 	return fmt.Sprintf("qrdb/store: index %q: an in-place replacement holds its entries", e.Name)
 }
 

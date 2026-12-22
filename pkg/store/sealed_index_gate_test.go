@@ -382,9 +382,9 @@ func TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex(t *testin
 	defer func() { backfillEntryHook = nil }()
 	err = s.Update(context.Background(), []sm.Entry{{Index: 20, Cmd: replace}}, make([]sm.Result, 1))
 	if inserted >= 2 {
-		var inFlight *IndexReplacingError
+		var inFlight *indexReplacingError
 		if !errors.As(inFlightErr, &inFlight) {
-			t.Fatalf("old by_badge GetAll during the replacement = %v; want *IndexReplacingError", inFlightErr)
+			t.Fatalf("old by_badge GetAll during the replacement = %v; want *indexReplacingError", inFlightErr)
 		}
 	}
 	backfillEntryHook = nil
@@ -404,16 +404,16 @@ func TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex(t *testin
 	// direct call to the old handle right after the unseal never reads or
 	// writes it: when the store cannot put the replaced entries back first
 	// (here a reader holds s.mu), the call refuses.
-	var replacing *IndexReplacingError
+	var replacing *indexReplacingError
 	s.mu.RLock()
 	_, getErr := old.GetAll()
 	putErr := old.Put([]byte("member/99"), []byte("3"))
 	s.mu.RUnlock()
 	if !errors.As(getErr, &replacing) {
-		t.Fatalf("old by_badge GetAll before the undo = %v; want *IndexReplacingError", getErr)
+		t.Fatalf("old by_badge GetAll before the undo = %v; want *indexReplacingError", getErr)
 	}
 	if !errors.As(putErr, &replacing) {
-		t.Fatalf("old unique by_badge Put of a duplicate before the undo = %v; want *IndexReplacingError", putErr)
+		t.Fatalf("old unique by_badge Put of a duplicate before the undo = %v; want *indexReplacingError", putErr)
 	}
 	// Otherwise the call itself puts them back from their backup first, as
 	// every read path does (rlockSettled).
