@@ -239,14 +239,14 @@ func TestPrepareStoreRoot_ChecksOnlyAMarkedMadeRoot(t *testing.T) {
 		return dbDir
 	}
 	t.Run("no root", func(t *testing.T) {
-		if err := m.prepareStoreRoot(corruptRootsDir(t), " ", false); err != nil {
+		if err := m.prepareStoreRoot(corruptRootsDir(t), " "); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("unreadable records", func(t *testing.T) {
 		dbDir := corruptRootsDir(t)
 		root := t.TempDir()
-		requireRootsReadError(t, m.prepareStoreRoot(dbDir, root, false), dbDir)
+		requireRootsReadError(t, m.prepareStoreRoot(dbDir, root), dbDir)
 		requireNoEntry(t, filepath.Join(root, storeRootMarker))
 	})
 	for name, rec := range map[string]*storeRootRecord{
@@ -260,7 +260,7 @@ func TestPrepareStoreRoot_ChecksOnlyAMarkedMadeRoot(t *testing.T) {
 			if rec != nil {
 				dbDir = recorded(t, root, *rec)
 			}
-			if err := m.prepareStoreRoot(dbDir, root, true); err != nil {
+			if err := m.prepareStoreRoot(dbDir, root); err != nil {
 				t.Fatal(err)
 			}
 			requireNoEntry(t, root)
@@ -273,7 +273,7 @@ func TestPrepareStoreRoot_ChecksOnlyAMarkedMadeRoot(t *testing.T) {
 		}
 		dbDir := recorded(t, root, storeRootRecord{Made: true, Token: "tok", Dev: 1, Ino: 1})
 		var swapped *StoreRootSwappedError
-		if err := m.prepareStoreRoot(dbDir, root, true); !errors.As(err, &swapped) || swapped.Replaced {
+		if err := m.prepareStoreRoot(dbDir, root); !errors.As(err, &swapped) || swapped.Replaced {
 			t.Fatalf("err = %v, want *StoreRootSwappedError (not a directory)", err)
 		}
 	})

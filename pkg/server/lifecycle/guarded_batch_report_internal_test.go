@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
@@ -48,5 +49,26 @@ func TestRaftStores_ReportTheTransactionPath(t *testing.T) {
 	}
 	if kvstore.HasGuardedBatch(&guardedKVStoreAdapter{kvStoreAdapter: &kvStoreAdapter{}}) {
 		t.Fatal("raft home store without a transaction service reports a guarded batch")
+	}
+}
+
+
+// TestNewCatalogStore_NumbersInOneGuardedBatch pins the round 5 P1 (earlier
+// 2 and 3) of go-qrdb#923: the database catalog's production system store
+// is the guarded adapter, so a catalog create takes the numbered batch and
+// never the two-write path; without a transaction service it is refused.
+func TestNewCatalogStore_NumbersInOneGuardedBatch(t *testing.T) {
+	store, err := newCatalogStore(&mockKVServicer{}, nil, &mockTransactionServicer{})
+	if err != nil {
+		t.Fatalf("newCatalogStore: %v", err)
+	}
+	if _, ok := store.(kvstore.MultiGuardedBatchKVStore); !ok {
+		t.Fatalf("catalog store %T has no multi-key guarded batch", store)
+	}
+	if !kvstore.HasGuardedBatch(store) {
+		t.Fatal("catalog store reports no guarded batch")
+	}
+	if _, err := newCatalogStore(&mockKVServicer{}, nil, nil); !errors.Is(err, ErrTransactionServiceRequired) {
+		t.Fatalf("newCatalogStore without a transaction service = %v, want ErrTransactionServiceRequired", err)
 	}
 }

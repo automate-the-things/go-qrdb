@@ -41,7 +41,8 @@ func catalogGenerationKey(tenantID, name string) string {
 
 // nextGeneration advances the generation counter at key in store by one,
 // by compare-and-swap (retrying a lost swap), and returns the new value.
-// A counter that is absent, or not 8 bytes, counts from zero.
+// A counter that is absent counts from zero; one that is not 8 bytes, an
+// empty one included, is refused (*CatalogGenerationCorruptError).
 func nextGeneration(ctx context.Context, store kvstore.AtomicKVStore, key string) (uint64, error) {
 	for {
 		current, err := store.Get(ctx, key)
@@ -52,13 +53,9 @@ func nextGeneration(ctx context.Context, store kvstore.AtomicKVStore, key string
 		// were issued: restarting it would hand a recreated name a
 		// generation an earlier create already had, so the create is
 		// refused instead.
-		var last uint64
-		switch len(current) {
-		case 0:
-		case 8:
-			last = binary.BigEndian.Uint64(current)
-		default:
-			return 0, &CatalogGenerationCorruptError{Key: key, Size: len(current)}
+		last, err := generationCounter(key, current)
+		if err != nil {
+			return 0, err
 		}
 		next := make([]byte, 8)
 		binary.BigEndian.PutUint64(next, last+1)
@@ -74,10 +71,51 @@ func nextGeneration(ctx context.Context, store kvstore.AtomicKVStore, key string
 		if swapped {
 			return last + 1, nil
 		}
+		if err := requireCounterPresent(ctx, store, key, current); err != nil {
+			return 0, err
+		}
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
 	}
+}
+
+// generationCounter is the last generation the counter at key holds:
+// zero for an absent counter (nil, kvstore.KVStore.Get's absent value),
+// its big-endian value for an 8-byte one. Any other value, a stored empty
+// one included, cannot say which generations were issued: restarting it
+// would hand a recreated name a generation an earlier create already had,
+// so it is refused (*CatalogGenerationCorruptError).
+func generationCounter(key string, current []byte) (uint64, error) {
+	switch {
+	case current == nil:
+		return 0, nil
+	case len(current) == 8:
+		return binary.BigEndian.Uint64(current), nil
+	default:
+		return 0, &CatalogGenerationCorruptError{Key: key, Size: len(current)}
+	}
+}
+
+// requireCounterPresent tells, after a write guarded on the counter at
+// key being absent (current nil) was refused, a counter another create
+// wrote meanwhile, which a retry reads, from one that is present but
+// stored empty, which every retry would be refused by again: a store whose
+// Get reports a stored empty value as absent. The latter is refused
+// (*CatalogGenerationCorruptError) rather than retried until the context
+// ends.
+func requireCounterPresent(ctx context.Context, store kvstore.KVStore, key string, current []byte) error {
+	if current != nil {
+		return nil
+	}
+	again, err := store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if len(again) == 0 {
+		return &CatalogGenerationCorruptError{Key: key, Size: 0}
+	}
+	return nil
 }
 
 // settleGeneration keeps the generation of the record create just
@@ -134,14 +172,9 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 		if err != nil {
 			return nil, false, &CatalogWriteError{Key: genKey, Err: err}
 		}
-		var last uint64
-		switch len(current) {
-		case 0:
-			current = nil
-		case 8:
-			last = binary.BigEndian.Uint64(current)
-		default:
-			return nil, false, &CatalogWriteError{Key: genKey, Err: &CatalogGenerationCorruptError{Key: genKey, Size: len(current)}}
+		last, err := generationCounter(genKey, current)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: genKey, Err: err}
 		}
 		next := make([]byte, 8)
 		binary.BigEndian.PutUint64(next, last+1)
@@ -165,6 +198,9 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 		}
 		if existing != nil {
 			return nil, false, nil
+		}
+		if err := requireCounterPresent(ctx, store, genKey, current); err != nil {
+			return nil, false, &CatalogWriteError{Key: genKey, Err: err}
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, false, &CatalogWriteError{Key: key, Err: err}

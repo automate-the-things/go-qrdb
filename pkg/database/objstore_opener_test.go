@@ -335,3 +335,56 @@ func TestManager_Open_Objstore_NoOpenerRefused(t *testing.T) {
 	var required *ObjstoreOpenerRequiredError
 	require.ErrorAs(t, err, &required)
 }
+
+
+// TestManager_Drop_Objstore_RefusesAReplacedRootBeforeDestroy pins the round
+// 5 P0 of go-qrdb#923: a fenced object-storage database whose data
+// directory was replaced reopens droppable -- opened, or registered
+// unopened when its store does not open -- and its retried drop refuses the
+// replacement before the opener's Destroy, which removes the store's local
+// state under it, runs. The replacement keeps its files and the record
+// stays fenced for a retry once the directory is the store's again.
+func TestManager_Drop_Objstore_RefusesAReplacedRootBeforeDestroy(t *testing.T) {
+	for name, openErr := range map[string]error{
+		"store opens":         nil,
+		"store does not open": errors.New("bucket unreachable"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			dataDir := t.TempDir()
+			first := &fakeObjstoreOpener{destroyErr: errors.New("bucket unreachable")}
+			mgr := newCatalogManager(nil, dataDir, WithObjstoreOpener(first))
+			db, err := mgr.Create(objstoreConfig("orders"))
+			require.NoError(t, err)
+			root := filepath.Clean(db.DataDir())
+			var dropErr *DropError
+			require.ErrorAs(t, mgr.Drop(ctx, "orders"), &dropErr, "the first drop fails at Destroy and stays fenced")
+			require.NoError(t, mgr.Close())
+
+			require.NoError(t, os.Rename(root, root+".moved"))
+			require.NoError(t, os.MkdirAll(root, 0o750))
+			foreign := filepath.Join(root, "theirs")
+			require.NoError(t, os.WriteFile(foreign, []byte("keep"), 0o600))
+
+			opener := &fakeObjstoreOpener{openErr: openErr}
+			reopened := newCatalogManager(nil, dataDir, WithObjstoreOpener(opener))
+			t.Cleanup(func() { _ = reopened.Close() })
+			require.NoError(t, reopened.OpenAll(ctx), "the fenced record reopens droppable")
+			err = reopened.Drop(ctx, "orders")
+			var swapped *StoreRootSwappedError
+			require.ErrorAs(t, err, &swapped)
+			require.Equal(t, root, swapped.Root)
+			require.True(t, swapped.Replaced)
+			opener.mu.Lock()
+			destroyed := len(opener.destroyed)
+			opener.mu.Unlock()
+			require.Zero(t, destroyed, "Destroy never runs against the replacement")
+			data, err := os.ReadFile(foreign)
+			require.NoError(t, err, "the replacement's own file is kept")
+			require.Equal(t, "keep", string(data))
+			meta, err := testCatalogFor(dataDir).Get(ctx, "", "orders")
+			require.NoError(t, err, "the record stays for a retry")
+			require.True(t, meta.Dropping, "the record stays fenced")
+		})
+	}
+}

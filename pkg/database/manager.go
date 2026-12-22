@@ -1094,10 +1094,13 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// retried to completion (invariant D2, docs/plans/923.md).
 	// The root the create marked is checked first, by its marker or its
 	// identity (invariant D4): a directory someone else put at its path is
-	// neither opened nor marked, and a lost root is made again only for a
-	// drop's retry (prepareStoreRoot).
+	// neither opened nor marked, and a lost root is never made again
+	// (prepareStoreRoot): a drop's retry opens it as a remnant, or
+	// unopened, with nothing left to remove. An identity refusal keeps
+	// the record droppable, and the drop refuses the root before it
+	// destroys anything (requireOwnStoreRoots).
 	var backend Backend
-	err := m.prepareStoreRoot(dbDir, dataDir, meta.Dropping)
+	err := m.prepareStoreRoot(dbDir, dataDir)
 	if err == nil {
 		backend, err = m.factory.Create(cfg, dataDir)
 	}
@@ -1559,6 +1562,14 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if err := m.ownedRecordRootConflict(ctx, key, name, db.rawBackend); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
+	// A store root that is no longer the one the create made is refused
+	// before anything is fenced or deleted (invariants D1 and D4): a
+	// database whose open refused its root (prepareStoreRoot) and
+	// registered it unopened is droppable, but its teardown never reaches
+	// the directory someone else put there.
+	if err := m.requireOwnStoreRoots(key, db); err != nil {
+		return &DropError{Name: name, Err: err}
+	}
 
 	// 0. Fence: refuse every new caller before the data they would touch
 	//    starts being reclaimed (go-qrdb#482). The IN-MEMORY flag is set
@@ -1662,6 +1673,11 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if err := m.requireIncarnation(ctx, cat, db); err != nil {
 		return err
 	}
+	// Checked again under the name's claim, before the first step that
+	// destroys anything on this node.
+	if err := m.requireOwnStoreRoots(key, db); err != nil {
+		return &DropError{Name: name, Err: err}
+	}
 
 	// 1c. The database's verifiable logs, while the record and the name are
 	//     still this incarnation's: a failure leaves the database fenced, so
@@ -1698,6 +1714,11 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//     not under the directory step 4 removes. A failure leaves the
 	//     database fenced and its record in place, so a retry destroys
 	//     again (Destroy is idempotent) rather than orphaning objects.
+	//     The store's local state is under its data directory: the root is
+	//     checked again at the destroy, which removes it.
+	if err := m.requireOwnStoreRoots(key, db); err != nil {
+		return &DropError{Name: name, Err: err}
+	}
 	if err := m.destroyObjstore(ctx, db); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
@@ -1868,6 +1889,22 @@ func (m *Manager) destroyObjstore(ctx context.Context, db *Database) error {
 		return &ObjstoreOpenerRequiredError{Name: cfg.Name}
 	}
 	return m.objstore.Destroy(ctx, objstoreStoreFor(cfg, db.DataDir()))
+}
+
+
+// requireOwnStoreRoots refuses (*StoreRootSwappedError) the drop of a
+// database whose store roots -- its data directory and the root a store of
+// its own opened at -- are no longer the ones its create made
+// (checkStoreRoot, invariants D1 and D4).
+func (m *Manager) requireOwnStoreRoots(key dbKey, db *Database) error {
+	dbDir := m.dbDir(key.tenant, key.name)
+	if err := checkStoreRoot(dbDir, db.DataDir()); err != nil {
+		return err
+	}
+	if owner, ok := db.storeBackend().(DataRootOwner); ok {
+		return checkStoreRoot(dbDir, owner.DataRoot())
+	}
+	return nil
 }
 
 // rollbackDropFence clears the fences a failed drop set, so the database it
