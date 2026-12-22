@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -22,6 +23,7 @@ type faultStore struct {
 	method string
 	prefix string
 	err    error
+	batch  testBatch
 }
 
 func newFaultStore() *faultStore { return &faultStore{MemoryKVStore: kvstore.NewMemoryKVStore()} }
@@ -93,6 +95,16 @@ func (s *faultStore) Scan(ctx context.Context, prefix string, fn func(string, []
 	return s.MemoryKVStore.Scan(ctx, prefix, fn)
 }
 
+func (s *faultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+}
+
+func (s *faultStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (*faultStore) HasGuardedBatch() bool { return true }
+
 // faultHomes is CatalogHomes over named home stores whose InHome, Resolve
 // and TenantIDs can fail; extra ids are listed without a home.
 type faultHomes struct {
@@ -159,7 +171,8 @@ func putRecord(t *testing.T, store kvstore.KVStore, meta DatabaseMeta) {
 // is set: the root claim is written, the record is not.
 type recordFailingStore struct {
 	*kvstore.MemoryKVStore
-	fail error
+	batch testBatch
+	fail  error
 }
 
 func (s *recordFailingStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
@@ -218,7 +231,7 @@ func TestKVCatalog_FailedCreateReleasesItsRootClaim(t *testing.T) {
 
 func TestKVCatalog_ListAllReapsAClaimWithoutARecord(t *testing.T) {
 	ctx := context.Background()
-	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstore.NewMemoryKVStore()}})
+	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstoretest.NewGuardedMemoryStore()}})
 	live := DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
 	if err := cat.Create(ctx, live); err != nil {
 		t.Fatalf("Create app: %v", err)
@@ -422,7 +435,7 @@ func TestKVCatalog_ListAllSkipsAndNamesTenants(t *testing.T) {
 
 func TestKVCatalog_CrashBetweenRecordAndClaimDeleteIsReaped(t *testing.T) {
 	ctx := context.Background()
-	home := kvstore.NewMemoryKVStore()
+	home := kvstoretest.NewGuardedMemoryStore()
 	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}})
 	for _, name := range []string{"app", "keep", "drop"} {
 		if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: name, Incarnation: name + "-1", Backend: BackendMemory}); err != nil {
@@ -466,7 +479,7 @@ func TestKVCatalog_CrashBetweenRecordAndClaimDeleteIsReaped(t *testing.T) {
 func TestKVCatalog_ReapSkipsASealedTenant(t *testing.T) {
 	ctx := context.Background()
 	homes := &sealableHomes{
-		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstore.NewMemoryKVStore()}},
+		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstoretest.NewGuardedMemoryStore()}},
 		sealed:        map[string]bool{},
 	}
 	cat, system := newTestCatalog(t, homes)
@@ -528,7 +541,7 @@ func TestManager_CreateCommitThenTimeoutFailedSettleThenSealKeepsRootChecked(t *
 		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
 		sealed:        map[string]bool{},
 	}
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), homes)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), homes)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
@@ -567,7 +580,7 @@ func TestManager_CreateCommitThenTimeoutSettledReleasesTheClaim(t *testing.T) {
 	m := NewManager(nil, t.TempDir(), WithKeyspaceReclaimer(&spyReclaimer{}))
 	t.Cleanup(func() { _ = m.Close() })
 	home := &indeterminateStore{MemoryKVStore: kvstore.NewMemoryKVStore(), armed: true}
-	system := kvstore.NewMemoryKVStore()
+	system := kvstoretest.NewGuardedMemoryStore()
 	cat, err := NewKVCatalog(system, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}})
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
@@ -593,6 +606,7 @@ func TestManager_CreateCommitThenTimeoutSettledReleasesTheClaim(t *testing.T) {
 // the record at key.
 type recordHookStore struct {
 	*kvstore.MemoryKVStore
+	batch  testBatch
 	key    string
 	before func()
 }
@@ -609,7 +623,7 @@ func (s *recordHookStore) PutIfAbsent(ctx context.Context, key string, value []b
 // The store-level catalog is the one standalone and raft nodes share, so this covers both modes.
 func TestKVCatalog_ReapKeepsOtherCatalogsPendingClaim(t *testing.T) {
 	ctx := context.Background()
-	system := kvstore.NewMemoryKVStore()
+	system := kvstoretest.NewGuardedMemoryStore()
 	home := &recordHookStore{MemoryKVStore: kvstore.NewMemoryKVStore(), key: CatalogKey("iso", "app")}
 	homes := &sealableHomes{
 		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
@@ -672,7 +686,7 @@ func TestKVCatalog_ReapKeepsOtherCatalogsPendingClaim(t *testing.T) {
 // once it is older than pendingClaimReapAge.
 func TestKVCatalog_ReapDeletesOnlyAgedPendingOrCommittedClaims(t *testing.T) {
 	ctx := context.Background()
-	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstore.NewMemoryKVStore()}})
+	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstoretest.NewGuardedMemoryStore()}})
 	put := func(name, state string, at time.Time) {
 		claim, err := rootClaim(DatabaseMeta{TenantID: "iso", Name: name, Incarnation: name + "-1", Backend: BackendMemory}, state, at)
 		if err != nil {
@@ -699,3 +713,23 @@ func TestKVCatalog_ReapDeletesOnlyAgedPendingOrCommittedClaims(t *testing.T) {
 		t.Fatal("the reap kept a committed claim with no record")
 	}
 }
+
+func (s *recordFailingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+}
+
+func (s *recordFailingStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (*recordFailingStore) HasGuardedBatch() bool { return true }
+
+func (s *recordHookStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+}
+
+func (s *recordHookStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (*recordHookStore) HasGuardedBatch() bool { return true }

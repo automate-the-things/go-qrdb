@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // sealedHomes is fakeCatalogHomes with one more isolated tenant whose home
@@ -54,10 +55,10 @@ func TestFollowCatalog_OpensAnIsolatedTenantsFirstDatabase(t *testing.T) {
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	homes := &sealedHomes{
-		fakeCatalogHomes: fakeCatalogHomes{homes: map[string]kvstore.KVStore{"acme": kvstore.NewMemoryKVStore()}},
+		fakeCatalogHomes: fakeCatalogHomes{homes: map[string]kvstore.KVStore{"acme": kvstoretest.NewGuardedMemoryStore()}},
 		sealed:           "vault",
 	}
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), homes)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), homes)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}

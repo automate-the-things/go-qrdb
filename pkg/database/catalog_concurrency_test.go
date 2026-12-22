@@ -5,14 +5,14 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // newTwoNodes returns two managers over one shared catalog, the way two
 // nodes share the replicated one, each with the given options.
 func newTwoNodes(t *testing.T, opts ...ManagerOption) (cat *KVCatalog, a, b *Manager) {
 	t.Helper()
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // TestManager_SharedCatalog_SecondNodeSeesCreateAndDrop is two nodes: two
@@ -13,7 +13,7 @@ import (
 // the replicated store. A database created through one is found, listed and
 // dropped through the other, and the drop reaches the first.
 func TestManager_SharedCatalog_SecondNodeSeesCreateAndDrop(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestManager_List_OrdersOneNameByTenant(t *testing.T) {
 // TestManager_ReleaseRemovesTheDroppedDatabasesBarrier pins that a node
 // forgetting a database another node dropped also forgets its barrier.
 func TestManager_ReleaseRemovesTheDroppedDatabasesBarrier(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestManager_ReleaseRemovesTheDroppedDatabasesBarrier(t *testing.T) {
 // TestManager_SharedCatalog_UnknownToBothIsNotFound is the negative of the
 // test above: a name neither node created is not found through either.
 func TestManager_SharedCatalog_UnknownToBothIsNotFound(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}

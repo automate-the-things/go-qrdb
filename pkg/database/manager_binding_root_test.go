@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -743,7 +744,7 @@ func TestManager_RootsCheckIsolatedTenantRecords(t *testing.T) {
 	newIsolated := func(t *testing.T) (*Manager, *rootedFactory, string, string) {
 		t.Helper()
 		m, f, dir := newRootedManager(t)
-		cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstore.NewMemoryKVStore()}})
+		cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstoretest.NewGuardedMemoryStore()}})
 		if err != nil {
 			t.Fatalf("NewKVCatalog: %v", err)
 		}
@@ -837,10 +838,10 @@ func TestManager_SealedTenantNeitherBlocksNorEscapesRoots(t *testing.T) {
 		t.Helper()
 		m, _, dir := newRootedManager(t)
 		homes := &sealableHomes{
-			isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstore.NewMemoryKVStore()}},
+			isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstoretest.NewGuardedMemoryStore()}},
 			sealed:        map[string]bool{},
 		}
-		cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), homes)
+		cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), homes)
 		if err != nil {
 			t.Fatalf("NewKVCatalog: %v", err)
 		}
@@ -956,7 +957,7 @@ func TestManager_RootFreedAfterAFailedMaterializedCreate(t *testing.T) {
 		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
 		sealed:        map[string]bool{},
 	}
-	system := kvstore.NewMemoryKVStore()
+	system := kvstoretest.NewGuardedMemoryStore()
 	cat, err := NewKVCatalog(system, homes)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)

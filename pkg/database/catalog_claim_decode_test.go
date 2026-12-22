@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // TestScanRootClaims_RejectsUndecodableClaims covers the root-claim scan
@@ -20,7 +21,7 @@ func TestScanRootClaims_RejectsUndecodableClaims(t *testing.T) {
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstore.NewMemoryKVStore()}})
+			cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstoretest.NewGuardedMemoryStore()}})
 			key := rootClaimKey("iso", "db-1", "db")
 			if err := system.Put(ctx, key, raw); err != nil {
 				t.Fatalf("Put claim: %v", err)

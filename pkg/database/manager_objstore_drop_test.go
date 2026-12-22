@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -114,7 +114,7 @@ func TestManager_DropReclaimsProviderObjectsInEveryBackendState(t *testing.T) {
 					mgr := databasetest.NewManager(nil, t.TempDir(), opts...)
 					t.Cleanup(func() { _ = mgr.Close() })
 					if mode.raft != nil {
-						claimer, err := shard.NewClaimer(kvstore.NewMemoryKVStore())
+						claimer, err := shard.NewClaimer(kvstoretest.NewGuardedMemoryStore())
 						if err != nil {
 							t.Fatalf("shard.NewClaimer: %v", err)
 						}
@@ -316,7 +316,7 @@ func newDropRig(t *testing.T, mode objstoreDropMode) *dropRig {
 		r.reclaimer = newFaultReclaimer()
 	}
 	if mode.raft {
-		claimer, err := shard.NewClaimer(kvstore.NewMemoryKVStore())
+		claimer, err := shard.NewClaimer(kvstoretest.NewGuardedMemoryStore())
 		if err != nil {
 			t.Fatalf("shard.NewClaimer: %v", err)
 		}

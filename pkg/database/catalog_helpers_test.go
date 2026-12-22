@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // testCatalogs holds one in-memory catalog per data directory, so a second
@@ -22,7 +22,7 @@ func testCatalogFor(dataDir string) *KVCatalog {
 	if c, ok := testCatalogs.Load(key); ok {
 		return c.(*KVCatalog) //nolint:errcheck // the map only ever holds *KVCatalog
 	}
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		panic(err) // a non-nil system store is the only precondition
 	}

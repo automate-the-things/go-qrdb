@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // migrationFactory resolves record bindings by database name and, for a
@@ -42,7 +42,7 @@ func (f *migrationFactory) DescribeBinding(cfg DatabaseConfig) (*Binding, error)
 func newMigrationManager(t *testing.T, f BackendFactory, names, raftNames []string) *Manager {
 	t.Helper()
 	m := newDescribingManager(t, f)
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestEncryptedStoreDirs_FiltersOwnerAndScopeBeforeResolving(t *testing.T) {
 	}
 	m := newDescribingManager(t, f)
 	m.SetLocalNode("node-a")
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}

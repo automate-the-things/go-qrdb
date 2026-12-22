@@ -41,6 +41,7 @@ import (
 // handed to Raft.
 type indeterminateStore struct {
 	*kvstore.MemoryKVStore
+	batch testBatch
 	armed bool
 	other *DatabaseMeta
 }
@@ -252,3 +253,13 @@ func TestCreateOutcomeUnknown(t *testing.T) {
 		})
 	}
 }
+
+func (s *indeterminateStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+}
+
+func (s *indeterminateStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (*indeterminateStore) HasGuardedBatch() bool { return true }

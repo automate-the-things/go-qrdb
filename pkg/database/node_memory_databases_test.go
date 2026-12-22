@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // newMemoryListingManager returns a manager on f whose catalog holds metas,
@@ -14,7 +14,7 @@ import (
 func newMemoryListingManager(t *testing.T, f BackendFactory, local string, metas ...DatabaseMeta) *Manager {
 	t.Helper()
 	m := newDescribingManager(t, f)
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
