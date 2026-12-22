@@ -1215,6 +1215,11 @@ func verifyLive(dir string, want seal.DirIdentity) error {
 // device and inode for a directory.
 var errDirIdentityUnsupported = errors.New("the platform reports no directory identity")
 
+// errNotDirectory is returned by pathIdentity for a path that holds
+// something other than a directory: an inspection that succeeded and found
+// no directory at all there.
+var errNotDirectory = errors.New("not a directory")
+
 // pathIdentity returns the identity of the directory at path, without
 // following a symbolic link. An absent path returns an error wrapping
 // fs.ErrNotExist; anything other than a directory, or a directory replaced
@@ -1225,7 +1230,7 @@ func pathIdentity(path string) (seal.DirIdentity, error) {
 		return seal.DirIdentity{}, err
 	}
 	if !fi.IsDir() {
-		return seal.DirIdentity{}, fmt.Errorf("%s is not a directory", path)
+		return seal.DirIdentity{}, fmt.Errorf("%s is %w", path, errNotDirectory)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -1632,8 +1637,10 @@ func writeRecoveryJournal(ctx context.Context, backend seal.StorageBackend, cano
 // claimed under that identity, so the retry removes it only after verifying
 // the identity and never touches a directory later placed at the fixed
 // sibling path. A store whose sibling is already gone (its removal failed
-// only at the parent sync) keeps a record whose staging directory is absent:
-// the retry syncs that parent before it retires the record. The errors
+// only at the parent sync) keeps a record of the tree's identity whose
+// staging directory is absent: the retry moves that tree should a crash
+// restore it to the path, and otherwise syncs that parent before it retires
+// the record. The errors
 // returned name each store whose sibling could not be moved; that sibling is
 // left in place, not removed.
 func adoptLegacyOutstanding(ctx context.Context, backend seal.StorageBackend, canonicalRootKeyPath string, j *seal.MigrationJournal, outstanding map[string]*seal.DirIdentity) []error {
@@ -1656,13 +1663,13 @@ func adoptLegacyOutstanding(ctx context.Context, backend seal.StorageBackend, ca
 		}
 		j.Stores[dir] = false
 		j.Staging[dir] = id
+		// The record names the sibling's original location (LegacyMove)
+		// and, when known, the tree itself (StoreIdentity) until the move
+		// is durable, so a crash or failure mid-move, or a removal a crash
+		// undid, leaves recovery the copy to find.
+		j.LegacyMove[dir] = true
 		if ident := outstanding[dir]; ident != nil {
-			// A surviving tree: the record names its original location
-			// (LegacyMove) and the tree itself (StoreIdentity) until the
-			// move is durable, so a crash or failure mid-move leaves
-			// recovery the copy to find.
 			j.StoreIdentity[dir] = *ident
-			j.LegacyMove[dir] = true
 		}
 	}
 	j.Phase = seal.PhaseFailed
@@ -1690,14 +1697,20 @@ func adoptLegacyOutstanding(ctx context.Context, backend seal.StorageBackend, ca
 }
 
 // removeLegacyStaging removes an older journal's <dir>.keyed sibling. When
-// the removal fails, it tells a tree that survived (recorded in outstanding
-// under the identity it had before the removal began) from a tree already
-// unlinked whose parent's sync alone failed (recorded with no identity: no
-// tree is moved, the retry syncs the parent), and from a different directory that has since appeared at the path, which
-// is not this migration's and is left untouched.
+// the removal fails, every outcome that may leave this migration's tree on
+// disk is recorded in outstanding under the identity the tree had before the
+// removal began (nil when it could not be read): a tree that survived; a tree
+// already unlinked whose parent's sync alone failed, which a crash before
+// that sync can bring back at the path; and a path that can no longer be
+// inspected. A different directory that has since appeared at the path is
+// not this migration's and is left untouched, unrecorded.
 func removeLegacyStaging(dir string, outstanding map[string]*seal.DirIdentity) error {
 	keyedDir := dir + keyedSuffix
 	before, berr := pathIdentity(keyedDir)
+	var known *seal.DirIdentity
+	if berr == nil {
+		known = &before
+	}
 	rerr := removeTreeAt(keyedDir)
 	if rerr == nil {
 		return nil
@@ -1705,13 +1718,19 @@ func removeLegacyStaging(dir string, outstanding map[string]*seal.DirIdentity) e
 	after, aerr := pathIdentity(keyedDir)
 	switch {
 	case errors.Is(aerr, fs.ErrNotExist):
-		// Unlinked: only the parent's sync is pending. The record (with no
-		// tree to move) makes the retry sync the parent, and keeps any
-		// directory that appears at the path from being taken for this
-		// migration's.
-		outstanding[dir] = nil
+		// Unlinked, but not durably: the record keeps the tree's identity
+		// so the retry moves a tree a crash restored to the path (and only
+		// that tree), and otherwise syncs the parent.
+		outstanding[dir] = known
 		return fmt.Errorf("remove staging copy %s: %w", keyedDir, rerr)
+	case errors.Is(aerr, errNotDirectory):
+		// Inspected: no directory, so no tree of this migration's, is at
+		// the path; what is there is not this migration's and is left.
+		return fmt.Errorf("remove staging copy %s: %w; inspect what remains: %w", keyedDir, rerr, aerr)
 	case aerr != nil:
+		// What remains cannot be inspected: the tree may survive, so the
+		// record is kept for the retry to establish it.
+		outstanding[dir] = known
 		return fmt.Errorf("remove staging copy %s: %w; inspect what remains: %w", keyedDir, rerr, aerr)
 	case berr != nil || after != before:
 		return fmt.Errorf("remove staging copy %s: %w; %w: a different directory now at the path is left in place", keyedDir, rerr, ErrMigrationForeignStaging)
@@ -1747,19 +1766,26 @@ func removeTreeAt(path string) error {
 // moveLegacyStaging moves a converted legacy record's <dir>.keyed copy into
 // the staging directory its identity names, claiming that directory first.
 // The tree is moved only while it is the one the journal recorded: a
-// different directory at <dir>.keyed is refused and left. An absent sibling
-// means the move (or the removal) already happened.
+// different directory at <dir>.keyed is refused and left, and so is any
+// directory there when the journal records no identity to compare it with.
+// An absent sibling means the move (or the removal) already happened.
 func moveLegacyStaging(j *seal.MigrationJournal, dir string) error {
 	id := j.Staging[dir]
 	keyedDir := dir + keyedSuffix
 	root := stagingRoot(dir, id)
 	store := filepath.Join(root, stagingStoreName)
 	want, ok := j.StoreIdentity[dir]
-	if !ok {
-		return fmt.Errorf("%w: the journal records no identity for %s", ErrMigrationStagingUnverified, keyedDir)
-	}
 	got, err := pathIdentity(keyedDir)
 	switch {
+	case !ok && errors.Is(err, fs.ErrNotExist):
+		// No identity, and nothing at the sibling: only the parent's sync
+		// of an earlier removal can be pending.
+		if err := fsync.Dir(filepath.Dir(keyedDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("sync the parent of removed staging copy %s: %w", keyedDir, err)
+		}
+		return nil
+	case !ok:
+		return fmt.Errorf("%w: the journal records no identity for %s, so whether it is the migration's copy cannot be established; left in place", ErrMigrationStagingUnverified, keyedDir)
 	case errors.Is(err, fs.ErrNotExist):
 		// Moved (or removed) before: make the move durable.
 		if err := fsync.Dir(filepath.Dir(keyedDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
