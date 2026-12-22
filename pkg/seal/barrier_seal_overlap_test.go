@@ -102,7 +102,6 @@ func TestSeal_OverlappingSealsJoinOneTransition(t *testing.T) {
 	}
 }
 
-
 // holdSealAudit holds the first seal's final audit event: the barrier is
 // already sealed then, but its seal transition has not ended.
 type holdSealAudit struct {
