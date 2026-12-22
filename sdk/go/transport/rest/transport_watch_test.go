@@ -226,11 +226,11 @@ func TestTransport_Watch_StreamOutlivesClientTimeout(t *testing.T) {
 	}
 }
 
-// TestTransport_Watch_HeaderWaitBoundedByClientTimeout shows that the client's
+// TestTransport_Watch_HeaderWaitTimeoutIsTypedTimeout shows that the client's
 // Timeout still bounds the wait for a watch's response headers. A server that
 // never answers fails the watch with a *watchHeaderTimeoutError, even though
 // the caller's context has no deadline.
-func TestTransport_Watch_HeaderWaitBoundedByClientTimeout(t *testing.T) {
+func TestTransport_Watch_HeaderWaitTimeoutIsTypedTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	}))
