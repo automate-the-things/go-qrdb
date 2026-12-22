@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
 // replaceSetup opens a store holding records members and the string index
@@ -166,5 +168,61 @@ func TestPebbleStateMachine_FailedReplacePutsReplacedEntriesBack(t *testing.T) {
 			}
 			assertNoReplaceLeftovers(t, s)
 		})
+	}
+}
+
+
+// TestPebbleStateMachine_ReplaceAfterStagedDeleteIsGroupingIndependent
+// applies a put that drops a record's indexed field but keeps a second
+// field of the same value, then a rescope of the index onto that second
+// field, which rebuilds the entry the put deleted under the same key. The
+// put's deletion is a tombstone alone in the update batch: a replacement
+// building in place would commit the rebuilt entry ahead of the batch and
+// the tombstone would erase it at commit. Applied in one update or in two,
+// the index must hold the entry.
+func TestPebbleStateMachine_ReplaceAfterStagedDeleteIsGroupingIndependent(t *testing.T) {
+	put := putCmd("member/10", `{"hue":"1"}`)
+	rescope := createCmd("by_color", "hue", protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "member/"})
+	run := func(t *testing.T, grouped bool) []string {
+		t.Helper()
+		s, _ := openIndexedSealable(t)
+		if _, err := applyAll(t, s, 2, putCmd("member/10", `{"color":"1","hue":"1"}`)); err != nil {
+			t.Fatalf("setup put: %v", err)
+		}
+		if _, err := applyAll(t, s, 3, colorString); err != nil {
+			t.Fatalf("setup create: %v", err)
+		}
+		before := storedIndexKeys(t, s, "by_color")
+		if len(before) != 1 {
+			t.Fatalf("by_color holds %d keys before the update; want 1", len(before))
+		}
+		if grouped {
+			res, err := applyAll(t, s, 10, put, rescope)
+			if err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if res[1].Value != 1 {
+				t.Fatalf("rescope = %+v; want Value 1", res[1])
+			}
+		} else {
+			if _, err := applyAll(t, s, 10, put); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			if _, err := applyAll(t, s, 20, rescope); err != nil {
+				t.Fatalf("rescope: %v", err)
+			}
+		}
+		if got := s.indexFields["by_color"]; got != "hue" {
+			t.Fatalf("by_color field after the rescope = %q; want hue", got)
+		}
+		assertNoReplaceLeftovers(t, s)
+		return storedIndexKeys(t, s, "by_color")
+	}
+	separate, grouped := run(t, false), run(t, true)
+	if len(separate) != 1 {
+		t.Fatalf("by_color after the put and the rescope in separate updates holds %d keys; want 1", len(separate))
+	}
+	if !reflect.DeepEqual(grouped, separate) {
+		t.Errorf("by_color after the put and the rescope in one update = %q; separate updates = %q", grouped, separate)
 	}
 }
