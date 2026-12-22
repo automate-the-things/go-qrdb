@@ -416,10 +416,10 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	_ = source.CheckpointMigration(ctx, j)
 	_ = source.FinishMigration(ctx)
 
-	// The keyed barrier is now installed; allow Host (re)builds again before the
-	// eager Attach so the rebuild — and any concurrent Services — uses the keyed
-	// barrier. (defer also deletes it; double-delete is harmless.)
-	r.migrating.CompareAndDelete(tenantID, claim)
+	// The keyed barrier is now installed. The claim is kept until this call
+	// returns (its defer releases it), after the staging cleanup and the
+	// shards' release: a second migration cannot start in between, and the
+	// eager reattach below is this migration's own (attachUnderMigration).
 
 	// A Shamir target reopens SEALED (see ReopenKeyed): by design it never
 	// auto-unseals from disk, migration or not. The migration itself is
@@ -437,9 +437,12 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 
 	// Reopen the tenant Host eagerly under the keyed barrier; this also verifies
 	// the WAL re-encryption by replaying it into the keyed state machine.
-	if aerr := r.Attach(ctx, tenantID); aerr != nil {
+	if aerr := r.attachUnderMigration(ctx, tenantID, claim); aerr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-reopen-host", Err: aerr}
 		return err
+	}
+	if r.onMigrationReattached != nil {
+		r.onMigrationReattached(tenantID)
 	}
 	r.logger.Info("tenant encryption migration complete",
 		"tenant", tenantID, "strategy", string(opts.TargetStrategy))
