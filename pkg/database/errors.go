@@ -1377,6 +1377,36 @@ func (e *StoreRootSwappedError) Error() string {
 		e.Mode.Type().String() + "); refusing to remove through it"
 }
 
+// StoreRootUnprovenError is returned by a drop when the store root it would
+// remove holds entries and nothing records that the database's create made
+// it: a root that existed before the create (an operator's), or one a
+// create of an earlier version opened. Its entries may be the store's or
+// someone else's, so none is removed and the drop does not report success
+// over files it kept (invariant D1, docs/plans/923.md); the database stays
+// fenced until an operator has moved or removed what the root holds, and a
+// retried drop then removes the empty root.
+type StoreRootUnprovenError struct {
+	Root    string
+	Entries int
+}
+
+func (e *StoreRootUnprovenError) Error() string {
+	return "database: store root " + strconv.Quote(e.Root) + " holds " + strconv.Itoa(e.Entries) +
+		" entries and nothing records that the database's create made it; refusing to remove them: move or remove them, then drop again"
+}
+
+// StoreRootMissingError is returned by an open when the store root the
+// create made and marked is gone while the database is not being dropped:
+// opening would serve an empty store under the database's name (invariant
+// D2, docs/plans/923.md). The database is not opened.
+type StoreRootMissingError struct {
+	Root string
+}
+
+func (e *StoreRootMissingError) Error() string {
+	return "database: store root " + strconv.Quote(e.Root) + " the create made is gone; refusing to open an empty store in its place"
+}
+
 // Error returns a human-readable description of the refused factory change.
 func (e *BackendFactoryInUseError) Error() string {
 	return "database: backend factory cannot change with " + strconv.Itoa(e.Open) + " databases open"

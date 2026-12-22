@@ -45,18 +45,20 @@ type storeRootRecord struct {
 	// Adopted is the existing directory the root was made inside; empty for
 	// a root the create made where nothing was.
 	Adopted string `json:"adopted,omitempty"`
+	// Made is set only once the create's own Mkdir has made the root
+	// (makeStoreRoot), with Dev and Ino the identity the directory had
+	// then: the positive evidence a drop needs before it removes anything
+	// in the root (invariant D1). A record without it -- an adoption the
+	// create recorded before it made the root -- proves nothing.
+	Made bool `json:"made,omitempty"`
 	// Token is the random identity the root's storeRootMarker holds; empty
 	// while the root is not marked yet.
 	Token string `json:"token,omitempty"`
-	// Dev and Ino are the root directory's device and inode when it was
-	// marked: they tell the root, once a drop cut off part way has removed
-	// its marker, from a directory put at its path since.
+	// Dev and Ino are the root directory's device and inode when the
+	// create made it: they tell the root, once its marker is gone, from a
+	// directory put at its path since (invariant D4).
 	Dev uint64 `json:"dev,omitempty"`
 	Ino uint64 `json:"ino,omitempty"`
-	// Removing is set, durably, by a drop that has removed every other
-	// entry of the root, before it removes the marker: an empty root with
-	// no marker is then known to be that drop's, cut off part way.
-	Removing bool `json:"removing,omitempty"`
 }
 
 // resolveAdoptedRoot returns the store root a create opens for the explicit
@@ -106,6 +108,13 @@ func resolveAdoptedRoot(name, root string) (store, adopted string, err error) {
 	return filepath.Join(root, adoptedStorePrefix+name+"-"+suffix), root, nil
 }
 
+// adoptedSibling reports whether root, a resolved store root, is a store
+// root resolveAdoptedRoot made inside the resolved adopted directory: a
+// direct entry of it named as adopted store roots are.
+func adoptedSibling(adopted, root string) bool {
+	return adopted != "" && filepath.Dir(root) == adopted && strings.HasPrefix(filepath.Base(root), adoptedStorePrefix)
+}
+
 // recordAdoptedRoot records store, the root resolveAdoptedRoot made inside
 // the adopted directory, in dbDir's adoptedRootsFile. The record, and
 // dbDir's entry in each directory up to the manager's data directory, are
@@ -144,44 +153,63 @@ func (m *Manager) noteStoreRoot(dbDir, root string) error {
 	if err != nil {
 		return err
 	}
-	if _, made := records[root]; !made {
-		// A root that existed before the create (a binding root an
+	rec, ok := records[root]
+	if !ok || !rec.Made {
+		// A root the create's own Mkdir did not make (a binding root an
 		// operator made) is not the create's to mark or remove.
 		return nil
+	}
+	same, err := sameStoreDir(root, rec)
+	if err != nil {
+		return err
+	}
+	if !same {
+		// The directory the store opened is not the one the create made.
+		return &StoreRootSwappedError{Root: root, Mode: os.ModeDir, Replaced: true}
 	}
 	token, err := randomHex(16)
 	if err != nil {
 		return fmt.Errorf("record store root %q: %w", root, err)
 	}
-	dev, ino, _, err := dirIdentity(root)
-	if err != nil {
-		return err
-	}
-	if err := m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) { r.Token, r.Dev, r.Ino = token, dev, ino }); err != nil {
+	if err := m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) { r.Token = token }); err != nil {
 		return err
 	}
 	return writeStoreMarker(root, token)
 }
 
-// recordMadeRoot records root, before the create makes it, as one the
-// create made: the positive evidence a drop needs before it removes the
-// root whole (removeStoreRoot). A root that already exists is not
-// recorded: what it holds is not the create's.
-func (m *Manager) recordMadeRoot(dbDir, root string) error {
+// makeStoreRoot makes root through undo and, only when this call's own
+// Mkdir made it, records it in dbDir's adoptedRootsFile as the create's,
+// with the device and inode it has now: the positive evidence a drop needs
+// before it removes anything in the root (removeStoreRoot). The record is
+// durable before the create puts anything in the root. A crash between
+// the Mkdir and the record leaves an empty root with no record, which a
+// drop removes only while it is empty.
+func (m *Manager) makeStoreRoot(undo *createUndo, dbDir, root string) error {
 	root = strings.TrimSpace(root)
 	if root == "" {
 		return nil
 	}
 	root = filepath.Clean(root)
-	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
-		if err != nil {
-			return fmt.Errorf("record store root %q: %w", root, err)
-		}
+	made, err := undo.mkdirOwn(root)
+	if err != nil || !made {
+		// A root that already existed is not recorded: what it holds is
+		// not the create's.
+		return err
+	}
+	dev, ino, known, err := dirIdentity(root)
+	if err != nil {
+		return fmt.Errorf("record store root %q: %w", root, err)
+	}
+	if !known {
+		// No identity to verify it by later: nothing proves the root is
+		// the create's, so a drop treats it as unproven.
 		return nil
 	}
-	// An adopted record (adoptRoot) keeps its directory; what an earlier
-	// create of the path left is reset.
-	return m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) { *r = storeRootRecord{Adopted: r.Adopted} })
+	// An adopted record (recordAdoptedRoot) keeps its directory; what an
+	// earlier create of the path left is reset.
+	return m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) {
+		*r = storeRootRecord{Adopted: r.Adopted, Made: true, Dev: dev, Ino: ino}
+	})
 }
 
 // relocateStoreRoots records, under its path below toRoot, each store root
@@ -235,18 +263,21 @@ func (m *Manager) relocateStoreRoots(dbDir, fromRoot, toRoot string, forget bool
 	return nil
 }
 
-// restoreStoreMarker writes the recorded token back into a store root an
-// open found absent or empty (before, probeStoreRoot): a restart that
-// reopens a database whose drop removed the root, or its entries, before a
-// crash brings back a root that is still the database's own, which the
-// retried drop then removes (removeStoreRoot). An absent root is the
-// open's own, made by it, and takes the token and its new identity; an
-// empty one takes the token only while it is the directory the create
-// marked (its recorded device and inode, invariant D4): an empty directory
-// someone else put at the path stays theirs. A root that held entries
-// before the open is never marked here.
-func restoreStoreMarker(dbDir, root string, before storeRootState) error {
-	if before == storeRootOther || strings.TrimSpace(root) == "" {
+// prepareStoreRoot checks, before an open of a recorded database opens its
+// store, that the store root the create marked is still the database's own
+// (invariant D4): a root whose marker holds the recorded token, or that is
+// still the directory the create made (its recorded device and inode) with
+// its marker gone, which gets the token back. Anything else at the path is
+// refused (*StoreRootSwappedError), so an open never serves, marks or later
+// lets a drop remove a directory someone else put there. A root that is
+// gone is made again, by this call's own Mkdir, only for a database a drop
+// fenced (dropping): the drop removed it before a crash, and the retried
+// drop removes what the open makes. A database that is not being dropped
+// and lost its root is refused (*StoreRootMissingError): opening would
+// serve an empty store under its name. A root the create did not mark
+// records nothing to check.
+func (m *Manager) prepareStoreRoot(dbDir, root string, dropping bool) error {
+	if strings.TrimSpace(root) == "" {
 		return nil
 	}
 	root = filepath.Clean(root)
@@ -255,83 +286,66 @@ func restoreStoreMarker(dbDir, root string, before storeRootState) error {
 		return err
 	}
 	rec, ok := records[root]
-	if !ok || rec.Token == "" {
+	if !ok || !rec.Made || rec.Token == "" {
 		return nil
 	}
-	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+	exists, err := lstatDir(root)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if !dropping {
+			return &StoreRootMissingError{Root: root}
+		}
+		if err := os.Mkdir(root, 0o750); err != nil {
+			return fmt.Errorf("make store root %q again: %w", root, err)
+		}
+		if err := fsync.Dir(filepath.Dir(root)); err != nil {
+			return fmt.Errorf("sync the parent of store root %q: %w", root, err)
+		}
+		dev, ino, known, err := dirIdentity(root)
+		if err != nil {
+			return fmt.Errorf("record store root %q: %w", root, err)
+		}
+		if !known {
+			return nil
+		}
+		if err := m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) { r.Dev, r.Ino = dev, ino }); err != nil {
+			return err
+		}
+		return writeStoreMarker(root, rec.Token)
+	}
+	token, err := markerToken(root)
+	if err != nil {
+		return err
+	}
+	if token == rec.Token {
 		return nil
+	}
+	if token == "" {
+		same, err := sameStoreDir(root, rec)
+		if err != nil {
+			return err
+		}
+		if same {
+			return writeStoreMarker(root, rec.Token)
+		}
+	}
+	return &StoreRootSwappedError{Root: root, Mode: os.ModeDir, Replaced: true}
+}
+
+// sameStoreDir reports whether root is still the directory rec records the
+// create made: its device and inode. A record without them, or a platform
+// that has none, proves nothing.
+func sameStoreDir(root string, rec storeRootRecord) (bool, error) {
+	if !rec.Made || rec.Ino == 0 {
+		return false, nil
 	}
 	dev, ino, known, err := dirIdentity(root)
 	if err != nil {
-		return err
+		return false, fmt.Errorf("check store root %q: %w", root, err)
 	}
-	if before == storeRootEmpty && !rec.Removing && (!known || dev != rec.Dev || ino != rec.Ino) {
-		// An empty directory that is not the one the create marked was
-		// put there by someone else: it stays theirs, unmarked, and a
-		// drop refuses it.
-		return nil
-	}
-	if err := writeStoreMarker(root, rec.Token); err != nil {
-		return err
-	}
-	if before == storeRootAbsent && known && (dev != rec.Dev || ino != rec.Ino) {
-		// This open made the root: its identity is the new directory's.
-		return updateStoreRoot(dbDir, root, func(r *storeRootRecord) { r.Dev, r.Ino = dev, ino })
-	}
-	return nil
-}
-
-// updateStoreRoot applies set to root's entry in dbDir's adoptedRootsFile,
-// an entry dbDir already holds, and writes the file durably.
-func updateStoreRoot(dbDir, root string, set func(*storeRootRecord)) error {
-	records, err := readAdoptedRoots(dbDir)
-	if err != nil {
-		return err
-	}
-	rec := records[root]
-	set(&rec)
-	records[root] = rec
-	data, err := json.Marshal(records)
-	if err != nil {
-		return fmt.Errorf("record store root %q: %w", root, err)
-	}
-	if err := writeFileAtomic(dbDir, adoptedRootsFile, data); err != nil {
-		return fmt.Errorf("record store root %q: %w", root, err)
-	}
-	return nil
-}
-
-// storeRootState is what an open found at a store root before it opened
-// the store there (probeStoreRoot).
-type storeRootState int
-
-const (
-	// storeRootOther: a directory with entries, or anything else.
-	storeRootOther storeRootState = iota
-	// storeRootAbsent: nothing; the open makes the root.
-	storeRootAbsent
-	// storeRootEmpty: an empty directory.
-	storeRootEmpty
-)
-
-// probeStoreRoot reports whether root is absent, an empty directory, or
-// anything else.
-func probeStoreRoot(root string) storeRootState {
-	if strings.TrimSpace(root) == "" {
-		return storeRootOther
-	}
-	fi, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return storeRootAbsent
-	}
-	if err != nil || !fi.IsDir() {
-		return storeRootOther
-	}
-	entries, err := os.ReadDir(root)
-	if err == nil && len(entries) == 0 {
-		return storeRootEmpty
-	}
-	return storeRootOther
+	return known && dev == rec.Dev && ino == rec.Ino, nil
 }
 
 // writeStoreMarker writes token into root's storeRootMarker, durably.
@@ -428,28 +442,31 @@ func markerToken(root string) (string, error) {
 
 // removeStoreRoot removes a dropped database's store root, whole, only on
 // positive evidence the create made it (invariant D1, docs/plans/923.md):
-// dbDir's adoptedRootsFile records it, which a create writes before it
-// makes a root (recordMadeRoot) or a store directory inside an adopted one
-// (adoptRoot). A root with no record -- an operator's directory, or one a
-// create of an earlier version opened -- is removed only while empty, and
-// otherwise left with everything in it. An adopted directory the root was
-// made inside is kept with everything else in it. Invariant D4: the root,
-// and the adopted directory, are acted on only while each is still a
-// directory, a symlink never followed, and a marked root only while it
-// still holds the token the create recorded (storeRootMarker), or, with
-// its marker gone, while it is empty and still the directory the create
-// marked (its recorded device and inode): a directory re-created by
-// someone else is not removed (*StoreRootSwappedError with Replaced). The
-// marker is removed last, so a drop cut off part way finds it still there,
-// or the root empty. Each removal is fsynced into its parent directory
-// before this returns.
+// dbDir's adoptedRootsFile records that the create's own Mkdir made it
+// (makeStoreRoot, storeRootRecord.Made), with the directory's device and
+// inode. A root with no such record -- an operator's directory, one a
+// create of an earlier version opened, or one whose create stopped before
+// it proved it made the root -- is removed only while empty. One that
+// holds entries is left as it is when it lies inside dbDir (clearDBDir
+// removes the database's own directory next), and otherwise refused
+// (*StoreRootUnprovenError): nothing proves its entries are the store's,
+// and a drop that reported success over them would keep the database's
+// files. An adopted directory the root was made inside is kept with
+// everything else in it. Invariant D4: the root, and the adopted
+// directory, are acted on only while each is still a directory, a symlink
+// never followed, and only while the root still holds the token the create
+// recorded (storeRootMarker) or, with its marker gone, is still the
+// directory the create made (its recorded device and inode), whatever
+// state a drop cut off part way left: a directory re-created by someone
+// else is not removed (*StoreRootSwappedError with Replaced). Each removal
+// is fsynced into its parent directory before this returns.
 func removeStoreRoot(dbDir, root string) error {
 	root = filepath.Clean(root)
 	records, err := readAdoptedRoots(dbDir)
 	if err != nil {
 		return err
 	}
-	rec, made := records[root]
+	rec, recorded := records[root]
 	if rec.Adopted != "" {
 		exists, err := lstatDir(rec.Adopted)
 		if err != nil || !exists {
@@ -460,46 +477,28 @@ func removeStoreRoot(dbDir, root string) error {
 	if err != nil || !exists {
 		return err
 	}
-	if !made {
-		// No create recorded making this root: a directory that existed
-		// before the create (an operator's), or one a create of an
-		// earlier version opened. Nothing proves what it holds is the
-		// store's, so only an empty one is removed (invariant D1).
-		return removeEmptyDir(root)
-	}
-	if rec.Token == "" {
-		// Recorded before the create made it, and never marked: the
-		// create stopped before its store opened, so all the root holds
-		// is what that create put there.
-		return removeDurably(root)
+	if !recorded || !rec.Made {
+		return removeUnprovenRoot(dbDir, root)
 	}
 	token, err := markerToken(root)
 	if err != nil {
 		return err
 	}
+	if token == "" || token != rec.Token {
+		// Without the recorded token the root is the create's only while
+		// it is still the directory the create made. Anything else at the
+		// path was put there by someone else and is not touched.
+		same, err := sameStoreDir(root, rec)
+		if err != nil {
+			return err
+		}
+		if token != "" || !same {
+			return &StoreRootSwappedError{Root: root, Mode: os.ModeDir, Replaced: true}
+		}
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return fmt.Errorf("list store root %q: %w", root, err)
-	}
-	if token != rec.Token {
-		// Without its marker the root is the create's only while it is
-		// empty and a drop cut off part way emptied it (Removing), or it
-		// is the directory the create marked (its recorded device and
-		// inode). Anything else at the
-		// path was put there by someone else and is not touched.
-		if len(entries) == 0 && token == "" {
-			if rec.Removing {
-				return removeDurably(root)
-			}
-			dev, ino, known, err := dirIdentity(root)
-			if err != nil {
-				return err
-			}
-			if known && dev == rec.Dev && ino == rec.Ino {
-				return removeDurably(root)
-			}
-		}
-		return &StoreRootSwappedError{Root: root, Mode: os.ModeDir, Replaced: true}
 	}
 	for _, e := range entries {
 		if e.Name() == storeRootMarker {
@@ -513,17 +512,45 @@ func removeStoreRoot(dbDir, root string) error {
 	if err := fsync.Dir(root); err != nil {
 		return fmt.Errorf("sync store root %q: %w", root, err)
 	}
-	if !rec.Removing {
-		if err := updateStoreRoot(dbDir, root, func(r *storeRootRecord) { r.Removing = true }); err != nil {
-			return err
-		}
+	// The marker and the root go between the same two syncs: no durable
+	// image holds the root without its marker, which a copy of the tree
+	// (a restore, which gives it a new inode) could no longer prove.
+	if err := os.Remove(filepath.Join(root, storeRootMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove store root marker in %q: %w", root, err)
 	}
-	return removeDurably(root)
+	if err := os.Remove(root); err != nil {
+		return fmt.Errorf("remove store root %q: %w", root, err)
+	}
+	if err := fsync.Dir(filepath.Dir(root)); err != nil {
+		return fmt.Errorf("sync the parent of store root %q: %w", root, err)
+	}
+	return nil
+}
+
+// removeUnprovenRoot removes root, a store root no record proves the
+// create made, only while it is empty. One that holds entries is left for
+// clearDBDir when it lies inside dbDir, the database's own directory, and
+// otherwise refused (*StoreRootUnprovenError): the drop stays fenced until
+// an operator has moved or removed what it holds.
+func removeUnprovenRoot(dbDir, root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("list store root %q: %w", root, err)
+	}
+	if len(entries) == 0 {
+		return removeEmptyDir(root)
+	}
+	if rel, rerr := filepath.Rel(filepath.Clean(dbDir), root); rerr == nil && rel != "." && rel != ".." &&
+		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	return &StoreRootUnprovenError{Root: root, Entries: len(entries)}
 }
 
 // removeEmptyDir removes dir only while it is empty, and fsyncs its parent
 // so the removal survives a power loss. A directory that holds anything is
-// left as it is, and is not an error: it is not the caller's to empty.
+// left as it is, and is not an error: removeUnprovenRoot decides on one
+// found holding entries.
 func removeEmptyDir(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

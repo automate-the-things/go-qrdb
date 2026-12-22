@@ -567,21 +567,28 @@ type createUndo struct {
 // which call made path is never a guess: a directory that already existed, by
 // whoever's hand, is not this create's to remove.
 func (u *createUndo) mkdirAll(path string) error {
+	_, err := u.mkdirOwn(path)
+	return err
+}
+
+// mkdirOwn is mkdirAll, reporting whether this call's own os.Mkdir made
+// path: the only evidence that a directory is the create's.
+func (u *createUndo) mkdirOwn(path string) (bool, error) {
 	path = filepath.Clean(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
+		return false, err
 	}
 	err := os.Mkdir(path, 0o750)
 	if err == nil {
 		u.dirs = append(u.dirs, path)
-		return nil
+		return true, nil
 	}
 	if errors.Is(err, fs.ErrExist) {
 		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
-			return nil
+			return false, nil
 		}
 	}
-	return err
+	return false, err
 }
 
 // run closes and removes everything the Create made, and returns cause, the

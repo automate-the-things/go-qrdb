@@ -118,6 +118,60 @@ func settleGeneration(ctx context.Context, store kvstore.AtomicKVStore, key stri
 	}
 }
 
+// publishNumbered numbers meta and publishes its record in one atomic
+// write, on a store with a multi-key guarded batch: the batch advances the
+// name's counter and creates the record only while the counter still holds
+// what was read and the record is absent. The record is never visible with
+// a generation lower than one already issued (invariant D3,
+// docs/plans/923.md): there is no window between numbering and publishing
+// for a later create to publish, be dropped and be seen in. A counter that
+// moved is read again; a record already there is reported as not stored.
+// It returns the bytes it wrote, or last tried to write.
+func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, key string, meta DatabaseMeta) ([]byte, bool, error) {
+	genKey := catalogGenerationKey(meta.TenantID, meta.Name)
+	for {
+		current, err := store.Get(ctx, genKey)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: genKey, Err: err}
+		}
+		var last uint64
+		switch len(current) {
+		case 0:
+			current = nil
+		case 8:
+			last = binary.BigEndian.Uint64(current)
+		default:
+			return nil, false, &CatalogWriteError{Key: genKey, Err: &CatalogGenerationCorruptError{Key: genKey, Size: len(current)}}
+		}
+		next := make([]byte, 8)
+		binary.BigEndian.PutUint64(next, last+1)
+		meta.Generation = last + 1
+		data, err := json.Marshal(meta)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		applied, err := store.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: genKey, Value: current}, {Key: key}},
+			[]kvstore.KV{{Key: genKey, Value: next}, {Key: key, Value: data}})
+		if err != nil {
+			return data, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		if applied {
+			return data, true, nil
+		}
+		existing, err := store.Get(ctx, key)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		if existing != nil {
+			return nil, false, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+	}
+}
+
 // errRecordReplacedWhileNumbered is the cause of a create whose record
 // changed between its publish and its renumbering (settleGeneration).
 var errRecordReplacedWhileNumbered = errors.New("database: catalog record changed while its create was numbered")
@@ -628,17 +682,24 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	if err != nil {
 		return err
 	}
-	// Number this create first: the name's counter advances whether or not
-	// the record write below succeeds, so generations are monotonic, not
-	// dense, and no two creates of a name ever share one.
-	generation, err := nextGeneration(ctx, store, catalogGenerationKey(meta.TenantID, meta.Name))
-	if err != nil {
-		return &CatalogWriteError{Key: key, Err: err}
-	}
-	meta.Generation = generation
-	data, err := json.Marshal(meta)
-	if err != nil {
-		return &CatalogWriteError{Key: key, Err: err}
+	// A store with a multi-key guarded batch numbers and publishes the
+	// record in one write (publishNumbered). Any other numbers this create
+	// first: the name's counter advances whether or not the record write
+	// below succeeds, so generations are monotonic, not dense, and no two
+	// creates of a name ever share one; the record is settled after it is
+	// published (settleGeneration).
+	batch, numberedAtomically := store.(kvstore.MultiGuardedBatchKVStore)
+	numberedAtomically = numberedAtomically && kvstore.HasGuardedBatch(store)
+	var data []byte
+	if !numberedAtomically {
+		generation, err := nextGeneration(ctx, store, catalogGenerationKey(meta.TenantID, meta.Name))
+		if err != nil {
+			return &CatalogWriteError{Key: key, Err: err}
+		}
+		meta.Generation = generation
+		if data, err = json.Marshal(meta); err != nil {
+			return &CatalogWriteError{Key: key, Err: err}
+		}
 	}
 	// A record in an isolated tenant's home is claimed in the system store
 	// first, so no instant exists in which the record holds a root that a
@@ -670,9 +731,20 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 		}
 		claimValue = pending
 	}
-	stored, err := store.PutIfAbsent(ctx, key, data)
+	var stored bool
+	if numberedAtomically {
+		data, stored, err = publishNumbered(ctx, batch, key, meta)
+	} else {
+		stored, err = store.PutIfAbsent(ctx, key, data)
+		if err != nil {
+			err = &CatalogWriteError{Key: key, Err: err}
+		}
+	}
 	if err != nil {
-		writeErr := &CatalogWriteError{Key: key, Err: err}
+		var writeErr *CatalogWriteError
+		if !errors.As(err, &writeErr) {
+			writeErr = &CatalogWriteError{Key: key, Err: err}
+		}
 		// A write that may have committed keeps its claim: the record
 		// it may have left must stay visible to a sealed-tenant root
 		// listing. The manager releases the claim once settlement finds
@@ -697,11 +769,13 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	// later one that published, and was dropped, in between would publish
 	// a lower generation than a create already seen. The record is
 	// renumbered until no later number was issued while it was written.
-	settled, unknown, err := settleGeneration(ctx, store, key, data, meta)
-	if err != nil {
-		return c.rollbackCreate(ctx, store, key, data, claimKey, err, unknown...)
+	if !numberedAtomically {
+		settled, unknown, err := settleGeneration(ctx, store, key, data, meta)
+		if err != nil {
+			return c.rollbackCreate(ctx, store, key, data, claimKey, err, unknown...)
+		}
+		data = settled
 	}
-	data = settled
 	if claimKey != "" {
 		if err := c.commitClaim(ctx, meta, claimKey, claimValue); err != nil {
 			return c.rollbackCreate(ctx, store, key, data, claimKey, err)
