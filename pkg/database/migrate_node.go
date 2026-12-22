@@ -1469,7 +1469,7 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 		// must stop the roll-forward with the journal and staging intact.
 		var stagingRoot, stagingWrapped []byte
 		adopt := false
-		if persisted := persistedStrategy(ctx, backend, canonicalRootKeyPath); (persisted == seal.StrategyNone || persisted == "") && j.StagingRootKeyPath != "" {
+		if persisted := persistedStrategy(ctx, backend, canonicalRootKeyPath); migrationSourceStrategy(persisted, j) && j.StagingRootKeyPath != "" {
 			blob, gerr := backend.Get(ctx, j.StagingRootKeyPath)
 			if gerr != nil {
 				return fmt.Errorf("%w: %s: %w", ErrMigrationStagingRootUnreadable, j.StagingRootKeyPath, gerr)
@@ -1882,6 +1882,22 @@ func committedDirs(j *seal.MigrationJournal, dirs []string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// migrationSourceStrategy reports whether a canonical root key persisted
+// under strategy is still journal j's source -- none, no key at all, the
+// journal's recorded source or a system-barrier wrapped key -- so a
+// committed roll-forward must adopt the staging root key over it. A key
+// under the journal's target strategy is already adopted.
+func migrationSourceStrategy(strategy seal.StrategyID, j *seal.MigrationJournal) bool {
+	switch strategy {
+	case "", seal.StrategyNone:
+		return true
+	case j.TargetStrategy:
+		return false
+	default:
+		return strategy == j.SourceStrategy || strategy == seal.StrategySystemBarrier
+	}
 }
 
 // unionDirs merges the caller-supplied and journal-recorded store directory

@@ -79,6 +79,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"sync"
 	"time"
 
@@ -122,13 +123,14 @@ const (
 //
 //	offset  size  field
 //	0       4     magic "QDEK"
-//	4       1     format (1)
+//	4       1     format (1: default keyring, 2: named key)
 //	5       8     key version, big-endian
 //	13      ...   AES-256-GCM output: nonce(12) || ciphertext || tag(16)
 //
 // The 13-byte header, the tenant ID and the caller's associated data are all
 // bound into the GCM additional data, so neither the version nor the tenant
-// can be changed without failing authentication.
+// can be changed without failing authentication. A named key's ciphertext
+// (format 2, named.go) also binds the key name, after the tenant ID.
 const (
 	ciphertextMagic     = "QDEK"
 	ciphertextFormat    = 1
@@ -172,6 +174,12 @@ type Status struct {
 	// keyring yet (the first Encrypt or Rotate creates version 1).
 	Current  uint64
 	Versions []VersionInfo
+	// KeyName is the named key's name; empty for the default keyring.
+	KeyName string
+	// DisabledAt is set once the named key has been disabled.
+	DisabledAt *time.Time
+	// DestroyedAt is set once the named key's material has been destroyed.
+	DestroyedAt *time.Time
 }
 
 // VersionInfo describes one keyring version. It never carries key material;
@@ -190,11 +198,21 @@ type VersionInfo struct {
 	KeyRef string
 }
 
-// keyringRecord is the stored form of a keyring.
+// keyringRecord is the stored form of a keyring: the tenant's default
+// keyring, or one named key (named.go). Name, DisabledAt and DestroyedAt are
+// set only on a named key's record, and are omitted when empty, so the
+// default keyring's stored bytes are those of a record without them.
 type keyringRecord struct {
 	Format   int             `json:"format"`
 	Current  uint64          `json:"current"`
 	Versions []versionRecord `json:"versions"`
+	// Name is the named key's name; empty for the default keyring.
+	Name string `json:"name,omitempty"`
+	// DisabledAt is when the named key was disabled.
+	DisabledAt *time.Time `json:"disabled_at,omitempty"`
+	// DestroyedAt is when the named key's material was destroyed. The
+	// record then stays as a tombstone that keeps the name taken.
+	DestroyedAt *time.Time `json:"destroyed_at,omitempty"`
 }
 
 // versionRecord is one stored version. WrappedKey, ProviderID and KeyRef are
@@ -678,24 +696,48 @@ func (k *Keyring) load(ctx context.Context, tenantID string, store kvstore.KVSto
 // validate so the refusal names the real reason rather than the generic
 // "unsupported record format" a format mismatch would otherwise report.
 func (k *Keyring) read(ctx context.Context, tenantID string, store kvstore.KVStore) (*keyringRecord, []byte, error) {
-	raw, err := store.Get(ctx, keyringStoreKey)
+	return k.readAt(ctx, tenantID, store, "")
+}
+
+// readAt is read for the record of keyName: the default keyring when
+// keyName is empty, otherwise the named key (named.go).
+func (k *Keyring) readAt(ctx context.Context, tenantID string, store kvstore.KVStore, keyName string) (*keyringRecord, []byte, error) {
+	raw, err := store.Get(ctx, recordKey(keyName))
 	if err != nil {
 		return nil, nil, &StoreError{TenantID: tenantID, Op: "read", Err: err}
 	}
 	if raw == nil {
 		return nil, nil, nil
 	}
+	rec, err := decodeRecord(tenantID, keyName, raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rec, raw, nil
+}
+
+// decodeRecord decodes and checks the record stored for keyName. A record
+// whose own name is not keyName -- a named record copied under another name,
+// or a default keyring record carrying a name or a named key's state -- is
+// refused as corrupt rather than used.
+func decodeRecord(tenantID, keyName string, raw []byte) (*keyringRecord, error) {
 	var rec keyringRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return nil, nil, &CorruptKeyringError{TenantID: tenantID, Err: err}
+		return nil, &CorruptKeyringError{TenantID: tenantID, Err: err}
 	}
 	if rec.Format == legacyRecordFormat {
-		return nil, nil, &LegacyKeyringFormatError{TenantID: tenantID, Format: rec.Format}
+		return nil, &LegacyKeyringFormatError{TenantID: tenantID, Format: rec.Format}
+	}
+	if rec.Name != keyName {
+		return nil, &CorruptKeyringError{TenantID: tenantID, Err: &recordShapeError{reason: "record names key " + strconv.Quote(rec.Name) + ", stored as " + strconv.Quote(keyName)}}
+	}
+	if keyName == "" && (rec.DisabledAt != nil || rec.DestroyedAt != nil) {
+		return nil, &CorruptKeyringError{TenantID: tenantID, Err: &recordShapeError{reason: "default keyring record carries a named key's state"}}
 	}
 	if err := rec.validate(); err != nil {
-		return nil, nil, &CorruptKeyringError{TenantID: tenantID, Err: err}
+		return nil, &CorruptKeyringError{TenantID: tenantID, Err: err}
 	}
-	return &rec, raw, nil
+	return &rec, nil
 }
 
 // update applies mutate to the current record and writes it back with a
@@ -703,8 +745,15 @@ func (k *Keyring) read(ctx context.Context, tenantID string, store kvstore.KVSto
 // on a lost race. mutate reports whether it changed the record; an unchanged
 // record is returned without a write.
 func (k *Keyring) update(ctx context.Context, tenantID string, store kvstore.AtomicKVStore, mutate func(*keyringRecord) (bool, error)) (*keyringRecord, error) {
+	return k.updateAt(ctx, tenantID, store, "", mutate)
+}
+
+// updateAt is update for the record of keyName (see readAt). mutate sees an
+// empty record, with no versions, when none is stored.
+func (k *Keyring) updateAt(ctx context.Context, tenantID string, store kvstore.AtomicKVStore, keyName string, mutate func(*keyringRecord) (bool, error)) (*keyringRecord, error) {
+	key := recordKey(keyName)
 	for attempt := 0; attempt < maxUpdateAttempts; attempt++ {
-		rec, raw, err := k.read(ctx, tenantID, store)
+		rec, raw, err := k.readAt(ctx, tenantID, store, keyName)
 		if err != nil {
 			return nil, err
 		}
@@ -724,9 +773,9 @@ func (k *Keyring) update(ctx context.Context, tenantID string, store kvstore.Ato
 		}
 		var written bool
 		if raw == nil {
-			written, err = store.PutIfAbsent(ctx, keyringStoreKey, next)
+			written, err = store.PutIfAbsent(ctx, key, next)
 		} else {
-			written, err = store.CompareAndSwap(ctx, keyringStoreKey, raw, next)
+			written, err = store.CompareAndSwap(ctx, key, raw, next)
 		}
 		secure.Wipe(raw)
 		secure.Wipe(next)
@@ -782,6 +831,19 @@ func (r *keyringRecord) validate() error {
 	if len(r.Versions) == 0 {
 		return &recordShapeError{reason: "record has no versions"}
 	}
+	if r.DestroyedAt != nil {
+		// A destroyed named key is a tombstone: it must hold no key
+		// material at all, and so has no usable current version.
+		if r.find(r.Current) == nil {
+			return &recordShapeError{reason: "current version is missing"}
+		}
+		for _, v := range r.Versions {
+			if len(v.WrappedKey) != 0 || v.ProviderID != "" || v.KeyRef != "" {
+				return &recordShapeError{reason: "destroyed key still holds key material"}
+			}
+		}
+		return nil
+	}
 	cur := r.find(r.Current)
 	if cur == nil || cur.RetiredAt != nil || len(cur.WrappedKey) == 0 || cur.ProviderID == "" || cur.KeyRef == "" {
 		return &recordShapeError{reason: "current version is missing or unusable"}
@@ -803,6 +865,12 @@ func (r *keyringRecord) find(version uint64) *versionRecord {
 // unwrapping that version's key through the configured keywrap.Provider
 // first.
 func (k *Keyring) open(ctx context.Context, tenantID string, rec *keyringRecord, version uint64, ciphertext, aad []byte) ([]byte, error) {
+	return k.openAs(ctx, tenantID, "", rec, version, ciphertext, aad)
+}
+
+// openAs is open for the record of keyName, whose name the AEAD binds (see
+// bindAAD).
+func (k *Keyring) openAs(ctx context.Context, tenantID, keyName string, rec *keyringRecord, version uint64, ciphertext, aad []byte) ([]byte, error) {
 	v := rec.find(version)
 	if v == nil {
 		return nil, &UnknownVersionError{TenantID: tenantID, Version: version}
@@ -815,7 +883,7 @@ func (k *Keyring) open(ctx context.Context, tenantID string, rec *keyringRecord,
 		return nil, err
 	}
 	defer secure.Wipe(key)
-	plaintext, err := aesgcm.DecryptWithAAD(key, ciphertext[headerLen:], boundAAD(ciphertext[:headerLen], tenantID, aad))
+	plaintext, err := aesgcm.DecryptWithAAD(key, ciphertext[headerLen:], bindAAD(ciphertext[:headerLen], tenantID, keyName, aad))
 	if err != nil {
 		var de *aesgcm.DecryptionError
 		if errors.As(err, &de) {
@@ -828,7 +896,7 @@ func (k *Keyring) open(ctx context.Context, tenantID string, rec *keyringRecord,
 
 // status projects the record without key material.
 func (r *keyringRecord) status(tenantID string) *Status {
-	st := &Status{TenantID: tenantID, Algorithm: Algorithm, Current: r.Current}
+	st := &Status{TenantID: tenantID, Algorithm: Algorithm, Current: r.Current, KeyName: r.Name, DisabledAt: r.DisabledAt, DestroyedAt: r.DestroyedAt}
 	st.Versions = make([]VersionInfo, 0, len(r.Versions))
 	for _, v := range r.Versions {
 		st.Versions = append(st.Versions, VersionInfo{
@@ -845,11 +913,18 @@ func (r *keyringRecord) status(tenantID string) *Status {
 // seal encrypts plaintext under key and returns header || AEAD output, with
 // the header naming version.
 func seal(tenantID string, version uint64, key, plaintext, aad []byte) ([]byte, error) {
+	return sealAs(tenantID, "", version, key, plaintext, aad)
+}
+
+// sealAs is seal for the record of keyName: the default keyring's format
+// (ciphertextFormat) when keyName is empty, otherwise a named key's format
+// (namedCiphertextFormat) with the name bound into the AEAD.
+func sealAs(tenantID, keyName string, version uint64, key, plaintext, aad []byte) ([]byte, error) {
 	header := make([]byte, headerLen)
 	copy(header, ciphertextMagic)
-	header[4] = ciphertextFormat
+	header[4] = formatFor(keyName)
 	binary.BigEndian.PutUint64(header[headerVersionOffset:], version)
-	out, err := aesgcm.EncryptWithAAD(key, plaintext, boundAAD(header, tenantID, aad))
+	out, err := aesgcm.EncryptWithAAD(key, plaintext, bindAAD(header, tenantID, keyName, aad))
 	if err != nil {
 		return nil, &CryptoError{Op: "encrypt", Err: err}
 	}
@@ -866,15 +941,46 @@ func boundAAD(header []byte, tenantID string, aad []byte) []byte {
 	return append(out, aad...)
 }
 
+// bindAAD is boundAAD for the record of keyName. A named key's ciphertext
+// also binds the length-prefixed key name, after the tenant ID and before
+// the caller's associated data; the default keyring's is boundAAD unchanged.
+func bindAAD(header []byte, tenantID, keyName string, aad []byte) []byte {
+	if keyName == "" {
+		return boundAAD(header, tenantID, aad)
+	}
+	out := make([]byte, 0, len(header)+2+len(tenantID)+2+len(keyName)+len(aad))
+	out = append(out, header...)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(tenantID)))
+	out = append(out, tenantID...)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(keyName)))
+	out = append(out, keyName...)
+	return append(out, aad...)
+}
+
+// formatFor is the ciphertext format byte of keyName's record.
+func formatFor(keyName string) byte {
+	if keyName == "" {
+		return ciphertextFormat
+	}
+	return namedCiphertextFormat
+}
+
 // parseVersion validates the ciphertext header and returns its key version.
 func parseVersion(ciphertext []byte) (uint64, error) {
+	return parseVersionAs(ciphertext, "")
+}
+
+// parseVersionAs is parseVersion for the record of keyName: a ciphertext of
+// the other domain (a named key's under the default keyring, or the reverse)
+// is refused by its format byte before any key is touched.
+func parseVersionAs(ciphertext []byte, keyName string) (uint64, error) {
 	if len(ciphertext) < headerLen+gcmOverhead {
 		return 0, &MalformedCiphertextError{Reason: "too short"}
 	}
 	if string(ciphertext[:4]) != ciphertextMagic {
 		return 0, &MalformedCiphertextError{Reason: "not a tenant DEK ciphertext"}
 	}
-	if ciphertext[4] != ciphertextFormat {
+	if ciphertext[4] != formatFor(keyName) {
 		return 0, &MalformedCiphertextError{Reason: "unsupported ciphertext format"}
 	}
 	version := binary.BigEndian.Uint64(ciphertext[headerVersionOffset:headerLen])

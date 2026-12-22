@@ -259,8 +259,12 @@ func compareMapKeys(a, b reflect.Value) int {
 }
 
 // compareShallow orders two values of one static type by their dynamic type
-// and then by compareSameTypeKeys. It never follows a reference, so it
-// terminates on any value (see compareMapKeys).
+// (see compareTypes) and then by compareSameTypeKeys. Two values of distinct
+// types that compareTypes cannot tell apart (same-named types declared inside
+// two functions, with one shape) are compared by their contents the same way,
+// and only when those are equal too by the address of their type descriptors.
+// It never follows a reference, so it terminates on any value (see
+// compareMapKeys).
 func compareShallow(a, b reflect.Value) int {
 	a, b = dynamicMapKey(a), dynamicMapKey(b)
 	if c := compareTypes(a, b); c != 0 {
@@ -269,15 +273,18 @@ func compareShallow(a, b reflect.Value) int {
 	if !a.IsValid() {
 		return 0 // both are the nil interface
 	}
-	return compareSameTypeKeys(a, b)
+	if c := compareSameTypeKeys(a, b); c != 0 || a.Type() == b.Type() {
+		return c
+	}
+	return cmp.Compare(typeIdentity(a.Type()), typeIdentity(b.Type()))
 }
 
-// compareTypes orders the dynamic types of a and b: by package path and name
+// compareTypes orders the dynamic types of a and b by package path and name
 // first, then, for two distinct types that share both (types declared inside
-// two functions), by the address of their type descriptors. A descriptor never
-// moves, so that is one total order on type identity for the life of the
-// process, and every comparison of values below it is between values of one
-// type.
+// two functions), by their shape (see compareTypeShapes). It never looks at an
+// address, so the order it gives, and with it an outcome's position, is the
+// same in every build and every process. Two types it returns 0 for have one
+// kind tree, so compareSameTypeKeys can compare their values field by field.
 func compareTypes(a, b reflect.Value) int {
 	if c := strings.Compare(mapKeyTypeName(a), mapKeyTypeName(b)); c != 0 {
 		return c
@@ -285,10 +292,61 @@ func compareTypes(a, b reflect.Value) int {
 	if !a.IsValid() || !b.IsValid() {
 		return 0
 	}
-	return cmp.Compare(typeIdentity(a.Type()), typeIdentity(b.Type()))
+	return compareTypeShapes(a.Type(), b.Type())
 }
 
-// typeIdentity returns the address of t's type descriptor.
+// compareTypeShapes orders two types by what a value of each holds: the
+// package path and name, the kind, and for a struct its fields in declaration
+// order (name, package path of an unexported name, embedding, tag and the
+// field's own type, compared the same way), for an array its length and
+// element type. A pointer, channel, map, slice, function or interface is
+// compared by its name alone, since compareSameTypeKeys never follows one, so
+// the recursion only descends values held in place and always terminates.
+func compareTypeShapes(a, b reflect.Type) int {
+	if a == b {
+		return 0
+	}
+	if c := strings.Compare(a.PkgPath()+" "+a.String(), b.PkgPath()+" "+b.String()); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Kind(), b.Kind()); c != 0 {
+		return c
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		if c := cmp.Compare(a.NumField(), b.NumField()); c != 0 {
+			return c
+		}
+		for i := 0; i < a.NumField(); i++ {
+			fa, fb := a.Field(i), b.Field(i)
+			if c := strings.Compare(fa.PkgPath+" "+fa.Name, fb.PkgPath+" "+fb.Name); c != 0 {
+				return c
+			}
+			if fa.Anonymous != fb.Anonymous {
+				if fb.Anonymous {
+					return -1
+				}
+				return 1
+			}
+			if c := strings.Compare(string(fa.Tag), string(fb.Tag)); c != 0 {
+				return c
+			}
+			if c := compareTypeShapes(fa.Type, fb.Type); c != 0 {
+				return c
+			}
+		}
+	case reflect.Array:
+		if c := cmp.Compare(a.Len(), b.Len()); c != 0 {
+			return c
+		}
+		return compareTypeShapes(a.Elem(), b.Elem())
+	}
+	return 0
+}
+
+// typeIdentity returns the address of t's type descriptor. It decides only
+// between keys of two distinct types that nothing else tells apart: same name,
+// same shape and equal contents.
 func typeIdentity(t reflect.Type) uintptr {
 	if rv := reflect.ValueOf(t); rv.Kind() == reflect.Pointer {
 		return rv.Pointer()
@@ -317,7 +375,8 @@ func mapKeyTypeName(k reflect.Value) string {
 	return k.Type().PkgPath() + " " + k.Type().String()
 }
 
-// compareSameTypeKeys compares two values of the same type by their own bits,
+// compareSameTypeKeys compares two values of the same type, or of two types
+// compareTypes cannot tell apart (one kind tree), by their own bits,
 // never by what they refer to: numbers numerically, strings and booleans by
 // value, pointers, channels, unsafe pointers, maps and functions by the address
 // they hold, slices by their data address, length and capacity, interfaces by

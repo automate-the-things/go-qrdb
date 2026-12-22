@@ -151,6 +151,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559), [docs/credentials/](docs/credentials/) — done
 - **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — done
 - **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452), [docs/etcd-compatibility/](docs/etcd-compatibility/) — done
+- **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 
 ## Now
 
@@ -198,7 +199,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **dek-named-lifecycle** — a tenant keeps named data-encryption keys beside its default keyring, on every transport, with a guarded rewrap; consumer go-xkms — [#2560](../../issues/2560) — open
 - **dao-guarded-unit-of-work** — a DAO unit of work carries guarded create, swap and delete — [#2568](../../issues/2568), [docs/transactions/](docs/transactions/) — open
 - **index-key-order** — text index entries are stored in value order — [#2569](../../issues/2569), [docs/secondary-indexes/](docs/secondary-indexes/) — open
-- **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **barrier-key-provider** — a tenant or database barrier with a key reference opens only on the injected provider's key, a refusal and an unreachable provider are typed outcomes in status, and no sealed key leaves a node; consumer go-xkms — [#2574](../../issues/2574) — open
 - **credential-expected-version** — a credential is written only at the version the caller expects — [#2577](../../issues/2577), [docs/credentials/](docs/credentials/) — open
 - **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — open
@@ -208,14 +208,15 @@ The cluster engine and database system for every project in the stack: embedded,
 - **per-replica-tenant-keys** — every serving node holds its own tenant key; no tenant key leaves a node — [#2726](../../issues/2726), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-wal-key-rotation** — a dedicated WAL's key epochs rotate with a purge floor per barrier — [#2731](../../issues/2731), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-records-home** — the remaining tenant records leave the system shard; the residue test passes — [#2727](../../issues/2727), [docs/multi-tenancy/](docs/multi-tenancy/) — open
-- **tenant-l4-passthrough** — a node outside the serving set relays a strict tenant's connection unterminated, by SNI — [#2728](../../issues/2728), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **tenant-l4-passthrough** — a node outside the serving set relays a strict tenant's connection unterminated, by SNI, the tenant named by its own name or by a name under a trusted domain — [#2728](../../issues/2728), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-audit-home** — each isolated tenant's audit trail in its home group; no tenant name in platform trail or metrics — [#2729](../../issues/2729), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **store-protection-report** — how each store and pool is protected, as data — [#2720](../../issues/2720), [docs/store-protection-report/](docs/store-protection-report/) — open
 - **pq-key-delivery** — node and tenant key delivery over ML-KEM and hybrid HPKE suites from the stack's one suite registry — [#2721](../../issues/2721), [docs/pq-key-delivery/](docs/pq-key-delivery/) — open
 - **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [#2722](../../issues/2722), [docs/pq-cluster-pki/](docs/pq-cluster-pki/) — open
 - **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723), [docs/at-rest-algorithm-parameters/](docs/at-rest-algorithm-parameters/) — open
 - **tenant-dao-opener** — one go-qrdb call opens a DAO in a tenant's own store, resolved on every open, with its indexes registered once; consumers go-xkms and go-quicbaas — [#2732](../../issues/2732), [docs/secondary-indexes/](docs/secondary-indexes/) — open
-- **tenant-login-routing** — a tenant's login domains and hosts as one tenant attribute, each name owned by one tenant, resolved before authentication; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **tenant-login-routing** — a tenant's trusted domains as one tenant attribute: any number per tenant, each name held by one tenant, no default, claimed by the system Admin, the tenant's Admin or proof, resolved before authentication, with the one rule, the re-check and the watch; seam `DomainProofVerifier` filled by go-xkms; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **stored-configuration** — one configuration system: every key declared once on the configuration struct; node keys from file, environment and generated flags; cluster keys seeded once per key, then held in the replicated system store, where the stored value wins; set over one settings service on every transport, with history and rollback; exported in `sdk/go`; consumers go-xkms, go-quicbaas and go-trusted-platform — [#2813](../../issues/2813), [docs/plans/2813.md](docs/plans/2813.md), [docs/configuration/](docs/configuration/) — open
 
 ## Future
 
