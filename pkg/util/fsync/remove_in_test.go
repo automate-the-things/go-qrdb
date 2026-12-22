@@ -109,3 +109,81 @@ func TestRemoveAllIn_UsesTheTestSeam(t *testing.T) {
 		t.Fatalf("seam saw %v, want %v", seen, want)
 	}
 }
+
+// A name the root cannot inspect (here one that escapes it) is not "already
+// gone": RemoveAllIn reports it and removes nothing.
+func TestRemoveAllIn_UninspectableNameIsReturned(t *testing.T) {
+	parent := t.TempDir()
+	at := filepath.Join(parent, "at")
+	if err := os.Mkdir(at, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(parent, "outside"))
+	err := RemoveAllIn(openRootForTest(t, at), filepath.Join("..", "outside"), at)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("RemoveAllIn of an escaping name = %v, want a non-ErrNotExist error", err)
+	}
+	if _, err := os.Lstat(filepath.Join(parent, "outside")); err != nil {
+		t.Fatalf("entry outside the root gone: %v", err)
+	}
+}
+
+// A directory whose entries cannot be listed stops the removal before it
+// removes anything.
+func TestRemoveAllIn_UnreadableDirectoryIsReturned(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-0 directory")
+	}
+	at := t.TempDir()
+	tree := filepath.Join(at, "tree")
+	if err := os.Mkdir(tree, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(tree, "a"))
+	chmodDirHeld(t, tree, 0o300)
+	if err := RemoveAllIn(openRootForTest(t, at), "tree", at); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("RemoveAllIn of an unreadable directory = %v, want ErrPermission", err)
+	}
+	if _, err := os.Lstat(tree); err != nil {
+		t.Fatalf("directory gone after a failed listing: %v", err)
+	}
+}
+
+// A child that cannot be removed stops the removal: its parent is never
+// attempted.
+func TestRemoveAllIn_FailedChildStopsBeforeItsParent(t *testing.T) {
+	at := t.TempDir()
+	tree := filepath.Join(at, "tree")
+	if err := os.Mkdir(tree, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(tree, "a"))
+	boom := errors.New("remove failed")
+	var seen []string
+	t.Cleanup(SetRemoveForTest(func(p string) error {
+		seen = append(seen, p)
+		return boom
+	}))
+	if err := RemoveAllIn(openRootForTest(t, at), "tree", at); !errors.Is(err, boom) {
+		t.Fatalf("RemoveAllIn = %v, want the child's failure", err)
+	}
+	if want := []string{filepath.Join(tree, "a")}; !slices.Equal(seen, want) {
+		t.Fatalf("removals attempted %v, want only %v", seen, want)
+	}
+}
+
+// An entry that vanishes between the listing and its removal counts as
+// removed: RemoveAllIn succeeds and reports no removal for it.
+func TestRemoveAllIn_EntryGoneBeforeRemovalIsNotAnError(t *testing.T) {
+	at := t.TempDir()
+	write(t, filepath.Join(at, "x"))
+	obs := &removingObserver{}
+	defer ObserveForTest(obs)()
+	t.Cleanup(SetRemoveForTest(func(string) error { return os.ErrNotExist }))
+	if err := RemoveAllIn(openRootForTest(t, at), "x", at); err != nil {
+		t.Fatalf("RemoveAllIn = %v, want nil when the entry is already gone", err)
+	}
+	if len(obs.events) != 0 {
+		t.Fatalf("events = %q, want no removal reported", obs.events)
+	}
+}
