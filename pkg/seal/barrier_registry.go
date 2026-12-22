@@ -62,6 +62,22 @@ type BarrierRegistry struct {
 	// placement-driven barrier shell cannot open the tenant's store while
 	// the move copies its directory.
 	moveHeld sync.Map
+	// movedIncarnation maps a tenant ID to the incarnation its barrier
+	// served when CloseVolumeTenant released it for a move. The move's
+	// reattach registers the same tenant again, so the new barrier takes
+	// that incarnation and handles retained before the move still reach it;
+	// DestroyTenant forgets it, so a tenant destroyed and created again is a
+	// new incarnation.
+	movedIncarnation sync.Map
+	// registering holds the tenants (tenantID -> chan struct{}, closed when
+	// the reservation ends) a registration or a move's close is running for
+	// (reserveRegistration, awaitRegistration): a second registration of one
+	// is refused before it touches the tenant's storage, so a duplicate
+	// volume registration never runs the journal's crash recovery under a
+	// live migration of the registered tenant, and a move's close waits for
+	// a running registration before it sets its hold, so none registers
+	// around it.
+	registering sync.Map
 	// unsealGate, when set, vetoes a tenant's re-unseal (WithTenantUnsealGate).
 	unsealGate func(tenantID string) bool
 
@@ -878,7 +894,20 @@ func (r *BarrierRegistry) ReplaceTenantBarrier(tenantID string, tb *TenantBarrie
 	if !ok {
 		return ErrTenantNotFound
 	}
+	// The replacement serves the same incarnation of the tenant: handles
+	// bound to it (sameIncarnation) follow it to tb.
+	if prev, isTB := old.(*TenantBarrier); isTB {
+		tb.incarnation = prev.incarnation
+	}
 	r.tenants.Store(tenantID, tb)
+	// The replacement is the same tenant over the same data: a volume
+	// tenant's data root follows it to the new barrier, so its stores (its
+	// standalone home among them) still resolve there.
+	if rv, found := r.volumeRoots.Load(tenantID); found {
+		if root, _ := rv.(volumeRoot); root.barrier == old {
+			r.volumeRoots.Store(tenantID, volumeRoot{dataRoot: root.dataRoot, barrier: tb})
+		}
+	}
 	if old.(*TenantBarrier).Barrier() != tb.Barrier() { //nolint:errcheck // type assertion on a value this container only ever holds
 		watchTenantUnsealed(tenantID, tb, r.unsealedObservers)
 	}
@@ -950,13 +979,99 @@ func (r *BarrierRegistry) RegisterTenant(
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
 	}
-	if _, loaded := r.tenants.Load(tenantID); loaded {
+	release, err := r.reserveRegistration(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// A move step holds the tenant closed: only the move's own reopen
+	// registers it again, with its incarnation. Checked under the
+	// reservation, which a move's close also takes before it sets the hold.
+	if _, held := r.moveHeld.Load(tenantID); held {
+		return nil, &TenantMoveHeldError{TenantID: tenantID}
+	}
+	return r.registerTenant(ctx, tenantID, base, config, nil, strategies...)
+}
+
+// reserveRegistration reserves tenantID's registration for the caller
+// until the returned release runs. It fails with ErrTenantAlreadyExists,
+// touching nothing, when the tenant is registered or another registration
+// of it is running.
+func (r *BarrierRegistry) reserveRegistration(tenantID string) (func(), error) {
+	done := make(chan struct{})
+	if _, busy := r.registering.LoadOrStore(tenantID, done); busy {
 		return nil, ErrTenantAlreadyExists
 	}
+	release := func() {
+		r.registering.CompareAndDelete(tenantID, done)
+		close(done)
+	}
+	if _, loaded := r.tenants.Load(tenantID); loaded {
+		release()
+		return nil, ErrTenantAlreadyExists
+	}
+	return release, nil
+}
 
+// awaitRegistration reserves tenantID's registration slot for the caller,
+// waiting for a registration or move close that holds it to end, until the
+// returned release runs. Unlike reserveRegistration it does not refuse a
+// registered tenant. It returns ctx's error, wrapped, when ctx ends first.
+func (r *BarrierRegistry) awaitRegistration(ctx context.Context, tenantID string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		v, busy := r.registering.LoadOrStore(tenantID, done)
+		if !busy {
+			return func() {
+				r.registering.CompareAndDelete(tenantID, done)
+				close(done)
+			}, nil
+		}
+		running, _ := v.(chan struct{})
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("seal: wait for tenant %s registration: %w", tenantID, ctx.Err())
+		}
+	}
+}
+
+// waitRegistration waits until no registration of tenantID is running. It
+// returns ctx's error, wrapped, when ctx ends first.
+func (r *BarrierRegistry) waitRegistration(ctx context.Context, tenantID string) error {
+	v, busy := r.registering.Load(tenantID)
+	if !busy {
+		return nil
+	}
+	running, _ := v.(chan struct{})
+	select {
+	case <-running:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("seal: wait for tenant %s registration: %w", tenantID, ctx.Err())
+	}
+}
+
+// registerTenant is RegisterTenant once the caller holds tenantID's
+// registration (reserveRegistration). inherited, when non-nil, is the
+// incarnation the new barrier serves: the one a volume-pool move's close
+// recorded, handed only by that move's reattach.
+func (r *BarrierRegistry) registerTenant(
+	ctx context.Context,
+	tenantID string,
+	base StorageBackend,
+	config BarrierConfig,
+	inherited *tenantIncarnation,
+	strategies ...SealingStrategy,
+) (*TenantBarrier, error) {
+	// pooledRoot is the data root a pooled registration resolved: it is
+	// recorded with the barrier, as registerVolumeTenant records it, so the
+	// tenant's stores (its standalone home among them) resolve under the
+	// same root now and after a restart re-attaches it.
+	var pooledRoot string
 	if base == nil {
 		var err error
-		base, err = r.allocatePooledBackend(ctx, tenantID)
+		base, pooledRoot, err = r.allocatePooledBackend(ctx, tenantID)
 		if err != nil {
 			return nil, err
 		}
@@ -972,11 +1087,21 @@ func (r *BarrierRegistry) RegisterTenant(
 		return nil, err
 	}
 
+	// A move's reattach serves the same incarnation of the tenant. Set
+	// before the barrier is published: sameIncarnation reads the field
+	// without a lock.
+	if inherited != nil {
+		tb.incarnation = inherited
+	}
+
 	r.unsealedMu.Lock()
 	defer r.unsealedMu.Unlock()
 	if _, loaded := r.tenants.LoadOrStore(tenantID, tb); loaded {
 		_ = tb.Close()
 		return nil, ErrTenantAlreadyExists
+	}
+	if pooledRoot != "" {
+		r.volumeRoots.Store(tenantID, volumeRoot{dataRoot: pooledRoot, barrier: tb})
 	}
 	watchTenantUnsealed(tenantID, tb, r.unsealedObservers)
 
@@ -995,30 +1120,30 @@ func (r *BarrierRegistry) RegisterTenant(
 // reservation precede registration. For the generic, pool-name-free
 // registration primitives (RegisterBarrierTenant and friends, below)
 // ensureGenericPoolAssignment reserves one on demand.
-func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID string) (StorageBackend, error) {
+func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID string) (StorageBackend, string, error) {
 	// Checked before ensureGenericPoolAssignment's Reserve below: a Reserve
 	// that then can't be used because no per-tenant registry exists would
 	// leak a capacity reservation for a registration that was always going
 	// to fail.
 	perTenantReg := r.perTenantRegistry()
 	if perTenantReg == nil {
-		return nil, ErrPerTenantRegistryNotConfigured
+		return nil, "", ErrPerTenantRegistryNotConfigured
 	}
 
 	if err := r.ensureGenericPoolAssignment(ctx, tenantID); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	dataRoot, err := r.RequireInsideLocalPool(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// The same layout as a volume tenant's (registerVolumeTenant), so the
 	// boot restore finds every tenant's barrier store in one place.
 	barrierPath := filepath.Join(dataRoot, "barrier")
 	storage, err := perTenantReg.Open(ctx, tenantID, barrierPath)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if r.logger != nil {
 		r.logger.Info("barrier-mode tenant resolved through its volume pool assignment",
@@ -1026,7 +1151,7 @@ func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID st
 			slog.String("barrier_path", barrierPath))
 	}
 
-	return NewStorageAdapter(storage), nil
+	return NewStorageAdapter(storage), dataRoot, nil
 }
 
 // ensureGenericPoolAssignment reserves tenantID a path on this node's
@@ -1335,7 +1460,7 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 // The boot RE-ATTACH path must instead REQUIRE the store to pre-exist; that is
 // ReattachVolumeTenant.
 func (r *BarrierRegistry) RegisterVolumeTenant(ctx context.Context, tenantID string, autoUnseal bool) (string, *TenantBarrier, error) {
-	return r.registerVolumeTenant(ctx, tenantID, autoUnseal, false)
+	return r.registerVolumeTenant(ctx, tenantID, autoUnseal, false, false)
 }
 
 // ReattachVolumeTenant re-registers an EXISTING IsolationVolume / IsolationRaft
@@ -1348,14 +1473,17 @@ func (r *BarrierRegistry) RegisterVolumeTenant(ctx context.Context, tenantID str
 // fresh, empty barrier on the underlying root filesystem (a fail-open
 // availability and data-confusion hazard).
 func (r *BarrierRegistry) ReattachVolumeTenant(ctx context.Context, tenantID string, autoUnseal bool) (string, *TenantBarrier, error) {
-	return r.registerVolumeTenant(ctx, tenantID, autoUnseal, true)
+	return r.registerVolumeTenant(ctx, tenantID, autoUnseal, true, false)
 }
 
 // registerVolumeTenant is the shared implementation of RegisterVolumeTenant
-// (mustExist=false) and ReattachVolumeTenant (mustExist=true). When mustExist
-// is true the tenant's persisted barrier store must already be present on disk
-// before it is opened; see ReattachVolumeTenant.
-func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID string, autoUnseal, mustExist bool) (string, *TenantBarrier, error) {
+// (mustExist=false), ReattachVolumeTenant (mustExist=true) and a move's own
+// reopen (moveReopen=true, from ReopenVolumeTenant). When mustExist is true
+// the tenant's persisted barrier store must already be present on disk
+// before it is opened; see ReattachVolumeTenant. While a move step holds the
+// tenant, only the move's reopen registers it, and only it inherits the
+// incarnation the move's close recorded.
+func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID string, autoUnseal, mustExist, moveReopen bool) (string, *TenantBarrier, error) {
 	if tenantID == "" {
 		return "", nil, ErrEmptyTenantID
 	}
@@ -1375,10 +1503,30 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	if r.system == nil || r.system.IsSealed() {
 		return "", nil, ErrSealed
 	}
-	// A move step holds the tenant closed: only its own reopen (a re-attach)
-	// may open the store again.
-	if _, held := r.moveHeld.Load(tenantID); held && !mustExist {
+	// The registration is reserved before the tenant's storage is opened
+	// or its journal recovered: a tenant already registered -- one a
+	// migration may be running under -- is refused untouched.
+	release, err := r.reserveRegistration(tenantID)
+	if err != nil {
+		return "", nil, err
+	}
+	defer release()
+	// A move step holds the tenant closed: only the move's own reopen may
+	// open the store again. Read under the reservation, which a move's
+	// close also takes before it sets the hold, so no registration that
+	// saw no hold runs on through the close.
+	_, held := r.moveHeld.Load(tenantID)
+	if held && !moveReopen {
 		return "", nil, &TenantMoveHeldError{TenantID: tenantID}
+	}
+	// The move's reopen serves the incarnation the move's close recorded:
+	// only CloseVolumeTenant records one, and DestroyTenant and
+	// ReopenVolumeTenant forget it.
+	var inherited *tenantIncarnation
+	if held {
+		if v, moved := r.movedIncarnation.Load(tenantID); moved {
+			inherited, _ = v.(*tenantIncarnation)
+		}
 	}
 
 	dataRoot, err := r.RequireInsideLocalPool(ctx, tenantID)
@@ -1410,8 +1558,13 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	// data stores) must come up over the reconciled state, so a recovery
 	// failure fails the registration closed. The tenant's stores are not yet
 	// open here — registration precedes every host/shard attach.
+	//
+	// The recovery reads the journal, the root keys and the staged records
+	// through the tenant's own namespace, the one NewTenantBarrier gives the
+	// barrier that wrote them: the raw backend holds them under the tenant
+	// ID's prefix, and a lookup outside it finds no journal at all.
 	if rec := r.migrationRecovererHook(); rec != nil {
-		if rerr := rec(ctx, backend, cfg.RootKeyPath); rerr != nil {
+		if rerr := rec(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath); rerr != nil {
 			return "", nil, &MigrationRecoveryError{TenantID: tenantID, Err: rerr}
 		}
 	}
@@ -1420,7 +1573,11 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	if autoUnseal {
 		strategies = []SealingStrategy{r.systemBarrierStrategy()}
 	}
-	tb, err := r.RegisterTenant(ctx, tenantID, backend, cfg, strategies...)
+	strategies, err = withPersistedStrategy(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath, strategies)
+	if err != nil {
+		return "", nil, fmt.Errorf("seal: register volume tenant %s: %w", tenantID, err)
+	}
+	tb, err := r.registerTenant(ctx, tenantID, backend, cfg, inherited, strategies...)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1442,6 +1599,46 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 			slog.String("barrier_path", barrierPath))
 	}
 	return dataRoot, tb, nil
+}
+
+// withPersistedStrategy returns strategies with the strategy the tenant's
+// persisted root key is sealed under added when none of them has its ID
+// and it needs nothing but the caller's credentials (passphrase; none is
+// never added, so only a registration that configures it unseals without
+// credentials): a root key an encryption migration -- or its journal's
+// recovery, run just before -- re-sealed under a strategy the
+// registration's defaults do not name is then unsealed by the tenant's
+// ordinary unseal. A root key that cannot be read or decoded is an error,
+// so the barrier is not published without its strategy; an absent one (an
+// uninitialized tenant) adds nothing.
+func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyPath string, strategies []SealingStrategy) ([]SealingStrategy, error) {
+	blob, err := backend.Get(ctx, rootKeyPath)
+	switch {
+	case errors.Is(err, ErrSecretNotFound), err == nil && len(blob) == 0:
+		// No root key yet: an uninitialized tenant has nothing to add.
+		return strategies, nil
+	case err != nil:
+		return nil, fmt.Errorf("seal: read root key %q for its persisted strategy: %w", rootKeyPath, err)
+	}
+	var sealed struct {
+		Strategy StrategyID `json:"strategy"`
+	}
+	if uerr := json.Unmarshal(blob, &sealed); uerr != nil {
+		return nil, fmt.Errorf("seal: decode root key %q for its persisted strategy: %w", rootKeyPath, uerr)
+	}
+	for _, st := range strategies {
+		if st != nil && st.ID() == sealed.Strategy {
+			return strategies, nil
+		}
+	}
+	// Only a keyed strategy that needs nothing but the caller's credentials
+	// is added. None is never added: a registration that does not configure
+	// it must not unseal the tenant without credentials or store its writes
+	// in plaintext, and no migration targets it.
+	if sealed.Strategy == StrategyPassphrase {
+		return append(strategies, NewDeferredSoftwareStrategy()), nil
+	}
+	return strategies, nil
 }
 
 // volumeRoot is the data root a volume-mode tenant barrier was registered
@@ -1526,7 +1723,7 @@ func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID st
 	if err := r.ensureGenericPoolAssignment(ctx, tenantID); err != nil {
 		return nil, err
 	}
-	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false)
+	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false, false)
 	return tb, err
 }
 
@@ -1742,6 +1939,10 @@ func (r *BarrierRegistry) DestroyTenant(ctx context.Context, tenantID string) er
 		return rootErr
 	}
 
+	// A destroyed tenant is gone: one created again under the ID is a new
+	// incarnation, even if it was destroyed in the middle of a move; the
+	// move's hold goes with the records, so the ID can be created again.
+	r.movedIncarnation.Delete(tenantID)
 	removeErr := r.ReleaseTenant(ctx, tenantID)
 	if removeErr != nil && !errors.Is(removeErr, ErrTenantNotFound) {
 		return removeErr
@@ -1761,6 +1962,7 @@ func (r *BarrierRegistry) DestroyTenant(ctx context.Context, tenantID string) er
 	if err := r.DropTenantRecords(ctx, tenantID); err != nil {
 		return err
 	}
+	r.moveHeld.Delete(tenantID)
 	return removeErr
 }
 
@@ -2022,14 +2224,41 @@ func (r *BarrierRegistry) TenantStatus(tenantID string) (*BarrierStatus, error) 
 // redelivery's registration opens that same live store. A redelivery that
 // finds the sealed blob already persisted -- an earlier import stored it and
 // then failed -- keeps its registration, sealed for the tenant to unseal.
-func (r *BarrierRegistry) ImportTenant(ctx context.Context, tenantID string, sealedBlob []byte) (*TenantBarrier, error) {
-	registered := false
-	tb, err := r.GetTenant(tenantID)
-	if err != nil {
-		if _, tb, err = r.RegisterVolumeTenant(ctx, tenantID, false); err != nil {
-			return nil, err
+// importTarget returns the barrier ImportTenant stores tenantID's key in:
+// the registered one, or one it registers (registered true). A registration
+// of the tenant already running -- a placement's, racing the key's delivery
+// -- is waited for and its barrier imported into, never reported as the
+// tenant already holding its key: ErrTenantAlreadyExists from the busy
+// registration would be acknowledged as a key installed when nothing was
+// stored. A registration that waited for refuses with ctx's error.
+func (r *BarrierRegistry) importTarget(ctx context.Context, tenantID string) (*TenantBarrier, bool, error) {
+	const attempts = 8
+	for attempt := 1; ; attempt++ {
+		if tb, err := r.GetTenant(tenantID); err == nil {
+			return tb, false, nil
 		}
-		registered = true
+		_, tb, err := r.RegisterVolumeTenant(ctx, tenantID, false)
+		if err == nil {
+			return tb, true, nil
+		}
+		if !errors.Is(err, ErrTenantAlreadyExists) {
+			return nil, false, err
+		}
+		if attempt == attempts {
+			return nil, false, fmt.Errorf("seal: import tenant %s: registration did not settle after %d attempts: %w", tenantID, attempts, ErrTenantNotFound)
+		}
+		// Registered, or a registration is running: wait for it to end and
+		// look again.
+		if werr := r.waitRegistration(ctx, tenantID); werr != nil {
+			return nil, false, werr
+		}
+	}
+}
+
+func (r *BarrierRegistry) ImportTenant(ctx context.Context, tenantID string, sealedBlob []byte) (*TenantBarrier, error) {
+	tb, registered, err := r.importTarget(ctx, tenantID)
+	if err != nil {
+		return nil, err
 	}
 	err = tb.Barrier().ImportSealedBlob(ctx, sealedBlob)
 	if registered && errors.Is(err, ErrAlreadyInitialized) {
