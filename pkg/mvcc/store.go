@@ -652,7 +652,7 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 		if !full && page.Holds(kv.ModRevision, kv.CreateRevision) {
 			if firstKeys {
 				heap.Push(&first, kv)
-				if int64(len(first)) > page.Limit+1 {
+				if int64(len(first))-1 > page.Limit {
 					heap.Pop(&first)
 				}
 				return keyNext

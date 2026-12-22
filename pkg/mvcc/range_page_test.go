@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -294,5 +295,30 @@ func TestRangePage_SortedUncountedStopsAcrossKeyLengths(t *testing.T) {
 	// all 3*lengths of them; the page's own bound reads about one per run.
 	if read >= 2*lengths {
 		t.Fatalf("uncounted page read %d keys, want under %d", read, 2*lengths)
+	}
+}
+
+
+// TestRangePage_MaxLimitAnswersTheWholeRange: a page whose limit is the
+// largest int64, counted or not, sorted by key or not, answers every key of
+// the range, as the range without a page does; the limit is never overflowed
+// into dropping the page's keys.
+func TestRangePage_MaxLimitAnswersTheWholeRange(t *testing.T) {
+	s, _ := pageStore(t)
+	whole, _, _, err := s.Range([]byte("k"), []byte("l"))
+	if err != nil || len(whole) == 0 {
+		t.Fatalf("whole range = %d keys, %v; want keys", len(whole), err)
+	}
+	for _, order := range []service.SortOrder{service.SortNone, service.SortAscend} {
+		for _, uncounted := range []bool{false, true} {
+			got, _, _, err := s.Range([]byte("k"), []byte("l"), service.WithSort(order, service.SortByKey),
+				service.WithPage(service.RangePage{Limit: math.MaxInt64, Uncounted: uncounted}))
+			if err != nil {
+				t.Fatalf("sort %v uncounted %t: %v", order, uncounted, err)
+			}
+			if len(got) != len(whole) {
+				t.Fatalf("sort %v uncounted %t: page = %d keys, want the range's %d", order, uncounted, len(got), len(whole))
+			}
+		}
 	}
 }
