@@ -515,6 +515,11 @@ var rescopeScanHook func()
 // production.
 var indexDeleteStagedHook func()
 
+// indexCreateHook, when set by a test, runs as pebbleHandleIndexCreate
+// begins, with the name it creates and the update batch it applies in,
+// before it reads or stages anything. Nil in production.
+var indexCreateHook func(name string, batch *pebble.Batch)
+
 // backfillSealStride is how many keys an index-create backfill reads
 // between two re-checks of the create's admission.
 const backfillSealStride = 64
@@ -3417,6 +3422,9 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	name, fieldName, opts, err := protocol.DecodeIndexCreateOpts(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
+	}
+	if indexCreateHook != nil {
+		indexCreateHook(name, batch)
 	}
 	// record is the catalog record of the definition this create applies:
 	// the payload, unless the definition applied differs from the command
