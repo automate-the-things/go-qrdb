@@ -17,11 +17,18 @@ func dirIdentity(path string) (dev, ino uint64, ok bool, err error) {
 	if err != nil {
 		return 0, 0, false, fmt.Errorf("identify store root %q: %w", path, err)
 	}
+	dev, ino, ok = fileIdentity(fi)
+	return dev, ino, ok, nil
+}
+
+// fileIdentity returns the device and inode fi reports: ok is false when
+// the platform reports neither.
+func fileIdentity(fi os.FileInfo) (dev, ino uint64, ok bool) {
 	st, isStat := fi.Sys().(*syscall.Stat_t)
 	if !isStat {
-		return 0, 0, false, nil
+		return 0, 0, false
 	}
-	return statField(st.Dev), statField(st.Ino), true, nil
+	return statField(st.Dev), statField(st.Ino), true
 }
 
 // statField widens a Stat_t field, whose integer type differs between

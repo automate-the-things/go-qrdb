@@ -21,6 +21,8 @@ type fakeObjstoreOpener struct {
 	events     []string
 	opened     []ObjstoreStore
 	destroyed  []ObjstoreStore
+	// rooted reports, per Destroy, whether it was given an open Root.
+	rooted     []bool
 	openErr    error
 	destroyErr error
 	// onDestroy runs inside Destroy, before it returns.
@@ -65,7 +67,12 @@ func (o *fakeObjstoreOpener) Open(s ObjstoreStore) (storage.Storage, error) {
 func (o *fakeObjstoreOpener) Destroy(_ context.Context, s ObjstoreStore) error {
 	o.record("destroy")
 	o.mu.Lock()
-	o.destroyed = append(o.destroyed, s)
+	// The open directory a drop passes is recorded apart (rooted), so the
+	// recorded store compares by its names.
+	o.rooted = append(o.rooted, s.Root != nil)
+	recorded := s
+	recorded.Root = nil
+	o.destroyed = append(o.destroyed, recorded)
 	err := o.destroyErr
 	hook := o.onDestroy
 	o.mu.Unlock()
@@ -386,4 +393,75 @@ func TestManager_Drop_Objstore_RefusesAReplacedRootBeforeDestroy(t *testing.T) {
 			require.True(t, meta.Dropping, "the record stays fenced")
 		})
 	}
+}
+
+
+// TestManager_Drop_Objstore_LegacyReplacedRootRefused pins round 7 finding
+// 1 of go-qrdb#923: an object-storage database no ownership record proves
+// (a create of an earlier version) whose explicit data directory now holds
+// another store is refused before Destroy, which would read the
+// replacement's instance marker and delete its objects and local state.
+func TestManager_Drop_Objstore_LegacyReplacedRootRefused(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	cfg := objstoreConfig("orders")
+	cfg.DataDir = filepath.Join(t.TempDir(), "ext")
+	mgr := newCatalogManager(nil, dataDir, WithObjstoreOpener(&fakeObjstoreOpener{}))
+	db, err := mgr.Create(cfg)
+	require.NoError(t, err)
+	root := filepath.Clean(db.DataDir())
+	dbDir := mgr.dbDir("", "orders")
+	require.NoError(t, mgr.Close())
+
+	// A legacy database: no record of its roots.
+	require.NoError(t, os.Remove(filepath.Join(dbDir, adoptedRootsFile)))
+	require.NoError(t, os.Rename(root, root+".moved"))
+	require.NoError(t, os.MkdirAll(root, 0o750))
+	foreign := filepath.Join(root, "QRDB-OBJSTORE-INSTANCE")
+	require.NoError(t, os.WriteFile(foreign, []byte("theirs"), 0o600))
+
+	opener := &fakeObjstoreOpener{}
+	reopened := newCatalogManager(nil, dataDir, WithObjstoreOpener(opener))
+	t.Cleanup(func() { _ = reopened.Close() })
+	require.NoError(t, reopened.OpenAll(ctx))
+	var unproven *StoreRootUnprovenError
+	require.ErrorAs(t, reopened.Drop(ctx, "orders"), &unproven)
+	require.Equal(t, root, unproven.Root)
+	opener.mu.Lock()
+	destroyed := len(opener.destroyed)
+	opener.mu.Unlock()
+	require.Zero(t, destroyed, "Destroy never runs against an unproven root holding entries")
+	data, err := os.ReadFile(foreign)
+	require.NoError(t, err, "the replacement's marker is kept")
+	require.Equal(t, "theirs", string(data))
+}
+
+// TestManager_Drop_Objstore_DestroysThroughTheProvedRoot pins round 7
+// finding 2 of go-qrdb#923: the drop hands Destroy the data directory it
+// opened and proved, so a directory renamed into the path while Destroy
+// runs is not the one Destroy acts on.
+func TestManager_Drop_Objstore_DestroysThroughTheProvedRoot(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	var swapped, proved bool
+	opener := &fakeObjstoreOpener{}
+	opener.onDestroy = func(s ObjstoreStore) {
+		require.NotNil(t, s.Root, "the drop passes the directory it proved")
+		require.NoError(t, os.Rename(s.DataDir, s.DataDir+".moved"))
+		require.NoError(t, os.MkdirAll(s.DataDir, 0o750))
+		swapped = true
+		opened, err := s.Root.Stat(".")
+		require.NoError(t, err)
+		moved, err := os.Lstat(s.DataDir + ".moved")
+		require.NoError(t, err)
+		proved = os.SameFile(opened, moved)
+	}
+	mgr := newCatalogManager(nil, dataDir, WithObjstoreOpener(opener))
+	t.Cleanup(func() { _ = mgr.Close() })
+	_, err := mgr.Create(objstoreConfig("orders"))
+	require.NoError(t, err)
+	require.NoError(t, mgr.Drop(ctx, "orders"))
+	require.True(t, swapped)
+	require.True(t, proved, "Root is the directory proved, not the one renamed into place")
+	require.Equal(t, []bool{true}, opener.rooted)
 }
