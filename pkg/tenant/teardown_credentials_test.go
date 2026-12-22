@@ -32,9 +32,9 @@ type orderedReleaser struct {
 	log   *[]string
 }
 
-func (o orderedReleaser) ReleaseTenantIdentities(ctx context.Context, tenantID string) (IdentityRelease, error) {
+func (o orderedReleaser) RemoveTenantClaims(ctx context.Context, tenantID string) error {
 	*o.log = append(*o.log, "release")
-	return o.inner.ReleaseTenantIdentities(ctx, tenantID)
+	return o.inner.RemoveTenantClaims(ctx, tenantID)
 }
 
 func wireRevoker(t *testing.T, f *teardownFixture, fails int) (*recordingRevoker, *[]string) {
