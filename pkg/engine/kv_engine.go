@@ -328,6 +328,8 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 //   - string: interpreted as a key for Get
 //   - kv.ListQuery: lists keys matching the prefix
 //   - *statemachine.PrefixQuery: scans keys matching the prefix
+//   - *statemachine.SnapshotPairsQuery: every key under a prefix, with its
+//     value, from one storage snapshot (statemachine.SnapshotPairsOfStorage)
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
 //   - index.IndexPageRequest: one bounded page of an index (*index.Page)
@@ -363,6 +365,9 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 
 	case statemachine.PrefixQuery:
 		return e.scanPrefix(&q)
+
+	case *statemachine.SnapshotPairsQuery:
+		return statemachine.SnapshotPairsOfStorage(e.stg, q)
 
 	case index.IndexQueryRequest:
 		return e.lookupIndexQuery(q)
