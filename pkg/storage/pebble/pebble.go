@@ -815,6 +815,12 @@ func (s *PebbleStorage) Snapshot() (storage.Snapshot, error) {
 	return newSnapshot(s, s.db.NewSnapshot()), nil
 }
 
+// LazySnapshot marks a PebbleStorage snapshot as one atomic, lazily read
+// view (storage.LazySnapshotter): a Pebble snapshot pins a sequence number.
+func (s *PebbleStorage) LazySnapshot() {}
+
+var _ storage.LazySnapshotter = (*PebbleStorage)(nil)
+
 // Close releases all resources held by the storage. Subsequent operations
 // return ClosedError. Calling Close on an already-closed storage is a no-op.
 //

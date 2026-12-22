@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
+
+	filestore "github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 )
 
 // snapshotPairsKeys is past the 10,000-key default a backend Scan substitutes
@@ -96,5 +98,29 @@ func TestSnapshotPairsQuery_OtherStateMachinesRefuse(t *testing.T) {
 	var unsupported *SnapshotPairsUnsupportedError
 	if _, err := NewRegularStateMachine().Lookup(context.Background(), &SnapshotPairsQuery{}); !errors.As(err, &unsupported) {
 		t.Fatalf("regular: err = %v, want *SnapshotPairsUnsupportedError", err)
+	}
+}
+
+// TestSnapshotPairs_EagerSnapshotStoresRefuse: the disk backend and the
+// storage-backed engine over the file engine, whose Snapshot loads every
+// entry of the store by a directory walk a write can overlap, refuse the
+// query rather than load the store past the byte bound or answer a mixed
+// view.
+func TestSnapshotPairs_EagerSnapshotStoresRefuse(t *testing.T) {
+	store, err := filestore.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("file store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Set([]byte("ns/k"), []byte("v")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	var unsupported *SnapshotPairsUnsupportedError
+	if _, err := SnapshotPairsOfStorage(store, &SnapshotPairsQuery{Prefix: []byte("ns/"), MaxBytes: 1}); !errors.As(err, &unsupported) {
+		t.Fatalf("storage engine: err = %v, want *SnapshotPairsUnsupportedError", err)
+	}
+	s := newLeaseSM(t, NewDiskBackend(store))
+	if _, err := s.k.Lookup(&SnapshotPairsQuery{Prefix: []byte("ns/")}); !errors.As(err, &unsupported) {
+		t.Fatalf("disk backend: err = %v, want *SnapshotPairsUnsupportedError", err)
 	}
 }

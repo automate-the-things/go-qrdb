@@ -143,7 +143,15 @@ func (b *DiskBackend) scanPointInTime(prefix []byte, visit func(key, value, bind
 
 // scanStorageSnapshot visits the keys of store under prefix from one
 // snapshot, reading each key's binding record from the same snapshot.
+//
+// A store whose snapshot is not one lazily read atomic view
+// (storage.LazySnapshotter) is refused before any snapshot is opened: the
+// file and object-store engines load every entry of the store to open one,
+// past any byte bound, and walk files a concurrent write can change.
 func scanStorageSnapshot(store storage.Storage, prefix []byte, visit func(key, value, binding []byte) error) (err error) {
+	if _, lazy := store.(storage.LazySnapshotter); !lazy {
+		return &SnapshotPairsUnsupportedError{}
+	}
 	snap, err := store.Snapshot()
 	if err != nil {
 		return &StorageError{Op: "snapshot", Inner: err}
