@@ -28,11 +28,12 @@ type snapshotKV struct {
 	service.KVServicer
 	pairs  []*service.KeyValue
 	asked  string
+	limit  service.SnapshotLimit
 	called bool
 }
 
-func (s *snapshotKV) SnapshotPairs(_ context.Context, prefix string) ([]*service.KeyValue, error) {
-	s.asked, s.called = prefix, true
+func (s *snapshotKV) SnapshotPairs(_ context.Context, prefix string, limit service.SnapshotLimit) ([]*service.KeyValue, error) {
+	s.asked, s.limit, s.called = prefix, limit, true
 	return s.pairs, nil
 }
 
@@ -50,12 +51,17 @@ func TestNamespacedKV_SnapshotPairsStripsTheNamespace(t *testing.T) {
 		{Key: []byte("acme/other/c"), Value: []byte("3")},
 	}}
 	view := newQuotaKVService(newNamespacedKVService(inner, "acme/orders"), nil, "acme", 0)
-	kvs, err := view.SnapshotPairs(context.Background(), "")
+	kvs, err := view.SnapshotPairs(context.Background(), "", service.SnapshotLimit{MaxBytes: 100})
 	if err != nil {
 		t.Fatalf("SnapshotPairs: %v", err)
 	}
 	if !inner.called || inner.asked != "acme/orders/" {
 		t.Fatalf("inner snapshot asked for %q (called %v), want the namespace acme/orders/", inner.asked, inner.called)
+	}
+	// The byte bound is the caller's, charged on keys without the namespace
+	// prefix the inner store holds on each of them.
+	if inner.limit.MaxBytes != 100 || inner.limit.Uncharged != len("acme/orders/") {
+		t.Fatalf("inner limit = %+v, want MaxBytes 100 with the namespace prefix uncharged", inner.limit)
 	}
 	if len(kvs) != 2 || string(kvs[0].Key) != "a" || string(kvs[0].Value) != "1" ||
 		string(kvs[1].Key) != "b" || kvs[1].LeaseID != 7 {
@@ -72,7 +78,7 @@ func TestNamespacedKV_SnapshotPairsStripsTheNamespace(t *testing.T) {
 // listing and reading key by key.
 func TestNamespacedKV_SnapshotPairsRefusesWithoutInnerSnapshot(t *testing.T) {
 	view := newQuotaKVService(newNamespacedKVService(listOnlyKV{}, "acme/orders"), nil, "acme", 0)
-	_, err := view.SnapshotPairs(context.Background(), "")
+	_, err := view.SnapshotPairs(context.Background(), "", service.SnapshotLimit{})
 	var unsupported *service.TenantDatabaseSnapshotUnsupportedError
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("err = %v, want *TenantDatabaseSnapshotUnsupportedError", err)

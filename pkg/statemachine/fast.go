@@ -291,6 +291,9 @@ func (f *FastStateMachine) Lookup(_ context.Context, query interface{}) (interfa
 		return f.lookupKey(q)
 	case *PrefixQuery:
 		return f.lookupPrefix(q)
+	case *SnapshotPairsQuery:
+		// The cache overlay and its storage are not one point-in-time view.
+		return nil, &SnapshotPairsUnsupportedError{}
 	case kv.ListQuery:
 		return f.listKeys(q.Prefix)
 	default:

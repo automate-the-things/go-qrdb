@@ -1325,7 +1325,18 @@ func (s *TenantTransferStore) snapshotLeases(ctx context.Context, tenantID, name
 // answers TenantDatabaseSnapshotUnsupportedError when that view cannot, so
 // the tenant export never seals per-key reads.
 type KVSnapshotReader interface {
-	SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error)
+	SnapshotPairs(ctx context.Context, prefix string, limit SnapshotLimit) ([]*KeyValue, error)
+}
+
+// SnapshotLimit bounds a KVSnapshotReader's read: it is refused with
+// *RangeResultTooLargeError once the keys and values read pass MaxBytes
+// (0 = unbounded), the store stopping there rather than collecting the
+// rest. Uncharged is the number of leading bytes of each key the store
+// holds that the caller does not count: a namespaced view adds its prefix,
+// so the bound is charged on keys as the caller sees them.
+type SnapshotLimit struct {
+	MaxBytes  int64
+	Uncharged int
 }
 
 // TenantDatabaseSnapshotUnsupportedError refuses the export of a database
@@ -1340,20 +1351,20 @@ type TenantDatabaseSnapshotUnsupportedError struct {
 // SnapshotKVPairsOf reads view's point-in-time snapshot under prefix
 // (KVSnapshotReader), or refuses with TenantDatabaseSnapshotUnsupportedError
 // when view cannot read one.
-func SnapshotKVPairsOf(ctx context.Context, view KVServicer, prefix string) ([]*KeyValue, error) {
+func SnapshotKVPairsOf(ctx context.Context, view KVServicer, prefix string, limit SnapshotLimit) ([]*KeyValue, error) {
 	reader, ok := kvSnapshotReaderOf(view)
 	if !ok {
 		return nil, &TenantDatabaseSnapshotUnsupportedError{}
 	}
-	return reader.SnapshotPairs(ctx, prefix)
+	return reader.SnapshotPairs(ctx, prefix, limit)
 }
 
 // kvServiceSnapshot adapts *KVService's unexported point-in-time read to
 // KVSnapshotReader, so the method stays off the sdk/go public surface.
 type kvServiceSnapshot struct{ kv *KVService }
 
-func (k kvServiceSnapshot) SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
-	return k.kv.snapshotPairs(ctx, prefix)
+func (k kvServiceSnapshot) SnapshotPairs(ctx context.Context, prefix string, limit SnapshotLimit) ([]*KeyValue, error) {
+	return k.kv.snapshotPairs(ctx, prefix, limit)
 }
 
 // kvSnapshotReaderOf returns view's point-in-time reader: *KVService's
@@ -1379,7 +1390,16 @@ func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string
 	if !ok {
 		return nil, &TenantDatabaseSnapshotUnsupportedError{TenantID: tenantID, Database: name}
 	}
-	kvs, err := reader.SnapshotPairs(ctx, "")
+	// The store enforces what is left of the transfer cap while it reads,
+	// so a database far larger than the bundle is refused before it is held.
+	var limit SnapshotLimit
+	if bounded {
+		if budget <= 0 {
+			return nil, &RangeResultTooLargeError{Limit: budget}
+		}
+		limit.MaxBytes = budget
+	}
+	kvs, err := reader.SnapshotPairs(ctx, "", limit)
 	var unsupported *TenantDatabaseSnapshotUnsupportedError
 	if errors.As(err, &unsupported) {
 		return nil, &TenantDatabaseSnapshotUnsupportedError{TenantID: tenantID, Database: name}

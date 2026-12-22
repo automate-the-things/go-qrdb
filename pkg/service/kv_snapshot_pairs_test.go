@@ -29,29 +29,48 @@ import (
 // snapshot.
 func TestKVService_SnapshotPairsIsOneRead(t *testing.T) {
 	reads := 0
-	var asked []byte
+	var asked *statemachine.SnapshotPairsQuery
 	host := &mockHost{
 		syncReadFn: func(_ context.Context, _ uint64, q interface{}) (interface{}, error) {
 			reads++
-			pq, ok := q.(*statemachine.PrefixQuery)
+			sq, ok := q.(*statemachine.SnapshotPairsQuery)
 			if !ok {
-				t.Fatalf("query = %T, want *statemachine.PrefixQuery", q)
+				t.Fatalf("query = %T, want *statemachine.SnapshotPairsQuery", q)
 			}
-			asked = pq.Prefix
-			return map[string][]byte{"a": []byte("1"), tsKey: []byte("2")}, nil
+			asked = sq
+			return []statemachine.SnapshotPair{{Key: []byte("a"), Value: []byte("1"), Lease: 7}, {Key: []byte(tsKey), Value: []byte("2")}}, nil
 		},
 	}
-	kvs, err := SnapshotKVPairsOf(context.Background(), NewKVService(host, 1), "p/")
+	limit := SnapshotLimit{MaxBytes: 64, Uncharged: 3}
+	kvs, err := SnapshotKVPairsOf(context.Background(), NewKVService(host, 1), "p/", limit)
 	if err != nil {
 		t.Fatalf("SnapshotPairs: %v", err)
 	}
-	if reads != 1 || string(asked) != "p/" || len(kvs) != 2 {
-		t.Fatalf("reads = %d, prefix = %q, pairs = %d; want one read of p/ with both pairs", reads, asked, len(kvs))
+	if reads != 1 || string(asked.Prefix) != "p/" || asked.MaxBytes != 64 || asked.Uncharged != 3 || len(kvs) != 2 {
+		t.Fatalf("reads = %d, query = %+v, pairs = %d; want one bounded read of p/ with both pairs", reads, asked, len(kvs))
+	}
+	// The lease each key is bound to in the store's view is carried.
+	if kvs[0].LeaseID != 7 || kvs[1].LeaseID != 0 {
+		t.Fatalf("leases = %d, %d; want 7, 0", kvs[0].LeaseID, kvs[1].LeaseID)
 	}
 	boom := errors.New("read failed")
 	host.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) { return nil, boom }
-	if _, err := SnapshotKVPairsOf(context.Background(), NewKVService(host, 1), ""); err == nil {
+	if _, err := SnapshotKVPairsOf(context.Background(), NewKVService(host, 1), "", SnapshotLimit{}); err == nil {
 		t.Fatal("SnapshotPairs over a failed read succeeded")
+	}
+	host.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+		return nil, &statemachine.SnapshotPairsTooLargeError{Limit: 64, Read: 65}
+	}
+	var tooLarge *RangeResultTooLargeError
+	if _, err := SnapshotKVPairsOf(context.Background(), NewKVService(host, 1), "", limit); !errors.As(err, &tooLarge) || tooLarge.Read != 65 {
+		t.Fatalf("store past the limit: err = %v, want *RangeResultTooLargeError", err)
+	}
+	host.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+		return nil, &statemachine.SnapshotPairsUnsupportedError{}
+	}
+	var unsupported *TenantDatabaseSnapshotUnsupportedError
+	if _, err := SnapshotKVPairsOf(context.Background(), NewKVService(host, 1), "", limit); !errors.As(err, &unsupported) {
+		t.Fatalf("store without a point-in-time view: err = %v, want *TenantDatabaseSnapshotUnsupportedError", err)
 	}
 }
 
@@ -61,7 +80,9 @@ type pairsKV struct {
 	pairs []*KeyValue
 }
 
-func (p *pairsKV) SnapshotPairs(context.Context, string) ([]*KeyValue, error) { return p.pairs, nil }
+func (p *pairsKV) SnapshotPairs(context.Context, string, SnapshotLimit) ([]*KeyValue, error) {
+	return p.pairs, nil
+}
 
 // TestHardConfinedKV_SnapshotPairsDropsConfinedRecords: the hard-confined
 // view forwards the snapshot without the records ListAll leaves out, and
@@ -74,7 +95,7 @@ func TestHardConfinedKV_SnapshotPairsDropsConfinedRecords(t *testing.T) {
 		{Key: []byte("a"), Value: []byte("1")},
 		{Key: []byte(confined), Value: []byte("secret")},
 	}}}
-	kvs, err := view.SnapshotPairs(ctx, "")
+	kvs, err := view.SnapshotPairs(ctx, "", SnapshotLimit{})
 	if err != nil {
 		t.Fatalf("SnapshotPairs: %v", err)
 	}
@@ -82,11 +103,11 @@ func TestHardConfinedKV_SnapshotPairsDropsConfinedRecords(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want only a", kvs)
 	}
 	var confinedErr *HardConfinedKeyError
-	if _, err := view.SnapshotPairs(ctx, database.CatalogKeyPrefix); !errors.As(err, &confinedErr) {
+	if _, err := view.SnapshotPairs(ctx, database.CatalogKeyPrefix, SnapshotLimit{}); !errors.As(err, &confinedErr) {
 		t.Fatalf("snapshot inside a confined prefix: err = %v, want *HardConfinedKeyError", err)
 	}
 	var unsupported *TenantDatabaseSnapshotUnsupportedError
-	if _, err := (&hardConfinedKV{KVServicer: newFakeKV()}).SnapshotPairs(ctx, ""); !errors.As(err, &unsupported) {
+	if _, err := (&hardConfinedKV{KVServicer: newFakeKV()}).SnapshotPairs(ctx, "", SnapshotLimit{}); !errors.As(err, &unsupported) {
 		t.Fatalf("snapshot over a view with none: err = %v, want *TenantDatabaseSnapshotUnsupportedError", err)
 	}
 }

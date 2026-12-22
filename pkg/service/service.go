@@ -613,27 +613,40 @@ func (s *KVService) ListAll(ctx context.Context, prefix string) ([]string, error
 	return keys, nil
 }
 
-// SnapshotPairs returns every key under prefix with its value, internal
-// keys included (as ListAll lists them), from one read of the state
-// machine: one PrefixQuery is answered from one scan of its backend, so a
-// multi-key write is wholly in it or wholly out of it. It is the KV-only
-// tenant export's point-in-time read (kvSnapshotReaderOf); it is
-// unexported so it stays off the sdk/go public surface.
-func (s *KVService) snapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
-	result, err := s.host.SyncRead(ctx, s.shardID, &statemachine.PrefixQuery{Prefix: []byte(prefix)})
-	if err != nil {
+// snapshotPairs returns every key under prefix with its value and the
+// lease it is bound to, internal keys included (as ListAll lists them),
+// from one SnapshotPairsQuery: the state machine reads them, and each key's
+// lease binding, from one point-in-time view of its backend, never cut at a
+// key count, and stops at limit (*RangeResultTooLargeError) before it
+// collects more. A state machine that cannot read such a view refuses with
+// *TenantDatabaseSnapshotUnsupportedError. It is the KV-only tenant
+// export's read (kvSnapshotReaderOf); it is unexported so it stays off the
+// sdk/go public surface.
+func (s *KVService) snapshotPairs(ctx context.Context, prefix string, limit SnapshotLimit) ([]*KeyValue, error) {
+	result, err := s.host.SyncRead(ctx, s.shardID, &statemachine.SnapshotPairsQuery{
+		Prefix:    []byte(prefix),
+		MaxBytes:  limit.MaxBytes,
+		Uncharged: limit.Uncharged,
+	})
+	var unsupported *statemachine.SnapshotPairsUnsupportedError
+	var tooLarge *statemachine.SnapshotPairsTooLargeError
+	switch {
+	case errors.As(err, &unsupported):
+		return nil, &TenantDatabaseSnapshotUnsupportedError{}
+	case errors.As(err, &tooLarge):
+		return nil, &RangeResultTooLargeError{Limit: tooLarge.Limit, Read: tooLarge.Read}
+	case err != nil:
 		return nil, s.translateReadError(err)
-	}
-	if result == nil {
+	case result == nil:
 		return nil, nil
 	}
-	data, ok := result.(map[string][]byte)
+	pairs, ok := result.([]statemachine.SnapshotPair)
 	if !ok {
 		return nil, &ReadError{Err: &unexpectedResultTypeError{}}
 	}
-	out := make([]*KeyValue, 0, len(data))
-	for k, v := range data {
-		out = append(out, &KeyValue{Key: []byte(k), Value: v})
+	out := make([]*KeyValue, 0, len(pairs))
+	for _, p := range pairs {
+		out = append(out, &KeyValue{Key: p.Key, Value: p.Value, LeaseID: p.Lease})
 	}
 	return out, nil
 }

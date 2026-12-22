@@ -123,6 +123,20 @@ func bindingKey(key []byte) []byte {
 	return append(k, key...)
 }
 
+// BindingRecordKey returns the lease-table key recording which lease key is
+// bound to. A reader holding one point-in-time view of the state machine's
+// keyspace reads a key's binding from that view, not from the Lessor, whose
+// state may already be past it.
+func BindingRecordKey(key []byte) []byte {
+	return bindingKey(key)
+}
+
+// DecodeBindingRecord decodes a binding record's value: the lease id the key
+// is bound to; ok is false for a malformed record.
+func DecodeBindingRecord(value []byte) (id int64, ok bool) {
+	return decodeInt64(value)
+}
+
 // encodeInt64 encodes v as 8 big-endian bytes.
 func encodeInt64(v int64) []byte {
 	return binary.BigEndian.AppendUint64(make([]byte, 0, int64Size), uint64(v))
