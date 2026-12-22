@@ -1883,6 +1883,7 @@ func runStart(f *startFlags) (err error) {
 			if sealSub != nil && sealSub.BarrierRegistry != nil {
 				sealSub.BarrierRegistry.Attach(
 					seal.WithVolumeResolver(openVolumes),
+					seal.WithConfiguredVolumePools(len(f.storageConfig.VolumePools)),
 					seal.WithPerTenantRegistry(perTenantReg),
 				)
 				// The resolver/per-tenant-registry half of the wiring is
