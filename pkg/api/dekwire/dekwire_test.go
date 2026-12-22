@@ -62,6 +62,13 @@ func TestNamedKeyConversions(t *testing.T) {
 	if l := ListKeysProto(nil); l.GetKeys() == nil {
 		t.Fatal("ListKeysProto(nil).Keys is nil")
 	}
+	if l := ListKeys([]dek.KeyInfo{ki}); len(l.Keys) != 1 || l.Keys[0].Name != "payments" || l.Keys[0].CurrentVersion != 2 {
+		t.Fatalf("ListKeys = %+v, want the one payments key at version 2", l)
+	}
+	destroyed := disabled.Add(time.Hour)
+	if p := KeyProto(dek.KeyInfo{Name: "gone", DisabledAt: &disabled, DestroyedAt: &destroyed}); p.GetDestroyedAtUnix() != destroyed.Unix() {
+		t.Fatalf("KeyProto destroyed = %d, want %d", p.GetDestroyedAtUnix(), destroyed.Unix())
+	}
 }
 
 func TestStatusCarriesEveryVersion(t *testing.T) {
