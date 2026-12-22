@@ -111,13 +111,20 @@ func TestNodeStoreMigration_OutstandingStagingCheckpointFault(t *testing.T) {
 }
 
 func TestNodeStoreMigration_RecordsCheckpointFault(t *testing.T) {
-	// Copying-phase checkpoints: the phase itself, then a begun and a done
-	// record per store; the sixth is the one naming the staged records.
-	fm := newFaultMigration(t, &faultJournal{failCheckAt: seal.PhaseCopying, failCheckErr: errInjected, failCheckSkip: 5})
+	// The copying-phase checkpoint that first names the staged records
+	// fails: selected by the journal's contents, not by its position among
+	// the per-store checkpoints.
+	fake := &faultJournal{failCheckErr: errInjected, failWhen: func(j *seal.MigrationJournal) bool {
+		return j.Phase == seal.PhaseCopying && len(j.StagedRecords) > 0
+	}}
+	fm := newFaultMigration(t, fake)
 	fm.mig.Records = []seal.StagedRecords{{Prefix: "__home/", StagingPrefix: fm.mig.Target.RootKeyPath() + "/records/"}}
 	err := fm.run(t)
 	if !errors.Is(err, errInjected) {
 		t.Fatalf("Run err = %v, want %v", err, errInjected)
+	}
+	if !fake.fired {
+		t.Fatal("Run never checkpointed the staged records")
 	}
 	if fm.keyedDirsExist() {
 		t.Fatal("the rollback left a staging copy")

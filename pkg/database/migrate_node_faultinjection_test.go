@@ -53,6 +53,13 @@ type faultJournal struct {
 	failCheckErr  error
 	failCheckSkip int
 	checkSeen     int
+
+	// failWhen, when set, selects the checkpoint to fail by the journal's
+	// contents instead of by position: the first CheckpointMigration whose
+	// journal it accepts fails with failCheckErr, and fired records that
+	// it was reached.
+	failWhen func(*seal.MigrationJournal) bool
+	fired    bool
 }
 
 func (f *faultJournal) BeginMigration(ctx context.Context, opts seal.MigrationOptions) (*seal.MigrationJournal, error) {
@@ -77,6 +84,13 @@ func (f *faultJournal) LoadMigrationJournal(ctx context.Context) (*seal.Migratio
 }
 
 func (f *faultJournal) CheckpointMigration(ctx context.Context, j *seal.MigrationJournal) error {
+	if f.failWhen != nil {
+		if !f.fired && f.failWhen(j) {
+			f.fired = true
+			return f.failCheckErr
+		}
+		return f.StorageBarrier.CheckpointMigration(ctx, j)
+	}
 	if f.failCheckErr != nil && j.Phase == f.failCheckAt {
 		if f.checkSeen == f.failCheckSkip {
 			f.checkSeen++
@@ -281,17 +295,18 @@ func TestNodeStoreMigration_CheckpointCopyingFault(t *testing.T) {
 }
 
 // TestNodeStoreMigration_CheckpointAfterStoreCopiedFault: the per-store checkpoint
-// taken right after the first store is re-encoded (still PhaseCopying, second
-// match) fails. A keyed staging dir now exists; rollback must remove it.
+// taken right after the first store is re-encoded (still PhaseCopying, the
+// first journal recording a completed copy) fails. A keyed staging dir now
+// exists; rollback must remove it.
 func TestNodeStoreMigration_CheckpointAfterStoreCopiedFault(t *testing.T) {
-	fm := newFaultMigration(t, &faultJournal{
-		failCheckAt:   seal.PhaseCopying,
-		failCheckErr:  errInjected,
-		failCheckSkip: 2, // phase entry, store A staging recorded, then store A copied
-	})
+	fake := &faultJournal{failCheckErr: errInjected, failWhen: anyStoreCopied}
+	fm := newFaultMigration(t, fake)
 	err := fm.run(t)
 	if !errors.Is(err, errInjected) {
 		t.Fatalf("Run err = %v, want %v", err, errInjected)
+	}
+	if !fake.fired {
+		t.Fatal("Run never checkpointed a completed store copy")
 	}
 	if fm.keyedDirsExist() {
 		t.Fatal("rollback should have removed the keyed staging dir created during copy")
@@ -387,4 +402,18 @@ func TestNodeStoreMigration_FinishMigrationFault(t *testing.T) {
 	if got := fm.persistedStrategy(); got != seal.StrategyPassphrase {
 		t.Fatalf("source strategy = %q, want passphrase (commit succeeded)", got)
 	}
+}
+
+// anyStoreCopied accepts a copying-phase journal that records a completed
+// store copy.
+func anyStoreCopied(j *seal.MigrationJournal) bool {
+	if j.Phase != seal.PhaseCopying {
+		return false
+	}
+	for _, done := range j.Stores {
+		if done {
+			return true
+		}
+	}
+	return false
 }

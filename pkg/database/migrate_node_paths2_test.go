@@ -28,9 +28,15 @@ import (
 // The checkpoint recording a store's staging identity fails before the
 // staging directory is claimed: Run returns it and leaves no staging behind.
 func TestNodeStoreMigration_CheckpointStagingRecordFault(t *testing.T) {
-	fm := newFaultMigration(t, &faultJournal{failCheckAt: seal.PhaseCopying, failCheckErr: errInjected, failCheckSkip: 1})
+	fake := &faultJournal{failCheckErr: errInjected, failWhen: func(j *seal.MigrationJournal) bool {
+		return j.Phase == seal.PhaseCopying && len(j.Staging) > 0
+	}}
+	fm := newFaultMigration(t, fake)
 	if err := fm.run(t); !errors.Is(err, errInjected) {
 		t.Fatalf("Run err = %v, want %v", err, errInjected)
+	}
+	if !fake.fired {
+		t.Fatal("Run never checkpointed a staging record")
 	}
 	if fm.keyedDirsExist() {
 		t.Fatal("a staging directory exists after the staging record failed")
