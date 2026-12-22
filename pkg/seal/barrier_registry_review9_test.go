@@ -128,3 +128,117 @@ func TestWithPersistedStrategy_ReadAndDecodeFailuresRefused(t *testing.T) {
 		t.Fatalf("undecodable root key = %v, %v; want an error", strategyIDs(got), err)
 	}
 }
+
+// A move's close waits for a registration of the tenant running now: it
+// cannot set its hold, and remove the barrier, while a registration that
+// saw no hold is still registering (#2615 review 9, finding 9).
+func TestCloseVolumeTenant_WaitsForRunningRegistration(t *testing.T) {
+	reg, _, _ := newPooledRegistryUnsealed(t)
+	ctx := context.Background()
+	reserveVolumeTenant(t, reg, "vol-close")
+	var closeDuring error
+	reg.Attach(WithMigrationRecoverer(func(context.Context, StorageBackend, string) error {
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		closeDuring = reg.CloseVolumeTenant(cctx, "vol-close")
+		return nil
+	}))
+	if _, _, err := reg.RegisterVolumeTenant(ctx, "vol-close", true); err != nil {
+		t.Fatalf("RegisterVolumeTenant: %v", err)
+	}
+	if !errors.Is(closeDuring, context.Canceled) {
+		t.Fatalf("CloseVolumeTenant during the registration = %v; want it to wait (context.Canceled)", closeDuring)
+	}
+	if _, err := reg.GetTenant("vol-close"); err != nil {
+		t.Fatalf("the registration did not complete: %v", err)
+	}
+	reg.Attach(WithMigrationRecoverer(nil))
+	if err := reg.CloseVolumeTenant(ctx, "vol-close"); err != nil {
+		t.Fatalf("CloseVolumeTenant: %v", err)
+	}
+	var held *TenantMoveHeldError
+	if _, err := reg.RegisterTenantDefault("vol-close"); !errors.As(err, &held) {
+		t.Fatalf("RegisterTenantDefault after the close = %v; want *TenantMoveHeldError", err)
+	}
+}
+
+// While a move holds a tenant, a reattach that is not the move's own reopen
+// -- a restore over the source directory -- is refused and inherits
+// nothing; the move's reopen keeps the incarnation (#2615 review 9,
+// finding 9).
+func TestReattachVolumeTenant_RefusedDuringMoveHold(t *testing.T) {
+	reg, _, _ := newPooledRegistryUnsealed(t)
+	ctx := context.Background()
+	reserveVolumeTenant(t, reg, "vol-reattach")
+	_, before, err := reg.RegisterVolumeTenant(ctx, "vol-reattach", true)
+	if err != nil {
+		t.Fatalf("RegisterVolumeTenant: %v", err)
+	}
+	if err := reg.InitializeTenant(ctx, "vol-reattach", Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	if err := reg.CloseVolumeTenant(ctx, "vol-reattach"); err != nil {
+		t.Fatalf("CloseVolumeTenant: %v", err)
+	}
+	var held *TenantMoveHeldError
+	if _, tb, err := reg.ReattachVolumeTenant(ctx, "vol-reattach", true); !errors.As(err, &held) {
+		if tb != nil && SameIncarnation(before, tb) {
+			t.Fatal("a reattach outside the move inherited the moved tenant's incarnation")
+		}
+		t.Fatalf("ReattachVolumeTenant during a move hold = %v, want *TenantMoveHeldError", err)
+	}
+	if err := reg.ReopenVolumeTenant(ctx, "vol-reattach"); err != nil {
+		t.Fatalf("ReopenVolumeTenant: %v", err)
+	}
+	after, err := reg.GetTenant("vol-reattach")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if !SameIncarnation(before, after) {
+		t.Fatal("the move's own reopen did not keep the tenant's incarnation")
+	}
+}
+
+// A key delivered while a placement registration of the tenant runs is
+// never answered with ErrTenantAlreadyExists, which the key plane
+// acknowledges as a key installed: the import waits for the registration
+// and stores the blob in the barrier it registered (#2615 review 9).
+func TestImportTenant_WaitsForRunningRegistration(t *testing.T) {
+	ctx := context.Background()
+	reg, _, _ := newPooledRegistry(t)
+	initSystemBarrierForImport(t, reg)
+	reserveTestVolumeTenant(t, reg, "race-tenant")
+	blob := buildValidSealedBlob(t)
+	var during error
+	imported := make(chan error, 1)
+	var importedTB *TenantBarrier
+	reg.Attach(WithMigrationRecoverer(func(context.Context, StorageBackend, string) error {
+		// An import that cannot wait reports its context, not a key
+		// already installed.
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		_, during = reg.ImportTenant(cctx, "race-tenant", blob)
+		go func() {
+			tb, err := reg.ImportTenant(ctx, "race-tenant", blob)
+			importedTB = tb
+			imported <- err
+		}()
+		return nil
+	}))
+	_, shell, err := reg.RegisterVolumeTenant(ctx, "race-tenant", false)
+	if err != nil {
+		t.Fatalf("RegisterVolumeTenant: %v", err)
+	}
+	if errors.Is(during, ErrTenantAlreadyExists) || !errors.Is(during, context.Canceled) {
+		t.Fatalf("ImportTenant during the registration = %v; want context.Canceled, never ErrTenantAlreadyExists", during)
+	}
+	if err := <-imported; err != nil {
+		t.Fatalf("ImportTenant racing the registration: %v", err)
+	}
+	if importedTB != shell {
+		t.Fatal("the import did not store the key in the barrier the registration published")
+	}
+	if initialized, err := shell.Barrier().Initialized(ctx); err != nil || !initialized {
+		t.Fatalf("the registered barrier holds no key after the import: initialized=%v err=%v", initialized, err)
+	}
+}

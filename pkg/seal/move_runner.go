@@ -516,7 +516,7 @@ func (r *BarrierRegistry) ReopenVolumeTenant(ctx context.Context, tenantID strin
 		if registeredRoot != wantRoot {
 			return &VolumeTenantRootMismatchError{TenantID: tenantID, Registered: registeredRoot, Want: wantRoot}
 		}
-	} else if _, tb, err = r.ReattachVolumeTenant(ctx, tenantID, autoUnseal); err != nil {
+	} else if _, tb, err = r.registerVolumeTenant(ctx, tenantID, autoUnseal, true, true); err != nil {
 		return err
 	}
 	r.moveHeld.Delete(tenantID)
@@ -571,6 +571,14 @@ func (e *TenantMoveHeldError) Error() string {
 // barrier shell) is refused with *TenantMoveHeldError. It is the barrier
 // half of a TenantStoreCloser's close.
 func (r *BarrierRegistry) CloseVolumeTenant(ctx context.Context, tenantID string) error {
+	// The hold is set under the tenant's registration slot: a registration
+	// running now finishes first (and is closed below with the rest of the
+	// tenant), and none starts until the hold is visible to it.
+	release, err := r.awaitRegistration(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	r.moveHeld.Store(tenantID, struct{}{})
 	if v, ok := r.tenants.Load(tenantID); ok {
 		if tb, isTB := v.(*TenantBarrier); isTB {
