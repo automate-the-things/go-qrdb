@@ -59,25 +59,59 @@ func madeRecordFor(t *testing.T, root, token string) storeRootRecord {
 // An unrecorded root that is empty holds nothing to prove: the drop may
 // remove it.
 func TestOwnOpenedRoot_UnrecordedEmptyRootIsOwned(t *testing.T) {
-	dbDir := t.TempDir()
 	root := filepath.Join(t.TempDir(), "store")
 	dir := openStoreRootForTest(t, root)
-	if err := ownOpenedRoot(dbDir, root, storeRootRecord{}, false, dir); err != nil {
+	if err := ownOpenedRoot(root, storeRootRecord{}, false, dir); err != nil {
 		t.Fatalf("ownOpenedRoot(empty, unrecorded) = %v, want nil", err)
 	}
 }
 
-// An unrecorded root inside the database's own directory is the database's,
-// whatever it holds.
-func TestOwnOpenedRoot_UnrecordedRootInsideTheDatabaseDirIsOwned(t *testing.T) {
+// An unrecorded root inside the database's own directory that holds entries
+// is not proven the database's either: another store may have been put at
+// its path, and its marker would name that store's objects (round 8
+// finding 1 of go-qrdb#923).
+func TestOwnOpenedRoot_UnrecordedRootInsideTheDatabaseDirIsUnproven(t *testing.T) {
 	dbDir := t.TempDir()
 	root := filepath.Join(dbDir, "store")
 	dir := openStoreRootForTest(t, root)
 	if err := os.WriteFile(filepath.Join(root, "000001.sst"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if err := ownOpenedRoot(dbDir, root, storeRootRecord{}, false, dir); err != nil {
-		t.Fatalf("ownOpenedRoot(inside dbDir) = %v, want nil", err)
+	var unproven *StoreRootUnprovenError
+	if err := ownOpenedRoot(root, storeRootRecord{}, false, dir); !errors.As(err, &unproven) || unproven.Root != root {
+		t.Fatalf("ownOpenedRoot(inside dbDir) = %v, want *StoreRootUnprovenError", err)
+	}
+}
+
+// A database whose default root has no record (made before roots were
+// recorded) and whose default path now holds another store, marker and
+// all, gets no handle to that store: the drop is refused and the other
+// store's files stay (round 8 finding 1 of go-qrdb#923).
+func TestOpenOwnStoreRoot_ReplacedUnrecordedDefaultRootIsRefused(t *testing.T) {
+	dbDir := t.TempDir()
+	root := filepath.Join(dbDir, "data")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	foreign := map[string]string{storeRootMarker: "other-store-token", "instance": "other-store"}
+	for n, body := range foreign {
+		if err := os.WriteFile(filepath.Join(root, n), []byte(body), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	dir, err := openOwnStoreRoot(dbDir, root)
+	if dir != nil {
+		_ = dir.Close()
+	}
+	var unproven *StoreRootUnprovenError
+	if !errors.As(err, &unproven) || unproven.Root != root {
+		t.Fatalf("openOwnStoreRoot(replaced default root) = %v, want *StoreRootUnprovenError", err)
+	}
+	for n, body := range foreign {
+		got, rerr := os.ReadFile(filepath.Join(root, n))
+		if rerr != nil || string(got) != body {
+			t.Fatalf("foreign %s = %q, %v; want it kept", n, got, rerr)
+		}
 	}
 }
 
@@ -94,7 +128,6 @@ func TestOwnOpenedRoot_UnprovenRootOutsideTheDatabaseDirIsRefused(t *testing.T) 
 		{name: "recorded but not made", rec: storeRootRecord{Adopted: "/elsewhere"}, recorded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dbDir := t.TempDir()
 			root := filepath.Join(t.TempDir(), "operator-dir")
 			dir := openStoreRootForTest(t, root)
 			for _, n := range []string{"a", "b"} {
@@ -102,7 +135,7 @@ func TestOwnOpenedRoot_UnprovenRootOutsideTheDatabaseDirIsRefused(t *testing.T) 
 					t.Fatalf("WriteFile: %v", err)
 				}
 			}
-			err := ownOpenedRoot(dbDir, root, tc.rec, tc.recorded, dir)
+			err := ownOpenedRoot(root, tc.rec, tc.recorded, dir)
 			var unproven *StoreRootUnprovenError
 			if !errors.As(err, &unproven) || unproven.Root != root || unproven.Entries != 2 {
 				t.Fatalf("ownOpenedRoot = %v, want *StoreRootUnprovenError{%q, 2}", err, root)
@@ -131,7 +164,7 @@ func TestOwnOpenedRoot_DirectoryRenamedIntoPlaceIsSwapped(t *testing.T) {
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
-	err := ownOpenedRoot(dbDir, root, storeRootRecord{}, false, dir)
+	err := ownOpenedRoot(root, storeRootRecord{}, false, dir)
 	var swapped *StoreRootSwappedError
 	if !errors.As(err, &swapped) || swapped.Root != root || !swapped.Replaced {
 		t.Fatalf("ownOpenedRoot = %v, want *StoreRootSwappedError{Root: %q, Replaced: true}", err, root)
@@ -147,7 +180,7 @@ func TestOwnOpenedRoot_RootPathGoneIsRefused(t *testing.T) {
 	if err := os.Rename(root, filepath.Join(dbDir, "moved")); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
-	err := ownOpenedRoot(dbDir, root, storeRootRecord{}, false, dir)
+	err := ownOpenedRoot(root, storeRootRecord{}, false, dir)
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), strconv.Quote(root)) {
 		t.Fatalf("ownOpenedRoot = %v, want a not-exist error naming %q", err, root)
 	}
@@ -180,7 +213,7 @@ func TestOwnOpenedRoot_UnmarkedMadeRootIsJudgedByIdentity(t *testing.T) {
 			if tc.otherIno {
 				rec.Ino++
 			}
-			err := ownOpenedRoot(dbDir, root, rec, true, dir)
+			err := ownOpenedRoot(root, rec, true, dir)
 			if tc.wantOwned {
 				if err != nil {
 					t.Fatalf("ownOpenedRoot = %v, want nil", err)
@@ -214,7 +247,7 @@ func TestOwnOpenedRoot_MarkerTokenMustMatchTheRecord(t *testing.T) {
 				t.Fatalf("WriteFile marker: %v", err)
 			}
 			rec := madeRecordFor(t, root, "token-1")
-			err := ownOpenedRoot(dbDir, root, rec, true, dir)
+			err := ownOpenedRoot(root, rec, true, dir)
 			if tc.wantOwned {
 				if err != nil {
 					t.Fatalf("ownOpenedRoot = %v, want nil", err)
