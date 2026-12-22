@@ -112,3 +112,54 @@ func TestCompareSameTypeKeys_Slices(t *testing.T) {
 		})
 	}
 }
+
+// TestCompareMapKeys_NestedInterfaceDefersTypeIdentity pins that a nested
+// interface holding distinct same-named types with equal contents does not
+// decide the order of two keys that differ in a later field: the later field
+// does, whichever descriptor addresses the build gave the types. Only keys
+// equal in every part are then ordered by type identity, antisymmetrically.
+func TestCompareMapKeys_NestedInterfaceDefersTypeIdentity(t *testing.T) {
+	outers := []func(i any, n int) any{
+		func(i any, n int) any {
+			type outer struct {
+				I any
+				N int
+			}
+			return outer{i, n}
+		},
+		func(i any, n int) any {
+			type outer struct {
+				I any
+				N int
+			}
+			return outer{i, n}
+		},
+	}
+	inners := []any{
+		func() any { type inner string; return inner("x") }(),
+		func() any { type inner string; return inner("x") }(),
+	}
+	for _, oa := range outers {
+		for _, ob := range outers {
+			for _, ia := range inners {
+				for _, ib := range inners {
+					a, b := ifaceValue(oa(ia, 1)), ifaceValue(ob(ib, 2))
+					if got := compareMapKeys(a, b); got != -1 {
+						t.Fatalf("compareMapKeys(N=1, N=2) = %d, want -1", got)
+					}
+					if got := compareMapKeys(b, a); got != 1 {
+						t.Fatalf("compareMapKeys(N=2, N=1) = %d, want 1", got)
+					}
+				}
+			}
+		}
+	}
+	a, b := ifaceValue(outers[0](inners[0], 1)), ifaceValue(outers[0](inners[1], 1))
+	ab, ba := compareMapKeys(a, b), compareMapKeys(b, a)
+	if ab == 0 || ab != -ba {
+		t.Fatalf("keys differing only in a nested type: compare = %d and %d, want nonzero and opposite", ab, ba)
+	}
+	if got := compareMapKeys(a, ifaceValue(outers[0](inners[0], 1))); got != 0 {
+		t.Fatalf("equal keys compare %d, want 0", got)
+	}
+}
