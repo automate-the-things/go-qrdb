@@ -3,6 +3,7 @@ package tenant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -625,11 +626,31 @@ func TestReconcileProvisioning_FailedDropKeepsClaim(t *testing.T) {
 	assert.True(t, info.cleanupClaim.Until.After(time.Now()), "the kept claim lapses only at its TTL")
 
 	dropper.fail = nil
-	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	undone, next, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
 	require.NoError(t, err)
 	assert.Empty(t, undone)
 	assert.Empty(t, undoneBy)
 	assert.Empty(t, dropper.dropped, "no pass acts while the failed drop's claim is unexpired")
+	assert.True(t, next.Equal(info.cleanupClaim.Until),
+		"the skipped record is retried when the claim lapses, not at its import age, which is past: got %s", next)
+}
+
+// TestProvisioningSkipRetry_NeverAtOnce: a record skipped as in flight is
+// retried at the competing claim's lapse, else at its import age, and
+// never sooner than provisioningRetryBase, so a deadline already past does
+// not re-run the pass at once.
+func TestProvisioningSkipRetry_NeverAtOnce(t *testing.T) {
+	now := time.Now()
+	floor := now.Add(provisioningRetryBase)
+	young := now.Add(-time.Minute)
+	assert.Equal(t, young.Add(ProvisioningImportReconcileAge), provisioningSkipRetry(errProvisioningImportInFlight, young, now))
+	abandoned := now.Add(-2 * ProvisioningImportReconcileAge)
+	assert.Equal(t, floor, provisioningSkipRetry(errProvisioningImportInFlight, abandoned, now), "a past import age waits the base delay")
+	until := now.Add(3 * time.Minute)
+	held := fmt.Errorf("renew: %w", &provisioningClaimHeldError{until: until})
+	assert.Equal(t, until, provisioningSkipRetry(held, abandoned, now), "a held claim is retried at its lapse")
+	assert.Equal(t, floor, provisioningSkipRetry(&provisioningClaimHeldError{until: now}, abandoned, now), "a claim lapsing now waits the base delay")
+	assert.ErrorIs(t, held, errProvisioningImportInFlight)
 }
 
 // TestCreateTenant_SystemTenantMustBePrefix: on the internal bootstrap path,
