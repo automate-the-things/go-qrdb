@@ -245,10 +245,15 @@ func (r *restServiceRegistry) SharedDatabaseNames(ctx context.Context, tenantID 
 	// through databaseExists instead (resolve), which asks the catalog
 	// when one is installed: a registered name the tenant holds no record
 	// for is not one of its databases, and probing it would fail.
+	//
+	// The registered default name is one of them: a request naming it
+	// writes under <tenant>/<name>/, a namespace apart from the one an
+	// empty database name writes (tenant.DefaultDatabase), which the export
+	// names itself. Only the empty name and that one are skipped here.
 	registered := r.dbReg.List()
 	sort.Strings(registered)
 	for _, name := range registered {
-		if name == "" || name == r.dbReg.DefaultName() || slices.Contains(names, name) {
+		if name == "" || name == tenant.DefaultDatabase || slices.Contains(names, name) {
 			continue
 		}
 		if isolation == tenant.IsolationVolume && !r.databaseExists(tenantID, name) {

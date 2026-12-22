@@ -38,8 +38,10 @@ func TestRESTRegistry_SharedDatabaseNames(t *testing.T) {
 
 // TestRESTRegistry_SharedDatabaseNamesIncludesRegistered: a database the node
 // pre-registers is one implicitDatabase lets every tenant write without a
-// catalogue entry, so the export must name it too; the default database and
-// the SQL default are named once.
+// catalogue entry, so the export must name it too. The registered default
+// ("default") writes under its own namespace, apart from the one an empty
+// name writes (tenant.DefaultDatabase, which the export names itself), so it
+// is named; the SQL default is named once.
 func TestRESTRegistry_SharedDatabaseNamesIncludesRegistered(t *testing.T) {
 	reg := NewDatabaseServiceRegistry("default")
 	reg.Register("default", &DatabaseServices{Name: "default"})
@@ -49,7 +51,7 @@ func TestRESTRegistry_SharedDatabaseNamesIncludesRegistered(t *testing.T) {
 	r := &restServiceRegistry{dbReg: reg}
 	WithSharedSQLDefaultDatabase("qrdb")(r)
 	got := sharedNames(t, r)
-	want := []string{"qrdb", "audit", "metrics"}
+	want := []string{"qrdb", "audit", "default", "metrics"}
 	if len(got) != len(want) {
 		t.Fatalf("SharedDatabaseNames = %v, want %v", got, want)
 	}
@@ -101,7 +103,7 @@ func TestRESTRegistry_SharedDatabaseNamesVolumeTenant(t *testing.T) {
 	WithDatabaseCatalog(ownerCatalog{tenantID: "acme", owned: []string{"audit"}})(r)
 	WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationVolume})(r)
 	got := sharedNames(t, r)
-	want := []string{"qrdb", "audit"}
+	want := []string{"qrdb", "audit", "default"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("SharedDatabaseNames for a volume tenant = %v, want %v", got, want)
 	}
@@ -113,7 +115,7 @@ func TestRESTRegistry_SharedDatabaseNamesVolumeTenant(t *testing.T) {
 
 	// The same registry serves a barrier tenant every registered name.
 	WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier})(r)
-	if got, want := sharedNames(t, r), []string{"qrdb", "audit", "metrics"}; !slices.Equal(got, want) {
+	if got, want := sharedNames(t, r), []string{"qrdb", "audit", "default", "metrics"}; !slices.Equal(got, want) {
 		t.Fatalf("SharedDatabaseNames for a barrier tenant = %v, want %v", got, want)
 	}
 }
