@@ -1437,7 +1437,6 @@ func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyP
 	return strategies, nil
 }
 
-
 // volumeRoot is the data root a volume-mode tenant barrier was registered
 // at, with the barrier itself (BarrierRegistry.volumeRoots).
 type volumeRoot struct {
