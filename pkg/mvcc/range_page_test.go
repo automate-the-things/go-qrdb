@@ -298,7 +298,6 @@ func TestRangePage_SortedUncountedStopsAcrossKeyLengths(t *testing.T) {
 	}
 }
 
-
 // TestRangePage_MaxLimitAnswersTheWholeRange: a page whose limit is the
 // largest int64, counted or not, sorted by key or not, answers every key of
 // the range, as the range without a page does; the limit is never overflowed
