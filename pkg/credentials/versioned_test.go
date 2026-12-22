@@ -10,6 +10,7 @@ package credentials
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -730,9 +732,7 @@ func TestRotateCredential_Barrier_LegacyPromotion(t *testing.T) {
 	// Pre-populate the barrier with an untracked credential (no meta).
 	svc := newBarrierService(t)
 	ctx := context.Background()
-	if err := svc.StoreCredential(ctx, "k", []byte("legacy")); err != nil {
-		t.Fatalf("StoreCredential: %v", err)
-	}
+	seedUntrackedBarrier(t, svc, "k", "legacy", nil)
 	res, err := svc.RotateCredential(ctx, "k", RotateOptions{
 		NewValue:    []byte("rotated"),
 		GracePeriod: time.Hour,
@@ -807,9 +807,7 @@ func TestRetrieveCredentialVersion_Barrier_CurrentVersionMatch(t *testing.T) {
 func TestRetrieveCredentialVersion_Barrier_LegacyV1(t *testing.T) {
 	svc := newBarrierService(t)
 	ctx := context.Background()
-	if err := svc.StoreCredential(ctx, "k", []byte("legacy")); err != nil {
-		t.Fatalf("StoreCredential: %v", err)
-	}
+	seedUntrackedBarrier(t, svc, "k", "legacy", nil)
 	got, err := svc.retrieveVersionBytes(ctx, "k", 1)
 	if err != nil {
 		t.Fatalf("RetrieveCredentialVersion(legacy v1): %v", err)
@@ -830,9 +828,7 @@ func TestRetrieveCredentialVersion_Barrier_LegacyMissing(t *testing.T) {
 func TestRetrieveCredentialVersion_Barrier_LegacyNonV1Rejected(t *testing.T) {
 	svc := newBarrierService(t)
 	ctx := context.Background()
-	if err := svc.StoreCredential(ctx, "k", []byte("legacy")); err != nil {
-		t.Fatalf("StoreCredential: %v", err)
-	}
+	seedUntrackedBarrier(t, svc, "k", "legacy", nil)
 	_, err := svc.retrieveVersionBytes(ctx, "k", 7)
 	if !errors.Is(err, ErrVersionNotFound) {
 		t.Fatalf("err = %v, want ErrVersionNotFound", err)
@@ -909,9 +905,7 @@ func TestListCredentialVersions_Barrier_NotFound(t *testing.T) {
 func TestListCredentialVersions_Barrier_Legacy(t *testing.T) {
 	svc := newBarrierService(t)
 	ctx := context.Background()
-	if err := svc.StoreCredential(ctx, "k", []byte("legacy")); err != nil {
-		t.Fatalf("StoreCredential: %v", err)
-	}
+	seedUntrackedBarrier(t, svc, "k", "legacy", nil)
 	vs, err := svc.ListCredentialVersions(ctx, "k")
 	if err != nil {
 		t.Fatalf("ListCredentialVersions: %v", err)
@@ -1308,6 +1302,70 @@ func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) 
 					t.Fatalf("read of version %d = %q; want %q", v, got, want)
 				}
 			}
+		})
+	}
+}
+
+// seedUntrackedBarrier writes name's value as a store before version
+// tracking left it: the value alone, or with meta, a metadata record of
+// version 0, when meta is not nil. A store today writes a version 1
+// record, so a test of the pre-upgrade state seeds it here.
+func seedUntrackedBarrier(t *testing.T, svc *CredentialService, name, value string, meta *credentialMeta) {
+	t.Helper()
+	ctx := t.Context()
+	if err := svc.store.Put(ctx, credentialPrefix+name, []byte(value)); err != nil {
+		t.Fatalf("seed value: %v", err)
+	}
+	if meta != nil {
+		if meta.CurrentVersion != 0 {
+			t.Fatalf("seed meta at version %d; an untracked record is at 0", meta.CurrentVersion)
+		}
+		raw, err := json.Marshal(meta)
+		if err != nil {
+			t.Fatalf("encode seed meta: %v", err)
+		}
+		if err := svc.store.Put(ctx, metaKey(name), raw); err != nil {
+			t.Fatalf("seed meta: %v", err)
+		}
+		return
+	}
+	if _, err := svc.store.Get(ctx, metaKey(name)); !errors.Is(err, seal.ErrSecretNotFound) {
+		t.Fatalf("seeded %s has a metadata record (%v); want none", name, err)
+	}
+}
+
+// TestStoreCredential_OverAPreUpgradeValueRaisesToTwo proves a plain store
+// over a value written before version tracking, with no metadata record or
+// with one at version 0, makes it version 2 and keeps no copy of the
+// untracked version 1 (docs/SPEC.md, row credential-expected-version).
+func TestStoreCredential_OverAPreUpgradeValueRaisesToTwo(t *testing.T) {
+	seeds := []struct {
+		name string
+		meta *credentialMeta
+	}{
+		{"no record", nil},
+		{"record at version 0", &credentialMeta{Metadata: map[string]string{"owner": "ops"}}},
+	}
+	for _, seed := range seeds {
+		t.Run(seed.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc := newBarrierService(t)
+			seedUntrackedBarrier(t, svc, "k", "legacy", seed.meta)
+			requireStoredVersion(t, svc, "k", 0, "legacy", 1)
+			requireStoredVersion(t, svc, "k", 1, "legacy", 1)
+
+			if err := svc.StoreCredential(ctx, "k", []byte("new")); err != nil {
+				t.Fatalf("store over the untracked value: %v", err)
+			}
+			requireStoredVersion(t, svc, "k", 0, "new", 2)
+			requireStoredVersion(t, svc, "k", 2, "new", 2)
+			if _, err := svc.ReadCredential(ctx, "k", 1); !errors.Is(err, ErrVersionNotFound) {
+				t.Fatalf("read of the untracked version 1 = %v; want ErrVersionNotFound: the store keeps no copy", err)
+			}
+			if _, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", 1); !errors.Is(err, ErrVersionNotFound) {
+				t.Fatalf("version read of the untracked version 1 = %v; want ErrVersionNotFound", err)
+			}
+			requireVersionList(t, svc, "k", 2)
 		})
 	}
 }
