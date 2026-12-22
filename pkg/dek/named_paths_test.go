@@ -359,12 +359,16 @@ func TestMisshapenNamedStateIsACorruptRecord(t *testing.T) {
 // fast state machine backend's Scan does: the slice a scan hands out is the
 // one a later Get copies from, until a write replaces it. With scanLimit > 0
 // a scan also stops, without an error, after that many entries, as a capped
-// scan does.
+// scan does. With lendGets a Get lends the cached value too, as the legacy
+// fast state machine lookup does, and failCAS makes that many compare-and-
+// swaps report a lost race without writing.
 type lendingStore struct {
 	*kvstore.MemoryKVStore
 	mu        sync.Mutex
 	lent      map[string][]byte
 	scanLimit int
+	lendGets  bool
+	failCAS   int
 }
 
 func newLendingStore() *lendingStore {
@@ -401,7 +405,21 @@ func (l *lendingStore) Scan(ctx context.Context, prefix string, fn func(key stri
 func (l *lendingStore) Get(ctx context.Context, key string) ([]byte, error) {
 	l.mu.Lock()
 	v, ok := l.lent[key]
+	lendGets := l.lendGets
 	l.mu.Unlock()
+	if lendGets {
+		if ok {
+			return v, nil
+		}
+		v, err := l.MemoryKVStore.Get(ctx, key)
+		if err != nil || v == nil {
+			return v, err
+		}
+		l.mu.Lock()
+		l.lent[key] = v
+		l.mu.Unlock()
+		return v, nil
+	}
 	if ok {
 		return append([]byte(nil), v...), nil
 	}
@@ -425,6 +443,15 @@ func (l *lendingStore) PutIfAbsent(ctx context.Context, key string, value []byte
 }
 
 func (l *lendingStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	l.mu.Lock()
+	lose := l.failCAS > 0
+	if lose {
+		l.failCAS--
+	}
+	l.mu.Unlock()
+	if lose {
+		return false, nil
+	}
 	l.forget(key)
 	return l.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
 }
@@ -489,6 +516,44 @@ func TestListKeysLeavesAStoresLentValuesIntact(t *testing.T) {
 		if _, err := k.RotateKey(ctx, "acme", name); err != nil {
 			t.Fatalf("RotateKey(%s) after ListKeys: %v", name, err)
 		}
+	}
+}
+
+// TestFailedSwapLeavesAStoresLentRecordIntact rotates the default keyring
+// and a named key on a store whose Get lends its cached value, with the first
+// compare-and-swap of each losing a race: the retry must find the record the
+// store holds, not one wiped by the keyring, and the rotation succeeds
+// (finding 2, review of #2799).
+func TestFailedSwapLeavesAStoresLentRecordIntact(t *testing.T) {
+	ctx := context.Background()
+	store := newLendingStore()
+	k := newLendingNamedKeyring(t, store)
+	mustCreateKey(t, k, "acme", "orders")
+	defaultBefore, err := k.Rotate(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	store.mu.Lock()
+	store.lendGets = true
+	store.mu.Unlock()
+	want := map[string]uint64{"default keyring": defaultBefore.Current + 1, "named key": 2}
+	for label, rotate := range map[string]func() (*Status, error){
+		"default keyring": func() (*Status, error) { return k.Rotate(ctx, "acme") },
+		"named key":       func() (*Status, error) { return k.RotateKey(ctx, "acme", "orders") },
+	} {
+		store.mu.Lock()
+		store.failCAS = 1
+		store.mu.Unlock()
+		st, err := rotate()
+		if err != nil || st.Current != want[label] {
+			t.Fatalf("%s: rotate after a lost swap = %+v, %v; want version %d", label, st, err, want[label])
+		}
+	}
+	if st, err := k.KeyStatus(ctx, "acme", "orders"); err != nil || st.Current != 2 {
+		t.Fatalf("KeyStatus = %+v, %v; want version 2", st, err)
+	}
+	if st, err := k.Status(ctx, "acme"); err != nil || st.Current != want["default keyring"] {
+		t.Fatalf("Status = %+v, %v; want version %d", st, err, want["default keyring"])
 	}
 }
 
