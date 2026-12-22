@@ -195,6 +195,36 @@ func localServices(backend credentials.BackendDescriptor, n int, shared bool) cr
 	}
 }
 
+// seededRemote is a provider-envelope remote target whose deployment, as
+// each tenant's services open on it, already holds a record under each of
+// names: a backend that does not start empty.
+func seededRemote(names ...string) credtest.Target {
+	target := remoteTarget(remoteDescriptor)
+	open := target.Open
+	target.Open = func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
+		nodes := open(t, tenant, source)
+		for _, name := range names {
+			if err := nodes[0].StoreCredential(context.Background(), name, []byte("stale")); err != nil {
+				t.Fatalf("seed %q: %v", name, err)
+			}
+		}
+		return nodes
+	}
+	return target
+}
+
+// renamedName is the backend name renamedRemote declares, while its
+// services run on the provider-envelope remote and report its name.
+const renamedName = "credtest-remote-renamed"
+
+// renamedRemote is a provider-envelope remote target that declares a
+// backend name other than the one its services report.
+var renamedRemote = func() credtest.Target {
+	target := remoteTarget(remoteDescriptor)
+	target.Backend.Name = renamedName
+	return target
+}()
+
 // runSuite runs the suite on target in a test run of its own and returns
 // whether that run passed and what it printed.
 func runSuite(t *testing.T, target credtest.Target) (bool, string) {
@@ -373,6 +403,30 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 				"version 1 is still readable after the trim",
 				"version 2 IsCurrent = true, want it current only at 3",
 				"want 3 and 2, not 1",
+			},
+		},
+		{
+			// A deployment that already holds records under the suite's
+			// names: every store raises the version past the one the suite
+			// expects, and a refused create or move leaves a readable
+			// record behind.
+			name:   "deployment holds records the suite did not write",
+			target: seededRemote("credtest-versions", "credtest-nograce", "credtest-release-create", "credtest-release-move"),
+			want: []string{
+				`read "credtest-versions" version 0 reports version 2, want 1`,
+				"rotate reported 2 -> 3, want 1 -> 2",
+				"versions after a rotation with no grace: ",
+				"node 0 read of the refused create: <nil>, want ErrCredentialNotFound",
+				"node 0 read after the refused move: <nil>, want ErrCredentialNotFound",
+			},
+		},
+		{
+			name:   "release-on-evidence refusals name another backend than declared",
+			target: renamedRemote,
+			want: []string{
+				fmt.Sprintf("create refusal names backend %q custody %q, want %q %q", remoteName, credentials.CustodyProviderEnvelope, renamedName, credentials.CustodyProviderEnvelope),
+				fmt.Sprintf("add refusal names backend %q custody %q, want %q %q", remoteName, credentials.CustodyProviderEnvelope, renamedName, credentials.CustodyProviderEnvelope),
+				fmt.Sprintf("move refusal names backend %q custody %q, want %q %q", remoteName, credentials.CustodyProviderEnvelope, renamedName, credentials.CustodyProviderEnvelope),
 			},
 		},
 	}
