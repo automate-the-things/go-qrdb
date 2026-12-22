@@ -3,6 +3,7 @@ package credentials
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,4 +292,89 @@ func TestLifecycle_ConcurrentMetaWritesAllLand(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, info.DeletedAt.IsZero())
 	assert.Equal(t, map[string]string{"a": "1"}, info.Metadata)
+}
+
+
+// TestLifecycle_GateInactiveRefusesEveryMutation: until the cluster gate says
+// every member reads lifecycle metadata, soft delete, undelete, destroy and
+// set-metadata are refused with *LifecycleInactiveError and write nothing.
+func TestLifecycle_GateInactiveRefusesEveryMutation(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+	before, err := svc.getOptional(ctx, metaKey("db"))
+	require.NoError(t, err)
+	svc.SetSealedFormatGate(func() bool { return false })
+
+	for op, call := range map[string]func() error{
+		"soft delete": func() error { return svc.SoftDeleteCredential(ctx, "db") },
+		"undelete":    func() error { return svc.UndeleteCredential(ctx, "db") },
+		"destroy":     func() error { return svc.DestroyCredentialVersions(ctx, "db", 1) },
+		"metadata":    func() error { return svc.SetCredentialMetadata(ctx, "db", map[string]string{"k": "v"}) },
+	} {
+		err := call()
+		require.ErrorIs(t, err, ErrLifecycleInactive, op)
+		var inactive *LifecycleInactiveError
+		require.ErrorAs(t, err, &inactive, op)
+		assert.NotEmpty(t, inactive.Op, op)
+	}
+	after, err := svc.getOptional(ctx, metaKey("db"))
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a refused mutation writes nothing")
+	got, err := readVersion(svc, "db", 1)
+	require.NoError(t, err)
+	assert.Equal(t, "v1", got, "the version a refused destroy named is intact")
+	assert.Equal(t, "v3", retrieveString(t, svc, "db"))
+
+	svc.SetSealedFormatGate(func() bool { return true })
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
+}
+
+// TestDestroy_LeavesHistorySoRetentionKeepsOlderVersions: a destroyed version
+// leaves the history, so the retention trim of the next scheduled rotation
+// does not count it and keeps the older live version.
+func TestDestroy_LeavesHistorySoRetentionKeepsOlderVersions(t *testing.T) {
+	var calls atomic.Int32
+	svc := newRotationService(t, WithRotationValueSource(countingSource(&calls)))
+	ctx := t.Context()
+	storeRotationCredential(t, svc, "k")
+	grace := 100 * 365 * 24 * time.Hour
+	for _, v := range []string{"v2", "v3"} {
+		_, err := svc.RotateCredential(ctx, "k", RotateOptions{NewValue: []byte(v), GracePeriod: grace})
+		require.NoError(t, err)
+	}
+	require.NoError(t, svc.SetRotationPolicy(ctx, "k", RotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 3}))
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "k", 2))
+	meta, err := svc.loadBarrierMeta(ctx, "k")
+	require.NoError(t, err)
+	for _, h := range meta.History {
+		assert.NotEqual(t, uint64(2), h.Version, "the destroyed version left the history")
+	}
+	assert.Equal(t, []uint64{2}, meta.Destroyed)
+
+	n, err := svc.RotateDue(ctx, rotationEpoch.Add(time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	_, err = readVersion(svc, "k", 1)
+	require.NoError(t, err, "v1 survives: v4 current, v3 and v1 retained")
+	_, err = readVersion(svc, "k", 2)
+	require.ErrorIs(t, err, ErrVersionDestroyed)
+}
+
+// TestList_DestroyedCurrentWithLiveHistoryListed: a credential whose current
+// version was destroyed but which retains a live version is listed; an empty
+// record GCExpiredVersions leaves, and a credential with nothing live, are not.
+func TestList_DestroyedCurrentWithLiveHistoryListed(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "db", 3))
+	rotateTwiceWithGrace(t, svc, "gone")
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "gone"))
+	require.NoError(t, svc.store.Put(ctx, metaKey("gc-only"), []byte(`{"current_version":0}`)))
+	require.NoError(t, svc.StoreCredential(ctx, "live", []byte("x")))
+
+	names, err := svc.ListCredentials(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"db", "live"}, names)
 }
