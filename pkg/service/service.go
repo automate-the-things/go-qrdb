@@ -613,6 +613,30 @@ func (s *KVService) ListAll(ctx context.Context, prefix string) ([]string, error
 	return keys, nil
 }
 
+// SnapshotPairs returns every key under prefix with its value, internal
+// keys included (as ListAll lists them), from one read of the state
+// machine: one PrefixQuery is answered from one scan of its backend, so a
+// multi-key write is wholly in it or wholly out of it. It is the KV-only
+// tenant export's point-in-time read (KVSnapshotReader).
+func (s *KVService) SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
+	result, err := s.host.SyncRead(ctx, s.shardID, &statemachine.PrefixQuery{Prefix: []byte(prefix)})
+	if err != nil {
+		return nil, s.translateReadError(err)
+	}
+	if result == nil {
+		return nil, nil
+	}
+	data, ok := result.(map[string][]byte)
+	if !ok {
+		return nil, &ReadError{Err: &unexpectedResultTypeError{}}
+	}
+	out := make([]*KeyValue, 0, len(data))
+	for k, v := range data {
+		out = append(out, &KeyValue{Key: []byte(k), Value: v})
+	}
+	return out, nil
+}
+
 // Scan returns all key-value pairs matching the given prefix. Uses a
 // PrefixQuery for compatibility with the basic FastStateMachine. Internal
 // keys in the internal namespace are excluded from the results unless the
