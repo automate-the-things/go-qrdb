@@ -227,7 +227,7 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.transferred {
-		return nil
+		return c.checkTombstone(ctx)
 	}
 	if c.token == "" {
 		var raw [16]byte
@@ -260,23 +260,37 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 }
 
 // transferToTombstone is renew's answer to a record that is gone: when
-// the incarnation the claim was taken on has its undone tombstone, the
-// undo running under the claim deleted the record, and the tombstone
-// fences the id from here on, so the claim is transferred to it. Anything
-// else (no tombstone, another incarnation's, a deleted tenant's) is a lost
-// claim. c.mu is held.
+// the incarnation the claim was taken on has its undone tombstone, written
+// by the undo running under this pass's claim (the tombstone's
+// CleanupHolder is this pass's token, which it had committed on the record
+// at least once), the tombstone fences the id from here on, so the claim
+// is transferred to it. Anything else (no tombstone, another incarnation's,
+// another pass's undo, a deleted tenant's, or a pass that never held the
+// claim) is a lost claim. c.mu is held.
 func (c *provisioningClaim) transferToTombstone(ctx context.Context) error {
-	if c.tombstones == nil {
+	if c.tombstones == nil || c.token == "" || c.held.IsZero() {
 		return errProvisioningImportInFlight
 	}
+	if err := c.checkTombstone(ctx); err != nil {
+		return err
+	}
+	c.transferred = true
+	return nil
+}
+
+// checkTombstone requires the id's tombstone to be the undone tombstone of
+// the incarnation the claim was taken on, written under this pass's claim:
+// a transferred claim is re-checked against it on every renewal, so once
+// the tombstone is released (and the id possibly reused) the claim is
+// lost and the teardown's fence refuses. c.mu is held.
+func (c *provisioningClaim) checkTombstone(ctx context.Context) error {
 	ts, present, err := readTombstone(ctx, c.tombstones, c.id)
 	if err != nil {
 		return err
 	}
-	if !present || !ts.Undone() || !ts.CreatedAt.Equal(c.created) {
+	if !present || !ts.Undone() || !ts.CreatedAt.Equal(c.created) || ts.CleanupHolder != c.token {
 		return errProvisioningImportInFlight
 	}
-	c.transferred = true
 	return nil
 }
 
