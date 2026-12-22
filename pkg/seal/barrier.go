@@ -1892,7 +1892,6 @@ func onSealingUnlessBegun(b *StorageBarrier, fn func(context.Context) error) boo
 // one failed, since errors.Join's combined message does not preserve that
 // by itself for every renderer.
 func (b *StorageBarrier) notifySealing(ctx context.Context, observers []func(context.Context) error) error {
-
 	var joined error
 	for _, fn := range observers {
 		if err := fn(ctx); err != nil {
