@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof/initprooftest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
@@ -43,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // errSentinel is a generic error used in table tests to trigger error branches.
@@ -1209,6 +1211,26 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		{"nil quotas", tenant.ErrNilQuotas, http.StatusBadRequest},
 		{"barrier isolation unavailable", tenant.ErrBarrierIsolationUnavailable, http.StatusUnprocessableEntity},
 		{"barrier not enabled", tenant.ErrBarrierNotEnabled, http.StatusUnprocessableEntity},
+		{"no volume pool for a barrier", seal.ErrPoolNotConfigured, http.StatusUnprocessableEntity},
+		// The chain create returns: registerDedicatedBarrier wraps the
+		// registry's error in *tenant.BarrierError, which has its own
+		// Internal row, and bootstrap wraps that in turn.
+		{"no volume pool for a barrier, wrapped by create", &bootstrap.TenantRecordCreationError{Cause: &tenant.BarrierError{TenantID: "t", Op: "register", Err: seal.ErrPoolNotConfigured}}, http.StatusUnprocessableEntity},
+		// An isolation change to barrier whose selected pool will not resolve
+		// (a locked volume) answers that pool's error, as UpdateTenant wraps it.
+		{"barrier pool unavailable on update", fmt.Errorf("tenant: barrier pool for t: %w", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"}), http.StatusServiceUnavailable},
+		// A node configured with no storage.volume_pools refuses the change
+		// for a tenant the catalog already placed as for one it has not; one
+		// that skipped the tenant's pool at boot answers that pool's 503
+		// (the row above), as a retried create does.
+		{"no volume pool on update, tenant already placed", fmt.Errorf("tenant: barrier pool for t: %w", seal.ErrPoolNotConfigured), http.StatusUnprocessableEntity},
+		// The selected local pool has no catalog record: the node's
+		// configuration refusing, as the registry wraps it, not the 404 of an
+		// unknown pool name.
+		// No pool on the node resolves (every volume locked): the refusal
+		// keeps each pool's 503 cause, and is still the configuration's 422.
+		{"no volume pool resolves on update, cause kept", fmt.Errorf("tenant: barrier pool for t: %w", &seal.PoolsUnresolvedError{Pools: []string{"a"}, Err: fmt.Errorf("pool %q: %w", "a", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"})}), http.StatusUnprocessableEntity},
+		{"barrier pool not in the catalog on update", fmt.Errorf("tenant: barrier pool for t: %w", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%v)", seal.ErrPoolNotConfigured, "a", &volume.PoolNotFoundError{Pool: "a"})), http.StatusUnprocessableEntity},
 		{"already exists", tenant.ErrTenantAlreadyExists, http.StatusConflict},
 		{"not found", tenant.ErrTenantNotFound, http.StatusNotFound},
 		{"invalid id", &tenant.InvalidTenantIDError{TenantID: "x", Reason: "bad"}, http.StatusBadRequest},

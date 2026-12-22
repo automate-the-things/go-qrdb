@@ -58,6 +58,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -84,6 +85,7 @@ type Server struct {
 	invitationSvc     service.InvitationServicer
 	registrationSvc   service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	barrierSvc        service.BarrierServicer
 	encMigrator       service.EncryptionMigrator
 	pinBackend        pin.PINBackend
@@ -338,6 +340,12 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // service.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
+}
+
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithBarrierService configures the Unix socket server with a barrier service.
@@ -769,6 +777,9 @@ func (s *Server) Start() error {
 	}
 	if s.onboarding != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterTenantOnboarding(s.onboarding))
+	}
+	if s.placementPolicies != nil {
+		regOpts = append(regOpts, grpcpkg.WithRegisterPlacementPolicies(s.placementPolicies))
 	}
 	if s.barrierSvc != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterBarrierService(s.barrierSvc))

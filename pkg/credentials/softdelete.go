@@ -85,17 +85,11 @@ func (m *credentialMeta) refuseRead(version uint64) error {
 }
 
 // reviveForStore applies a StoreCredential to the record: the credential is
-// live again, and a value stored over a destroyed current version takes the
-// next number, so the destroyed one stays destroyed. It reports whether the
-// record changed.
-func (m *credentialMeta) reviveForStore() bool {
-	changed := !m.DeletedAt.IsZero()
+// live again. The store numbers its value itself (storeBarrierWith): a value
+// stored over a destroyed current version takes the next number once, so the
+// destroyed one stays destroyed.
+func (m *credentialMeta) reviveForStore() {
 	m.DeletedAt = time.Time{}
-	if m.CurrentVersion != 0 && m.destroyed(m.CurrentVersion) {
-		m.CurrentVersion++
-		changed = true
-	}
-	return changed
 }
 
 // refuseCurrentRead returns the error a plain read of name gets, nil when
