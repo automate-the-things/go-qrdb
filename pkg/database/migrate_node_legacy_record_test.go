@@ -126,3 +126,32 @@ func TestRecoverInterruptedMigration_LegacyUnlinkUndoneByCrashIsRemoved(t *testi
 	}
 	wantNoJournal(t, backend)
 }
+
+// A crash after the legacy copy reached its staging destination, but before
+// the record of the move was cleared, leaves a retry that finds the copy
+// where it belongs: a different directory since placed at <dir>.keyed does
+// not block it, and is left in place.
+func TestMoveLegacyStaging_CompletedMoveIgnoresNewSibling(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "pebble")
+	keyed := dir + keyedSuffix
+	j := legacyJournal(t, dir)
+	if err := claimStagingRoot(dir, testStagingID); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(stagingRoot(dir, testStagingID), stagingStoreName)
+	if err := os.Rename(keyed, store); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, keyed)
+	writeFile(t, filepath.Join(keyed, "operator-file"), "keep me")
+
+	if err := moveLegacyStaging(j, dir); err != nil {
+		t.Fatalf("moveLegacyStaging of a completed move = %v, want nil", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(store, "data")); err != nil || string(b) != "copy" {
+		t.Fatalf("staged copy = %q, %v; want it at its destination", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(keyed, "operator-file")); err != nil || string(b) != "keep me" {
+		t.Fatalf("new sibling = %q, %v; want it left in place", b, err)
+	}
+}
