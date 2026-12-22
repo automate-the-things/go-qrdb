@@ -97,8 +97,16 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// different nodes cannot both take the last slot (go-qrdb#1088).
 		MaxIndexes: gatedCommandCap(s.host, s.shardID, s.maxIndexes),
 		// A re-create with a different key scope rebuilds the index only
-		// once every replica can apply it the same way.
-		Rescope: indexRescope(s.host, s.shardID),
+		// once every replica can apply it the same way, and only in the
+		// key-order form: a create without KeyOrder backfills from
+		// committed storage, so a rescope sharing an Update with the delete
+		// of a record it covers indexes the deleted record, where a replica
+		// that applies the two in separate Updates does not. That form
+		// stays applied as before when replayed, but is never proposed to
+		// change a scope; until the shard supports the key-order create a
+		// scope-changing re-create keeps the existing index, as an older
+		// replica does.
+		Rescope: indexRescope(s.host, s.shardID) && keyOrder,
 		// The definition goes into the replicated index catalog only once
 		// every member of the group writes it (featuregate.IndexCatalog).
 		Catalog: s.catalogEnabled(),

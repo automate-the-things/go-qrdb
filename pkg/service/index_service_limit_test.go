@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
@@ -152,6 +153,45 @@ func TestIndexService_CreateIndex_RescopeFollowsTheFeatureGate(t *testing.T) {
 	}
 	if !slices.Contains(gated.asked, featuregate.IndexRescope) {
 		t.Fatalf("asked %v, want %s", gated.asked, featuregate.IndexRescope)
+	}
+}
+
+// featureSetIndexHost is an indexRegistryHost on a gated group where only
+// the features in active are enabled for the shard.
+type featureSetIndexHost struct {
+	*indexRegistryHost
+	active []feature.Feature
+}
+
+func (h *featureSetIndexHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return slices.Contains(h.active, f)
+}
+
+var _ FeatureGatedHost = (*featureSetIndexHost)(nil)
+
+// A scope-changing re-create is proposed with the rescope flag only in the
+// key-order form: an unflagged create backfills from committed storage, so a
+// rescope sharing an Update with the delete of a record it covers would index
+// the deleted record on one replica and not on another that applies the two
+// in separate Updates.
+func TestIndexService_CreateIndex_RescopeOnlyInTheKeyOrderForm(t *testing.T) {
+	for name, c := range map[string]struct {
+		active []feature.Feature
+		want   bool
+	}{
+		"rescope without key order":          {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexCatalog}, want: false},
+		"rescope and key order, no catalog":  {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder}, want: false},
+		"rescope, key order and the catalog": {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder, featuregate.IndexCatalog}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := &featureSetIndexHost{indexRegistryHost: newIndexRegistryHost(), active: c.active}
+			if err := NewIndexService(host, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{KeyPrefix: "member/"}); err != nil {
+				t.Fatalf("CreateIndex: %v", err)
+			}
+			if got := host.proposedRescopes(); !slices.Equal(got, []bool{c.want}) {
+				t.Fatalf("proposed Rescope = %v, want [%v]", got, c.want)
+			}
+		})
 	}
 }
 
