@@ -67,6 +67,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -628,6 +629,21 @@ type Node struct {
 	// becomes readable here, so its pass finds that tenant's records (see
 	// StartCatalogWatch); nil without a barrier registry.
 	tenantUnsealed tenantUnsealNotifier
+	// homeBackend and homeDataDir are the node's storage backend and data
+	// directory, with which AttachLocalTenantHomes opens each isolated
+	// tenant's standalone home; set by BuildServices.
+	homeBackend database.BackendType
+	homeDataDir string
+	// homeMaxIndexes is the node's secondary-index cap (index.max_indexes),
+	// which each standalone home's index service enforces as a Raft
+	// tenant's does; set by BuildServices.
+	homeMaxIndexes int
+	// homeStorage is the node's storage section, with which each standalone
+	// home opens; recorded through internal/homestorage before
+	// AttachLocalTenantHomes.
+	homeStorage qrdbconfig.StorageConfig
+	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
+	localHomes *LocalTenantHomes
 
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
@@ -752,6 +768,11 @@ type Node struct {
 	// (pkg/barrierinit) every tenant barrier init claims its owner's
 	// statement through. Nil exactly when Tenant is.
 	BarrierInit *BarrierInit
+
+	// PlacementPolicy is the tenants' signed placement policies
+	// (pkg/placementpolicy) every transport sets and reads them through, and
+	// tenant create checks a submitted one with. Nil exactly when Tenant is.
+	PlacementPolicy *placementpolicy.Service
 
 	// CertEnrollment is the certificate issue/enrol and trust-anchor service
 	// every transport delegates to; TenantOnboarding the tenant-create one.
@@ -1199,6 +1220,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 	n.dbManager = dbManager
+	n.homeBackend, n.homeDataDir = infra.Backend, infra.DataDir
+	n.homeMaxIndexes = infra.Index.MaxIndexes
 	// An isolated tenant's catalog records live in its home, which the
 	// system catalog does not list: the catalog pass asks every tenant with
 	// a barrier here for its records, and re-runs when one unseals.
@@ -2418,6 +2441,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit.selfInit = tenantSvcInst
 		barrierInit.tenants = tenantSvcInst
 		n.BarrierInit = barrierInit
+		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host))
 
 		// One-time, non-fatal compatibility migration: older builds persisted
 		// TenantInfo to the node-local seal store. Copy any such records that are
@@ -2548,6 +2572,9 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
 		onboardingDeps.BarrierAnchors = n.BarrierInit.Anchors
+	}
+	if n.PlacementPolicy != nil {
+		onboardingDeps.PlacementPolicies = n.PlacementPolicy
 	}
 	// The resolver routes isolated tenants to their home stores, so it is
 	// also what provisions one; its source is attached once the data plane
