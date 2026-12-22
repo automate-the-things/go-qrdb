@@ -286,15 +286,22 @@ func (m *Manager) prepareStoreRoot(dbDir, root string) error {
 		return err
 	}
 	rec, ok := records[root]
-	if !ok || !rec.Made || rec.Token == "" {
+	if !ok || !rec.Made {
 		return nil
 	}
+	// Every root the create made is checked, marked or not: a root with no
+	// token (a default store, whose backend reports no DataRootOwner) is
+	// still never made again once lost, and is refused when another
+	// directory stands at its path (round 6 finding 4).
 	exists, err := lstatDir(root)
 	if err != nil {
 		return err
 	}
 	if !exists {
 		return &StoreRootMissingError{Root: root}
+	}
+	if rec.Token == "" {
+		return requireOwnStoreRoot(root, rec)
 	}
 	token, err := markerToken(root)
 	if err != nil {
