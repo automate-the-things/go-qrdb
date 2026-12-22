@@ -240,9 +240,16 @@ func TestTransport_Watch_HeaderWaitBoundedByClientTimeout(t *testing.T) {
 	rt.client.Timeout = 100 * time.Millisecond
 	defer func() { _ = rt.Close() }()
 
+	// The context has no deadline, so only the client's Timeout bounds the
+	// watch; its cancel, deferred after srv.Close, runs first, so a watch
+	// the Timeout failed to bound releases the stalled handler and the
+	// server's teardown does not wait on it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	done := make(chan error, 1)
 	go func() {
-		_, err := rt.Watch(context.Background(), "mykey", transport.WatchOptions{})
+		_, err := rt.Watch(ctx, "mykey", transport.WatchOptions{})
 		done <- err
 	}()
 
@@ -297,9 +304,16 @@ func TestTransport_Watch_ErrorBodyBoundedByClientTimeout(t *testing.T) {
 	rt.client.Timeout = 100 * time.Millisecond
 	defer func() { _ = rt.Close() }()
 
+	// The context has no deadline, so only the client's Timeout bounds the
+	// watch; its cancel, deferred after srv.Close, runs first, so a watch
+	// the Timeout failed to bound releases the stalled handler and the
+	// server's teardown does not wait on it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	done := make(chan error, 1)
 	go func() {
-		_, err := rt.Watch(context.Background(), "mykey", transport.WatchOptions{})
+		_, err := rt.Watch(ctx, "mykey", transport.WatchOptions{})
 		done <- err
 	}()
 
