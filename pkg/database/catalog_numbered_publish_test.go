@@ -1,0 +1,145 @@
+package database
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+)
+
+// racedBatchStore runs before, once, ahead of the first guarded batch that
+// writes key: another node's create and drop landing between this create's
+// read of the counter and its write. It records the generation of every
+// record value an applied write to key carried.
+type racedBatchStore struct {
+	*kvstoretest.GuardedMemoryStore
+	key    string
+	before func()
+	raced  atomic.Bool
+
+	mu      sync.Mutex
+	written []uint64
+}
+
+func (s *racedBatchStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	for _, w := range writes {
+		if w.Key == s.key && s.raced.CompareAndSwap(false, true) {
+			s.before()
+		}
+	}
+	applied, err := s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	if err != nil || !applied {
+		return applied, err
+	}
+	for _, w := range writes {
+		if w.Key != s.key {
+			continue
+		}
+		var meta DatabaseMeta
+		if err := json.Unmarshal(w.Value, &meta); err != nil {
+			return true, err
+		}
+		s.mu.Lock()
+		s.written = append(s.written, meta.Generation)
+		s.mu.Unlock()
+	}
+	return true, nil
+}
+
+func (s *racedBatchStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if key == s.key {
+		return false, errors.New("record published outside the numbered batch")
+	}
+	return s.GuardedMemoryStore.PutIfAbsent(ctx, key, value)
+}
+
+// TestKVCatalog_GuardedBatchPublishesNumberAndRecordTogether pins D3 on a
+// store with a multi-key guarded batch: a create whose number was read
+// before another node created and dropped the name never writes its record
+// with that stale number, not even for a moment, and ends above the
+// dropped generation.
+func TestKVCatalog_GuardedBatchPublishesNumberAndRecordTogether(t *testing.T) {
+	ctx := context.Background()
+	store := &racedBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), key: CatalogKey("acme", "orders")}
+	cat, err := NewKVCatalog(store, nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	other, err := NewKVCatalog(store, nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog (other node): %v", err)
+	}
+	var dropped uint64
+	store.before = func() {
+		dropped = createGeneration(t, other, "acme", "orders", "i2")
+		dropGeneration(t, other, "acme", "orders", "i2")
+	}
+	if err := cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got, err := cat.Get(ctx, "acme", "orders")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Incarnation != "i1" || got.Generation <= dropped {
+		t.Fatalf("record = %s generation %d, want i1 above the dropped generation %d", got.Incarnation, got.Generation, dropped)
+	}
+	var high uint64
+	for _, g := range store.written {
+		if g <= high {
+			t.Fatalf("record writes carried generations %v: %d after %d", store.written, g, high)
+		}
+		high = g
+	}
+}
+
+// TestKVCatalog_GuardedBatchCreateOfAnExistingNameIsRefused checks the
+// numbered batch refuses a name already recorded and leaves its record and
+// counter as they were.
+func TestKVCatalog_GuardedBatchCreateOfAnExistingNameIsRefused(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	cat, err := NewKVCatalog(store, nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	if g := createGeneration(t, cat, "acme", "orders", "i1"); g != 1 {
+		t.Fatalf("first create: generation = %d, want 1", g)
+	}
+	err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i2"})
+	var exists *AlreadyExistsError
+	if !errors.As(err, &exists) {
+		t.Fatalf("second Create = %v, want *AlreadyExistsError", err)
+	}
+	got, err := cat.Get(ctx, "acme", "orders")
+	if err != nil || got.Incarnation != "i1" || got.Generation != 1 {
+		t.Fatalf("record after refused create = %+v, %v; want i1 generation 1", got, err)
+	}
+}
+
+// TestKVCatalog_GuardedBatchRefusesACorruptCounter checks a counter of the
+// wrong size fails the create instead of restarting the numbering.
+func TestKVCatalog_GuardedBatchRefusesACorruptCounter(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	cat, err := NewKVCatalog(store, nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	if err := store.Put(ctx, catalogGenerationKey("acme", "orders"), []byte{1, 2, 3}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
+	var corrupt *CatalogGenerationCorruptError
+	if !errors.As(err, &corrupt) {
+		t.Fatalf("Create = %v, want *CatalogGenerationCorruptError", err)
+	}
+	if _, err := cat.Get(ctx, "acme", "orders"); !errors.As(err, new(*NotFoundError)) {
+		t.Fatalf("Get after refused create = %v, want *NotFoundError", err)
+	}
+}

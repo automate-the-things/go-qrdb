@@ -548,6 +548,22 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err != nil {
 		return nil, err
 	}
+	// An explicit data directory that already exists is adopted, not owned:
+	// the store opens in a directory of its own the create makes inside it,
+	// and that directory is what the catalog records and Drop removes
+	// (resolveAdoptedRoot, removeStoreRoot). It is resolved before every
+	// root check, so two databases adopting one directory are checked by
+	// their own store directories inside it, never by the shared parent.
+	// The adopted directory, and every entry put in it before or after,
+	// stays.
+	adopted := ""
+	if cfg.DataDir != "" && !cfg.DataDirDefault {
+		storeRoot, parent, err := resolveAdoptedRoot(cfg.Name, cfg.DataDir)
+		if err != nil {
+			return nil, &OpenError{Name: cfg.Name, Err: err}
+		}
+		cfg.DataDir, adopted = storeRoot, parent
+	}
 	// Held before any root check and through the rollback: a create whose
 	// root overlaps an in-flight create of another name cannot pass its
 	// checks before that create commits, nor lose its directories to that
@@ -561,6 +577,18 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		// A namespace a dropped database still holds may be the one this
 		// create names: give back every one whose release is due first.
 		m.retryNamespaceReleases(ctx)
+	}
+	// An adopted directory is checked first, as a root is: a store root made
+	// inside it is refused wherever the directory itself would be (the
+	// manager's root, a tenant's home, another database's root), only
+	// another database adopting the same directory is its sibling.
+	if adopted != "" {
+		if err := m.validateRoot(cfg.TenantID, cfg.Name, adopted, adopted); err != nil {
+			return nil, err
+		}
+		if err := m.recordRootConflictBeside(ctx, keyFor(cfg.TenantID, cfg.Name), cfg.Name, adopted, adopted); err != nil {
+			return nil, err
+		}
 	}
 	if err := m.validateDataDir(cfg.TenantID, cfg.Name, cfg.DataDir); err != nil {
 		return nil, err
@@ -692,20 +720,10 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := undo.mkdirAll(dbDir); err != nil {
 		return nil, &OpenError{Name: cfg.Name, Err: err}
 	}
-	// An explicit data directory that already exists is adopted, not owned:
-	// the store opens in a directory of its own the create makes inside it,
-	// and that directory is what the catalog records and Drop removes
-	// (adoptRoot, removeStoreRoot). The adopted directory, and every entry
-	// put in it before or after, stays.
-	if cfg.DataDir != "" && !cfg.DataDirDefault {
-		storeRoot, adopted, err := resolveAdoptedRoot(cfg.Name, dataDir)
-		if err == nil {
-			err = m.recordAdoptedRoot(dbDir, storeRoot, adopted)
-		}
-		if err != nil {
-			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
-		}
-		cfg.DataDir, dataDir = storeRoot, storeRoot
+	// The adoption resolved above is recorded once the create has passed
+	// its checks.
+	if err := m.recordAdoptedRoot(dbDir, dataDir, adopted); err != nil {
+		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 	}
 
 	// Default mode for backward compat.
@@ -768,10 +786,10 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// numbered this create (invariant D3, docs/plans/923.md): a root never
 	// exists that no generation accounts for, so a name created again after
 	// a drop never opens a directory an earlier generation left.
-	if err := m.recordMadeRoot(dbDir, dataDir); err != nil {
-		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
-	}
-	if err := undo.mkdirAll(dataDir); err != nil {
+	// Only the create's own Mkdir is evidence the root is the create's: its
+	// record, with the directory's identity, is written after it
+	// (makeStoreRoot).
+	if err := m.makeStoreRoot(undo, dbDir, dataDir); err != nil {
 		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 	}
 
@@ -1074,8 +1092,15 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// store the drop had started removing, which no longer opens: it opens
 	// as a remnant (dropRemnant) that serves nothing, so the drop can be
 	// retried to completion (invariant D2, docs/plans/923.md).
-	rootBefore := probeStoreRoot(dataDir)
-	backend, err := m.factory.Create(cfg, dataDir)
+	// The root the create marked is checked first, by its marker or its
+	// identity (invariant D4): a directory someone else put at its path is
+	// neither opened nor marked, and a lost root is made again only for a
+	// drop's retry (prepareStoreRoot).
+	var backend Backend
+	err := m.prepareStoreRoot(dbDir, dataDir, meta.Dropping)
+	if err == nil {
+		backend, err = m.factory.Create(cfg, dataDir)
+	}
 	remnant := false
 	if err != nil {
 		if !meta.Dropping {
@@ -1095,18 +1120,6 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	if err := m.backendRootConflict(key, name, backend); err != nil {
 		return nil, errors.Join(err, backend.Close())
 	}
-	// A store root this open made again, or found empty and still the
-	// directory the create marked -- a drop cut off after removing its
-	// entries -- is the database's own: everything in it is what this open
-	// wrote, so it gets its recorded token back, so the retried drop removes
-	// it (removeStoreRoot). An empty directory someone else put at the path
-	// is not marked (restoreStoreMarker).
-	if owner, ok := backend.(DataRootOwner); ok && filepath.Clean(owner.DataRoot()) == filepath.Clean(dataDir) {
-		if err := restoreStoreMarker(dbDir, dataDir, rootBefore); err != nil {
-			return nil, errors.Join(err, backend.Close())
-		}
-	}
-
 	// Register the per-database barrier when enabled and wrap the
 	// data-plane backend so it decrypts (once unsealed) rather than serving
 	// ciphertext to callers. The barrier starts sealed -- Get/Put/etc. fail
@@ -2825,7 +2838,7 @@ func resolveDataDir(dataDir string) (string, error) {
 // its materialized binding root (DataRootOwner) or its data directory. A
 // binding root is where Drop removes a database's store, so two databases
 // whose roots nest would let one's drop delete the other's data.
-func (m *Manager) ownedRootConflict(self dbKey, name, dataDir, resolved string) error {
+func (m *Manager) ownedRootConflict(self dbKey, name, dataDir, resolved, adopted string) error {
 	var conflict error
 	m.databases.Range(func(key, value any) bool {
 		other, _ := key.(dbKey)
@@ -2845,7 +2858,7 @@ func (m *Manager) ownedRootConflict(self dbKey, name, dataDir, resolved string) 
 				continue
 			}
 			otherRoot, err := resolveDataDir(r)
-			if err != nil {
+			if err != nil || adoptedSibling(adopted, otherRoot) {
 				continue
 			}
 			if pathContains(resolved, otherRoot) || pathContains(otherRoot, resolved) {
@@ -2875,7 +2888,7 @@ func (m *Manager) backendRootConflict(self dbKey, name string, backend Backend) 
 	if err != nil {
 		return &InvalidDataDirError{Name: name, DataDir: root, Err: err}
 	}
-	return m.ownedRootConflict(self, name, root, resolved)
+	return m.ownedRootConflict(self, name, root, resolved, "")
 }
 
 // RecordRootResolver is implemented by a BackendFactory whose backends own a
@@ -2915,10 +2928,7 @@ func (m *Manager) recordBindingDirs(undo *createUndo, cfg DatabaseConfig) error 
 	if b == nil || b.DataRoot == "" {
 		return nil
 	}
-	if err := m.recordMadeRoot(m.dbDir(undo.tenantID, undo.name), b.DataRoot); err != nil {
-		return &OpenError{Name: cfg.Name, Err: err}
-	}
-	if err := undo.mkdirAll(b.DataRoot); err != nil {
+	if err := m.makeStoreRoot(undo, m.dbDir(undo.tenantID, undo.name), b.DataRoot); err != nil {
 		return &OpenError{Name: cfg.Name, Err: err}
 	}
 	if wr, ok := m.factory.(BindingWALDirResolver); ok {
@@ -3152,12 +3162,22 @@ func configFromMeta(meta DatabaseMeta) DatabaseConfig {
 // that cannot be resolved, or a catalog that cannot be listed, fails closed
 // with *RecordRootUnresolvedError. An empty root owns nothing and passes.
 func (m *Manager) recordRootConflict(ctx context.Context, self dbKey, name, root string) error {
+	return m.recordRootConflictBeside(ctx, self, name, root, "")
+}
+
+// recordRootConflictBeside is recordRootConflict; a non-empty adopted is the
+// resolved directory root is when it is the create's adopted directory, and
+// a record whose root was adopted in it too is its sibling (validateRoot).
+func (m *Manager) recordRootConflictBeside(ctx context.Context, self dbKey, name, root, adopted string) error {
 	if strings.TrimSpace(root) == "" {
 		return nil
 	}
 	resolved, err := resolveDataDir(root)
 	if err != nil {
 		return &InvalidDataDirError{Name: name, DataDir: root, Err: err}
+	}
+	if adopted != "" {
+		adopted = resolved
 	}
 	cat, err := m.catalog("check store roots")
 	if err != nil {
@@ -3198,6 +3218,9 @@ func (m *Manager) recordRootConflict(ctx context.Context, self dbKey, name, root
 			otherRoot, rerr := resolveDataDir(r)
 			if rerr != nil {
 				return &RecordRootUnresolvedError{Name: name, TenantID: meta.TenantID, With: meta.Name, Err: rerr}
+			}
+			if adoptedSibling(adopted, otherRoot) {
+				continue
 			}
 			if pathContains(resolved, otherRoot) || pathContains(otherRoot, resolved) {
 				return &DataDirConflictError{Name: name, DataDir: root, With: meta.Name}
@@ -3398,6 +3421,16 @@ func (m *Manager) ownedByAnother(ctx context.Context, self dbKey, dir string) bo
 // collide with -- or reach into -- storage the manager or another database
 // already owns.
 func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
+	return m.validateRoot(tenantID, name, dataDir, "")
+}
+
+// validateRoot is validateDataDir. A non-empty adopted names the resolved
+// directory dataDir is when it is the adopted directory of the create's store
+// root (resolveAdoptedRoot): another database's store root adopted in that
+// same directory is a sibling, not a conflict, since each drop removes only
+// its own root inside it (invariant D1, docs/plans/923.md). Every other
+// check holds for the adopted directory as for a root.
+func (m *Manager) validateRoot(tenantID, name, dataDir, adopted string) error {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil
 	}
@@ -3412,7 +3445,10 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 
 	// Never equal to, inside or above another registered database's store
 	// root, its materialized binding root included (the root Drop removes).
-	if err := m.ownedRootConflict(keyFor(tenantID, name), name, dataDir, resolved); err != nil {
+	if adopted != "" {
+		adopted = resolved
+	}
+	if err := m.ownedRootConflict(keyFor(tenantID, name), name, dataDir, resolved, adopted); err != nil {
 		return err
 	}
 
@@ -3455,7 +3491,7 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 				return false
 			}
 		}
-		if otherDataDir, derr := resolveDataDir(db.DataDir()); derr == nil {
+		if otherDataDir, derr := resolveDataDir(db.DataDir()); derr == nil && !adoptedSibling(adopted, otherDataDir) {
 			if pathContains(resolved, otherDataDir) || pathContains(otherDataDir, resolved) {
 				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
 				return false

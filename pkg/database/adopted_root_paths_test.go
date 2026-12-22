@@ -148,18 +148,59 @@ func TestNoteStoreRoot_Refusals(t *testing.T) {
 	})
 }
 
-// recordMadeRoot records nothing for no root or a root that already exists.
-func TestRecordMadeRoot_RecordsOnlyAnAbsentRoot(t *testing.T) {
+// makeStoreRoot records nothing for no root or a root that already exists
+// (finding P0 of go-qrdb#923 round 4: only the create's own Mkdir is
+// evidence), and a root it made carries Made with the directory's identity.
+func TestMakeStoreRoot_RecordsOnlyARootItsMkdirMade(t *testing.T) {
 	m := &Manager{dataDir: t.TempDir()}
-	for name, root := range map[string]string{"no root": "", "existing root": t.TempDir()} {
+	existing := t.TempDir()
+	writeForeign(t, existing, "operator.txt")
+	for name, root := range map[string]string{"no root": "", "existing root": existing} {
 		t.Run(name, func(t *testing.T) {
 			dbDir := t.TempDir()
-			if err := m.recordMadeRoot(dbDir, root); err != nil {
+			undo := &createUndo{m: m}
+			if err := m.makeStoreRoot(undo, dbDir, root); err != nil {
 				t.Fatal(err)
 			}
 			requireNoEntry(t, filepath.Join(dbDir, adoptedRootsFile))
+			if len(undo.dirs) != 0 {
+				t.Fatalf("undo dirs = %v, want none", undo.dirs)
+			}
 		})
 	}
+	t.Run("made root", func(t *testing.T) {
+		dbDir := t.TempDir()
+		root := filepath.Join(t.TempDir(), "store")
+		undo := &createUndo{m: m}
+		if err := m.makeStoreRoot(undo, dbDir, root); err != nil {
+			t.Fatal(err)
+		}
+		dev, ino, known, err := dirIdentity(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !known {
+			t.Skip("the platform reports no directory identity")
+		}
+		records, err := readAdoptedRoots(dbDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := records[root]; !got.Made || got.Dev != dev || got.Ino != ino || got.Token != "" {
+			t.Fatalf("record = %+v, want Made with identity %d/%d and no token", got, dev, ino)
+		}
+	})
+	t.Run("mkdir fails", func(t *testing.T) {
+		dbDir := t.TempDir()
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.makeStoreRoot(&createUndo{m: m}, dbDir, filepath.Join(file, "store")); err == nil {
+			t.Fatal("makeStoreRoot under a file = nil, want the mkdir failure")
+		}
+		requireNoEntry(t, filepath.Join(dbDir, adoptedRootsFile))
+	})
 }
 
 // Unreadable records fail a relocation's and an update's rewrite of them,
@@ -169,7 +210,7 @@ func TestStoreRootRecords_UnreadableFailsTheRewrite(t *testing.T) {
 	for name, rewrite := range map[string]func(dbDir string) error{
 		"relocate": func(dbDir string) error { return m.relocateStoreRoots(dbDir, "/from", "/to", false) },
 		"update": func(dbDir string) error {
-			return updateStoreRoot(dbDir, "/root", func(r *storeRootRecord) { r.Removing = true })
+			return m.writeStoreRoot(dbDir, "/root", func(r *storeRootRecord) { r.Token = "tok" })
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -183,63 +224,58 @@ func TestStoreRootRecords_UnreadableFailsTheRewrite(t *testing.T) {
 	}
 }
 
-// restoreStoreMarker writes a marker back only into a root that is still
-// the database's own: a root that held entries, a root with no marked
-// record, an absent root and an empty directory that is not the one the
-// create marked are all left unmarked, and unreadable records fail it.
-func TestRestoreStoreMarker_LeavesOthersUnmarked(t *testing.T) {
-	marked := func(t *testing.T, root string, rec storeRootRecord) string {
+// prepareStoreRoot checks only a root the create made and marked: an
+// unrecorded root, a record without Made or without a token pass
+// untouched, unreadable records fail it, and a root that is not a
+// directory is refused.
+func TestPrepareStoreRoot_ChecksOnlyAMarkedMadeRoot(t *testing.T) {
+	m := &Manager{dataDir: t.TempDir()}
+	recorded := func(t *testing.T, root string, rec storeRootRecord) string {
 		t.Helper()
 		dbDir := t.TempDir()
-		if err := updateStoreRoot(dbDir, root, func(r *storeRootRecord) { *r = rec }); err != nil {
+		if err := m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) { *r = rec }); err != nil {
 			t.Fatal(err)
 		}
 		return dbDir
 	}
-
-	t.Run("root that held entries", func(t *testing.T) {
-		root := t.TempDir()
-		dbDir := marked(t, root, storeRootRecord{Token: "tok"})
-		if err := restoreStoreMarker(dbDir, root, storeRootOther); err != nil {
+	t.Run("no root", func(t *testing.T) {
+		if err := m.prepareStoreRoot(corruptRootsDir(t), " ", false); err != nil {
 			t.Fatal(err)
 		}
-		requireNoEntry(t, filepath.Join(root, storeRootMarker))
 	})
 	t.Run("unreadable records", func(t *testing.T) {
 		dbDir := corruptRootsDir(t)
 		root := t.TempDir()
-		requireRootsReadError(t, restoreStoreMarker(dbDir, root, storeRootEmpty), dbDir)
+		requireRootsReadError(t, m.prepareStoreRoot(dbDir, root, false), dbDir)
 		requireNoEntry(t, filepath.Join(root, storeRootMarker))
 	})
-	t.Run("unrecorded root", func(t *testing.T) {
-		root := t.TempDir()
-		if err := restoreStoreMarker(t.TempDir(), root, storeRootEmpty); err != nil {
+	for name, rec := range map[string]*storeRootRecord{
+		"unrecorded root":  nil,
+		"record not made":  {Token: "tok"},
+		"made, not marked": {Made: true, Dev: 1, Ino: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "gone")
+			dbDir := t.TempDir()
+			if rec != nil {
+				dbDir = recorded(t, root, *rec)
+			}
+			if err := m.prepareStoreRoot(dbDir, root, true); err != nil {
+				t.Fatal(err)
+			}
+			requireNoEntry(t, root)
+		})
+	}
+	t.Run("not a directory", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(root, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		requireNoEntry(t, filepath.Join(root, storeRootMarker))
-	})
-	t.Run("absent root", func(t *testing.T) {
-		root := filepath.Join(t.TempDir(), "gone")
-		dbDir := marked(t, root, storeRootRecord{Token: "tok"})
-		if err := restoreStoreMarker(dbDir, root, storeRootAbsent); err != nil {
-			t.Fatal(err)
+		dbDir := recorded(t, root, storeRootRecord{Made: true, Token: "tok", Dev: 1, Ino: 1})
+		var swapped *StoreRootSwappedError
+		if err := m.prepareStoreRoot(dbDir, root, true); !errors.As(err, &swapped) || swapped.Replaced {
+			t.Fatalf("err = %v, want *StoreRootSwappedError (not a directory)", err)
 		}
-		requireNoEntry(t, root)
-	})
-	t.Run("empty directory put there since", func(t *testing.T) {
-		root := t.TempDir()
-		dev, ino, known, err := dirIdentity(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !known {
-			t.Skip("the platform reports no directory identity")
-		}
-		dbDir := marked(t, root, storeRootRecord{Token: "tok", Dev: dev, Ino: ino + 1})
-		if err := restoreStoreMarker(dbDir, root, storeRootEmpty); err != nil {
-			t.Fatal(err)
-		}
-		requireNoEntry(t, filepath.Join(root, storeRootMarker))
 	})
 }
 
