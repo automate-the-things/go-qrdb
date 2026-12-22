@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
@@ -75,5 +76,39 @@ func TestPebbleStateMachine_RecoverBuildsTakesAdmission(t *testing.T) {
 	var oe *OpenError
 	if !errors.As(err, &oe) {
 		t.Fatalf("Open = %v; want an *OpenError", err)
+	}
+}
+
+// TestPebbleStateMachine_ClosedWithAbandonedBuildRefusesReads closes a
+// store that still records an abandoned build (kept for the recovery on
+// reopen): a lookup, a hash and a snapshot each return a *NotOpenError
+// promptly rather than retrying the settle for ever.
+func TestPebbleStateMachine_ClosedWithAbandonedBuildRefusesReads(t *testing.T) {
+	s, _ := openIndexedSealable(t)
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	s.mu.Lock()
+	s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: "build_a"})
+	s.mu.Unlock()
+	reads := map[string]func() error{
+		"BytesLookup":     func() error { _, err := s.BytesLookup([]byte("member/1")); return err },
+		"GetHash":         func() error { _, err := s.GetHash(); return err },
+		"PrepareSnapshot": func() error { _, err := s.PrepareSnapshot(); return err },
+	}
+	for name, read := range reads {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() { done <- read() }()
+			select {
+			case err := <-done:
+				var noe *NotOpenError
+				if !errors.As(err, &noe) {
+					t.Fatalf("%s on a closed store = %v; want a *NotOpenError", name, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s on a closed store with an abandoned build recorded did not return", name)
+			}
+		})
 	}
 }
