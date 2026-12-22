@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -45,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -2953,6 +2955,65 @@ func sessionAdmin() *OnboardTenantRequest {
 // than every transport's message cap through an export transfer and an
 // import transfer, no piece larger than TenantTransferChunkBytes, and the
 // imported tenant holds every pair.
+// TestTenantTransferSession_ForwardedExportReadsThroughAnotherNode
+// begins a multi-chunk export on node raft-b, as a forwarded
+// BeginTenantExport does, and reads every chunk through node raft-a, the
+// endpoint the client began on. raft-a refuses each read with the
+// refusal of a database held on one node, naming raft-b, which a
+// transport's replica forwarding acts on (route below stands in for it),
+// so the bundle arrives whole; raft-b serves an ID bound to itself, and
+// an unknown ID bound to raft-a is not found there.
+func TestTenantTransferSession_ForwardedExportReadsThroughAnotherNode(t *testing.T) {
+	ctx := context.Background()
+	x := newSessionTransfer(t)
+	owner := x.exporter
+	owner.transfer.src.(*TenantTransferStore).dbs.(*database.Manager).SetLocalNode("raft-b")
+	ingressMgr := newTransferManager(t)
+	ingressMgr.SetLocalNode("raft-a")
+	ingress := newTenantExportService(t)
+	ingressStore := NewTenantTransferStore(ingressMgr, newFakeTransferTenants())
+	SetTenantTransferStore(ingress, ingressStore, ingressStore)
+	nodes := map[string]*BackupService{"raft-a": ingress, "raft-b": owner}
+
+	exp, err := owner.BeginTenantExport(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: x.keyRef})
+	if err != nil {
+		t.Fatalf("BeginTenantExport: %v", err)
+	}
+	if exp.TransferID == "" || exp.Size <= 2*TenantTransferChunkBytes {
+		t.Fatalf("export of %d bytes, transfer %q: want a transfer of more than two chunks", exp.Size, exp.TransferID)
+	}
+	forwards := 0
+	var out []byte
+	for {
+		chunk, err := ingress.ReadTenantExport(ctx, exp.TransferID, uint64(len(out)))
+		var refusal *placement.NotAReplicaError
+		if errors.As(err, &refusal) {
+			if !refusal.LocalBinding() || len(refusal.Replicas) != 1 || refusal.Replicas[0].RaftAddr != "raft-b" {
+				t.Fatalf("refusal = %+v, want a local binding naming raft-b", refusal)
+			}
+			forwards++
+			chunk, err = nodes[refusal.Replicas[0].RaftAddr].ReadTenantExport(ctx, exp.TransferID, uint64(len(out)))
+		}
+		if err != nil {
+			t.Fatalf("ReadTenantExport through raft-a at %d: %v", len(out), err)
+		}
+		out = append(out, chunk.Data...)
+		if chunk.EOF {
+			break
+		}
+	}
+	if uint64(len(out)) != exp.Size || forwards < 3 {
+		t.Fatalf("read %d of %d bytes in %d forwarded reads, want all of them in at least 3", len(out), exp.Size, forwards)
+	}
+	if _, err := DecodeTenantBundle(out); err != nil {
+		t.Fatalf("the bundle read through raft-a does not decode: %v", err)
+	}
+	var notFound *TenantTransferNotFoundError
+	if err := ingress.AbortTenantImport(ctx, "00."+base64.RawURLEncoding.EncodeToString([]byte("raft-a"))); !errors.As(err, &notFound) {
+		t.Fatalf("abort of an unknown transfer bound to raft-a = %v, want TenantTransferNotFoundError", err)
+	}
+}
+
 func TestTenantTransferSession_RoundTripOverWireCap(t *testing.T) {
 	ctx := context.Background()
 	x := newSessionTransfer(t)
