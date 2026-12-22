@@ -543,6 +543,11 @@ type createUndo struct {
 	// undo removes that record and no other.
 	incarnation string
 
+	// generation is the number the catalog gave this Create
+	// (DatabaseMeta.Generation), or 0 while it is not known: each store
+	// root the Create makes is recorded under it (makeStoreRoot).
+	generation uint64
+
 	// unrecorded is a namespace claim release this Create could neither
 	// make nor record (unrecordedRelease): run keeps the catalog record.
 	unrecorded error

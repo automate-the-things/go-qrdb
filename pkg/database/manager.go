@@ -775,6 +775,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// memory only: the record holds the number and every open reads it.
 	if recorded, gerr := cat.Get(ctx, meta.TenantID, meta.Name); gerr == nil && recorded.Incarnation == meta.Incarnation {
 		meta.Generation = recorded.Generation
+		undo.generation = recorded.Generation
 	} else if gerr != nil {
 		m.logger.Debug("database generation not read back",
 			slog.String("tenant", meta.TenantID),
@@ -789,6 +790,12 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// Only the create's own Mkdir is evidence the root is the create's: its
 	// record, with the directory's identity, is written after it
 	// (makeStoreRoot).
+	// The roots an earlier create of the name recorded, its drop cut off
+	// after the catalog record went, are forgotten first
+	// (forgetEarlierRoots).
+	if err := m.forgetEarlierRoots(dbDir, undo.generation); err != nil {
+		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
+	}
 	if err := m.makeStoreRoot(undo, dbDir, dataDir); err != nil {
 		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 	}
@@ -1081,6 +1088,15 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	}
 	if err := m.validateObjstoreRoots(key.tenant, name, meta.Objstore); err != nil {
 		return nil, err
+	}
+	// The store roots an earlier create of the name recorded are not this
+	// database's: a drop that stopped after deleting the catalog record
+	// left them, and a later create of the name, on this member or
+	// another, owes nothing to them (forgetEarlierRoots). A record a drop
+	// fenced still opens when they cannot be read: its drop's retry
+	// refuses the roots file itself, as before.
+	if err := m.forgetEarlierRoots(dbDir, meta.Generation); err != nil && !meta.Dropping {
+		return nil, &OpenError{Name: name, Err: err}
 	}
 	// A sealed node refuses a store outside the seal barrier when it reopens
 	// a record as when it creates one (create): a record written before the
