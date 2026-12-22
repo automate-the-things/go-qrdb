@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -2688,6 +2689,14 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	if index.CreateExceedsCap(exists, len(s.indexes), opts.MaxIndexes) {
 		return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitIndexes, opts.MaxIndexes)}, nil, nil
 	}
+	// A new index whose entries would share a key range with one the shard
+	// holds is refused before anything is written, for a command carrying
+	// protocol.IndexCreateOptions.NameRanges (go-qrdb#2753).
+	if !exists && opts.NameRanges {
+		if other, collides := index.NameRangeCollision(name, s.indexes); collides {
+			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeConflictMessage(name, other))}, nil, nil
+		}
+	}
 	if exists {
 		// A create naming an index ANOTHER owner holds is refused rather than
 		// adopted (go-qrdb#426), as an application error so consensus advances.
@@ -2764,9 +2773,14 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 				return engine.RescopeConflictResult(name), nil, nil
 			}
 		}
+		if res, refused, err := s.revisedUniqueDuplicates(batch, name, fieldName, scope, valueType, opts, revised); err != nil || refused {
+			return res, nil, err
+		}
 		if err := existing.Close(); err != nil {
 			return sm.Result{}, nil, err
 		}
+	} else if res, refused, err := s.revisedUniqueDuplicates(batch, name, fieldName, scope, valueType, opts, revised); err != nil || refused {
+		return res, nil, err
 	}
 
 	// Sparse is carried on the config for fidelity with the command; no Index
@@ -3333,6 +3347,30 @@ func (s *PebbleStateMachine) rescopeHasDuplicates(src pebble.Reader, fieldName s
 		}
 	}
 	return false, iter.Error()
+}
+
+// revisedUniqueDuplicates refuses a unique value-ordered text create of the
+// revised form that carries protocol.IndexCreateOptions.KeyOrderUnique when
+// the records in its scope, read through the apply batch its strict backfill
+// reads, hold a value twice, as both engines do (go-qrdb#2752). The refusal
+// is an application conflict answered before anything is cleared or
+// written, so the create leaves the index set and the catalog as they were.
+// A create without the flag -- every revised create of the release that
+// introduced KeyOrderRecord -- reports false, and its backfill skips the
+// second record of a duplicated value as that release does. Any other create
+// reports false.
+func (s *PebbleStateMachine) revisedUniqueDuplicates(batch *pebble.Batch, name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions, revised bool) (sm.Result, bool, error) {
+	if !revised || !opts.Unique || !opts.KeyOrderUnique || !pebbleOrderedCreate(batch, opts) {
+		return sm.Result{}, false, nil
+	}
+	conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+	if err != nil {
+		return sm.Result{}, false, fmt.Errorf("pebble: unique check of index %s: %w", name, err)
+	}
+	if !conflict {
+		return sm.Result{}, false, nil
+	}
+	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
 }
 
 // pebbleBackfillRange returns the [start, end) key range an index-create

@@ -49,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -95,6 +96,7 @@ type Server struct {
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	databaseSvc       service.DatabaseServicer
 	barrierSvc        service.BarrierServicer
@@ -487,6 +489,12 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // WithTenantOnboarding configures the service behind tenant.Create.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
+}
+
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithCollectionService configures the QUIC server with a collection service.

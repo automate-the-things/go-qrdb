@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -55,6 +56,7 @@ var refusals = []refusalEncoder{
 	vlogRefusal,
 	vectorRefusal,
 	featureWithdrawRefusal,
+	placementPolicyRefusal,
 }
 
 // featureWithdrawRefusal names the feature a withdrawal was refused for --
@@ -100,6 +102,52 @@ func vlogRefusal(err error) (string, map[string]string, bool) {
 		return vlog.ReasonExpireNotAllowed, e.Metadata(), true
 	}
 	return "", nil, false
+}
+
+// placementPolicyRefusal carries a refused placement policy as the
+// transport's typed refusal, so a client on any transport rebuilds it.
+func placementPolicyRefusal(err error) (string, map[string]string, bool) {
+	w, reason := placementPolicyWire(err)
+	if w == nil {
+		return "", nil, false
+	}
+	return reason, w.Metadata(), true
+}
+
+// PlacementPolicyWireError returns the transport's typed error for the
+// placement-policy refusal err wraps, or nil: the error a remote client
+// rebuilds, which an in-process caller is given too.
+func PlacementPolicyWireError(err error) error {
+	if w, _ := placementPolicyWire(err); w != nil {
+		return w
+	}
+	return nil
+}
+
+// placementPolicyWire returns the transport's typed error for the
+// placement-policy refusal err wraps and the reason that names it on the
+// wire, or nil.
+func placementPolicyWire(err error) (interface {
+	error
+	Metadata() map[string]string
+}, string) {
+	if e, ok := errors.AsType[*placementpolicy.PolicyError](err); ok {
+		return &transport.PlacementPolicyRefusedError{Tenant: e.Tenant, Epoch: e.Epoch, Reason: string(e.Reason)},
+			transport.ReasonPlacementPolicyRefused
+	}
+	if e, ok := errors.AsType[*placementpolicy.EpochConflictError](err); ok {
+		return &transport.PlacementPolicyEpochConflictError{Tenant: e.Tenant, Epoch: e.Epoch, Current: e.Current},
+			transport.ReasonPlacementPolicyEpochConflict
+	}
+	if e, ok := errors.AsType[*placementpolicy.TooFewNodesError](err); ok {
+		return &transport.PlacementPolicyTooFewNodesError{Tenant: e.Tenant, Epoch: e.Epoch, Admitted: e.Admitted, Needed: e.Needed},
+			transport.ReasonPlacementPolicyTooFewNodes
+	}
+	if e, ok := errors.AsType[*placementpolicy.TenantMismatchError](err); ok {
+		return &transport.PlacementPolicyTenantMismatchError{Tenant: e.Tenant, Policy: e.Policy},
+			transport.ReasonPlacementPolicyTenantMismatch
+	}
+	return nil, ""
 }
 
 // Refusal returns the structured refusal err carries -- a reason and its

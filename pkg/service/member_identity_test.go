@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -173,5 +174,43 @@ func TestAdminService_StartShard_MemberIdentities(t *testing.T) {
 				t.Fatalf("MemberIdentities = %v, want %v", started.MemberIdentities, tc.want)
 			}
 		})
+	}
+}
+
+func TestClusterMemberIdentities(t *testing.T) {
+	ctx := context.Background()
+
+	got, err := ClusterMemberIdentities(ctx, clusteredMockHost())
+	if err != nil {
+		t.Fatalf("ClusterMemberIdentities = %v", err)
+	}
+	slices.Sort(got)
+	if want := []string{identityOne, identityTwo}; !slices.Equal(got, want) {
+		t.Fatalf("ClusterMemberIdentities = %v, want %v", got, want)
+	}
+
+	// An observer holds data and counts; a witness holds none and a member
+	// with no committed identity carries none, so neither counts.
+	h := clusteredMockHost()
+	h.memberships[shard.ShardKV] = &quicraft.Membership{
+		Nodes:      map[uint64]string{1: "one.example:1", 3: "three.example:1"},
+		Observers:  map[uint64]string{2: "two.example:1"},
+		Witnesses:  map[uint64]string{4: "four.example:1"},
+		Identities: map[uint64]string{1: identityOne, 2: identityTwo, 4: identityNewNode},
+	}
+	got, err = ClusterMemberIdentities(ctx, h)
+	if err != nil {
+		t.Fatalf("ClusterMemberIdentities = %v", err)
+	}
+	slices.Sort(got)
+	if want := []string{identityOne, identityTwo}; !slices.Equal(got, want) {
+		t.Fatalf("ClusterMemberIdentities = %v, want %v", got, want)
+	}
+
+	// A host without a transport commits no identities.
+	h = clusteredMockHost()
+	h.nodeIdentity = ""
+	if got, err = ClusterMemberIdentities(ctx, h); err != nil || len(got) != 0 {
+		t.Fatalf("ClusterMemberIdentities without a transport = %v, %v; want none", got, err)
 	}
 }

@@ -121,6 +121,11 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// (featuregate.IndexKeyOrderUnique); until then every member skips
 		// the duplicate, as the release that introduced KeyOrderRecord does.
 		KeyOrderUnique: keyOrderRecord && s.featureEnabled(featuregate.IndexKeyOrderUnique),
+		// A new index whose entries would share a key range with an index
+		// the shard holds ("a" beside "a:b") is refused only once every
+		// member refuses it alike (featuregate.IndexNameRanges); until then
+		// every member creates it, as the release before does (go-qrdb#2753).
+		NameRanges: s.featureEnabled(featuregate.IndexNameRanges),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}
