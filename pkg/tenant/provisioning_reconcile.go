@@ -72,14 +72,15 @@ type provisioningRecordSwap func(ctx context.Context, tenantID string, mutate te
 
 // ProvisioningCleanupClaimTTL is how long one renewal of a reconcile pass's
 // cleanup claim (TenantInfo.CleanupClaim) excludes every other pass. The
-// pass renews it before each drop and before the undo, and runs each of
-// them under a context that ends before the claim does, so no other pass can
-// finish the cleanup, and no new tenant can take the released id, while a
-// drop or undo of this pass may still act.
+// pass holds the claim across each drop and the undo (provisioningClaim.hold):
+// a heartbeat renews it until the drop or undo has returned, each
+// destructive write re-takes it first (CheckProvisioningFence), and a drop
+// or undo that fails keeps it until it lapses, so no other pass can finish
+// the cleanup, and no new tenant can take the released id, while a drop or
+// undo of this pass may still act.
 var ProvisioningCleanupClaimTTL = 5 * time.Minute
 
-// provisioningClaimMargin is how long before its claim lapses a pass's
-// drop or undo context ends.
+// provisioningClaimMargin is how often a held claim's heartbeat renews it.
 func provisioningClaimMargin() time.Duration { return ProvisioningCleanupClaimTTL / 5 }
 
 // ProvisioningCleanupClaim is the exclusive hold one reconcile pass has on
@@ -135,16 +136,44 @@ func unmarshalTenantRecord(data []byte, info *TenantInfo) error {
 // new tenant on the released id each fail the next renew, and the pass
 // skips the tenant (errProvisioningImportInFlight): it never drops a
 // database or undoes a record it did not hold. Every drop and the undo run
-// under the context deadline returns, which ends before the claim lapses.
+// under hold, which keeps the claim until they have returned (and, when
+// they fail, until it lapses) and fences each of their writes on it.
 // Without a swap (a store with no guarded swap wired) the pass runs
 // unclaimed, as before.
 type provisioningClaim struct {
 	swap    provisioningRecordSwap
 	id      string
 	created time.Time
-	held    time.Time
-	token   string
-	until   time.Time
+	// mu guards held, until, lost and unsettled: hold's heartbeat and
+	// fence renew the claim while its op runs.
+	mu        sync.Mutex
+	held      time.Time
+	token     string
+	until     time.Time
+	lost      bool
+	unsettled bool
+}
+
+// provisioningFenceKey carries a held claim's fence in a drop's context.
+type provisioningFenceKey struct{}
+
+// withProvisioningFence returns ctx carrying fence.
+func withProvisioningFence(ctx context.Context, fence func(context.Context) error) context.Context {
+	return context.WithValue(ctx, provisioningFenceKey{}, fence)
+}
+
+// CheckProvisioningFence is called by a ProvisioningDatabaseDropper right
+// before each destructive write: under a reconcile pass's cleanup claim it
+// re-takes the claim on the tenant incarnation the pass read and refuses
+// (an error wrapping the in-flight refusal, or the store's error) once the
+// claim is lost, so a drop that outlived its claim writes nothing more. A
+// context with no claim (a store with no guarded swap) passes.
+func CheckProvisioningFence(ctx context.Context) error {
+	fence, _ := ctx.Value(provisioningFenceKey{}).(func(context.Context) error)
+	if fence == nil {
+		return nil
+	}
+	return fence(ctx)
 }
 
 // renew re-takes the claim; see provisioningClaim.
@@ -152,6 +181,8 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 	if c.swap == nil {
 		return nil
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.token == "" {
 		var raw [16]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -182,14 +213,95 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 	return nil
 }
 
-// deadline returns ctx bounded to end before the claim lapses: a drop or an
-// undo run under it cannot act once another pass may hold the record.
-// Without a swap the pass holds no claim and ctx is returned as is.
-func (c *provisioningClaim) deadline(ctx context.Context) (context.Context, context.CancelFunc) {
-	if c.swap == nil || c.until.IsZero() {
-		return context.WithCancel(ctx)
+// hold runs op while the claim is held, and holds it until op has
+// returned: a heartbeat renews the claim every provisioningClaimMargin, so
+// it never lapses under an op that is still acting, whether or not op
+// honours its context. op runs under a context carrying the claim's fence
+// (CheckProvisioningFence): a destructive step calls it right before it
+// writes, and it re-takes the claim on the same incarnation, refusing once
+// the claim is lost. A lost claim (the record changed incarnation, left
+// StatusProvisioning, or another holder took it) also cancels op's
+// context. An op that fails leaves its outcome unsettled (a write it
+// proposed may still apply), so the claim is then kept on the record until
+// it lapses, a full TTL after its last renewal: no other pass finishes the
+// cleanup, and no new tenant takes the id, while that write may land.
+// Without a swap the pass holds no claim and op runs on ctx with no fence.
+func (c *provisioningClaim) hold(ctx context.Context, op func(context.Context) error) error {
+	if c.swap == nil {
+		return op(ctx)
 	}
-	return context.WithDeadline(ctx, c.until.Add(-provisioningClaimMargin()))
+	if err := c.renew(ctx); err != nil {
+		return err
+	}
+	octx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	fence := func(fctx context.Context) error {
+		if c.isLost() {
+			return fmt.Errorf("tenant: reconcile claim on tenant %s lost: %w", c.id, errProvisioningImportInFlight)
+		}
+		if err := c.renew(fctx); err != nil {
+			if errors.Is(err, errProvisioningImportInFlight) {
+				c.markLost()
+				cancel()
+			}
+			return err
+		}
+		return nil
+	}
+	stop := make(chan struct{})
+	var beat sync.WaitGroup
+	beat.Add(1)
+	go func() {
+		defer beat.Done()
+		ticker := time.NewTicker(provisioningClaimMargin())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			// A transient failure is retried on the next tick; the claim
+			// still has most of its TTL left. A claim that lapsed without
+			// a renewal, or was taken, is lost.
+			err := c.renew(context.WithoutCancel(ctx))
+			if errors.Is(err, errProvisioningImportInFlight) || (err != nil && !time.Now().Before(c.lapse())) {
+				c.markLost()
+				cancel()
+				return
+			}
+		}
+	}()
+	err := op(withProvisioningFence(octx, fence))
+	close(stop)
+	beat.Wait()
+	if err != nil {
+		c.mu.Lock()
+		c.unsettled = true
+		c.mu.Unlock()
+	}
+	return err
+}
+
+// lapse is when the claim lapses unless renewed.
+func (c *provisioningClaim) lapse() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.until
+}
+
+// markLost records that the claim is no longer this pass's.
+func (c *provisioningClaim) markLost() {
+	c.mu.Lock()
+	c.lost = true
+	c.mu.Unlock()
+}
+
+// isLost reports whether the claim was lost.
+func (c *provisioningClaim) isLost() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lost
 }
 
 // release clears this pass's claim when the record still carries it, so a
@@ -197,7 +309,9 @@ func (c *provisioningClaim) deadline(ctx context.Context) (context.Context, cont
 // not hold the next pass off for the claim's TTL. A record that is gone
 // (the undo ran) or no longer this pass's is left alone.
 func (c *provisioningClaim) release(ctx context.Context) error {
-	if c.swap == nil || c.token == "" {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.swap == nil || c.token == "" || c.unsettled {
 		return nil
 	}
 	_, err := c.swap(ctx, c.id, func(info *TenantInfo) (func(error), error) {
@@ -416,12 +530,7 @@ func (t *teardownSeams) clearThenUndoClaimed(ctx context.Context, logger *slog.L
 ) error {
 	id := claim.id
 	undoClaimed := func() error {
-		if err := claim.renew(ctx); err != nil {
-			return err
-		}
-		uctx, cancel := claim.deadline(ctx)
-		defer cancel()
-		return undo(uctx, id)
+		return claim.hold(ctx, func(uctx context.Context) error { return undo(uctx, id) })
 	}
 	if err := claim.renew(ctx); err != nil {
 		return err
@@ -471,12 +580,9 @@ func (t *teardownSeams) clearThenUndoClaimed(ctx context.Context, logger *slog.L
 // dropClaimed renews claim and drops the database name of its tenant under
 // the claim's deadline.
 func (t *teardownSeams) dropClaimed(ctx context.Context, claim *provisioningClaim, name string) error {
-	if err := claim.renew(ctx); err != nil {
-		return err
-	}
-	dctx, cancel := claim.deadline(ctx)
-	defer cancel()
-	return t.provisioningDropper.DropProvisioningDatabase(dctx, claim.id, name)
+	return claim.hold(ctx, func(dctx context.Context) error {
+		return t.provisioningDropper.DropProvisioningDatabase(dctx, claim.id, name)
+	})
 }
 
 // provisioningRetry re-runs the provisioning reconcile when the earliest
