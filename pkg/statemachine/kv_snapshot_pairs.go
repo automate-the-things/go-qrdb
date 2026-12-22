@@ -22,6 +22,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	memstore "github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
 // SnapshotPairsQuery asks a KV state machine for every client key under
@@ -145,11 +147,11 @@ func (b *DiskBackend) scanPointInTime(prefix []byte, visit func(key, value, bind
 // snapshot, reading each key's binding record from the same snapshot.
 //
 // A store whose snapshot is not one lazily read atomic view
-// (storage.LazySnapshotter) is refused before any snapshot is opened: the
+// (lazySnapshotStore) is refused before any snapshot is opened: the
 // file and object-store engines load every entry of the store to open one,
 // past any byte bound, and walk files a concurrent write can change.
 func scanStorageSnapshot(store storage.Storage, prefix []byte, visit func(key, value, binding []byte) error) (err error) {
-	if _, lazy := store.(storage.LazySnapshotter); !lazy {
+	if !lazySnapshotStore(store) {
 		return &SnapshotPairsUnsupportedError{}
 	}
 	snap, err := store.Snapshot()
@@ -162,6 +164,22 @@ func scanStorageSnapshot(store storage.Storage, prefix []byte, visit func(key, v
 		}
 	}()
 	return scanSnapshot(snap, prefix, visit)
+}
+
+// lazySnapshotStore reports whether store's Snapshot is one atomic
+// point-in-time view that reads lazily: opening it neither copies nor loads
+// the stored values, so a bounded read through it costs only what it
+// visits, and no write lands partly inside it. The memory engine's snapshot
+// shares its copy-on-write tree and a Pebble snapshot pins a sequence
+// number; the file and object-store engines walk or load their keyspace to
+// open one, and any other store is refused too.
+func lazySnapshotStore(store storage.Storage) bool {
+	switch store.(type) {
+	case *memstore.MemoryStorage, *pebblestore.PebbleStorage:
+		return true
+	default:
+		return false
+	}
 }
 
 // SnapshotPairsOfSnapshot answers a SnapshotPairsQuery (see its contract)
