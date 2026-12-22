@@ -526,7 +526,6 @@ func (s *CredentialService) retrieveManualVersion(ctx context.Context, name stri
 
 // retrieveManualVersionLocked is retrieveManualVersion with s.mu held.
 func (s *CredentialService) retrieveManualVersionLocked(ctx context.Context, name string, version uint64) (*secure.Buffer, error) {
-
 	meta := s.manualMeta[name]
 	if meta == nil {
 		// Legacy untracked credential = v1 only.
