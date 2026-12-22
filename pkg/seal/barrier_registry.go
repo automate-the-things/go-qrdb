@@ -144,6 +144,15 @@ type BarrierRegistry struct {
 	// volumes itself -- the composition layer does, from node configuration
 	// -- so this is injected exactly as MigrationRecoverer is.
 	volumeResolver VolumeResolver
+
+	// configuredPools is how many volume pools this node's configuration
+	// (storage.volume_pools) names, when the composer said so
+	// (WithConfiguredVolumePools); configuredPoolsKnown is false otherwise.
+	// The resolver lists only the pools that opened, so it alone cannot
+	// tell a node configured with no pool (422) from one whose configured
+	// pools were all skipped at boot (503). Guarded by poolMu.
+	configuredPools      int
+	configuredPoolsKnown bool
 }
 
 // VolumeResolver resolves a pool name to this node's own opened volume
@@ -316,6 +325,34 @@ func WithVolumeResolver(resolver VolumeResolver) Option {
 			r.volumeResolver = resolver
 		}
 	}
+}
+
+// WithConfiguredVolumePools records how many volume pools this node's
+// configuration names (len(storage.volume_pools)), opened or not. With
+// zero, a barrier registration or an isolation change to barrier is refused
+// with ErrPoolNotConfigured, the 422 of a node whose configuration cannot
+// hold a barrier, even for a tenant the catalog already placed: the
+// resolver, attached on every node, lists only the pools that opened, so
+// without this a placed tenant on such a node answers its pool's
+// *volume.PoolUnavailableError, the 503 of a pool skipped at boot
+// (go-qrdb#2108). A negative n is ignored.
+func WithConfiguredVolumePools(n int) Option {
+	return func(r *BarrierRegistry) {
+		if n < 0 {
+			return
+		}
+		r.poolMu.Lock()
+		defer r.poolMu.Unlock()
+		r.configuredPools, r.configuredPoolsKnown = n, true
+	}
+}
+
+// noPoolConfigured reports whether the composer recorded that this node's
+// configuration names no volume pool (WithConfiguredVolumePools(0)).
+func (r *BarrierRegistry) noPoolConfigured() bool {
+	r.poolMu.RLock()
+	defer r.poolMu.RUnlock()
+	return r.configuredPoolsKnown && r.configuredPools == 0
 }
 
 // volumeResources returns the configured volume allocator and resolver
@@ -628,7 +665,7 @@ type barrierPlacement struct {
 // genericPool's pool, ErrPoolNotConfigured when this node has none open.
 func (r *BarrierRegistry) registrationPool(ctx context.Context, tenantID string) (barrierPlacement, error) {
 	allocator, resolver := r.volumeResources()
-	if allocator == nil || resolver == nil {
+	if allocator == nil || resolver == nil || r.noPoolConfigured() {
 		return barrierPlacement{}, ErrPoolNotConfigured
 	}
 	p := barrierPlacement{allocator: allocator, resolver: resolver}

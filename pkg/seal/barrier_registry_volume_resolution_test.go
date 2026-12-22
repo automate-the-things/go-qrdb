@@ -249,6 +249,53 @@ func TestAdmitRegistration_GenericPool(t *testing.T) {
 	}
 }
 
+// TestAdmitRegistration_PlacedTenantNoPoolConfigured proves a tenant the
+// catalog already placed, on a node whose configuration names no volume
+// pool but whose composer still attaches a catalog and a resolver (as qrdbd
+// and the SDK node do), is refused with ErrPoolNotConfigured (422) at
+// admission and at a retried create, not its pool's
+// *volume.PoolUnavailableError; a node whose one configured pool was skipped
+// at boot keeps that 503 (#2469 round 8 finding 1).
+func TestAdmitRegistration_PlacedTenantNoPoolConfigured(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured int
+		wantNoPool bool
+	}{
+		{name: "configured with no pool", configured: 0, wantNoPool: true},
+		{name: "configured pool skipped at boot", configured: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			allocator := newFakeAllocator()
+			if _, err := allocator.Reserve(ctx, "acme", "fast", "acme", 0); err != nil {
+				t.Fatalf("Reserve: %v", err)
+			}
+			r := newAdmitRegistry(t, allocator, newFakeVolumeResolver())
+			r.Attach(WithConfiguredVolumePools(tc.configured))
+
+			err := AdmitRegistration(ctx, r, "acme")
+			retryErr := r.ensureGenericPoolAssignment(ctx, "acme")
+			var unavailable *volume.PoolUnavailableError
+			if tc.wantNoPool {
+				if !errors.Is(err, ErrPoolNotConfigured) || errors.As(err, &unavailable) {
+					t.Fatalf("AdmitRegistration(placed, no pool configured) = %v, want ErrPoolNotConfigured without *volume.PoolUnavailableError", err)
+				}
+				if !errors.Is(retryErr, ErrPoolNotConfigured) {
+					t.Fatalf("ensureGenericPoolAssignment(placed, no pool configured) = %v, want ErrPoolNotConfigured", retryErr)
+				}
+				return
+			}
+			if !errors.As(err, &unavailable) || unavailable.Pool != "fast" || errors.Is(err, ErrPoolNotConfigured) {
+				t.Fatalf("AdmitRegistration(placed, pool skipped at boot) = %v, want *volume.PoolUnavailableError for fast", err)
+			}
+			if retryErr != nil {
+				t.Fatalf("ensureGenericPoolAssignment(placed, pool skipped at boot) = %v, want nil (the placement answers when opened)", retryErr)
+			}
+		})
+	}
+}
+
 // allLockedResolver lists pools none of which resolves.
 type allLockedResolver struct{ pools []string }
 
