@@ -301,8 +301,21 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 // A relocation gives a Made root's record the identity of the copy the
 // move put at the new path when the copy holds the root's marker, so the
 // relocated root opens; a copy not in place, or a root with no token to
-// prove the copy by, keeps the source's identity and is refused there; a
-// directory at the new path without the root's marker is refused.
+// prove the copy by, fails the relocation before any record names the new
+// path (round 8 finding 6); a directory at the new path without the root's
+// marker is refused.
+// requireNoRecordAt fails t when dbDir's root records name path.
+func requireNoRecordAt(t *testing.T, dbDir, path string) {
+	t.Helper()
+	records, err := readAdoptedRoots(dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := records[path]; ok {
+		t.Fatalf("record at %q = %+v, want none", path, got)
+	}
+}
+
 func TestRelocateStoreRoots_RootTakesTheCopysIdentityOnItsMarker(t *testing.T) {
 	m := &Manager{dataDir: t.TempDir()}
 	from, to := t.TempDir(), t.TempDir()
@@ -325,17 +338,11 @@ func TestRelocateStoreRoots_RootTakesTheCopysIdentityOnItsMarker(t *testing.T) {
 	moved := filepath.Join(to, "db")
 
 	t.Run("copy not in place", func(t *testing.T) {
-		dbDir := record(t, storeRootRecord{Made: true, Dev: dev, Ino: ino})
-		if err := m.relocateStoreRoots(dbDir, from, to, false); err != nil {
-			t.Fatal(err)
+		dbDir := record(t, storeRootRecord{Made: true, Token: "tok", Dev: dev, Ino: ino})
+		if err := m.relocateStoreRoots(dbDir, from, to, false); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("relocate with no copy in place = %v, want os.ErrNotExist", err)
 		}
-		records, err := readAdoptedRoots(dbDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := records[moved]; got.Dev != dev || got.Ino != ino {
-			t.Fatalf("relocated record = %+v, want the source's identity %d/%d", got, dev, ino)
-		}
+		requireNoRecordAt(t, dbDir, moved)
 	})
 	if err := os.Mkdir(moved, 0o700); err != nil {
 		t.Fatal(err)
@@ -345,26 +352,15 @@ func TestRelocateStoreRoots_RootTakesTheCopysIdentityOnItsMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	var swapped *StoreRootSwappedError
-	t.Run("unmarked keeps the source's identity", func(t *testing.T) {
-		// No marker came with the copy: nothing proves the directory at
-		// the new path is it, so the record does not vouch for it.
+	t.Run("a root with no token fails the relocation", func(t *testing.T) {
+		// No token to prove the copy by: a record for the new path would
+		// be refused there by the next open, so none is written.
 		dbDir := record(t, storeRootRecord{Made: true, Dev: dev, Ino: ino})
-		if err := m.prepareStoreRoot(dbDir, moved); err != nil {
-			t.Fatalf("prepare before the relocation = %v, want nil (no record at the new path)", err)
+		var unproven *StoreRootUnprovenError
+		if err := m.relocateStoreRoots(dbDir, from, to, false); !errors.As(err, &unproven) || unproven.Root != moved {
+			t.Fatalf("relocate of a root with no token = %v, want *StoreRootUnprovenError at %q", err, moved)
 		}
-		if err := m.relocateStoreRoots(dbDir, from, to, false); err != nil {
-			t.Fatal(err)
-		}
-		records, err := readAdoptedRoots(dbDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := records[moved]; got.Dev != dev || got.Ino != ino {
-			t.Fatalf("relocated record = %+v, want the source's identity %d/%d", got, dev, ino)
-		}
-		if err := m.prepareStoreRoot(dbDir, moved); !errors.As(err, &swapped) {
-			t.Fatalf("prepare of an unproven copy = %v, want *StoreRootSwappedError", err)
-		}
+		requireNoRecordAt(t, dbDir, moved)
 	})
 	t.Run("marked takes the copy's identity", func(t *testing.T) {
 		if err := writeStoreMarker(moved, "tok"); err != nil {

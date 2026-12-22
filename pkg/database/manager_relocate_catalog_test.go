@@ -89,6 +89,8 @@ func TestManager_RelocateTenantDataDirsClosesTheOpenDatabase(t *testing.T) {
 	}
 	from := filepath.Dir(cfg.DataDir)
 	to := filepath.Join(t.TempDir(), "moved")
+	movedDir, _ := relocatedPath(meta.DataDir, from, to)
+	copyTreeForMove(t, meta.DataDir, movedDir)
 	if err := m.RelocateTenantDataDirs(ctx, meta.TenantID, from, to); err != nil {
 		t.Fatalf("relocate: %v", err)
 	}
@@ -138,6 +140,14 @@ func TestManager_RelocationRebasesTheStoreRootRecord(t *testing.T) {
 	}
 	from := filepath.Dir(cfg.DataDir)
 	to := filepath.Join(t.TempDir(), "moved")
+	// The operator moves the files to the new root before the relocation:
+	// the store there keeps the marker the create wrote.
+	if err := os.MkdirAll(to, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(cfg.DataDir, filepath.Join(to, filepath.Base(cfg.DataDir))); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.RelocateTenantDataDirs(ctx, meta.TenantID, from, to); err != nil {
 		t.Fatalf("relocate: %v", err)
 	}
@@ -158,14 +168,6 @@ func TestManager_RelocationRebasesTheStoreRootRecord(t *testing.T) {
 	}
 	if rec.Token != made.Token || !rec.Made {
 		t.Fatalf("relocated record = %+v, want the create's token %q and made", rec, made.Token)
-	}
-	// The operator moves the files to the new root: the store there keeps
-	// the marker the create wrote.
-	if err := os.MkdirAll(to, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(cfg.DataDir, rec.Adopted); err != nil {
-		t.Fatal(err)
 	}
 	if token, err := markerToken(moved); err != nil || token != rec.Token {
 		t.Fatalf("marker of the relocated store = %q, %v; want the create's token %q", token, err, rec.Token)

@@ -131,6 +131,7 @@ func TestManager_RelocateTenantDataDirs(t *testing.T) {
 			}
 		}
 		toRoot := t.TempDir()
+		copyTreeForMove(t, root, toRoot)
 		if err := m.RelocateTenantDataDirs(ctx, "tenant-a", root, toRoot); err != nil {
 			t.Fatalf("RelocateTenantDataDirs: %v", err)
 		}
