@@ -78,6 +78,11 @@ var (
 	// while a cluster member may not understand lifecycle metadata.
 	ErrLifecycleInactive = errors.New("credentials: credential lifecycle not active on every cluster member")
 
+	// ErrExpectedVersionInactive is matched by *ExpectedVersionInactiveError:
+	// a store conditional on the credential's version refused while a
+	// cluster member may not raise the version on a plain store.
+	ErrExpectedVersionInactive = errors.New("credentials: a cluster member may not raise the credential version on a plain store")
+
 	// ErrInvalidMetadata is returned when per-credential metadata exceeds
 	// its limits or holds an empty key.
 	ErrInvalidMetadata = errors.New("credentials: invalid credential metadata")
@@ -229,6 +234,26 @@ func (e *LifecycleInactiveError) Error() string {
 
 // Unwrap returns ErrLifecycleInactive.
 func (e *LifecycleInactiveError) Unwrap() error { return ErrLifecycleInactive }
+
+// ExpectedVersionInactiveError reports a store conditional on the
+// credential's version refused because the cluster gate
+// (SetExpectedVersionGate) does not yet say every member raises the version
+// on a plain store. A member that predates that overwrites a value under the
+// version it had, so a caller expecting that version would not see the store
+// in between (docs/SPEC.md row credential-expected-version). errors.Is
+// matches ErrExpectedVersionInactive.
+type ExpectedVersionInactiveError struct {
+	// Op is the refused operation.
+	Op string
+}
+
+// Error implements error.
+func (e *ExpectedVersionInactiveError) Error() string {
+	return "credentials: " + e.Op + ": a cluster member may not raise the credential version on a plain store"
+}
+
+// Unwrap returns ErrExpectedVersionInactive.
+func (e *ExpectedVersionInactiveError) Unwrap() error { return ErrExpectedVersionInactive }
 
 // Unwrap returns ErrInvalidBackend and Cause.
 func (e *InvalidBackendError) Unwrap() []error {

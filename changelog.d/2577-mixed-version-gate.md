@@ -1,0 +1,3 @@
+Added:
+
+- **Cluster gate for the conditional credential store (#2577).** A new cluster feature, `credential-store-raises-version`, is advertised by members whose plain credential store raises the version. `CredentialService.SetExpectedVersionGate` (also on `sdk/go`'s `VersionedCredentialService`) takes the check, which the server sets on a clustered node to that feature's activation and shares with every tenant service; a standalone node is active at once. Refusals while it is inactive are `*credentials.ExpectedVersionInactiveError`, matched by `credentials.ErrExpectedVersionInactive`. No call consults the gate yet: the store conditional on a credential's version, which does, follows.

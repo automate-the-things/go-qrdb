@@ -68,3 +68,25 @@ func TestCredentialMigrationConflictError_As(t *testing.T) {
 
 	assert.False(t, errors.As(ErrCredentialNotFound, &got))
 }
+
+// TestExpectedVersionInactiveError_IsAndAs verifies the mixed-version
+// refusal names the operation, matches its sentinel and no other refusal,
+// and is found by errors.As through a wrapping error.
+func TestExpectedVersionInactiveError_IsAndAs(t *testing.T) {
+	inner := &ExpectedVersionInactiveError{Op: "store credential if version"}
+	assert.Equal(t, "credentials: store credential if version: a cluster member may not raise the credential version on a plain store", inner.Error())
+
+	wrapped := &OperationError{Op: "store", Cause: inner}
+	assert.ErrorIs(t, wrapped, ErrExpectedVersionInactive)
+	assert.NotErrorIs(t, wrapped, ErrLifecycleInactive)
+	assert.NotErrorIs(t, wrapped, ErrStrategyNotSupported)
+
+	var got *ExpectedVersionInactiveError
+	require.True(t, errors.As(wrapped, &got))
+	assert.Same(t, inner, got)
+	assert.Equal(t, "store credential if version", got.Op)
+
+	assert.False(t, errors.As(ErrExpectedVersionInactive, &got), "the bare sentinel carries no operation")
+	assert.False(t, errors.As(&LifecycleInactiveError{Op: "destroy credential"}, &got))
+	assert.NotErrorIs(t, &LifecycleInactiveError{Op: "destroy credential"}, ErrExpectedVersionInactive)
+}

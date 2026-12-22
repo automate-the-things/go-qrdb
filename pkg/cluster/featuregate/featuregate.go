@@ -405,6 +405,16 @@ const IndexNameRanges feature.Feature = "index-name-ranges"
 // plaintext format; it reads both formats at all times.
 const CredentialSealedValues feature.Feature = "credential-sealed-values"
 
+// CredentialStoreRaisesVersion is the plain credential store that raises the
+// credential's version (pkg/credentials versioned.go, storeBarrierWith): a
+// store over an existing value makes it the next version and keeps no copy
+// of the value it replaces. A binary without it overwrites the value under
+// the version it had, so a caller that expected that version could not tell
+// a store in between had happened. Until every member advertises this
+// feature the credential service refuses the conditional store
+// (docs/SPEC.md row credential-expected-version).
+const CredentialStoreRaisesVersion feature.Feature = "credential-store-raises-version"
+
 // ServingSetPlacement is a tenant's signed placement policy: the record under
 // "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
 // the nodes that may hold the tenant's Raft groups. It adds no Raft command --
@@ -421,7 +431,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, CredentialStoreRaisesVersion}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

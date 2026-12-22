@@ -2194,6 +2194,13 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// The manual strategy keeps its credentials in protected memory
 		// and writes nothing to the data plane, so it binds no store and
 		// starts on any backend.
+		//
+		// The store conditional on a credential's version waits until every
+		// member raises the version on a plain store. The gate is set
+		// whatever the strategy: ForTenant builds every tenant service with
+		// the barrier strategy and shares this gate, so on a node whose
+		// system store is manual the tenant services still obey it.
+		infra.CredentialCoreSvc.SetExpectedVersionGate(CredentialExpectedVersionRequired(infra.Host))
 		if infra.CredentialCoreSvc.Strategy() == credentials.StrategyBarrier {
 			// The sealed value format is written once every member reads it.
 			infra.CredentialCoreSvc.SetSealedFormatGate(CredentialSealedFormatRequired(infra.Host))

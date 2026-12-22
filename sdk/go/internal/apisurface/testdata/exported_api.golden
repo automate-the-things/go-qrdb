@@ -5855,6 +5855,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RotationPolicy	m
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RotationStatus	method (*T)(ctx context.Context, name string) (github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy, time.Time, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetAuditLogger	method (*T)(logger github.com/jeremyhahn/go-qrdb/pkg/audit.AuditLogger)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetCredentialMetadata	method (*T)(ctx context.Context, name string, md map[string]string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetExpectedVersionGate	method (*T)(active func() bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetReleasePolicy	method (*T)(ctx context.Context, name string, policy github.com/jeremyhahn/go-qrdb/pkg/credentials.ReleasePolicy) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetRotationPolicy	method (*T)(ctx context.Context, name string, policy github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetSealedFormatGate	method (*T)(active func() bool)
