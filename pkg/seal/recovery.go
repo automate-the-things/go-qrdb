@@ -168,6 +168,9 @@ func (b *StorageBarrier) unsealFromRootKey(ctx context.Context, rootKey *secure.
 	if b.state.Load() == stateUnsealed {
 		return ErrAlreadyUnsealed
 	}
+	if err := b.awaitSealTransition(ctx); err != nil {
+		return err
+	}
 	// One operation against every root-key rewrite, as in unseal.
 	release := b.lockRootKeyForUnseal()
 	defer release()

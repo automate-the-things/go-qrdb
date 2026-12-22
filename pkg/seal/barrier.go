@@ -619,6 +619,9 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	if b.state.Load() == stateUnsealed {
 		return ErrAlreadyUnsealed
 	}
+	if err := b.awaitSealTransition(ctx); err != nil {
+		return err
+	}
 
 	// The blob's read, its adoption and the persist Barrier.Unseal makes
 	// are one operation against every root-key rewrite (see rootKeyRewrap).
@@ -922,6 +925,29 @@ func (b *StorageBarrier) Seal() error {
 type sealTransition struct {
 	done chan struct{}
 	err  error
+}
+
+
+// awaitSealTransition waits for a running seal transition (Seal) to end. A
+// seal publishes the sealed state before it finishes -- it audits and
+// clears its transition after -- so an unseal that ran in that interval
+// would open a new session a later Seal then joins the old transition of,
+// returning its result and leaving the new session open. An unseal starts
+// only once the seal it follows has ended, so every Seal after it runs a
+// transition of its own.
+func (b *StorageBarrier) awaitSealTransition(ctx context.Context) error {
+	b.sealingMu.Lock()
+	t := b.sealing
+	b.sealingMu.Unlock()
+	if t == nil {
+		return nil
+	}
+	select {
+	case <-t.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // seal runs one seal transition (Seal) with the observers it took.
