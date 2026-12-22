@@ -183,6 +183,7 @@ func (t *Transport) doWatchStream(req *http.Request, cancelStream context.Cancel
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		if terr := opened(); terr != nil {
+			terr.(*watchHeaderTimeoutError).Cause = err
 			return nil, nil, terr
 		}
 		return nil, nil, err
@@ -195,10 +196,15 @@ func (t *Transport) doWatchStream(req *http.Request, cancelStream context.Cancel
 // It is a net.Error whose Timeout is true and it unwraps to
 // context.DeadlineExceeded, as the client's own Timeout error does, so
 // errors.Is(err, context.DeadlineExceeded) and errors.As(err, &netErr)
-// both hold through the *transport.RequestError that carries it.
+// both hold through the *transport.RequestError that carries it. When the
+// deadline ended the request before its headers came, Cause is the error the
+// request returned (the canceled request's context.Canceled) and it unwraps
+// to that too.
 type watchHeaderTimeoutError struct {
 	// After is the client Timeout that elapsed.
 	After time.Duration
+	// Cause is the request's own error when the deadline ended it, or nil.
+	Cause error
 }
 
 var _ net.Error = (*watchHeaderTimeoutError)(nil)
@@ -213,8 +219,13 @@ func (e *watchHeaderTimeoutError) Timeout() bool { return true }
 // Temporary reports true, as the HTTP client's own timeout error does.
 func (e *watchHeaderTimeoutError) Temporary() bool { return true }
 
-// Unwrap returns context.DeadlineExceeded.
-func (e *watchHeaderTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+// Unwrap returns context.DeadlineExceeded and, when set, Cause.
+func (e *watchHeaderTimeoutError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{context.DeadlineExceeded}
+	}
+	return []error{context.DeadlineExceeded, e.Cause}
+}
 
 // maxSSEWatchLine bounds one SSE line of a watch stream: one revision's
 // events, which a transaction of many keys can make megabytes long.
