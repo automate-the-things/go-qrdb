@@ -262,10 +262,23 @@ func compareMapKeys(a, b reflect.Value) int {
 // (see compareTypes) and then by compareSameTypeKeys. Two values of distinct
 // types that compareTypes cannot tell apart (same-named types declared inside
 // two functions, with one shape) are compared by their contents the same way,
-// and only when those are equal too by the address of their type descriptors.
+// and only when the whole of both values, nested interfaces included, is equal
+// too by the address of their type descriptors (see compareTypeIdentities).
 // It never follows a reference, so it terminates on any value (see
 // compareMapKeys).
 func compareShallow(a, b reflect.Value) int {
+	if c := compareKeyContents(a, b); c != 0 {
+		return c
+	}
+	return compareTypeIdentities(a, b)
+}
+
+// compareKeyContents orders two values by their dynamic type (see
+// compareTypes) and then by compareSameTypeKeys, at every depth, and never
+// by the address of a type descriptor: two values whose same-named types
+// compareTypes cannot tell apart, anywhere inside them, compare equal here
+// only when every part of them does.
+func compareKeyContents(a, b reflect.Value) int {
 	a, b = dynamicMapKey(a), dynamicMapKey(b)
 	if c := compareTypes(a, b); c != 0 {
 		return c
@@ -273,10 +286,39 @@ func compareShallow(a, b reflect.Value) int {
 	if !a.IsValid() {
 		return 0 // both are the nil interface
 	}
-	if c := compareSameTypeKeys(a, b); c != 0 || a.Type() == b.Type() {
-		return c
+	return compareSameTypeKeys(a, b)
+}
+
+// compareTypeIdentities breaks the tie between two values compareKeyContents
+// found equal: it walks them in the same order, through the dynamic values of
+// interfaces and the fields and elements of structs and arrays, and orders
+// them by the address of the first pair of type descriptors that differ. It
+// runs only after the whole of both values compared equal, so the build's
+// layout of type descriptors never decides between two keys that differ in
+// any part.
+func compareTypeIdentities(a, b reflect.Value) int {
+	a, b = dynamicMapKey(a), dynamicMapKey(b)
+	if !a.IsValid() || !b.IsValid() {
+		return 0
 	}
-	return cmp.Compare(typeIdentity(a.Type()), typeIdentity(b.Type()))
+	if a.Type() != b.Type() {
+		return cmp.Compare(typeIdentity(a.Type()), typeIdentity(b.Type()))
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			if c := compareTypeIdentities(a.Field(i), b.Field(i)); c != 0 {
+				return c
+			}
+		}
+	case reflect.Array:
+		for i := 0; i < a.Len(); i++ {
+			if c := compareTypeIdentities(a.Index(i), b.Index(i)); c != 0 {
+				return c
+			}
+		}
+	}
+	return 0
 }
 
 // compareTypes orders the dynamic types of a and b by package path and name
@@ -380,7 +422,7 @@ func mapKeyTypeName(k reflect.Value) string {
 // never by what they refer to: numbers numerically, strings and booleans by
 // value, pointers, channels, unsafe pointers, maps and functions by the address
 // they hold, slices by their data address, length and capacity, interfaces by
-// compareShallow, and structs and arrays field by field and element by
+// compareKeyContents, and structs and arrays field by field and element by
 // element, unexported fields included. Key kinds are a subset of these.
 func compareSameTypeKeys(a, b reflect.Value) int {
 	switch a.Kind() {
@@ -416,7 +458,7 @@ func compareSameTypeKeys(a, b reflect.Value) int {
 		}
 		return cmp.Compare(a.Cap(), b.Cap())
 	case reflect.Interface:
-		return compareShallow(a, b)
+		return compareKeyContents(a, b)
 	case reflect.Struct:
 		for i := 0; i < a.NumField(); i++ {
 			if c := compareSameTypeKeys(a.Field(i), b.Field(i)); c != 0 {
