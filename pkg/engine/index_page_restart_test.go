@@ -102,6 +102,10 @@ func TestIndexPage_MVCCSurvivorOfOverlappingDropAfterRestart(t *testing.T) {
 	recovered := memory.NewStorage()
 	t.Cleanup(func() { _ = recovered.Close() })
 	copyStorage(t, stg, recovered)
+	// An online restore imports a copy beneath a running engine.
+	imported := memory.NewStorage()
+	t.Cleanup(func() { _ = imported.Close() })
+	copyStorage(t, stg, imported)
 
 	reopened, err := NewMVCCEngine(stg)
 	if err != nil {
@@ -126,6 +130,26 @@ func TestIndexPage_MVCCSurvivorOfOverlappingDropAfterRestart(t *testing.T) {
 	t.Cleanup(func() { _ = fromSnapshot.Close(context.Background()) })
 	refused(fromSnapshot, "after a snapshot recovery")
 	rebuilt(fromSnapshot, "after a snapshot recovery")
+
+	// A running engine whose storage an online restore imported into
+	// reloads its indexes with the same completeness check, so it refuses
+	// as a restart would (ReloadIndexes, #1777).
+	liveStg := memory.NewStorage()
+	t.Cleanup(func() { _ = liveStg.Close() })
+	live, err := NewMVCCEngine(liveStg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine (live): %v", err)
+	}
+	t.Cleanup(func() { _ = live.Close(context.Background()) })
+	copyStorage(t, imported, liveStg)
+	if err := live.ReloadRevision(); err != nil {
+		t.Fatalf("ReloadRevision: %v", err)
+	}
+	if err := live.ReloadIndexes(); err != nil {
+		t.Fatalf("ReloadIndexes: %v", err)
+	}
+	refused(live, "after an online import")
+	rebuilt(live, "after an online import")
 }
 
 // copyStorage copies every key of src into dst.

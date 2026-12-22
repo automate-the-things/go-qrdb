@@ -65,6 +65,9 @@ func (m *mcpBackupInfo) toBackupInfo() *transport.BackupInfo {
 
 // CreateBackup captures a new backup via the qrdb_backup_create tool.
 func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupRequest) (*transport.BackupInfo, error) {
+	if err := transport.RequireBackupScope(ctx, t.Capabilities, "CreateBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
+	}
 	args := map[string]any{"destination": req.Destination}
 	if req.Compression != "" {
 		args["compression"] = string(req.Compression)
@@ -80,6 +83,12 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 	}
 	if len(req.ShardIDs) > 0 {
 		args["shard_ids"] = req.ShardIDs
+	}
+	if len(req.Tenants) > 0 {
+		args["tenants"] = req.Tenants
+	}
+	if len(req.Databases) > 0 {
+		args["databases"] = req.Databases
 	}
 
 	text, err := t.callTool(ctx, "qrdb_backup_create", args)
@@ -133,9 +142,18 @@ func (t *Transport) DeleteBackup(ctx context.Context, id string) error {
 
 // RestoreBackup restores shards via the qrdb_backup_restore tool.
 func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreRequest) (*transport.RestoreResult, error) {
+	if err := transport.RequireBackupScope(ctx, t.Capabilities, "RestoreBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
+	}
 	args := map[string]any{"backup_id": req.BackupID}
 	if len(req.TargetShards) > 0 {
 		args["target_shards"] = req.TargetShards
+	}
+	if len(req.Tenants) > 0 {
+		args["tenants"] = req.Tenants
+	}
+	if len(req.Databases) > 0 {
+		args["databases"] = req.Databases
 	}
 	if req.ValidateFirst {
 		args["validate_first"] = true

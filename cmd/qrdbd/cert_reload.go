@@ -45,6 +45,10 @@ type CertReloader struct {
 	done     chan struct{}
 }
 
+// watchDir adds dir to the reloader's watcher. It is a variable so a test can
+// make a directory unwatchable whatever user the test runs as.
+var watchDir = func(w *fsnotify.Watcher, dir string) error { return w.Add(dir) }
+
 // NewCertReloader creates a CertReloader that loads the initial
 // certificate from certPath and keyPath, then starts an fsnotify
 // watcher on the parent directory of certPath. The watcher goroutine
@@ -75,12 +79,12 @@ func NewCertReloader(certPath, keyPath string, logger *slog.Logger) (*CertReload
 	certDir := filepath.Dir(absCert)
 	keyDir := filepath.Dir(absKey)
 
-	if err := watcher.Add(certDir); err != nil {
+	if err := watchDir(watcher, certDir); err != nil {
 		_ = watcher.Close()
 		return nil, &CertReloadError{Path: certDir, Err: err}
 	}
 	if keyDir != certDir {
-		if err := watcher.Add(keyDir); err != nil {
+		if err := watchDir(watcher, keyDir); err != nil {
 			_ = watcher.Close()
 			return nil, &CertReloadError{Path: keyDir, Err: err}
 		}

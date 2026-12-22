@@ -522,6 +522,18 @@ var (
 // its use of them without closing them, so the node's own server takes the
 // same ports over with no moment in which they are free.
 func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *sealSubsystem, ceremonyCA ceremony.CeremonyCA, carried *ceremony.CeremonyService, complianceAudit audit.AuditLogger, sockets ...server.ServerOption) (*lifecycle.Node, error) {
+	sealNode, err := buildSealWindowNode(sigCtx, f, bundle, sub, ceremonyCA, carried, complianceAudit)
+	if err != nil {
+		return nil, err
+	}
+	return serveSealedWindow(sigCtx, f, bundle, sub, ceremonyCA, sealNode, sockets...)
+}
+
+// buildSealWindowNode builds the seal services of the sealed window: the
+// barrier, ceremony and credential services the unseal listener serves, and
+// the ones a boot restore's offline unseal calls (unsealOffline). The
+// returned node is threaded into the full-boot BuildServices either way.
+func buildSealWindowNode(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *sealSubsystem, ceremonyCA ceremony.CeremonyCA, carried *ceremony.CeremonyService, complianceAudit audit.AuditLogger) (*lifecycle.Node, error) {
 	auditPolicy, err := audit.ParseFailurePolicy(f.auditFailurePolicy)
 	if err != nil {
 		return nil, err
@@ -551,7 +563,12 @@ func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *
 	if err != nil {
 		return nil, &SealedListenerStartupError{Err: err}
 	}
+	return sealNode, nil
+}
 
+// serveSealedWindow serves the sealed-window listener with sealNode's
+// services until the operator unseals the barrier through it.
+func serveSealedWindow(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *sealSubsystem, ceremonyCA ceremony.CeremonyCA, sealNode *lifecycle.Node, sockets ...server.ServerOption) (*lifecycle.Node, error) {
 	serverCfg, err := buildServerConfig(f)
 	if err != nil {
 		return nil, err
@@ -585,6 +602,9 @@ func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *
 	}
 	serverOpts = append(serverOpts, sockets...)
 
+	if sealedWindowOpening != nil {
+		sealedWindowOpening()
+	}
 	slog.Info("starting sealed-window listener",
 		slog.String("admin_port", strconvI(f.adminPort)),
 		slog.String("grpc_port", strconvI(f.grpcPort)))

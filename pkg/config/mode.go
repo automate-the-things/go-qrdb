@@ -161,10 +161,15 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		Lock:  true,
 
 		// Cluster-shaped features stay raft-only.
-		Cluster:   raft,
-		Backup:    raft,
-		Rebalance: raft,
-		Etcd:      raft && capabilities.Has("etcd"),
+		Cluster: raft,
+		// Backup is served in every mode: a standalone node captures and
+		// restores its logical units (system, isolated tenants, audit
+		// trail) in place of Raft shard snapshots (go-qrdb#1777), and a
+		// create or restore honours its tenant and database selection.
+		Backup:      true,
+		BackupScope: true,
+		Rebalance:   raft,
+		Etcd:        raft && capabilities.Has("etcd"),
 
 		// Build-tag-gated features available in both modes.
 		TimeSeries: capabilities.Has("timeSeries"),

@@ -503,6 +503,46 @@ func unaryCalls() map[string]func(context.Context, *Transport) error {
 			_, err := tr.TenantBarrierOfficerRevoke(ctx, &transport.TenantOfficerRevokeRequest{})
 			return err
 		},
+		"TenantBarrierRecoveryOfficerRegister": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.TenantBarrierRecoveryOfficerRegister(ctx, &transport.TenantOfficerRegisterRequest{})
+			return err
+		},
+		"TenantBarrierRecoveryOfficerList": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.TenantBarrierRecoveryOfficerList(ctx, "acme")
+			return err
+		},
+		"TenantBarrierRecoveryShareClaimBegin": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.TenantBarrierRecoveryShareClaimBegin(ctx, &transport.TenantShareClaimBeginRequest{})
+			return err
+		},
+		"TenantBarrierRecoveryShareClaimComplete": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.TenantBarrierRecoveryShareClaimComplete(ctx, &transport.TenantShareClaimCompleteRequest{})
+			return err
+		},
+		"SetTenantRegistration": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.SetTenantRegistration(ctx, &transport.SetTenantRegistrationRequest{TenantID: "acme", Mode: "open"})
+			return err
+		},
+		"ActivatePending": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.ActivatePending(ctx, 1)
+			return err
+		},
+		"ActivateWithCertBinding": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.ActivateWithCertBinding(ctx, 1, "ab", 0)
+			return err
+		},
+		"UpdateNamespace": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.UpdateNamespace(ctx, &transport.UpdateNamespaceRequest{Namespace: "ns"})
+			return err
+		},
+		"GetTenantRegistration": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.GetTenantRegistration(ctx, "acme")
+			return err
+		},
+		"TenantBarrierRecoveryGenerate": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.TenantBarrierRecoveryGenerate(ctx, &transport.TenantRecoveryGenerateRequest{TenantID: "acme", Threshold: 2})
+			return err
+		},
 		"ListPools": func(ctx context.Context, tr *Transport) error {
 			_, err := tr.ListPools(ctx)
 			return err

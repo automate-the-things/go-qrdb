@@ -859,6 +859,21 @@ var embeddingRules = []rule{
 // backupRules are the backup and online-restore conditions.
 var backupRules = []rule{
 	as(&service.BackupNotFoundError{}, NotFound),
+	// Standalone backup (#1777): a backup of the other run mode, a restore
+	// onto a target that holds records, an address of the other mode, and
+	// a tenant or database the node or the backup does not hold.
+	as(&service.BackupRunModeMismatchError{}, FailedPrecondition),
+	as(&service.RestoreTargetNotEmptyError{}, FailedPrecondition),
+	as(&service.BackupAddressingModeError{}, InvalidArgument),
+	// A full standalone restore reaching a running node: it runs only at
+	// boot, so the request must select what it restores.
+	as(&service.BackupFullRestoreOnlineError{}, FailedPrecondition),
+	as(&service.BackupNotWholeNodeError{}, FailedPrecondition),
+	as(&service.BackupUnitNotFoundError{}, NotFound),
+	// A standalone backup or restore whose selection covers a database on
+	// a dedicated local store: no unit carries it, so the request must
+	// leave it out (it arrives wrapped in *BackupCreateError).
+	as(&service.BackupDedicatedStoreError{}, FailedPrecondition),
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),
@@ -866,6 +881,13 @@ var backupRules = []rule{
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
 	as(&service.BackupEncryptionRequiredError{}, InvalidArgument),
+	// A strict-isolation tenant's unit never leaves its tenant key: a
+	// plaintext backup or a plaintext opt-in restore covering one is the
+	// tenant's isolation policy refusing it (DS-11434), and a node whose
+	// tenant barrier is sealed or absent cannot open one until the tenant
+	// unseals it.
+	as(&service.BackupStrictTenantPlaintextError{}, FailedPrecondition),
+	as(&service.BackupTenantKeyUnavailableError{}, FailedPrecondition),
 	// The caller did not opt in (RestoreOptions.AllowPlaintext /
 	// allow_plaintext) to restore a backup whose stored state is
 	// plaintext -- the explicit-override discipline CreateBackup's own

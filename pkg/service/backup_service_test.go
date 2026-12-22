@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // sharedKeyDir is the one directory every test's software-provider key
@@ -1800,5 +1801,263 @@ func TestBackupService_DecryptBackupShard_UnknownShardRefused(t *testing.T) {
 	_, err = bs.DecryptBackupShard(ctx, created.ID, 99999, "", true)
 	if err == nil {
 		t.Fatal("expected error for an unknown shard ID")
+	}
+}
+
+// TestVerifyBackup_EncryptedBackupMissingEnvelopeIsInvalid covers an
+// encrypted backup whose envelope object was deleted from the sink: the
+// manifest can no longer be authenticated, so verify must report the backup
+// invalid instead of trusting the artifact checksum alone.
+func TestVerifyBackup_EncryptedBackupMissingEnvelopeIsInvalid(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/x", "1", src.system, src.tenants["acme"])
+	sink := newMapSink()
+	svc := newStandaloneService(t, src, sink)
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	if info.Encryption == EncryptionNone {
+		t.Fatalf("standalone backup encryption = %q, want encrypted", info.Encryption)
+	}
+
+	sink.mu.Lock()
+	delete(sink.envs, info.ID)
+	sink.mu.Unlock()
+
+	// A fresh service reads the backup back from the sink, as a restart or
+	// an offline verify does.
+	fresh := newStandaloneService(t, src, sink)
+	vr, err := fresh.VerifyBackup(ctx, info.ID)
+	if err != nil {
+		t.Fatalf("VerifyBackup: %v", err)
+	}
+	if vr.Valid || len(vr.Errors) == 0 {
+		t.Fatalf("VerifyBackup with the envelope deleted = %+v, want invalid with a reason", vr)
+	}
+}
+
+type fakeRaftKeyrings struct {
+	out []RaftTenantKeyring
+	err error
+}
+
+func (f fakeRaftKeyrings) RaftTenantKeyrings(context.Context) ([]RaftTenantKeyring, error) {
+	return f.out, f.err
+}
+
+// An encrypted raft backup carries its source's tenant keyrings inside the
+// sealed manifest and gives them back to the restore; with no source wired,
+// or for a plaintext backup, it carries none; a source failure fails the
+// backup (plan 1777 F18, option (b)).
+func TestBackupService_RaftBackupCarriesTenantKeyrings(t *testing.T) {
+	ctx := context.Background()
+	want := RaftTenantKeyring{TenantID: "auto", AutoUnseal: true, Keyring: []byte(`{"version":1}`)}
+	keyRef := writeTestKeyFile(t, 0x51)
+
+	svc := mustNewBackupService(t, newMockSnapshotProvider(), WithRaftTenantKeyrings(fakeRaftKeyrings{out: []RaftTenantKeyring{want}})).(*BackupService)
+	created, err := svc.CreateBackup(ctx, BackupOptions{Destination: "/backups/raft-keyrings", KeyRef: keyRef})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	got, err := svc.CarriedTenantKeyrings(ctx, created.ID, "")
+	if err != nil || len(got) != 1 || got[0].TenantID != want.TenantID || !got[0].AutoUnseal || !bytes.Equal(got[0].Keyring, want.Keyring) {
+		t.Fatalf("CarriedTenantKeyrings = %+v, %v; want %+v", got, err, want)
+	}
+	for _, shard := range storedShardBytes(t, svc, created.ID) {
+		if bytes.Contains(shard, want.Keyring) {
+			t.Fatal("the keyring travelled in a shard's bytes")
+		}
+	}
+
+	plain, err := svc.CreateBackup(ctx, BackupOptions{Destination: "/backups/raft-keyrings-plain", Encryption: EncryptionNone})
+	if err != nil {
+		t.Fatalf("CreateBackup plaintext: %v", err)
+	}
+	if got, err := svc.CarriedTenantKeyrings(ctx, plain.ID, ""); err != nil || len(got) != 0 {
+		t.Fatalf("plaintext backup carries %+v, %v; want none", got, err)
+	}
+
+	unwired := mustNewBackupService(t, newMockSnapshotProvider()).(*BackupService)
+	bare, err := unwired.CreateBackup(ctx, BackupOptions{Destination: "/backups/raft-keyrings-unwired", KeyRef: keyRef})
+	if err != nil {
+		t.Fatalf("CreateBackup unwired: %v", err)
+	}
+	if got, err := unwired.CarriedTenantKeyrings(ctx, bare.ID, ""); err != nil || len(got) != 0 {
+		t.Fatalf("unwired backup carries %+v, %v; want none", got, err)
+	}
+
+	if _, err := unwired.CarriedTenantKeyrings(ctx, "no-such-backup", ""); err == nil {
+		t.Fatal("CarriedTenantKeyrings of an unknown backup succeeded")
+	}
+
+	boom := errors.New("barrier gone")
+	failing := mustNewBackupService(t, newMockSnapshotProvider(), WithRaftTenantKeyrings(fakeRaftKeyrings{err: boom})).(*BackupService)
+	info, err := failing.CreateBackup(ctx, BackupOptions{Destination: "/backups/raft-keyrings-fail", KeyRef: keyRef})
+	if !errors.Is(err, boom) || info == nil || info.Status != BackupStatusFailed {
+		t.Fatalf("CreateBackup with a failing keyring source = %+v, %v; want failed with %v", info, err, boom)
+	}
+}
+
+// A format-version-1 manifest written before run_mode existed came from a
+// raft node: opening it must read it as a raft backup, or every raft
+// restore of an older backup fails with a run-mode mismatch.
+func TestOpenManifest_LegacyManifestWithoutRunModeIsRaft(t *testing.T) {
+	gcm := goldenBackupGCM(t)
+	aad := buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion)
+	legacy := goldenBackupManifest([]byte("shard"))
+	if legacy.RunMode != "" {
+		t.Fatalf("fixture manifest carries run_mode %q; want none", legacy.RunMode)
+	}
+	sealed, err := sealManifest(gcm, legacy, aad)
+	if err != nil {
+		t.Fatalf("sealManifest: %v", err)
+	}
+	opened, err := openManifest(gcm, sealed, aad, goldenBackupID)
+	if err != nil {
+		t.Fatalf("openManifest: %v", err)
+	}
+	if opened.RunMode != BackupRunModeRaft {
+		t.Fatalf("legacy manifest run mode = %q, want %q", opened.RunMode, BackupRunModeRaft)
+	}
+}
+
+// A restore into a tenant that already exists commits the selection's
+// records to the tenant's own store before its databases open. When a later
+// step fails, those records come back out and the store's earlier records
+// stay as they were: the failed restore leaves the tenant as it found it.
+func TestLoadUnit_FailedRestoreIntoAnExistingTenantTakesItsRecordsBack(t *testing.T) {
+	ctx := context.Background()
+	st := memory.NewStorage()
+	if err := st.Set([]byte("other/x"), []byte("keep")); err != nil {
+		t.Fatal(err)
+	}
+	dbUnit := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme", Databases: []string{"default"}}
+	err := loadUnit(ctx, StandaloneUnitSource{Unit: dbUnit, Store: st, DatabasePrefix: dbPrefix,
+		Catalog: restoreCatalog{}, OpenDatabases: func(context.Context, []string) error { return errCaptureFault }},
+		encodeUnitParts(records("default/k", "v"), nil, []byte("record"), nil), openFence())
+	if !errors.Is(err, errCaptureFault) {
+		t.Fatalf("loadUnit = %v, want the open fault", err)
+	}
+	if v, gerr := st.Get([]byte("default/k")); gerr != nil || v != nil {
+		t.Fatalf("restored record after the failed restore = %q (%v), want none", v, gerr)
+	}
+	if v, gerr := st.Get([]byte("other/x")); gerr != nil || string(v) != "keep" {
+		t.Fatalf("earlier record after the failed restore = %q (%v), want keep", v, gerr)
+	}
+}
+
+// A restore request that reached a running node through a transport and
+// selects no tenant or database is a full restore, which runs only at boot.
+// It is refused before anything is written; the same request
+// naming a tenant restores that tenant.
+func TestStandaloneBackup_OnlineFullRestoreRefusedBeforeAnyWrite(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/x", "1", src.system, src.tenants["acme"])
+	sink := newMapSink()
+	info, err := newStandaloneService(t, src, sink).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	dst := newStandaloneNode(t)
+	svc := newStandaloneService(t, dst, sink)
+	_, err = svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Online: true})
+	var online *BackupFullRestoreOnlineError
+	if !errors.As(err, &online) {
+		t.Fatalf("online RestoreBackup without a selection = %v, want *BackupFullRestoreOnlineError", err)
+	}
+	if len(dumpStore(t, dst.system)) != 0 || len(dst.tenants) != 0 {
+		t.Fatal("the refused full restore wrote to the target")
+	}
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Online: true, Tenants: []string{"acme"}}); err != nil {
+		t.Fatalf("online RestoreBackup of one tenant = %v, want nil", err)
+	}
+	if len(dst.tenants) == 0 {
+		t.Fatal("the selected tenant was not restored")
+	}
+}
+
+// A backup of selected tenants records that in its authenticated manifest,
+// and a full restore (the boot path's) refuses it before importing
+// anything: it holds part of the node, so it cannot recover the node. A
+// restore selecting from it still works.
+func TestStandaloneBackup_FullRestoreNeedsAWholeNodeBackup(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/x", "1", src.system, src.tenants["acme"])
+	sink := newMapSink()
+	opts := standaloneOpts(t)
+	opts.Tenants = []string{"acme"}
+	info, err := newStandaloneService(t, src, sink).CreateBackup(ctx, opts)
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	dst := newStandaloneNode(t)
+	svc := newStandaloneService(t, dst, sink)
+	_, err = svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID})
+	var scope *BackupNotWholeNodeError
+	if !errors.As(err, &scope) {
+		t.Fatalf("full RestoreBackup of a tenant backup = %v, want *BackupNotWholeNodeError", err)
+	}
+	if len(dumpStore(t, dst.system)) != 0 || len(dst.tenants) != 0 {
+		t.Fatal("the refused full restore wrote to the target")
+	}
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}}); err != nil {
+		t.Fatalf("RestoreBackup of the selected tenant = %v, want nil", err)
+	}
+}
+
+// TestEncryptShard_FreshNonceEachSeal pins the property that makes the
+// nil-nonce gcm.Seal in encryptShard safe: the AEAD owns nonce generation, so
+// two Seals of the same plaintext under the same key and AAD differ, and both
+// open to the original plaintext.
+func TestEncryptShard_FreshNonceEachSeal(t *testing.T) {
+	dek := bytes.Repeat([]byte{0x5a}, 32)
+	gcm, err := newShardGCM(dek)
+	if err != nil {
+		t.Fatalf("newShardGCM: %v", err)
+	}
+	aad := buildShardAAD("backup-1", "dest", 7, 1)
+	plaintext := []byte("shard plaintext")
+
+	a, err := encryptShard(gcm, aad, plaintext)
+	if err != nil {
+		t.Fatalf("encryptShard (1): %v", err)
+	}
+	b, err := encryptShard(gcm, aad, plaintext)
+	if err != nil {
+		t.Fatalf("encryptShard (2): %v", err)
+	}
+	if bytes.Equal(a, b) {
+		t.Fatal("two Seals of the same plaintext produced identical ciphertext -- nonce reuse")
+	}
+	for i, sealed := range [][]byte{a, b} {
+		got, err := decryptShard(gcm, aad, sealed)
+		if err != nil {
+			t.Fatalf("decryptShard (%d): %v", i+1, err)
+		}
+		if !bytes.Equal(got, plaintext) {
+			t.Fatalf("decryptShard (%d) returned %q, want %q", i+1, got, plaintext)
+		}
+	}
+}
+
+// TestEncryptShard_WrongAADFailsOpen is the companion: the same sealed bytes
+// must not open under a different shard's AAD.
+func TestEncryptShard_WrongAADFailsOpen(t *testing.T) {
+	gcm, err := newShardGCM(bytes.Repeat([]byte{0x5a}, 32))
+	if err != nil {
+		t.Fatalf("newShardGCM: %v", err)
+	}
+	sealed, err := encryptShard(gcm, buildShardAAD("backup-1", "dest", 7, 1), []byte("x"))
+	if err != nil {
+		t.Fatalf("encryptShard: %v", err)
+	}
+	if _, err := decryptShard(gcm, buildShardAAD("backup-1", "dest", 8, 1), sealed); err == nil {
+		t.Fatal("decryptShard opened a shard sealed for a different shard ID")
 	}
 }

@@ -1,6 +1,6 @@
 # Backup and Restore — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-21
 > Conflicts with this document are defects. Fix them here first.
 
 Test reference: `make integration-test-backup-restore`; coverage row: `test/integration/COVERAGE.md` `[backup-restore](../../docs/backup-restore/)`.
@@ -11,8 +11,12 @@ This is disaster recovery. For undoing a handful of keys, use
 
 ## Prerequisites
 
-- **Raft mode.** Backups are shard snapshots; a standalone server has no
-  shards to snapshot and runs without the backup service.
+- **Either run mode.** In raft mode a backup is a set of shard snapshots. A
+  standalone node (`mode: standalone`) has no shards: its backup is a set of
+  units (the `system` unit, one `tenant` unit per isolated tenant, and the
+  `audit` trail) through the same `qrdb backup` commands; see
+  [standalone.md](standalone.md) for what a unit holds, restore by tenant and
+  database, and boot restore.
 - A reachable server, client certificates, and the relevant `backup:*`
   permissions. Note `backup:restore` is a separate grant from `backup:create` —
   restore overwrites shard state.
@@ -142,6 +146,34 @@ qrdb backup delete a91d04e6-52c3-4f0b-8e7a-6b3c9f1d2e85
 There is no built-in scheduler and no retention policy: running `create`,
 `verify` and `delete` is your scheduler's job. Deleting an ID the repository
 does not hold is refused as not found, never reported as done.
+
+**Restore at boot on a sealed node.** `qrdbd start --restore-backup-id <id>`
+runs the full restore before any listener opens. When the system barrier
+needs a passphrase to unseal, the node does not open its usual unseal
+listener for it: it unseals offline, from `--unseal-credentials-file`, a
+file holding the passphrase or `-` to read it from stdin. One trailing
+newline is stripped. On an empty data directory the boot initializes the
+barrier with that passphrase and runs the admin bootstrap ceremony
+in-process first, which needs `--restore-admin-cert-file`,
+`--restore-so-pin-file` and `--restore-user-pin-file` as well; see
+[standalone.md](standalone.md#boot-restore-onto-an-empty-data-directory)
+for the full command. A `shamir`-sealed node must be initialized before
+the boot restore.
+
+```bash
+qrdbd start --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
+     --backup-dir /var/lib/qrdb/backups --backup-key-dir /etc/qrdb/keys \
+     --unseal-credentials-file /etc/qrdb/unseal.passphrase ...
+# or pipe the passphrase in:
+qrdbd start --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
+     --unseal-credentials-file - ... < /etc/qrdb/unseal.passphrase
+```
+
+No admin, gRPC or other API listener opens, and a first node does not
+advertise its trust anchor to joining nodes, until the restore has ended.
+If no credentials are given, or they are empty or wrong, the boot is refused
+before any port is bound. Keep the passphrase file readable only by the
+`qrdbd` user.
 
 ## Backups on object storage
 
@@ -274,8 +306,12 @@ shard data is stored uncompressed (`--compression` is recorded, not applied).
 Prune old ones.
 
 **`qrdb backup` says the backup service is not configured or not
-implemented.** The server is standalone. Backups operate on shard snapshots
-and there are none.
+implemented.** The server was started without a backup service; a standalone
+node has one (see [standalone.md](standalone.md)), so check the server's
+version and its startup log. A standalone full backup that names a database
+on a dedicated local store is refused with `BackupCreateError` (409 over
+REST) naming that database
+([standalone.md](standalone.md)).
 
 **Restore fails with a format-marker error (`FormatMarkerMissingError`).**
 `qrdbd start --restore-backup-id <id> --backup-dir <dir>` and any

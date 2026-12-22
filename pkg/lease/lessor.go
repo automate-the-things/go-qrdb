@@ -401,10 +401,13 @@ func (lr *Lessor) KeepAlive(w Writer, id int64) (*Lease, error) {
 		return nil, &LessorClosedError{}
 	}
 
+	// lr.mu is held across the renewal, not only the lookup: an online
+	// restore (Reload) copies each kept lease's expiry into a replacement
+	// under lr.mu, and a renewal of the old object after that copy would be
+	// lost with it.
 	lr.mu.RLock()
+	defer lr.mu.RUnlock()
 	l, ok := lr.leases[id]
-	lr.mu.RUnlock()
-
 	if !ok {
 		return nil, &NotFoundError{ID: id}
 	}
@@ -471,10 +474,10 @@ func (lr *Lessor) RenewLocal(id int64) (*Lease, error) {
 		return nil, &NotPrimaryError{}
 	}
 
+	// lr.mu is held across the renewal for the reason KeepAlive gives.
 	lr.mu.RLock()
+	defer lr.mu.RUnlock()
 	l, ok := lr.leases[id]
-	lr.mu.RUnlock()
-
 	if !ok {
 		return nil, &NotFoundError{ID: id}
 	}
@@ -763,6 +766,23 @@ func (lr *Lessor) LeaseOf(key []byte) int64 {
 //
 // A table that fails to read or validate leaves the Lessor unchanged.
 func (lr *Lessor) Restore(r storage.Reader) error {
+	return lr.install(r, false)
+}
+
+// Reload takes up the lease table in storage after records were imported
+// into it beside live state (an online restore). Unlike Restore, a lease the
+// lessor already holds under the same grant keeps its deadline: the import
+// did not renew it, so it still expires when it would have. A lease the
+// import brought in starts its TTL now, and one the table no longer holds is
+// revoked, as Restore does.
+func (lr *Lessor) Reload(r storage.Reader) error {
+	return lr.install(r, true)
+}
+
+// install replaces the lessor's state with the lease table r holds. With
+// keepDeadlines, a live lease the table keeps with the same granted TTL keeps
+// its current expiry instead of restarting its TTL from now.
+func (lr *Lessor) install(r storage.Reader, keepDeadlines bool) error {
 	t, err := readTable(r)
 	if err != nil {
 		return err
@@ -786,6 +806,13 @@ func (lr *Lessor) Restore(r storage.Reader) error {
 		if l, ok := leases[id]; ok {
 			if old.revokec != nil {
 				l.revokec = old.revokec
+			}
+			if keepDeadlines {
+				old.mu.RLock()
+				if old.ttl == l.ttl {
+					l.expiry = old.expiry
+				}
+				old.mu.RUnlock()
 			}
 			continue
 		}

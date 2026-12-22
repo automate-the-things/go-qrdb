@@ -32,7 +32,11 @@ type ScopedCeremonyService struct {
 	mu     sync.Mutex
 	deps   HolderDeps
 	holder *holderScope
-	logger *slog.Logger
+	// recovery holds the recovery-domain holders of a tenant barrier: the
+	// holders of the recovery shares of its root key. It is nil for a
+	// database barrier, which has no recovery domain.
+	recovery *holderScope
+	logger   *slog.Logger
 }
 
 // Compile-time checks.
@@ -87,7 +91,106 @@ func newScopedCeremonyService(scope BarrierScope, tenantID string, backend seal.
 	if err != nil {
 		return nil, err
 	}
-	return &ScopedCeremonyService{deps: deps, holder: h, logger: logger}, nil
+	svc := &ScopedCeremonyService{deps: deps, holder: h, logger: logger}
+	// A tenant barrier has a recovery domain, as the system barrier does
+	// (CeremonyService.recovery): its holders are kept under their own
+	// scope, so an unseal holder is never a recovery holder by accident.
+	if scope.kind == scopeTenant {
+		r, err := newHolderScope(ScopeTenantRecovery(tenantID), seal.DomainRecovery, tenantID, backend, DefaultShareTTL, sealed, logger)
+		if err != nil {
+			return nil, err
+		}
+		svc.recovery = r
+	}
+	return svc, nil
+}
+
+// scope returns the holder scope of domain: the unseal holders, or, on a
+// tenant barrier, the recovery holders. Any other domain, and the recovery
+// domain of a database barrier, is refused with seal.QuorumOpInvalidError.
+func (t *ScopedCeremonyService) scope(domain seal.QuorumDomain) (*holderScope, error) {
+	switch {
+	case domain == seal.DomainUnseal:
+		return t.holder, nil
+	case domain == seal.DomainRecovery && t.recovery != nil:
+		return t.recovery, nil
+	default:
+		return nil, &seal.QuorumOpInvalidError{Domain: domain}
+	}
+}
+
+// quorumScope returns the holder scope a round of op runs in: the recovery
+// domain for OpRecover, the unseal domain for every other op.
+func (t *ScopedCeremonyService) quorumScope(op seal.QuorumOp) (*holderScope, error) {
+	if op.ValidIn(seal.DomainRecovery) && !op.ValidIn(seal.DomainUnseal) {
+		return t.scope(seal.DomainRecovery)
+	}
+	return t.scope(seal.DomainUnseal)
+}
+
+// RegisterRecoveryOfficer enrols a recovery holder of a tenant barrier, as
+// CeremonyService.RegisterOfficer does for the system recovery domain. No
+// share exists until GenerateRecoveryKeys distributes the domain.
+func (t *ScopedCeremonyService) RegisterRecoveryOfficer(ctx context.Context, req RegisterOfficerRequest) (*RegisterOfficerResult, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	h, err := t.scope(seal.DomainRecovery)
+	if err != nil {
+		return nil, err
+	}
+	return h.register(ctx, &t.deps, req)
+}
+
+// ListRecoveryOfficers reports the tenant barrier's recovery holders.
+func (t *ScopedCeremonyService) ListRecoveryOfficers(ctx context.Context) ([]*OfficerStatus, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	h, err := t.scope(seal.DomainRecovery)
+	if err != nil {
+		return nil, err
+	}
+	return h.status(ctx)
+}
+
+// BeginClaimRecoveryShare issues the claim nonce to a recovery holder.
+func (t *ScopedCeremonyService) BeginClaimRecoveryShare(ctx context.Context, username, callerThumbprint string) (*ChallengeResponse, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	h, err := t.scope(seal.DomainRecovery)
+	if err != nil {
+		return nil, err
+	}
+	return h.beginClaim(ctx, &t.deps, username, callerThumbprint)
+}
+
+// CompleteClaimRecoveryShare releases a recovery holder's sealed share.
+func (t *ScopedCeremonyService) CompleteClaimRecoveryShare(ctx context.Context, username, nonceHex string, signature []byte, callerThumbprint string) (*ShareClaimResult, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	h, err := t.scope(seal.DomainRecovery)
+	if err != nil {
+		return nil, err
+	}
+	return h.completeClaim(ctx, &t.deps, username, nonceHex, signature, callerThumbprint)
+}
+
+// GenerateRecoveryKeys splits recovery shares of the tenant barrier's root
+// key to its registered recovery holders, through the same holder engine
+// call as the system barrier's (holderScope.generateRecoveryKeys). The
+// barrier must be unsealed. The root key is wrapped only under the
+// recovery domain's own key, never under the operator's or the system
+// barrier's key.
+func (t *ScopedCeremonyService) GenerateRecoveryKeys(ctx context.Context, barrier *seal.StorageBarrier, threshold int, policy seal.FactorPolicy) (*seal.RecoveryKeyResult, error) {
+	t.mu.Lock()
+	h, err := t.scope(seal.DomainRecovery)
+	t.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if barrier == nil {
+		return nil, ErrNilBackend
+	}
+	return h.generateRecoveryKeys(ctx, &t.mu, barrier, threshold, policy)
 }
 
 // RegisterOfficer enrols a share holder of the tenant barrier.
@@ -264,7 +367,11 @@ func (t *ScopedCeremonyService) CompleteClaimShare(ctx context.Context, username
 func (t *ScopedCeremonyService) BeginQuorum(ctx context.Context, barrier *seal.StorageBarrier, op seal.QuorumOp, username, factor string) (*QuorumChallenge, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.holder.beginQuorum(ctx, &t.deps, barrier, op, username, factor)
+	h, err := t.quorumScope(op)
+	if err != nil {
+		return nil, err
+	}
+	return h.beginQuorum(ctx, &t.deps, barrier, op, username, factor)
 }
 
 // StartRekey opens a rekey round on barrier, the tenant or database barrier
@@ -286,21 +393,42 @@ func (t *ScopedCeremonyService) StartRekey(ctx context.Context, barrier *seal.St
 func (t *ScopedCeremonyService) PrepareRoster(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, exclude []string) (*seal.HolderRoster, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.holder.prepareRoster(ctx, domain, threshold, policy, exclude)
+	h, err := t.scope(domain)
+	if err != nil {
+		return nil, err
+	}
+	return h.prepareRoster(ctx, domain, threshold, policy, exclude)
 }
 
 // Distribute implements seal.CeremonyDistributor.
 func (t *ScopedCeremonyService) Distribute(ctx context.Context, secret *secure.Buffer, roster *seal.HolderRoster, digest []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.holder.distribute(ctx, secret, roster, digest)
+	h, err := t.rosterScope(roster)
+	if err != nil {
+		return 0, err
+	}
+	return h.distribute(ctx, secret, roster, digest)
+}
+
+// rosterScope returns the holder scope of roster's domain; a nil roster is
+// the unseal domain's, which the holder engine refuses itself.
+func (t *ScopedCeremonyService) rosterScope(roster *seal.HolderRoster) (*holderScope, error) {
+	if roster == nil {
+		return t.holder, nil
+	}
+	return t.scope(roster.Domain)
 }
 
 // Committed implements seal.CeremonyDistributor.
 func (t *ScopedCeremonyService) Committed(ctx context.Context, roster *seal.HolderRoster, removed []string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.holder.committed(ctx, &t.deps, roster, removed)
+	h, err := t.rosterScope(roster)
+	if err != nil {
+		return err
+	}
+	return h.committed(ctx, &t.deps, roster, removed)
 }
 
 // AdmitSubmission implements seal.HolderVerifier: a share submission passes
@@ -308,10 +436,11 @@ func (t *ScopedCeremonyService) Committed(ctx context.Context, roster *seal.Hold
 func (t *ScopedCeremonyService) AdmitSubmission(ctx context.Context, domain seal.QuorumDomain) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if domain != seal.DomainUnseal {
-		return &seal.QuorumOpInvalidError{Domain: domain}
+	h, err := t.scope(domain)
+	if err != nil {
+		return err
 	}
-	_, err := t.holder.throttle(ctx, &t.deps, quorumKindSubmit)
+	_, err = h.throttle(ctx, &t.deps, quorumKindSubmit)
 	return err
 }
 
@@ -319,10 +448,11 @@ func (t *ScopedCeremonyService) AdmitSubmission(ctx context.Context, domain seal
 func (t *ScopedCeremonyService) VerifyHolder(ctx context.Context, domain seal.QuorumDomain, op seal.QuorumOp, holder string, roster *seal.HolderRoster, digest []byte, proof seal.HolderProof) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if domain != seal.DomainUnseal {
+	h, err := t.scope(domain)
+	if err != nil {
 		return &seal.QuorumOpInvalidError{Domain: domain, Op: op}
 	}
-	return t.holder.verifyHolder(ctx, &t.deps, domain, op, holder, roster, digest, proof)
+	return h.verifyHolder(ctx, &t.deps, domain, op, holder, roster, digest, proof)
 }
 
 // Cleanup destroys every held envelope and pending challenge.
@@ -330,6 +460,9 @@ func (t *ScopedCeremonyService) Cleanup() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.holder.cleanup()
+	if t.recovery != nil {
+		t.recovery.cleanup()
+	}
 }
 
 // ScopedCeremonyRegistry manages the set of active ScopedCeremonyService

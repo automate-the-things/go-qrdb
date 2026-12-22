@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -43,6 +44,11 @@ type BarrierRegistry struct {
 	logger  *slog.Logger
 	system  *StorageBarrier
 	tenants sync.Map // map[string]*TenantBarrier
+
+	// carriedKeyrings holds a raft boot restore's carried recovery
+	// keyrings by tenant (SetCarriedRecoveryKeyrings), for
+	// RestoreVolumeTenants to install over a stale record.
+	carriedKeyrings sync.Map // map[string][]byte
 
 	// sealMu serializes a whole-node seal (SealAll) against the node
 	// unseal's re-unseal of the tenants it sealed and against the explicit
@@ -1010,6 +1016,7 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 		return nil
 	}
 	var assignments []volume.Assignment
+	var installErrs []error
 	err := r.startupRead(ctx, "volume tenant restore: catalog list", func(actx context.Context) error {
 		var lerr error
 		assignments, lerr = allocator.ListAll(actx)
@@ -1031,15 +1038,23 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			continue // this node does not map (or cannot open) a.Pool; another node serves it
 		}
 
-		var autoUnseal bool
+		var autoUnseal, postureFound bool
 		perr := r.startupRead(ctx, "volume tenant restore: barrier posture", func(actx context.Context) error {
 			var lerr error
-			autoUnseal, _, lerr = r.loadTenantBarrierPosture(actx, tenantID)
+			autoUnseal, postureFound, lerr = r.loadTenantBarrierPosture(actx, tenantID)
 			return lerr
 		})
 		if perr != nil {
 			r.logger.Warn("registry: restore: failed to read tenant barrier posture; defaulting to self-managed",
 				slog.String("tenant", tenantID), slog.Any("error", perr))
+		}
+		// A raft boot restore's wiped node has a new system barrier, so the
+		// posture record is gone with the old one; a carried recovery
+		// keyring is the backup's authenticated record that the tenant was
+		// system-managed (only those carry one), and the keyring is what
+		// opens it here.
+		if perr == nil && !postureFound && r.hasCarriedKeyring(tenantID) {
+			autoUnseal = true
 		}
 
 		// The re-attach opens the tenant's store and persists its posture, so
@@ -1078,6 +1093,14 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			continue
 		}
 		if uerr := r.UnsealTenant(ctx, tenantID, Credentials{}); uerr != nil {
+			installed, ierr := r.installCarriedKeyring(ctx, tenantID)
+			if ierr != nil {
+				installErrs = append(installErrs, ierr)
+				continue
+			}
+			if installed {
+				continue
+			}
 			r.logger.Warn("registry: restore: auto-unseal failed for restored tenant",
 				slog.String("tenant", tenantID),
 				slog.Any("error", uerr))
@@ -1087,7 +1110,68 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			slog.String("tenant", tenantID),
 			slog.String("pool", a.Pool))
 	}
-	return nil
+	return errors.Join(installErrs...)
+}
+
+// CarriedKeyringInstallError is a raft boot restore's carried recovery
+// keyring that did not install over its tenant's stale sealed record. The
+// keyring stays carried, and the boot restore fails with it: the tenant's
+// recovery holders could not open the record left in place.
+type CarriedKeyringInstallError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *CarriedKeyringInstallError) Error() string {
+	return fmt.Sprintf("tenant %s: carried recovery keyring not installed: %v", e.TenantID, e.Err)
+}
+
+func (e *CarriedKeyringInstallError) Unwrap() error { return e.Err }
+
+// SetCarriedRecoveryKeyrings hands RestoreVolumeTenants the recovery
+// keyrings a raft boot restore's backup carried, by tenant (plan 1777 F18,
+// part 3). A system-managed tenant whose pool record no longer auto-unseals
+// on this node gets its keyring installed over that stale record and waits,
+// sealed, for its recovery holders' quorum.
+func (r *BarrierRegistry) SetCarriedRecoveryKeyrings(keyrings map[string][]byte) {
+	for id, k := range keyrings {
+		if len(k) > 0 {
+			r.carriedKeyrings.Store(id, k)
+		}
+	}
+}
+
+// hasCarriedKeyring reports whether a raft boot restore carried a recovery
+// keyring for tenantID that installCarriedKeyring has not yet consumed.
+func (r *BarrierRegistry) hasCarriedKeyring(tenantID string) bool {
+	_, ok := r.carriedKeyrings.Load(tenantID)
+	return ok
+}
+
+// installCarriedKeyring installs tenantID's carried recovery keyring over its
+// sealed barrier's stale record and reports whether it did. The keyring
+// stays carried until the install succeeds; a failed install is a
+// *CarriedKeyringInstallError.
+func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string) (bool, error) {
+	v, ok := r.carriedKeyrings.Load(tenantID)
+	if !ok {
+		return false, nil
+	}
+	keyring, isBytes := v.([]byte)
+	if !isBytes {
+		return false, &CarriedKeyringInstallError{TenantID: tenantID, Err: errors.New("stored value is not a keyring")}
+	}
+	tb, err := r.GetTenant(tenantID)
+	if err == nil {
+		err = tb.Barrier().ReplaceRecoveryKeyring(ctx, keyring)
+	}
+	if err != nil {
+		return false, &CarriedKeyringInstallError{TenantID: tenantID, Err: err}
+	}
+	r.carriedKeyrings.Delete(tenantID)
+	r.logger.Info("registry: restore: carried recovery keyring installed; waiting for the tenant's recovery quorum",
+		slog.String("tenant", tenantID))
+	return true, nil
 }
 
 // RegisterVolumeTenant registers a durable, barrier-isolated tenant for the
@@ -1311,6 +1395,108 @@ func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID st
 	}
 	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false)
 	return tb, err
+}
+
+// TenantLocationOccupiedError refuses to register a tenant a restore
+// recreates when the pool location its assignment resolves to already holds
+// data: a tenant volume that outlived the node's data directory. The
+// registration would open that directory, and a failed restore's cleanup
+// would delete it.
+type TenantLocationOccupiedError struct {
+	TenantID string
+	Path     string
+}
+
+func (e *TenantLocationOccupiedError) Error() string {
+	return "seal: tenant " + e.TenantID + ": pool location " + e.Path + " already holds data"
+}
+
+// RegisterFreshBarrierTenant is RegisterBarrierTenant for a restore that
+// recreates a tenant: before anything is registered it resolves the pool
+// location the tenant's assignment names, and refuses with
+// TenantLocationOccupiedError when that location already holds data, taking
+// back an assignment this call reserved. The location the registration
+// then uses is therefore one this registration created, and only that is
+// what a failed restore's discard removes.
+func (r *BarrierRegistry) RegisterFreshBarrierTenant(ctx context.Context, tenantID string, autoUnseal bool) (*TenantBarrier, error) {
+	if tenantID == "" {
+		return nil, ErrEmptyTenantID
+	}
+	if r.perTenantRegistry() == nil {
+		return nil, ErrPerTenantRegistryNotConfigured
+	}
+	if r.system == nil || r.system.IsSealed() {
+		return nil, ErrSealed
+	}
+	allocator, _ := r.volumeResources()
+	reserved := false
+	if allocator != nil {
+		if _, err := allocator.Resolve(ctx, tenantID); err != nil {
+			var notFound *volume.AssignmentNotFoundError
+			if !errors.As(err, &notFound) {
+				return nil, err
+			}
+			reserved = true
+		}
+	}
+	if err := r.ensureGenericPoolAssignment(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	takeBack := func(err error) error {
+		if reserved {
+			return errors.Join(err, r.DropTenantRecords(ctx, tenantID))
+		}
+		return err
+	}
+	path, err := r.RequireInsideLocalPool(ctx, tenantID)
+	if err != nil {
+		return nil, takeBack(err)
+	}
+	entries, err := os.ReadDir(path)
+	existed := err == nil
+	switch {
+	case err != nil && !os.IsNotExist(err):
+		return nil, takeBack(err)
+	case len(entries) > 0:
+		return nil, takeBack(&TenantLocationOccupiedError{TenantID: tenantID, Path: path})
+	}
+	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false)
+	if err != nil {
+		// The location held nothing before this call: everything in it
+		// now is the failed registration's, as is the store it opened, so
+		// both go with the assignment it reserved and a retry meets an
+		// empty location.
+		return nil, takeBack(errors.Join(err, r.discardFreshLocation(ctx, tenantID, path, existed)))
+	}
+	return tb, nil
+}
+
+// discardFreshLocation takes back what a failed RegisterFreshBarrierTenant
+// left at path, a location that was empty (existed) or absent before it:
+// the per-tenant store it opened and everything below path.
+func (r *BarrierRegistry) discardFreshLocation(ctx context.Context, tenantID, path string, existed bool) error {
+	var errs []error
+	if reg := r.perTenantRegistry(); reg != nil {
+		if err := reg.Close(ctx, tenantID); err != nil {
+			errs = append(errs, fmt.Errorf("seal: close the failed registration's store of tenant %s: %w", tenantID, err))
+		}
+	}
+	if !existed {
+		if err := os.RemoveAll(path); err != nil {
+			errs = append(errs, fmt.Errorf("seal: remove the failed registration's location %s: %w", path, err))
+		}
+		return errors.Join(errs...)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil && !os.IsNotExist(err) {
+		return errors.Join(append(errs, fmt.Errorf("seal: read the failed registration's location %s: %w", path, err))...)
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(path, e.Name())); err != nil {
+			errs = append(errs, fmt.Errorf("seal: remove %s from the failed registration's location: %w", e.Name(), err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // RegisterTenantPooledWithStrategy creates and registers a durable,
@@ -1736,7 +1922,9 @@ func (r *BarrierRegistry) SubmitTenantHolderShare(ctx context.Context, tenantID 
 		}
 		return nil, err
 	}
-	if sub == nil || sub.Op != OpUnseal {
+	// An unseal or recovery round opens the barrier, so it runs under the
+	// registry's seal lock and clears the node's seal mark.
+	if sub == nil || !sub.Op.RunsSealed() {
 		return tb.Barrier().SubmitHolderShareWith(ctx, sub, seal)
 	}
 	r.sealMu.Lock()

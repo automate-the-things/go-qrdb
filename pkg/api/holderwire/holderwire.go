@@ -21,7 +21,9 @@ package holderwire
 
 import (
 	"bytes"
+	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -248,6 +250,33 @@ func RoundTo(r *seal.QuorumRoundInfo) *transport.QuorumRound {
 		Policy:       string(r.Policy),
 		Remove:       r.Remove,
 	}
+}
+
+// RecoveryKeysTo maps a recovery key generation result to its wire form.
+func RecoveryKeysTo(r *seal.RecoveryKeyResult) *transport.BarrierRecoveryKeysResponse {
+	return &transport.BarrierRecoveryKeysResponse{Threshold: r.Threshold, Total: r.TotalShares, ShareCount: r.ShareCount}
+}
+
+// ThresholdError reports a recovery threshold that is not positive.
+type ThresholdError struct {
+	Threshold int
+}
+
+// Error implements error.
+func (e *ThresholdError) Error() string {
+	return "holderwire: recovery threshold must be positive, got " + strconv.Itoa(e.Threshold)
+}
+
+// ErrorClass classifies the error as an invalid argument.
+func (e *ThresholdError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
+
+// CheckRecoveryThreshold refuses a recovery threshold that is not positive.
+// The service checks it against the enrolled recovery holders.
+func CheckRecoveryThreshold(threshold int) error {
+	if threshold <= 0 {
+		return &ThresholdError{Threshold: threshold}
+	}
+	return nil
 }
 
 // CeremonyInitFrom converts a ceremony initialization request. An empty holder

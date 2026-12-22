@@ -193,6 +193,10 @@ type CapabilitiesResponse struct {
 	Index       bool `json:"index"`
 	Cluster     bool `json:"cluster"`
 	Backup      bool `json:"backup"`
+	// BackupScope reports that the server honours a backup create's or
+	// restore's Tenants and Databases selection. A scoped request to a server
+	// without it is refused before it is sent (RequireBackupScope).
+	BackupScope bool `json:"backupScope"`
 	Rebalance   bool `json:"rebalance"`
 	TimeSeries  bool `json:"timeSeries"`
 	Vector      bool `json:"vector"`
