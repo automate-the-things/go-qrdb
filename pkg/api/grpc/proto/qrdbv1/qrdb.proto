@@ -1317,6 +1317,20 @@ service QRDBService {
         option (qrdb.v1.permission) = "tenants:update";
     }
 
+    // SetTenantPlacementPolicy records a tenant's signed placement policy
+    // (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+    // the current one only when it is the next. The signature is checked
+    // against the tenant's pinned signers before anything is written.
+    rpc SetTenantPlacementPolicy(SetTenantPlacementPolicyRequest) returns (TenantPlacementPolicyResponse) {
+        option (qrdb.v1.permission) = "tenants:update";
+    }
+
+    // GetTenantPlacementPolicy returns a tenant's current signed placement
+    // policy, or found=false when it has none.
+    rpc GetTenantPlacementPolicy(GetTenantPlacementPolicyRequest) returns (TenantPlacementPolicyResponse) {
+        option (qrdb.v1.permission) = "tenants:read";
+    }
+
     // TenantDelete removes a tenant and its metadata.
     rpc TenantDelete(TenantDeleteRequest) returns (google.protobuf.Empty) {
         option (qrdb.v1.permission) = "tenants:delete";
@@ -5314,6 +5328,29 @@ message TenantCreateRequest {
     // so_pin is the SO's second factor (auth.so_dual_factor), the PIN the
     // SO gate asks the SO for.
     string so_pin = 16;
+    // placement_policy is an optional signed placement policy at epoch 1
+    // (the JSON of pkg/placementpolicy.Policy), signed by the admin's key.
+    // It is checked before anything is created: an invalid policy creates
+    // nothing.
+    bytes placement_policy = 17;
+}
+
+// SetTenantPlacementPolicyRequest carries a signed placement policy, the
+// JSON of pkg/placementpolicy.Policy; its tenant field names the tenant.
+message SetTenantPlacementPolicyRequest {
+    bytes policy = 1;
+}
+
+// GetTenantPlacementPolicyRequest names the tenant whose policy is read.
+message GetTenantPlacementPolicyRequest {
+    string tenant_id = 1;
+}
+
+// TenantPlacementPolicyResponse is a tenant's current signed placement
+// policy as JSON; found is false, and policy empty, when it has none.
+message TenantPlacementPolicyResponse {
+    bool found = 1;
+    bytes policy = 2;
 }
 
 // TenantCreateResponse is the created tenant and its first admin's

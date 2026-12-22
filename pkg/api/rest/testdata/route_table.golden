@@ -110,6 +110,7 @@ GET /v1/tenants/list
 GET /v1/tenants/{id}
 GET /v1/tenants/{id}/barrier/officers
 GET /v1/tenants/{id}/barrier/status
+GET /v1/tenants/{id}/placement-policy
 GET /v1/tenants/{id}/registration
 GET /v1/tenants/{id}/trust-anchors
 GET /v1/tenants/{tenant}/volume-move
@@ -325,6 +326,7 @@ PUT /v1/collections/{database}/{name}/documents/{id}
 PUT /v1/credentials/{name}/metadata
 PUT /v1/credentials/{name}/rotation-policy
 PUT /v1/tenants/{id}
+PUT /v1/tenants/{id}/placement-policy
 PUT /v1/tenants/{id}/registration
 PUT /v1/users/factors/{id}/label
 PUT /v1/volume-pools/{pool}

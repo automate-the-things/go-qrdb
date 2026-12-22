@@ -5559,6 +5559,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, embedded.WithPlacementPolicies(svcNode.PlacementPolicy))
+	}
 	if n.auditLogger != nil {
 		opts = append(opts, embedded.WithAuditLogger(n.auditLogger))
 	}
@@ -5853,6 +5856,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 			svcNode.TenantOnboarding = soPINOptionOnboarding{inner: svcNode.TenantOnboarding}
 		}
 		opts = append(opts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
+	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
 	}
 	if svcNode.Embedding != nil {
 		opts = append(opts, server.WithEmbedding(svcNode.Embedding))

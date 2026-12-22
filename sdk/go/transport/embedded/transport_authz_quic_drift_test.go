@@ -391,6 +391,8 @@ var quicMethodExclusions = map[string]string{
 	"tenant.UpdateEntitlements":          "target-resolved",
 	"tenant.SetRegistration":             "target-resolved",
 	"tenant.GetRegistration":             "target-resolved",
+	"tenant.SetPlacementPolicy":          "target-resolved",
+	"tenant.GetPlacementPolicy":          "target-resolved",
 	"tenant.UpdateQuotas":                "target-resolved",
 	"user.ActivateWithCertBinding":       "target-resolved",
 	"user.AddCertBinding":                "target-resolved",
