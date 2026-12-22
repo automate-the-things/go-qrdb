@@ -21,6 +21,7 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -75,6 +76,8 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 	// flag marks the positive claim so an absent bit means case-sensitive,
 	// which is what every command written before the flag existed meant
 	// (go-qrdb#34).
+	keyOrder := s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder)
+	keyOrderRecord := keyOrder && s.featureEnabled(featuregate.IndexKeyOrderRecord)
 	cmd, err := protocol.EncodeIndexCreateOpts(name, fieldName, protocol.IndexCreateOptions{
 		Unique:          config.Unique,
 		Sparse:          config.Sparse,
@@ -99,6 +102,30 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// The definition goes into the replicated index catalog only once
 		// every member of the group writes it (featuregate.IndexCatalog).
 		Catalog: s.catalogEnabled(),
+		// A text index is built with its entries in value order only once
+		// every member of the group writes and reads that encoding
+		// (featuregate.IndexKeyOrder), and only by a create that records
+		// its definition in the catalog too: a fresh engine reads the
+		// ordered entries only through the recorded definition, so the
+		// engines build at the raw encoding a key-order create without it
+		// (go-qrdb#2601).
+		KeyOrder: keyOrder,
+		// The revised key-order form (one-way rebuild that keeps the
+		// definition, entries staged with their catalog record) is proposed
+		// only once every member applies it alike
+		// (featuregate.IndexKeyOrderRecord); until then a key-order create
+		// applies the earlier rules on every member.
+		KeyOrderRecord: keyOrderRecord,
+		// A unique revised create over records holding a value twice is
+		// refused only once every member refuses it alike
+		// (featuregate.IndexKeyOrderUnique); until then every member skips
+		// the duplicate, as the release that introduced KeyOrderRecord does.
+		KeyOrderUnique: keyOrderRecord && s.featureEnabled(featuregate.IndexKeyOrderUnique),
+		// A new index whose entries would share a key range with an index
+		// the shard holds ("a" beside "a:b") is refused only once every
+		// member refuses it alike (featuregate.IndexNameRanges); until then
+		// every member creates it, as the release before does (go-qrdb#2753).
+		NameRanges: s.featureEnabled(featuregate.IndexNameRanges),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}
@@ -112,6 +139,16 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 // re-create; a standalone or embedded host gets it at once.
 func indexRescope(host Host, shardID uint64) bool {
 	if gated, ok := host.(FeatureGatedHost); ok && !gated.FeatureEnabled(shardID, featuregate.IndexRescope) {
+		return false
+	}
+	return true
+}
+
+// featureEnabled reports whether a command proposed now may rely on f: on a
+// host that gates no features (a standalone node, the only replica) always,
+// on a gated group only once f is active on the shard.
+func (s *IndexService) featureEnabled(f feature.Feature) bool {
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, f) {
 		return false
 	}
 	return true

@@ -515,6 +515,25 @@ func TestClassify_CorruptMigrationClaimIsDataLoss(t *testing.T) {
 	}
 }
 
+// TestClassify_CredentialLifecycleRefusals pins the class of each refusal a
+// lifecycle mutation returns before it writes: an inactive gate is a
+// precondition, not an internal fault, and stays one when wrapped.
+func TestClassify_CredentialLifecycleRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want Class
+	}{
+		"inactive gate":         {&credentials.LifecycleInactiveError{Op: "soft delete"}, FailedPrecondition},
+		"wrapped inactive gate": {fmt.Errorf("tenant acme: %w", &credentials.LifecycleInactiveError{Op: "destroy"}), FailedPrecondition},
+		"strategy":              {credentials.ErrStrategyNotSupported, Unimplemented},
+		"metadata":              {credentials.ErrInvalidMetadata, InvalidArgument},
+	} {
+		if got := Classify(tc.err); got != tc.want {
+			t.Errorf("%s: Classify = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 type selfClassedError struct{}
 
 func (selfClassedError) Error() string     { return "self" }
@@ -738,6 +757,11 @@ func TestClassify_BarrierInit(t *testing.T) {
 		{"unseal strategy is not the sealed one", &tenant.BarrierError{TenantID: "t", Op: "unseal", Err: &seal.UnsealStrategyMismatchError{Sealed: seal.StrategyPassphrase, Requested: seal.StrategyNone}}, FailedPrecondition},
 		{"stored statement no longer verifies", &tenant.BarrierError{TenantID: "t", Op: "init statement", Err: &barrierinit.InitStatementError{Barrier: b, Epoch: 1, Reason: barrierinit.ReasonWrongSigner}}, PermissionDenied},
 		{"per-node barrier keys not active", &feature.NotActiveError{Feature: featuregate.PerNodeBarrierKeys}, Unavailable},
+		{"key provider refused the init", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyRefusedError{Barrier: string(b)}}, PermissionDenied},
+		{"key provider refused the unseal", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyRefusedError{Barrier: string(b), Reason: "pcr 7"}}, PermissionDenied},
+		{"key provider unavailable", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b)}}, Unavailable},
+		{"key provider unavailable with a cause", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b), Err: context.DeadlineExceeded}}, Unavailable},
+		{"key provider outage wrapping a refusal", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b), Err: &seal.BarrierKeyRefusedError{Barrier: string(b)}}}, Unavailable},
 		{"store failure is its cause", &barrierinit.StoreError{Op: "claim init record", Err: context.DeadlineExceeded}, Classify(context.DeadlineExceeded)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

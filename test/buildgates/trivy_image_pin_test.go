@@ -23,11 +23,12 @@ import (
 	"testing"
 )
 
-// Trivy is installed from its official image, pinned by digest in
-// scripts/tool-pins.sh. The GitHub release download it replaced returned 504
-// for every Trivy asset and failed the CI image build, so no install path may
-// go back to it, nor to upstream's install script, which reads the same
-// endpoint.
+// The CI images build Trivy from source at TRIVY_VERSION (#2556); the
+// scans.yml and nightly.yml jobs run its official image, pinned by digest in
+// scripts/tool-pins.sh as TRIVY_IMAGE. The GitHub release download both
+// replaced returned 504 for every Trivy asset and failed the CI image build,
+// so no install path may go back to it, nor to upstream's install script,
+// which reads the same endpoint.
 
 // trivyReleaseFetch matches a fetch of a Trivy release asset or of the
 // upstream install script.
@@ -81,7 +82,7 @@ func TestTrivyImage_NoReleaseDownload(t *testing.T) {
 		for i, line := range strings.Split(string(raw), "\n") {
 			if trivyReleaseFetch.MatchString(line) {
 				rel, _ := filepath.Rel(root, path)
-				t.Errorf("%s:%d fetches Trivy from its release endpoint; copy it out of TRIVY_IMAGE instead: %s", rel, i+1, strings.TrimSpace(line))
+				t.Errorf("%s:%d fetches Trivy from its release endpoint; build it from source at TRIVY_VERSION or run TRIVY_IMAGE instead: %s", rel, i+1, strings.TrimSpace(line))
 			}
 		}
 	}

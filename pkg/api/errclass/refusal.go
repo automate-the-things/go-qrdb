@@ -17,13 +17,16 @@ package errclass
 import (
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -45,11 +48,27 @@ var refusals = []refusalEncoder{
 	commandConflictRefusal,
 	lockRefusal,
 	serverWriteRefusal,
+	barrierKeyRefusal,
 	barrierRefusal,
 	adminCredentialRequiresCARefusal,
 	backendIsolationRefusal,
 	vlogRefusal,
 	vectorRefusal,
+	featureWithdrawRefusal,
+}
+
+// featureWithdrawRefusal names the feature a withdrawal was refused for --
+// one whose activation committed, or one the node does not gate -- so the
+// SDK rebuilds the typed *featuregate.WithdrawActivatedError and
+// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124).
+func featureWithdrawRefusal(err error) (string, map[string]string, bool) {
+	if e, ok := errors.AsType[*featuregate.WithdrawActivatedError](err); ok {
+		return featuregate.ReasonWithdrawActivated, e.Metadata(), true
+	}
+	if e, ok := errors.AsType[*featuregate.UnknownFeatureError](err); ok {
+		return featuregate.ReasonUnknownFeature, e.Metadata(), true
+	}
+	return "", nil, false
 }
 
 // vectorRefusal names a missing vector namespace and a dimension that differs
@@ -87,7 +106,12 @@ func vlogRefusal(err error) (string, map[string]string, bool) {
 // metadata, in replicaforward.ErrorDomain -- for a transport to put on the
 // wire beside the message, so a forwarding node or a client rebuilds the
 // typed error without parsing text. An error that carries none is not one.
+// A key provider's outcome is encoded from the outcome alone
+// (keyOutcomeEncoded): no reason or metadata comes from a cause it wraps.
 func Refusal(err error) (reason string, md map[string]string, ok bool) {
+	if err = keyOutcomeEncoded(err); err == nil {
+		return "", nil, false
+	}
 	for _, encode := range refusals {
 		if reason, md, ok = encode(err); ok {
 			return reason, md, true
@@ -211,6 +235,83 @@ func serverWriteRefusal(err error) (string, map[string]string, bool) {
 func barrierRefusal(err error) (string, map[string]string, bool) {
 	reason, ok := transport.BarrierRefusal(err)
 	return reason, nil, ok
+}
+
+// barrierKeyRefusal encodes a key provider's typed outcome -- the key refused,
+// or the provider unavailable -- with the barrier it is about, so a remote
+// client rebuilds *seal.BarrierKeyRefusedError or
+// *seal.BarrierKeyUnavailableError and errors.Is and seal.BarrierKeyOutcomeOf
+// answer as they do in-process. It is tried before barrierRefusal, so an
+// outcome is carried rather than a sentinel its cause may wrap, and, as with
+// lockRefusal, only an error that classifies as its outcome is one. The
+// refusal's Reason never goes on the wire.
+func barrierKeyRefusal(err error) (string, map[string]string, bool) {
+	switch Classify(err) {
+	case PermissionDenied:
+		if e, ok := errors.AsType[*seal.BarrierKeyRefusedError](err); ok {
+			return barrierkeywire.ReasonRefused, barrierkeywire.Metadata(e.Barrier), true
+		}
+	case Unavailable:
+		if e, ok := errors.AsType[*seal.BarrierKeyUnavailableError](err); ok {
+			return barrierkeywire.ReasonUnavailable, barrierkeywire.Metadata(e.Barrier), true
+		}
+	}
+	return "", nil, false
+}
+
+// Message is the text a transport sends for err. A key provider's outcome is
+// sent as a fresh error naming only the outcome and its barrier: neither a
+// refusal's reason nor the failure behind an outage leaves the node,
+// whichever service produced err and whatever class err answers. The
+// outermost outcome (seal.BarrierKeyOutcomeOf) picks the text; a provider
+// error anywhere in the chain is redacted all the same. Any other error is
+// sent as err.Error().
+func Message(err error) string {
+	return sanitizedKeyOutcome(err).Error()
+}
+
+// sanitizedKeyOutcome returns, for an error whose outermost key provider outcome is a
+// refusal or an outage, that outcome alone: a fresh typed error naming only
+// its barrier, with no reason and no cause, so no field a transport builds
+// from it (message, reason, metadata, retry detail) can come from what the
+// provider wrapped. An outcome found only as its sentinel is that sentinel.
+// Any other error, nil included, is returned unchanged.
+func sanitizedKeyOutcome(err error) error {
+	k := outermostKeyError(err)
+	if k == nil {
+		return err
+	}
+	outcome, _ := seal.BarrierKeyOutcomeOf(k)
+	refused, isRefused := errors.AsType[*seal.BarrierKeyRefusedError](k)
+	down, isDown := errors.AsType[*seal.BarrierKeyUnavailableError](k)
+	switch {
+	case outcome == seal.BarrierKeyRefused && isRefused:
+		return &seal.BarrierKeyRefusedError{Barrier: refused.Barrier}
+	case outcome == seal.BarrierKeyRefused:
+		return seal.ErrBarrierKeyRefused
+	case isDown:
+		return &seal.BarrierKeyUnavailableError{Barrier: down.Barrier}
+	}
+	return seal.ErrBarrierKeyUnavailable
+}
+
+// keyOutcomeEncoded is what a transport encodes the structured fields of err
+// (reason, metadata, retry detail) from: for an error that carries a key
+// provider's outcome, the sanitized outcome when that outcome answers err's
+// class; when an outer error decides the class, err's chain with the
+// provider's outcome and its cause cut off (pruneKeyErrors), so the outer
+// error's own reason -- an unseal failure's BARRIER_UNSEAL_FAILED -- is
+// still encoded and nothing the provider wrapped is. Any other error is
+// itself.
+func keyOutcomeEncoded(err error) error {
+	if outermostKeyError(err) == nil {
+		return err
+	}
+	sanitized := sanitizedKeyOutcome(err)
+	if Classify(err) != Classify(sanitized) {
+		return pruneKeyErrors(err)
+	}
+	return sanitized
 }
 
 // adminCredentialRequiresCARefusal encodes a *ceremony.AdminCredentialRequiresCAError,

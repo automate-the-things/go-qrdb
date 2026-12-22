@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -486,6 +487,225 @@ func (r *BarrierRegistry) PlacementDataRoot(ctx context.Context, tenantID, pool,
 	return placementRoot(ctx, resolver, tenantID, pool, path)
 }
 
+// AdmitRegistration reports, writing nothing, whether r's
+// RegisterBarrierTenant could register tenantID's barrier on this node now,
+// answering the error it would fail with, so a caller refuses a change that
+// registration would refuse before recording it (pkg/tenant.UpdateTenant,
+// before an isolation change to barrier: go-qrdb#2108). It judges, in turn:
+//
+//   - the node's volume pools: no allocator and resolver is
+//     ErrPoolNotConfigured, as is no pool open for a tenant with no catalog
+//     Assignment (registrationPool: a placed tenant opens its Assignment's
+//     pool, so a node that skipped it at boot answers the 503
+//     *volume.PoolUnavailableError registration does); pools none of which
+//     resolves (every volume locked, say) is *PoolsUnresolvedError, which
+//     is ErrPoolNotConfigured and keeps each pool's own failure;
+//   - the per-tenant Pebble registry the barrier's store opens through:
+//     ErrPerTenantRegistryNotConfigured without one, as registration;
+//   - the placement registration opens: a tenant with a catalog Assignment
+//     opens it (RequireInsideLocalPool); one with none is placed at its own
+//     id on the first pool the resolver lists (ensureGenericPoolAssignment),
+//     which the allocator's read-only CheckReserve, when it offers one
+//     (reserveChecker), must admit exactly as its Reserve would: a pool the catalog has no record of is
+//     ErrPoolNotConfigured, and a full or over-capacity pool is refused with
+//     *volume.PoolCapacityExceededError. A selected pool that does not
+//     resolve while another does answers that pool's own error.
+//
+// The pools are judged before the registry, unlike registration, so that a
+// node with no volume pool answers ErrPoolNotConfigured whatever else it
+// lacks. A tenant path that exists and is not a directory (a regular file)
+// is refused with *TenantPathIsSymlinkError, as a symlink there is. It does not judge the seal: a sealed node refuses the registration
+// itself, and the refusal is retryable.
+//
+// It is a function, not a BarrierRegistry method, so that sdk/go's alias of
+// BarrierRegistry gains no exported name.
+func AdmitRegistration(ctx context.Context, r *BarrierRegistry, tenantID string) error {
+	if tenantID == "" {
+		return ErrEmptyTenantID
+	}
+	p, err := r.registrationPool(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	// Only the pool the placement opens is resolved first; the others are
+	// probed only once it fails, for the node none of whose pools resolves.
+	var dir string
+	var placeErr error
+	if p.placed {
+		dir, placeErr = r.RequireInsideLocalPool(ctx, tenantID)
+	} else {
+		dir, placeErr = r.registrationDataRoot(ctx, p.allocator, p.resolver, tenantID)
+	}
+	if placeErr == nil {
+		placeErr = requireTenantDirectory(tenantID, dir)
+	}
+	// Registration opens the tenant's Pebble in dir's "barrier" child
+	// (registerVolumeTenant), so that path must be a directory too, or
+	// absent for registration to create.
+	if placeErr == nil {
+		placeErr = requireTenantDirectory(tenantID, filepath.Join(dir, "barrier"))
+	}
+	if placeErr != nil {
+		if unresolved := poolsUnresolved(ctx, p.resolver); unresolved != nil {
+			// The refusal's message names only the pools; each pool's own
+			// failure, which can carry a node-local path, stays here.
+			if r.logger != nil {
+				r.logger.Warn("registry: refusing barrier admission, no volume pool on this node resolves",
+					slog.String("tenant", tenantID),
+					slog.Any("error", unresolved.Err))
+			}
+			return unresolved
+		}
+	}
+	if r.perTenantRegistry() == nil {
+		return ErrPerTenantRegistryNotConfigured
+	}
+	return placeErr
+}
+
+// requireTenantDirectory refuses, with *TenantPathIsSymlinkError, a tenant
+// path that exists and is not a directory (a regular file, say): the
+// registration it admits could never open it as the tenant's directory. A
+// path that does not exist yet is the directory registration creates. The
+// tenant directory has passed placementRoot, so it is no symlink.
+func requireTenantDirectory(tenantID, path string) error {
+	fi, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return &TenantPathIsSymlinkError{TenantID: tenantID, Path: path, Err: err}
+	case !fi.IsDir():
+		return &TenantPathIsSymlinkError{TenantID: tenantID, Path: path}
+	}
+	return nil
+}
+
+// poolsUnresolved returns *PoolsUnresolvedError when resolver lists pools
+// none of which resolves, keeping each one's failure, and nil otherwise
+// (no pool listed, or one resolving).
+func poolsUnresolved(ctx context.Context, resolver VolumeResolver) *PoolsUnresolvedError {
+	roots, pools, err := poolRoots(ctx, resolver)
+	if len(pools) == 0 || len(roots) > 0 {
+		return nil
+	}
+	return &PoolsUnresolvedError{Pools: pools, Err: err}
+}
+
+// barrierPlacement is where registrationPool finds a pool-name-free
+// registration of a tenant opening: its catalog Assignment (placed), or,
+// with none, the pool genericPool selects for one.
+type barrierPlacement struct {
+	allocator volume.Allocator
+	resolver  VolumeResolver
+	placed    bool
+	pool      string
+}
+
+// registrationPool judges, writing nothing, where a pool-name-free
+// registration of tenantID opens: ErrPoolNotConfigured without an allocator
+// and resolver; the tenant's catalog Assignment when it has one, whatever
+// pool this node has open, so a retried create whose first attempt reserved
+// one answers what opening it answers (RequireInsideLocalPool: the 503
+// *volume.PoolUnavailableError of a pool this node skipped at boot, say),
+// not the 422 of a node configured with no pool (go-qrdb#2108); with none,
+// genericPool's pool, ErrPoolNotConfigured when this node has none open.
+func (r *BarrierRegistry) registrationPool(ctx context.Context, tenantID string) (barrierPlacement, error) {
+	allocator, resolver := r.volumeResources()
+	if allocator == nil || resolver == nil {
+		return barrierPlacement{}, ErrPoolNotConfigured
+	}
+	p := barrierPlacement{allocator: allocator, resolver: resolver}
+	_, err := allocator.Resolve(ctx, tenantID)
+	var notFound *volume.AssignmentNotFoundError
+	switch {
+	case err == nil:
+		p.placed = true
+		return p, nil
+	case !errors.As(err, &notFound):
+		return barrierPlacement{}, fmt.Errorf("seal: resolve placement of tenant %s: %w", tenantID, err)
+	}
+	if p.pool, err = genericPool(resolver); err != nil {
+		return barrierPlacement{}, err
+	}
+	return p, nil
+}
+
+// registrationDataRoot resolves, writing nothing, the directory a
+// pool-name-free registration (ensureGenericPoolAssignment, then
+// registerVolumeTenant) opens for tenantID, which has no catalog Assignment:
+// path tenantID on genericPool's pool, exactly what that registration
+// reserves, and no other path, so it never answers another tenant's
+// directory. The allocator's CheckReserve, when it offers one
+// (reserveChecker), judges the reservation as Reserve would; a pool the catalog has no record of (*volume.PoolNotFoundError) is
+// answered as ErrPoolNotConfigured naming it, the node's configuration
+// refusing the barrier: a 422, not the 404 an unknown pool name in the
+// error chain would map to.
+func (r *BarrierRegistry) registrationDataRoot(ctx context.Context, allocator volume.Allocator, resolver VolumeResolver, tenantID string) (string, error) {
+	pool, err := genericPool(resolver)
+	if err != nil {
+		return "", err
+	}
+	if err := checkReserve(ctx, allocator, tenantID, pool); err != nil {
+		var missing *volume.PoolNotFoundError
+		if errors.As(err, &missing) {
+			return "", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%s)", ErrPoolNotConfigured, pool, err.Error())
+		}
+		return "", fmt.Errorf("seal: admit tenant %s on pool %q: %w", tenantID, pool, err)
+	}
+	return placementRoot(ctx, resolver, tenantID, pool, tenantID)
+}
+
+// reserveChecker is the read-only reservation check an allocator may offer
+// beside volume.Allocator: Reserve's judgement of the same arguments,
+// writing nothing (*volume.Catalog offers it). It is not part of
+// volume.Allocator, so an allocator an embedder passes to
+// WithVolumeAllocator (sdk.WithVolumeAllocator) keeps compiling unchanged.
+type reserveChecker interface {
+	CheckReserve(ctx context.Context, tenantID, pool, path string, reserveBytes int64) error
+}
+
+// checkReserve judges, writing nothing, the zero-byte reservation of
+// tenantID at its own id on pool that ensureGenericPoolAssignment makes,
+// through allocator's CheckReserve when it offers one. An allocator without
+// it is admitted here: its Reserve, at registration, stays the authority.
+func checkReserve(ctx context.Context, allocator volume.Allocator, tenantID, pool string) error {
+	checker, ok := allocator.(reserveChecker)
+	if !ok {
+		return nil
+	}
+	return checker.CheckReserve(ctx, tenantID, pool, tenantID, 0)
+}
+
+// poolRoots resolves every pool resolver lists, answering the roots that
+// resolved, the pools listed, and each failure joined with its pool named.
+func poolRoots(ctx context.Context, resolver VolumeResolver) (roots, pools []string, err error) {
+	pools = resolver.Pools()
+	roots = make([]string, 0, len(pools))
+	var causes []error
+	for _, name := range pools {
+		root, rerr := resolver.Root(ctx, name)
+		if rerr != nil {
+			causes = append(causes, fmt.Errorf("pool %q: %w", name, rerr))
+			continue
+		}
+		roots = append(roots, root)
+	}
+	return roots, pools, errors.Join(causes...)
+}
+
+// genericPool names the pool ensureGenericPoolAssignment reserves a
+// pool-name-free registration on: the first pool resolver lists, which for
+// *volume.OpenVolumes is this node's lexicographically-first open pool.
+// Returns ErrPoolNotConfigured when the node has none.
+func genericPool(resolver VolumeResolver) (string, error) {
+	pools := resolver.Pools()
+	if len(pools) == 0 {
+		return "", ErrPoolNotConfigured
+	}
+	return pools[0], nil
+}
+
 // placementRoot joins path onto pool's root on this node and refuses any
 // result that is not exactly one real directory component below it.
 func placementRoot(ctx context.Context, resolver VolumeResolver, tenantID, pool, path string) (string, error) {
@@ -572,20 +792,12 @@ func (r *BarrierRegistry) PoolBasePaths(ctx context.Context) ([]string, error) {
 	if resolver == nil {
 		return nil, nil
 	}
-	names := resolver.Pools()
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		root, err := resolver.Root(ctx, name)
-		if err != nil {
-			// A pool that was open a moment ago and failed since is reported
-			// by health, not here; skip it rather than failing every other
-			// pool's guard along with it.
-			if r.logger != nil {
-				r.logger.Warn("registry: pool base path unavailable", slog.String("pool", name), slog.Any("error", err))
-			}
-			continue
-		}
-		out = append(out, root)
+	// A pool that was open a moment ago and failed since is reported by
+	// health, not here; skip it rather than failing every other pool's guard
+	// along with it. AdmitRegistration keeps the failures instead.
+	out, _, err := poolRoots(ctx, resolver)
+	if err != nil && r.logger != nil {
+		r.logger.Warn("registry: pool base path unavailable", slog.Any("error", err))
 	}
 	return out, nil
 }
@@ -832,23 +1044,16 @@ func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID st
 // pool and real quota) before registering; for it this is a no-op, because
 // Resolve already succeeds.
 func (r *BarrierRegistry) ensureGenericPoolAssignment(ctx context.Context, tenantID string) error {
-	allocator, resolver := r.volumeResources()
-	if allocator == nil || resolver == nil {
-		return ErrPoolNotConfigured
+	// The catalog is read before this node's open pools are: a retried
+	// create whose first attempt reserved an Assignment opens that
+	// placement, answering its own pool's failure (the 503 of a pool this
+	// node skipped at boot), not the 422 of a node with no pool
+	// (registrationPool, go-qrdb#2108).
+	p, err := r.registrationPool(ctx, tenantID)
+	if err != nil || p.placed {
+		return err
 	}
-	if _, err := allocator.Resolve(ctx, tenantID); err == nil {
-		return nil
-	} else {
-		var notFound *volume.AssignmentNotFoundError
-		if !errors.As(err, &notFound) {
-			return err
-		}
-	}
-	pools := resolver.Pools()
-	if len(pools) == 0 {
-		return ErrPoolNotConfigured
-	}
-	_, err := allocator.Reserve(ctx, tenantID, pools[0], tenantID, 0)
+	_, err = p.allocator.Reserve(ctx, tenantID, p.pool, tenantID, 0)
 	return err
 }
 
@@ -1297,10 +1502,22 @@ func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID st
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
 	}
+	// A registry with no volume pool wired refuses a barrier with
+	// ErrPoolNotConfigured whatever else it lacks, reserving nothing, as
+	// AdmitRegistration judges an isolation change: through
+	// CreateTenant a 422, not the per-tenant registry's 500 (go-qrdb#2108).
+	if !r.HasVolumePool() {
+		return nil, ErrPoolNotConfigured
+	}
 	// Checked before ensureGenericPoolAssignment's Reserve, as in
 	// allocatePooledBackend: a reservation for a registration that was always
 	// going to fail would leak.
 	if r.perTenantRegistry() == nil {
+		// A node with no pool open, lacking the per-tenant registry too,
+		// still answers the pool's refusal first.
+		if _, resolver := r.volumeResources(); resolver != nil && len(resolver.Pools()) == 0 {
+			return nil, ErrPoolNotConfigured
+		}
 		return nil, ErrPerTenantRegistryNotConfigured
 	}
 	if r.system == nil || r.system.IsSealed() {

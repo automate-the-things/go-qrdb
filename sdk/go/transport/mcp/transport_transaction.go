@@ -17,6 +17,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
+	"unicode/utf8"
+
+	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -81,6 +86,41 @@ type txOpWire struct {
 	LeaseID  int64  `json:"lease_id,omitempty"`
 }
 
+// refuseNonUTF8Keys refuses, before anything is sent, a transaction whose
+// compare or op key is not valid UTF-8. qrdb_tx_execute carries a key as a
+// JSON string, and encoding/json replaces every invalid byte with U+FFFD, so
+// such a key would name a different record: a guarded batch would check and
+// write a record other than the one it was built for. Values and range ends
+// travel as base64 and need no check. The refusal is a
+// *transport.CapabilityUnsupportedError, so a guarded batch reports it as an
+// unsupported atomic write with nothing written.
+func refuseNonUTF8Keys(req *transport.TransactionRequest) error {
+	for i, c := range req.Compares {
+		if !utf8.Valid(c.Key) {
+			return nonUTF8KeyError("compare", i)
+		}
+	}
+	for i, op := range req.SuccessOps {
+		if !utf8.Valid(op.Key) {
+			return nonUTF8KeyError("success op", i)
+		}
+	}
+	for i, op := range req.FailureOps {
+		if !utf8.Valid(op.Key) {
+			return nonUTF8KeyError("failure op", i)
+		}
+	}
+	return nil
+}
+
+// nonUTF8KeyError is refuseNonUTF8Keys' refusal for the key of the index-th
+// compare or op of its kind.
+func nonUTF8KeyError(kind string, index int) error {
+	return &transport.CapabilityUnsupportedError{
+		Message: "mcp: qrdb_tx_execute carries UTF-8 keys only; " + kind + " " + strconv.Itoa(index) + " key is not valid UTF-8",
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Server-side JSON decode types for transaction responses
 // ---------------------------------------------------------------------------
@@ -112,6 +152,9 @@ type serverOpResponse struct {
 func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.TransactionRequest, opts ...transport.WriteOption) (*transport.TransactionResponse, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := refuseNonUTF8Keys(req); err != nil {
+		return nil, err
 	}
 
 	// Marshal compares to JSON string.
@@ -158,6 +201,16 @@ func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.Trans
 
 	text, callErr := t.callTool(ctx, "qrdb_tx_execute", args)
 	if callErr != nil {
+		// A server without a transaction service does not register
+		// qrdb_tx_execute; mcp-go answers a call to an unregistered tool with
+		// INVALID_PARAMS (or METHOD_NOT_FOUND when it serves no tools), as
+		// guardedTool classifies. That is a capability refusal, typed so a
+		// guarded batch reports it as an unsupported atomic write.
+		if errors.Is(callErr, mcp.ErrInvalidParams) || errors.Is(callErr, mcp.ErrMethodNotFound) {
+			return nil, &transport.RequestError{Method: "ExecuteTransaction", Err: &transport.CapabilityUnsupportedError{
+				Message: "mcp: tool qrdb_tx_execute is not registered on this server; it has no transaction service",
+			}}
+		}
 		ops := append(append([]transport.Op{}, req.SuccessOps...), req.FailureOps...)
 		return nil, mapOpsNotFoundError(ops, callErr)
 	}

@@ -34,10 +34,11 @@ type DatabaseCatalog interface {
 
 // isRangeOp reports whether op addresses a range of keys rather than a single
 // key. A range op is either an explicit OpRange or any op carrying a non-empty
-// RangeEnd (a range read encoded as a GET, or a delete-range). For such ops the
+// RangeEnd (a range read encoded as a GET, or a delete-range), or an open end
+// (OpenEnd), whatever its RangeEnd says. For such ops the
 // Key is a range lower bound and must be confined with prefixStartBytes.
 func isRangeOp(op service.Op) bool {
-	return op.Type == service.OpRange || len(op.RangeEnd) > 0
+	return op.Type == service.OpRange || len(op.RangeEnd) > 0 || op.OpenEnd
 }
 
 // stripStringPrefix removes the namespace prefix from a single string key.

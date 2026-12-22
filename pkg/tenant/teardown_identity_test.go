@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -30,6 +33,21 @@ type faultingAtomicStore struct {
 	kvstore.AtomicKVStore
 	fail  bool
 	allow int
+}
+
+// HasGuardedBatch reports the wrapped store's answer: Record refuses a
+// deletable tenant's claim on a store that does not report an atomic batch.
+func (s *faultingAtomicStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.AtomicKVStore) }
+
+// PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
+// its per-tenant entry with (go-qrdb#1787).
+func (s *faultingAtomicStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (s *faultingAtomicStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
 func (f *faultingAtomicStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
@@ -120,7 +138,7 @@ func identityTeardownModes(t *testing.T) map[string]func(t *testing.T) identityT
 func newFaultableIdentityIndex(t *testing.T) (IdentityIndex, *faultingAtomicStore) {
 	t.Helper()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
@@ -129,7 +147,7 @@ func newFaultableIdentityIndex(t *testing.T) (IdentityIndex, *faultingAtomicStor
 		t.Fatalf("namespaced store is not atomic")
 	}
 	store := &faultingAtomicStore{AtomicKVStore: atomicBacking}
-	index, err := NewIdentityIndex(store)
+	index, err := newLiveIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -552,7 +570,7 @@ func TestNewIdentityCounter_NilResolver(t *testing.T) {
 	}
 }
 
-func TestReleaseTenantIdentities_SystemAndEmptyAreNoops(t *testing.T) {
+func TestRemoveTenantClaims_SystemAndEmptyAreNoops(t *testing.T) {
 	ctx := context.Background()
 	index, _ := newFaultableIdentityIndex(t)
 	releaser := index.(IdentityReleaser)
@@ -560,13 +578,48 @@ func TestReleaseTenantIdentities_SystemAndEmptyAreNoops(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 	for _, id := range []string{"", tenantid.System} {
-		removed, err := releaser.ReleaseTenantIdentities(ctx, id)
-		if err != nil || removed != (IdentityRelease{}) {
-			t.Fatalf("release %q = %+v, %v; want nothing", id, removed, err)
+		if err := releaser.RemoveTenantClaims(ctx, id); err != nil {
+			t.Fatalf("remove %q: %v; want nothing", id, err)
 		}
 	}
 	if _, held, _ := index.Lookup(ctx, IdentityUser, "1"); !held {
 		t.Fatalf("system claim released")
+	}
+}
+
+// A tenant's group claims are released beside its user and role claims;
+// another tenant's group claim stays.
+func TestRemoveTenantClaims_ReleasesGroups(t *testing.T) {
+	ctx := context.Background()
+	index, _ := newFaultableIdentityIndex(t)
+	releaser := index.(IdentityReleaser)
+	for _, c := range []struct {
+		kind   IdentityKind
+		id     string
+		tenant string
+	}{
+		{IdentityUser, "1101", "acme"},
+		{IdentityGroup, "3101", "acme"},
+		{IdentityGroup, "3102", "acme"},
+		{IdentityGroup, "3301", "other"},
+	} {
+		if _, err := index.Record(ctx, c.kind, c.id, c.tenant); err != nil {
+			t.Fatalf("Record %s/%s: %v", c.kind, c.id, err)
+		}
+	}
+	if err := releaser.RemoveTenantClaims(ctx, "acme"); err != nil {
+		t.Fatalf("RemoveTenantClaims: %v", err)
+	}
+	if _, held, _ := index.Lookup(ctx, IdentityUser, "1101"); held {
+		t.Fatalf("user claim 1101 still held after the release")
+	}
+	for _, id := range []string{"3101", "3102"} {
+		if _, held, _ := index.Lookup(ctx, IdentityGroup, id); held {
+			t.Fatalf("group claim %s still held after the release", id)
+		}
+	}
+	if claim, held, _ := index.Lookup(ctx, IdentityGroup, "3301"); !held || claim.Tenant != "other" {
+		t.Fatalf("other tenant's group claim = %+v, held %v; want it kept", claim, held)
 	}
 }
 
@@ -802,4 +855,220 @@ func rewriteRecord(t *testing.T, store undoStore, tenantID string, fn func(*Dele
 func clearTrails(t *testing.T, store undoStore, tenantID string) {
 	t.Helper()
 	rewriteRecord(t, store, tenantID, func(rec *DeletionRecord) { rec.Trails = nil })
+}
+
+var errEntryReadFault = errors.New("injected entry read fault")
+
+var errScanCapped = errors.New("scan cap reached")
+
+// cappedScanStore stops a Scan after limit entries and reports success, as
+// the state machine backends cap a scan (10,000 entries by default); and it
+// fails a Get of failKey, which its Scan skips, as MVCCEngine's prefix lookup
+// skips a key whose read failed. limit <= 0 is no cap.
+type cappedScanStore struct {
+	*kvstoretest.GuardedMemoryStore
+	limit   int
+	failKey string
+}
+
+func (s *cappedScanStore) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	n := 0
+	err := s.GuardedMemoryStore.Scan(ctx, prefix, func(key string, value []byte) error {
+		if s.limit > 0 && n >= s.limit {
+			return errScanCapped
+		}
+		if key == s.failKey {
+			return nil
+		}
+		n++
+		return fn(key, value)
+	})
+	if errors.Is(err, errScanCapped) {
+		return nil
+	}
+	return err
+}
+
+func (s *cappedScanStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if key != "" && key == s.failKey {
+		return nil, errEntryReadFault
+	}
+	return s.GuardedMemoryStore.Get(ctx, key)
+}
+
+func newCappedScanIndex(t *testing.T, store *cappedScanStore) *kvIdentityIndex {
+	t.Helper()
+	index, err := newLiveIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	return index.(*kvIdentityIndex)
+}
+
+// identityKeysOf lists the claims and entries in store, for comparing what a
+// call left.
+func identityKeysOf(t *testing.T, ctx context.Context, store kvstore.KVStore) []string {
+	t.Helper()
+	keys, err := store.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	// The teardown fences are not claims or entries: every RemoveTenantClaims
+	// moves its tenant's fence, and none is ever deleted (go-qrdb#1786).
+	out := keys[:0]
+	for _, k := range keys {
+		if !strings.HasPrefix(k, identityFenceKeyPrefix) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// A tenant with more entries than a backend's scan returns loses every claim:
+// the release enumerates its entries completely, never stopping at the cap
+// and reporting success with claims left (go-qrdb#1787).
+func TestRemoveTenantClaims_ReleasesEntriesPastAScanCap(t *testing.T) {
+	ctx := context.Background()
+	store := &cappedScanStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), limit: 5}
+	index := newCappedScanIndex(t, store)
+	for i := 0; i < 12; i++ {
+		if _, err := index.Record(ctx, IdentityUser, fmt.Sprintf("u-%d", i), "acme"); err != nil {
+			t.Fatalf("Record u-%d: %v", i, err)
+		}
+	}
+	if _, err := index.Record(ctx, IdentityUser, "kept", "beta"); err != nil {
+		t.Fatalf("Record for beta: %v", err)
+	}
+	if err := index.RemoveTenantClaims(ctx, "acme"); err != nil {
+		t.Fatalf("RemoveTenantClaims: %v", err)
+	}
+	for _, k := range identityKeysOf(t, ctx, store) {
+		if strings.HasPrefix(k, identityTenantEntriesPrefix("acme")) {
+			t.Fatalf("entry %q survived the release", k)
+		}
+		if strings.HasPrefix(k, identityIndexKeyPrefix) && k != identityIndexKey(IdentityUser, "kept") {
+			t.Fatalf("claim %q survived the release", k)
+		}
+	}
+	if _, held, err := index.Lookup(ctx, IdentityUser, "kept"); err != nil || !held {
+		t.Fatalf("beta's claim: held=%v err=%v, want it kept", held, err)
+	}
+}
+
+// An entry whose token cannot be read fails the release, rather than being
+// skipped and the release reported complete with its claim left; a re-issued
+// release, once the read succeeds, finishes it.
+func TestRemoveTenantClaims_EntryReadFaultFailsTheRelease(t *testing.T) {
+	ctx := context.Background()
+	store := &cappedScanStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	index := newCappedScanIndex(t, store)
+	for _, id := range []string{"u-1", "u-2"} {
+		if _, err := index.Record(ctx, IdentityUser, id, "acme"); err != nil {
+			t.Fatalf("Record %s: %v", id, err)
+		}
+	}
+	store.failKey = identityTenantEntryKey("acme", IdentityUser, "u-2")
+	if err := index.RemoveTenantClaims(ctx, "acme"); !errors.Is(err, errEntryReadFault) {
+		t.Fatalf("RemoveTenantClaims = %v, want the entry read fault", err)
+	}
+	if _, held, err := index.Lookup(ctx, IdentityUser, "u-2"); err != nil || !held {
+		t.Fatalf("u-2's claim: held=%v err=%v; a failed release must leave it for the re-issue", held, err)
+	}
+	store.failKey = ""
+	if err := index.RemoveTenantClaims(ctx, "acme"); err != nil {
+		t.Fatalf("re-issued RemoveTenantClaims: %v", err)
+	}
+	if keys := identityKeysOf(t, ctx, store); len(keys) != 0 {
+		t.Fatalf("the re-issued release left %v", keys)
+	}
+}
+
+// A tenant id bearing a slash would build an entry prefix inside another
+// tenant's entries ("acme/user" names acme's user entries): Record,
+// PrepareClaim and RemoveTenantClaims refuse it before building any key, and
+// write or delete nothing (go-qrdb#1787).
+func TestIdentityIndex_RefusesASlashBearingTenantID(t *testing.T) {
+	ctx := context.Background()
+	store := &cappedScanStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	index := newCappedScanIndex(t, store)
+	if _, err := index.Record(ctx, IdentityUser, "u-1", "acme"); err != nil {
+		t.Fatalf("Record for acme: %v", err)
+	}
+	before := identityKeysOf(t, ctx, store)
+	const bad = "acme/" + string(IdentityUser)
+
+	var invalid *InvalidTenantIDCharError
+	if _, err := index.Record(ctx, IdentityUser, "u-9", bad); !errors.As(err, &invalid) {
+		t.Fatalf("Record(%q) = %v, want *InvalidTenantIDCharError", bad, err)
+	}
+	if _, _, err := index.PrepareClaim(IdentityUser, "u-9", bad); !errors.As(err, &invalid) {
+		t.Fatalf("PrepareClaim(%q) = %v, want *InvalidTenantIDCharError", bad, err)
+	}
+	if err := index.RemoveTenantClaims(ctx, bad); !errors.As(err, &invalid) {
+		t.Fatalf("RemoveTenantClaims(%q) = %v, want *InvalidTenantIDCharError", bad, err)
+	}
+	if after := identityKeysOf(t, ctx, store); strings.Join(before, ",") != strings.Join(after, ",") {
+		t.Fatalf("a refused tenant id changed the index:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+// RemoveTenantClaims writes no teardown fence for a tenant whose tombstone
+// records an isolated type (barrier, volume, raft), on the first pass or a
+// resumed one: Record claims nothing for such a tenant, so no create guards
+// on its fence, and a fence would leave a key naming it in the system shard
+// (Codex round 2 on #2075). A prefix tenant's teardown, the control, writes
+// it, so the liveness source is the one the fence decision reads.
+func TestRemoveTenantClaims_IsolatedTombstoneWritesNoFence(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		isolation IsolationType
+		fenced    bool
+	}{
+		{IsolationBarrier, false},
+		{IsolationVolume, false},
+		{IsolationRaft, false},
+		{IsolationPrefix, true},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.isolation), func(t *testing.T) {
+			tenants, err := NewKVTenantService(kvstoretest.NewGuardedMemoryStore(), slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("NewKVTenantService: %v", err)
+			}
+			store := kvstoretest.NewGuardedMemoryStore()
+			idx, err := newLiveIdentityIndex(store)
+			if err != nil {
+				t.Fatalf("NewIdentityIndex: %v", err)
+			}
+			kv := idx.(*kvIdentityIndex)
+			kv.live = tenants.(*kvTenantService)
+
+			const id = "acme"
+			ts := &Tombstone{ID: id, IsolationType: tc.isolation, DeletedAt: time.Now().UTC()}
+			data, err := json.Marshal(ts)
+			if err != nil {
+				t.Fatalf("marshal tombstone: %v", err)
+			}
+			if err := tenants.(*kvTenantService).store.Put(ctx, tombstoneKey(id), data); err != nil {
+				t.Fatalf("write tombstone: %v", err)
+			}
+
+			// The first pass, then a resumed delete of the same tenant.
+			for pass := 1; pass <= 2; pass++ {
+				if err := kv.RemoveTenantClaims(ctx, id); err != nil {
+					t.Fatalf("pass %d: RemoveTenantClaims: %v", pass, err)
+				}
+				fences, err := store.List(ctx, identityFenceKeyPrefix)
+				if err != nil {
+					t.Fatalf("pass %d: List fences: %v", pass, err)
+				}
+				if tc.fenced && len(fences) != 1 {
+					t.Fatalf("pass %d: %s tenant fences = %v, want its one fence", pass, tc.isolation, fences)
+				}
+				if !tc.fenced && len(fences) != 0 {
+					t.Fatalf("pass %d: %s tenant wrote fences %v, want none", pass, tc.isolation, fences)
+				}
+			}
+		})
+	}
 }

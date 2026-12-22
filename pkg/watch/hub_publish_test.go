@@ -38,12 +38,12 @@ func noResponse(t *testing.T, w Watcher, what string) {
 }
 
 // TestHub_Publish_RevisionTravelsAsOneResponse: a batch's events of one
-// revision reach a watcher in one response, and the batch's revision is
+// revision reach a revision-stream watcher in one response, and the batch's revision is
 // notified only once they are handed over.
 func TestHub_Publish_RevisionTravelsAsOneResponse(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
-	w, err := h.WatchPrefix(context.Background(), "p/")
+	w, err := h.WatchPrefix(context.Background(), "p/", revisionStream())
 	if err != nil {
 		t.Fatalf("WatchPrefix: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestHub_Publish_RevisionTravelsAsOneResponse(t *testing.T) {
 func TestHub_Publish_FragmentsALargeRevision(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
-	w, err := h.WatchPrefix(context.Background(), "p/", WithFragment(1))
+	w, err := h.WatchPrefix(context.Background(), "p/", revisionStream(), WithFragment(1))
 	if err != nil {
 		t.Fatalf("WatchPrefix: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestHub_AttachHistory_RegistrationWaitsForRecovery(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
 	h.MarkNotified(5)
-	old, err := h.Watch(context.Background(), "a", WithCancelOnRecovery())
+	old, err := h.Watch(context.Background(), "a", revisionStream())
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestHub_AttachHistory_RegistrationWaitsForRecovery(t *testing.T) {
 	}
 	ch := make(chan Watcher, 1)
 	go func() {
-		w, werr := h.Watch(context.Background(), "b", WithCancelOnRecovery())
+		w, werr := h.Watch(context.Background(), "b", revisionStream())
 		if werr != nil {
 			t.Errorf("Watch: %v", werr)
 		}

@@ -22,17 +22,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof/initprooftest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
@@ -40,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // errSentinel is a generic error used in table tests to trigger error branches.
@@ -732,6 +737,46 @@ func TestHandleCreateTenant_LeavesDeadlineToOnboardingService(t *testing.T) {
 	}
 }
 
+// deadlineRecorder is a ResponseRecorder whose write deadline
+// http.ResponseController can move; it records where it was moved to.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	d.deadline = deadline
+	return nil
+}
+
+// TestHandleCreateTenant_WriteDeadlineCoversOnboarding: the handler moves its
+// write deadline past the server's WriteTimeout to cover the onboarding
+// service's own deadline, counted from the request's arrival, so an HTTP/2
+// stream is not reset before the service answers.
+func TestHandleCreateTenant_WriteDeadlineCoversOnboarding(t *testing.T) {
+	if tenantCreateWriteBound <= service.DefaultTenantOnboardingTimeout || tenantCreateWriteBound <= serverWriteTimeout {
+		t.Fatalf("tenantCreateWriteBound %v does not cover the onboarding deadline %v past the WriteTimeout %v",
+			tenantCreateWriteBound, service.DefaultTenantOnboardingTimeout, serverWriteTimeout)
+	}
+	svc := &mockTenantService{
+		createTenantFn: func(_ context.Context, _, _ string, _ tenant.IsolationType) (*tenant.TenantInfo, error) {
+			return testTenantInfo(), nil
+		},
+	}
+	srv := newTenantServer(svc)
+	arrival := time.Now().Add(-time.Second)
+	h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants", strings.NewReader(`{"id":"acme","name":"Acme Corp"}`))
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(rec, req)
+
+	assertStatus(t, rec.ResponseRecorder, http.StatusCreated)
+	if want := arrival.Add(tenantCreateWriteBound); !rec.deadline.Equal(want) {
+		t.Fatalf("write deadline = %v past arrival, want %v", rec.deadline.Sub(arrival), tenantCreateWriteBound)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // GET /v1/tenants/list (ListTenants)
 // ---------------------------------------------------------------------------
@@ -1166,6 +1211,26 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		{"nil quotas", tenant.ErrNilQuotas, http.StatusBadRequest},
 		{"barrier isolation unavailable", tenant.ErrBarrierIsolationUnavailable, http.StatusUnprocessableEntity},
 		{"barrier not enabled", tenant.ErrBarrierNotEnabled, http.StatusUnprocessableEntity},
+		{"no volume pool for a barrier", seal.ErrPoolNotConfigured, http.StatusUnprocessableEntity},
+		// The chain create returns: registerDedicatedBarrier wraps the
+		// registry's error in *tenant.BarrierError, which has its own
+		// Internal row, and bootstrap wraps that in turn.
+		{"no volume pool for a barrier, wrapped by create", &bootstrap.TenantRecordCreationError{Cause: &tenant.BarrierError{TenantID: "t", Op: "register", Err: seal.ErrPoolNotConfigured}}, http.StatusUnprocessableEntity},
+		// An isolation change to barrier whose selected pool will not resolve
+		// (a locked volume) answers that pool's error, as UpdateTenant wraps it.
+		{"barrier pool unavailable on update", fmt.Errorf("tenant: barrier pool for t: %w", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"}), http.StatusServiceUnavailable},
+		// A node configured with no storage.volume_pools refuses the change
+		// for a tenant the catalog already placed as for one it has not; one
+		// that skipped the tenant's pool at boot answers that pool's 503
+		// (the row above), as a retried create does.
+		{"no volume pool on update, tenant already placed", fmt.Errorf("tenant: barrier pool for t: %w", seal.ErrPoolNotConfigured), http.StatusUnprocessableEntity},
+		// The selected local pool has no catalog record: the node's
+		// configuration refusing, as the registry wraps it, not the 404 of an
+		// unknown pool name.
+		// No pool on the node resolves (every volume locked): the refusal
+		// keeps each pool's 503 cause, and is still the configuration's 422.
+		{"no volume pool resolves on update, cause kept", fmt.Errorf("tenant: barrier pool for t: %w", &seal.PoolsUnresolvedError{Pools: []string{"a"}, Err: fmt.Errorf("pool %q: %w", "a", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"})}), http.StatusUnprocessableEntity},
+		{"barrier pool not in the catalog on update", fmt.Errorf("tenant: barrier pool for t: %w", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%v)", seal.ErrPoolNotConfigured, "a", &volume.PoolNotFoundError{Pool: "a"})), http.StatusUnprocessableEntity},
 		{"already exists", tenant.ErrTenantAlreadyExists, http.StatusConflict},
 		{"not found", tenant.ErrTenantNotFound, http.StatusNotFound},
 		{"invalid id", &tenant.InvalidTenantIDError{TenantID: "x", Reason: "bad"}, http.StatusBadRequest},
@@ -1873,6 +1938,64 @@ func TestHandleTenantBarrierUnseal_BarrierError(t *testing.T) {
 	assertStatus(t, rec, http.StatusInternalServerError)
 }
 
+// TestHandleTenantBarrier_KeyProviderOutcomes answers a barrier init or
+// unseal the key provider refused with 403 and one it could not answer with
+// 503, not as an internal fault.
+func TestHandleTenantBarrier_KeyProviderOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		want   int
+		sent   error
+		reason string
+	}{
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "tenant/acme", Reason: "pcr 7 changed on hsm-secret-9"}, http.StatusForbidden,
+			&seal.BarrierKeyRefusedError{Barrier: "tenant/acme"}, barrierkeywire.ReasonRefused},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: errors.New("dial hsm-secret-9: connection refused")}, http.StatusServiceUnavailable,
+			&seal.BarrierKeyUnavailableError{Barrier: "tenant/acme"}, barrierkeywire.ReasonUnavailable},
+	} {
+		// The service's error prints a diagnostic in an outer wrapper's own
+		// text: the body carries the sanitized outcome and its barrier
+		// alone, never err.Error().
+		failure := func(tenantID string) error {
+			return fmt.Errorf("resolve on node 10.0.0.7 via hsm-secret-9: %w",
+				&tenant.BarrierError{TenantID: tenantID, Op: "strategy", Err: tc.err})
+		}
+		if raw := failure("acme").Error(); !strings.Contains(raw, "hsm-secret-9") {
+			t.Fatalf("the service's error %q does not print its diagnostic", raw)
+		}
+		svc := &mockTenantService{
+			tenantBarrierInitFn: func(_ context.Context, tenantID string, _ []byte, _, _ int) error {
+				return failure(tenantID)
+			},
+			tenantBarrierUnsealFn: func(_ context.Context, tenantID string, _ []byte) error {
+				return failure(tenantID)
+			},
+		}
+		srv := newTenantServer(svc)
+		for _, path := range []string{"/v1/tenants/acme/barrier/init/complete", "/v1/tenants/acme/barrier/unseal"} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+				rec := httptest.NewRecorder()
+				srv.dispatch(rec, req)
+				assertStatus(t, rec, tc.want)
+				body := rec.Body.String()
+				if strings.Contains(body, "hsm-secret-9") || strings.Contains(body, "10.0.0.7") {
+					t.Fatalf("body = %s, want no diagnostic of the service's error", body)
+				}
+				var got errorResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+					t.Fatalf("decode %s: %v", body, err)
+				}
+				if got.Error != tc.sent.Error() || got.Code != tc.reason ||
+					!maps.Equal(got.Metadata, barrierkeywire.Metadata("tenant/acme")) {
+					t.Fatalf("body = %+v, want only the outcome %q, %q naming the barrier", got, tc.sent.Error(), tc.reason)
+				}
+			})
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // POST /v1/tenants/{id}/barrier/seal (TenantBarrierSeal)
 // ---------------------------------------------------------------------------
@@ -2063,6 +2186,50 @@ func TestMapTenantError_TeardownRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := mapHTTPError(tc.err); got != tc.want {
 				t.Errorf("mapHTTPError(%v) = %d, want %d", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, and the key_provider object each must read as on the wire.
+var keyProviderOutcomes = []struct {
+	status tenant.BarrierKeyProviderStatus
+	wire   map[string]any
+}{
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "refused", "custody": "owner", "attempted_at": "2026-12-17T09:30:00Z"},
+	},
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "unavailable", "attempted_at": "2026-12-17T09:31:00Z"},
+	},
+}
+
+// TestHandleTenantBarrierStatus_KeyProvider pins that both outcomes of the
+// key provider's last attempt are in the response as key_provider, the same
+// as on every other transport.
+func TestHandleTenantBarrierStatus_KeyProvider(t *testing.T) {
+	for _, tc := range keyProviderOutcomes {
+		t.Run(tc.status.Outcome, func(t *testing.T) {
+			kp := tc.status
+			svc := &mockTenantService{
+				tenantBarrierStatusFn: func(_ context.Context, tenantID string) (*tenant.TenantBarrierStatus, error) {
+					return &tenant.TenantBarrierStatus{TenantID: tenantID, Sealed: true, Initialized: true, KeyProvider: &kp}, nil
+				},
+			}
+			srv := newTenantServer(svc)
+
+			req := httptest.NewRequest(http.MethodGet, "/v1/tenants/acme/barrier/status", nil)
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
+
+			assertStatus(t, rec, http.StatusOK)
+			var got map[string]any
+			decodeJSON(t, rec, &got)
+			if !reflect.DeepEqual(got["key_provider"], tc.wire) {
+				t.Fatalf("key_provider = %#v, want %#v", got["key_provider"], tc.wire)
 			}
 		})
 	}
