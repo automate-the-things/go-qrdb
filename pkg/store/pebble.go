@@ -1090,15 +1090,32 @@ func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) 
 }
 
 // forgetAbandonedBuilds drops the recorded abandoned builds without
-// clearing them, once storage no longer holds them (a snapshot recovery's
-// clear) or before they are recorded again from storage (Open), and
+// clearing them, before they are recorded again from storage (Open), and
 // releases their names, so no direct call stays refused for a build no
-// cleanup will process. The CALLER MUST HOLD s.mu for writing.
+// cleanup will process. A snapshot recovery drops them the same way but
+// keeps their names held until it returns (dropAbandonedBuilds). The CALLER MUST HOLD s.mu for writing.
 func (s *PebbleStateMachine) forgetAbandonedBuilds() {
+	s.releaseNames(s.dropAbandonedBuilds())
+}
+
+// dropAbandonedBuilds drops the recorded abandoned builds without clearing
+// or releasing them, and returns their names, which stay held until the
+// caller releases them (releaseNames). The CALLER MUST HOLD s.mu for
+// writing.
+func (s *PebbleStateMachine) dropAbandonedBuilds() []string {
+	names := make([]string, 0, len(s.abandonedBuilds))
 	for _, b := range s.abandonedBuilds {
-		s.replacing.release(b.name)
+		names = append(names, b.name)
 	}
 	s.abandonedBuilds = nil
+	return names
+}
+
+// releaseNames releases each of names from the replace registry.
+func (s *PebbleStateMachine) releaseNames(names []string) {
+	for _, name := range names {
+		s.replacing.release(name)
+	}
 }
 
 // settleAbandonedBuilds clears the recorded abandoned build ranges, if
@@ -2355,9 +2372,14 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 	// The clear took every abandoned build's chunks and marker with it; a
-	// range still recorded would delete the recovered index of its name,
-	// and a name still held would refuse every direct call to it.
-	s.forgetAbandonedBuilds()
+	// range still recorded would delete the recovered index of its name.
+	// Its name stays held until the recovery returns: a direct call made
+	// on a handle of the index before the recovery would otherwise read
+	// the cleared range, or write into it a key the snapshot never held,
+	// before the snapshot commits and the indexes are restored. The names
+	// are released whether the recovery succeeds or fails, so no direct
+	// call stays refused for a build no cleanup will process.
+	defer s.releaseNames(s.dropAbandonedBuilds())
 	if recoverClearedHook != nil {
 		recoverClearedHook()
 	}

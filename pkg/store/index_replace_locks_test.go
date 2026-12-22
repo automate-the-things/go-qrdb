@@ -214,3 +214,49 @@ func TestPebbleStateMachine_ReplaceLocksForgetDroppedNames(t *testing.T) {
 		t.Errorf("replace registry after the dropped names = held %v, calls %v; want both empty", s.replacing.held, s.replacing.calls)
 	}
 }
+
+// TestPebbleStateMachine_SnapshotRecoveryHoldsAbandonedRangesUntilRestored
+// checks a snapshot recovery that discards an interrupted replacement's
+// build keeps its range held until the snapshot commits and the indexes are
+// restored: a direct read or write on a handle of the index or of one under
+// it, made after the recovery cleared storage, is refused as replacing, so
+// it neither reads the emptied range nor writes into it a key the snapshot
+// never held; once the recovery returns the restored indexes are served
+// whole.
+func TestPebbleStateMachine_SnapshotRecoveryHoldsAbandonedRangesUntilRestored(t *testing.T) {
+	s, fs := replaceLockSetup(t)
+	snapCtx, err := s.PrepareSnapshot()
+	if err != nil {
+		t.Fatalf("PrepareSnapshot: %v", err)
+	}
+	var snap bytes.Buffer
+	if err := s.SaveSnapshot(context.Background(), snapCtx, &snap, nil); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+	interruptReplaceA(t, s, fs)
+	fs.sealed.Store(false)
+	old := map[string]index.Index{"a": s.indexes["a"], "a:b": s.indexes["a:b"]}
+	ran := false
+	recoverClearedHook = func() {
+		ran = true
+		for name, idx := range old {
+			_, getErr := idx.GetAll()
+			wantReplacing(t, name+" GetAll after the recovery cleared storage", getErr)
+			putErr := idx.Put([]byte("member/99"), []byte("t"))
+			wantReplacing(t, name+" Put after the recovery cleared storage", putErr)
+		}
+	}
+	defer func() { recoverClearedHook = nil }()
+	if err := s.RecoverFromSnapshot(context.Background(), &snap, nil); err != nil {
+		t.Fatalf("RecoverFromSnapshot: %v", err)
+	}
+	if !ran {
+		t.Fatal("recoverClearedHook never ran")
+	}
+	for _, name := range []string{"a", "a:b"} {
+		all, err := s.indexes[name].GetAll()
+		if err != nil || len(all) != replaceLockMembers {
+			t.Errorf("%s after the recovery = %q, %v; want the %d members of the snapshot", name, all, err, replaceLockMembers)
+		}
+	}
+}
