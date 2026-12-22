@@ -1,0 +1,294 @@
+package credentials
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+)
+
+// The behaviour below is the go-quicbaas secret lifecycle, ported from its
+// stated behaviour: a soft delete keeps the versions and refuses reads, a
+// destroy wipes version data and keeps the tombstone, and metadata rides
+// along with the secret.
+
+func readVersion(svc *CredentialService, name string, version uint64) (string, error) {
+	return bufferString(svc.RetrieveCredentialVersionBuffer(context.Background(), name, version))
+}
+
+func TestSoftDelete_RefusesReadsAndKeepsVersions(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
+
+	_, err := svc.retrieveBytes(ctx, "db")
+	require.ErrorIs(t, err, ErrCredentialDeleted)
+	for _, v := range []uint64{1, 2, 3} {
+		_, err := readVersion(svc, "db", v)
+		require.ErrorIs(t, err, ErrCredentialDeleted, "version %d", v)
+	}
+	_, err = svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("v4")})
+	require.ErrorIs(t, err, ErrCredentialDeleted)
+
+	// The versions are kept: every record is still stored.
+	for _, key := range []string{credentialPrefix + "db", versionKey("db", 1), versionKey("db", 2)} {
+		raw, err := svc.getOptional(ctx, key)
+		require.NoError(t, err)
+		assert.NotNil(t, raw, key)
+	}
+	info, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.False(t, info.DeletedAt.IsZero())
+	assert.Equal(t, uint64(3), info.CurrentVersion)
+
+	// A second soft delete keeps the first deletion time.
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
+	again, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, info.DeletedAt, again.DeletedAt)
+
+	// Undelete restores every version.
+	require.NoError(t, svc.UndeleteCredential(ctx, "db"))
+	assert.Equal(t, "v3", retrieveString(t, svc, "db"))
+	for v, want := range map[uint64]string{1: "v1", 2: "v2", 3: "v3"} {
+		got, err := readVersion(svc, "db", v)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+}
+
+func TestSoftDelete_StoreRevives(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("old")))
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("new")))
+	assert.Equal(t, "new", retrieveString(t, svc, "db"))
+	info, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.True(t, info.DeletedAt.IsZero())
+}
+
+func TestSoftDelete_HardDeletePurges(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
+	require.NoError(t, svc.DeleteCredential(ctx, "db"))
+	_, err := svc.DescribeCredential(ctx, "db")
+	require.ErrorIs(t, err, ErrCredentialNotFound)
+	for _, key := range []string{credentialPrefix + "db", metaKey("db"), versionKey("db", 1), versionKey("db", 2)} {
+		raw, err := svc.getOptional(ctx, key)
+		require.NoError(t, err)
+		assert.Nil(t, raw, key)
+	}
+}
+
+func TestSoftDelete_NotFound(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	require.ErrorIs(t, svc.SoftDeleteCredential(ctx, "missing"), ErrCredentialNotFound)
+	require.ErrorIs(t, svc.UndeleteCredential(ctx, "missing"), ErrCredentialNotFound)
+	require.ErrorIs(t, svc.DestroyCredentialVersions(ctx, "missing"), ErrCredentialNotFound)
+	require.ErrorIs(t, svc.SetCredentialMetadata(ctx, "missing", map[string]string{"a": "b"}), ErrCredentialNotFound)
+	_, err := svc.DescribeCredential(ctx, "missing")
+	require.ErrorIs(t, err, ErrCredentialNotFound)
+	require.ErrorIs(t, svc.SoftDeleteCredential(ctx, " "), ErrEmptyCredentialName)
+}
+
+// A soft-deleted credential is not rotated on its schedule.
+func TestSoftDelete_ScheduledRotationSkipped(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	svc.rotationSource = func(context.Context, string, string) (*secure.Buffer, error) {
+		return bufferFromHeap([]byte("scheduled"))
+	}
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
+	require.NoError(t, svc.SetRotationPolicy(ctx, "db", RotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 1}))
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
+	n, err := svc.RotateDue(ctx, time.Now().Add(2*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	require.NoError(t, svc.UndeleteCredential(ctx, "db"))
+	assert.Equal(t, "v1", retrieveString(t, svc, "db"))
+}
+
+func TestDestroy_NamedVersionKeepsTombstone(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "db", 1))
+	_, err := readVersion(svc, "db", 1)
+	require.ErrorIs(t, err, ErrVersionDestroyed)
+	raw, err := svc.getOptional(ctx, versionKey("db", 1))
+	require.NoError(t, err)
+	assert.Nil(t, raw, "the version's data is gone")
+	got, err := readVersion(svc, "db", 2)
+	require.NoError(t, err)
+	assert.Equal(t, "v2", got)
+	assert.Equal(t, "v3", retrieveString(t, svc, "db"))
+
+	// Destroying it again is a no-op; an unknown version is not found.
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "db", 1))
+	require.ErrorIs(t, svc.DestroyCredentialVersions(ctx, "db", 9), ErrVersionNotFound)
+
+	info, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{1}, info.Destroyed)
+}
+
+func TestDestroy_AllVersionsThenRotate(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "db"))
+	for _, v := range []uint64{1, 2, 3} {
+		_, err := readVersion(svc, "db", v)
+		require.ErrorIs(t, err, ErrVersionDestroyed, "version %d", v)
+	}
+	_, err := svc.retrieveBytes(ctx, "db")
+	require.ErrorIs(t, err, ErrVersionDestroyed)
+	for _, key := range []string{credentialPrefix + "db", versionKey("db", 1), versionKey("db", 2)} {
+		raw, err := svc.getOptional(ctx, key)
+		require.NoError(t, err)
+		assert.Nil(t, raw, key)
+	}
+	info, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{1, 2, 3}, info.Destroyed)
+
+	// The tombstoned numbers are never reused.
+	res, err := svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("v4")})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(4), res.NewVersion)
+	assert.Equal(t, "v4", retrieveString(t, svc, "db"))
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "db", 4))
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v5")))
+	info, err = svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(5), info.CurrentVersion)
+	got, err := readVersion(svc, "db", 5)
+	require.NoError(t, err)
+	assert.Equal(t, "v5", got)
+	_, err = readVersion(svc, "db", 4)
+	require.ErrorIs(t, err, ErrVersionDestroyed)
+}
+
+// An untracked value (stored, never rotated) is version 1; destroying it
+// numbers it so the next version is 2.
+func TestDestroy_UntrackedValue(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "db", 1))
+	_, err := svc.retrieveBytes(ctx, "db")
+	require.ErrorIs(t, err, ErrVersionDestroyed)
+	res, err := svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("v2")})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), res.NewVersion)
+}
+
+// Destroy works on a soft-deleted credential and keeps it deleted.
+func TestDestroy_SoftDeleted(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	rotateTwiceWithGrace(t, svc, "db")
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
+	require.NoError(t, svc.DestroyCredentialVersions(ctx, "db", 2))
+	require.NoError(t, svc.UndeleteCredential(ctx, "db"))
+	_, err := readVersion(svc, "db", 2)
+	require.ErrorIs(t, err, ErrVersionDestroyed)
+	assert.Equal(t, "v3", retrieveString(t, svc, "db"))
+}
+
+func TestMetadata_SetDescribeReplaceClear(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
+
+	md := map[string]string{"owner": "team-a", "env": "prod"}
+	require.NoError(t, svc.SetCredentialMetadata(ctx, "db", md))
+	md["owner"] = "changed after the call"
+	info, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"owner": "team-a", "env": "prod"}, info.Metadata)
+	info.Metadata["env"] = "mutated copy"
+
+	// Metadata survives a rotation, a store and a soft delete.
+	_, err = svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("v2")})
+	require.NoError(t, err)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v3")))
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
+	info, err = svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"owner": "team-a", "env": "prod"}, info.Metadata)
+
+	require.NoError(t, svc.SetCredentialMetadata(ctx, "db", map[string]string{"env": "dev"}))
+	info, err = svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"env": "dev"}, info.Metadata)
+
+	require.NoError(t, svc.SetCredentialMetadata(ctx, "db", nil))
+	info, err = svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.Nil(t, info.Metadata)
+}
+
+func TestMetadata_Limits(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
+	tooMany := map[string]string{}
+	for i := range MaxMetadataEntries + 1 {
+		tooMany[strings.Repeat("k", i+1)] = "v"
+	}
+	for name, md := range map[string]map[string]string{
+		"empty key":  {"": "v"},
+		"long key":   {strings.Repeat("k", MaxMetadataKeyLen+1): "v"},
+		"long value": {"k": strings.Repeat("v", MaxMetadataValueLen+1)},
+		"too many":   tooMany,
+	} {
+		require.ErrorIs(t, svc.SetCredentialMetadata(ctx, "db", md), ErrInvalidMetadata, name)
+	}
+	edge := map[string]string{strings.Repeat("k", MaxMetadataKeyLen): strings.Repeat("v", MaxMetadataValueLen)}
+	require.NoError(t, svc.SetCredentialMetadata(ctx, "db", edge))
+}
+
+// The manual strategy holds no record for these operations.
+func TestLifecycle_ManualStrategyUnsupported(t *testing.T) {
+	ctx := context.Background()
+	svc, err := NewCredentialService(&Config{Strategy: StrategyManual}, nil, testLogger())
+	require.NoError(t, err)
+	require.ErrorIs(t, svc.SoftDeleteCredential(ctx, "db"), ErrStrategyNotSupported)
+	require.ErrorIs(t, svc.UndeleteCredential(ctx, "db"), ErrStrategyNotSupported)
+	require.ErrorIs(t, svc.DestroyCredentialVersions(ctx, "db"), ErrStrategyNotSupported)
+	require.ErrorIs(t, svc.SetCredentialMetadata(ctx, "db", nil), ErrStrategyNotSupported)
+	_, err = svc.DescribeCredential(ctx, "db")
+	require.ErrorIs(t, err, ErrStrategyNotSupported)
+}
+
+// A write that raced the record's read retries against the new record
+// instead of overwriting it.
+func TestLifecycle_ConcurrentMetaWritesAllLand(t *testing.T) {
+	ctx := context.Background()
+	svc := newBarrierService(t)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
+	done := make(chan error, 2)
+	go func() { done <- svc.SetCredentialMetadata(ctx, "db", map[string]string{"a": "1"}) }()
+	go func() { done <- svc.SoftDeleteCredential(ctx, "db") }()
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	info, err := svc.DescribeCredential(ctx, "db")
+	require.NoError(t, err)
+	assert.False(t, info.DeletedAt.IsZero())
+	assert.Equal(t, map[string]string{"a": "1"}, info.Metadata)
+}

@@ -166,7 +166,7 @@ func TestMigrateLegacy_WipesTheLegacyValuesItRead(t *testing.T) {
 		}
 	}
 	assert.Equal(t, "v2", retrieveString(t, svc, "db"), "the migrated value is intact")
-	value, err := shared.Get(ctx, credentialPrefix+"db")
+	value, err := sealedView(shared).Get(ctx, credentialPrefix+"db")
 	require.NoError(t, err)
 	assert.Equal(t, "v2", string(value))
 	assert.Empty(t, legacyKeys(t, legacy))

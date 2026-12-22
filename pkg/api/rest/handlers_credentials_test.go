@@ -787,6 +787,22 @@ func TestHandleCredentialByPath_DispatchGC(t *testing.T) {
 	}
 }
 
+// TestHandleCredentialByPath_LifecycleUnsupported pins that every lifecycle
+// verb answers 501 through the error classifier when the credential service
+// has no lifecycle support.
+func TestHandleCredentialByPath_LifecycleUnsupported(t *testing.T) {
+	s := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0",
+		WithCredentialService(newCoverageCredentialService()))
+	for op, method := range credentialLifecycleOps {
+		t.Run(op, func(t *testing.T) {
+			req := httptest.NewRequest(method, "/v1/credentials/k/"+op, nil)
+			rec := httptest.NewRecorder()
+			s.handleCredentialByPath(rec, req)
+			assertStatus(t, rec, http.StatusNotImplemented)
+		})
+	}
+}
+
 func TestHandleCredentialByPath_DispatchListVersions(t *testing.T) {
 	svc := newCoverageCredentialService()
 	called := false
