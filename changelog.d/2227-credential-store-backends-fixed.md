@@ -11,3 +11,4 @@ Fixed:
 - **A credential read returns a value only with the metadata it was read under (#2227);** a rotation between the reads is retried.
 - **A cold credential read writes nothing (#2227):** an existing key-wrap key is loaded with Get, so a sealed value reads from a store that refuses writes.
 - **A plaintext credential value written before sealing that begins with `QCK1` reads verbatim (#2227),** before and after the sealed format is active.
+- A credential store opened by a remote backend keeps the node's seal check: a sealed node, or a seal landing while a read is in flight, returns no value from it.
