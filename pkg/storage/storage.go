@@ -216,6 +216,18 @@ type Snapshot interface {
 	Close() error
 }
 
+// LazySnapshotter is a Storage whose Snapshot is one atomic point-in-time
+// view that reads lazily: opening it neither copies nor loads the stored
+// values, so a bounded read through it costs only what it visits, and no
+// write lands partly inside it. A Storage whose Snapshot walks or loads its
+// keyspace to open (the file and object-store engines) does not implement
+// it, and a reader that must bound its memory or read one atomic view
+// refuses such a store.
+type LazySnapshotter interface {
+	// LazySnapshot marks the implementation; it does nothing.
+	LazySnapshot()
+}
+
 // ValidateRange reports whether [start, end) is a range DeleteRange accepts:
 // start must be non-empty, and a non-empty end must sort after it. A nil or
 // empty end is unbounded.

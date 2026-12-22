@@ -279,6 +279,12 @@ func (s *MemoryStorage) Snapshot() (storage.Snapshot, error) {
 	return newSnapshot(snapshot), nil
 }
 
+// LazySnapshot marks a MemoryStorage snapshot as one atomic, copy-on-write
+// view (storage.LazySnapshotter): the tree copy shares its nodes.
+func (s *MemoryStorage) LazySnapshot() {}
+
+var _ storage.LazySnapshotter = (*MemoryStorage)(nil)
+
 // Close releases all resources held by the storage. Subsequent operations
 // return ClosedError. Calling Close on an already-closed storage is a no-op.
 func (s *MemoryStorage) Close() error {
