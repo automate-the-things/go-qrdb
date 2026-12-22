@@ -1821,10 +1821,22 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		if !errors.As(err, &notFound) {
 			return &DropError{Name: name, Err: err}
 		}
+		// Another drop removed this incarnation's record, and the name may
+		// be created again. Everything this drop removed above was still its
+		// own (the successor cannot open here while the drop holds the
+		// name's claim), and the directory now holds only the record of this
+		// incarnation's roots, which no retry of this drop will read. It
+		// goes as in the success path below: left in place, its record of a
+		// root made and now removed would refuse the successor's open on
+		// this node (prepareStoreRoot, *StoreRootMissingError).
+		superseded := &DropSupersededError{Name: name, TenantID: db.TenantID()}
+		if err := removeDurably(dbDir); err != nil {
+			return errors.Join(superseded, &DropError{Name: name, Err: fmt.Errorf("remove the superseded drop's directory %q: %w", dbDir, err)})
+		}
 		if m.databases.CompareAndDelete(key, db) {
 			m.observeEtcd(db.TenantID(), name, nil)
 		}
-		return &DropSupersededError{Name: name, TenantID: db.TenantID()}
+		return superseded
 	}
 	dropStep(dropStepCatalogDeleted)
 	//    The record goes last. A crash before this removal leaves a catalog

@@ -228,7 +228,7 @@ func TestStoreRootRecords_UnreadableFailsTheRewrite(t *testing.T) {
 // unrecorded root, a record without Made or without a token pass
 // untouched, unreadable records fail it, and a root that is not a
 // directory is refused.
-func TestPrepareStoreRoot_ChecksOnlyAMarkedMadeRoot(t *testing.T) {
+func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 	m := &Manager{dataDir: t.TempDir()}
 	recorded := func(t *testing.T, root string, rec storeRootRecord) string {
 		t.Helper()
@@ -250,9 +250,8 @@ func TestPrepareStoreRoot_ChecksOnlyAMarkedMadeRoot(t *testing.T) {
 		requireNoEntry(t, filepath.Join(root, storeRootMarker))
 	})
 	for name, rec := range map[string]*storeRootRecord{
-		"unrecorded root":  nil,
-		"record not made":  {Token: "tok"},
-		"made, not marked": {Made: true, Dev: 1, Ino: 1},
+		"unrecorded root": nil,
+		"record not made": {Token: "tok"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "gone")
@@ -266,6 +265,26 @@ func TestPrepareStoreRoot_ChecksOnlyAMarkedMadeRoot(t *testing.T) {
 			requireNoEntry(t, root)
 		})
 	}
+	// A Made root with no token (a default store) is checked too (round 6
+	// finding 4): once lost it is refused, never made again.
+	t.Run("made, not marked, gone", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "gone")
+		dbDir := recorded(t, root, storeRootRecord{Made: true, Dev: 1, Ino: 1})
+		var missing *StoreRootMissingError
+		if err := m.prepareStoreRoot(dbDir, root); !errors.As(err, &missing) {
+			t.Fatalf("err = %v, want *StoreRootMissingError", err)
+		}
+		requireNoEntry(t, root)
+	})
+	t.Run("made, not marked, another directory", func(t *testing.T) {
+		root := t.TempDir()
+		dbDir := recorded(t, root, storeRootRecord{Made: true, Dev: 1, Ino: 1})
+		var swapped *StoreRootSwappedError
+		if err := m.prepareStoreRoot(dbDir, root); !errors.As(err, &swapped) || !swapped.Replaced {
+			t.Fatalf("err = %v, want *StoreRootSwappedError (replaced)", err)
+		}
+		requireNoEntry(t, filepath.Join(root, storeRootMarker))
+	})
 	t.Run("not a directory", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "file")
 		if err := os.WriteFile(root, nil, 0o600); err != nil {
