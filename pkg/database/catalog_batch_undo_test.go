@@ -53,7 +53,6 @@ func TestTestBatch_UndoesAWriteThatLandedBeforeItsError(t *testing.T) {
 	}
 }
 
-
 // persistThenFailKV is a dropCrashKV whose Put of "failing" persists the
 // write, snapshot renamed into place, and then reports an error, as a
 // directory sync that fails after the rename does.
