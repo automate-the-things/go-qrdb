@@ -7,6 +7,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -69,6 +70,18 @@ func toolCredentialSetMetadata() mcp.Tool {
 	)
 }
 
+// lifecycleKnownArgs is, per lifecycle tool, the argument names it accepts.
+// Any other name is refused before decoding, so a misspelled selector such as
+// "version" on the destroy tool never reaches the service as "no versions",
+// which would destroy every retained version.
+var lifecycleKnownArgs = map[string]map[string]struct{}{
+	toolNameCredentialSoftDelete:      {"name": {}},
+	toolNameCredentialUndelete:        {"name": {}},
+	toolNameCredentialDestroyVersions: {"name": {}, "versions": {}},
+	toolNameCredentialSetMetadata:     {"name": {}, "metadata": {}},
+	toolNameCredentialDescribe:        {"name": {}},
+}
+
 // lifecycleArgs is the decoded argument set of every lifecycle tool.
 type lifecycleArgs struct {
 	Name     string            `json:"name"`
@@ -79,6 +92,9 @@ type lifecycleArgs struct {
 // handleCredentialLifecycle serves the lifecycle tool named tool.
 func handleCredentialLifecycle(svc service.CredentialServicer, tool string) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if err := wire.RejectUnknownArgs(tool, req.GetArguments(), lifecycleKnownArgs[tool]); err != nil {
+			return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
+		}
 		raw, err := json.Marshal(req.GetArguments())
 		if err != nil {
 			return nil, &ToolError{Tool: tool, Err: err}
