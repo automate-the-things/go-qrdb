@@ -20,6 +20,7 @@ import (
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -41,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -2181,8 +2183,9 @@ func (s *BackupService) sweepLocked(now time.Time) {
 	}
 }
 
-// openLocked registers t under a fresh ID, or refuses at the limit.
-func (s *BackupService) openLocked(t *tenantTransferSession) (string, error) {
+// openLocked registers t under a fresh ID bound to node (transferNode),
+// or refuses at the limit.
+func (s *BackupService) openLocked(t *tenantTransferSession, node string) (string, error) {
 	s.sweepLocked(t.lastUsed)
 	if len(s.sessions.open)+s.sessions.building >= TenantTransferMaxOpen {
 		return "", &TenantTransferLimitError{Max: TenantTransferMaxOpen}
@@ -2192,6 +2195,9 @@ func (s *BackupService) openLocked(t *tenantTransferSession) (string, error) {
 		return "", fmt.Errorf("service: tenant transfer id: %w", err)
 	}
 	id := hex.EncodeToString(raw[:])
+	if node != "" {
+		id += "." + base64.RawURLEncoding.EncodeToString([]byte(node))
+	}
 	if s.sessions.open == nil {
 		s.sessions.open = make(map[string]*tenantTransferSession)
 	}
@@ -2271,12 +2277,13 @@ func (s *BackupService) BeginTenantExport(ctx context.Context, opts ExportTenant
 		out.Bundle = res.Bundle
 		return out, nil
 	}
+	node := s.transferNode()
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	// The build's slot becomes the transfer's.
 	s.sessions.building--
 	reserved = false
-	id, err := s.openLocked(&tenantTransferSession{owner: transferOwner(ctx), export: true, lastUsed: s.transferClock(), data: res.Bundle})
+	id, err := s.openLocked(&tenantTransferSession{owner: transferOwner(ctx), export: true, lastUsed: s.transferClock(), data: res.Bundle}, node)
 	if err != nil {
 		return nil, err
 	}
@@ -2286,6 +2293,9 @@ func (s *BackupService) BeginTenantExport(ctx context.Context, opts ExportTenant
 
 // ReadTenantExport implements TenantTransferSessionServicer.
 func (s *BackupService) ReadTenantExport(ctx context.Context, transferID string, offset uint64) (*TenantExportChunk, error) {
+	if err := s.routeTransfer(transferID); err != nil {
+		return nil, err
+	}
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	t, err := s.lookupLocked(ctx, transferID, true, s.transferClock())
@@ -2318,15 +2328,19 @@ func (s *BackupService) BeginTenantImport(ctx context.Context, opts ImportTenant
 	if dst == nil {
 		return "", &TenantTransferNotConfiguredError{}
 	}
+	node := s.transferNode()
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	return s.openLocked(&tenantTransferSession{owner: transferOwner(ctx), lastUsed: s.transferClock(), opts: opts})
+	return s.openLocked(&tenantTransferSession{owner: transferOwner(ctx), lastUsed: s.transferClock(), opts: opts}, node)
 }
 
 // AppendTenantImport implements TenantTransferSessionServicer.
 func (s *BackupService) AppendTenantImport(ctx context.Context, transferID string, seq uint64, chunk []byte) error {
 	if len(chunk) == 0 || len(chunk) > TenantTransferChunkBytes {
 		return &TenantTransferChunkError{Size: len(chunk)}
+	}
+	if err := s.routeTransfer(transferID); err != nil {
+		return err
 	}
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
@@ -2355,6 +2369,9 @@ func (s *BackupService) AppendTenantImport(ctx context.Context, transferID strin
 
 // CommitTenantImport implements TenantTransferSessionServicer.
 func (s *BackupService) CommitTenantImport(ctx context.Context, transferID string) (*TenantImportResult, error) {
+	if err := s.routeTransfer(transferID); err != nil {
+		return nil, err
+	}
 	s.sessions.mu.Lock()
 	t, err := s.lookupLocked(ctx, transferID, false, s.transferClock())
 	if err == nil {
@@ -2372,6 +2389,9 @@ func (s *BackupService) CommitTenantImport(ctx context.Context, transferID strin
 // AbortTenantImport implements TenantTransferSessionServicer. It
 // releases an export transfer too.
 func (s *BackupService) AbortTenantImport(ctx context.Context, transferID string) error {
+	if err := s.routeTransfer(transferID); err != nil {
+		return err
+	}
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	now := s.transferClock()
@@ -2385,6 +2405,61 @@ func (s *BackupService) AbortTenantImport(ctx context.Context, transferID string
 }
 
 // openTenantTransfers counts the live transfers (tests).
+// transferNode returns the identity this node is known by in the cluster
+// (database.Manager.LocalNode, its Raft address), which binds the
+// transfers it opens to it; "" on a standalone node, whose transfer IDs
+// are unbound.
+func (s *BackupService) transferNode() string {
+	s.transfer.mu.RLock()
+	src := s.transfer.src
+	s.transfer.mu.RUnlock()
+	if n, ok := src.(interface{ transferNode() string }); ok {
+		return n.transferNode()
+	}
+	return ""
+}
+
+// transferNode returns the database manager's cluster identity.
+func (s *TenantTransferStore) transferNode() string {
+	if n, ok := s.dbs.(interface{ LocalNode() string }); ok {
+		return n.LocalNode()
+	}
+	return ""
+}
+
+// transferIDNode returns the node a transfer ID is bound to, or "" for an
+// unbound or malformed ID.
+func transferIDNode(id string) string {
+	_, enc, ok := strings.Cut(id, ".")
+	if !ok {
+		return ""
+	}
+	node, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil {
+		return ""
+	}
+	return string(node)
+}
+
+// routeTransfer refuses a transfer ID bound to another node with the
+// refusal of a database held on one node (placement.NotAReplicaError,
+// LocalBinding), whose one replica is the transfer's owner: each
+// transport's replica forwarding sends the call there, so a transfer an
+// export forwarded to another replica opened is read through the endpoint
+// the client began it on. An ID bound to this node, or unbound, is looked
+// up here.
+func (s *BackupService) routeTransfer(id string) error {
+	owner := transferIDNode(id)
+	if owner == "" {
+		return nil
+	}
+	local := s.transferNode()
+	if local == "" || owner == local {
+		return nil
+	}
+	return &placement.NotAReplicaError{NodeID: local, Replicas: []placement.Replica{{NodeID: owner, RaftAddr: owner}}}
+}
+
 func (s *BackupService) openTenantTransfers() int {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
