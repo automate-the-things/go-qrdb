@@ -4682,6 +4682,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.Roles	field []github.com/je
 github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.TenantID	field string `json:"tenantID"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryClaimLabel	const untyped string = "recovery"
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult	type = github.com/jeremyhahn/go-qrdb/pkg/seal.RecoveryKeyResult
+github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.NoEncryption	field bool `json:"no_encryption,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.ShareCount	field int `json:"share_count"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.Threshold	field int `json:"threshold"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.TotalShares	field int `json:"total_shares"`
@@ -6067,8 +6068,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.NodeIdentity	method (*
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ProposeWithMode	method (*T)(ctx context.Context, shardID uint64, cmd []byte, _ github.com/jeremyhahn/go-qrdb/pkg/writemode.Mode) (github.com/jeremyhahn/go-quicraft/pkg/sm.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RaftAddress	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReadWithConsistency	method (*T)(ctx context.Context, shardID uint64, query interface{}, _ github.com/jeremyhahn/go-qrdb/pkg/consistency.ReadOptions) (interface{}, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddNodeWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddObserverWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddNodeWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64, _ ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddObserverWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64, _ ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestLeaderTransfer	method (*T)(_ context.Context, _ uint64, _ uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestRemoveNode	method (*T)(_ context.Context, _ uint64, _ uint64, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestSnapshot	method (*T)(_ context.Context, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
@@ -7971,8 +7972,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.NodeIdentity	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.ProposeWithMode	method (T)(ctx context.Context, shardID uint64, cmd []byte, mode github.com/jeremyhahn/go-qrdb/pkg/writemode.Mode) (github.com/jeremyhahn/go-quicraft/pkg/sm.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RaftAddress	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.ReadWithConsistency	method (T)(ctx context.Context, shardID uint64, query interface{}, opts github.com/jeremyhahn/go-qrdb/pkg/consistency.ReadOptions) (interface{}, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestAddNodeWithIdentity	method (T)(ctx context.Context, shardID uint64, replicaID uint64, addr string, identity string, configChangeIndex uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestAddObserverWithIdentity	method (T)(ctx context.Context, shardID uint64, replicaID uint64, addr string, identity string, configChangeIndex uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestAddNodeWithIdentity	method (T)(ctx context.Context, shardID uint64, replicaID uint64, addr string, identity string, configChangeIndex uint64, opts ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestAddObserverWithIdentity	method (T)(ctx context.Context, shardID uint64, replicaID uint64, addr string, identity string, configChangeIndex uint64, opts ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestLeaderTransfer	method (T)(ctx context.Context, shardID uint64, targetReplicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestRemoveNode	method (T)(ctx context.Context, shardID uint64, replicaID uint64, configChangeIndex uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestSnapshot	method (T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)

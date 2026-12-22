@@ -143,7 +143,15 @@ type softwareVolumeKeyProvider struct {
 }
 
 // VolumeKey implements volume.KeyProvider.
+//
+// A system barrier in no-encryption mode (seal strategy none) holds no root
+// key, so no volume key derives from it: the call is refused with
+// *VolumeKeyNoRootKeyError, naming the pool and the remedy, and the pool
+// stays locked (unlockAll logs and audits it).
 func (p *softwareVolumeKeyProvider) VolumeKey(ctx context.Context, nodeID, pool, _ string) (volume.VolumeKey, error) {
+	if p.system.ActiveStrategy() == StrategyNone {
+		return volume.VolumeKey{}, &VolumeKeyNoRootKeyError{Pool: pool}
+	}
 	masterKey, err := p.system.GetMasterKey(ctx)
 	if err != nil {
 		return volume.VolumeKey{}, err
@@ -238,6 +246,19 @@ func (vl *VolumeLifecycle) unlockAll(ctx context.Context) {
 		err := vl.unlockOne(pctx, pool)
 		cancel()
 		if err != nil {
+			var noKey *VolumeKeyNoRootKeyError
+			if errors.As(err, &noKey) {
+				// The upgrade case: a Lockable pool on a none-seal node,
+				// whose data (if any) was locked under the root key an
+				// earlier release kept for seal strategy none. Said once
+				// per pool and boot, at error level, with the remedy.
+				vl.logger.Error("volume: Lockable pool stays locked on a node with seal strategy none; "+
+					"data locked under an earlier release's none root key cannot be opened on this release: "+
+					"restore it from a backup or copy it off with the earlier release, then enable encryption",
+					slog.String("pool", pool), slog.String("error", err.Error()))
+				vl.system.Audit("volume_unlock", "deny", map[string]string{"pool": pool, "error": err.Error(), "reason": "no_root_key"})
+				continue
+			}
 			vl.logger.Error("volume: unlock failed",
 				slog.String("pool", pool), slog.String("error", err.Error()))
 			vl.system.Audit("volume_unlock", "deny", map[string]string{"pool": pool, "error": err.Error()})
