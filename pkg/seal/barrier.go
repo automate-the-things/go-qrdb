@@ -927,7 +927,6 @@ type sealTransition struct {
 	err  error
 }
 
-
 // awaitSealTransition waits for a running seal transition (Seal) to end. A
 // seal publishes the sealed state before it finishes -- it audits and
 // clears its transition after -- so an unseal that ran in that interval
