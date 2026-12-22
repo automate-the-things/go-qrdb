@@ -567,8 +567,9 @@ var settledHook func()
 // (replaceLocks) for its whole access, so an in-place replacement of the
 // index never empties the range under it, and a call while one holds the
 // range emptied or partly rebuilt (in flight, or abandoned and not yet put
-// back) never reads or writes it: the gate first puts an abandoned build
-// back (trySettle), and refuses with an *indexReplacingError when it
+// back) never reads or writes it, nor the range of an index whose name
+// the replaced name prefixes: the gate first puts an abandoned build back
+// (trySettle), and refuses with an *indexReplacingError when it
 // cannot.
 type indexGate struct {
 	w    *pebbleStorage.SealWatch
@@ -629,68 +630,100 @@ func (e *indexReplacingError) Error() string {
 	return fmt.Sprintf("qrdb/store: index %q: an in-place replacement holds its entries", e.Name)
 }
 
-// replaceLocks holds one lock per index name. An in-place replacement
-// takes it for writing (hold) before it empties the name's key range,
-// waiting for the direct calls in flight, and keeps it until the update
-// publishing the replacement commits or the replaced entries are back
-// (release); a direct call takes it for reading without waiting (enter).
-// hold and release run under the store's mu held for writing; held
-// records which names are held, so each is taken and released once.
+// replaceLocks records the index names an in-place replacement holds and
+// the direct calls in flight. A replacement holds its name (hold) before
+// it empties the name's key range, waiting for every direct call in
+// flight whose index's key range intersects that range -- a call to the
+// name itself, or to an index whose name the replaced name prefixes, as
+// "a:b" under "a" -- and keeps it until the update publishing the
+// replacement commits or the replaced entries are back (release). A
+// direct call enters (enter) without waiting, and only while no held name's
+// key range intersects its own index's. hold and release run under the
+// store's mu held for writing; each name is held and released once. Both
+// maps hold only names in use: a name is forgotten when its last call
+// returns or its hold is released, so the registry stays bounded by the
+// calls and replacements in flight, whatever names the store has used.
 type replaceLocks struct {
-	mu    sync.Mutex
-	locks map[string]*sync.RWMutex
-	held  map[string]bool
+	mu      sync.Mutex
+	drained *sync.Cond
+	held    map[string]struct{}
+	calls   map[string]int
 }
 
-func (r *replaceLocks) lock(name string) *sync.RWMutex {
+// replaceRangesOverlap reports whether the key ranges of the indexes named
+// a and b intersect (pebbleindex.KeyRange).
+func replaceRangesOverlap(a, b string) bool {
+	as, ae := pebbleindex.KeyRange(a)
+	bs, be := pebbleindex.KeyRange(b)
+	return bytes.Compare(as, be) < 0 && bytes.Compare(bs, ae) < 0
+}
+
+// init readies r's maps and condition. The CALLER MUST HOLD r.mu.
+func (r *replaceLocks) init() {
+	if r.held == nil {
+		r.held, r.calls = make(map[string]struct{}), make(map[string]int)
+		r.drained = sync.NewCond(&r.mu)
+	}
+}
+
+// callsInRange reports whether a direct call in flight reaches the key
+// range of index name. The CALLER MUST HOLD r.mu.
+func (r *replaceLocks) callsInRange(name string) bool {
+	for called := range r.calls {
+		if replaceRangesOverlap(called, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// hold holds name unless it is held already, refusing every direct call
+// whose key range intersects name's from here on, and waits for those in
+// flight.
+func (r *replaceLocks) hold(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.locks == nil {
-		r.locks, r.held = make(map[string]*sync.RWMutex), make(map[string]bool)
-	}
-	l, ok := r.locks[name]
-	if !ok {
-		l = new(sync.RWMutex)
-		r.locks[name] = l
-	}
-	return l
-}
-
-// hold takes name's lock for writing unless it is held already, waiting
-// for the direct calls holding it for reading.
-func (r *replaceLocks) hold(name string) {
-	l := r.lock(name)
-	r.mu.Lock()
-	if r.held[name] {
-		r.mu.Unlock()
+	r.init()
+	if _, ok := r.held[name]; ok {
 		return
 	}
-	r.held[name] = true
-	r.mu.Unlock()
-	l.Lock()
+	r.held[name] = struct{}{}
+	for r.callsInRange(name) {
+		r.drained.Wait()
+	}
 }
 
-// release releases name's lock if hold took it.
+// release releases name if hold held it.
 func (r *replaceLocks) release(name string) {
-	l := r.lock(name)
 	r.mu.Lock()
-	if !r.held[name] {
-		r.mu.Unlock()
-		return
-	}
+	defer r.mu.Unlock()
 	delete(r.held, name)
-	r.mu.Unlock()
-	l.Unlock()
 }
 
-// enter takes name's lock for reading if no replacement holds it, and
-// returns its release.
+// enter admits a direct call to index name unless a held name's key range
+// intersects name's, and returns the call's exit.
 func (r *replaceLocks) enter(name string) (func(), bool) {
-	l := r.lock(name)
-	if !l.TryRLock() {
-		return nil, false
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.init()
+	for held := range r.held {
+		if replaceRangesOverlap(held, name) {
+			return nil, false
+		}
 	}
-	return l.RUnlock, true
+	r.calls[name]++
+	return func() { r.exit(name) }, true
+}
+
+// exit ends one direct call to index name that enter admitted, waking a
+// hold waiting for it.
+func (r *replaceLocks) exit(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.calls[name]--; r.calls[name] <= 0 {
+		delete(r.calls, name)
+	}
+	r.drained.Broadcast()
 }
 
 // trySettle puts back the abandoned builds recorded, as
