@@ -23,9 +23,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homegen"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
+
+// The home generation reaches the tenant package only through the opener
+// AttachLocalTenantHomes hands it: the exported LocalTenantHomes carries no
+// generation method, so no public type takes on the contract.
+func TestLocalHome_GenerationStaysOffTheExportedOpener(t *testing.T) {
+	if _, ok := any(&LocalTenantHomes{}).(homegen.Opener[tenant.HomeKVStore]); ok {
+		t.Fatal("LocalTenantHomes exports the home-generation contract")
+	}
+	if _, ok := any(generationalHomes{}).(homegen.Opener[tenant.HomeKVStore]); !ok {
+		t.Fatal("the attached opener does not report the home generation")
+	}
+	if _, ok := any(generationalHomes{}).(tenant.HomeOpener); !ok {
+		t.Fatal("the attached opener is not a tenant.HomeOpener")
+	}
+}
 
 // endLease ends the one operation leased on h, as its release does.
 func endLease(h *LocalTenantHome) {

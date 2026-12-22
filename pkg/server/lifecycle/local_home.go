@@ -81,7 +81,7 @@ type LocalTenantHome struct {
 	// writes is a memory home's store, whose writes close fences before it
 	// takes the records (fencedStorage); nil on any other home.
 	writes *fencedStorage
-	// gen is the generation of this open home (tenant.GenerationalHomeOpener):
+	// gen is the generation of this open home (homegen.Opener):
 	// nonzero, and different for every home any LocalTenantHomes opens.
 	gen uint64
 	// released is closed once release has closed the home's engine and
@@ -394,13 +394,22 @@ func (l *LocalTenantHomes) HomeDir(tenantID string) string {
 // store, open over tb, and counts the caller's operation on it until the
 // returned release runs; the home is not closed while one is counted.
 func (l *LocalTenantHomes) OpenHome(ctx context.Context, tb *seal.TenantBarrier) (tenant.HomeKVStore, func(), error) {
-	store, _, release, err := l.OpenHomeGeneration(ctx, tb)
+	store, _, release, err := l.openHomeGeneration(ctx, tb)
 	return store, release, err
 }
 
-// OpenHomeGeneration implements tenant.GenerationalHomeOpener: OpenHome,
-// with the generation of the open home.
-func (l *LocalTenantHomes) OpenHomeGeneration(_ context.Context, tb *seal.TenantBarrier) (tenant.HomeKVStore, uint64, func(), error) {
+// generationalHomes is the opener AttachLocalTenantHomes hands the tenant
+// package: LocalTenantHomes, reporting each open home's generation through
+// the module-internal homegen.Opener, so no exported type carries it.
+type generationalHomes struct{ *LocalTenantHomes }
+
+// OpenHomeGeneration implements homegen.Opener.
+func (g generationalHomes) OpenHomeGeneration(ctx context.Context, tb *seal.TenantBarrier) (tenant.HomeKVStore, uint64, func(), error) {
+	return g.openHomeGeneration(ctx, tb)
+}
+
+// openHomeGeneration is OpenHome, with the generation of the open home.
+func (l *LocalTenantHomes) openHomeGeneration(_ context.Context, tb *seal.TenantBarrier) (tenant.HomeKVStore, uint64, func(), error) {
 	h, release, err := l.openHome(tb, true)
 	if err != nil {
 		return nil, 0, nil, err

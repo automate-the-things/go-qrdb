@@ -213,7 +213,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	if gate != nil {
 		opts = append(opts, tenant.WithHomeAdmission(gate))
 	}
-	homes, err := tenant.NewLocalHomes(registry, opener, opts...)
+	homes, err := tenant.NewLocalHomes(registry, generationalHomes{opener}, opts...)
 	if err != nil {
 		return false
 	}

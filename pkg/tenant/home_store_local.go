@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homegen"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -46,15 +47,6 @@ func LocalHomeDir(dataRoot string) string {
 type HomeKVStore interface {
 	kvstore.AtomicKVStore
 	kvstore.MultiGuardedBatchKVStore
-}
-
-// GenerationalHomeOpener is an optional interface of a HomeOpener:
-// OpenHomeGeneration is OpenHome that also returns the generation of the
-// open home the store serves, nonzero and different for every open of any
-// home, so a caller can tell a home opened anew from the one it used last
-// without comparing or retaining stores.
-type GenerationalHomeOpener interface {
-	OpenHomeGeneration(ctx context.Context, tb *seal.TenantBarrier) (store HomeKVStore, gen uint64, release func(), err error)
 }
 
 // ErrHomeUnavailable marks a failure of a home store's availability (a home
@@ -209,7 +201,9 @@ func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.Tena
 		gen     uint64
 		release func()
 	)
-	if g, ok := h.opener.(GenerationalHomeOpener); ok {
+	// The node's own opener reports the open home's generation through an
+	// internal interface (homegen.Opener); any other opener reports none.
+	if g, ok := h.opener.(homegen.Opener[HomeKVStore]); ok {
 		store, gen, release, err = g.OpenHomeGeneration(ctx, tb)
 	} else {
 		store, release, err = h.opener.OpenHome(ctx, tb)
