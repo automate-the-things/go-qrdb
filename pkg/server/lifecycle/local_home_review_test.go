@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -407,7 +408,13 @@ func TestAttachLocalTenantHomes_PassesStorageSection(t *testing.T) {
 	f := encryptedHomeFixture(t)
 	cfg := qrdbconfig.StorageConfig{CacheSize: 64 << 20, MaxOpenFiles: 321, WALDir: "/wal"}
 	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}
-	if !AttachLocalTenantHomes(n, f.reg, cfg, nil) {
+	if !homestorage.Set(n, cfg) {
+		t.Fatal("homestorage.Set refused a lifecycle node")
+	}
+	if homestorage.Set(struct{}{}, cfg) {
+		t.Fatal("homestorage.Set accepted a value that is not a lifecycle node")
+	}
+	if !AttachLocalTenantHomes(n, f.reg, nil) {
 		t.Fatal("AttachLocalTenantHomes refused")
 	}
 	t.Cleanup(func() { _ = n.localHomes.Close() })
@@ -427,7 +434,7 @@ func TestAttachLocalTenantHomes_HomeHonorsMaxIndexes(t *testing.T) {
 	ctx := context.Background()
 	f := encryptedHomeFixture(t)
 	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory, homeMaxIndexes: 1}
-	if !AttachLocalTenantHomes(n, f.reg, qrdbconfig.StorageConfig{}, nil) {
+	if !AttachLocalTenantHomes(n, f.reg, nil) {
 		t.Fatal("AttachLocalTenantHomes refused")
 	}
 	t.Cleanup(func() { _ = n.localHomes.Close() })

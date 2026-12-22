@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // Compile-time interface check.
@@ -440,6 +441,15 @@ func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvst
 			cfg.ValueType = index.IndexValueTypeNumeric
 		}
 		if err := a.idx.CreateIndex(ctx, name, ei.JSONFieldName, cfg); err != nil {
+			// A refusal that a retry cannot change (the index cap, or data
+			// already violating a unique definition) is marked permanent, so
+			// a tenant home drops the declaration instead of re-applying it
+			// on every admission. Anything else stays retryable.
+			var limit *service.IndexLimitError
+			var unique *engine.UniqueConstraintError
+			if errors.As(err, &limit) || errors.As(err, &unique) {
+				err = &tenant.HomeIndexRefusedError{EntityType: entityType, Err: err}
+			}
 			return &kvstore.IndexRegistrationError{EntityType: entityType, Err: err}
 		}
 	}

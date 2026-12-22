@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -182,10 +183,12 @@ func AttachTenantHomes(n *Node, services TenantHomeServices, served ...tenant.St
 // gate admits every home-store operation (tenant.WithHomeAdmission): it is
 // the node's tenant-host registry, whose encryption migration fences and
 // drains the home store it re-encrypts. A nil gate admits every operation,
-// for a node that runs no migration. storage is the node's storage section
-// (cache size, open files, the objstore provider), with which each home is
-// opened.
-func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, storage qrdbconfig.StorageConfig, gate tenant.HomeAdmission, served ...tenant.StoreResolver) bool {
+// for a node that runs no migration. Each home opens with the node's
+// storage section (cache size, open files, the objstore provider), which the
+// daemon and the embedded node record on n before attaching
+// (internal/homestorage); a node without one opens its homes with the
+// default section.
+func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant.HomeAdmission, served ...tenant.StoreResolver) bool {
 	if n == nil || registry == nil {
 		return false
 	}
@@ -199,7 +202,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, storage qrd
 	opener, err := NewLocalTenantHomes(LocalTenantHomesConfig{
 		Backend:    backendType,
 		DataDir:    n.homeDataDir,
-		Storage:    storage,
+		Storage:    n.homeStorage,
 		MaxIndexes: n.homeMaxIndexes,
 		Registry:   registry,
 	})
@@ -253,6 +256,17 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, storage qrd
 // to hold a tenant's home closed.
 type localHomeHolderSetter interface {
 	SetLocalHomeHolder(h server.LocalHomeHolder)
+}
+
+func init() {
+	homestorage.Register(func(node any, storage qrdbconfig.StorageConfig) bool {
+		n, ok := node.(*Node)
+		if !ok || n == nil {
+			return false
+		}
+		n.homeStorage = storage
+		return true
+	})
 }
 
 // Compile-time interface checks.

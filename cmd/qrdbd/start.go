@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -2776,7 +2777,8 @@ func runStart(f *startFlags) (err error) {
 			homesAttached := false
 			switch {
 			case standalone && barrierRegistry != nil:
-				homesAttached = lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, f.storageConfig, tenantHostReg, mgmtResult.storeResolver)
+				homestorage.Set(svcNode, f.storageConfig)
+				homesAttached = lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, tenantHostReg, mgmtResult.storeResolver)
 			case raftBackendReg != nil:
 				homesAttached = lifecycle.AttachTenantHomes(svcNode, raftBackendReg, mgmtResult.storeResolver)
 			}

@@ -637,6 +637,10 @@ type Node struct {
 	// which each standalone home's index service enforces as a Raft
 	// tenant's does; set by BuildServices.
 	homeMaxIndexes int
+	// homeStorage is the node's storage section, with which each standalone
+	// home opens; recorded through internal/homestorage before
+	// AttachLocalTenantHomes.
+	homeStorage qrdbconfig.StorageConfig
 	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
 	localHomes *LocalTenantHomes
 
