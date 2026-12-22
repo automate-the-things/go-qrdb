@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-qrdb/test/performance/qrdb
 
-go 1.27.4
+go 1.27.5
 
 require (
 	// go-qrdb: held at v0.7.0-alpha. ./Dockerfile, the only build of this
@@ -23,8 +23,8 @@ require (
 require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	go.uber.org/mock v0.6.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect

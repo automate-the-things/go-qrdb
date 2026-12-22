@@ -48,6 +48,9 @@ def head_env(src):
         out[k] = m.group(1) if m else ""
     # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
     out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
     out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
     return out
 
@@ -97,14 +100,16 @@ def main():
     # runner probe reads absent; the codex job's is false then
     # (code-review-v5190-tests.py).
     v519 = re.search(r"^# code-review-template: v5\.(19|[2-9]\d)\.\d+\b", src, re.M) is not None
+    # v5.20.0 (B2): norunner no longer carries it; the hosted gate does on the Claude route.
+    v520 = re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M) is not None
     check(len(re.findall(r"\n    name: [^\n]*Code Review \(codex\)", src)) == 0
-          and src.count("&& 'Code Review (codex)' ||") == (4 if v519 else 3 if v514 else 2),
+          and src.count("&& 'Code Review (codex)' ||") == (3 if v520 else 4 if v519 else 3 if v514 else 2),
           "A1 one job is named Code Review (codex)")
     # v5.12.10: the name and if: are the draft clause alone
     # (code-review-v51210-tests.py evaluates them).
     check(gate.startswith("    # v5.12.9") and "\n      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n" in gate,
           "A2 that job is the gate")
-    check(re.search(r"\n    needs: \[scope, review\]\n", gate) is not None,
+    check(re.search(r"\n    needs: \[scope, review(, runner)?\]\n", gate) is not None,
           "A3 the gate needs the review job (and, from v5.12.1, the scope job)")
     # v5.14.0: and never on merge_group.
     check(re.search(r"\n    if: >-\n      always\(\) && (github\.event_name != 'merge_group'\n      && )?github\.event\.pull_request\.draft != true\n", gate) is not None,

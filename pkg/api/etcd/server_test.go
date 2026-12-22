@@ -564,6 +564,33 @@ func TestStopIdempotent(t *testing.T) {
 	s.Stop()
 }
 
+// TestStopReleasesTheAddressAtOnce pins #2274: Start serves its listener on
+// a goroutine, and a Stop that ran before that goroutine reached gRPC left
+// the port bound, so a re-entry Start on the same address failed with
+// "address already in use". Stop must free the address before it returns.
+func TestStopReleasesTheAddressAtOnce(t *testing.T) {
+	addr := ""
+	for i := 0; i < 200; i++ {
+		target := addr
+		if target == "" {
+			target = "127.0.0.1:0"
+		}
+		s := newStartable("rebinddb", target)
+		if err := s.Start(); err != nil {
+			t.Fatalf("iteration %d: Start(%s) error: %v", i, target, err)
+		}
+		addr = s.Addr()
+		s.Stop()
+		lis, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatalf("iteration %d: listen on %s right after Stop: %v", i, addr, err)
+		}
+		if err := lis.Close(); err != nil {
+			t.Fatalf("iteration %d: close %s: %v", i, addr, err)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Start error tests
 // ---------------------------------------------------------------------------

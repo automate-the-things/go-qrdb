@@ -7,5 +7,6 @@ close lock, to let a local stream cancel end a wait for session shutdown, to
 let CancelWrite and Close return while a Write sends the stream header, to
 wake every waiting acceptor while streams remain queued, to let session
 shutdown reset a stream after a local CancelWrite, to treat a clean CONNECT
-FIN as a close with code 0, and to reject a WT_CLOSE_SESSION message over
+FIN as a close with code 0 and reset the CONNECT stream with the code of
+the session's own close error, and to reject a WT_CLOSE_SESSION message over
 1024 bytes or not UTF-8 with H3_MESSAGE_ERROR; README.md lists the patches.
