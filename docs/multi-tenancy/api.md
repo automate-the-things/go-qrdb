@@ -508,7 +508,7 @@ leaks to a caller with no access to the tier.
 | Mode or feature not entitled | 403 | `PERMISSION_DENIED` — `*EntitlementError` |
 | Seal strategy not in `allowed_barrier_modes` | 403 | `PERMISSION_DENIED` — hardware fail-closed by default |
 | Quota exceeded | 429 | `RESOURCE_EXHAUSTED` |
-| Dedicated tier without `storage.volume_pools` | 503 | `FAILED_PRECONDITION` — `volume pool not configured on barrier registry` |
+| `barrier` tier without `storage.volume_pools`: a `barrier` create, or an isolation change to `barrier` from another type (a tenant the catalog already placed included, on a node configured with no pool) | 422 | `FAILED_PRECONDITION` — `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`); a refused create creates no tenant, and a refused update leaves the tenant record unchanged. An update that keeps `barrier` is no change and is not refused. A change for a tenant with no placement whose selected pool is open on the node but has no catalog record is refused the same way, the message naming the catalog's `*volume.PoolNotFoundError`. A tenant the catalog already placed, on a node with volume pools configured none of which it opened (its pool skipped at boot under `--allow-degraded-volume-boot`), is not refused with 422: a retried create and an isolation change alike answer its pool's `*volume.PoolUnavailableError` (503 / `UNAVAILABLE`), as [volume pools](../volume-pools/api.md) documents for a skipped pool. An isolation change to `barrier` on a node none of whose pools resolves (every volume locked) has no usable pool and is refused the same way, with 422; the error keeps each pool's own failure (`*seal.PoolsUnresolvedError`). A `barrier` create on such a node is not judged ahead of registration: registration opens the first pool and is refused with its `*volume.PoolUnavailableError` (503 / `UNAVAILABLE`), and no tenant is created. An isolation change to `barrier` is judged, writing nothing, as the barrier's registration would judge it: a pool the catalog would refuse to reserve on (over capacity) is refused with `*volume.PoolCapacityExceededError` (429 / `RESOURCE_EXHAUSTED`), and a node with no per-tenant store registry with `seal.ErrPerTenantRegistryNotConfigured`; a path under the pool that exists where the tenant's directory would be but is not a directory (a regular file) is refused with `*seal.TenantPathIsSymlinkError` (500 / `INTERNAL`), as a symlink there is, and the record is left unchanged. When the pool the barrier would be placed on will not resolve (a locked volume) while another pool on the node does, the change is refused with that pool's error, `*volume.PoolUnavailableError` (503 / `UNAVAILABLE`) |
 | Barrier endpoint on a `prefix` tenant | 409 | `FAILED_PRECONDITION` |
 | Tenant barrier sealed | 503 | `UNAVAILABLE` |
 | Tenant barrier init, unseal or quorum submission on a connection without TLS, or redirected to `http` | not sent | not sent — the SDK returns `sdk.BarrierSecretRequiresTLSError`, naming the transport and the kind of secret, never its value |
@@ -520,7 +520,8 @@ leaks to a caller with no access to the tier.
 | Create with `admin_cert_pem` and no `trust_anchors_pem` | 409 | `FAILED_PRECONDITION` — `trustanchor.NoAnchorsError`; nothing written |
 | Create a self-managed `barrier`, `volume` or `raft` tenant with `admin_csr_pem` on a node with no cluster CA | 409 | `FAILED_PRECONDITION` — `*ceremony.AdminCredentialRequiresCAError`; nothing written, so the id stays free |
 | Create failed after a write and was undone | as the cause | `*bootstrap.ProvisioningUndoneError`; the id is retired; `UndoFailures` lists any undo step that failed |
-| Tenant onboarding not configured on this node | 501 | `UNIMPLEMENTED` |
+| Tenant onboarding not configured on this node, including every node with the seal subsystem off (see [Seal-off nodes](#seal-off-nodes)) | 501 | `UNIMPLEMENTED`; nothing written |
+| Isolation change to `barrier` on a node with the seal subsystem off, whether or not the tenant exists (see [Seal-off nodes](#seal-off-nodes)) | 422 | `FAILED_PRECONDITION` — `tenant.ErrBarrierIsolationUnavailable`, class `Unprocessable`; nothing changed or created |
 | Barrier init by any certificate other than the onboarded admin's | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitCertificateMismatchError` |
 | Barrier init, `auth.mtls_binding_policy: required`, tenant has no onboarded admin | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitNotOnboardedError` |
 | Create with an id that is not a SPIFFE trust domain (anything but lowercase letters, digits, `.`, `-`, `_`), or that equals `auth.cluster_trust_domain` | 400 | `INVALID_ARGUMENT` — `*tenant.TenantTrustDomainError`; nothing written |
@@ -544,6 +545,25 @@ leaks to a caller with no access to the tier.
 | Rate-limit policy exhausted, including inside a barrier bootstrap window | 429 | `RESOURCE_EXHAUSTED` |
 | Isolation change while the tenant cannot be verified empty | 503 | `UNAVAILABLE` — `ErrTenantDataUnverifiable` / `*TenantDataProbeError` |
 | A tenant read or write whose raft wait ran out (`quicraft: timeout`) | 503 | `UNAVAILABLE`. On create it means the tenant's record did not commit within the deadline: the create answers with the record it committed and reads nothing back, and its admin-account step for a system-managed tenant runs after the answer. A proposal cut off by the deadline can still commit, so read the tenant before retrying; a create retried after its commit answers 409 |
+
+#### Seal-off nodes
+
+A node with the seal subsystem off (`--auth-enabled=false` and no config) has
+no cluster CA, so it cannot bind a tenant's first admin and has no tenant
+onboarding. It answers 501 to every tenant create, of any isolation type. The
+501 comes after the route's `tenants:create` authorization and the body's
+decoding, and before the request's isolation type, the tenant's entitlements
+or the first admin's credential are read: a caller with no credential gets
+401 and a denied caller 403, never the 501, while an authorized create with an
+unknown or unentitled isolation type, or with no admin, answers 501 too.
+
+Such a node reads, deletes and updates its tenants, except an isolation change
+to `barrier`, which it refuses whether or not the tenant exists. gRPC clients
+receive `codes.FailedPrecondition` (9); REST clients receive 422, not the 409
+of the `FailedPrecondition` rows above, because
+`tenant.ErrBarrierIsolationUnavailable` is of class `Unprocessable`
+([../api-server/api.md](../api-server/api.md)): the node's configuration
+refuses the feature, and no retry by the caller restores it.
 
 > **Deployment gap.** If the data-plane service registry is wired **without**
 > a tenant service, the unknown-tenant rejection is **skipped**: a tenant name

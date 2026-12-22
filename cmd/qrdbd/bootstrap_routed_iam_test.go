@@ -93,7 +93,7 @@ func TestBootstrapUserRoleStores_ServedIAMFailsClosedForSealedBarrierTenant(t *t
 	tx := newMockTransactionServicer(store)
 	node := &mockRaftNode{} // default: leader ready
 
-	mgmt, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, 1, svc, false, reg, seal.StrategyPassphrase, nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
+	mgmt, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, testUserIDGen(t), svc, false, reg, seal.StrategyPassphrase, nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
 	if err != nil {
 		t.Fatalf("bootstrapUserRoleStores: %v", err)
 	}

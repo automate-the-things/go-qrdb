@@ -39,6 +39,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -528,6 +529,21 @@ type Infra struct {
 	// default "software" provider unusable (dek.ErrKeyDirNotConfigured on
 	// first Encrypt/Rotate) without disabling the keyring service itself.
 	DEKKeyDir string
+
+	// DEKProviderID is the keywrap.Provider ID the software tenant DEK
+	// keyring wraps every new version's key under (dek.WithProviderID). The
+	// provider must be reachable through KeyWrapRegistry or KeyWrapProvider,
+	// or be the built-in "software" one. Empty keeps the built-in
+	// "software" provider. Existing versions keep the provider they were
+	// wrapped under. Ignored when DEKProvider is set.
+	DEKProviderID string
+
+	// DEKKeyRef maps a tenant ID to the key reference the software tenant
+	// DEK keyring wraps that tenant's new versions under (dek.WithKeyRef).
+	// It must return a reference the DEKProviderID provider resolves. Nil
+	// keeps the tenant ID itself as the reference. Ignored when DEKProvider
+	// is set.
+	DEKKeyRef func(tenantID string) string
 
 	// ClusterSealer makes node, tenant and database seals reach every node
 	// once the cluster has activated cluster-seal, and lets an unseal clear
@@ -1115,7 +1131,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
-	userIDGen, err := dao.NewSnowflakeGenerator(resolveReplicaID(infra.ReplicaID))
+	userIDGen, err := nodeUserIDGenerator(infra)
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
@@ -1482,6 +1498,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				return nil, &UserServiceError{Err: err}
 			}
 			n.StoreResolver = resolver
+			// The host seeder writes an isolated tenant's roles to its home
+			// store through the same resolver.
+			if n.hostRoleSeeder != nil {
+				n.hostRoleSeeder.resolver = resolver
+			}
 			if werr := wireIdentityTeardown(n.Tenant, resolver, infra.AuditLogger); werr != nil {
 				return nil, &UserServiceError{Err: werr}
 			}
@@ -1620,7 +1641,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// build, so it is served whether or not the seal subsystem is enabled.
 	// An injected DEKProvider does not need the resolver, so it is served too.
 	if n.StoreResolver != nil || infra.DEKProvider != nil {
-		dekSvc, err := buildDEKService(infra.DEKProvider, n.StoreResolver, infra.KeyWrapRegistry, infra.KeyWrapProvider, infra.DEKKeyDir)
+		dekSvc, err := buildDEKService(n.StoreResolver, infra)
 		if err != nil {
 			return nil, err
 		}
@@ -1798,9 +1819,6 @@ func infraClock(infra Infra) clock.Clock {
 	return infra.Clock
 }
 
-// buildDEKService builds the tenant DEK service. A non-nil provider is the
-// composer's dek.Provider seam and is served as is; otherwise the software
-// dek.Keyring is built over resolver.
 // buildLogService builds the verifiable-log service over the audit resolver
 // and the node's databases with the composer's head-signer provider; a nil
 // provider is the software default. It returns a nil service and no error when
@@ -1878,27 +1896,43 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 	w.SetTenantRuntimeCloser(&tenantLogsCloser{prior: g.TenantRuntimeCloser(), logs: forgetter})
 }
 
-func buildDEKService(provider dek.Provider, resolver tenant.StoreResolver, keyWrapRegistry keywrap.Registry, keyWrapProvider keywrap.Provider, keyDir string) (service.DEKServicer, error) {
-	if provider != nil {
-		svc, err := service.NewDEKService(provider)
+// buildDEKService builds the tenant DEK service. A non-nil infra.DEKProvider
+// is the composer's dek.Provider seam and is served as is; otherwise the
+// software dek.Keyring is built over resolver, wrapping under the key-wrap
+// registry or provider, key directory, provider ID and key reference infra
+// carries.
+func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKServicer, error) {
+	if infra.DEKProvider != nil {
+		// A composer's device holds its own keys: the key directory, the
+		// key-wrap provider ID and the key reference configure the software
+		// keyring only, so none of them reaches the device.
+		svc, err := service.NewDEKService(infra.DEKProvider)
 		if err != nil {
 			return nil, &DEKServiceError{Err: err}
 		}
 		return svc, nil
 	}
 	opts := []dek.KeyringOption{}
-	if keyWrapRegistry != nil {
+	if infra.KeyWrapRegistry != nil {
 		// A shared registry is already populated with whatever extras its
 		// composer (or the Backup service, built just above, which
 		// applies KeyWrapProvider to this SAME registry first) wants --
 		// registering KeyWrapProvider into it a second time here would
 		// collide. WithKeyWrapProvider's own doc comment reserves it for
 		// "no registry of its own"; a shared registry already covers it.
-		opts = append(opts, dek.WithKeyWrapRegistry(keyWrapRegistry))
-	} else if keyWrapProvider != nil {
-		opts = append(opts, dek.WithKeyWrapProvider(keyWrapProvider))
+		opts = append(opts, dek.WithKeyWrapRegistry(infra.KeyWrapRegistry))
+	} else if infra.KeyWrapProvider != nil {
+		opts = append(opts, dek.WithKeyWrapProvider(infra.KeyWrapProvider))
 	}
-	opts = append(opts, dek.WithKeyDir(keyDir))
+	opts = append(opts, dek.WithKeyDir(infra.DEKKeyDir))
+	// Unset, the keyring keeps its defaults: the built-in "software"
+	// provider, and the tenant ID as the key reference.
+	if infra.DEKProviderID != "" {
+		opts = append(opts, dek.WithProviderID(infra.DEKProviderID))
+	}
+	if infra.DEKKeyRef != nil {
+		opts = append(opts, dek.WithKeyRef(infra.DEKKeyRef))
+	}
 	keyring, err := dek.NewKeyring(resolver, opts...)
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
@@ -2221,6 +2255,10 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			certOpts := []cert.ProviderOption{
 				cert.WithTrustDomain(infra.ClusterTrustDomain),
 				cert.WithNewCAHook(n.ClientTrustChanges.Notify),
+				// The CA a certificate is about to be signed under is
+				// committed: the wired pool trusts it before the signing
+				// call (a tenant create's first admin) answers.
+				cert.WithHeldCAObserver(n.admitClientTrustCA),
 				// certs:revoke has no single caller every transport funnels
 				// through the way certs:issue/certs:enroll go through
 				// CertEnrollmentService, so its own audit trail (cert.revoke)
@@ -2350,7 +2388,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit := newBarrierInit(n.KV, infraClock(infra))
 		perNodeKeys := perNodeBarrierKeysRequired(infra.Host)
 		tenantOpts = append(tenantOpts,
-			tenant.WithPerNodeBarrierKeysGate(perNodeKeys),
+			tenant.WithPerNodeBarrierKeysGate(isolatedTenantRequired(infra.Host, perNodeKeys)),
 			tenant.WithBarrierInitBook(barrierInit.book(perNodeKeys)))
 		// Tenant metadata (TenantInfo) is replicated cluster state: back it with
 		// the REPLICATED system shard via the KV service — exactly like the
@@ -2463,7 +2501,10 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			trustanchor.WithAnchorAuditLogger(infra.AuditLogger),
 			trustanchor.WithAnchorAuditPolicy(infra.AuditFailurePolicy))
 	}
-	n.TrustAnchors = trustanchor.Observe(anchors, n.ClientTrustChanges.Notify)
+	// Anchors an Add commits on this node join its client-trust pool before
+	// Add returns, so a tenant create's bring-your-own-CA admin authenticates
+	// here the moment the create answers (#2240), not after a rebuild.
+	n.TrustAnchors = admitAddedAnchors(trustanchor.Observe(anchors, n.ClientTrustChanges.Notify), n.admitClientTrustAnchors)
 	n.PendingAdmins = tenantadmin.NewKVStore(certStore)
 	n.PendingSOs = tenantadmin.NewSOKVStore(certStore)
 	n.CertTargets = service.NewCertTargetGuard()
@@ -2660,6 +2701,16 @@ func resolveReplicaID(id uint64) uint64 {
 		return 1
 	}
 	return id
+}
+
+// nodeUserIDGenerator is the generator BuildServices' user stores share: the
+// process's one generator for the node's replica id (useridgen.For), the one
+// every other user store in the process (cmd/qrdbd's bootstrap stores) takes
+// too, so they all draw from one sequence. Two Snowflake generators seeded
+// with the same replica id each start at zero and repeat each other's ids
+// within a millisecond (go-qrdb#2608).
+func nodeUserIDGenerator(infra Infra) (dao.IDGenerator, error) {
+	return useridgen.For(resolveReplicaID(infra.ReplicaID))
 }
 
 // moveJournalReplicaRefusal is the placement store's replica-add fence

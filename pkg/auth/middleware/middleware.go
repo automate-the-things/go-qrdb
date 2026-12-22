@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -158,7 +159,25 @@ type AuthMiddleware struct {
 	// -- the pre-#201 posture -- so an embedder that never opts in pays one
 	// nil check per authorize() call and nothing else.
 	limiter ratelimit.Limiter
-	limits  *ratelimit.Registry
+	// limits is the registry WithRateLimitPolicies installed. It is loaded
+	// atomically, as a request reads it while WithRateLimitPolicies may
+	// replace it; a replacement is stored under limitsMu.
+	limits atomic.Pointer[ratelimit.Registry]
+	// limitsMu serializes WithRateLimitPolicies with an MCP listener's check
+	// of this middleware's method rules (internal/methodrulecheck), so a
+	// registry installed while the check runs is either the one it freezes
+	// or one installed after it, frozen and refused if it carries a method
+	// rule (#2636).
+	limitsMu sync.Mutex
+	// methodRulesChecked is set, under limitsMu, once an MCP listener has
+	// checked this middleware's method rules: from then on
+	// WithRateLimitPolicies installs no registry carrying a method rule
+	// (#2636).
+	methodRulesChecked bool
+
+	// zones resolves the IPv6 zone of a public call's source to the
+	// interface index its bucket is keyed by (see admitPublic).
+	zones zoneTable
 
 	// publicGRPCMethods holds the gRPC full method names ("/package.Service/
 	// Method") that bypass both authentication and authorization, declared by
@@ -975,7 +994,9 @@ func (k userKey) get(ctx context.Context, users user.UserServicer, tenantID stri
 // issued its certificate answers (go-qrdb#1851). When this lookup finds no
 // account, or one without a binding, for that certificate, the pending record
 // is completed here and the account read once more: the second read is of
-// the write this request just made, not a retry (completePendingAdmin).
+// the write this request just made, not a retry (completePendingAdmin). A
+// record already gone when it is read is read once more too: a completion
+// that consumed it after this lookup wrote the account first (go-qrdb#2425).
 func (m *AuthMiddleware) lookupUser(ctx context.Context, tenantID string, key userKey) (*user.User, error) {
 	lookup := func() (*user.User, error) {
 		return service.SettleLeadership(ctx, m.lookupSettle, func(attemptCtx context.Context) (*user.User, error) {
@@ -1096,8 +1117,11 @@ func (m *AuthMiddleware) authorize(ctx context.Context, identity *auth.Identity,
 			}
 			return err
 		}
-		if err := m.checkRateLimit(identity, perm); err != nil {
-			if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
+		// The buckets are charged, and a refusal audited, under the
+		// normalized tenant the refusal names.
+		limited := rateLimitIdentity(identity)
+		if err := m.checkRateLimits(ctx, limited, perm); err != nil {
+			if auditErr := m.auditDecision(ctx, limited, perm, err); auditErr != nil {
 				return auditErr
 			}
 			return err
@@ -1349,6 +1373,11 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 		delegationMeta[auth.PrincipalKindMetadataKey] = auth.TenantServiceCeremonyKind
 	}
 
+	// A decision Admit is making names the method and the transport it was
+	// called on, so the trail says which operation was refused, not only
+	// which permission it is served under.
+	delegationMeta = withAdmittedCallMetadata(ctx, delegationMeta)
+
 	entry := &audit.Entry{
 		Timestamp: time.Now().UTC(),
 		Subject:   subject,
@@ -1382,6 +1411,24 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 		return nil
 	}
 	return &audit.GateError{Component: authorizeComponent, Err: auditErr}
+}
+
+// withAdmittedCallMetadata adds, to meta, the method and transport of the call
+// Admit is deciding, when ctx carries one, so every record a decision writes
+// (auth.authorize and auth.peer_attestation alike) names the operation and
+// not only its permission (#2612). meta may be nil; the result is nil only
+// when meta was nil and ctx carries no admitted call.
+func withAdmittedCallMetadata(ctx context.Context, meta map[string]string) map[string]string {
+	call, ok := admittedCall(ctx)
+	if !ok {
+		return meta
+	}
+	if meta == nil {
+		meta = make(map[string]string, 2)
+	}
+	meta[admitMethodAuditKey] = call.Method
+	meta[admitTransportAuditKey] = string(call.Transport)
+	return meta
 }
 
 // AuditCeremonyRefusal records the refusal of method to a tenant service

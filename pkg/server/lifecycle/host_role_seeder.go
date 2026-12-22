@@ -31,11 +31,13 @@ func (e *HostRoleSeederError) Error() string {
 }
 
 // tenantLookup is the tenant-existence check a BuiltInRoleSeeder makes
-// before it writes; *tenant.TenantService satisfies it. GetTenant returns
-// an error matching tenant.ErrTenantNotFound for a tenant with no stored
-// record.
+// before it writes; *tenant.TenantService satisfies it. GetTenantRecord
+// returns the stored record bytes (the shared-store value under
+// tenant.MetadataKey) with the info decoded from them and judged by its
+// local-resolution check, and an error matching tenant.ErrTenantNotFound
+// for a tenant with no stored record.
 type tenantLookup interface {
-	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+	GetTenantRecord(ctx context.Context, tenantID string) ([]byte, *tenant.TenantInfo, error)
 }
 
 // errTenantGone is the seeder's answer for a tenant that does not exist,
@@ -50,6 +52,24 @@ func errTenantGone(tenantID string) *HostRoleSeederError {
 // reconciling an outcome it believes unknown.
 func notApplied(err *HostRoleSeederError) error {
 	return &kvstore.NotAppliedError{Err: err}
+}
+
+// livenessReadStore is the store the seeders' identity index reads the
+// tenant's tombstone through: the shared store, with a failed read marked
+// not applied. The index reads the tombstone before it proposes the claim's
+// batch, so a read that fails leaves nothing written, and the role store
+// returns it at once instead of polling for an unknown outcome.
+type livenessReadStore struct {
+	kvstore.KVStore
+}
+
+// Get reads key from the shared store; a failed read is marked not applied.
+func (s livenessReadStore) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := s.KVStore.Get(ctx, key)
+	if err != nil {
+		return nil, &kvstore.NotAppliedError{Err: err}
+	}
+	return value, nil
 }
 
 // tenantFencedKVStore is the shared store a BuiltInRoleSeeder writes
@@ -72,10 +92,10 @@ type tenantFencedKVStore struct {
 	multi    kvstore.MultiGuardedBatchKVStore
 	tenantID string
 	fence    kvstore.Guard
-	// record guards the tenant's metadata record on the bytes the call
-	// read after its lookup (guardRecord): a create undone, which removes
-	// the record and writes no tombstone, or a record replaced, refuses
-	// every later write.
+	// record guards the tenant's metadata record on the exact bytes the
+	// call's lookup decoded and checked (guardRecord): a create undone,
+	// which removes the record and writes no tombstone, or a record
+	// replaced, even by one reusing the id, refuses every later write.
 	record kvstore.Guard
 }
 
@@ -114,18 +134,16 @@ func newTenantFencedKVStore(ctx context.Context, shared kvstore.KVStore, tenantI
 	}, nil
 }
 
-// guardRecord reads the tenant's metadata record and guards every later
-// write on it holding those bytes. An absent record answers errTenantGone.
-func (f *tenantFencedKVStore) guardRecord(ctx context.Context) error {
-	key := tenant.MetadataKey(f.tenantID)
-	current, err := f.KVStore.Get(ctx, key)
-	if err != nil {
-		return err
-	}
-	if current == nil {
+// guardRecord guards every later write on the tenant's metadata record
+// holding record, the bytes the call's lookup decoded and checked. It reads
+// nothing: a record re-read here could be a replacement committed after the
+// lookup (a create undone and its id reused), one the lookup never judged.
+// An empty record (no record to guard on) answers errTenantGone.
+func (f *tenantFencedKVStore) guardRecord(record []byte) error {
+	if len(record) == 0 {
 		return errTenantGone(f.tenantID)
 	}
-	f.record = kvstore.Guard{Key: key, Value: current}
+	f.record = kvstore.Guard{Key: tenant.MetadataKey(f.tenantID), Value: record}
 	return nil
 }
 
@@ -133,7 +151,10 @@ func (f *tenantFencedKVStore) guardRecord(ctx context.Context) error {
 // guard. A batch refused while the tombstone is present or the record is
 // gone answers errTenantGone, and one refused on a changed record answers
 // that refusal; one refused on the caller's own guards answers
-// applied=false, as the inner store would.
+// applied=false, as the inner store would. A refused batch wrote nothing, so
+// a failure of the diagnostic reads that follow it is marked not applied
+// (keeping its cause): the role store returns it at once rather than poll
+// for an outcome it would otherwise believe unknown.
 func (f *tenantFencedKVStore) apply(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	all := make([]kvstore.Guard, 0, len(guards)+2)
 	all = append(all, guards...)
@@ -144,14 +165,14 @@ func (f *tenantFencedKVStore) apply(ctx context.Context, guards []kvstore.Guard,
 	}
 	tombstone, err := f.KVStore.Get(ctx, f.fence.Key)
 	if err != nil {
-		return false, err
+		return false, &kvstore.NotAppliedError{Err: err}
 	}
 	if tombstone != nil {
 		return false, notApplied(errTenantGone(f.tenantID))
 	}
 	record, err := f.KVStore.Get(ctx, f.record.Key)
 	if err != nil {
-		return false, err
+		return false, &kvstore.NotAppliedError{Err: err}
 	}
 	if record == nil {
 		return false, notApplied(errTenantGone(f.tenantID))
@@ -232,14 +253,22 @@ func presentValue(v []byte) []byte {
 // caller. Remote ReconcileBuiltInRoles keeps its roles:create and
 // SO-exclusive checks unchanged.
 //
-// It writes through the same namespaced, identity-indexed store the
-// first-boot seeder (roleSeederAdapter) uses, so atomicity matches
-// tenant provisioning. Each call that changes a role is audited under
-// HostRoleSeederPrincipal.
+// A prefix tenant's roles are written through the same namespaced,
+// identity-indexed store the first-boot seeder (roleSeederAdapter) uses, so
+// atomicity matches tenant provisioning. An isolated tenant's (barrier,
+// volume, raft) are written to its home store through the node's store
+// resolver, as the routed role service writes them: they take no claim in
+// the system namespace, which would expose the tenant's role ids and
+// association outside its home (Codex round 4 on #2075). Each call that
+// changes a role is audited under HostRoleSeederPrincipal.
 type BuiltInRoleSeeder struct {
 	shared  kvstore.KVStore
 	audit   audit.AuditLogger
 	tenants tenantLookup
+	// resolver reaches an isolated tenant's home store. It is nil on a node
+	// with no barrier registry, which serves no isolated tenant; one that
+	// reaches the seeder then is refused, never written to the shared store.
+	resolver tenant.StoreResolver
 }
 
 // ReconcileBuiltInRoles seeds every built-in role absent from tenantID and
@@ -274,7 +303,7 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	if err != nil {
 		return nil, err
 	}
-	info, err := s.tenants.GetTenant(ctx, tenantID)
+	record, info, err := s.tenants.GetTenantRecord(ctx, tenantID)
 	if err != nil {
 		if errors.Is(err, tenant.ErrTenantNotFound) {
 			return nil, errTenantGone(tenantID)
@@ -286,13 +315,20 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	if info != nil && info.Refusal != nil {
 		return nil, info.Refusal
 	}
-	// The record is read AFTER the lookup and guarded on every write: an
-	// undone create removes it without a tombstone, so the tombstone fence
-	// alone would not refuse writes that follow the rollback.
-	if err := fenced.guardRecord(ctx); err != nil {
+	// Every write is guarded on the record bytes the lookup decoded and
+	// checked: an undone create removes the record without a tombstone, so
+	// the tombstone fence alone would not refuse writes that follow the
+	// rollback, and a record replaced after the lookup (the id reused) was
+	// never judged servable here.
+	if err := fenced.guardRecord(record); err != nil {
 		return nil, err
 	}
-	report, err := s.reconcile(ctx, fenced, tenantID)
+	var report *role.ReconcileReport
+	if info != nil && info.EffectiveIsolationType() != tenant.IsolationPrefix {
+		report, err = s.reconcileHome(ctx, tenantID, record)
+	} else {
+		report, err = s.reconcile(ctx, fenced, tenantID)
+	}
 	// The fence's refusal arrives marked not applied and wrapped by the
 	// role store; the caller gets the bare *HostRoleSeederError.
 	var gone *HostRoleSeederError
@@ -303,17 +339,36 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 		// teardown reclaims any made before it. The tenant is skipped.
 		return nil, gone
 	}
+	// The identity index read the tombstone before its claim's batch and
+	// refused: nothing was written, and the tenant is gone.
+	var deleted *tenant.TenantDeletedError
+	if errors.As(err, &deleted) {
+		return nil, errTenantGone(tenantID)
+	}
 	return report, err
 }
 
 // reconcile converges tenantID's built-ins through fenced, the shared store
 // with every write guarded on the tenant's tombstone.
+//
+// The role records live in the tenant's namespace and the identity claims and
+// per-tenant entries in the system tenant's, through the same
+// identityRoutedStore the CreateTenant seeder uses (Codex round 3 on #2075):
+// an index over the tenant's namespace would put the claims where neither
+// the resolved index nor DeleteTenant's RemoveTenantClaims reads them, so a
+// tenant the host seeded first would keep claims its deletion never frees.
 func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStore, tenantID string) (*role.ReconcileReport, error) {
-	ns, err := kvstore.NewNamespacedKVStore(fenced, tenant.IdentityNamespace(tenantID))
+	ns, err := newIdentityRoutedStore(fenced, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	idx, err := tenant.NewIdentityIndex(ns)
+	// The tombstones live in the shared store, as the fence reads them: the
+	// index refuses the tenant's claim once it is tombstoned.
+	live, err := tenant.NewKVTenantService(livenessReadStore{KVStore: s.shared}, nil)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := tenant.NewIdentityIndex(ns, live)
 	if err != nil {
 		return nil, err
 	}
@@ -327,6 +382,61 @@ func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStor
 	}
 	// The audit actor is the fixed host principal, set here inside go-qrdb:
 	// the host supplies no identity, and holds no permission through it.
+	hostCtx := auth.WithIdentity(tenant.WithTenantID(ctx, tenantID), &auth.Identity{Subject: HostRoleSeederPrincipal, TenantID: tenantID})
+	return store.ReconcileBuiltInRoles(hostCtx, tenantID)
+}
+
+// reconcileHome converges an isolated tenant's built-in roles in its home
+// store. The identity index is the resolved one the routed role service
+// uses: it places the tenant in its home and writes no claim to the system
+// namespace.
+//
+// record is the tenant record the caller checked. The home store is not
+// guarded on it as the shared-store writes are, so the record is read again
+// once the home has resolved and must still be those bytes, servable here,
+// with no tombstone beside it: a record replaced while Resolve ran (the id
+// reused after an undone create) may name a different home, one this call
+// never judged (Codex round 5 on #2075).
+func (s *BuiltInRoleSeeder) reconcileHome(ctx context.Context, tenantID string, record []byte) (*role.ReconcileReport, error) {
+	if s.resolver == nil {
+		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "isolated tenant: no home store is reachable on this node"}
+	}
+	home, err := s.resolver.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	again, info, err := s.tenants.GetTenantRecord(ctx, tenantID)
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return nil, errTenantGone(tenantID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(again, record) {
+		return nil, errTenantGone(tenantID)
+	}
+	if info != nil && info.Refusal != nil {
+		return nil, info.Refusal
+	}
+	tombstone, err := s.shared.Get(ctx, tenant.TombstonePrefix+tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if tombstone != nil {
+		return nil, errTenantGone(tenantID)
+	}
+	idx, err := tenant.NewResolvedIdentityIndex(s.resolver)
+	if err != nil {
+		return nil, err
+	}
+	opts := []role.Option{role.WithIdentityIndex(idx)}
+	if s.audit != nil {
+		opts = append(opts, role.WithAuditLogger(s.audit))
+	}
+	store, err := role.NewStore(home, opts...)
+	if err != nil {
+		return nil, err
+	}
 	hostCtx := auth.WithIdentity(tenant.WithTenantID(ctx, tenantID), &auth.Identity{Subject: HostRoleSeederPrincipal, TenantID: tenantID})
 	return store.ReconcileBuiltInRoles(hostCtx, tenantID)
 }

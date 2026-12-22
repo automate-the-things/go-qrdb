@@ -16,6 +16,7 @@ package engine
 
 import (
 	"bytes"
+	"container/heap"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"log/slog"
 	"maps"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,13 +36,16 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
@@ -101,6 +106,13 @@ type MVCCEngine struct {
 	// IndexCreateValueType). Guarded by indexMu with the maps above.
 	indexValueTypes map[string]index.IndexValueType
 
+	// indexKeyOrderRecord marks, by name, each index a create carrying
+	// protocol.IndexCreateOptions.KeyOrderRecord built, or rebuilt over such
+	// an index: a later create of the name applies the revised rebuild rules
+	// whether or not it carries the flag. A restored index takes the mark
+	// from its catalog record. Guarded by indexMu with the maps above.
+	indexKeyOrderRecord map[string]bool
+
 	// readerIndexes is the index set readers (Lookup) see. The maps above
 	// are the apply view: a create or drop changes them as it is applied,
 	// so later entries of the same batch maintain the new set, but the
@@ -114,6 +126,44 @@ type MVCCEngine struct {
 	// once readers can no longer reach them. Guarded by indexMu.
 	readerIndexes       map[string]index.Index
 	indexPublishPending bool
+	// readerIndexFields and readerIndexScopes are the field and the scope
+	// of each index of readerIndexes, taken with it (holdReaderIndexes), so
+	// a page checks its entries against the definition of the index it
+	// read (readerIndexDefinition). Guarded by indexMu.
+	readerIndexFields map[string]string
+	readerIndexScopes map[string][]byte
+
+	// clearedByDrop holds, by name, each index instance whose entries a drop
+	// cleared in part: the drop of an index sharing its key range
+	// (indexNamesOverlap) clears that whole range, the survivor's entries in
+	// it included. A page of that instance is refused (pagingIndex) until a
+	// create replaces it with one rebuilt from the records; the entry goes
+	// once the published index set no longer holds the instance
+	// (publishReaderIndexes). Guarded by indexMu.
+	clearedByDrop map[string]clearedIndex
+
+	// directIndexRemovals holds, by name, each index whose entries the
+	// update being applied removed from committed storage directly, outside
+	// its batch (noteDirectIndexRemovals): a batch that then fails to commit
+	// leaves them gone beside records the store still holds, so resyncIndexes
+	// marks them (clearedByDrop). UpdateEntries starts it empty. Only the
+	// apply goroutine reads or writes it.
+	directIndexRemovals map[string]struct{}
+
+	// indexSetUnsettled is set when a batch that creates or drops an index
+	// fails to commit (commitBatch): storage may have applied it anyway, so
+	// the index set readers see may not describe the entries storage holds,
+	// and every page is refused (pagingIndex) until resyncIndexes rebuilds
+	// the set from the catalog. Guarded by indexMu.
+	indexSetUnsettled bool
+
+	// pageMu pairs a page's index definition with the storage it reads
+	// (pagingIndex): a batch that creates or drops an index holds it for
+	// writing from its commit until its index set is published
+	// (commitBatch), and a page holds it for reading while it checks the
+	// definition and takes its snapshot, never while it reads. Other index
+	// reads do not take it. Taken before indexMu.
+	pageMu sync.RWMutex
 
 	// movePeakBufferedBytes is the most source bytes the last prefix move
 	// (handleMovePrefix) held at once outside the storage batch and its
@@ -236,7 +286,8 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 		indexScopes: make(map[string][]byte),
 		indexOwners: make(map[string]string),
 
-		indexValueTypes: make(map[string]index.IndexValueType),
+		indexValueTypes:     make(map[string]index.IndexValueType),
+		indexKeyOrderRecord: make(map[string]bool),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -266,6 +317,7 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 	if err := e.restoreIndexes(); err != nil {
 		return nil, err
 	}
+	e.markRestoredIndexes()
 	e.attachHistory()
 	e.updateHandlers = e.buildUpdateHandlers()
 	return e, nil
@@ -332,13 +384,47 @@ func (e *MVCCEngine) update(entries []sm.Entry, results []sm.Result) error {
 		}
 	}
 
-	if err := batch.Commit(); err != nil {
+	if err := e.commitBatch(batch, rev); err != nil {
 		return err
 	}
-	e.store.MarkCommitted(rev)
 
 	e.DeliverNotifications(rev, notifications)
 	e.ApplyVectorIndexEffects(vectorEffects)
+	return nil
+}
+
+// commitBatch commits batch, whose writes reach revision rev, and marks rev
+// committed. A batch that creates or drops an index commits under e.pageMu
+// and publishes its index set before it releases it, so a page, which takes
+// its definition and its snapshot under that lock (pagingIndex), never reads
+// the entries one index set holds under the definitions of another; a batch
+// that changes no index commits without it. Other index reads, which do not
+// take e.pageMu, are served from the committed set throughout.
+func (e *MVCCEngine) commitBatch(batch storage.Batch, rev int64) error {
+	e.indexMu.RLock()
+	lifecycle := e.indexPublishPending
+	e.indexMu.RUnlock()
+	if lifecycle {
+		e.pageMu.Lock()
+		defer e.pageMu.Unlock()
+	}
+	if err := batch.Commit(); err != nil {
+		// Storage can apply a batch and still report its commit failed (a
+		// sync failing after the write). Until resyncIndexes rebuilds the
+		// index set from what storage holds, the set readers see may
+		// describe entries the batch cleared, so pages are refused from
+		// before e.pageMu is released (#2625, Codex P1 mvcc_engine.go:393).
+		if lifecycle {
+			e.indexMu.Lock()
+			e.indexSetUnsettled = true
+			e.indexMu.Unlock()
+		}
+		return err
+	}
+	e.store.MarkCommitted(rev)
+	if lifecycle {
+		e.publishReaderIndexes()
+	}
 	return nil
 }
 
@@ -393,9 +479,28 @@ func (e *IndexResyncError) Unwrap() []error {
 // catalog after the apply that failed with applyErr, mirroring resyncLessor:
 // an index a create published for a batch that never committed must not be
 // served, and an index a failed drop unpublished must be served again.
+//
+// An index whose entries the update removed from committed storage directly
+// (directIndexRemovals) is marked (clearedByDrop): the failed batch keeps the
+// records those entries index, so its pages are refused until a create
+// rebuilds it (#2625, Codex P1 mvcc_engine.go:978).
 func (e *MVCCEngine) resyncIndexes(applyErr error) error {
+	removed := e.directIndexRemovals
+	e.directIndexRemovals = nil
 	if err := e.restoreIndexes(); err != nil {
 		return &IndexResyncError{ApplyErr: applyErr, RestoreErr: err}
+	}
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
+	for name := range removed {
+		idx, ok := e.indexes[name]
+		if !ok {
+			continue
+		}
+		if e.clearedByDrop == nil {
+			e.clearedByDrop = make(map[string]clearedIndex)
+		}
+		e.clearedByDrop[name] = clearedIndex{idx: idx, why: directRemovalFailed}
 	}
 	return applyErr
 }
@@ -447,6 +552,7 @@ func (e *MVCCEngine) restoreIndexes() error {
 	// The rebuilt set is the committed one: readers see it at once.
 	defer func() {
 		e.readerIndexes = nil
+		e.readerIndexFields, e.readerIndexScopes = nil, nil
 		e.indexPublishPending = false
 	}()
 	e.indexes = make(map[string]index.Index, len(defs))
@@ -454,6 +560,7 @@ func (e *MVCCEngine) restoreIndexes() error {
 	e.indexScopes = make(map[string][]byte, len(defs))
 	e.indexOwners = make(map[string]string, len(defs))
 	e.indexValueTypes = make(map[string]index.IndexValueType, len(defs))
+	e.indexKeyOrderRecord = make(map[string]bool)
 	for _, d := range defs {
 		idx, scope, err := e.openIndex(d.name, d.opts)
 		if err != nil {
@@ -461,6 +568,21 @@ func (e *MVCCEngine) restoreIndexes() error {
 		}
 		e.publishIndex(d.name, d.fieldName, idx, scope, d.opts)
 	}
+	// A restored index holds the entries in storage, as the one it replaces
+	// did, so a drop that cleared that one in part cleared this one too: its
+	// mark (clearedByDrop) moves to it, and its pages stay refused until a
+	// create rebuilds it. A mark whose index the catalog no longer holds goes.
+	for name, cleared := range e.clearedByDrop {
+		idx, ok := e.indexes[name]
+		if !ok {
+			delete(e.clearedByDrop, name)
+			continue
+		}
+		cleared.idx = idx
+		e.clearedByDrop[name] = cleared
+	}
+	// The set now describes the committed catalog: pages may read it again.
+	e.indexSetUnsettled = false
 	return closeErr
 }
 
@@ -492,6 +614,7 @@ func (e *MVCCEngine) applyReader() storage.Reader {
 func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, results []sm.Result) ([]Notification, []vector.IndexEffect, error) {
 	var notifications []Notification
 	var vectorEffects []vector.IndexEffect
+	e.directIndexRemovals = nil
 
 	// Every update stages its log writes afresh over what is committed; see
 	// vlog.Chain.BeginUpdate.
@@ -702,6 +825,7 @@ func (e *MVCCEngine) DeliverNotifications(rev int64, notifications []Notificatio
 //   - audit.VerifyRequest: returns *audit.ChainContinuityReport for the confined tenant
 //   - service.IndexQueryRequest: returns []uint64 matching entity IDs
 //   - service.IndexScanRequest: returns map[string][]uint64
+//   - index.IndexPageRequest: returns *index.Page, reading at most Limit+1 entries
 //   - service.IndexListRequest: returns []string of index names
 //   - service.TSQueryRequest: returns time-series data points
 //   - service.TSAggregateRequest: returns aggregated results
@@ -763,6 +887,9 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		}
 		if q.SortOrder != service.SortNone || q.SortTarget != service.SortByKey {
 			opts = append(opts, service.WithSort(q.SortOrder, q.SortTarget))
+		}
+		if q.Page != nil {
+			opts = append(opts, service.WithPage(*q.Page))
 		}
 		kvs, count, readRev, err := e.store.RangeFrom(r, rev, q.Start, q.End, opts...)
 		if err != nil {
@@ -886,6 +1013,27 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		}
 		return idx.ScanFrom(r, q.Start, q.End)
 
+	case index.IndexPageRequest:
+		if err := index.ValidatePageLimit(q.Limit); err != nil {
+			return nil, err
+		}
+		target, rd, release, err := e.pagingIndex(q.IndexName, r)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if pageReadHook != nil {
+			pageReadHook(e, q.IndexName)
+		}
+		page, err := target.pager.PageFrom(rd, q.Start, q.End, q.After, q.Limit, IsSystemKey)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.checkPageEntries(q.IndexName, target, rd, page); err != nil {
+			return nil, err
+		}
+		return page, nil
+
 	case service.IndexListRequest:
 		e.indexMu.RLock()
 		names := make([]string, 0, len(e.readerIndexSet()))
@@ -988,12 +1136,285 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 // storage.Reader. LookupAt reads an index through the published snapshot its
 // KV reads use, so an index answer never names a commit those reads cannot
 // see (#1287); an index that can only read live storage cannot be.
+// pageReadHook, when set by a test, runs in a page read of the index name
+// once its definition is checked, before the page is read. The read holds
+// no engine lock then.
+var pageReadHook func(e *MVCCEngine, name string)
+
+// directCreateHook, when set by a test, runs in a create of the index name
+// applied without the index-catalog feature or Rescope once it has cleared
+// and backfilled committed storage directly, before the index is published.
+// The create holds no engine lock then.
+var directCreateHook func(e *MVCCEngine, name string)
+
 type readerBoundIndex interface {
 	GetFrom(r storage.Reader, fieldValue []byte) ([][]byte, error)
 	ScanFrom(r storage.Reader, start, end []byte) (map[string][][]byte, error)
 }
 
 var _ readerBoundIndex = (*index.StoragePebbleIndex)(nil)
+
+// readerPagingIndex is an index that reads one bounded page through a
+// caller's storage.Reader (SPEC row index-paging). It is a capability apart
+// from readerBoundIndex, so an index that answers queries and scans need not
+// page; a page of one that cannot is refused with *index.PageUnsupportedError,
+// never scanned whole.
+type readerPagingIndex interface {
+	PageFrom(r storage.Reader, start, end, after []byte, limit int, skip func(key []byte) bool) (*index.Page, error)
+}
+
+var _ readerPagingIndex = (*index.StoragePebbleIndex)(nil)
+
+// pagingIndex returns the named index as a readerPagingIndex, refusing an
+// index that has no page with *index.PageUnsupportedError, or one that
+// shares a key range with another index (pageOverlapError), with the reader
+// its page reads through and the release the caller runs once it has read.
+//
+// A page reads the entries of the definition it checked, one commit's: the
+// definition and the storage are taken together under e.pageMu, which a
+// batch that creates or drops an index holds from its commit until its
+// index set is published (commitBatch). Over live storage -- a standalone node's
+// Lookup, which reads beside Update -- the reader is a snapshot taken under
+// the lock, so a drop or a rebuild committed while the page reads changes
+// nothing it reads (#2625, Codex P1 mvcc_engine.go:935); release closes it.
+// A reader that is a snapshot already is read as given: its caller pairs it
+// with the index set (MVCCStateMachine builds a batch that changes the set
+// under the lock its Lookup holds). No lock is held while the page reads.
+func (e *MVCCEngine) pagingIndex(name string, r storage.Reader) (pageTarget, storage.Reader, func(), error) {
+	e.pageMu.RLock()
+	defer e.pageMu.RUnlock()
+	e.indexMu.RLock()
+	defer e.indexMu.RUnlock()
+	if e.indexSetUnsettled {
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: "a create or drop of an index failed to commit and the index set has not been rebuilt from storage since"}
+	}
+	indexes := e.readerIndexSet()
+	idx, ok := indexes[name]
+	if !ok {
+		return pageTarget{}, nil, nil, &index.NotFoundError{Name: name}
+	}
+	if err := pageEncodingError(name, idx); err != nil {
+		return pageTarget{}, nil, nil, err
+	}
+	pager, ok := idx.(readerPagingIndex)
+	if !ok {
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name}
+	}
+	configured, ok := idx.(interface{ Config() index.IndexConfig })
+	if !ok {
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: "its entries cannot be checked against the records"}
+	}
+	if err := pageOverlapError(name, namesExcept(indexes, name)); err != nil {
+		return pageTarget{}, nil, nil, err
+	}
+	if cleared, ok := e.clearedByDrop[name]; ok && cleared.idx == idx {
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: cleared.reason()}
+	}
+	field, scope := e.readerIndexDefinition(name)
+	target := pageTarget{pager: pager, cfg: configured.Config(), field: field, scope: scope}
+	live, ok := r.(vlog.Snapshotter)
+	if !ok {
+		return target, r, func() {}, nil
+	}
+	// A store that cannot read a bounded range is refused before a snapshot
+	// of it is taken: a snapshot can copy the store whole, which is the read
+	// a page promises not to make (lookupIndexPage).
+	if !storage.IteratesBounded(r) {
+		return pageTarget{}, nil, nil, &index.PageUnsupportedError{IndexName: name, Reason: "its storage cannot read a bounded range"}
+	}
+	snap, err := live.Snapshot()
+	if err != nil {
+		return pageTarget{}, nil, nil, fmt.Errorf("engine: page of index %q: snapshot storage: %w", name, err)
+	}
+	return target, snap, func() { _ = snap.Close() }, nil
+}
+
+// pageTarget is the index a page reads (pagingIndex), with the definition
+// its entries are checked against (checkPageEntries): its configuration,
+// the field it indexes and its composed key scope, all of the index set the
+// page checked.
+type pageTarget struct {
+	pager readerPagingIndex
+	cfg   index.IndexConfig
+	field string
+	scope []byte
+}
+
+// checkPageEntries refuses a page of name with *index.PageUnsupportedError
+// when an entry it returns is not one the index's definition (target) gives
+// the record it names, read through rd, the reader the page itself read:
+// a plain put that overwrites an indexed JSON object with a value that is
+// not JSON keeps the object's entries (updateIndexesBatch), so the entry
+// names a value the record no longer holds, and a page must not return it
+// as the index's own. The check is the KV engine's (pageEntryHeld), and
+// reads only the records of the entries the page returns (#2625, Codex P1
+// mvcc_engine.go:971).
+func (e *MVCCEngine) checkPageEntries(name string, target pageTarget, rd storage.Reader, page *index.Page) error {
+	for _, entry := range page.Entries {
+		var record []byte
+		kv, err := e.store.GetFrom(rd, entry.Key)
+		var absent *mvcc.KeyNotFoundError
+		switch {
+		case errors.As(err, &absent):
+		case err != nil:
+			return fmt.Errorf("engine: page of index %q: read the record of an entry: %w", name, err)
+		default:
+			record = kv.Value
+		}
+		if !pageEntryHeld(target.cfg, target.field, target.scope, entry, record) {
+			return &index.PageUnsupportedError{IndexName: name, Reason: "it holds an entry no stored record gives it, such as one a put that replaced an indexed record with a value that is not JSON left; create the index again to rebuild it"}
+		}
+	}
+	return nil
+}
+
+// clearedIndex is an index instance whose entries were cleared in part
+// (MVCCEngine.clearedByDrop, KVEngine.clearedIndexes), with the name of the
+// index whose drop (dropped) or create (created) cleared them. Both are
+// empty for an index a fresh engine restored from storage without an entry
+// its records give it (markRestoredIndexes): what cleared it happened
+// before the engine opened, and its name is gone.
+type clearedIndex struct {
+	idx     index.Index
+	dropped string
+	created string
+	// why, when set, is the refusal itself: the index lost entries to its
+	// own drop or create (selfClearedDrop, incompleteBackfill) rather than
+	// to another index's.
+	why string
+}
+
+// selfClearedDrop is why the pages of an index are refused whose own drop
+// cleared its entries in committed storage and whose batch then failed to
+// commit, leaving the definition (#2625, Codex P1 mvcc_engine.go:4243).
+const selfClearedDrop = "a drop of this index cleared its entries and then failed to commit; drop and create the index again to rebuild it"
+
+// incompleteBackfill is why the pages of an index are refused whose create
+// could not write an entry its records give it (#2625, Codex P1
+// kv_engine.go:1247).
+const incompleteBackfill = "its create could not write every entry its records give it; drop and create the index again to rebuild it"
+
+// directRemovalFailed is why the pages of an index are refused whose entries
+// an update removed from committed storage directly, as a lease revoke does,
+// and whose batch then failed to commit, keeping the records (#2625, Codex
+// P1 mvcc_engine.go:978).
+const directRemovalFailed = "an update removed entries of this index and then failed to commit, keeping their records; drop and create the index again to rebuild it"
+
+// selfClearedCreate is why the pages of an index are refused whose entries
+// a create of its name without the index catalog cleared in committed
+// storage and whose batch then failed to commit, restoring its definition
+// (#2625, Codex P1 mvcc_engine.go:3950).
+const selfClearedCreate = "a create of this index's name cleared its entries and then failed to commit; drop and create the index again to rebuild it"
+
+// reason is the refusal a page of the cleared index answers with.
+func (c clearedIndex) reason() string {
+	switch {
+	case c.why != "":
+		return c.why
+	case c.dropped != "":
+		return fmt.Sprintf("the drop of index %q, which shares its key range, cleared entries it holds; drop and create the index again to rebuild it", c.dropped)
+	case c.created != "":
+		return fmt.Sprintf("the create of index %q, which shares its key range, cleared entries it holds; drop and create the index again to rebuild it", c.created)
+	}
+	return "it was restored from storage without an entry one of its records gives it, as the create or drop of an index sharing its key range before this engine opened leaves it; drop and create the index again to rebuild it"
+}
+
+// markRestoredIndexes marks each index a fresh engine restored from the
+// catalog without an entry its records give it (indexEntriesComplete) as
+// cleared in part (clearedByDrop), so its pages are refused until a create
+// rebuilds it. A drop clears the whole key range of its index, the entries
+// of every live index sharing it included, and keeps the command form and
+// the writes of the release before (#2625), so the mark it leaves is held in
+// memory only: a restart or a snapshot recovery, which opens a fresh engine
+// over the storage, loses it, and the dropped name is gone from the catalog.
+// What the drop left is read back from the records and the entries instead,
+// which every replica holding the same applied state holds alike, so an
+// index no overlapping create or drop touched pages as before the restart
+// (#2625, Codex P1 mvcc_engine.go:1117). An index whose pages are refused
+// anyway (pageEncodingError) is not read, and one that cannot be read is
+// marked. The caller holds no lock; the engine is not yet shared.
+func (e *MVCCEngine) markRestoredIndexes() {
+	e.indexMu.Lock()
+	defer e.indexMu.Unlock()
+	targets := make(map[string]restoreTarget, len(e.indexes))
+	for name, idx := range e.indexes {
+		if t, ok := restoreTargetOf(name, idx, e.indexFields[name], e.indexScopes[name]); ok {
+			targets[name] = t
+		}
+	}
+	rev := e.store.CommittedRevision()
+	value := func(key []byte) ([]byte, bool, error) {
+		kvs, _, _, err := e.store.RangeFrom(e.stg, rev, key, nil)
+		if err != nil || len(kvs) == 0 {
+			return nil, false, err
+		}
+		return kvs[0].Value, true, nil
+	}
+	records := restoredRecords{
+		value: value,
+		each: func(visit func(key, value []byte) bool) error {
+			// The live keys, one metadata record at a time: a Range of
+			// the store would load every record first.
+			iter := e.stg.NewIterator(&storage.IteratorOptions{LowerBound: mvcc.MetaLowerBound(), UpperBound: mvcc.MetaUpperBound()})
+			defer func() { _ = iter.Close() }()
+			var readErr error
+			err := mvcc.ForEachMetaKeyInRange(iter, []byte{0x00}, nil, func(key []byte) bool {
+				v, found, err := value(key)
+				if err != nil {
+					readErr = err
+					return false
+				}
+				return !found || visit(key, v)
+			})
+			if err != nil {
+				return err
+			}
+			return readErr
+		},
+	}
+	for name := range indexesMissingEntries(targets, e.stg, records) {
+		e.markClearedIndex(name, "")
+	}
+}
+
+// markClearedByDrop records, before the drop of name clears its key range,
+// every live index of the apply view whose entries lie in part in that
+// range (clearedByDrop). The caller holds e.indexMu.
+func (e *MVCCEngine) markClearedByDrop(name string) {
+	for other := range namesExcept(e.indexes, name) {
+		if indexNamesOverlap(name, other) {
+			e.markClearedIndex(other, name)
+		}
+	}
+}
+
+// markClearedIndex records that the drop of dropped cleared entries the
+// live index name holds (clearedByDrop). The caller holds e.indexMu.
+func (e *MVCCEngine) markClearedIndex(name, dropped string) {
+	if e.clearedByDrop == nil {
+		e.clearedByDrop = make(map[string]clearedIndex)
+	}
+	e.clearedByDrop[name] = clearedIndex{idx: e.indexes[name], dropped: dropped}
+}
+
+// markClearedByCreate records, before a create of name clears its key range
+// in committed storage directly (handleIndexCreate without the index-catalog
+// feature or Rescope), every other index of the apply view, and of the set
+// readers see, whose entries lie in part in that range (clearedByDrop): the
+// backfill puts back only the entries of name. The caller holds e.indexMu
+// for writing.
+func (e *MVCCEngine) markClearedByCreate(name string) {
+	if e.clearedByDrop == nil {
+		e.clearedByDrop = make(map[string]clearedIndex)
+	}
+	for _, set := range []map[string]index.Index{e.indexes, e.readerIndexSet()} {
+		for other, idx := range set {
+			if other != name && indexNamesOverlap(name, other) {
+				e.clearedByDrop[other] = clearedIndex{idx: idx, created: name}
+			}
+		}
+	}
+}
 
 // readerIndex returns the named index as a readerBoundIndex.
 func (e *MVCCEngine) readerIndex(name string) (readerBoundIndex, error) {
@@ -2163,7 +2584,7 @@ func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.Decode
 			}
 			step.nested = nested
 		case protocol.OpMVCCDelete:
-			keys, err := txnDeleteKeys(s, batch, cur, op, overlay)
+			keys, err := txnDeleteKeys(s, batch, op, overlay)
 			if err != nil {
 				return nil, err
 			}
@@ -2181,7 +2602,9 @@ func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.Decode
 
 // evaluateTxnCompare decides one compare at revision cur. A range compare
 // holds when every visible key in [key, range_end) satisfies it; an empty
-// range compares as one absent key (every field 0).
+// range compares as one absent key (every field 0). A range compare is
+// decided key by key: a key's value is read only for a value compare, the
+// first key that fails decides it, and no list of the range's keys is held.
 func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protocol.DecodedCompare) (bool, error) {
 	cmp := decodedCompareToService(dc)
 	if len(dc.RangeEnd) == 0 {
@@ -2191,43 +2614,38 @@ func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protoc
 		}
 		return mvcc.Evaluate(&cmp, kvResult), nil
 	}
-	kvs, err := visibleRange(s, batch, cur, dc.Key, dc.RangeEnd)
+	holds, seen := true, false
+	err := eachVisibleKey(s, batch, cur, dc.Key, dc.RangeEnd, cmp.Target == service.CompareValue, func(kvResult *service.KeyValue) bool {
+		seen = true
+		holds = mvcc.Evaluate(&cmp, kvResult)
+		return holds
+	})
 	if err != nil {
 		return false, err
 	}
-	if len(kvs) == 0 {
+	if !seen {
 		return mvcc.Evaluate(&cmp, nil), nil
 	}
-	for _, kvResult := range kvs {
-		if !mvcc.Evaluate(&cmp, kvResult) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return holds, nil
 }
 
-// visibleRange reads [key, end) at rev without the reserved and forged keys
-// no caller may see.
-func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte) ([]*service.KeyValue, error) {
-	kvs, _, _, err := s.RangeInBatchAt(batch, rev, key, end)
-	if err != nil {
-		return nil, err
-	}
-	visible := kvs[:0]
-	for _, e := range kvs {
-		if statemachine.IsReservedKey(e.Key) || vector.IsForgedKey(e.Key) {
-			continue
+// eachVisibleKey visits the keys of [key, end) at rev, without the reserved
+// and forged keys no caller may see, one at a time until visit returns false
+// (mvcc.Store.EachInBatchAt).
+func eachVisibleKey(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
+	return s.EachInBatchAt(batch, rev, key, end, withValue, func(kv *service.KeyValue) bool {
+		if statemachine.IsReservedKey(kv.Key) || vector.IsForgedKey(kv.Key) {
+			return true
 		}
-		visible = append(visible, e)
-	}
-	return visible, nil
+		return visit(kv)
+	})
 }
 
 // txnDeleteKeys resolves a delete to the live keys it removes, in key order:
 // the keys live at cur, as changed by the entry's earlier steps (overlay). An
 // absent key deletes nothing.
-func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.DecodedOp, overlay map[string]bool) ([][]byte, error) {
-	if len(op.RangeEnd) == 0 {
+func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, op protocol.DecodedOp, overlay map[string]bool) ([][]byte, error) {
+	if len(op.RangeEnd) == 0 && !op.Read.OpenEnd {
 		if live, ok := overlay[string(op.Key)]; ok {
 			if live {
 				return [][]byte{op.Key}, nil
@@ -2240,17 +2658,18 @@ func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.De
 		}
 		return [][]byte{op.Key}, nil
 	}
-	kvs, err := visibleRange(s, batch, cur, op.Key, op.RangeEnd)
+	// A delete excluding SQLite leaves every key a database owns.
+	del := newTxnDeletedRange(op)
+	stored, _, err := txnMatchKeys(batch, op, 0, func(key string) bool { return !del.covers(key) })
 	if err != nil {
 		return nil, err
 	}
-	live := make(map[string]bool, len(kvs))
-	for _, kvResult := range kvs {
-		live[string(kvResult.Key)] = true
+	live := make(map[string]bool, len(stored))
+	for _, key := range stored {
+		live[key] = true
 	}
 	for k, isLive := range overlay {
-		kb := []byte(k)
-		if bytes.Compare(kb, op.Key) >= 0 && bytes.Compare(kb, op.RangeEnd) < 0 {
+		if del.covers(k) {
 			live[k] = isLive
 		}
 	}
@@ -2333,6 +2752,12 @@ func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage
 				}
 				*notifs = append(*notifs, opNotifs...)
 				answer.Deleted++
+				for _, n := range opNotifs {
+					if n.PrevKV != nil {
+						// A delete's count is the value bytes it removed.
+						answer.Count += int64(len(n.PrevKV.Value))
+					}
+				}
 				wrote = true
 			}
 		default:
@@ -2395,6 +2820,16 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 			staged.stage(op)
 			continue
 		}
+		if op.Flags&protocol.OpFlagReadOptions != 0 {
+			var err error
+			if total, err = staged.chargeShaped(s, batch, rev, op, total); err != nil {
+				return sm.Result{}, false, err
+			}
+			if total > service.MaxReplyBytes {
+				return txnReadRefusalResult(total), true, nil
+			}
+			continue
+		}
 		total = staged.charge(op, total)
 		if total > service.MaxReplyBytes {
 			return txnReadRefusalResult(total), true, nil
@@ -2435,20 +2870,101 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 // answers, service.TxnReplyKVBytes plus its key and value.
 type txnStagedPuts struct {
 	puts btree.Map[string, int64]
+	// deletedKeys and deletedRanges are the deletes staged so far: a stored
+	// key one covers is gone, unless a later put staged it again (puts).
+	deletedKeys   map[string]struct{}
+	deletedRanges []txnDeletedRange
 	// visited counts the staged entries reads were charged, for the tests.
 	visited int
 }
 
-// stage records a write op of the branch: a put replaces the entry of its
-// key, and a delete of one key removes it. A range delete leaves the puts it
-// covers in place, which only over-charges the reads after it.
-func (p *txnStagedPuts) stage(op protocol.DecodedOp) {
-	switch {
-	case op.Type == protocol.OpMVCCPut:
-		p.puts.Set(string(op.Key), service.TxnReplyKVBytes+int64(len(op.Key))+int64(len(op.Value)))
-	case op.Type == protocol.OpMVCCDelete && len(op.RangeEnd) == 0:
-		p.puts.Delete(string(op.Key))
+// txnDeletedRange is a ranged delete a branch staged: [start, end), or every
+// key from start on when open, less the SQLite keys excludeSQLite leaves.
+// A namespaced store's SQLite keys carry the database namespace
+// (sqliteNamespace) before "sqlite/".
+type txnDeletedRange struct {
+	start, end      string
+	open            bool
+	excludeSQLite   bool
+	sqliteNamespace string
+}
+
+// newTxnDeletedRange returns the range a ranged delete op removes.
+func newTxnDeletedRange(op protocol.DecodedOp) txnDeletedRange {
+	return txnDeletedRange{
+		start:           string(op.Key),
+		end:             string(op.RangeEnd),
+		open:            op.Read.OpenEnd,
+		excludeSQLite:   op.Read.ExcludeSQLite,
+		sqliteNamespace: op.Read.SQLiteNamespace,
 	}
+}
+
+// covers reports whether the delete removes key.
+func (d txnDeletedRange) covers(key string) bool {
+	if key < d.start || (!d.open && key >= d.end) {
+		return false
+	}
+	return !d.excludeSQLite || !sqliteOwnedKey(key, d.sqliteNamespace)
+}
+
+// sqliteOwnedKey reports whether key belongs to a SQLite database, which
+// only its VFS writes: less the namespace prefix of a namespaced store, a
+// key sqlitevfs.DatabaseOfKey owns.
+func sqliteOwnedKey(key, namespace string) bool {
+	if !strings.HasPrefix(key, namespace) {
+		return false
+	}
+	_, owned := sqlitevfs.DatabaseOfKey([]byte(key[len(namespace):]))
+	return owned
+}
+
+// stage records a write op of the branch: a put replaces the entry of its
+// key, and a delete removes the entries it covers and marks the stored keys
+// it covers gone, so a read after it is charged none of them.
+func (p *txnStagedPuts) stage(op protocol.DecodedOp) {
+	switch op.Type {
+	case protocol.OpMVCCPut:
+		p.puts.Set(string(op.Key), service.TxnReplyKVBytes+int64(len(op.Key))+int64(len(op.Value)))
+	case protocol.OpMVCCDelete:
+		if len(op.RangeEnd) == 0 && !op.Read.OpenEnd {
+			p.puts.Delete(string(op.Key))
+			if p.deletedKeys == nil {
+				p.deletedKeys = make(map[string]struct{})
+			}
+			p.deletedKeys[string(op.Key)] = struct{}{}
+			return
+		}
+		d := newTxnDeletedRange(op)
+		var gone []string
+		p.puts.Ascend(d.start, func(key string, _ int64) bool {
+			if !d.open && key >= d.end {
+				return false
+			}
+			if d.covers(key) {
+				gone = append(gone, key)
+			}
+			return true
+		})
+		for _, key := range gone {
+			p.puts.Delete(key)
+		}
+		p.deletedRanges = append(p.deletedRanges, d)
+	}
+}
+
+// deleted reports whether a staged delete removed the stored key; a staged
+// put of it is answered from puts instead.
+func (p *txnStagedPuts) deleted(key string) bool {
+	if _, ok := p.deletedKeys[key]; ok {
+		return true
+	}
+	for _, d := range p.deletedRanges {
+		if d.covers(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // charge adds to total the staged entries a read op answers for -- the key
@@ -2476,6 +2992,188 @@ func (p *txnStagedPuts) charge(read protocol.DecodedOp, total int64) int64 {
 	return total
 }
 
+// chargeShaped adds to total the reply bytes of a read carrying
+// protocol.ReadOptions, charging only the answer the read asked for: none for
+// a count-only read; for the rest, the first Limit keys in byte order of
+// those the read matches (stored and staged alike), each at its key alone
+// for a keys-only read, else at its key and value. A staged put is charged
+// at the entry it stages. It stops as soon as total passes
+// service.MaxReplyBytes.
+func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int64, read protocol.DecodedOp, total int64) (int64, error) {
+	if read.Read.CountOnly {
+		return total, nil
+	}
+	// The stored keys a staged delete removed are not read; the first
+	// Limit of the rest, with the staged puts, hold the first Limit of the
+	// read.
+	stored, _, err := txnMatchKeys(batch, read, read.Read.Limit, p.deleted)
+	if err != nil {
+		return total, err
+	}
+	// cost is each matched key's entry bytes; -1 marks a stored key whose
+	// value is read only if the limit keeps it.
+	cost := make(map[string]int64, len(stored))
+	keys := make([]string, 0, len(stored))
+	for _, key := range stored {
+		cost[key] = -1
+		keys = append(keys, key)
+	}
+	p.ascendRead(read, func(key string, n int64) {
+		if _, ok := cost[key]; !ok {
+			keys = append(keys, key)
+		}
+		cost[key] = n
+	})
+	sort.Strings(keys)
+	if read.Read.Limit > 0 && int64(len(keys)) > read.Read.Limit {
+		keys = keys[:read.Read.Limit]
+	}
+	for _, key := range keys {
+		n := cost[key]
+		switch {
+		case read.Read.KeysOnly:
+			n = service.TxnReplyKVBytes + int64(len(key))
+		case n < 0:
+			kvs, _, _, err := s.RangeInBatchAt(batch, rev, []byte(key), nil)
+			if err != nil {
+				return total, err
+			}
+			n = service.TxnReplyKVBytes + int64(len(key))
+			if len(kvs) == 1 {
+				n += int64(len(kvs[0].Value))
+			}
+		}
+		total += n
+		if total > service.MaxReplyBytes {
+			return total, nil
+		}
+	}
+	return total, nil
+}
+
+// ascendRead visits, in key order, the staged puts a read covers: its key
+// alone for a get, else [Key, RangeEnd), or every key from Key on for an open
+// end (protocol.ReadOptions.OpenEnd, or etcd's single 0x00 range end).
+func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key string, n int64)) {
+	if len(read.RangeEnd) == 0 && !read.Read.OpenEnd {
+		if n, ok := p.puts.Get(string(read.Key)); ok {
+			p.visited++
+			visit(string(read.Key), n)
+		}
+		return
+	}
+	end := string(read.RangeEnd)
+	p.puts.Ascend(string(read.Key), func(key string, n int64) bool {
+		if !read.Read.OpenEnd && key >= end {
+			return false
+		}
+		p.visited++
+		visit(key, n)
+		return true
+	})
+}
+
+// txnMatchKeys enumerates the live keys a transaction read or delete
+// matches in batch from the store's metadata alone, reading no value: count
+// is every match skip does not drop, and keys are, in byte order, none for a
+// negative limit, all of them for 0, else the first limit. The reserved and
+// forged keys no caller may see never match. Only the keys answered are
+// held, so a count or a short page over a large range holds nothing of the
+// rest; the store visits a range by key length and then by bytes, so a
+// limit keeps the smallest keys seen so far.
+func txnMatchKeys(batch storage.Batch, op protocol.DecodedOp, limit int64, skip func(key string) bool) ([]string, int64, error) {
+	end := op.RangeEnd
+	switch {
+	case op.Read.OpenEnd:
+		end = nil
+	case len(end) == 0:
+		end = append(bytes.Clone(op.Key), 0)
+	}
+	iter := batch.NewIterator(&storage.IteratorOptions{LowerBound: mvcc.MetaLowerBound(), UpperBound: mvcc.MetaUpperBound()})
+	defer func() { _ = iter.Close() }()
+	var count int64
+	var page txnKeyHeap
+	err := mvcc.ForEachMetaKeyInRange(iter, op.Key, end, func(k []byte) bool {
+		if statemachine.IsReservedKey(k) || vector.IsForgedKey(k) {
+			return true
+		}
+		key := string(k)
+		if skip != nil && skip(key) {
+			return true
+		}
+		count++
+		switch {
+		case limit < 0:
+		case limit == 0 || int64(len(page)) < limit:
+			heap.Push(&page, key)
+		case key < page[0]:
+			page[0] = key
+			heap.Fix(&page, 0)
+		}
+		return true
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	keys := []string(page)
+	sort.Strings(keys)
+	return keys, count, nil
+}
+
+// txnKeyHeap is a max-heap of keys: the first keys of a limited read, its
+// largest on top to be replaced by a smaller one.
+type txnKeyHeap []string
+
+func (h txnKeyHeap) Len() int           { return len(h) }
+func (h txnKeyHeap) Less(i, j int) bool { return h[i] > h[j] }
+func (h txnKeyHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+
+// Push implements heap.Interface.
+func (h *txnKeyHeap) Push(x any) {
+	if k, ok := x.(string); ok {
+		*h = append(*h, k)
+	}
+}
+
+// Pop implements heap.Interface.
+func (h *txnKeyHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
+}
+
+// txnReadShaped answers a read carrying protocol.ReadOptions. Its count is
+// every visible key it matches; it answers the first Limit of them in byte
+// order, without values for keys-only and none at all for count-only. Only
+// the values of the keys it answers are read.
+func txnReadShaped(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedOp) (protocol.TxnReadResult, error) {
+	limit := op.Read.Limit
+	if op.Read.CountOnly {
+		limit = -1
+	}
+	keys, count, err := txnMatchKeys(batch, op, limit, nil)
+	if err != nil {
+		return protocol.TxnReadResult{}, err
+	}
+	if op.Read.CountOnly {
+		return protocol.TxnReadResult{Count: count}, nil
+	}
+	var opts []service.RangeOption
+	if op.Read.KeysOnly {
+		opts = append(opts, service.WithKeysOnly())
+	}
+	kvs := make([]*service.KeyValue, 0, len(keys))
+	for _, key := range keys {
+		got, _, _, err := s.RangeInBatchAt(batch, rev, []byte(key), nil, opts...)
+		if err != nil {
+			return protocol.TxnReadResult{}, err
+		}
+		kvs = append(kvs, got...)
+	}
+	return protocol.TxnReadResult{Kvs: kvs, Count: count}, nil
+}
+
 // txnReadRefusalResult is the non-fatal refusal of a transaction whose reply
 // crossed service.MaxReplyBytes at read bytes.
 func txnReadRefusalResult(read int64) sm.Result {
@@ -2489,6 +3187,9 @@ func txnReadRefusalResult(read int64) sm.Result {
 // read's start key was refused before the branch ran, and a range spanning
 // them answers as though they were absent.
 func txnRead(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedOp) (protocol.TxnReadResult, error) {
+	if op.Flags&protocol.OpFlagReadOptions != 0 {
+		return txnReadShaped(s, batch, rev, op)
+	}
 	var end []byte
 	if len(op.RangeEnd) > 0 {
 		end = op.RangeEnd
@@ -3135,6 +3836,21 @@ func handleLeaseGrant(_ *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payl
 	return sm.Result{Value: uint64(info.ID)}, nil, nil
 }
 
+// noteDirectIndexRemovals records every index whose scope holds key in
+// directIndexRemovals, before a lease revoke removes the key's entries from
+// committed storage directly. Only the apply goroutine reads or writes it.
+func (e *MVCCEngine) noteDirectIndexRemovals(key []byte) {
+	for name := range e.indexes {
+		if !KeyInScope(e.indexScopes[name], key) {
+			continue
+		}
+		if e.directIndexRemovals == nil {
+			e.directIndexRemovals = make(map[string]struct{})
+		}
+		e.directIndexRemovals[name] = struct{}{}
+	}
+}
+
 // handleLeaseRevoke expires a lease and deletes the keys still bound to it at
 // a new revision, retracting their secondary-index entries as an ordinary
 // delete does. A key re-put under another lease or with none since it was
@@ -3188,6 +3904,16 @@ func (e *MVCCEngine) handleLeaseRevoke(s *mvcc.Store, lr *lease.Lessor, batch st
 				// expire it, on this replica alone.
 				return sm.Result{}, nil, delErr
 			}
+			// The index entries are removed from committed storage directly,
+			// as every member of the merge base removes them: staging them in
+			// the batch would change what a revoke applied in one Update with
+			// a leased put leaves, a replicated change no cluster feature gates
+			// (#2625, Codex P0 mvcc_engine.go:3551). A batch that then fails
+			// to commit keeps the record without its entries, so the indexes
+			// the removal may reach are noted (directIndexRemovals) and
+			// resyncIndexes refuses their pages (#2625, Codex P1
+			// mvcc_engine.go:978).
+			e.noteDirectIndexRemovals(key)
 			if ierr := RemoveIndexes(e.indexes, e.indexFields, e.indexScopes, key, prevKv); ierr != nil {
 				return sm.Result{}, nil, ierr
 			}
@@ -3360,6 +4086,22 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		return sm.Result{}, nil, err
 	}
 
+	// A value-ordered create writes entries a fresh engine can read only
+	// through the definition the index catalog records, so the key-order flag
+	// takes effect only on a create that also records it (opts.Catalog): the
+	// definition and the rebuilt entries then commit together, in the apply
+	// batch. Without the catalog flag the create builds at the raw encoding,
+	// as one before the key-order flag did (go-qrdb#2601).
+	if opts.KeyOrder && !opts.Catalog {
+		opts.KeyOrder = false
+	}
+	// record is the catalog record of the definition this create applies:
+	// the payload itself, unless the definition applied differs from the
+	// command (an encoding-only rebuild keeps the existing definition, a
+	// rebuild never moves an index off the ordered encoding).
+	record := payload
+	redefined := false
+
 	valueType := IndexCreateValueType(opts)
 	// The key prefix every key this index may hold must carry: the namespace
 	// read back off the name plus the prefix the creator declared. It bounds
@@ -3369,12 +4111,29 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 
 	e.indexMu.Lock()
 	existing, exists := e.indexes[name]
+	// A create carrying KeyOrderRecord applies the revised rules below; a
+	// create without it applies the rules every member applied before the
+	// flag, whatever index it applies over, so a member that predates the
+	// flag reaches the same state. The catalog record carries the flag, so
+	// an engine that restores the index knows the revised form built it.
+	// The flag covers text indexes only: a numeric create carrying it
+	// applies the rules a create without it applies.
+	revised := opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric
 	// The shard's index cap is checked here, against the index set the create
 	// applies over, so it holds across replicas: a check in the service ahead
 	// of the proposal let two nodes each admit the last slot.
 	if index.CreateExceedsCap(exists, len(e.indexes), opts.MaxIndexes) {
 		e.indexMu.Unlock()
 		return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitIndexes, opts.MaxIndexes)}, nil, nil
+	}
+	// A new index whose entries would share a key range with one the shard
+	// holds is refused before anything is written, for a command carrying
+	// protocol.IndexCreateOptions.NameRanges (go-qrdb#2753).
+	if !exists && opts.NameRanges {
+		if other, collides := index.NameRangeCollision(name, e.indexes); collides {
+			e.indexMu.Unlock()
+			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeConflictMessage(name, other))}, nil, nil
+		}
 	}
 	if exists {
 		owner := e.indexOwners[name]
@@ -3396,9 +4155,50 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		if e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope)) {
+		// A command asking for the ordered text encoding over an index stored
+		// at an older one (indexdef.TextEncodingUpgrade) rebuilds the index
+		// from its records, keeping its definition (indexdef.RebuildOptions).
+		// Any other rebuild keeps an ordered index ordered
+		// (indexdef.KeepTextEncoding).
+		sameDefinition := e.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(e.indexScopes[name], scope))
+		// The first revised create over an index a create without the flag
+		// built rebuilds it as an upgrade does, so the index is recorded and
+		// marked; a revised create over a marked index of its definition and
+		// encoding changes nothing.
+		adopt := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
+		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
+		}
+		if sameDefinition {
+			fieldName = e.indexFields[name]
+			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
+			redefined = true
+		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+			// The rebuild keeps the ordered encoding. Under the revised rules
+			// ordered entries are read back only through the definition the
+			// catalog records, so the rebuilt definition is recorded with
+			// them in the batch even when the command does not carry the
+			// catalog flag; a create without the flag applies what every
+			// member applied before it.
+			opts = kept
+			if revised {
+				opts.Catalog = true
+			}
+			redefined = true
+		}
+		// A rebuild of an ordered text index the revised form built keeps
+		// that form whatever the command carries: its definition is
+		// recorded with the flag in the same batch as its entries, and its
+		// record is never removed, so a fresh engine restores it marked. A
+		// command without the catalog flag that predates the revised form
+		// can commit after it, as a delayed rescope does; every member
+		// applying it runs this rule, since the revised form is proposed
+		// only once every member does (featuregate.IndexKeyOrderRecord).
+		if !revised && e.indexKeyOrderRecord[name] && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.Catalog = true
+			opts.KeyOrderRecord = true
+			redefined = true
 		}
 		// A different value type (see IndexCreateValueType) or key scope
 		// rebuilds the index at the requested one: the old terms are cleared
@@ -3421,7 +4221,22 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 				return RescopeConflictResult(name), nil, nil
 			}
 		}
+		if refusal, refused, err := revisedUniqueDuplicates(store, batch, name, fieldName, valueType, opts); err != nil || refused {
+			e.indexMu.Unlock()
+			return refusal, nil, err
+		}
 		e.unpublishIndex(name, existing)
+	} else if refusal, refused, err := revisedUniqueDuplicates(store, batch, name, fieldName, valueType, opts); err != nil || refused {
+		e.indexMu.Unlock()
+		return refusal, nil, err
+	}
+	if redefined {
+		rebuilt, err := indexdef.Record(name, fieldName, opts)
+		if err != nil {
+			e.indexMu.Unlock()
+			return sm.Result{}, nil, err
+		}
+		record = rebuilt
 	}
 
 	idx, scope, idxErr := e.openIndex(name, opts)
@@ -3464,22 +4279,69 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// clears the committed entries and writes the backfill outside it, and a
 	// put earlier in the same batch would leave the two with different
 	// entries. Without either flag, every member does what the old one does.
+	//
+	// A value-ordered text create of the revised form -- a first create, the
+	// rebuild that adopts an index built without the flag, or a rebuild that
+	// keeps the revised form -- backfills through backfillIndexInBatchStrict:
+	// a scan or insert failure is returned, so the batch does not commit and
+	// the Update fails rather than committing an incomplete index with its
+	// catalog record. Every other create backfills as before the flag.
+	//
+	// The backfill other than the strict one logs and skips a scan or entry
+	// it cannot write; complete reports whether it wrote them all, and an
+	// incomplete one leaves the index marked (clearedByDrop) when it is
+	// published, so its pages are refused until a create rebuilds it whole
+	// (#2625, Codex P1 kv_engine.go:1247).
+	complete := true
 	if opts.Rescope || opts.Catalog {
 		if err := idx.ClearBatch(batch); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
-		BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
-	} else {
-		if exists {
-			e.indexMu.Lock()
-			e.withdrawReaderIndex(name)
-			e.indexMu.Unlock()
+		if opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope); err != nil {
+				_ = idx.Close()
+				return sm.Result{}, nil, err
+			}
+		} else {
+			complete = backfillIndexInBatchComplete(batch, scan, idx, fieldName, scope)
 		}
+	} else {
+		// The clear and the backfill below write committed storage directly,
+		// outside the batch whose commit (commitBatch) publishes the index
+		// under e.pageMu, and the clear takes the entries every index
+		// sharing the name's key range holds in it: no page of such an index
+		// may read that range part cleared or part rebuilt and report it
+		// whole. Each is marked cleared (clearedByDrop) before the writes,
+		// under e.pageMu, so no page is between its check and its snapshot
+		// then, and a page refuses it from then on until a create rebuilds
+		// it; the name itself is withdrawn from readers (#2625, Codex P1
+		// mvcc_engine.go:3829).
+		e.pageMu.Lock()
+		e.indexMu.Lock()
+		if exists {
+			e.withdrawReaderIndex(name)
+			// The index the create replaces loses its entries too: a batch
+			// that fails to commit restores its definition (resyncIndexes)
+			// over the cleared range, and the mark moves to the restored
+			// instance, so its pages stay refused until a create rebuilds
+			// it; one that commits replaces it, and the mark goes (#2625,
+			// Codex P1 mvcc_engine.go:3950).
+			if e.clearedByDrop == nil {
+				e.clearedByDrop = make(map[string]clearedIndex)
+			}
+			e.clearedByDrop[name] = clearedIndex{idx: e.indexes[name], created: name, why: selfClearedCreate}
+		}
+		e.markClearedByCreate(name)
+		e.indexMu.Unlock()
+		e.pageMu.Unlock()
 		if err := idx.Clear(); err != nil {
 			return sm.Result{}, nil, err
 		}
-		BackfillIndex(scan, idx, fieldName, scope)
+		complete = backfillIndexComplete(scan, idx, fieldName, scope)
+		if directCreateHook != nil {
+			directCreateHook(e, name)
+		}
 	}
 
 	// The definition is recorded in the index catalog, in the same batch as
@@ -3496,7 +4358,7 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// still clears a record an earlier create under the name left, so a
 	// fresh engine never restores a definition the log has since replaced.
 	if opts.Catalog {
-		if err := batch.Set(index.CatalogKey(name), payload); err != nil {
+		if err := batch.Set(index.CatalogKey(name), record); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
@@ -3509,6 +4371,12 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 
 	e.indexMu.Lock()
 	e.publishIndex(name, fieldName, idx, scope, opts)
+	if !complete {
+		if e.clearedByDrop == nil {
+			e.clearedByDrop = make(map[string]clearedIndex)
+		}
+		e.clearedByDrop[name] = clearedIndex{idx: idx, created: name, why: incompleteBackfill}
+	}
 	e.indexMu.Unlock()
 
 	return sm.Result{Value: 1}, nil, nil
@@ -3533,6 +4401,12 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 		// current encoding; the create path's clear removes any written
 		// earlier, and a restored index was built by such a create.
 		EncodingVersion: index.NumericEncodingVersion,
+		// Text entries are written and read in the encoding the command asks
+		// for, which it asks for only once every replica can
+		// (featuregate.IndexKeyOrder). A restored index takes it from its
+		// catalog record, the create payload, so it is read in the encoding
+		// its entries were written in.
+		TextEncoding: IndexCreateTextEncoding(opts),
 		// The key scope the creator declared, relative to the namespace the
 		// name carries. Recorded on the config so the index's definition is
 		// complete; the apply path reads the composed scope out of
@@ -3564,6 +4438,91 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
 }
 
+// revisedUniqueDuplicates refuses a unique value-ordered text create of the
+// revised form -- the create backfillIndexInBatchStrict builds -- that
+// carries protocol.IndexCreateOptions.KeyOrderUnique when the records in its
+// scope, read through the apply batch the backfill reads, hold a value twice
+// (go-qrdb#2677). The create's index is unique, so a backfill that skipped
+// the second record would commit a unique index that does not index a
+// record in its scope, with its catalog record. The refusal is an
+// application conflict, answered before the existing index leaves the apply
+// view or anything is cleared, so the create writes neither index entries
+// nor a catalog record and the Update commits the other entries. A create
+// without the flag -- every revised create of the release that introduced
+// KeyOrderRecord -- reports false, and its backfill skips the second record
+// of a duplicated value as that release does, so members of both releases
+// reach the same state (go-qrdb#2752). Any other create reports false and
+// applies as before.
+func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
+	strict := (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
+	if !strict || !opts.Unique || !opts.KeyOrderUnique {
+		return sm.Result{}, false, nil
+	}
+	scope := ComposeIndexScope(name, opts.KeyPrefix)
+	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+	start, end := backfillRange(scope)
+	conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
+		kvs, _, _, err := store.RangeInBatch(batch, start, end)
+		return kvs, err
+	})
+	if err != nil {
+		return sm.Result{}, false, err
+	}
+	if !conflict {
+		return sm.Result{}, false, nil
+	}
+	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
+}
+
+// backfillStrictPutHook, when set, runs before each insert of
+// backfillIndexInBatchStrict and fails it with the error it returns. It is
+// nil outside tests, which use it to inject a storage failure.
+var backfillStrictPutHook func(key []byte) error
+
+// backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
+// create of the revised form: a scan failure and an insert failure are
+// returned rather than logged, so the create fails and its batch does not
+// commit. A unique create carrying KeyOrderUnique whose records hold a
+// value twice is refused before it reaches here (revisedUniqueDuplicates);
+// a unique violation the backfill still meets -- every one a create without
+// that flag meets -- is not a storage failure, and is logged and the entry
+// skipped, as BackfillIndexInBatch does.
+func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
+	PutBatch(storage.Batch, []byte, []byte) error
+}, fieldName string, scope []byte) error {
+	kvs, err := scanner()
+	if err != nil {
+		return fmt.Errorf("engine: index backfill scan of field %q: %w", fieldName, err)
+	}
+	for _, kv := range kvs {
+		if len(kv.Value) == 0 || !KeyInScope(scope, kv.Key) {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(kv.Value, &fields) != nil {
+			continue
+		}
+		raw, exists := fields[fieldName]
+		if !exists {
+			continue
+		}
+		if backfillStrictPutHook != nil {
+			if err := backfillStrictPutHook(kv.Key); err != nil {
+				return err
+			}
+		}
+		if err := idx.PutBatch(batch, kv.Key, UnquoteJSON(raw)); err != nil {
+			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
+				slog.Warn("engine: index backfill entry failed; index built without this entry",
+					"field", fieldName, "key", string(kv.Key), "error", err)
+				continue
+			}
+			return fmt.Errorf("engine: index backfill of key %q: %w", kv.Key, err)
+		}
+	}
+	return nil
+}
+
 // publishIndex records idx and its definition in the engine's five index
 // maps. The caller holds e.indexMu.
 func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope []byte, opts protocol.IndexCreateOptions) {
@@ -3573,6 +4532,13 @@ func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope
 	e.indexScopes[name] = scope
 	e.indexOwners[name] = opts.Owner
 	e.indexValueTypes[name] = IndexCreateValueType(opts)
+	// The flag covers text indexes only (handleIndexCreate): a numeric index
+	// is never marked, whether a create or a restore publishes it.
+	if opts.KeyOrderRecord && IndexCreateValueType(opts) != index.IndexValueTypeNumeric {
+		e.indexKeyOrderRecord[name] = true
+	} else {
+		delete(e.indexKeyOrderRecord, name)
+	}
 	e.indexPublishPending = true
 }
 
@@ -3593,6 +4559,7 @@ func (e *MVCCEngine) unpublishIndex(name string, idx index.Index) {
 	delete(e.indexScopes, name)
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
+	delete(e.indexKeyOrderRecord, name)
 	e.indexRetired = append(e.indexRetired, idx)
 	e.indexPublishPending = true
 }
@@ -3607,6 +4574,14 @@ func (e *MVCCEngine) publishReaderIndexes() {
 		return
 	}
 	e.readerIndexes = nil
+	e.readerIndexFields, e.readerIndexScopes = nil, nil
+	// A mark whose instance readers can no longer reach goes: the index was
+	// dropped, or a create replaced it with one rebuilt from the records.
+	for name, cleared := range e.clearedByDrop {
+		if idx, ok := e.indexes[name]; !ok || idx != cleared.idx {
+			delete(e.clearedByDrop, name)
+		}
+	}
 	for _, idx := range e.indexRetired {
 		_ = idx.Close()
 	}
@@ -3622,6 +4597,8 @@ func (e *MVCCEngine) holdReaderIndexes() {
 		return
 	}
 	e.readerIndexes = maps.Clone(e.indexes)
+	e.readerIndexFields = maps.Clone(e.indexFields)
+	e.readerIndexScopes = maps.Clone(e.indexScopes)
 	e.indexPublishPending = true
 }
 
@@ -3647,6 +4624,16 @@ func (e *MVCCEngine) readerIndexSet() map[string]index.Index {
 	return e.indexes
 }
 
+// readerIndexDefinition is the field and the composed key scope of the index
+// name of the set a reader sees (readerIndexSet). The caller holds e.indexMu
+// (read or write).
+func (e *MVCCEngine) readerIndexDefinition(name string) (string, []byte) {
+	if e.indexPublishPending {
+		return e.readerIndexFields[name], e.readerIndexScopes[name]
+	}
+	return e.indexFields[name], e.indexScopes[name]
+}
+
 // handleIndexDrop removes a secondary index and clears all its entries.
 // If the index does not exist the operation is a no-op; Raft state machine
 // handlers must be idempotent so that cleanup proposals (e.g. deferred test
@@ -3669,6 +4656,44 @@ func (e *MVCCEngine) handleIndexDrop(_ *mvcc.Store, _ *lease.Lessor, batch stora
 		e.indexMu.Unlock()
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil, nil
 	}
+	// The clear below removes the whole key range of name, so every live
+	// index sharing it loses the entries it holds there. The drop writes
+	// exactly what a member of the release before writes, so every member of
+	// a group keeps the same keys (#2625): it only marks those indexes, and
+	// their pages are refused until a create rebuilds them. The mark is held
+	// in memory, never written.
+	bIdx, clearable := idx.(batchClearableIndex)
+	inBatch := clearable && dropOpts.Catalog
+	e.markClearedByDrop(name)
+	if !inBatch {
+		// The clear below writes committed storage directly, before the
+		// batch that deletes the catalog record commits. A batch that fails
+		// to commit leaves that record, and the index restored from it
+		// (resyncIndexes) holds the cleared range: it carries this mark, so
+		// its pages are refused until a create rebuilds it, never served
+		// empty and whole (#2625, Codex P1 mvcc_engine.go:4243). A batch that
+		// commits drops the index, and its mark with it
+		// (publishReaderIndexes).
+		if e.clearedByDrop == nil {
+			e.clearedByDrop = make(map[string]clearedIndex)
+		}
+		e.clearedByDrop[name] = clearedIndex{idx: idx, dropped: name, why: selfClearedDrop}
+	}
+	e.indexMu.Unlock()
+
+	// The entries are removed in the batch that deletes the catalog record,
+	// so a batch that fails to commit keeps the definition and every entry.
+	// That is only for a drop proposed under the index-catalog feature
+	// (dropOpts.Catalog): before it, every member clears the committed
+	// entries only, as a member that predates the feature does, so a put
+	// and a drop in one batch leave every member the same keys.
+	if inBatch {
+		if err := bIdx.ClearBatch(batch); err != nil {
+			return sm.Result{}, nil, err
+		}
+	}
+
+	e.indexMu.Lock()
 	// The catalog record goes in the same batch as the drop, so a reopened
 	// engine does not restore an index the store dropped.
 	if err := batch.Delete(index.CatalogKey(name)); err != nil {
@@ -3678,23 +4703,12 @@ func (e *MVCCEngine) handleIndexDrop(_ *mvcc.Store, _ *lease.Lessor, batch stora
 	// Readers keep the index until the batch dropping it commits; it is
 	// closed then (publishReaderIndexes).
 	e.unpublishIndex(name, idx)
+	if !inBatch {
+		e.withdrawReaderIndex(name)
+	}
 	e.indexMu.Unlock()
 
-	// The entries are removed in the batch that deletes the catalog record,
-	// so a batch that fails to commit keeps the definition and every entry.
-	// That is only for a drop proposed under the index-catalog feature
-	// (dropOpts.Catalog): before it, every member clears the committed
-	// entries only, as a member that predates the feature does, so a put
-	// and a drop in one batch leave every member the same keys.
-	if bIdx, ok := idx.(batchClearableIndex); ok && dropOpts.Catalog {
-		if err := bIdx.ClearBatch(batch); err != nil {
-			_ = idx.Close()
-			return sm.Result{}, nil, err
-		}
-	} else {
-		e.indexMu.Lock()
-		e.withdrawReaderIndex(name)
-		e.indexMu.Unlock()
+	if !inBatch {
 		if err := idx.Clear(); err != nil {
 			return sm.Result{}, nil, err
 		}

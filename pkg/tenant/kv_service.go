@@ -44,7 +44,11 @@ var ErrBarrierIsolationUnavailable = errors.New("tenant: barrier isolation requi
 // kvTenantService implements TenantServicer using a kvstore.KVStore backend.
 // It is used when the seal subsystem is not enabled and provides full tenant
 // CRUD with no-op barrier operations (TenantBarrierInit, TenantBarrierUnseal
-// return ErrBarrierNotEnabled).
+// return ErrBarrierNotEnabled). CreateTenant still requires a first admin;
+// the REST and gRPC transports create only through tenant onboarding, which a
+// node with the seal subsystem off lacks (no cluster CA), so on such a node
+// they answer 501 to a create and serve read, delete and update only, an
+// update to barrier isolation excepted (ErrBarrierIsolationUnavailable).
 type kvTenantService struct {
 	store kvstore.KVStore
 
@@ -340,9 +344,10 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 	// TenantService.DeleteTenant, and they hold here for the reason the
 	// teardown seams are shared at all: a node must behave identically whether
 	// or not the seal subsystem is enabled.
+	tomb := mint(&info, time.Now().UTC())
 	if s.databases != nil {
 		names, lErr := s.databases.TenantDatabases(ctx, tenantID)
-		if lErr != nil {
+		if lErr != nil && !undoWithoutHome(s.logger, &info, tomb, lErr) {
 			return &DatabaseListError{TenantID: tenantID, Err: lErr}
 		}
 		if len(names) > 0 {
@@ -352,7 +357,7 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 
 	// 2 and 3. The fence. Neither write destroys anything, so a failure in
 	//          either leaves the tenant intact.
-	ts, err := s.stampDeletion(ctx, tenantID, mint(&info, time.Now().UTC()))
+	ts, err := s.stampDeletion(ctx, tenantID, tomb)
 	if err != nil {
 		return err
 	}
@@ -387,7 +392,7 @@ func (s *kvTenantService) finishTeardown(ctx context.Context, tenantID string) e
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 	// See TenantService.finishTeardown step 5a.
-	if _, err := s.releaseIdentities(ctx, tenantID); err != nil {
+	if err := s.releaseIdentities(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 	// See TenantService.finishTeardown steps 6 and 7.

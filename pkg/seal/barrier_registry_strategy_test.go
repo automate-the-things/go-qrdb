@@ -233,13 +233,18 @@ func TestRegisterBarrierTenant_Refusals(t *testing.T) {
 			t.Fatalf("err = %v, want ErrEmptyTenantID", err)
 		}
 	})
-	t.Run("no per-tenant registry", func(t *testing.T) {
+	// Neither a volume pool nor a per-tenant registry: the pool's refusal
+	// answers first (the 422, not the per-tenant registry's 500), as
+	// UpdateTenant's admission answers it (#2469 round 5 finding 3). A
+	// registry with its pool and no per-tenant registry is covered by
+	// TestAdmitRegistration_NeedsPerTenantRegistry.
+	t.Run("no volume pool nor per-tenant registry", func(t *testing.T) {
 		reg, err := NewBarrierRegistry(poolTestLogger(), newPoolSystemBarrier(t))
 		if err != nil {
 			t.Fatalf("NewBarrierRegistry: %v", err)
 		}
-		if _, err := reg.RegisterBarrierTenant(ctx, "x", true); !errors.Is(err, ErrPerTenantRegistryNotConfigured) {
-			t.Fatalf("err = %v, want ErrPerTenantRegistryNotConfigured", err)
+		if _, err := reg.RegisterBarrierTenant(ctx, "x", true); !errors.Is(err, ErrPoolNotConfigured) {
+			t.Fatalf("err = %v, want ErrPoolNotConfigured", err)
 		}
 	})
 	t.Run("system sealed", func(t *testing.T) {

@@ -765,7 +765,13 @@ func dropSystemEntries(entries map[string][][]byte) map[string][][]byte {
 }
 
 func BackfillIndex(scanner func() ([]*service.KeyValue, error), idx index.Index, fieldName string, scope []byte) {
-	backfillEach(scanner, fieldName, scope, idx.Put)
+	backfillIndexComplete(scanner, idx, fieldName, scope)
+}
+
+// backfillIndexComplete is BackfillIndex reporting whether the backfill
+// wrote every entry the scanned records give the index (backfillEach).
+func backfillIndexComplete(scanner func() ([]*service.KeyValue, error), idx index.Index, fieldName string, scope []byte) bool {
+	return backfillEach(scanner, fieldName, scope, idx.Put)
 }
 
 // BackfillIndexInBatch is BackfillIndex with every entry queued into the
@@ -775,7 +781,16 @@ func BackfillIndex(scanner func() ([]*service.KeyValue, error), idx index.Index,
 func BackfillIndexInBatch(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
 	PutBatch(storage.Batch, []byte, []byte) error
 }, fieldName string, scope []byte) {
-	backfillEach(scanner, fieldName, scope, func(key, val []byte) error {
+	backfillIndexInBatchComplete(batch, scanner, idx, fieldName, scope)
+}
+
+// backfillIndexInBatchComplete is BackfillIndexInBatch reporting whether
+// the backfill queued every entry the scanned records give the index
+// (backfillEach).
+func backfillIndexInBatchComplete(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
+	PutBatch(storage.Batch, []byte, []byte) error
+}, fieldName string, scope []byte) bool {
+	return backfillEach(scanner, fieldName, scope, func(key, val []byte) error {
 		return idx.PutBatch(batch, key, val)
 	})
 }
@@ -784,14 +799,18 @@ func BackfillIndexInBatch(batch storage.Batch, scanner func() ([]*service.KeyVal
 // carries fieldName to put, logging (never returning) scan and entry
 // failures: an index-create apply must not fail, which would stall
 // consensus, but a silently-incomplete backfill is an operability hazard.
-func backfillEach(scanner func() ([]*service.KeyValue, error), fieldName string, scope []byte, put func(key, val []byte) error) {
+// It reports whether the scan and every put succeeded, so the engine can
+// refuse the pages of an index the backfill left incomplete (#2625, Codex
+// P1 kv_engine.go:1247).
+func backfillEach(scanner func() ([]*service.KeyValue, error), fieldName string, scope []byte, put func(key, val []byte) error) bool {
 	kvs, err := scanner()
 	if err != nil {
 		slog.Warn("engine: index backfill scan failed; index created without backfill",
 			"field", fieldName, "error", err)
-		return
+		return false
 	}
 
+	complete := true
 	for _, kv := range kvs {
 		if len(kv.Value) == 0 || !KeyInScope(scope, kv.Key) {
 			continue
@@ -814,8 +833,10 @@ func backfillEach(scanner func() ([]*service.KeyValue, error), fieldName string,
 			// an operability hazard — log it so it is observable.
 			slog.Warn("engine: index backfill entry failed; index built without this entry",
 				"field", fieldName, "key", string(kv.Key), "error", err)
+			complete = false
 		}
 	}
+	return complete
 }
 
 // UniqueScopeCheck reports whether two keys of a scope hold the same normalized value of a field, under the backfill's skip rules.
