@@ -321,9 +321,11 @@ func (m *Manager) relocateStoreRoots(dbDir, fromRoot, toRoot string, forget bool
 // (prepareStoreRoot). A directory at moved whose marker names no token or
 // another one is not the copy -- it replaced it after the copy step
 // verified it -- and is refused (*StoreRootSwappedError) before the record
-// vouches for it. A root with no token has no evidence to carry and keeps
-// the source's identity, as does a copy not in place: either is refused at
-// moved rather than taken on trust. Every root the create made is marked
+// vouches for it. A copy not in place (wrapping os.ErrNotExist), or a root
+// with no token to prove the copy by (*StoreRootUnprovenError), is refused
+// too: a record published for it would be refused at moved by the next
+// open, so the relocation fails before the catalog names the new path
+// (round 8 finding 6 of go-qrdb#923). Every root the create made is marked
 // at the create or its first open (noteStoreRoot, prepareStoreRoot), so a
 // root a move copies carries its marker.
 func copiedRootIdentity(rec *storeRootRecord, moved string) error {
@@ -331,12 +333,15 @@ func copiedRootIdentity(rec *storeRootRecord, moved string) error {
 		return nil
 	}
 	exists, err := lstatDir(moved)
-	if err != nil || !exists || rec.Token == "" {
+	if err != nil {
 		return err
+	}
+	if !exists {
+		return fmt.Errorf("copied store root %q is not in place: %w", moved, os.ErrNotExist)
 	}
 	dir, err := os.OpenRoot(moved)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return fmt.Errorf("copied store root %q is not in place: %w", moved, err)
 	}
 	if err != nil {
 		return fmt.Errorf("check copied store root %q: %w", moved, err)
@@ -352,6 +357,13 @@ func copiedRootIdentity(rec *storeRootRecord, moved string) error {
 	}
 	if !atPath.IsDir() || !os.SameFile(opened, atPath) {
 		return &StoreRootSwappedError{Root: moved, Mode: atPath.Mode(), Replaced: true}
+	}
+	if rec.Token == "" {
+		entries, err := openedEntries(dir)
+		if err != nil {
+			return fmt.Errorf("check copied store root %q: %w", moved, err)
+		}
+		return &StoreRootUnprovenError{Root: moved, Entries: entries}
 	}
 	token, err := openedMarkerToken(moved, dir)
 	if err != nil {

@@ -17,9 +17,21 @@ package database
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
+
+// copyTreeForMove puts a copy of the tree at fromRoot at toRoot, as the
+// mover does before it calls RelocateTenantDataDirs: a relocation is
+// refused when a store root's copy is not in place (round 8 finding 6 of
+// go-qrdb#923).
+func copyTreeForMove(t *testing.T, fromRoot, toRoot string) {
+	t.Helper()
+	if err := os.CopyFS(toRoot, os.DirFS(fromRoot)); err != nil {
+		t.Fatalf("copy %s to %s: %v", fromRoot, toRoot, err)
+	}
+}
 
 // relocateFailCatalog fails ListTenant or Update with its error when set.
 type relocateFailCatalog struct {
@@ -102,6 +114,7 @@ func TestRelocateTenantDataDirs_CatalogErrors(t *testing.T) {
 		t.Fatalf("ListTenant failure: got %v; want %v", err, errList)
 	}
 	mgr.SetCatalog(&relocateFailCatalog{Catalog: cat, updateErr: errUpdate})
+	copyTreeForMove(t, from, to)
 	if err := mgr.RelocateTenantDataDirs(context.Background(), "tenant-a", from, to); !errors.Is(err, errUpdate) {
 		t.Fatalf("Update failure: got %v; want %v", err, errUpdate)
 	}
@@ -135,6 +148,7 @@ func TestRelocateTenantDataDirs_MovesRecordsAndDropsOpenDatabase(t *testing.T) {
 		t.Fatalf("catalog Update elsewhere: %v", err)
 	}
 
+	copyTreeForMove(t, from, to)
 	if err := mgr.RelocateTenantDataDirs(ctx, "tenant-a", from, to); err != nil {
 		t.Fatalf("RelocateTenantDataDirs: %v", err)
 	}
