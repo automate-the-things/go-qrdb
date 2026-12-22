@@ -23,23 +23,18 @@ limitations under the License.
 tooling, not a capability of a running node, so none of the six transports
 (REST, gRPC, Unix, QUIC, MCP, embedded) exposes it.
 
-**The only entry point is the tag push itself.** `make release-alpha`, run by
-hand, creates and pushes the tags (architecture.md); there is no
-workflow-dispatch input and nothing to call to start a release. Pushing the
-tag is what starts `.github/workflows/release.yml`, and that workflow takes
-no inputs of its own — everything it checks comes from the tag
-(`${{ github.ref_name }}`) and the repository content at the commit it
-points to.
+**The entry points are pushes to main and root module tags.**
+`make release-alpha`, run by hand, creates and pushes the module tags
+(architecture.md). Main pushes automatically publish a commit-specific alpha
+pre-release, using VERSION at the pushed commit. The workflow has no
+workflow-dispatch input.
 
-`release.yml` exposes one indirect side effect a caller can observe: once its
-`validate` and `gate` jobs pass, `publish` calls the forge's own releases API
-(`POST {{ github.api_url }}/repos/{owner}/{repo}/releases`) with the matching
-`CHANGELOG.md` section as the release body, then attaches the
-`make release-artifacts` binaries and `SHA256SUMS` to that release
-(`.../releases/{id}/assets`). Those two calls are the workflow's only writes;
-everything before them is read-only re-verification of what `release-alpha`
-already published.
-
-What a consumer sees is the published result: three Go module versions at one
-commit, plus a release object carrying that version's CHANGELOG section and
-its binaries, as described in [architecture.md](architecture.md).
+`release.yml` validates and gates the commit, then pushes the image to
+`ghcr.io/<repository owner>/go-qrdb`. The publish job calls the forge's releases
+API (`POST {{ github.api_url }}/repos/{owner}/{repo}/releases`) and attaches
+all the checked `make release-assets` outputs, including binaries and
+checksums. Main releases use a commit-specific tag and notes from Git history.
+Root module tag releases use the tag version and the matching CHANGELOG.md
+section when present. Consumers can obtain the image, binaries and checksums
+from each alpha pre-release. Module versions continue to be published in
+lockstep as described in [architecture.md](architecture.md).

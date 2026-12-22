@@ -87,6 +87,11 @@ comment on its `require` line, or on the comment line directly above it.
 
 ## Cutting a release
 
+Every push to main automatically publishes an alpha pre-release with binaries,
+checksums and a container image. The release and image tag is
+`main-<commit SHA>-<VERSION>`. The steps below cut the signed Go module tags
+and also publish an alpha release under the module version.
+
 1. **Prepare it as a change.** On a branch from `main`, run `make
    changelog-assemble VERSION=0.22.0-alpha`. It moves every `changelog.d`
    fragment, and any entry still under `[Unreleased]`, into a new
@@ -98,7 +103,7 @@ comment on its `require` line, or on the comment line directly above it.
 2. **Once CI is green on that commit, run `make release-alpha
    VERSION=v0.22.0-alpha`** from a clone whose `HEAD` is exactly that commit.
    It creates the three signed tags and pushes them together in one atomic
-   push. This is the whole release action — nothing else to dispatch.
+   push. No further action is required to publish the module version.
 3. **Watch the Release workflow.** The tag push just started it. It
    re-validates the tag, VERSION and CHANGELOG, re-runs the build/lint/test
    gate against the tagged tree, builds the release artifacts, and publishes
