@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -93,6 +94,35 @@ type ProvisioningCleanupClaim struct {
 	Until time.Time `json:"until"`
 }
 
+// tenantInfoFields is TenantInfo without its methods, so the stored form
+// below can embed it without recursing into a custom codec.
+type tenantInfoFields TenantInfo
+
+// tenantRecordJSON is a tenant record's stored form: TenantInfo's fields,
+// plus the reconcile pass's cleanup claim, which TenantInfo keeps
+// unexported (internal state, not part of the tenant's API).
+type tenantRecordJSON struct {
+	*tenantInfoFields
+	CleanupClaim *ProvisioningCleanupClaim `json:"cleanup_claim,omitempty"`
+}
+
+// marshalTenantRecord encodes info as it is stored, its cleanup claim
+// included.
+func marshalTenantRecord(info *TenantInfo) ([]byte, error) {
+	return json.Marshal(tenantRecordJSON{tenantInfoFields: (*tenantInfoFields)(info), CleanupClaim: info.cleanupClaim})
+}
+
+// unmarshalTenantRecord decodes a stored tenant record into info, its
+// cleanup claim included.
+func unmarshalTenantRecord(data []byte, info *TenantInfo) error {
+	rec := tenantRecordJSON{tenantInfoFields: (*tenantInfoFields)(info)}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return err
+	}
+	info.cleanupClaim = rec.CleanupClaim
+	return nil
+}
+
 // provisioningClaim is one reconcile pass's hold on the provisioning record
 // it read. Each renew commits a no-op swap that requires the record to be
 // that same incarnation (its CreatedAt), still StatusProvisioning, and,
@@ -135,10 +165,10 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 			(!c.held.IsZero() && !info.UpdatedAt.Equal(c.held)) {
 			return nil, errProvisioningImportInFlight
 		}
-		if cl := info.CleanupClaim; cl != nil && cl.Holder != c.token && time.Now().Before(cl.Until) {
+		if cl := info.cleanupClaim; cl != nil && cl.Holder != c.token && time.Now().Before(cl.Until) {
 			return nil, errProvisioningImportInFlight
 		}
-		info.CleanupClaim = &ProvisioningCleanupClaim{Holder: c.token, Until: until}
+		info.cleanupClaim = &ProvisioningCleanupClaim{Holder: c.token, Until: until}
 		return nil, nil
 	})
 	if errors.Is(err, ErrTenantNotFound) {
@@ -171,10 +201,10 @@ func (c *provisioningClaim) release(ctx context.Context) error {
 		return nil
 	}
 	_, err := c.swap(ctx, c.id, func(info *TenantInfo) (func(error), error) {
-		if info.CleanupClaim == nil || info.CleanupClaim.Holder != c.token {
+		if info.cleanupClaim == nil || info.cleanupClaim.Holder != c.token {
 			return nil, errProvisioningImportInFlight
 		}
-		info.CleanupClaim = nil
+		info.cleanupClaim = nil
 		return nil, nil
 	})
 	if err == nil || errors.Is(err, ErrTenantNotFound) || errors.Is(err, errProvisioningImportInFlight) {

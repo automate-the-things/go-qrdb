@@ -16,7 +16,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -105,7 +104,7 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 		}
 		info.UpdatedAt = time.Now().UTC()
 
-		next, err := json.Marshal(info)
+		next, err := marshalTenantRecord(info)
 		if err != nil {
 			serr := &StoreError{Op: "marshal", Err: err}
 			settle(serr)
