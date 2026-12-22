@@ -557,7 +557,6 @@ func TestModuleRESTRule_WildcardBodyNamingAPathFieldIsRefused(t *testing.T) {
 	}
 }
 
-
 // A path variable inside a message whose JSON form is not an object of its
 // fields (here google.protobuf.StringValue, whose JSON is its value) is
 // supplied by a wildcard body that gives that message in any form; the path
