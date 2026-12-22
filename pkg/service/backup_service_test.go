@@ -5372,7 +5372,6 @@ func TestTenantTransferStore_ProvisioningImplicitDatabases(t *testing.T) {
 	}
 }
 
-
 // TestTenantTransferStore_ProvisioningImplicitDatabasesSkipsRaft: a
 // raft-isolated tenant has no implicit database, and the crash cleanup of
 // one never probes the default's empty name, which has no placement.

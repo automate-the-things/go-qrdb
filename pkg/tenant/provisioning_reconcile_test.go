@@ -397,6 +397,43 @@ func TestReconcileProvisioning_SkippedRecordSchedulesAPass(t *testing.T) {
 	assert.Nil(t, armed, "only the earliest pass stays scheduled, and it has run")
 }
 
+// TestReconcileProvisioning_FailedPassReArmsWithBackoff: a pass whose
+// undo fails (a transient listing, view or revoke failure) contributes no
+// record deadline of its own; the retry is re-armed after a bounded,
+// doubling backoff instead, never later than a skipped record's own age,
+// and a pass that succeeds resets it.
+func TestReconcileProvisioning_FailedPassReArmsWithBackoff(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	infos := []TenantInfo{{ID: "stuck", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningImportReconcileAge)}}
+	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
+	errRevoke := errors.New("lease revoke: no leader")
+	undo := func(context.Context, string) error { return errRevoke }
+	seams := &teardownSeams{}
+
+	_, next, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	require.ErrorIs(t, err, errRevoke)
+	require.True(t, next.IsZero(), "the failed record sets no deadline of its own")
+
+	var retry provisioningRetry
+	assert.Equal(t, now.Add(provisioningRetryBase), retry.backoff(next, now, err), "the first failure retries after the base delay")
+	assert.Equal(t, now.Add(2*provisioningRetryBase), retry.backoff(next, now, err), "the delay doubles")
+	for i := 0; i < 10; i++ {
+		retry.backoff(next, now, err)
+	}
+	assert.Equal(t, now.Add(provisioningRetryMax), retry.backoff(next, now, err), "the delay is bounded")
+	sooner := now.Add(time.Second)
+	assert.Equal(t, sooner, retry.backoff(sooner, now, err), "a skipped record coming of age sooner keeps its deadline")
+	assert.Equal(t, time.Time{}, retry.backoff(time.Time{}, now, nil), "a pass that succeeds schedules nothing")
+	assert.Equal(t, now.Add(provisioningRetryBase), retry.backoff(time.Time{}, now, err), "and resets the backoff")
+
+	// A failed listing re-arms the scheduled pass as well.
+	_, next, err = reconcileProvisioning(ctx, testLogger(), func(context.Context) ([]TenantInfo, error) { return nil, errRevoke }, undo, now)
+	require.Error(t, err)
+	var fresh provisioningRetry
+	assert.False(t, fresh.backoff(next, now, err).IsZero())
+}
+
 // hookedDropper records each drop and runs hook before the first one. A
 // drop whose context has ended (its pass's claim lapsed) is refused, as a
 // store's drop is, and not recorded.
