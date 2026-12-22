@@ -180,7 +180,7 @@ type StorageBarrier struct {
 	// and not yet sealed the barrier, or nil. A Seal called while one runs
 	// joins it -- waits for it and returns its error -- rather than running
 	// the observers again after the first has wiped the key, so overlapping
-	// callers make one transition; OnSealingUnlessBegun refuses an observer
+	// callers make one transition; onSealingUnlessBegun refuses an observer
 	// while it is set, since that seal would no longer call it.
 	sealing *sealTransition
 
@@ -1869,15 +1869,15 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error) {
 	b.sealingMu.Unlock()
 }
 
-// OnSealingUnlessBegun registers fn as OnSealing does and reports true,
+// onSealingUnlessBegun registers fn as OnSealing does and reports true,
 // unless a seal of b has already taken its observers and not yet sealed
 // the barrier: that seal would not call fn, so fn is not registered and
 // it reports false. A caller that opens something over b once fn is
 // registered thus either has fn called by every seal that has not yet
-// sealed b, or learns the seal has begun and opens nothing. It is a
-// function, not a StorageBarrier method, so it stays off the SDK's aliased
-// StorageBarrier surface.
-func OnSealingUnlessBegun(b *StorageBarrier, fn func(context.Context) error) bool {
+// sealed b, or learns the seal has begun and opens nothing. It is not
+// exported: the module reaches it through internal/homecoord only (the
+// hook set in this package's init), so it is no part of the public API.
+func onSealingUnlessBegun(b *StorageBarrier, fn func(context.Context) error) bool {
 	b.sealingMu.Lock()
 	defer b.sealingMu.Unlock()
 	if b.sealing != nil {

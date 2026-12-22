@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/internal/sealhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
@@ -26,7 +27,7 @@ type TenantBarrier struct {
 	// incarnation names the registration of the tenant this barrier
 	// serves: a migration's replacement barrier (ReplaceTenantBarrier)
 	// carries its predecessor's, a tenant registered again under the same
-	// ID after it was removed gets a new one. See SameIncarnation.
+	// ID after it was removed gets a new one. See sameIncarnation.
 	incarnation *tenantIncarnation
 }
 
@@ -34,15 +35,29 @@ type TenantBarrier struct {
 // not zero-sized, so every allocation is a distinct pointer.
 type tenantIncarnation struct{ _ byte }
 
-// SameIncarnation reports whether t and other serve one incarnation of one
+// sameIncarnation reports whether t and other serve one incarnation of one
 // tenant: they are the same barrier, or one replaced the other through
-// BarrierRegistry.ReplaceTenantBarrier (an encryption migration). A tenant
-// removed and registered again under the same ID is a new incarnation, so a
-// handle bound to the first never reaches the second. It is a function, not
-// a TenantBarrier method, so it stays off the SDK's aliased TenantBarrier
-// surface.
-func SameIncarnation(t, other *TenantBarrier) bool {
+// BarrierRegistry.ReplaceTenantBarrier (an encryption migration) or a
+// volume-pool move's reattach. A tenant removed and registered again under
+// the same ID is a new incarnation, so a handle bound to the first never
+// reaches the second. It is not exported: the module reaches it through
+// internal/homecoord only, so it is no part of the public API.
+func sameIncarnation(t, other *TenantBarrier) bool {
 	return t != nil && other != nil && t.tenantID == other.tenantID && t.incarnation == other.incarnation
+}
+
+// init lends onSealingUnlessBegun and sameIncarnation to the module's
+// internal/homecoord through internal/sealhook.
+func init() {
+	sealhook.OnSealingUnlessBegun = func(b any, fn func(context.Context) error) bool {
+		sb, _ := b.(*StorageBarrier)
+		return sb != nil && onSealingUnlessBegun(sb, fn)
+	}
+	sealhook.SameIncarnation = func(t, other any) bool {
+		a, _ := t.(*TenantBarrier)
+		o, _ := other.(*TenantBarrier)
+		return sameIncarnation(a, o)
+	}
 }
 
 // NewTenantBarrier creates a new tenant-specific barrier with namespace isolation.

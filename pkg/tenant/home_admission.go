@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -98,7 +99,7 @@ type admittedHomeStore struct {
 	tenantID string
 	// incarnation is the barrier the store was handed out over: every
 	// operation requires the tenant's current barrier to serve the same
-	// incarnation (seal.SameIncarnation), so a store kept
+	// incarnation (homecoord.SameIncarnation), so a store kept
 	// past the tenant's removal never reaches a tenant later registered
 	// under its ID. Nil binds none.
 	incarnation *seal.TenantBarrier
@@ -300,8 +301,8 @@ func (s *admittedHomeStore) RegisterEntityIndexes(entityType string, indexes []k
 		if err != nil {
 			return err
 		}
-		if s.incarnation != nil && !seal.SameIncarnation(s.incarnation, tb) {
-			return ErrHomeStoreStale
+		if s.incarnation != nil && !homecoord.SameIncarnation(s.incarnation, tb) {
+			return homecoord.ErrHomeStoreStale
 		}
 		// The capability is answered here, at the call, as the home's own
 		// registration answers it; only the write is deferred.

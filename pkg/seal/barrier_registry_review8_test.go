@@ -68,7 +68,7 @@ func TestRegisterVolumeTenant_ConcurrentRegistrationRefused(t *testing.T) {
 
 // Only the move's own reattach inherits the moved tenant's incarnation:
 // another registration while the move holds the tenant is refused, so no
-// unrelated barrier passes SameIncarnation against pre-move handles
+// unrelated barrier passes sameIncarnation against pre-move handles
 // (#2615 review 8, finding 9).
 func TestRegisterTenant_RefusedDuringMoveHold(t *testing.T) {
 	reg, _, _ := newPooledRegistryUnsealed(t)
@@ -86,7 +86,7 @@ func TestRegisterTenant_RefusedDuringMoveHold(t *testing.T) {
 	}
 	var held *TenantMoveHeldError
 	if tb, err := reg.RegisterTenantDefault("vol-move"); !errors.As(err, &held) {
-		if tb != nil && SameIncarnation(before, tb) {
+		if tb != nil && sameIncarnation(before, tb) {
 			t.Fatal("an unrelated registration during the move inherited the moved tenant's incarnation")
 		}
 		t.Fatalf("RegisterTenantDefault during a move hold = %v, want *TenantMoveHeldError", err)
@@ -98,7 +98,7 @@ func TestRegisterTenant_RefusedDuringMoveHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if !SameIncarnation(before, after) {
+	if !sameIncarnation(before, after) {
 		t.Fatal("the move's own reattach did not keep the tenant's incarnation")
 	}
 }

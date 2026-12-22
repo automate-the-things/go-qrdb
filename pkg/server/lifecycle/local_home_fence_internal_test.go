@@ -20,8 +20,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // fenceRecordingStorage records the writes that reach the store under a
@@ -99,7 +99,7 @@ func TestFencedStorage_WritesPassUntilFenced(t *testing.T) {
 			s.fence()
 			rec.ops = nil
 			err := w.op(s)
-			if !errors.Is(err, ErrLocalHomeClosing) || !errors.Is(err, tenant.ErrHomeUnavailable) {
+			if !errors.Is(err, ErrLocalHomeClosing) || !errors.Is(err, homecoord.ErrHomeUnavailable) {
 				t.Fatalf("%s after the fence = %v, want ErrLocalHomeClosing", w.name, err)
 			}
 			var homeErr *LocalTenantHomeError

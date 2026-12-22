@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -256,9 +257,9 @@ func TestStoreResolver_ReusedIDResolvesItsNewBarrier(t *testing.T) {
 	// The store resolved before the undo is bound to the incarnation the
 	// undo removed: it neither reads nor writes the new tenant's home.
 	_, err = first.Get(ctx, key)
-	require.ErrorIs(t, err, ErrHomeStoreStale, "the first incarnation's store read the new tenant's home")
-	require.ErrorIs(t, first.Put(ctx, key, []byte("old handle")), ErrHomeStoreStale)
-	require.ErrorIs(t, first.Delete(ctx, key), ErrHomeStoreStale)
+	require.ErrorIs(t, err, homecoord.ErrHomeStoreStale, "the first incarnation's store read the new tenant's home")
+	require.ErrorIs(t, first.Put(ctx, key, []byte("old handle")), homecoord.ErrHomeStoreStale)
+	require.ErrorIs(t, first.Delete(ctx, key), homecoord.ErrHomeStoreStale)
 	got, err = home.Get(ctx, key)
 	require.NoError(t, err)
 	assert.Equal(t, "next tenant", string(got), "the first incarnation's store wrote the new tenant's home")

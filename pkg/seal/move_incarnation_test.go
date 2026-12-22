@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 )
@@ -55,7 +56,7 @@ func TestVolumeMoveKeepsTheIncarnation(t *testing.T) {
 	if !ok || after == before {
 		t.Fatalf("reattached barrier = %v (registered %v); want a new barrier", after, ok)
 	}
-	if !seal.SameIncarnation(before, after) || !seal.SameIncarnation(after, before) {
+	if !homecoord.SameIncarnation(before, after) || !homecoord.SameIncarnation(after, before) {
 		t.Fatal("a volume-pool move made the tenant a new incarnation: retained handles are invalidated")
 	}
 
@@ -77,7 +78,7 @@ func TestVolumeMoveKeepsTheIncarnation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterVolumeTenant after destroy: %v", err)
 	}
-	if seal.SameIncarnation(again, before) {
+	if homecoord.SameIncarnation(again, before) {
 		t.Fatal("a tenant destroyed during a move and created again shares the destroyed incarnation")
 	}
 }

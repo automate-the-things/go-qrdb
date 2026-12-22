@@ -684,7 +684,7 @@ func (r *BarrierRegistry) ReplaceTenantBarrier(tenantID string, tb *TenantBarrie
 		return ErrTenantNotFound
 	}
 	// The replacement serves the same incarnation of the tenant: handles
-	// bound to it (SameIncarnation) follow it to tb.
+	// bound to it (sameIncarnation) follow it to tb.
 	if prev, isTB := old.(*TenantBarrier); isTB {
 		tb.incarnation = prev.incarnation
 	}
@@ -877,7 +877,7 @@ func (r *BarrierRegistry) registerTenant(
 	}
 
 	// A move's reattach serves the same incarnation of the tenant. Set
-	// before the barrier is published: SameIncarnation reads the field
+	// before the barrier is published: sameIncarnation reads the field
 	// without a lock.
 	if inherited != nil {
 		tb.incarnation = inherited
