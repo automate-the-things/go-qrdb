@@ -171,7 +171,6 @@ func TestPebbleStateMachine_FailedReplacePutsReplacedEntriesBack(t *testing.T) {
 	}
 }
 
-
 // TestPebbleStateMachine_ReplaceAfterStagedDeleteIsGroupingIndependent
 // applies a put that drops a record's indexed field but keeps a second
 // field of the same value, then a rescope of the index onto that second
