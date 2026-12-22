@@ -30,8 +30,8 @@ func dropCrashingAt(t *testing.T, m *Manager, name string, step dropStepName) {
 	t.Fatalf("Drop of %s did not reach %s", name, step)
 }
 
-// A default embedded Pebble store has a Made root record and no marker
-// token. A drop that stops after clearDBDir has removed that root, and
+// A default embedded Pebble store has a Made root record, marked at the
+// create (round 7 finding 4). A drop that stops after clearDBDir has removed that root, and
 // before the catalog record goes, is completed by the retry after a
 // restart: the open does not make the lost root again, and the retried
 // drop finishes (round 6 finding 4, D2 of docs/plans/923.md).
@@ -51,8 +51,8 @@ func TestDrop_CrashAfterDBDirClearedWithADefaultRootCompletesAfterRestart(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec, ok := records[filepath.Clean(root)]; !ok || !rec.Made || rec.Token != "" {
-		t.Fatalf("setup: root record of the default store = %+v (found %v), want Made with no token", rec, ok)
+	if rec, ok := records[filepath.Clean(root)]; !ok || !rec.Made || rec.Token == "" {
+		t.Fatalf("setup: root record of the default store = %+v (found %v), want Made and marked", rec, ok)
 	}
 	dropCrashingAt(t, m, dropCrashName, dropStepDBDirCleared)
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {

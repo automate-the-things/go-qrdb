@@ -843,10 +843,21 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := m.ownedRecordRootConflict(ctx, keyFor(cfg.TenantID, cfg.Name), cfg.Name, backend); err != nil {
 		return nil, undo.run(ctx, err)
 	}
-	// The root the store opened is recorded by identity, so a drop removes
-	// it only while it is still this directory (invariant D4).
+	// The root the store opened is recorded by identity and marked, so a
+	// drop removes it only while it is still this directory and a move's
+	// copy carries the evidence with it (invariant D4): the root a backend
+	// owns (DataRootOwner) and the data directory the create made, a
+	// default store's included (noteStoreRoot marks only a root the
+	// create's own Mkdir made).
+	roots := []string{dataDir}
 	if owner, ok := backend.(DataRootOwner); ok {
-		if err := m.noteStoreRoot(dbDir, owner.DataRoot()); err != nil {
+		roots = []string{owner.DataRoot(), dataDir}
+	}
+	for i, root := range roots {
+		if i > 0 && filepath.Clean(root) == filepath.Clean(roots[0]) {
+			continue
+		}
+		if err := m.noteStoreRoot(dbDir, root); err != nil {
 			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 		}
 	}
