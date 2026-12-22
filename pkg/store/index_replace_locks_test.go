@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
@@ -258,5 +261,80 @@ func TestPebbleStateMachine_SnapshotRecoveryHoldsAbandonedRangesUntilRestored(t 
 		if err != nil || len(all) != replaceLockMembers {
 			t.Errorf("%s after the recovery = %q, %v; want the %d members of the snapshot", name, all, err, replaceLockMembers)
 		}
+	}
+}
+
+// TestPebbleStateMachine_ReplaceWaitsForAdmittedOverlappingCall checks a
+// replacement of "a" waits, before it empties its range, for a direct call
+// to "a:b" admitted before it began: the replacement holds "a" and goes no
+// further while the call is open, and the call reads every entry of "a:b".
+func TestPebbleStateMachine_ReplaceWaitsForAdmittedOverlappingCall(t *testing.T) {
+	s, _ := replaceLockSetup(t)
+	child := s.indexes["a:b"]
+	admitted, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	indexAdmittedHook = func() {
+		once.Do(func() {
+			close(admitted)
+			<-release
+		})
+	}
+	defer func() { indexAdmittedHook = nil }()
+	var backfilled atomic.Bool
+	backfillEntryHook = func() { backfilled.Store(true) }
+	defer func() { backfillEntryHook = nil }()
+
+	type getAll struct {
+		all [][]byte
+		err error
+	}
+	childDone := make(chan getAll, 1)
+	go func() {
+		all, err := child.GetAll()
+		childDone <- getAll{all, err}
+	}()
+	<-admitted
+
+	replaced := make(chan error, 1)
+	go func() {
+		_, err := applyAll(t, s, 20, createCmd("a", "badge", protocol.IndexCreateOptions{Numeric: true}))
+		replaced <- err
+	}()
+	held := func() bool {
+		s.replacing.mu.Lock()
+		defer s.replacing.mu.Unlock()
+		_, ok := s.replacing.held["a"]
+		return ok
+	}
+	for deadline := time.Now().Add(10 * time.Second); !held(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatal("the replacement never held a")
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if backfilled.Load() {
+		t.Error("the replacement emptied and rebuilt the range of a while a call to a:b was admitted")
+	}
+	var replaceErr error
+	ended := false
+	select {
+	case replaceErr = <-replaced:
+		ended = true
+		t.Errorf("the replacement of a ended (%v) while a call to a:b was admitted", replaceErr)
+	default:
+	}
+	close(release)
+	if got := <-childDone; got.err != nil || len(got.all) != replaceLockMembers {
+		t.Errorf("a:b GetAll admitted before the replacement = %q, %v; want all %d members", got.all, got.err, replaceLockMembers)
+	}
+	if !ended {
+		replaceErr = <-replaced
+	}
+	if err := replaceErr; err != nil {
+		t.Fatalf("replacement of a = %v; want it applied", err)
+	}
+	if !backfilled.Load() {
+		t.Error("the replacement of a never rebuilt its range")
 	}
 }
