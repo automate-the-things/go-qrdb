@@ -1891,7 +1891,6 @@ func (m *Manager) destroyObjstore(ctx context.Context, db *Database) error {
 	return m.objstore.Destroy(ctx, objstoreStoreFor(cfg, db.DataDir()))
 }
 
-
 // requireOwnStoreRoots refuses (*StoreRootSwappedError) the drop of a
 // database whose store roots -- its data directory and the root a store of
 // its own opened at -- are no longer the ones its create made

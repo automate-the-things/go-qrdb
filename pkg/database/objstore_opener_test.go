@@ -336,7 +336,6 @@ func TestManager_Open_Objstore_NoOpenerRefused(t *testing.T) {
 	require.ErrorAs(t, err, &required)
 }
 
-
 // TestManager_Drop_Objstore_RefusesAReplacedRootBeforeDestroy pins the round
 // 5 P0 of go-qrdb#923: a fenced object-storage database whose data
 // directory was replaced reopens droppable -- opened, or registered

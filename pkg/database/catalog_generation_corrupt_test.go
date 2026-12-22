@@ -49,7 +49,6 @@ func TestNextGeneration_CorruptCounterRefusesTheCreate(t *testing.T) {
 	}
 }
 
-
 // TestNextGeneration_EmptyCounterIsRefused pins the round 5 P1 of
 // go-qrdb#923: a counter stored empty is not an absent one. It is refused
 // at once, not retried until the context ends, and kept as it was.

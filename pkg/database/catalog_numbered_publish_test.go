@@ -130,7 +130,7 @@ func TestKVCatalog_GuardedBatchRefusesACorruptCounter(t *testing.T) {
 		value []byte
 		store func() guardedAtomicStore
 	}{
-		"wrong size": {value: []byte{1, 2, 3}, store: func() guardedAtomicStore { return kvstoretest.NewGuardedMemoryStore() }},
+		"wrong size":   {value: []byte{1, 2, 3}, store: func() guardedAtomicStore { return kvstoretest.NewGuardedMemoryStore() }},
 		"stored empty": {value: []byte{}, store: func() guardedAtomicStore { return kvstoretest.NewGuardedMemoryStore() }},
 		"stored empty, read as absent": {value: []byte{}, store: func() guardedAtomicStore {
 			return emptyAsAbsentStore{kvstoretest.NewGuardedMemoryStore()}
