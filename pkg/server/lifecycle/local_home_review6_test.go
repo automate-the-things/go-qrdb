@@ -71,9 +71,16 @@ func TestLocalHome_TimedOutMemoryWriteFailsAfterTheRecordsAreTaken(t *testing.T)
 	mem.mu.Unlock()
 	deadline := make(chan time.Time)
 	close(deadline)
-	sealed, err := h.close(deadline)
-	if !errors.Is(err, ErrLocalHomeDrainTimeout) {
+	// Through closeDetached, as a seal closes the home: it ends the close
+	// once the lease above is released, so the homes' Close joins it.
+	if err := mem.closeDetached(h, deadline); !errors.Is(err, ErrLocalHomeDrainTimeout) {
 		t.Fatalf("close past its deadline = %v; want ErrLocalHomeDrainTimeout", err)
+	}
+	mem.mu.Lock()
+	sealed := mem.mem["acme"]
+	mem.mu.Unlock()
+	if sealed == nil {
+		t.Fatal("the timed-out close kept no records")
 	}
 	after := []byte("qrdb-written-after-the-seal")
 	if err := store.Put(ctx, "user/2", after); !errors.Is(err, ErrLocalHomeClosing) || !errors.Is(err, tenant.ErrHomeUnavailable) {
