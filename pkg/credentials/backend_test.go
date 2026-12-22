@@ -43,6 +43,16 @@ func (b describedBackend) Open(_ string, local credentials.Store) (credentials.S
 // the local store through, but which declares a provider-plaintext class:
 // it reads and writes the records a local service wrote, so a test can
 // show which versions carry which class.
+// typedNilBackend is a Backend whose nil pointer a factory can return: the
+// interface is then not nil, but calling it panics.
+type typedNilBackend struct{ d credentials.BackendDescriptor }
+
+func (b *typedNilBackend) Descriptor() credentials.BackendDescriptor { return b.d }
+
+func (b *typedNilBackend) Open(_ string, local credentials.Store) (credentials.Store, error) {
+	return local, nil
+}
+
 const sharedStoreName = "test-shared-plaintext"
 
 var errFactory = errors.New("factory refused")
@@ -57,6 +67,10 @@ func init() {
 		},
 		"test-factory-error": func(map[string]string) (credentials.Backend, error) { return nil, errFactory },
 		"test-nil-backend":   func(map[string]string) (credentials.Backend, error) { return nil, nil },
+		"test-typed-nil-backend": func(map[string]string) (credentials.Backend, error) {
+			var b *typedNilBackend
+			return b, nil
+		},
 		"test-open-error": func(map[string]string) (credentials.Backend, error) {
 			return describedBackend{
 				d:    credentials.BackendDescriptor{Name: "test-open-error", Custody: credentials.CustodyPlatform},
@@ -108,6 +122,7 @@ func TestNewCredentialService_RefusesInvalidBackend(t *testing.T) {
 		{backend: "test-bad-name", strategy: credentials.StrategyBarrier},
 		{backend: "test-factory-error", strategy: credentials.StrategyBarrier, cause: errFactory},
 		{backend: "test-nil-backend", strategy: credentials.StrategyBarrier},
+		{backend: "test-typed-nil-backend", strategy: credentials.StrategyBarrier},
 		{backend: fakeRemoteName, strategy: credentials.StrategyManual},
 	} {
 		t.Run(tc.backend+"/"+tc.strategy, func(t *testing.T) {

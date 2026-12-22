@@ -324,6 +324,146 @@ func TestMoveCredential_WithdrawFailureReportsBothErrors(t *testing.T) {
 	}
 }
 
+
+func TestMoveCredential_RefusesATargetOfAnotherTenant(t *testing.T) {
+	ctx := context.Background()
+	al := &fakeAuditLogger{}
+	local := newMoveService(t, memStore(t), nil, al)
+	remoteStore := memStore(t)
+	remote := newMoveService(t, remoteStore, &remoteDescriptor, al)
+	remote.tenant = "tenant-other"
+	const name = "c"
+	seedMoved(t, local, name)
+
+	err := local.MoveCredential(ctx, name, remote)
+	require.ErrorIs(t, err, ErrInvalidBackend)
+	assert.Contains(t, err.Error(), "another tenant")
+	assert.Empty(t, storeKeys(t, remoteStore), "a cross-tenant move writes nothing to the target")
+	_, got := readValue(t, local, name, 0)
+	assert.Equal(t, "v2", got, "the source keeps the credential")
+	assert.Zero(t, countAction(al, "move"))
+}
+
+// TestMoveCredential_AppliedDeleteThenRecreatedSourceKeepsTarget: the source
+// delete applies but reports an error, and a credential is stored under the
+// name before the move settles. The tombstone carries this move's ID, so the
+// delete was its own: the target copy, the only copy of what was moved, is
+// kept, and the new source credential is left alone.
+func TestMoveCredential_AppliedDeleteThenRecreatedSourceKeepsTarget(t *testing.T) {
+	ctx := context.Background()
+	al := &fakeAuditLogger{}
+	src := &pathHookStore{Store: memStore(t)}
+	local := newMoveService(t, src, nil, al)
+	remoteStore := memStore(t)
+	remote := newMoveService(t, remoteStore, &remoteDescriptor, al)
+	const name = "c"
+	seedMoved(t, local, name)
+
+	errLost := errors.New("delete acknowledgement lost")
+	fired := false
+	src.onBatch = func(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+		applied, err := src.Store.PutAllIfAllUnchanged(ctx, guards, writes)
+		if !fired && hasDelete(writes) && applied && err == nil {
+			fired = true
+			require.NoError(t, src.Store.Put(ctx, credentialPrefix+name, []byte("recreated")))
+			return true, errLost
+		}
+		return applied, err
+	}
+	require.NoError(t, local.MoveCredential(ctx, name, remote))
+	_, got := readValue(t, remote, name, 0)
+	assert.Equal(t, "v2", got, "the target copy is kept")
+	_, got = readValue(t, remote, name, 1)
+	assert.Equal(t, "v1", got, "the moved history is kept")
+	_, got = readValue(t, local, name, 0)
+	assert.Equal(t, "recreated", got, "the credential stored since is left alone")
+	assert.Equal(t, 1, countAction(al, "move"))
+}
+
+// TestMoveCredential_RetryAfterLostTargetAckFinishes: the target batch
+// applies but its acknowledgement is lost and the target cannot be read back
+// in that attempt. A retry finds the copy a move wrote equal to its own and
+// finishes from it instead of reporting ErrMoveTargetExists.
+func TestMoveCredential_RetryAfterLostTargetAckFinishes(t *testing.T) {
+	ctx := context.Background()
+	al := &fakeAuditLogger{}
+	localStore := memStore(t)
+	dst := &pathHookStore{Store: memStore(t)}
+	local := newMoveService(t, localStore, nil, al)
+	remote := newMoveService(t, dst, &remoteDescriptor, al)
+	const name = "c"
+	seedMoved(t, local, name)
+
+	errLost := errors.New("target acknowledgement lost")
+	lost := true
+	dst.onBatch = func(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+		applied, err := dst.Store.PutAllIfAllUnchanged(ctx, guards, writes)
+		if lost && !hasDelete(writes) && applied && err == nil {
+			return true, errLost
+		}
+		return applied, err
+	}
+	dst.onGet = func(key string) error {
+		if lost && key == metaKey(name) {
+			return errLost
+		}
+		return nil
+	}
+	err := local.MoveCredential(ctx, name, remote)
+	require.ErrorIs(t, err, errLost)
+	_, got := readValue(t, local, name, 0)
+	assert.Equal(t, "v2", got, "the source keeps its copy while the target write is unknown")
+
+	lost = false
+	require.NoError(t, local.MoveCredential(ctx, name, remote), "the retry recognises its own copy")
+	_, got = readValue(t, remote, name, 0)
+	assert.Equal(t, "v2", got)
+	_, got = readValue(t, remote, name, 1)
+	assert.Equal(t, "v1", got)
+	_, err = local.ReadCredential(ctx, name, 0)
+	require.ErrorIs(t, err, ErrCredentialNotFound, "the source holds no copy after the retry")
+	assert.Equal(t, 1, countAction(al, "move"))
+
+	// A copy a move wrote of some other state is not this move's.
+	require.NoError(t, local.CreateCredential(ctx, name, []byte("other"), CreateOptions{}))
+	require.ErrorIs(t, local.MoveCredential(ctx, name, remote), ErrMoveTargetExists)
+	_, got = readValue(t, remote, name, 0)
+	assert.Equal(t, "v2", got, "the earlier move's copy is untouched")
+}
+
+// TestMoveCredential_TwoMovesToDifferentTargetsOnlyOneSucceeds: a second
+// move of the same credential to another backend completes between the
+// first move's target write and its source delete. The first finds the
+// tombstone carries the other move's ID and withdraws its copy, so exactly
+// one target holds the credential.
+func TestMoveCredential_TwoMovesToDifferentTargetsOnlyOneSucceeds(t *testing.T) {
+	ctx := context.Background()
+	al := &fakeAuditLogger{}
+	local := newMoveService(t, memStore(t), nil, al)
+	dst1 := &pathHookStore{Store: memStore(t)}
+	remote1 := newMoveService(t, dst1, &remoteDescriptor, al)
+	other := BackendDescriptor{Name: "move-remote-2", Provider: "fake-cloud", Custody: CustodyProviderEnvelope}
+	dst2 := memStore(t)
+	remote2 := newMoveService(t, dst2, &other, al)
+	const name = "c"
+	seedMoved(t, local, name)
+
+	ran := false
+	dst1.onBatch = func(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+		applied, err := dst1.Store.PutAllIfAllUnchanged(ctx, guards, writes)
+		if !ran && !hasDelete(writes) && applied && err == nil {
+			ran = true
+			require.NoError(t, local.MoveCredential(ctx, name, remote2), "the second move completes")
+		}
+		return applied, err
+	}
+	require.ErrorIs(t, local.MoveCredential(ctx, name, remote1), ErrMoveSourceChanged)
+	assert.Empty(t, storeKeys(t, dst1), "the losing move withdraws its copy")
+	_, got := readValue(t, remote2, name, 0)
+	assert.Equal(t, "v2", got)
+	assert.Equal(t, 1, countAction(al, "move"))
+}
+
 func TestReadCredential_MetaReadFailureReleasesValue(t *testing.T) {
 	ctx := context.Background()
 	st := &pathHookStore{Store: memStore(t)}

@@ -226,6 +226,11 @@ type credentialMeta struct {
 
 	// Metadata is the credential's caller-supplied metadata.
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// MoveID is the ID of the MoveCredential that wrote this record to its
+	// backend, empty for a record no move wrote. A move retried after its
+	// target write's outcome was lost recognises its own copy by it.
+	MoveID string `json:"move_id,omitempty"`
 }
 
 type credentialMetaEntry struct {
@@ -1083,13 +1088,14 @@ func (s *CredentialService) reapBarrierVersions(ctx context.Context, name string
 // SetRotationPolicy or rotation landing between the read and the commit
 // fails the guard: the delete then selects again.
 func (s *CredentialService) deleteBarrierAll(ctx context.Context, name string) error {
-	return s.deleteBarrierAllIf(ctx, name, nil)
+	return s.deleteBarrierAllIf(ctx, name, "", nil)
 }
 
 // deleteBarrierAllIf is deleteBarrierAll that first passes the metadata and
 // current value it read to check, and deletes nothing when check fails; the
-// delete is guarded on what check saw.
-func (s *CredentialService) deleteBarrierAllIf(ctx context.Context, name string, check func(rawMeta, rawValue []byte) error) error {
+// delete is guarded on what check saw. A non-empty moveID is stamped on the
+// deletion tombstone (deletionFence).
+func (s *CredentialService) deleteBarrierAllIf(ctx context.Context, name, moveID string, check func(rawMeta, rawValue []byte) error) error {
 	metaK, valueK := metaKey(name), credentialPrefix+name
 	stagedPrefix := StagedKeyPrefix + encodedName(name) + "/"
 	for range rotationMetaRetries {
@@ -1138,7 +1144,7 @@ func (s *CredentialService) deleteBarrierAllIf(ctx context.Context, name string,
 		// pending claim on the name; the delete settles it in the same
 		// batch, so the install, retried after the delete, restores none
 		// of the deleted value, history or policy.
-		rawClaim, fence, err := s.deletionFence(ctx, name)
+		rawClaim, fence, err := s.deletionFence(ctx, name, moveID)
 		if err != nil {
 			secure.Wipe(rawValue)
 			return err
