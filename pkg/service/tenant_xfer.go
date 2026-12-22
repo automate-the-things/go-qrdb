@@ -877,6 +877,7 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 	req := *firstAdmin
 	req.ID, req.Name, req.IsolationType = tenantID, name, isolation
 	req.timeout = TenantImportTimeout
+	req.importing = true
 	ran, restored, discarded := false, false, false
 	var created0 tenant.TenantInfo
 	req.beforeActivate = func(_ context.Context, info *tenant.TenantInfo) error {

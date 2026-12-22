@@ -16,7 +16,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -165,8 +164,9 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		Status:        initialStatus(cfg.firstAdmin),
 		UpdatedAt:     now,
 	}
+	info.importing = cfg.importing && info.Status == StatusProvisioning
 
-	data, err := json.Marshal(info)
+	data, err := marshalTenantRecord(info)
 	if err != nil {
 		return nil, &StoreError{Op: "marshal", Err: err}
 	}

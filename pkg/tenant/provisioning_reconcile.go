@@ -137,12 +137,13 @@ type tenantInfoFields TenantInfo
 type tenantRecordJSON struct {
 	*tenantInfoFields
 	CleanupClaim *ProvisioningCleanupClaim `json:"cleanup_claim,omitempty"`
+	Importing    bool                      `json:"importing,omitempty"`
 }
 
 // marshalTenantRecord encodes info as it is stored, its cleanup claim
 // included.
 func marshalTenantRecord(info *TenantInfo) ([]byte, error) {
-	return json.Marshal(tenantRecordJSON{tenantInfoFields: (*tenantInfoFields)(info), CleanupClaim: info.cleanupClaim})
+	return json.Marshal(tenantRecordJSON{tenantInfoFields: (*tenantInfoFields)(info), CleanupClaim: info.cleanupClaim, Importing: info.importing})
 }
 
 // unmarshalTenantRecord decodes a stored tenant record into info, its
@@ -153,6 +154,7 @@ func unmarshalTenantRecord(data []byte, info *TenantInfo) error {
 		return err
 	}
 	info.cleanupClaim = rec.CleanupClaim
+	info.importing = rec.Importing
 	return nil
 }
 
@@ -379,6 +381,7 @@ func activateProvisioned(info *TenantInfo) (func(error), error) {
 		return nil, &StatusTransitionError{TenantID: info.ID, From: info.Status, To: StatusActive}
 	}
 	info.Status = StatusActive
+	info.importing = false
 	return nil, nil
 }
 
@@ -440,9 +443,19 @@ func (e *ProvisioningReconcileError) Unwrap() []error {
 	return errs
 }
 
+// provisioningReconcileAge is how old info's StatusProvisioning record must
+// be before the reconcile acts on it: a tenant import's record
+// (WithProvisioningImport) gets the import's age, a create's the create's.
+func provisioningReconcileAge(info *TenantInfo) time.Duration {
+	if info.importing {
+		return ProvisioningImportReconcileAge
+	}
+	return ProvisioningReconcileAge
+}
+
 // reconcileProvisioning undoes every tenant record list returns that is
-// still StatusProvisioning and was created at least ProvisioningReconcileAge
-// before now, through undo (the service's UndoCreateTenant, the same undo a
+// still StatusProvisioning and was created at least its reconcile age
+// (provisioningReconcileAge) before now, through undo (the service's UndoCreateTenant, the same undo a
 // failed bind runs, so the id is retired as for any undone create). It
 // returns the ids it undid; a failed undo is collected in
 // *ProvisioningReconcileError and the pass goes on.
@@ -465,8 +478,8 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 		if info.Status != StatusProvisioning {
 			continue
 		}
-		if now.Sub(info.CreatedAt) < ProvisioningReconcileAge {
-			later(info.CreatedAt.Add(ProvisioningReconcileAge))
+		if age := provisioningReconcileAge(info); now.Sub(info.CreatedAt) < age {
+			later(info.CreatedAt.Add(age))
 			continue
 		}
 		if err := undo(ctx, info.ID); err != nil {
