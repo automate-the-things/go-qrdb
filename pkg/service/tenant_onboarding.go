@@ -110,6 +110,10 @@ type OnboardTenantRequest struct {
 	// onboarding instead: a tenant import restores its databases inside
 	// the onboarding, which a create's budget does not cover.
 	timeout time.Duration
+	// importing marks the created tenant's provisioning record as an
+	// import's (tenant.WithProvisioningImport), so the provisioning
+	// reconcile gives it the import's age before its first restore write.
+	importing bool
 }
 
 // so is the request's SO, or nil when it names none. The PIN is sealed into
@@ -375,6 +379,9 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	opts := []tenant.CreateTenantOption{tenant.WithBarrierAutoUnseal(req.BarrierAutoUnseal)}
 	if req.VolumePool != "" {
 		opts = append(opts, tenant.WithVolumePool(req.VolumePool))
+	}
+	if req.importing {
+		opts = append(opts, tenant.WithProvisioningImport())
 	}
 
 	ev := onboardEvent(ctx, req)

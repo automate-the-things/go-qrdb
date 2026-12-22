@@ -70,7 +70,7 @@ type provisioningReconciler interface {
 // and before the bind finished: the binder panics, so neither the
 // activation nor the bind-failure undo runs, exactly as when the process
 // dies there. It returns what the binder saw stored for the tenant.
-func crashBeforeBind(t *testing.T, svc TenantServicer, id string, isolation IsolationType) (seen *TenantInfo) {
+func crashBeforeBind(t *testing.T, svc TenantServicer, id string, isolation IsolationType, opts ...CreateTenantOption) (seen *TenantInfo) {
 	t.Helper()
 	binder := FirstAdminBinderFunc(func(ctx context.Context, info *TenantInfo) error {
 		stored, err := svc.GetTenant(ctx, info.ID)
@@ -83,7 +83,7 @@ func crashBeforeBind(t *testing.T, svc TenantServicer, id string, isolation Isol
 			r := recover()
 			require.Equal(t, errCrashBeforeBind, r, "the create did not reach its bind")
 		}()
-		_, _ = svc.CreateTenant(context.Background(), id, "Crashed "+id, isolation, WithFirstAdmin(binder))
+		_, _ = svc.CreateTenant(context.Background(), id, "Crashed "+id, isolation, append([]CreateTenantOption{WithFirstAdmin(binder)}, opts...)...)
 	}()
 	return seen
 }
@@ -139,6 +139,36 @@ func TestCreateTenant_CrashBeforeBind_ReconcileUndoes(t *testing.T) {
 			_, err = svc.CreateTenant(ctx, "acme", "Acme", fx.isolation, testFirstAdmin())
 			var pending *TenantUndoPendingError
 			assert.True(t, errors.As(err, &pending), "re-create of the undone id before every ack = %v", err)
+		})
+	}
+}
+
+// An import's record is left for the import's age even before the import
+// has written a database: a restore still decoding its bundle past
+// ProvisioningReconcileAge is not undone under it.
+func TestCreateTenant_ReconcileGivesAnImportItsAgeBeforeItsFirstWrite(t *testing.T) {
+	for _, fx := range provisioningFixtures() {
+		t.Run(fx.name, func(t *testing.T) {
+			svc, _ := fx.new(t)
+			ctx := context.Background()
+			crashBeforeBind(t, svc, "acme", fx.isolation, WithProvisioningImport())
+			left, err := svc.GetTenant(ctx, "acme")
+			require.NoError(t, err)
+			require.Equal(t, StatusProvisioning, left.Status)
+
+			r := svc.(provisioningReconciler)
+			pastCreate := left.CreatedAt.Add(ProvisioningReconcileAge + time.Minute)
+			undone, next, err := reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, pastCreate)
+			require.NoError(t, err)
+			assert.Empty(t, undone, "an import's record was undone at a create's age")
+			assert.True(t, next.Equal(left.CreatedAt.Add(ProvisioningImportReconcileAge)), "next pass at %v", next)
+			_, err = svc.GetTenant(ctx, "acme")
+			require.NoError(t, err, "the import's record is gone")
+
+			pastImport := left.CreatedAt.Add(ProvisioningImportReconcileAge + time.Minute)
+			undone, _, err = reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, pastImport)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"acme"}, undone, "an abandoned import's record outlived the import's age")
 		})
 	}
 }

@@ -17,7 +17,6 @@ package tenant
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -151,6 +150,14 @@ type TenantInfo struct {
 	// the tenant's API: the stored form carries it (tenantRecordJSON).
 	cleanupClaim *ProvisioningCleanupClaim
 
+	// importing is set on the StatusProvisioning record a tenant import
+	// creates (WithProvisioningImport), and cleared at its activation: the
+	// provisioning reconcile gives such a record the import's age
+	// (ProvisioningImportReconcileAge), not a create's, even before the
+	// import has written its first database. Internal state, stored like
+	// cleanupClaim (tenantRecordJSON).
+	importing bool
+
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
 	// node (e.g. the pool failed to open, or the Assignment is missing or
@@ -186,6 +193,20 @@ type createTenantConfig struct {
 	// record has committed (WithFirstAdmin). CreateTenant refuses a create
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
+
+	// importing marks the record as a tenant import's (WithProvisioningImport).
+	importing bool
+}
+
+// WithProvisioningImport marks the new tenant's StatusProvisioning record
+// as a tenant import's: the import restores its databases between the
+// record's commit and its activation, for up to its own bound, so the
+// provisioning reconcile leaves the record alone until
+// ProvisioningImportReconcileAge, not ProvisioningReconcileAge, whether or
+// not the import has written a database yet. It has no effect on a create
+// that commits StatusActive.
+func WithProvisioningImport() CreateTenantOption {
+	return func(c *createTenantConfig) { c.importing = true }
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -1166,6 +1187,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		Status:            initialStatus(cfg.firstAdmin),
 		UpdatedAt:         now,
 	}
+	info.importing = cfg.importing && info.Status == StatusProvisioning
 	// A volume tenant runs exactly one local Raft group (its per-tenant Host),
 	// shared by all of its databases. Record that one group in the usage
 	// counter so MaxRaftGroups accounting is accurate; the entitlement plane
@@ -1174,7 +1196,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		info.Quotas = &quota.Quotas{CurrentRaftGroups: 1}
 	}
 
-	data, err := json.Marshal(info)
+	data, err := marshalTenantRecord(info)
 	if err != nil {
 		// Roll back barrier registration on marshal failure.
 		_ = s.registry.UnregisterTenant(id)
