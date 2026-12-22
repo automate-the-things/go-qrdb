@@ -1233,6 +1233,9 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		// No pool on the node resolves (every volume locked): the refusal
 		// keeps each pool's 503 cause, and is still the configuration's 422.
 		{"no volume pool resolves on update, cause kept", fmt.Errorf("tenant: barrier pool for t: %w", &seal.PoolsUnresolvedError{Pools: []string{"a"}, Err: fmt.Errorf("pool %q: %w", "a", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"})}), http.StatusUnprocessableEntity},
+		// A pool's cause that is itself a seal error (a sealed or failed
+		// unseal) must not outrank the refusal it explains.
+		{"no volume pool resolves on update, sealed cause kept", fmt.Errorf("tenant: barrier pool for t: %w", &seal.PoolsUnresolvedError{Pools: []string{"a", "b"}, Err: errors.Join(&volume.PoolUnavailableError{Pool: "a", Err: seal.ErrSealed}, &volume.PoolUnavailableError{Pool: "b", Err: seal.ErrUnsealFailed})}), http.StatusUnprocessableEntity},
 		{"barrier pool not in the catalog on update", fmt.Errorf("tenant: barrier pool for t: %w", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%v)", seal.ErrPoolNotConfigured, "a", &volume.PoolNotFoundError{Pool: "a"})), http.StatusUnprocessableEntity},
 		{"already exists", tenant.ErrTenantAlreadyExists, http.StatusConflict},
 		{"not found", tenant.ErrTenantNotFound, http.StatusNotFound},
