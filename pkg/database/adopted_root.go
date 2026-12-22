@@ -59,6 +59,13 @@ type storeRootRecord struct {
 	// directory put at its path since (invariant D4).
 	Dev uint64 `json:"dev,omitempty"`
 	Ino uint64 `json:"ino,omitempty"`
+	// Generation is the number the catalog gave the create that made the
+	// root (DatabaseMeta.Generation); 0 when it was not known. A record of
+	// an earlier generation is what a drop left when it stopped after
+	// deleting the catalog record (dropStepCatalogDeleted): it is not a
+	// later create's, and forgetEarlierRoots removes it before that
+	// create's roots are made or opened.
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 // resolveAdoptedRoot returns the store root a create opens for the explicit
@@ -208,8 +215,49 @@ func (m *Manager) makeStoreRoot(undo *createUndo, dbDir, root string) error {
 	// An adopted record (recordAdoptedRoot) keeps its directory; what an
 	// earlier create of the path left is reset.
 	return m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) {
-		*r = storeRootRecord{Adopted: r.Adopted, Made: true, Dev: dev, Ino: ino}
+		*r = storeRootRecord{Adopted: r.Adopted, Made: true, Dev: dev, Ino: ino, Generation: undo.generation}
 	})
+}
+
+// forgetEarlierRoots removes from dbDir's adoptedRootsFile every record an
+// earlier create of the database's name wrote: one whose generation is
+// below generation, the number the catalog gave the database opened or
+// created now (invariant D3, docs/plans/923.md). Such a record outlives
+// its database only when a drop stopped after deleting the catalog
+// record (dropStepCatalogDeleted) and before removing the file, and it
+// proves nothing about the roots of a later create of the name, wherever
+// that create ran: left in place it would refuse the later database's
+// open as missing or swapped (prepareStoreRoot). The catalog numbers a
+// name's creates in order and a create makes its roots only once
+// numbered, so no record of a later generation than the catalog's
+// record exists; a record with no generation (0) is kept, as is every
+// record when generation is not known.
+func (m *Manager) forgetEarlierRoots(dbDir string, generation uint64) error {
+	if generation == 0 {
+		return nil
+	}
+	records, err := readAdoptedRoots(dbDir)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for path, rec := range records {
+		if rec.Generation != 0 && rec.Generation < generation {
+			delete(records, path)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	data, err := json.Marshal(records)
+	if err != nil {
+		return fmt.Errorf("forget earlier store roots of %q: %w", dbDir, err)
+	}
+	if err := writeFileAtomic(dbDir, adoptedRootsFile, data); err != nil {
+		return fmt.Errorf("forget earlier store roots of %q: %w", dbDir, err)
+	}
+	return nil
 }
 
 // relocateStoreRoots records, under its path below toRoot, each store root
