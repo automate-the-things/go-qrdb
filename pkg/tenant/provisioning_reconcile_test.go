@@ -397,16 +397,22 @@ func TestReconcileProvisioning_SkippedRecordSchedulesAPass(t *testing.T) {
 	assert.Nil(t, armed, "only the earliest pass stays scheduled, and it has run")
 }
 
-// hookedDropper records each drop and runs hook before the first one.
+// hookedDropper records each drop and runs hook before the first one. A
+// drop whose context has ended (its pass's claim lapsed) is refused, as a
+// store's drop is, and not recorded.
 type hookedDropper struct {
 	dropped []string
 	hook    func()
 }
 
-func (d *hookedDropper) DropProvisioningDatabase(_ context.Context, tenantID, name string) error {
+func (d *hookedDropper) DropProvisioningDatabase(ctx context.Context, tenantID, name string) error {
 	if d.hook != nil {
-		d.hook()
+		hook := d.hook
 		d.hook = nil
+		hook()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	d.dropped = append(d.dropped, tenantID+"/"+name)
 	return nil
@@ -416,17 +422,13 @@ func (d *hookedDropper) ProvisioningImplicitDatabases(context.Context, string) (
 	return nil, nil
 }
 
-// TestReconcileProvisioning_StalePassSparesReplacementTenant runs a pass
-// over an abandoned import whose id, while the pass drops its first
-// database, another pass finishes and a new tenant takes. The stale pass
-// used the abandoned record it listed and dropped the new tenant's
-// databases and undid it; its claim on the listed incarnation now fails
-// and it stops.
-func TestReconcileProvisioning_StalePassSparesReplacementTenant(t *testing.T) {
-	ctx := context.Background()
+// abandonedImport stores an abandoned import's provisioning record under id
+// "reused" owning orders and users, and returns the service, the record and
+// a function that stores a record directly (another node's write).
+func abandonedImport(t *testing.T, ctx context.Context, now time.Time) (*TenantService, TenantInfo, func(TenantInfo)) {
+	t.Helper()
 	store := seal.NewMemoryBackend()
 	svc, _ := newTestServiceWithStore(t, store)
-	now := time.Now().UTC()
 	old := TenantInfo{ID: "reused", Name: "reused", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningImportReconcileAge)}
 	putRecord := func(info TenantInfo) {
 		raw, err := json.Marshal(info)
@@ -434,25 +436,93 @@ func TestReconcileProvisioning_StalePassSparesReplacementTenant(t *testing.T) {
 		require.NoError(t, store.Put(ctx, MetadataKey(info.ID), raw))
 	}
 	putRecord(old)
-	lister := reconcileLister{"reused": {"orders", "users"}}
-	svc.SetDatabaseLister(lister)
-	dropper := &hookedDropper{hook: func() {
-		// Another pass finished the cleanup and a new tenant took the id.
-		putRecord(TenantInfo{ID: "reused", Name: "reused", Status: StatusProvisioning, CreatedAt: now})
-	}}
+	svc.SetDatabaseLister(reconcileLister{"reused": {"orders", "users"}})
+	return svc, old, putRecord
+}
+
+// TestReconcileProvisioning_OverlappingPassIsExcluded runs a second pass
+// while the first drops its first database. The first pass's exclusive
+// cleanup claim refuses the second, which drops nothing and undoes
+// nothing, so it can never release the id under the first; the first
+// finishes alone and its claim is gone from the record it undid.
+func TestReconcileProvisioning_OverlappingPassIsExcluded(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	svc, old, _ := abandonedImport(t, ctx, now)
+	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
+	var secondUndone []string
+	var secondErr error
+	var secondDone []string
+	dropper := &hookedDropper{}
+	dropper.hook = func() {
+		undo := func(_ context.Context, id string) error {
+			secondUndone = append(secondUndone, id)
+			return nil
+		}
+		secondDone, _, secondErr = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	}
 	svc.SetProvisioningDatabaseDropper(dropper)
-	var undoneIDs []string
+	var firstUndone []string
 	undo := func(_ context.Context, id string) error {
-		undoneIDs = append(undoneIDs, id)
+		firstUndone = append(firstUndone, id)
 		return nil
 	}
-	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
 
 	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
 	require.NoError(t, err)
+	require.NoError(t, secondErr)
+	assert.Empty(t, secondDone, "the overlapping pass undoes nothing")
+	assert.Empty(t, secondUndone)
+	assert.Equal(t, []string{"reused"}, undone)
+	assert.Equal(t, []string{"reused"}, firstUndone)
+	assert.Equal(t, []string{"reused/orders", "reused/users"}, dropper.dropped, "only the claiming pass drops")
+	info, err := svc.GetTenant(ctx, "reused")
+	require.NoError(t, err)
+	assert.Nil(t, info.CleanupClaim, "the pass releases its claim when it ends")
+}
+
+// TestReconcileProvisioning_LapsedClaimSparesReplacementTenant pauses a
+// pass inside its first drop past its claim. Another pass takes the lapsed
+// claim, finishes the cleanup and a new tenant takes the id. The stale
+// pass's drop runs under a deadline that ended before its claim lapsed, so
+// even its first drop, by tenant id and name, never reaches the
+// replacement's database, and it undoes nothing.
+func TestReconcileProvisioning_LapsedClaimSparesReplacementTenant(t *testing.T) {
+	ttl := ProvisioningCleanupClaimTTL
+	ProvisioningCleanupClaimTTL = 200 * time.Millisecond
+	t.Cleanup(func() { ProvisioningCleanupClaimTTL = ttl })
+	ctx := context.Background()
+	now := time.Now().UTC()
+	svc, old, putRecord := abandonedImport(t, ctx, now)
+	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
+	var secondErr error
+	var secondUndone []string
+	dropper := &hookedDropper{}
+	dropper.hook = func() {
+		time.Sleep(ProvisioningCleanupClaimTTL + 50*time.Millisecond)
+		undo := func(_ context.Context, id string) error {
+			// The cleanup released the id and a new tenant took it.
+			secondUndone = append(secondUndone, id)
+			putRecord(TenantInfo{ID: "reused", Name: "reused", Status: StatusProvisioning, CreatedAt: now})
+			return nil
+		}
+		_, _, secondErr = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	}
+	svc.SetProvisioningDatabaseDropper(dropper)
+	var staleUndone []string
+	undo := func(_ context.Context, id string) error {
+		staleUndone = append(staleUndone, id)
+		return nil
+	}
+
+	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	require.NoError(t, secondErr)
+	assert.Equal(t, []string{"reused"}, secondUndone, "the pass that took the lapsed claim finishes the cleanup")
+	assert.Error(t, err, "the stale pass's drop is refused once its claim lapsed")
 	assert.Empty(t, undone)
-	assert.Empty(t, undoneIDs, "the replacement tenant is never undone")
-	assert.Equal(t, []string{"reused/orders"}, dropper.dropped, "no database of the replacement tenant is dropped")
+	assert.Empty(t, staleUndone, "the replacement tenant is never undone")
+	assert.Equal(t, []string{"reused/orders", "reused/users"}, dropper.dropped,
+		"only the abandoned import's databases are dropped, once each; the stale pass drops none of the replacement's, not even the first")
 
 	// A pass that lists the abandoned record after the id was reused claims
 	// nothing either.
@@ -460,7 +530,7 @@ func TestReconcileProvisioning_StalePassSparesReplacementTenant(t *testing.T) {
 	_, _, err = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
 	require.NoError(t, err)
 	assert.Empty(t, dropper.dropped)
-	assert.Empty(t, undoneIDs)
+	assert.Empty(t, staleUndone)
 }
 
 // TestCreateTenant_SystemTenantMustBePrefix: on the internal bootstrap path,

@@ -16,7 +16,10 @@ package tenant
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -66,20 +69,52 @@ var errProvisioningImportInFlight = errors.New("tenant: provisioning tenant's im
 // service's swapRecord): reconcile claims an unfinished create through it.
 type provisioningRecordSwap func(ctx context.Context, tenantID string, mutate tenantRecordMutation) (*TenantInfo, error)
 
+// ProvisioningCleanupClaimTTL is how long one renewal of a reconcile pass's
+// cleanup claim (TenantInfo.CleanupClaim) excludes every other pass. The
+// pass renews it before each drop and before the undo, and runs each of
+// them under a context that ends before the claim does, so no other pass can
+// finish the cleanup, and no new tenant can take the released id, while a
+// drop or undo of this pass may still act.
+var ProvisioningCleanupClaimTTL = 5 * time.Minute
+
+// provisioningClaimMargin is how long before its claim lapses a pass's
+// drop or undo context ends.
+func provisioningClaimMargin() time.Duration { return ProvisioningCleanupClaimTTL / 5 }
+
+// ProvisioningCleanupClaim is the exclusive hold one reconcile pass has on
+// an unfinished create's record while it drops the create's databases and
+// undoes it (provisioningClaim). Another pass refuses to start cleanup
+// while a claim of a different holder is unexpired.
+type ProvisioningCleanupClaim struct {
+	// Holder is the claiming pass's random token.
+	Holder string `json:"holder"`
+
+	// Until is when the claim lapses unless its holder renews it.
+	Until time.Time `json:"until"`
+}
+
 // provisioningClaim is one reconcile pass's hold on the provisioning record
 // it read. Each renew commits a no-op swap that requires the record to be
 // that same incarnation (its CreatedAt), still StatusProvisioning, and,
 // after the first renewal, unchanged since this pass's last one (its
-// UpdatedAt, which every swap moves). Another pass's renewal, an import's
-// activation, or a new tenant on the released id each fail the next renew,
-// and the pass skips the tenant (errProvisioningImportInFlight): it never
-// drops a database or undoes a record it did not hold. Without a swap
-// (a store with no guarded swap wired) the pass runs unclaimed, as before.
+// UpdatedAt, which every swap moves). It also stamps the record with this
+// pass's exclusive CleanupClaim, refused while another pass's claim is
+// unexpired, so only one pass at a time drops the create's databases or
+// undoes it, and the id cannot be released to a new tenant while this pass
+// may still act. Another pass's live claim, an import's activation, or a
+// new tenant on the released id each fail the next renew, and the pass
+// skips the tenant (errProvisioningImportInFlight): it never drops a
+// database or undoes a record it did not hold. Every drop and the undo run
+// under the context deadline returns, which ends before the claim lapses.
+// Without a swap (a store with no guarded swap wired) the pass runs
+// unclaimed, as before.
 type provisioningClaim struct {
 	swap    provisioningRecordSwap
 	id      string
 	created time.Time
 	held    time.Time
+	token   string
+	until   time.Time
 }
 
 // renew re-takes the claim; see provisioningClaim.
@@ -87,11 +122,23 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 	if c.swap == nil {
 		return nil
 	}
+	if c.token == "" {
+		var raw [16]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return fmt.Errorf("tenant: reconcile claim token for tenant %s: %w", c.id, err)
+		}
+		c.token = hex.EncodeToString(raw[:])
+	}
+	until := time.Now().Add(ProvisioningCleanupClaimTTL)
 	info, err := c.swap(ctx, c.id, func(info *TenantInfo) (func(error), error) {
 		if info.Status != StatusProvisioning || !info.CreatedAt.Equal(c.created) ||
 			(!c.held.IsZero() && !info.UpdatedAt.Equal(c.held)) {
 			return nil, errProvisioningImportInFlight
 		}
+		if cl := info.CleanupClaim; cl != nil && cl.Holder != c.token && time.Now().Before(cl.Until) {
+			return nil, errProvisioningImportInFlight
+		}
+		info.CleanupClaim = &ProvisioningCleanupClaim{Holder: c.token, Until: until}
 		return nil, nil
 	})
 	if errors.Is(err, ErrTenantNotFound) {
@@ -101,7 +148,39 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 		return err
 	}
 	c.held = info.UpdatedAt
+	c.until = until
 	return nil
+}
+
+// deadline returns ctx bounded to end before the claim lapses: a drop or an
+// undo run under it cannot act once another pass may hold the record.
+// Without a swap the pass holds no claim and ctx is returned as is.
+func (c *provisioningClaim) deadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.swap == nil || c.until.IsZero() {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, c.until.Add(-provisioningClaimMargin()))
+}
+
+// release clears this pass's claim when the record still carries it, so a
+// pass that skipped the tenant (an import still in flight) or failed does
+// not hold the next pass off for the claim's TTL. A record that is gone
+// (the undo ran) or no longer this pass's is left alone.
+func (c *provisioningClaim) release(ctx context.Context) error {
+	if c.swap == nil || c.token == "" {
+		return nil
+	}
+	_, err := c.swap(ctx, c.id, func(info *TenantInfo) (func(error), error) {
+		if info.CleanupClaim == nil || info.CleanupClaim.Holder != c.token {
+			return nil, errProvisioningImportInFlight
+		}
+		info.CleanupClaim = nil
+		return nil, nil
+	})
+	if err == nil || errors.Is(err, ErrTenantNotFound) || errors.Is(err, errProvisioningImportInFlight) {
+		return nil
+	}
+	return fmt.Errorf("tenant: release reconcile claim on tenant %s: %w", c.id, err)
 }
 
 // initialStatus is the status CreateTenant commits a new record in: a create
@@ -275,61 +354,87 @@ func (t *teardownSeams) reconcileProvisioningWith(ctx context.Context, logger *s
 		return infos, err
 	}
 	clearThenUndo := func(ctx context.Context, id string) error {
-		claim := provisioningClaim{swap: swap, id: id, created: listed[id].CreatedAt}
+		claim := &provisioningClaim{swap: swap, id: id, created: listed[id].CreatedAt}
+		defer func() {
+			if err := claim.release(ctx); err != nil {
+				logger.Warn("tenant reconcile: releasing the cleanup claim failed; it lapses on its own",
+					slog.String("tenant_id", id), slog.Any("error", err))
+			}
+		}()
+		return t.clearThenUndoClaimed(ctx, logger, claim, listed[id].CreatedAt, undo, now)
+	}
+	return reconcileProvisioning(ctx, logger, seen, clearThenUndo, now)
+}
+
+// clearThenUndoClaimed drops the databases of the unfinished create claim
+// holds and undoes it, renewing the claim before each step and running the
+// step under the claim's deadline.
+func (t *teardownSeams) clearThenUndoClaimed(ctx context.Context, logger *slog.Logger, claim *provisioningClaim,
+	created time.Time, undo func(context.Context, string) error, now time.Time,
+) error {
+	id := claim.id
+	undoClaimed := func() error {
 		if err := claim.renew(ctx); err != nil {
 			return err
 		}
-		if t.databases == nil {
-			return undo(ctx, id)
-		}
-		names, err := t.databases.TenantDatabases(ctx, id)
+		uctx, cancel := claim.deadline(ctx)
+		defer cancel()
+		return undo(uctx, id)
+	}
+	if err := claim.renew(ctx); err != nil {
+		return err
+	}
+	if t.databases == nil {
+		return undoClaimed()
+	}
+	names, err := t.databases.TenantDatabases(ctx, id)
+	if err != nil {
+		return err
+	}
+	// An import restoring only implicit databases owns no catalog
+	// record; the content it wrote marks it as an import all the same,
+	// so it gets the import's age and its content is cleared.
+	if t.provisioningDropper != nil {
+		implicit, err := t.provisioningDropper.ProvisioningImplicitDatabases(ctx, id)
 		if err != nil {
 			return err
 		}
-		// An import restoring only implicit databases owns no catalog
-		// record; the content it wrote marks it as an import all the same,
-		// so it gets the import's age and its content is cleared.
-		if t.provisioningDropper != nil {
-			implicit, err := t.provisioningDropper.ProvisioningImplicitDatabases(ctx, id)
-			if err != nil {
-				return err
-			}
-			for _, name := range implicit {
-				if !slices.Contains(names, name) {
-					names = append(names, name)
-				}
+		for _, name := range implicit {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
 			}
 		}
-		if len(names) == 0 {
-			if err := claim.renew(ctx); err != nil {
-				return err
-			}
-			return undo(ctx, id)
-		}
-		if now.Sub(listed[id].CreatedAt) < ProvisioningImportReconcileAge {
-			return errProvisioningImportInFlight
-		}
-		if t.provisioningDropper != nil {
-			for _, name := range names {
-				// Each drop is preceded by a renewal of the claim, so a pass
-				// that another finished and whose id a new tenant has taken
-				// since stops before it drops that tenant's database.
-				if err := claim.renew(ctx); err != nil {
-					return err
-				}
-				if err := t.provisioningDropper.DropProvisioningDatabase(ctx, id, name); err != nil {
-					return err
-				}
-			}
-			logger.Warn("tenant reconcile: dropped the databases of an import that never finished",
-				slog.String("tenant_id", id), slog.Any("databases", names))
-		}
-		if err := claim.renew(ctx); err != nil {
-			return err
-		}
-		return undo(ctx, id)
 	}
-	return reconcileProvisioning(ctx, logger, seen, clearThenUndo, now)
+	if len(names) == 0 {
+		return undoClaimed()
+	}
+	if now.Sub(created) < ProvisioningImportReconcileAge {
+		return errProvisioningImportInFlight
+	}
+	if t.provisioningDropper != nil {
+		for _, name := range names {
+			// Each drop renews the exclusive claim and runs under its
+			// deadline: no other pass can finish the cleanup, and no new
+			// tenant can take the id, while this drop may still act.
+			if err := t.dropClaimed(ctx, claim, name); err != nil {
+				return err
+			}
+		}
+		logger.Warn("tenant reconcile: dropped the databases of an import that never finished",
+			slog.String("tenant_id", id), slog.Any("databases", names))
+	}
+	return undoClaimed()
+}
+
+// dropClaimed renews claim and drops the database name of its tenant under
+// the claim's deadline.
+func (t *teardownSeams) dropClaimed(ctx context.Context, claim *provisioningClaim, name string) error {
+	if err := claim.renew(ctx); err != nil {
+		return err
+	}
+	dctx, cancel := claim.deadline(ctx)
+	defer cancel()
+	return t.provisioningDropper.DropProvisioningDatabase(dctx, claim.id, name)
 }
 
 // provisioningRetry re-runs the provisioning reconcile when the earliest
