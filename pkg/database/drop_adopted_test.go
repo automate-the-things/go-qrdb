@@ -126,6 +126,73 @@ func TestDrop_AdoptedDataDir_KeepsForeignFiles(t *testing.T) {
 	}
 }
 
+// TestDrop_SharedAdoptedDataDir_KeepsTheOtherDatabase pins the round 5 P1
+// (earlier 6) of go-qrdb#923 (D1, docs/plans/923.md): two persistent
+// databases adopt the same pre-existing data_dir, each in a store root of
+// its own; dropping one leaves the directory's own files and the other's
+// store, and the other reopens after a restart with its acknowledged data.
+func TestDrop_SharedAdoptedDataDir_KeepsTheOtherDatabase(t *testing.T) {
+	for _, raft := range []bool{false, true} {
+		mode := "standalone"
+		if raft {
+			mode = "raft"
+		}
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			node := t.TempDir()
+			catalogPath := filepath.Join(t.TempDir(), "catalog.json")
+			shared := filepath.Join(t.TempDir(), "shared-data")
+			foreign := []string{"operator-notes.txt"}
+			writeForeign(t, shared, foreign...)
+
+			m := newDropCrashManager(t, node, catalogPath, raft)
+			if _, err := m.Create(dropCrashConfig(shared, raft)); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			other := dropCrashConfig(shared, raft)
+			other.Name = "other"
+			otherDB, err := m.Create(other)
+			if err != nil {
+				t.Fatalf("Create other in the same data_dir: %v", err)
+			}
+			if err := otherDB.Backend().Put(ctx, []byte("acked"), []byte("kept")); err != nil {
+				t.Fatalf("Put to other: %v", err)
+			}
+			if err := m.Drop(ctx, dropCrashName); err != nil {
+				t.Fatalf("Drop: %v", err)
+			}
+			for _, f := range foreign {
+				if _, err := os.Stat(filepath.Join(shared, f)); err != nil {
+					t.Fatalf("the shared directory's own %s after the drop: %v", f, err)
+				}
+			}
+			if err := m.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			restarted := newDropCrashManager(t, node, catalogPath, raft)
+			if err := restarted.OpenAll(ctx); err != nil {
+				t.Fatalf("OpenAll: %v", err)
+			}
+			reopened, err := restarted.Get("other")
+			if err != nil {
+				t.Fatalf("other after the restart: %v", err)
+			}
+			got, err := reopened.Backend().Get(ctx, []byte("acked"))
+			if err != nil || string(got) != "kept" {
+				t.Fatalf("other's acknowledged key after the restart = %q, %v; want kept", got, err)
+			}
+			var notFound *NotFoundError
+			if _, err := restarted.GetIgnoringFence(dropCrashName); !errors.As(err, &notFound) {
+				t.Fatalf("dropped database after the restart: %v, want NotFound", err)
+			}
+			if err := restarted.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
+	}
+}
+
 // TestRemoveStoreRoot_RefusesSwappedRoot proves invariant D4 (low
 // adopted_root.go:76): the store root a drop removes is acted on only while
 // it is still the directory the create made or adopted. A root swapped for a
