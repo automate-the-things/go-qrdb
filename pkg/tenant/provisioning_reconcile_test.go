@@ -347,7 +347,7 @@ func TestReconcileProvisioning_DropsAbandonedImport(t *testing.T) {
 	}
 	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
 
-	undone, _, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	undone, _, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"abandoned", "bare"}, undone)
 	assert.Equal(t, []string{"abandoned", "bare"}, undoneIDs)
@@ -380,7 +380,7 @@ func TestReconcileProvisioning_ImplicitOnlyImportIsAnImport(t *testing.T) {
 	}
 	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
 
-	undone, _, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	undone, _, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"abandoned"}, undone)
 	assert.Equal(t, []string{"abandoned"}, undoneIDs)
@@ -403,7 +403,7 @@ func TestReconcileProvisioning_SkippedRecordSchedulesAPass(t *testing.T) {
 	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
 	undo := func(context.Context, string) error { return nil }
 
-	undone, next, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	undone, next, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil, nil)
 	require.NoError(t, err)
 	assert.Empty(t, undone)
 	assert.Equal(t, created.Add(ProvisioningImportReconcileAge), next)
@@ -442,7 +442,7 @@ func TestReconcileProvisioning_FailedPassReArmsWithBackoff(t *testing.T) {
 	undo := func(context.Context, string) error { return errRevoke }
 	seams := &teardownSeams{}
 
-	_, next, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil)
+	_, next, err := seams.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, nil, nil)
 	require.ErrorIs(t, err, errRevoke)
 	require.True(t, next.IsZero(), "the failed record sets no deadline of its own")
 
@@ -536,7 +536,7 @@ func TestReconcileProvisioning_OverlappingPassIsExcluded(t *testing.T) {
 			secondUndone = append(secondUndone, id)
 			return nil
 		}
-		secondDone, _, secondErr = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+		secondDone, _, secondErr = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord, svc.store.Get)
 	}
 	svc.SetProvisioningDatabaseDropper(dropper)
 	var firstUndone []string
@@ -545,7 +545,7 @@ func TestReconcileProvisioning_OverlappingPassIsExcluded(t *testing.T) {
 		return nil
 	}
 
-	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord, svc.store.Get)
 	require.NoError(t, err)
 	require.NoError(t, secondErr)
 	assert.Empty(t, secondDone, "the overlapping pass undoes nothing")
@@ -580,7 +580,7 @@ func TestReconcileProvisioning_HeldClaimOutlivesSlowDrop(t *testing.T) {
 			secondUndone = append(secondUndone, id)
 			return nil
 		}
-		secondDone, _, secondErr = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+		secondDone, _, secondErr = svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord, svc.store.Get)
 	}
 	svc.SetProvisioningDatabaseDropper(dropper)
 	var undoneBy []string
@@ -589,7 +589,7 @@ func TestReconcileProvisioning_HeldClaimOutlivesSlowDrop(t *testing.T) {
 		return nil
 	}
 
-	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord, svc.store.Get)
 	require.NoError(t, err)
 	require.NoError(t, secondErr)
 	assert.Empty(t, secondDone, "the claim never lapsed under the slow drop")
@@ -620,7 +620,7 @@ func TestReconcileProvisioning_LostClaimFencesDrop(t *testing.T) {
 		return nil
 	}
 
-	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord, svc.store.Get)
 	require.NoError(t, err, "the pass skips the tenant whose claim it lost")
 	assert.Empty(t, undone)
 	assert.Empty(t, undoneBy, "the replacement tenant is never undone")
@@ -629,6 +629,44 @@ func TestReconcileProvisioning_LostClaimFencesDrop(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, info.CreatedAt.Equal(now), "the replacement's record is kept")
 	assert.Nil(t, info.cleanupClaim, "the replacement's record carries no claim of the stale pass")
+}
+
+// TestReconcileProvisioning_UndoOutlivesItsRecord runs the real undo under
+// the claim and keeps it running for several claim TTLs after it deleted
+// the record, as a teardown does. The heartbeat finds the record gone and
+// the incarnation's undone tombstone in its place, so the claim passes to
+// the tombstone: the undo's context is not cancelled and its fence still
+// passes. A tombstone of another incarnation does not take the claim.
+func TestReconcileProvisioning_UndoOutlivesItsRecord(t *testing.T) {
+	ttl := ProvisioningCleanupClaimTTL
+	ProvisioningCleanupClaimTTL = 200 * time.Millisecond
+	t.Cleanup(func() { ProvisioningCleanupClaimTTL = ttl })
+	ctx := context.Background()
+	now := time.Now().UTC()
+	store := seal.NewMemoryBackend()
+	svc := undoneService(t, store, "node-a")
+	old := TenantInfo{ID: "abandoned", Name: "abandoned", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningReconcileAge)}
+	raw, err := marshalTenantRecord(&old)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(ctx, MetadataKey(old.ID), raw))
+	list := func(context.Context) ([]TenantInfo, error) { return []TenantInfo{old}, nil }
+	var teardownErr error
+	undo := func(uctx context.Context, id string) error {
+		if err := svc.UndoCreateTenant(uctx, id); err != nil {
+			return err
+		}
+		time.Sleep(3 * ProvisioningCleanupClaimTTL)
+		teardownErr = errors.Join(uctx.Err(), CheckProvisioningFence(uctx))
+		return nil
+	}
+
+	undone, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord, svc.store.Get)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"abandoned"}, undone)
+	require.NoError(t, teardownErr, "the undo's own record deletion must not cancel the teardown under it")
+
+	other := &provisioningClaim{swap: svc.swapRecord, tombstones: svc.store.Get, id: old.ID, created: now}
+	assert.ErrorIs(t, other.renew(ctx), errProvisioningImportInFlight, "another incarnation's tombstone is no claim of this pass")
 }
 
 // TestReconcileProvisioning_FailedDropKeepsClaim fails a pass's drop. Its
@@ -649,7 +687,7 @@ func TestReconcileProvisioning_FailedDropKeepsClaim(t *testing.T) {
 		return nil
 	}
 
-	_, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	_, _, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord, svc.store.Get)
 	require.ErrorIs(t, err, errDrop)
 	info, err := svc.GetTenant(ctx, "reused")
 	require.NoError(t, err)
@@ -657,7 +695,7 @@ func TestReconcileProvisioning_FailedDropKeepsClaim(t *testing.T) {
 	assert.True(t, info.cleanupClaim.Until.After(time.Now()), "the kept claim lapses only at its TTL")
 
 	dropper.fail = nil
-	undone, next, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord)
+	undone, next, err := svc.reconcileProvisioningWith(ctx, testLogger(), list, undo, now, svc.swapRecord, svc.store.Get)
 	require.NoError(t, err)
 	assert.Empty(t, undone)
 	assert.Empty(t, undoneBy)

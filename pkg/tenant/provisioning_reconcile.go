@@ -174,18 +174,27 @@ func unmarshalTenantRecord(data []byte, info *TenantInfo) error {
 // they fail, until it lapses) and fences each of their writes on it.
 // Without a swap (a store with no guarded swap wired) the pass runs
 // unclaimed, as before.
+//
+// The undo itself deletes the record it is claimed on, after writing the
+// incarnation's undone tombstone: from then on the tombstone is the fence
+// (the id is not reused until the teardown is done and acknowledged), so a
+// renew that finds the record gone and that incarnation's undone tombstone
+// in its place hands the claim over to it (transferred) instead of
+// cancelling the teardown that is running under it.
 type provisioningClaim struct {
-	swap    provisioningRecordSwap
-	id      string
-	created time.Time
+	swap       provisioningRecordSwap
+	tombstones tombstoneReader
+	id         string
+	created    time.Time
 	// mu guards held, until, lost and unsettled: hold's heartbeat and
 	// fence renew the claim while its op runs.
-	mu        sync.Mutex
-	held      time.Time
-	token     string
-	until     time.Time
-	lost      bool
-	unsettled bool
+	mu          sync.Mutex
+	held        time.Time
+	token       string
+	until       time.Time
+	lost        bool
+	unsettled   bool
+	transferred bool
 }
 
 // provisioningFenceKey carries a held claim's fence in a drop's context.
@@ -217,6 +226,9 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.transferred {
+		return nil
+	}
 	if c.token == "" {
 		var raw [16]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -237,13 +249,34 @@ func (c *provisioningClaim) renew(ctx context.Context) error {
 		return nil, nil
 	})
 	if errors.Is(err, ErrTenantNotFound) {
-		return errProvisioningImportInFlight
+		return c.transferToTombstone(ctx)
 	}
 	if err != nil {
 		return err
 	}
 	c.held = info.UpdatedAt
 	c.until = until
+	return nil
+}
+
+// transferToTombstone is renew's answer to a record that is gone: when
+// the incarnation the claim was taken on has its undone tombstone, the
+// undo running under the claim deleted the record, and the tombstone
+// fences the id from here on, so the claim is transferred to it. Anything
+// else (no tombstone, another incarnation's, a deleted tenant's) is a lost
+// claim. c.mu is held.
+func (c *provisioningClaim) transferToTombstone(ctx context.Context) error {
+	if c.tombstones == nil {
+		return errProvisioningImportInFlight
+	}
+	ts, present, err := readTombstone(ctx, c.tombstones, c.id)
+	if err != nil {
+		return err
+	}
+	if !present || !ts.Undone() || !ts.CreatedAt.Equal(c.created) {
+		return errProvisioningImportInFlight
+	}
+	c.transferred = true
 	return nil
 }
 
@@ -515,7 +548,7 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 // is undone then even if nothing else triggers a pass (provisioningRetry).
 func (s *TenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
 	now := time.Now().UTC()
-	undone, next, err := s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, now, s.swapRecord)
+	undone, next, err := s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, now, s.swapRecord, s.store.Get)
 	next = s.provisioningRetry.backoff(next, now, err)
 	s.provisioningRetry.arm(s.logger, next, now, s.ReconcileProvisioning)
 	return undone, err
@@ -525,7 +558,7 @@ func (s *TenantService) ReconcileProvisioning(ctx context.Context) ([]string, er
 // bound. See TenantService.ReconcileProvisioning.
 func (s *kvTenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
 	now := time.Now().UTC()
-	undone, next, err := s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, now, s.swapRecord)
+	undone, next, err := s.reconcileProvisioningWith(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, now, s.swapRecord, s.store.Get)
 	next = s.provisioningRetry.backoff(next, now, err)
 	s.provisioningRetry.arm(s.logger, next, now, s.ReconcileProvisioning)
 	return undone, err
@@ -556,7 +589,7 @@ func (t *teardownSeams) SetProvisioningDatabaseDropper(d ProvisioningDatabaseDro
 // before (and refuses a tenant whose databases remain).
 func (t *teardownSeams) reconcileProvisioningWith(ctx context.Context, logger *slog.Logger,
 	list func(context.Context) ([]TenantInfo, error), undo func(context.Context, string) error, now time.Time,
-	swap provisioningRecordSwap,
+	swap provisioningRecordSwap, tombstones tombstoneReader,
 ) ([]string, time.Time, error) {
 	listed := make(map[string]TenantInfo)
 	seen := func(ctx context.Context) ([]TenantInfo, error) {
@@ -567,7 +600,7 @@ func (t *teardownSeams) reconcileProvisioningWith(ctx context.Context, logger *s
 		return infos, err
 	}
 	clearThenUndo := func(ctx context.Context, id string) error {
-		claim := &provisioningClaim{swap: swap, id: id, created: listed[id].CreatedAt}
+		claim := &provisioningClaim{swap: swap, tombstones: tombstones, id: id, created: listed[id].CreatedAt}
 		defer func() {
 			if err := claim.release(ctx); err != nil {
 				logger.Warn("tenant reconcile: releasing the cleanup claim failed; it lapses on its own",
