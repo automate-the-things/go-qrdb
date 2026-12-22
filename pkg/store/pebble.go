@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -197,6 +198,13 @@ type PebbleStateMachine struct {
 	// replacement's start until the update publishing it commits, or until
 	// clearAbandonedBuilds puts the replaced entries back (replaceLocks).
 	replacing replaceLocks
+
+	// recoveryHeld names the indexes a snapshot recovery that failed after
+	// clearing storage left held (holdRecoveryRanges): their old handles
+	// would read the cleared range, so direct calls to them stay refused
+	// until a recovery installs a snapshot and restores the indexes, or a
+	// reopen rebuilds them from storage. Guarded by mu.
+	recoveryHeld []string
 
 	// applyingDropped names the indexes the update in progress dropped,
 	// in applyingDroppedBatch, its batch (droppedInUpdate); set and cleared
@@ -691,18 +699,20 @@ func (r *replaceLocks) callsInRange(name string) bool {
 
 // hold holds name unless it is held already, refusing every direct call
 // whose key range intersects name's from here on, and waits for those in
-// flight.
-func (r *replaceLocks) hold(name string) {
+// flight. It reports whether it held name, false when name was held
+// already.
+func (r *replaceLocks) hold(name string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.init()
 	if _, ok := r.held[name]; ok {
-		return
+		return false
 	}
 	r.held[name] = struct{}{}
 	for r.callsInRange(name) {
 		r.drained.Wait()
 	}
+	return true
 }
 
 // release releases name if hold held it.
@@ -1014,8 +1024,12 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	// A fresh index build left unpublished by a crash or a close mid-update
 	// still holds the chunks it committed; they are cleared before any
 	// update, hash or snapshot reads storage. The scan below records them
-	// again from their markers, and holds their names again.
+	// again from their markers, and holds their names again. The names a
+	// failed snapshot recovery held are released too: the indexes are
+	// rebuilt from this storage, and no handle from before reads it.
 	s.forgetAbandonedBuilds()
+	s.releaseNames(s.recoveryHeld)
+	s.recoveryHeld = nil
 	if recoverBuildsHook != nil {
 		recoverBuildsHook()
 	}
@@ -2380,19 +2394,36 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	}
 	defer adm.Done()
 
+	// Every index's range is held from before the clear until the indexes
+	// are restored: a direct call made on a handle of an index before the
+	// recovery would otherwise read the cleared range, or write into it a
+	// key the snapshot never held. The hold waits for the calls in flight.
+	held, fresh := s.holdRecoveryRanges()
+
 	// Clear all existing data.
 	if err := s.clearAll(); err != nil {
+		// Nothing was cleared: the names this recovery held are released,
+		// and those held before (an abandoned build's, or a failed
+		// recovery's) stay held.
+		s.releaseNames(fresh)
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 	// The clear took every abandoned build's chunks and marker with it; a
 	// range still recorded would delete the recovered index of its name.
-	// Its name stays held until the recovery returns: a direct call made
-	// on a handle of the index before the recovery would otherwise read
-	// the cleared range, or write into it a key the snapshot never held,
-	// before the snapshot commits and the indexes are restored. The names
-	// are released whether the recovery succeeds or fails, so no direct
-	// call stays refused for a build no cleanup will process.
-	defer s.releaseNames(s.dropAbandonedBuilds())
+	// Its name, held since the build was abandoned, stays held with the
+	// others. A recovery that fails from here on has left the ranges
+	// cleared under the old handles, so it keeps every name held
+	// (recoveryHeld) until a later recovery restores the indexes; one that
+	// succeeds releases them all.
+	held = append(held, s.dropAbandonedBuilds()...)
+	recovered := false
+	defer func() {
+		if recovered {
+			s.releaseRecoveryRanges(held)
+		} else {
+			s.recoveryHeld = held
+		}
+	}()
 	if recoverClearedHook != nil {
 		recoverClearedHook()
 	}
@@ -2461,7 +2492,36 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 
+	recovered = true
 	return nil
+}
+
+// holdRecoveryRanges holds, for a snapshot recovery, the name of every
+// index the store publishes and every name a failed recovery left held,
+// waiting for the direct calls in flight in their ranges. It returns them
+// all, and those of them no hold held before (fresh). The CALLER MUST HOLD
+// s.mu for writing.
+func (s *PebbleStateMachine) holdRecoveryRanges() (names, fresh []string) {
+	names = slices.Clone(s.recoveryHeld)
+	for name := range s.indexes {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		if s.replacing.hold(name) {
+			fresh = append(fresh, name)
+		}
+	}
+	return names, fresh
+}
+
+// releaseRecoveryRanges releases names, which holdRecoveryRanges held,
+// and forgets the names a failed recovery left held: the caller's names
+// include them. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) releaseRecoveryRanges(names []string) {
+	s.releaseNames(names)
+	s.recoveryHeld = nil
 }
 
 // clearAll removes all entries from the database using a range deletion.
