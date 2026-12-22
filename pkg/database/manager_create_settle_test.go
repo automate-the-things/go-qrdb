@@ -106,7 +106,6 @@ func TestManager_Create_IndeterminateWriteRemovesItsOwnRecord(t *testing.T) {
 	assert.Equal(t, db.Incarnation(), meta.Incarnation)
 }
 
-
 // A committed batch whose ambiguous outcome a create settles keeps its
 // whole effect but the record: the generation counter the batch advanced
 // survives the settlement, so the next create of the name is numbered

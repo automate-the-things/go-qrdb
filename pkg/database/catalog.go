@@ -149,7 +149,6 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 	}
 }
 
-
 // batchOutcomeUnknownError marks an error a create's guarded batch returned
 // without kvstore.ErrNotApplied: the batch may have committed, and the
 // caller must read back before it treats the create as failed.
