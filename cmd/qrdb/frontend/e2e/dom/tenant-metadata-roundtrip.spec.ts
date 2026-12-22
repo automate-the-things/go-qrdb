@@ -186,9 +186,15 @@ async function createTenant(page: Page): Promise<void> {
   await page.getByTestId("create-tenant-admin-result-done").click();
 }
 
-/** Opens the tenant detail by clicking the list row showing `name`. */
+/**
+ * Opens the tenant detail by clicking the list row showing `name`. The
+ * locator is the table cell: a bare getByText(name) also matches the create
+ * toast (Tenant "<name>" created.), and while the list re-read the create
+ * started is still in flight (a 3-node cluster can take seconds to answer
+ * the create) the toast is the only match, so the click opened nothing.
+ */
 async function openTenant(page: Page, name: string): Promise<void> {
-  await page.getByText(name).first().click();
+  await page.getByRole("cell", { name, exact: true }).click();
   await expect(
     page.getByRole("heading", { name: `Tenant Quotas — ${TENANT_ID}` }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -362,7 +368,10 @@ test.describe("tenant metadata on a 3-node raft cluster", () => {
 
   test.beforeEach(async () => {
     // Node 1 serves on the Vite proxy's target port, so the UI talks to it.
-    cluster = await startCluster(3);
+    // A seal-off node builds no tenant onboarding service (POST /v1/tenants
+    // answers 501), so the cluster runs a passphrase barrier, as the
+    // single-node cases run a committed barrier.
+    cluster = await startCluster(3, { seal: "passphrase" });
   });
 
   test.afterEach(async () => {

@@ -458,6 +458,39 @@ test.describe("Admin - Seal Manager", () => {
   });
 });
 
+// A node started with seal.enabled: false has no barrier to migrate: the view
+// names docs/barrier-seal/user.md's supported migration, never a restart with
+// sealing enabled (which encrypts nothing and can wedge the boot).
+test.describe("Admin - Seal Manager: seal-disabled node", () => {
+  test.use({
+    mockState: {
+      ...secondLaunchEmbeddedState,
+      sealStatus: {
+        sealed: false,
+        initialized: true,
+        sharesRequired: 0,
+        sharesProvided: 0,
+        sharesTotal: 0,
+        strategy: "none",
+        sealDisabled: true,
+      },
+    },
+  });
+
+  test("offers the supported migration, not a restart", async ({ page }) => {
+    await navigateToSealManager(page);
+    const note = page.getByTestId("seal-disabled-note");
+    await expect(note).toBeVisible({ timeout: LOAD_TIMEOUT });
+    const migration = page.getByTestId("seal-disabled-migration");
+    await expect(migration).toContainText("new seal-enabled deployment");
+    await expect(migration).toContainText("verified backup and restore");
+    await expect(migration).toContainText("re-seed it from your application");
+    await expect(note).not.toContainText("restart the server with sealing enabled to configure it");
+    await expect(page.getByTestId("enable-encryption-wizard")).toHaveCount(0);
+    await expect(page.getByTestId("configure-encryption-btn")).toHaveCount(0);
+  });
+});
+
 test.describe("Admin - Seal Manager: cluster seal, passphrase and ceremony", () => {
   const passphraseState = {
     ...secondLaunchEmbeddedState,

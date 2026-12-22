@@ -98,15 +98,17 @@ test.describe("Index query (real backend — bug #10)", () => {
   );
 
   test(
-    "GET /index/query on missing index returns 500 (server documents non-existence as error)",
+    "GET /index/query on missing index returns 404",
     async ({ request, daemon }) => {
-      // The server returns HTTP 500 for a missing index query, not 404.
-      // This spec documents and asserts that contract so a future change to
-      // return 404 instead will be caught by this test.
+      // A query on an index that does not exist is a missing resource:
+      // handleIndexQuery writes the service's error through mapHTTPError
+      // (pkg/api/rest/handlers_index.go: `writeErrorJSON(w,
+      // mapHTTPError(err), err)`), which answers 404 for it. A change back
+      // to 500 is caught here.
       const resp = await request.get(
         `${daemon.adminUrl}/index/query?index_name=no-such-index-${Date.now()}&value=x`,
       );
-      expect(resp.status()).toBe(500);
+      expect(resp.status(), await resp.text()).toBe(404);
     },
   );
 

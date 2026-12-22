@@ -30,14 +30,32 @@ let api: APIRequestContext | null = null;
 
 test.describe.configure({ mode: "serial" });
 
+// The environment overrides below are this file's daemon's only. The DOM
+// tier runs every file in one worker process and the fixture passes that
+// process's environment to each qrdbd it spawns, so an override left in
+// place boots every later file's daemon with an MVCC state machine: a
+// memory database there reports a revision instead of 501.
+const ENV_OVERRIDES = { QRDB_AUTH_ENABLED: "false", QRDB_RAFT_SM_TYPE: "mvcc" } as const;
+const savedEnv = new Map<string, string | undefined>();
+
+/** Puts back the environment the overrides replaced. */
+function restoreEnv(): void {
+  for (const [k, v] of savedEnv) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  savedEnv.clear();
+}
+
 test.beforeAll(async ({ playwright }) => {
+  for (const k of Object.keys(ENV_OVERRIDES)) savedEnv.set(k, process.env[k]);
   // The server's config validation refuses seal.enabled=false while
   // auth.enabled is at its default (true) before the --auth-enabled=false
   // flag applies; the fixture passes the parent environment through, so the
   // env override reaches validation and the daemon boots unsealed.
-  process.env.QRDB_AUTH_ENABLED = "false";
+  process.env.QRDB_AUTH_ENABLED = ENV_OVERRIDES.QRDB_AUTH_ENABLED;
   // A compaction policy needs a store that keeps MVCC history.
-  process.env.QRDB_RAFT_SM_TYPE = "mvcc";
+  process.env.QRDB_RAFT_SM_TYPE = ENV_OVERRIDES.QRDB_RAFT_SM_TYPE;
   daemon = await startDaemon({ seal: "none" });
   api = await playwright.request.newContext({
     baseURL: daemon.adminUrl,
@@ -54,6 +72,7 @@ test.beforeAll(async ({ playwright }) => {
 });
 
 test.afterAll(async () => {
+  restoreEnv();
   if (api) {
     for (const name of [DB_NAME, BARRIER_DB, RAFT_DB]) {
       const resp = await api.delete(`/v1/databases/${name}`);

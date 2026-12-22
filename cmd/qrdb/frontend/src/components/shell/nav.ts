@@ -34,7 +34,11 @@ import {
   ScrollText,
 } from "@lucide/svelte";
 import type { AdminView } from "../../stores/navigation.svelte.ts";
-import { adminViewAllowed, hasAdminViews } from "../../stores/connection-manager.svelte.ts";
+import {
+  adminViewAllowed,
+  hasAdminViews,
+  selfServiceViewGranted,
+} from "../../stores/connection-manager.svelte.ts";
 import type { IconComponent } from "../ui/types.ts";
 
 export interface RailItem {
@@ -73,7 +77,20 @@ export function railGroups(
     title: "You",
     items: [{ view: "my-permissions", label: "My permissions", icon: ShieldCheck }],
   };
-  if (!hasAdminViews(profileId)) return [you];
+  if (!hasAdminViews(profileId)) {
+    // A caller that administers nothing still runs its own tenant's keyring
+    // when its role holds dek:status (and dek:rotate): it keeps the Tenant
+    // keys page, outside any admin section (see selfServiceViewGranted).
+    if (!selfServiceViewGranted(profileId, "tenant-keys")) return [you];
+    return [
+      {
+        id: "keys",
+        title: "Keys and seal",
+        items: [{ view: "tenant-keys", label: "Tenant keys", icon: KeySquare }],
+      },
+      you,
+    ];
+  }
   const groups: RailGroup[] = [
     {
       id: "home",
