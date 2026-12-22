@@ -866,6 +866,22 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		defer func() { _ = snap.Close() }()
 		return readerStateDigest(snap)
 	}
+	// A KV-only export reads every key under its prefix with its lease
+	// binding from one snapshot, as the digest does: one point-in-time view,
+	// read lazily under the query's byte bound, the admitted reader's so a
+	// sealed barrier refuses it.
+	if q, ok := query.(*statemachine.SnapshotPairsQuery); ok {
+		snap, err := rd.Snapshot()
+		if err != nil {
+			s.mu.RUnlock()
+			return nil, err
+		}
+		s.saves.Add(1)
+		s.mu.RUnlock()
+		defer s.saves.Done()
+		defer func() { _ = snap.Close() }()
+		return statemachine.SnapshotPairsOfSnapshot(snap, q, snapshotPairsSkip(string(q.Prefix)))
+	}
 	defer s.mu.RUnlock()
 
 	switch q := query.(type) {
@@ -1118,6 +1134,20 @@ func scanPrefixIn(rd storage.Reader, pq *statemachine.PrefixQuery) (map[string][
 	}
 
 	return result, nil
+}
+
+// snapshotPairsSkip names the keys under prefix a SnapshotPairsQuery leaves
+// out, as scanPrefixIn does: the reserved 0x00 namespace (the lease table,
+// its bindings and the state machine's own records) and, unless the prefix
+// is inside a namespace whose owner enumerates it, the internal system keys.
+func snapshotPairsSkip(prefix string) func(key []byte) bool {
+	skipFilter := skipInternalKeyFilter(prefix)
+	return func(key []byte) bool {
+		if len(key) > 0 && key[0] == 0x00 {
+			return true
+		}
+		return !skipFilter && isInternalKey(string(key))
+	}
 }
 
 // prefixUpperBound computes the upper bound for a prefix scan. Returns nil

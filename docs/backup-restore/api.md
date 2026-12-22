@@ -14,16 +14,83 @@ service: gRPC, Unix and QUIC answer `Unimplemented`; REST answers 501
 
 ## Capability matrix
 
-| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | `scp` permission |
-|---|---|---|---|---|---|---|
-| Create | `POST /v1/backups` | `BackupCreate` | `backup.Create` | `qrdb_backup_create` | `BackupClient.CreateBackup` | `backup:create` |
-| List | `GET /v1/backups/list` | `BackupList` | `backup.List` | `qrdb_backup_list` | `ListBackups` | `backup:list` |
-| Get | `GET /v1/backups/{id}` | `BackupGet` | `backup.Get` | `qrdb_backup_get` | `GetBackup` | `backup:read` |
-| Delete | `DELETE /v1/backups/{id}` | `BackupDelete` | `backup.Delete` | `qrdb_backup_delete` | `DeleteBackup` | `backup:delete` |
-| Restore | `POST /v1/backups/restore` | `BackupRestore` | `backup.Restore` | `qrdb_backup_restore` | `RestoreBackup` | `backup:restore` |
-| Verify | `POST /v1/backups/{id}/verify` | `BackupVerify` | `backup.Verify` | `qrdb_backup_verify` | `VerifyBackup` | `backup:verify` |
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | CLI | `scp` permission |
+|---|---|---|---|---|---|---|---|
+| Create | `POST /v1/backups` | `BackupCreate` | `backup.Create` | `qrdb_backup_create` | `BackupClient.CreateBackup` | `qrdb backup create` | `backup:create` |
+| List | `GET /v1/backups/list` | `BackupList` | `backup.List` | `qrdb_backup_list` | `ListBackups` | `qrdb backup list` | `backup:list` |
+| Get | `GET /v1/backups/{id}` | `BackupGet` | `backup.Get` | `qrdb_backup_get` | `GetBackup` | `qrdb backup get` | `backup:read` |
+| Delete | `DELETE /v1/backups/{id}` | `BackupDelete` | `backup.Delete` | `qrdb_backup_delete` | `DeleteBackup` | `qrdb backup delete` | `backup:delete` |
+| Restore | `POST /v1/backups/restore` | `BackupRestore` | `backup.Restore` | `qrdb_backup_restore` | `RestoreBackup` | `qrdb backup restore` | `backup:restore` |
+| Verify | `POST /v1/backups/{id}/verify` | `BackupVerify` | `backup.Verify` | `qrdb_backup_verify` | `VerifyBackup` | `qrdb backup verify` | `backup:verify` |
+| Export tenant | `POST /v1/backups/tenant-export` | `BackupExportTenant` | `backup.ExportTenant` | `qrdb_backup_export_tenant` | `TenantTransferClient.ExportTenant` | `qrdb backup export-tenant` | `backup:create` |
+| Import tenant | `POST /v1/backups/tenant-import` | `BackupImportTenant` | `backup.ImportTenant` | `qrdb_backup_import_tenant` | `TenantTransferClient.ImportTenant` | `qrdb backup import-tenant` | `backup:restore` |
+| Read export transfer | `POST /v1/backups/tenant-export/read` | `BackupExportTenantRead` | `backup.ExportTenantRead` | `qrdb_backup_export_tenant_read` | inside `ExportTenant` | inside `export-tenant` | `backup:create` |
+| Begin import transfer | `POST /v1/backups/tenant-import/begin` | `BackupImportTenantBegin` | `backup.ImportTenantBegin` | `qrdb_backup_import_tenant_begin` | inside `ImportTenant` | inside `import-tenant` | `backup:restore` |
+| Append import chunk | `POST /v1/backups/tenant-import/append` | `BackupImportTenantAppend` | `backup.ImportTenantAppend` | `qrdb_backup_import_tenant_append` | inside `ImportTenant` | inside `import-tenant` | `backup:restore` |
+| Commit import transfer | `POST /v1/backups/tenant-import/commit` | `BackupImportTenantCommit` | `backup.ImportTenantCommit` | `qrdb_backup_import_tenant_commit` | inside `ImportTenant` | inside `import-tenant` | `backup:restore` |
+| Abort import transfer | `POST /v1/backups/tenant-import/abort` | `BackupImportTenantAbort` | `backup.ImportTenantAbort` | `qrdb_backup_import_tenant_abort` | inside `ImportTenant` | inside `import-tenant` | `backup:restore` |
 
-All six are present on all six transports.
+The first eight are present on all six transports. The SDK reaches the two
+tenant operations through `Client.TenantTransfer()`. The five transfer
+operations are on the five remote transports. The SDK and the CLI drive them
+from inside `ExportTenant` and `ImportTenant`; the embedded transport calls
+the service directly and needs none of them.
+
+Tenant export seals every database of one tenant into a bundle encrypted
+under the key `key_ref` names (a tenant bundle is never plaintext) and signed
+by the exporting server's tenant bundle signing key. Tenant import verifies
+the signature, refuses a signer outside the importing server's trust set and
+a bundle whose content does not match what was signed, and creates the
+tenant on the requested isolation rung (`prefix`, `barrier`, `volume` or
+`raft`). A refused or failed import leaves nothing behind. The whole bundle
+is held in memory on both sides.
+
+### Chunked transfers
+
+Every transport caps one message at 4 MiB, and a tenant bundle is usually
+larger. A bundle larger than one 1 MiB chunk therefore moves as a
+*transfer*: an in-memory session on the node that serves it.
+
+- **Export.** `tenant-export` answers with `transfer_id` and `bundle_size`
+  and no inline `bundle`. The caller reads from `offset` 0 with
+  `tenant-export/read`, which returns up to 1 MiB of `data` and `eof`, and
+  reads again from the next offset until `eof`. The read that reaches
+  `eof` releases the transfer. A bundle of one chunk or less comes back
+  inline, `bundle_size` set and no transfer opened.
+- **Import.** `tenant-import/begin` takes the import request without
+  `bundle` (a `bundle` there is refused) and returns `transfer_id`.
+  `tenant-import/append` stages chunk `seq` of at most 1 MiB; `seq` starts
+  at 0 and counts up by one. Resending the last chunk with the same bytes is
+  a no-op, so a retried append is safe. `tenant-import/commit` runs the
+  whole-bundle import above on the staged bytes: the signature and every
+  database are verified in full before the tenant exists, so a tampered
+  chunk creates nothing. `tenant-import/abort` releases a transfer of
+  either kind.
+
+A transfer belongs to the identity that began it; any other caller gets
+`NOT_FOUND` for it, as for an unknown transfer. A node holds at most 8 open
+transfers, drops one idle for 15 minutes and refuses a bundle over 1 GiB.
+Transfers do not survive a restart and are not shared between nodes, so
+every call of one transfer must reach the same node.
+
+```json
+{ "bundle_id": "…", "databases": ["orders", "users"], "transfer_id": "9c1e…", "bundle_size": 6291456 }
+```
+
+```json
+{ "transfer_id": "9c1e…", "offset": 1048576 }
+```
+
+```json
+{ "data": "…", "eof": false }
+```
+
+```json
+{ "transfer_id": "4b07…", "seq": 0, "data": "…" }
+```
+
+`append` and `abort` answer `204 No Content` over REST. `commit` answers as
+`tenant-import` does.
 
 Restore is `POST /v1/backups/restore` rather than a method on the backup's own
 path, because the request selects target shards and carries a decryption key —
@@ -126,6 +193,85 @@ has already passed verification, named per shard.
   "expected_checksum": "9f2c…e41a", "actual_checksum": "9f2c…e41a" }
 ```
 
+`POST /v1/backups/tenant-export` — request and response (`bundle` is
+base64 in JSON):
+
+```json
+{ "tenant_id": "acme", "key_provider_id": "software", "key_ref": "tenant-bundle.key" }
+```
+
+```json
+{ "bundle_id": "…", "databases": ["orders", "users"], "bundle": "…", "bundle_size": 734 }
+```
+
+A bundle larger than one chunk comes back as a transfer instead; see
+[Chunked transfers](#chunked-transfers).
+
+`POST /v1/backups/tenant-import` — request and response.
+`decryption_key_ref` is optional and overrides the key reference the bundle
+records.
+
+An imported tenant is created with its first admin, exactly as
+`POST /v1/tenants` creates one: the request carries the same first-admin
+fields (`admin_username` and exactly one of `admin_csr_pem` and
+`admin_cert_pem`, with `admin_chain_pem`, `trust_anchors_pem`,
+`barrier_auto_unseal` and `volume_pool` as tenant create takes them). Nothing
+about the admin is read from the bundle. An import without `admin_username`
+is refused with the error tenant create gives, and an import whose admin
+cannot be enrolled leaves no tenant behind. The response carries the admin's
+credential; there is never a private key.
+
+The tenant stays `provisioning` while its databases are restored and turns
+`active` only after every restore has committed. A failed import drops only
+the databases it created and undoes the tenant create, so the same bundle
+can be imported again; a node whose tenant service cannot undo a create
+without retiring the tenant ID refuses the import before creating anything.
+
+On a dedicated rung (`barrier`, `volume`, `raft`) the import needs
+`barrier_auto_unseal`. A self-managed barrier is created sealed and stays
+sealed until its admin initialises it, so nothing could be restored into it:
+that needs a staged import (create, initialise the barrier, then restore),
+which is not supported, and the import is refused up front with
+`InvalidArgument`.
+
+A database that proxies to a remote server is refused at export: the bundle
+carries no connection. A database exported with a dedicated WAL is refused
+at import unless the destination honours it, which needs a `raft` tenant.
+A `raft` tenant has no default database (every database is its own
+shard), so a bundle that carries keys in the default database is refused on
+the `raft` rung with `FailedPrecondition`.
+
+A strictly isolated tenant (the cluster floor or the tenant's own isolation
+policy is `strict`, on the `barrier`, `volume` or `raft` rung) is exported
+only under the tenant's own key: `key_ref` must be the tenant ID, the
+reference the tenant's data-encryption keys are wrapped under. Any other key
+is refused with `PermissionDenied` before any data is read, so a strict
+tenant's bundle is never sealed under an operator's key. A tenant whose
+isolation policy cannot be read is refused with `Unavailable`.
+
+```json
+{ "bundle": "…", "isolation": "barrier", "decryption_key_ref": "tenant-bundle.key",
+  "barrier_auto_unseal": true, "admin_username": "acme-admin", "admin_csr_pem": "-----BEGIN CERTIFICATE REQUEST-----…" }
+```
+
+```json
+{ "bundle_id": "…", "tenant_id": "acme", "isolation": "barrier",
+  "databases": ["orders", "users"],
+  "admin": { "user_id": "7", "username": "acme-admin", "cert_pem": "…", "thumbprint": "…" } }
+```
+
+The CLI writes the exported bundle to a local file and reads it back for
+import. `import-tenant` takes tenant create's first-admin flags
+(`--admin-username`, `--admin-csr` or `--admin-cert`, `--admin-chain`,
+`--trust-anchors`, `--barrier-auto-unseal`, `--pool`, `--out`):
+
+```sh
+qrdb backup export-tenant --tenant acme --encryption-key-file tenant-bundle.key --output acme.bundle
+qrdb ca csr --username acme-admin --out ./acme-admin
+qrdb backup import-tenant --input acme.bundle --isolation barrier --barrier-auto-unseal \
+  --admin-username acme-admin --admin-csr ./acme-admin/csr.pem
+```
+
 ## Compression and encryption
 
 `compression` accepts `none` (the default), `zstd` and `snappy`. The value is
@@ -151,6 +297,14 @@ The checksum provides **integrity**; authenticated encryption provides
 | Unregistered `key_provider_id`, or wrong key reference, on restore | 400 | `INVALID_ARGUMENT` — `BackupDecryptionFailedError`, **fail closed** (see [../key-wrapping/api.md](../key-wrapping/api.md)) |
 | Tampered shard ciphertext on restore | 400 | `INVALID_ARGUMENT` — `BackupVerificationFailedError` wrapping `BackupShardIntegrityError`, **fail closed** -- a DIFFERENT typed error from the row above; checked at a different layer (see [../key-wrapping/api.md](../key-wrapping/api.md)) |
 | Plaintext backup restored without `allow_plaintext` | 400 | `INVALID_ARGUMENT` — `BackupPlaintextRestoreNotAllowedError`, **fail closed** |
+| Tenant export without `key_ref` | 400 | `INVALID_ARGUMENT`, **fail closed** |
+| Tenant import of a tampered bundle, or of a bundle whose signer is not in the trust set | 400 | `INVALID_ARGUMENT`, **fail closed**: nothing is created |
+| Tenant transfer unknown, expired or begun by another identity | 404 | `NOT_FOUND` — `TenantTransferNotFoundError` |
+| Import chunk out of sequence | 409 | `FAILED_PRECONDITION` — `TenantTransferSequenceError` |
+| Import chunk over 1 MiB, or `begin` carrying a `bundle` | 400 | `INVALID_ARGUMENT` — `TenantTransferChunkError`, `TenantTransferInlineBundleError` |
+| Export read past the end of the bundle | 416 | `OUT_OF_RANGE` — `TenantTransferOffsetError` |
+| Transfer bundle over 1 GiB | 413 | `RESOURCE_EXHAUSTED` — `TenantTransferTooLargeError`; the transfer is released |
+| 8 transfers already open on the node | 429 | `RESOURCE_EXHAUSTED` — `TenantTransferLimitError`; retry later |
 | Backup not found | 404 | `NOT_FOUND` |
 | Checksum mismatch under `validate_first` | 409 | `FAILED_PRECONDITION` — restore aborts before touching shards |
 | Snapshot capture failed | 500 | `INTERNAL` — recorded as `status: failed` |

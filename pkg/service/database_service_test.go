@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -1380,5 +1381,56 @@ func TestDatabaseService_UpdateSQLForTenant(t *testing.T) {
 	system := tenant.WithTenantID(context.Background(), tenantid.System)
 	if _, err := svc.UpdateSQLForTenant(system, "acme-sql", nil); !errors.As(err, &notFound) {
 		t.Fatalf("system UpdateSQLForTenant() = %v, want *database.NotFoundError", err)
+	}
+}
+
+// OD-7 at create: a volume- or raft-isolated tenant keeps every database's
+// data under its tenant root, so an objstore database (data named outside
+// it) is refused before the manager is asked, with no catalog record and no
+// provider I/O. Other isolation modes are not refused by this check.
+func TestCreateForTenant_ObjstoreRefusedUnderTenantRootIsolation(t *testing.T) {
+	for _, mode := range []tenant.IsolationType{tenant.IsolationVolume, tenant.IsolationRaft} {
+		t.Run(string(mode), func(t *testing.T) {
+			logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+			mgr := databasetest.NewManager(logger, t.TempDir())
+			t.Cleanup(func() { _ = mgr.Close() })
+			svc := NewDatabaseService(mgr,
+				WithEntitlementChecker(&mockEntitlementChecker{}),
+				WithTenantInfoLookup(&fakeTenantInfoLookup{info: &tenant.TenantInfo{ID: "acme", IsolationType: mode}}),
+				WithDatabaseLogger(logger),
+			)
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+			root := filepath.Join(t.TempDir(), "objects")
+
+			_, err := svc.CreateForTenant(ctx, database.DatabaseConfig{
+				Name:    "blobs",
+				Backend: database.BackendObjstore,
+				Objstore: &database.DatabaseObjstoreConfig{
+					Provider: "local",
+					Settings: map[string]string{"path": root},
+				},
+			})
+			var conflict *database.BackendIsolationConflictError
+			if !errors.As(err, &conflict) {
+				t.Fatalf("CreateForTenant under %s isolation = %v, want *database.BackendIsolationConflictError", mode, err)
+			}
+			if _, err := mgr.GetOwned("blobs", "acme"); err == nil {
+				t.Fatal("the refused create left a catalog record")
+			}
+			if _, err := os.Stat(root); !os.IsNotExist(err) {
+				t.Fatalf("the refused create touched the provider root: %v", err)
+			}
+		})
+	}
+}
+
+func TestRefuseIsolationConflict_OnlyTenantRootModes(t *testing.T) {
+	for _, mode := range []tenant.IsolationType{"", tenant.IsolationPrefix, tenant.IsolationBarrier} {
+		if err := database.RefuseIsolationConflict("blobs", database.BackendObjstore, mode); err != nil {
+			t.Errorf("RefuseIsolationConflict(objstore, %q) = %v, want nil", mode, err)
+		}
+	}
+	if err := database.RefuseIsolationConflict("orders", database.BackendPebble, tenant.IsolationVolume); err != nil {
+		t.Errorf("RefuseIsolationConflict(pebble, volume) = %v, want nil", err)
 	}
 }

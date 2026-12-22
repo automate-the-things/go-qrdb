@@ -27,6 +27,8 @@ import (
 // Lookup reads state without going through Raft. Supported query types:
 //   - []byte: point lookup by key (returns []byte value or nil)
 //   - *PrefixQuery: prefix scan returning map[string][]byte
+//   - *SnapshotPairsQuery: every key under a prefix, with its lease, from one
+//     point-in-time view, returning []SnapshotPair
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
@@ -74,6 +76,8 @@ func (k *KVStateMachine) Lookup(query interface{}) (interface{}, error) {
 		return k.lookupKey(q)
 	case *PrefixQuery:
 		return k.lookupPrefix(q)
+	case *SnapshotPairsQuery:
+		return k.lookupSnapshotPairs(q)
 	case kv.ListQuery:
 		return k.listKeys(q.Prefix)
 	case statedigest.Query:

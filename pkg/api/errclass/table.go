@@ -899,6 +899,61 @@ var backupRules = []rule{
 	// build cannot read, never a tamper this build could safely decode.
 	as(&service.BackupEnvelopeVersionError{}, InvalidArgument),
 	as(&service.BackupManifestAlgorithmError{}, InvalidArgument),
+	// Tenant export/import (row tenant-export-import): a request missing
+	// its tenant, key or isolation rung, and a bundle that does not
+	// decode, names an unknown format, or fails to authenticate. The
+	// operational wrappers (TenantExportError, TenantImportError) are
+	// left to classify by the store error they wrap.
+	as(&service.TenantExportEmptyTenantError{}, InvalidArgument),
+	as(&service.TenantExportKeyRequiredError{}, InvalidArgument),
+	// A strict tenant's export sealed under a key other than the tenant's
+	// own is refused (DS-11434); one whose isolation policy cannot be read
+	// is refused until it can.
+	as(&service.TenantExportStrictKeyError{}, PermissionDenied),
+	as(&service.TenantIsolationPolicyUnreadableError{}, Unavailable),
+	as(&service.TenantImportIsolationError{}, InvalidArgument),
+	// An import onto a self-managed dedicated barrier needs a staged
+	// import this build does not offer: the request is refused as asked.
+	as(&service.TenantImportSelfManagedBarrierError{}, InvalidArgument),
+	// The target cannot roll a failed import back without retiring the
+	// tenant ID, a source database proxies to a remote server, or the
+	// destination cannot honour a database's dedicated WAL: fixed on the
+	// deployment, not by the caller.
+	as(&service.TenantImportUndoUnavailableError{}, FailedPrecondition),
+	as(&service.TenantDatabaseRemoteError{}, FailedPrecondition),
+	as(&service.TenantDatabaseBarrierError{}, FailedPrecondition),
+	as(&service.TenantDatabaseLiveLockError{}, FailedPrecondition),
+	as(&service.TenantDatabaseDedicatedWALError{}, FailedPrecondition),
+	as(&service.TenantDatabaseDefaultUnsupportedError{}, FailedPrecondition),
+	as(&service.TenantBundleMalformedError{}, InvalidArgument),
+	as(&service.TenantBundleVersionError{}, InvalidArgument),
+	as(&service.TenantBundleTamperedError{}, InvalidArgument),
+	// An unsigned bundle, a signer outside the importing deployment's
+	// trust set, or a signature that does not verify: the caller's
+	// bundle is refused, as a tampered one is.
+	as(&service.TenantBundleSignatureError{}, InvalidArgument),
+	// The deployment has no tenant bundle signing key configured, or its
+	// signing key / trusted public keys do not load: fixed by server
+	// configuration, not by the caller.
+	as(&service.TenantExportSigningKeyRequiredError{}, FailedPrecondition),
+	as(&service.TenantBundleKeyError{}, FailedPrecondition),
+	// A node without a tenant service serves no tenant export or import.
+	as(&service.TenantTransferNotConfiguredError{}, FailedPrecondition),
+	// Chunked tenant transfers: an unknown, expired or foreign transfer,
+	// a chunk out of sequence or out of size, a read past the end and a
+	// begin carrying its bundle inline are the caller's; a bundle over
+	// the cap is too large to send at all, and the per-node open limit is
+	// an exhausted resource worth retrying later.
+	as(&service.TenantTransferNotFoundError{}, NotFound),
+	as(&service.TenantTransferSequenceError{}, FailedPrecondition),
+	as(&service.TenantTransferChunkError{}, InvalidArgument),
+	as(&service.TenantTransferOffsetError{}, OutOfRange),
+	as(&service.TenantTransferInlineBundleError{}, InvalidArgument),
+	as(&service.TenantTransferTooLargeError{}, TooLarge),
+	as(&service.TenantTransferLimitError{}, ResourceExhausted),
+	// A database snapshot inside an authenticated bundle that does not
+	// decode is the bundle's fault, not the node's.
+	as(&service.TenantDatabaseSnapshotError{}, InvalidArgument),
 	// The artifact is not in a restorable state; retrying the same restore
 	// will not change that.
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),

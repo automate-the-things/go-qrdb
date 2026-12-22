@@ -613,6 +613,44 @@ func (s *KVService) ListAll(ctx context.Context, prefix string) ([]string, error
 	return keys, nil
 }
 
+// snapshotPairs returns every key under prefix with its value and the
+// lease it is bound to, internal keys included (as ListAll lists them),
+// from one SnapshotPairsQuery: the state machine reads them, and each key's
+// lease binding, from one point-in-time view of its backend, never cut at a
+// key count, and stops at limit (*RangeResultTooLargeError) before it
+// collects more. A state machine that cannot read such a view refuses with
+// *TenantDatabaseSnapshotUnsupportedError. It is the KV-only tenant
+// export's read (kvSnapshotReaderOf); it is unexported so it stays off the
+// sdk/go public surface.
+func (s *KVService) snapshotPairs(ctx context.Context, prefix string, limit SnapshotLimit) ([]*KeyValue, error) {
+	result, err := s.host.SyncRead(ctx, s.shardID, &statemachine.SnapshotPairsQuery{
+		Prefix:    []byte(prefix),
+		MaxBytes:  limit.MaxBytes,
+		Uncharged: limit.Uncharged,
+	})
+	var unsupported *statemachine.SnapshotPairsUnsupportedError
+	var tooLarge *statemachine.SnapshotPairsTooLargeError
+	switch {
+	case errors.As(err, &unsupported):
+		return nil, &TenantDatabaseSnapshotUnsupportedError{}
+	case errors.As(err, &tooLarge):
+		return nil, &RangeResultTooLargeError{Limit: tooLarge.Limit, Read: tooLarge.Read}
+	case err != nil:
+		return nil, s.translateReadError(err)
+	case result == nil:
+		return nil, nil
+	}
+	pairs, ok := result.([]statemachine.SnapshotPair)
+	if !ok {
+		return nil, &ReadError{Err: &unexpectedResultTypeError{}}
+	}
+	out := make([]*KeyValue, 0, len(pairs))
+	for _, p := range pairs {
+		out = append(out, &KeyValue{Key: p.Key, Value: p.Value, LeaseID: p.Lease})
+	}
+	return out, nil
+}
+
 // Scan returns all key-value pairs matching the given prefix. Uses a
 // PrefixQuery for compatibility with the basic FastStateMachine. Internal
 // keys in the internal namespace are excluded from the results unless the

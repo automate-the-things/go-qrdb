@@ -133,6 +133,33 @@ func (h *hardConfinedKV) ListAll(ctx context.Context, prefix string) ([]string, 
 	return filterHardConfinedKeys(keys, prefix), nil
 }
 
+// SnapshotPairs forwards the KV-only export's point-in-time read, without
+// the hard-confined records ListAll leaves out.
+func (h *hardConfinedKV) SnapshotPairs(ctx context.Context, prefix string, limit SnapshotLimit) ([]*KeyValue, error) {
+	if isHardConfinedWholeKey(prefix) {
+		return nil, &HardConfinedKeyError{Key: prefix}
+	}
+	kvs, err := SnapshotKVPairsOf(ctx, h.KVServicer, prefix, limit)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(kvs))
+	for _, kv := range kvs {
+		keys = append(keys, string(kv.Key))
+	}
+	keep := make(map[string]bool, len(keys))
+	for _, k := range filterHardConfinedKeys(keys, prefix) {
+		keep[k] = true
+	}
+	out := kvs[:0]
+	for _, kv := range kvs {
+		if keep[string(kv.Key)] {
+			out = append(out, kv)
+		}
+	}
+	return out, nil
+}
+
 func (h *hardConfinedKV) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
 	if isHardConfinedKey(prefix) || isHardConfinedRoot(prefix) {
 		return nil, &HardConfinedKeyError{Key: prefix}

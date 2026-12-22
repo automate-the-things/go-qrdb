@@ -18,6 +18,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -200,5 +202,122 @@ func TestRangePage_MaxResultBytesCountsThePage(t *testing.T) {
 		service.WithPage(service.RangePage{Limit: 1}), service.WithMaxResultBytes(20))
 	if err != nil || len(kvs) != 2 {
 		t.Fatalf("page within its byte bound = %d keys, %v; want the key and the one past it", len(kvs), err)
+	}
+}
+
+// TestRangePage_UncountedReadsOnlyThePage proves an uncounted page, unsorted
+// or by key ascending, answers the keys, values and continuation key the
+// counted page answers, at the current and a past revision and over keys of
+// several lengths, while reading no further than the page and the key past
+// it in each key length's run.
+func TestRangePage_UncountedReadsOnlyThePage(t *testing.T) {
+	s, past := pageStore(t)
+	for i := 0; i < 12; i++ {
+		if _, err := s.Put([]byte(fmt.Sprintf("k-long-%03d", i)), []byte("long"), 0); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	const lengths = 2
+	sorts := []struct {
+		order  service.SortOrder
+		target service.SortTarget
+	}{
+		{service.SortNone, service.SortByKey},
+		{service.SortAscend, service.SortByKey},
+	}
+	for _, sort := range sorts {
+		for _, rev := range []int64{0, past} {
+			for _, limit := range []int64{1, 3, 7, 40} {
+				for _, start := range []string{"k", "k05", "k-long-004"} {
+					opts := []service.RangeOption{service.WithRevision(rev), service.WithSort(sort.order, sort.target)}
+					counted, _, _, err := s.Range([]byte(start), []byte("l"),
+						append(opts, service.WithPage(service.RangePage{Limit: limit}))...)
+					if err != nil {
+						t.Fatalf("counted page: %v", err)
+					}
+					got, count, _, err := s.Range([]byte(start), []byte("l"),
+						append(opts, service.WithPage(service.RangePage{Limit: limit, Uncounted: true}))...)
+					if err != nil {
+						t.Fatalf("uncounted page: %v", err)
+					}
+					name := fmt.Sprintf("sort %v/%v rev %d limit %d start %s", sort.order, sort.target, rev, limit, start)
+					if len(got) != len(counted) {
+						t.Fatalf("%s: uncounted page = %d keys, want %d", name, len(got), len(counted))
+					}
+					for i := range got {
+						if !bytes.Equal(got[i].Key, counted[i].Key) || !bytes.Equal(got[i].Value, counted[i].Value) {
+							t.Fatalf("%s: key %d = %s=%s, want %s=%s", name, i, got[i].Key, got[i].Value, counted[i].Key, counted[i].Value)
+						}
+					}
+					if count > lengths*(limit+1) {
+						t.Fatalf("%s: uncounted page read %d keys, want at most %d", name, count, lengths*(limit+1))
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestRangePage_SortedUncountedStopsAcrossKeyLengths: a page by key
+// ascending over many key lengths, each holding fewer keys than the page,
+// keeps only the range's first Limit+1 keys and leaves every run at its
+// first key past them, instead of reading Limit+1 keys of every run; it
+// still answers what the counted page answers.
+func TestRangePage_SortedUncountedStopsAcrossKeyLengths(t *testing.T) {
+	s := newTestStore(t)
+	const lengths = 40
+	for n := 3; n < 3+lengths; n++ {
+		for _, c := range []string{"a", "b", "c"} {
+			if _, err := s.Put([]byte(c+strings.Repeat("x", n-1)), []byte("v"), 0); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+		}
+	}
+	const limit = 5
+	opts := []service.RangeOption{service.WithSort(service.SortAscend, service.SortByKey)}
+	counted, _, _, err := s.Range([]byte("a"), []byte("d"), append(opts, service.WithPage(service.RangePage{Limit: limit}))...)
+	if err != nil {
+		t.Fatalf("counted page: %v", err)
+	}
+	got, read, _, err := s.Range([]byte("a"), []byte("d"), append(opts, service.WithPage(service.RangePage{Limit: limit, Uncounted: true}))...)
+	if err != nil {
+		t.Fatalf("uncounted page: %v", err)
+	}
+	if len(got) != len(counted) {
+		t.Fatalf("uncounted page = %d keys, want %d", len(got), len(counted))
+	}
+	for i := range got {
+		if !bytes.Equal(got[i].Key, counted[i].Key) {
+			t.Fatalf("key %d = %s, want %s", i, got[i].Key, counted[i].Key)
+		}
+	}
+	// Every run's three keys fit under Limit+1, so a per-run bound reads
+	// all 3*lengths of them; the page's own bound reads about one per run.
+	if read >= 2*lengths {
+		t.Fatalf("uncounted page read %d keys, want under %d", read, 2*lengths)
+	}
+}
+
+// TestRangePage_MaxLimitAnswersTheWholeRange: a page whose limit is the
+// largest int64, counted or not, sorted by key or not, answers every key of
+// the range, as the range without a page does; the limit is never overflowed
+// into dropping the page's keys.
+func TestRangePage_MaxLimitAnswersTheWholeRange(t *testing.T) {
+	s, _ := pageStore(t)
+	whole, _, _, err := s.Range([]byte("k"), []byte("l"))
+	if err != nil || len(whole) == 0 {
+		t.Fatalf("whole range = %d keys, %v; want keys", len(whole), err)
+	}
+	for _, order := range []service.SortOrder{service.SortNone, service.SortAscend} {
+		for _, uncounted := range []bool{false, true} {
+			got, _, _, err := s.Range([]byte("k"), []byte("l"), service.WithSort(order, service.SortByKey),
+				service.WithPage(service.RangePage{Limit: math.MaxInt64, Uncounted: uncounted}))
+			if err != nil {
+				t.Fatalf("sort %v uncounted %t: %v", order, uncounted, err)
+			}
+			if len(got) != len(whole) {
+				t.Fatalf("sort %v uncounted %t: page = %d keys, want the range's %d", order, uncounted, len(got), len(whole))
+			}
+		}
 	}
 }

@@ -115,6 +115,13 @@ type Tombstone struct {
 	// id never counts toward a later one.
 	Undo string `json:"undo,omitempty"`
 
+	// CleanupHolder is, on an undone tombstone a reconcile pass's undo
+	// wrote, that pass's cleanup claim token (the record's CleanupClaim
+	// holder when it was deleted). Only that pass's claim passes to the
+	// tombstone (provisioningClaim.transferToTombstone), and only while the
+	// tombstone still carries it.
+	CleanupHolder string `json:"cleanup_holder,omitempty"`
+
 	// TornDown is set on an undone tombstone by the last step of its
 	// teardown, once the barrier is destroyed and the shared keyspace
 	// reclaimed. No node acknowledges the undo before it is set, so the id
@@ -204,6 +211,9 @@ func newUndoneTombstone(info *TenantInfo, now time.Time) *Tombstone {
 	t := newTombstone(info, now)
 	t.State = TombstoneUndone
 	t.Undo = rand.Text()
+	if info != nil && info.cleanupClaim != nil {
+		t.CleanupHolder = info.cleanupClaim.Holder
+	}
 	return t
 }
 

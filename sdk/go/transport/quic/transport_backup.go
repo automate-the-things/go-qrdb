@@ -22,10 +22,14 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantxfer"
 )
 
 // Compile-time interface assertion.
 var _ transport.BackupClient = (*Transport)(nil)
+
+var _ transport.TenantTransferClient = (*Transport)(nil)
 
 // CreateBackup captures a new backup via the QUIC backup.Create handler.
 func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupRequest) (*transport.BackupInfo, error) {
@@ -185,6 +189,94 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 		ActualChecksum:   resp.GetActualChecksum(),
 		Errors:           resp.GetErrors(),
 	}, nil
+}
+
+// ExportTenant seals every database of one tenant into a signed bundle.
+func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		req = &transport.TenantExportRequest{}
+	}
+	var resp pb.BackupExportTenantResponse
+	if err := t.backupCall(ctx, "ExportTenant", "backup.ExportTenant", &pb.BackupExportTenantRequest{
+		TenantId: req.TenantID, KeyProviderId: req.KeyProviderID, KeyRef: req.KeyRef,
+	}, &resp); err != nil {
+		return nil, err
+	}
+	bundle := resp.GetBundle()
+	if id := resp.GetTransferId(); id != "" {
+		var err error
+		bundle, err = tenantxfer.ReadAll(ctx, resp.GetBundleSize(), func(ctx context.Context, offset uint64) ([]byte, bool, error) {
+			var chunk pb.BackupExportTenantReadResponse
+			if err := t.backupCall(ctx, "ExportTenant", "backup.ExportTenantRead", &pb.BackupExportTenantReadRequest{TransferId: id, Offset: offset}, &chunk); err != nil {
+				return nil, false, err
+			}
+			return chunk.GetData(), chunk.GetEof(), nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &transport.TenantExportResult{BundleID: resp.GetBundleId(), Databases: resp.GetDatabases(), Bundle: bundle}, nil
+}
+
+// ImportTenant creates the bundle's tenant on the requested isolation rung.
+func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req != nil && tenantxfer.Chunked(req.Bundle) {
+		head := *req
+		head.Bundle = nil
+		return tenantxfer.Import[*transport.TenantImportResult]{
+			Begin: func(ctx context.Context) (string, error) {
+				var resp pb.BackupImportTenantBeginResponse
+				if err := t.backupCall(ctx, "ImportTenant", "backup.ImportTenantBegin", enrollconv.TenantImportRequest(&head), &resp); err != nil {
+					return "", err
+				}
+				return resp.GetTransferId(), nil
+			},
+			Append: func(ctx context.Context, id string, seq uint64, chunk []byte) error {
+				var resp pb.BackupImportTenantAppendResponse
+				return t.backupCall(ctx, "ImportTenant", "backup.ImportTenantAppend", &pb.BackupImportTenantAppendRequest{TransferId: id, Seq: seq, Data: chunk}, &resp)
+			},
+			Commit: func(ctx context.Context, id string) (*transport.TenantImportResult, error) {
+				var resp pb.BackupImportTenantResponse
+				if err := t.backupCall(ctx, "ImportTenant", "backup.ImportTenantCommit", &pb.BackupImportTenantCommitRequest{TransferId: id}, &resp); err != nil {
+					return nil, err
+				}
+				return enrollconv.TenantImportResult(&resp), nil
+			},
+			Abort: func(ctx context.Context, id string) error {
+				var resp pb.BackupImportTenantAbortResponse
+				return t.backupCall(ctx, "ImportTenant", "backup.ImportTenantAbort", &pb.BackupImportTenantAbortRequest{TransferId: id}, &resp)
+			},
+		}.Run(ctx, req.Bundle)
+	}
+	var resp pb.BackupImportTenantResponse
+	if err := t.backupCall(ctx, "ImportTenant", "backup.ImportTenant", enrollconv.TenantImportRequest(req), &resp); err != nil {
+		return nil, err
+	}
+	return enrollconv.TenantImportResult(&resp), nil
+}
+
+// backupCall marshals req, calls the QUIC method and unmarshals the reply
+// into resp, wrapping every failure in a RequestError named for method.
+func (t *Transport) backupCall(ctx context.Context, method, quicMethod string, req, resp proto.Message) error {
+	payload, err := proto.Marshal(req)
+	if err != nil {
+		return &transport.RequestError{Method: method, Err: err}
+	}
+	respBytes, err := t.call(ctx, quicMethod, payload)
+	if err != nil {
+		return &transport.RequestError{Method: method, Err: err}
+	}
+	if err := proto.Unmarshal(respBytes, resp); err != nil {
+		return &transport.RequestError{Method: method, Err: err}
+	}
+	return nil
 }
 
 // quicProtoToBackupInfo converts a proto BackupInfo to its transport form.

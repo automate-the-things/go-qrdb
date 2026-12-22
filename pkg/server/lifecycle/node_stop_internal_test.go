@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // TestNode_StopRunsEveryCloserLIFOAndReturnsTheFirstFailure: Stop tears down
@@ -44,6 +45,31 @@ func TestNode_StopRunsEveryCloserLIFOAndReturnsTheFirstFailure(t *testing.T) {
 	}
 	if want := []string{"c", "b", "a"}; !slices.Equal(order, want) {
 		t.Fatalf("closer order = %v, want %v (LIFO, every closer run)", order, want)
+	}
+}
+
+// retryStoppingTenants is a tenant service that records when its
+// provisioning reconcile retries are stopped.
+type retryStoppingTenants struct {
+	tenant.TenantServicer
+	order *[]string
+}
+
+func (r retryStoppingTenants) StopProvisioningRetry() { *r.order = append(*r.order, "retry") }
+
+// TestNode_StopEndsTenantReconcileRetriesBeforeClosers: Stop ends the
+// tenant reconcile's scheduled retries before any closer closes the stores
+// they would run against, so no retry outlives the node.
+func TestNode_StopEndsTenantReconcileRetriesBeforeClosers(t *testing.T) {
+	var order []string
+	n := &Node{Tenant: retryStoppingTenants{order: &order}}
+	n.addCloser(func() error { order = append(order, "store"); return nil })
+
+	if err := n.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop() = %v", err)
+	}
+	if want := []string{"retry", "store"}; !slices.Equal(order, want) {
+		t.Fatalf("stop order = %v, want %v", order, want)
 	}
 }
 

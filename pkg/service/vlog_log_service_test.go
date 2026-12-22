@@ -37,6 +37,7 @@ import (
 	"github.com/transparency-dev/merkle/proof"
 	"github.com/transparency-dev/merkle/rfc6962"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
@@ -3112,5 +3113,54 @@ func TestLogService_StandaloneBarrierStoreFencesAPausedCreate(t *testing.T) {
 	listed, err := f.svc.ListLogs(f.ctx, &ListLogsRequest{Database: "ledger"})
 	if err != nil || len(listed.Logs) != 0 {
 		t.Fatalf("ListLogs in the successor = %v, %v; want no log", listed, err)
+	}
+}
+
+// transferLogViews serves the fake data-plane views with a real log
+// service, as the server's registry does.
+type transferLogViews struct {
+	*fakeDatabaseViews
+	logs LogService
+}
+
+func (v transferLogViews) LogService(string, string) (LogService, error) { return v.logs, nil }
+
+// TestTenantTransferStore_LogProbeAsSystemOperator: the export's log probe
+// reads the exported tenant's logs on the node's behalf. An authenticated
+// system-tenant backup operator, whom ListLogs confines to its own tenant,
+// exports a tenant's database that holds no logs, and is refused one that
+// holds a user log.
+func TestTenantTransferStore_LogProbeAsSystemOperator(t *testing.T) {
+	operator := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "backup-operator", TenantID: tenantid.System})
+	for _, tc := range []struct {
+		name    string
+		logs    []vlog.LogID
+		refused bool
+	}{
+		{name: "no logs"},
+		{name: "a user log", logs: []vlog.LogID{{TenantID: "acme", Database: "orders", Log: "events"}}, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked vlog.ListRequest
+			logs := newTestLogService(t, readHost(func(q interface{}) (interface{}, error) {
+				asked, _ = q.(vlog.ListRequest)
+				return tc.logs, nil
+			}), nil)
+			mgr := newTransferManager(t)
+			seedTransferDatabase(t, mgr, "acme", "orders", map[string]string{"o/1": "widget"})
+			store := NewTenantTransferStore(mgr, newFakeTransferTenants())
+			store.SetDatabaseViews(transferLogViews{fakeDatabaseViews: newFakeDatabaseViews(), logs: logs})
+			_, err := store.SnapshotTenantDatabase(operator, "acme", "orders")
+			var engine *TenantDatabaseEngineContentError
+			switch {
+			case tc.refused && !errors.As(err, &engine):
+				t.Fatalf("SnapshotTenantDatabase = %v, want *TenantDatabaseEngineContentError", err)
+			case !tc.refused && err != nil:
+				t.Fatalf("SnapshotTenantDatabase by the system operator = %v", err)
+			}
+			if asked != (vlog.ListRequest{TenantID: "acme", Database: "orders"}) {
+				t.Fatalf("log probe read %+v, want acme's orders", asked)
+			}
+		})
 	}
 }

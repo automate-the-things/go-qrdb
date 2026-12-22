@@ -102,6 +102,18 @@ type OnboardTenantRequest struct {
 	// after its first admin is bound (bootstrap.TenantProvisionConfig's
 	// BeforeActivate): a tenant import restores its databases there.
 	beforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
+	// onActivateFailed runs when the activation after beforeActivate fails,
+	// before the create is undone (bootstrap.TenantProvisionConfig's
+	// OnActivateFailed): a tenant import drops its restored databases there.
+	onActivateFailed func(ctx context.Context, info *tenant.TenantInfo) error
+	// timeout, when longer than the service's own bound, bounds this
+	// onboarding instead: a tenant import restores its databases inside
+	// the onboarding, which a create's budget does not cover.
+	timeout time.Duration
+	// importing marks the created tenant's provisioning record as an
+	// import's (tenant.WithProvisioningImport), so the provisioning
+	// reconcile gives it the import's age before its first restore write.
+	importing bool
 }
 
 // so is the request's SO, or nil when it names none. The PIN is sealed into
@@ -368,6 +380,9 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	if req.VolumePool != "" {
 		opts = append(opts, tenant.WithVolumePool(req.VolumePool))
 	}
+	if req.importing {
+		opts = append(opts, tenant.WithProvisioningImport())
+	}
 
 	ev := onboardEvent(ctx, req)
 	if s.audit != nil {
@@ -420,7 +435,11 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	// The service bounds the provisioning; the caller's sooner deadline still
 	// applies. The audit outcome is settled on its own bound, so an
 	// onboarding the deadline cut short is still recorded.
-	provisionCtx, cancel := context.WithTimeout(ctx, s.timeout)
+	timeout := s.timeout
+	if req.timeout > timeout {
+		timeout = req.timeout
+	}
+	provisionCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	soCfg, err := req.so(provisionCtx)
 	if err != nil {
@@ -428,19 +447,20 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		return nil, err
 	}
 	result, err := bootstrap.ProvisionTenant(provisionCtx, bootstrap.TenantProvisionConfig{
-		TenantID:        req.ID,
-		DisplayName:     req.Name,
-		Isolation:       isolation,
-		AdminUsername:   req.AdminUsername,
-		AdminCSRPEM:     req.AdminCSRPEM,
-		AdminCertPEM:    req.AdminCertPEM,
-		AdminChainPEM:   req.AdminChainPEM,
-		TrustAnchorsPEM: req.TrustAnchorsPEM,
-		CreateOptions:   opts,
-		AdminEnrollment: bootstrap.AdminEnrollCert,
-		Exclusive:       true,
-		SO:              soCfg,
-		BeforeActivate:  req.beforeActivate,
+		TenantID:         req.ID,
+		DisplayName:      req.Name,
+		Isolation:        isolation,
+		AdminUsername:    req.AdminUsername,
+		AdminCSRPEM:      req.AdminCSRPEM,
+		AdminCertPEM:     req.AdminCertPEM,
+		AdminChainPEM:    req.AdminChainPEM,
+		TrustAnchorsPEM:  req.TrustAnchorsPEM,
+		CreateOptions:    opts,
+		AdminEnrollment:  bootstrap.AdminEnrollCert,
+		Exclusive:        true,
+		SO:               soCfg,
+		BeforeActivate:   req.beforeActivate,
+		OnActivateFailed: req.onActivateFailed,
 	}, deps)
 	if err != nil {
 		settle(err)

@@ -26,3 +26,12 @@ func (c *Client) Backup() transport.BackupClient {
 	}
 	return nil
 }
+
+// TenantTransfer returns the tenant export and import client, or nil when
+// the underlying transport has none. Every built-in transport implements it.
+func (c *Client) TenantTransfer() transport.TenantTransferClient {
+	if tc, ok := c.transport.(transport.TenantTransferClient); ok {
+		return tc
+	}
+	return nil
+}

@@ -16,7 +16,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -165,8 +164,9 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		Status:        initialStatus(cfg.firstAdmin),
 		UpdatedAt:     now,
 	}
+	info.importing = cfg.importing && info.Status == StatusProvisioning
 
-	data, err := json.Marshal(info)
+	data, err := marshalTenantRecord(info)
 	if err != nil {
 		return nil, &StoreError{Op: "marshal", Err: err}
 	}
@@ -241,7 +241,7 @@ func (s *kvTenantService) readTenantRecord(ctx context.Context, tenantID string)
 		return nil, nil, ErrTenantNotFound
 	}
 	var info TenantInfo
-	if err := json.Unmarshal(data, &info); err != nil {
+	if err := unmarshalTenantRecord(data, &info); err != nil {
 		return nil, nil, &StoreError{Op: "unmarshal", Err: err}
 	}
 	return data, &info, nil
@@ -281,7 +281,7 @@ func (s *kvTenantService) ListTenants(ctx context.Context) ([]TenantInfo, error)
 		}
 
 		var info TenantInfo
-		if err := json.Unmarshal(data, &info); err != nil {
+		if err := unmarshalTenantRecord(data, &info); err != nil {
 			s.logger.Warn("skipping corrupt tenant metadata",
 				slog.String("key", key),
 				slog.String("error", err.Error()))
@@ -331,7 +331,7 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 		return ErrTenantNotFound
 	}
 	var info TenantInfo
-	if uerr := json.Unmarshal(data, &info); uerr != nil {
+	if uerr := unmarshalTenantRecord(data, &info); uerr != nil {
 		// A record that will not decode still names a tenant that must be
 		// retired; the tombstone carries the id and nothing else.
 		info = TenantInfo{ID: tenantID}

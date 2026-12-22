@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -135,6 +136,101 @@ func TestBindFirstAdmin_CancelledCallerUndoesOnLiveContext(t *testing.T) {
 	assert.Equal(t, "acme", undoneID)
 	assert.NoError(t, undoCtxErr, "the undo ran on the caller's cancelled context")
 	assert.True(t, undoHasDeadline, "the undo context is not bounded on its own")
+}
+
+// cleaningBinder binds nothing and records, through order, when its
+// activation-failure cleanup runs.
+type cleaningBinder struct {
+	order   *[]string
+	refused error
+	bindErr error
+}
+
+func (b cleaningBinder) BindFirstAdmin(context.Context, *TenantInfo) error { return b.bindErr }
+
+func (b cleaningBinder) ActivationFailed(ctx context.Context, info *TenantInfo, cause error) error {
+	*b.order = append(*b.order, "cleanup:"+info.ID+":"+FromContext(ctx))
+	var act *TenantActivationError
+	if !errors.As(cause, &act) {
+		*b.order = append(*b.order, "cause is not the activation error")
+	}
+	return b.refused
+}
+
+// TestBindFirstAdmin_ActivationFailureCleansUpBeforeTheUndo fails the
+// activation after a successful bind: the binder's cleanup runs before the
+// undo frees the id, never after it, and a failed cleanup is reported in
+// UndoErr while the undo still runs.
+func TestBindFirstAdmin_ActivationFailureCleansUpBeforeTheUndo(t *testing.T) {
+	activationRefused := errors.New("activation refused")
+	for _, cleanupErr := range []error{nil, errors.New("drop refused")} {
+		var order []string
+		err := bindFirstAdmin(context.Background(), testLogger(), cleaningBinder{order: &order, refused: cleanupErr}, &TenantInfo{ID: "acme"},
+			func(_ context.Context, id string) error {
+				order = append(order, "undo:"+id)
+				return nil
+			},
+			func(context.Context, string) (*TenantInfo, error) { return nil, activationRefused })
+		var bindErr *FirstAdminBindError
+		require.ErrorAs(t, err, &bindErr)
+		require.ErrorIs(t, bindErr.Cause, activationRefused)
+		assert.Equal(t, []string{"cleanup:acme:acme", "undo:acme"}, order)
+		if cleanupErr == nil {
+			assert.NoError(t, bindErr.UndoErr)
+			continue
+		}
+		var ce *ActivationCleanupError
+		require.ErrorAs(t, bindErr.UndoErr, &ce)
+		assert.ErrorIs(t, ce, cleanupErr)
+	}
+
+	// A bind error is not an activation failure: the binder undid its own
+	// writes, so no cleanup runs.
+	var order []string
+	bindRefused := errors.New("bind refused")
+	_ = bindFirstAdmin(context.Background(), testLogger(), cleaningBinder{order: &order, bindErr: bindRefused}, &TenantInfo{ID: "acme"},
+		func(_ context.Context, id string) error {
+			order = append(order, "undo:"+id)
+			return nil
+		},
+		func(context.Context, string) (*TenantInfo, error) { return nil, nil })
+	assert.Equal(t, []string{"undo:acme"}, order)
+}
+
+// slowCleanupBinder is a cleaningBinder whose cleanup takes delay.
+type slowCleanupBinder struct {
+	cleaningBinder
+	delay time.Duration
+}
+
+func (b slowCleanupBinder) ActivationFailed(ctx context.Context, info *TenantInfo, cause error) error {
+	time.Sleep(b.delay)
+	return b.cleaningBinder.ActivationFailed(ctx, info, cause)
+}
+
+// TestBindFirstAdmin_UndoBoundStartsAfterTheCleanup: the undo of a create
+// whose activation failed gets its whole bound counted from the end of the
+// binder's cleanup, not from before it, so a long cleanup cannot leave the
+// undo an expired context and the tenant id occupied.
+func TestBindFirstAdmin_UndoBoundStartsAfterTheCleanup(t *testing.T) {
+	var order []string
+	var cleanupEnd, undoDeadline time.Time
+	binder := slowCleanupBinder{cleaningBinder: cleaningBinder{order: &order}, delay: 50 * time.Millisecond}
+	err := bindFirstAdmin(context.Background(), testLogger(), binder, &TenantInfo{ID: "acme"},
+		func(uctx context.Context, id string) error {
+			cleanupEnd = time.Now()
+			undoDeadline, _ = uctx.Deadline()
+			order = append(order, "undo:"+id)
+			return uctx.Err()
+		},
+		func(context.Context, string) (*TenantInfo, error) { return nil, errors.New("activation refused") })
+	var bindErr *FirstAdminBindError
+	require.ErrorAs(t, err, &bindErr)
+	require.NoError(t, bindErr.UndoErr)
+	assert.Equal(t, []string{"cleanup:acme:acme", "undo:acme"}, order)
+	if undoDeadline.Before(cleanupEnd.Add(firstAdminUndoTimeout - 40*time.Millisecond)) {
+		t.Fatalf("undo deadline = %v after the cleanup ended, want its whole bound %v", undoDeadline.Sub(cleanupEnd), firstAdminUndoTimeout)
+	}
 }
 
 func TestCreateTenant_Raft_BindFailureUndoesTheCreate(t *testing.T) {

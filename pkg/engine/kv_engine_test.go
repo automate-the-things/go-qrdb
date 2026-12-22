@@ -417,6 +417,34 @@ func TestKVEngine_Lookup_UnsupportedType(t *testing.T) {
 	}
 }
 
+// TestKVEngine_Lookup_SnapshotPairs: a KV-only export reads a database
+// through SnapshotPairsQuery; the engine answers it with every key under
+// the prefix, in key order, skipping the reserved namespace, under the
+// byte bound.
+func TestKVEngine_Lookup_SnapshotPairs(t *testing.T) {
+	stg := memory.NewStorage()
+	defer func() { _ = stg.Close() }()
+	for _, k := range []string{"db/b", "db/a", "other/c", "\x00reserved"} {
+		if err := stg.Set([]byte(k), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eng := NewKVEngine(stg)
+	got, err := eng.Lookup(context.Background(), &statemachine.SnapshotPairsQuery{Prefix: []byte("db/")})
+	if err != nil {
+		t.Fatalf("Lookup(SnapshotPairsQuery): %v", err)
+	}
+	pairs, ok := got.([]statemachine.SnapshotPair)
+	if !ok || len(pairs) != 2 || string(pairs[0].Key) != "db/a" || string(pairs[1].Key) != "db/b" || string(pairs[0].Value) != "v" {
+		t.Fatalf("pairs = %#v; want db/a and db/b", got)
+	}
+	_, err = eng.Lookup(context.Background(), &statemachine.SnapshotPairsQuery{Prefix: []byte("db/"), MaxBytes: 5})
+	var tooLarge *statemachine.SnapshotPairsTooLargeError
+	if !errors.As(err, &tooLarge) {
+		t.Fatalf("Lookup past the byte bound = %v; want SnapshotPairsTooLargeError", err)
+	}
+}
+
 func TestKVEngine_Lookup_UnsupportedStructType(t *testing.T) {
 	stg := memory.NewStorage()
 	defer func() { _ = stg.Close() }()

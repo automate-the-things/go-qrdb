@@ -16,6 +16,7 @@ package mvcc
 
 import (
 	"bytes"
+	"container/heap"
 	"errors"
 	"sort"
 	"sync/atomic"
@@ -592,7 +593,9 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 // values of the page's keys alone are then loaded, through the same reader,
 // so the page is one read at one revision and holds the values of its own
 // keys, not of the range's. A sort by value reads the values of the range to
-// order it and keeps those of the page.
+// order it and keeps those of the page. An uncounted page (RangePage.Uncounted)
+// in key order reads only as far as the page and the key past it, and
+// counts the keys it read.
 func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, start, end []byte, ro service.RangeOptions) ([]*service.KeyValue, int64, int64, error) {
 	page := ro.Page
 	byValue := ro.SortTarget == service.SortByValue && !ro.KeysOnly
@@ -601,13 +604,26 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	// The keys are enumerated as RangeFrom enumerates them.
 	historical := targetRev < currentRev
 	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()}
-	forEachKey := ForEachMetaKeyInRange
+	forEachKey := forEachMetaKeyByLength
 	if historical {
 		bounds = &storage.IteratorOptions{LowerBound: []byte{prefixData}, UpperBound: []byte{prefixData + 1}}
-		forEachKey = forEachDataKeyInRange
+		forEachKey = forEachDataKeyByLength
 	}
 	iter := r.NewIterator(bounds)
 	defer func() { _ = iter.Close() }()
+
+	// bounded: the caller reads no count (RangePage.Uncounted), so the scan
+	// reads only as far as the page and the key past it. Unsorted, the keys
+	// arrive in the page's order and the scan stops there. By key
+	// ascending (firstKeys), the page holds only the range's first Limit+1
+	// keys seen so far, whatever number of key lengths it visits, in a heap
+	// whose top is the largest: each key length's run arrives in key order,
+	// so once the heap is full a run is left at its first key not below
+	// the top, which neither it nor any later key of the run can enter.
+	byKeyAscend := ro.SortOrder == service.SortAscend && ro.SortTarget == service.SortByKey
+	bounded := page.Uncounted && page.Limit > 0 && (!sorting || byKeyAscend)
+	firstKeys := bounded && sorting
+	var first keyMaxHeap
 
 	// held is the keys within the page's bounds, by their metadata. Without
 	// a sort, the key past the limit closes it: every later key is only
@@ -615,26 +631,42 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	var held []*service.KeyValue
 	var count int64
 	var readErr error
-	scanErr := forEachKey(iter, start, end, func(userKey []byte) bool {
+	scanErr := forEachKey(iter, start, end, func(userKey []byte) keyStep {
+		if firstKeys && int64(len(first)) > page.Limit && bytes.Compare(userKey, first[0].Key) >= 0 {
+			return keyNextLength
+		}
 		full := !sorting && page.Limit > 0 && int64(len(held)) > page.Limit
 		if full && !historical {
 			count++
-			return true
+			return keyNext
 		}
 		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, byValue)
 		if err != nil {
 			if absentAtRevision(err) {
-				return true // The key does not exist at this revision.
+				return keyNext // The key does not exist at this revision.
 			}
 			readErr = err
-			return false
+			return keyStop
 		}
 		count++
 		if !full && page.Holds(kv.ModRevision, kv.CreateRevision) {
+			if firstKeys {
+				heap.Push(&first, kv)
+				if int64(len(first))-1 > page.Limit {
+					heap.Pop(&first)
+				}
+				return keyNext
+			}
 			held = append(held, kv)
+			if bounded && int64(len(held)) > page.Limit {
+				return keyStop
+			}
 		}
-		return true
+		return keyNext
 	})
+	if firstKeys {
+		held = []*service.KeyValue(first)
+	}
 	if err := scanErr; err != nil {
 		return nil, 0, 0, &StoreError{Op: "range scan", Err: err}
 	}
@@ -696,6 +728,31 @@ func resultBytesCrossed(total *int64, kv *service.KeyValue, limit int64) error {
 		return &service.RangeResultTooLargeError{Limit: limit, Read: *total}
 	}
 	return nil
+}
+
+// keyMaxHeap is a sorted page's candidate keys with the largest on top
+// (container/heap), so a page by key ascending keeps only the range's
+// first Limit+1 keys while it enumerates every key length's run.
+type keyMaxHeap []*service.KeyValue
+
+func (h keyMaxHeap) Len() int           { return len(h) }
+func (h keyMaxHeap) Less(i, j int) bool { return bytes.Compare(h[i].Key, h[j].Key) > 0 }
+func (h keyMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+
+// Push appends x, a *service.KeyValue.
+func (h *keyMaxHeap) Push(x any) {
+	kv, _ := x.(*service.KeyValue)
+	*h = append(*h, kv)
+}
+
+// Pop removes and returns the last element.
+func (h *keyMaxHeap) Pop() any {
+	old := *h
+	n := len(old)
+	kv := old[n-1]
+	old[n-1] = nil
+	*h = old[:n-1]
+	return kv
 }
 
 // sortKeyValues sorts results in place according to target, in ascending

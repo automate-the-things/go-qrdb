@@ -263,6 +263,9 @@ func (r *RegularStateMachine) Lookup(_ context.Context, query interface{}) (inte
 		return r.lookupKey(q)
 	case *PrefixQuery:
 		return r.lookupPrefix(q)
+	case *SnapshotPairsQuery:
+		// This state machine keeps no lease bindings to read with its keys.
+		return nil, &SnapshotPairsUnsupportedError{}
 	case kv.ListQuery:
 		return r.listKeys(q.Prefix)
 	default:

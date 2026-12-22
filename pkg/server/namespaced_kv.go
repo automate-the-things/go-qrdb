@@ -15,6 +15,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"strings"
 
@@ -113,6 +114,28 @@ func (s *namespacedKVService) ListAll(ctx context.Context, prefix string) ([]str
 		return nil, err
 	}
 	return s.stripPrefix(keys), nil
+}
+
+// SnapshotPairs reads the namespace's point-in-time snapshot under prefix
+// through the inner view, the namespace prefix stripped from every key.
+func (s *namespacedKVService) SnapshotPairs(ctx context.Context, prefix string, limit service.SnapshotLimit) ([]*service.KeyValue, error) {
+	// The bound is charged on keys as this view returns them: the namespace
+	// prefix the inner store holds on every key is not counted.
+	limit.Uncharged += len(s.prefix)
+	kvs, err := service.SnapshotKVPairsOf(ctx, s.inner, s.prefix+prefix, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*service.KeyValue, 0, len(kvs))
+	for _, kv := range kvs {
+		if !bytes.HasPrefix(kv.Key, []byte(s.prefix)) {
+			continue
+		}
+		c := *kv
+		c.Key = kv.Key[len(s.prefix):]
+		out = append(out, &c)
+	}
+	return out, nil
 }
 
 // Scan returns all key-value pairs matching the given prefix within the

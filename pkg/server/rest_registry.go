@@ -17,6 +17,8 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
+	"sort"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
@@ -119,6 +121,11 @@ type restServiceRegistry struct {
 	// event. nil when the server runs no auth middleware.
 	streamAdmitter service.StreamAdmitter
 
+	// logSvc is the node's verifiable-log service, which addresses a log
+	// by tenant and database in each request. nil when the node serves no
+	// verifiable logs.
+	logSvc service.LogService
+
 	// sqliteAdm gates the write that creates a SQLite VFS database and
 	// counts it in the tenant's sqlite_databases usage (row #926, o1; see
 	// withSQLiteAdmission). nil when the tenant service checks no
@@ -143,6 +150,12 @@ func withNodeRefusal(refusal func() error) RESTRegistryOption {
 // registry resolves re-runs before each event it forwards.
 func withStreamAdmitter(a service.StreamAdmitter) RESTRegistryOption {
 	return func(r *restServiceRegistry) { r.streamAdmitter = a }
+}
+
+// withLogService installs the node's verifiable-log service, which
+// LogService answers for every (tenant, database) scope.
+func withLogService(svc service.LogService) RESTRegistryOption {
+	return func(r *restServiceRegistry) { r.logSvc = svc }
 }
 
 // NewRESTServiceRegistry creates a rest.ServiceRegistry that resolves
@@ -206,6 +219,67 @@ func WithSharedSQLDefaultDatabase(name string) RESTRegistryOption {
 	return func(r *restServiceRegistry) {
 		r.sqlDefaultDB = name
 	}
+}
+
+// SharedDatabaseNames names the databases this registry serves tenantID
+// without a catalog record, under that tenant's own resolution rules
+// (resolve): the configured default SQL database and the pre-registered
+// databases the tenant's isolation serves it, so a tenant export finds the
+// content a MySQL or PostgreSQL client wrote there.
+func (r *restServiceRegistry) SharedDatabaseNames(ctx context.Context, tenantID string) ([]string, error) {
+	var names []string
+	if r.sqlDefaultDB != "" {
+		names = append(names, r.sqlDefaultDB)
+	}
+	if r.dbReg == nil {
+		return names, nil
+	}
+	isolation, err := r.tenantIsolation(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	// Every name implicitDatabase accepts without a catalogue entry is a
+	// database the tenant can write, so the export reads it too: the
+	// node's pre-registered databases are served to every tenant on the
+	// shared store. A volume-isolated tenant's named database resolves
+	// through databaseExists instead (resolve), which asks the catalog
+	// when one is installed: a registered name the tenant holds no record
+	// for is not one of its databases, and probing it would fail.
+	//
+	// The registered default name is one of them: a request naming it
+	// writes under <tenant>/<name>/, a namespace apart from the one an
+	// empty database name writes (tenant.DefaultDatabase), which the export
+	// names itself. Only the empty name and that one are skipped here.
+	registered := r.dbReg.List()
+	sort.Strings(registered)
+	for _, name := range registered {
+		if name == "" || name == tenant.DefaultDatabase || slices.Contains(names, name) {
+			continue
+		}
+		if isolation == tenant.IsolationVolume && !r.databaseExists(tenantID, name) {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// tenantIsolation reports the isolation resolve serves tenantID under
+// (resolveTenant), without the barrier check: listing a tenant's databases
+// reads no data. The system tenant, auto-provisioned, is served under
+// barrier isolation before its record exists.
+func (r *restServiceRegistry) tenantIsolation(ctx context.Context, tenantID string) (tenant.IsolationType, error) {
+	if r.tenantSvc == nil {
+		return tenant.IsolationBarrier, nil
+	}
+	info, err := r.tenantSvc.GetTenant(ctx, tenantID)
+	if err != nil {
+		if tenantID == r.systemTenant {
+			return tenant.IsolationBarrier, nil
+		}
+		return "", err
+	}
+	return info.EffectiveIsolationType(), nil
 }
 
 // withTenantHostRegistry sets the per-tenant volume Host registry. When
@@ -1289,6 +1363,18 @@ func (r *restServiceRegistry) VectorService(tenantID, db string) (service.Vector
 		return nil, notImplemented("vector", "")
 	}
 	return svcs.Vector, nil
+}
+
+// LogService returns the verifiable-log service that holds the logs of
+// the given (tenant, db) scope: the node's one log service, which takes
+// the tenant and database in each request. A tenant export reads it to
+// refuse a database that holds logs. A node that serves no verifiable
+// logs answers not implemented.
+func (r *restServiceRegistry) LogService(_, _ string) (service.LogService, error) {
+	if r.logSvc == nil {
+		return nil, notImplemented("verifiable logs", "")
+	}
+	return r.logSvc, nil
 }
 
 // TransactionService returns the TransactionServicer for the given (tenant, db) scope.
