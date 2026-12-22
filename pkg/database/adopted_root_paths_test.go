@@ -298,6 +298,85 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 	})
 }
 
+// A relocation gives an unmarked Made root's record the identity of the
+// copy the move put at the new path, so the relocated root opens; a copy
+// not in place keeps the source's identity and is still refused there,
+// and a marked root's record is moved as it is.
+func TestRelocateStoreRoots_UnmarkedRootTakesTheCopysIdentity(t *testing.T) {
+	m := &Manager{dataDir: t.TempDir()}
+	from, to := t.TempDir(), t.TempDir()
+	src := filepath.Join(from, "db")
+	if err := os.Mkdir(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dev, ino, known, err := dirIdentity(src)
+	if err != nil || !known {
+		t.Skipf("no directory identity on this platform (err %v)", err)
+	}
+	record := func(t *testing.T, rec storeRootRecord) string {
+		t.Helper()
+		dbDir := t.TempDir()
+		if err := m.writeStoreRoot(dbDir, src, func(r *storeRootRecord) { *r = rec }); err != nil {
+			t.Fatal(err)
+		}
+		return dbDir
+	}
+	moved := filepath.Join(to, "db")
+
+	t.Run("copy not in place", func(t *testing.T) {
+		dbDir := record(t, storeRootRecord{Made: true, Dev: dev, Ino: ino})
+		if err := m.relocateStoreRoots(dbDir, from, to, false); err != nil {
+			t.Fatal(err)
+		}
+		records, err := readAdoptedRoots(dbDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := records[moved]; got.Dev != dev || got.Ino != ino {
+			t.Fatalf("relocated record = %+v, want the source's identity %d/%d", got, dev, ino)
+		}
+	})
+	if err := os.Mkdir(moved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("unmarked", func(t *testing.T) {
+		dbDir := record(t, storeRootRecord{Made: true, Dev: dev, Ino: ino})
+		var swapped *StoreRootSwappedError
+		if err := m.prepareStoreRoot(dbDir, moved); err != nil {
+			t.Fatalf("prepare before the relocation = %v, want nil (no record at the new path)", err)
+		}
+		if err := m.writeStoreRoot(dbDir, moved, func(r *storeRootRecord) { *r = storeRootRecord{Made: true, Dev: dev, Ino: ino} }); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.prepareStoreRoot(dbDir, moved); !errors.As(err, &swapped) {
+			t.Fatalf("prepare with the source's identity at the copy = %v, want *StoreRootSwappedError", err)
+		}
+		dbDir = record(t, storeRootRecord{Made: true, Dev: dev, Ino: ino})
+		if err := m.relocateStoreRoots(dbDir, from, to, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.prepareStoreRoot(dbDir, moved); err != nil {
+			t.Fatalf("prepare of the relocated copy = %v, want nil", err)
+		}
+		if err := m.prepareStoreRoot(dbDir, src); err != nil {
+			t.Fatalf("prepare of the source, kept until forget = %v, want nil", err)
+		}
+	})
+	t.Run("marked", func(t *testing.T) {
+		dbDir := record(t, storeRootRecord{Made: true, Token: "tok", Dev: dev, Ino: ino})
+		if err := m.relocateStoreRoots(dbDir, from, to, false); err != nil {
+			t.Fatal(err)
+		}
+		records, err := readAdoptedRoots(dbDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := records[moved]; got.Token != "tok" || got.Dev != dev || got.Ino != ino {
+			t.Fatalf("relocated marked record = %+v, want it as it was", got)
+		}
+	})
+}
+
 // The removal helpers fail, naming the path, on a path that is not a
 // directory, and syncAncestors fails when a parent cannot be synced.
 func TestStoreRootRemovalHelpers_Failures(t *testing.T) {

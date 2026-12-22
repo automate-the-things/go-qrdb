@@ -216,7 +216,10 @@ func (m *Manager) makeStoreRoot(undo *createUndo, dbDir, root string) error {
 // dbDir's adoptedRootsFile records below fromRoot, keeping the record under
 // the old path too: a relocation whose catalog update has an unknown
 // outcome leaves the record whichever path the catalog names. forget
-// removes the old paths once the catalog names the new ones.
+// removes the old paths once the catalog names the new ones. A relocation
+// runs once the move has copied the tenant's tree to toRoot: a marked
+// root's marker came with the copy, and an unmarked one's record takes
+// the copy's identity (copiedRootIdentity).
 func (m *Manager) relocateStoreRoots(dbDir, fromRoot, toRoot string, forget bool) error {
 	records, err := readAdoptedRoots(dbDir)
 	if err != nil {
@@ -246,6 +249,9 @@ func (m *Manager) relocateStoreRoots(dbDir, fromRoot, toRoot string, forget bool
 			rec.Adopted = adopted
 		}
 		if _, ok := records[moved]; !ok {
+			if err := copiedRootIdentity(&rec, moved); err != nil {
+				return fmt.Errorf("relocate store roots of %q: %w", dbDir, err)
+			}
 			records[moved] = rec
 			changed = true
 		}
@@ -259,6 +265,34 @@ func (m *Manager) relocateStoreRoots(dbDir, fromRoot, toRoot string, forget bool
 	}
 	if err := writeFileAtomic(dbDir, adoptedRootsFile, data); err != nil {
 		return fmt.Errorf("relocate store roots of %q: %w", dbDir, err)
+	}
+	return nil
+}
+
+// copiedRootIdentity gives rec, the record of a Made root with no marker
+// (a default store, whose backend reports no DataRootOwner), the device
+// and inode of the directory the move copied it to at moved: the copy is
+// a new directory, and the identity the create recorded is the source's,
+// so without it every open of the relocated root would refuse it as
+// swapped (prepareStoreRoot). The relocation vouches for the copy, as the
+// create vouched for the root it made: it runs once the move has put the
+// copy there, before the stores reopen. A marked root keeps its record:
+// its marker came with the copy. A copy not in place keeps the source's
+// identity, so the root is still refused rather than taken on trust.
+func copiedRootIdentity(rec *storeRootRecord, moved string) error {
+	if !rec.Made || rec.Token != "" {
+		return nil
+	}
+	exists, err := lstatDir(moved)
+	if err != nil || !exists {
+		return err
+	}
+	dev, ino, known, err := dirIdentity(moved)
+	if err != nil {
+		return err
+	}
+	if known {
+		rec.Dev, rec.Ino = dev, ino
 	}
 	return nil
 }
