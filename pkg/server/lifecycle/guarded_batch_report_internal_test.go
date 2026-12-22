@@ -52,7 +52,6 @@ func TestRaftStores_ReportTheTransactionPath(t *testing.T) {
 	}
 }
 
-
 // TestNewCatalogStore_NumbersInOneGuardedBatch pins the round 5 P1 (earlier
 // 2 and 3) of go-qrdb#923: the database catalog's production system store
 // is the guarded adapter, so a catalog create takes the numbered batch and

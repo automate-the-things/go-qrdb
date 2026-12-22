@@ -563,7 +563,6 @@ func NewGuardedKVStoreAdapter(svc service.KVServicer, idx service.IndexServicer,
 	}, nil
 }
 
-
 // newCatalogStore is the database catalog's system store: the guarded
 // adapter (NewGuardedKVStoreAdapter), whose PutAllIfAllUnchanged lets a
 // create number and publish its record in one transaction, and which is
