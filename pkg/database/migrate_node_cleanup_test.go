@@ -304,7 +304,7 @@ func TestRecoverInterruptedMigration_ReplacementDuringCleanupSurvives(t *testing
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
 	dir := filepath.Join(t.TempDir(), "pebble")
-	if err := claimStaging(dir, identityTestID); err != nil {
+	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	root := stagingRoot(dir, identityTestID)
@@ -362,7 +362,7 @@ func TestRecoverInterruptedMigration_AbsentRetrySyncsParent(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
 	dir := filepath.Join(t.TempDir(), "pebble")
-	if err := claimStaging(dir, identityTestID); err != nil {
+	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	root := stagingRoot(dir, identityTestID)

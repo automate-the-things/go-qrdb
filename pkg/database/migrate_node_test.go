@@ -1006,7 +1006,7 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ dir, id string }{{dirA, idA}, {dirB, idB}} {
-		if err := claimStaging(c.dir, c.id); err != nil {
+		if _, err := claimStaging(c.dir, c.id); err != nil {
 			t.Fatalf("claim %s: %v", c.dir, err)
 		}
 	}

@@ -270,7 +270,8 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 			err = cerr
 			return err
 		}
-		if serr := claimStaging(s.dir, id); serr != nil {
+		copyIdent, serr := claimStaging(s.dir, id)
+		if serr != nil {
 			if errors.Is(serr, ErrMigrationForeignStaging) {
 				// Not this migration's: the rollback leaves it.
 				retireStaging(j, s.dir)
@@ -278,13 +279,14 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 			err = &MigrateStoreDirError{Dir: s.dir, Err: serr}
 			return err
 		}
-		// The copy directory's identity, persisted with the completed-copy
-		// record below, is what the swap later requires at the staging or
-		// live path: a replacement is never installed.
-		if ierr := recordStoreIdentity(j, s.dir); ierr != nil {
-			err = &MigrateStoreDirError{Dir: s.dir, Err: ierr}
-			return err
+		// The copy directory's identity, read by the claim through the
+		// directory it created (never by a fresh lookup of the path), is
+		// what the swap later requires at the staging or live path: a
+		// replacement is never installed.
+		if j.StoreIdentity == nil {
+			j.StoreIdentity = map[string]seal.DirIdentity{}
 		}
+		j.StoreIdentity[s.dir] = copyIdent
 		// Persisted BEFORE anything is written into the copy: a rollback
 		// deletes the copy's contents only while the directory at the
 		// staging path is this one, so a replacement put there is left. A
@@ -492,21 +494,80 @@ func newStagingID() (string, error) {
 // claimStaging creates dir's per-attempt staging directory for id
 // exclusively, writes its owner file atomically (a temporary file renamed
 // into place, each step durable), and creates the empty directory the copy
-// is built in. It returns ErrMigrationForeignStaging when anything already
-// exists at the staging directory's path, and the creation error otherwise.
-func claimStaging(dir, id string) error {
+// is built in. It returns the identity of that copy directory, read through
+// a handle opened inside the staging directory it claimed: the directory it
+// identifies is the one the claim created there, and it is empty, so a
+// directory moved into the copy's path before its identity is read is
+// refused, never recorded as the migration's copy. It returns
+// ErrMigrationForeignStaging when anything already exists at the staging
+// directory's path, or when the staging directory or its copy directory is
+// replaced during the claim, and the creation error otherwise.
+func claimStaging(dir, id string) (seal.DirIdentity, error) {
 	root := stagingRoot(dir, id)
 	if err := claimStagingRoot(dir, id); err != nil {
-		return err
+		return seal.DirIdentity{}, err
+	}
+	r, _, err := openStagingRoot(root)
+	if err != nil {
+		return seal.DirIdentity{}, fmt.Errorf("%w: reopen claimed staging directory %s: %w", ErrMigrationForeignStaging, root, err)
+	}
+	if r == nil {
+		return seal.DirIdentity{}, fmt.Errorf("%w: %s was replaced during its claim", ErrMigrationForeignStaging, root)
+	}
+	defer func() { _ = r.Close() }()
+	if state, _, err := inspectStagingIn(r, root, id); err != nil {
+		return seal.DirIdentity{}, err
+	} else if state != stagingOurs {
+		return seal.DirIdentity{}, fmt.Errorf("%w: %s was replaced during its claim", ErrMigrationForeignStaging, root)
 	}
 	store := filepath.Join(root, stagingStoreName)
-	if err := os.Mkdir(store, 0o700); err != nil {
-		return fmt.Errorf("create staging copy directory %s: %w", store, err)
+	if err := r.Mkdir(stagingStoreName, 0o700); err != nil {
+		return seal.DirIdentity{}, fmt.Errorf("create staging copy directory %s: %w", store, err)
+	}
+	claimStoreHook(store)
+	ident, err := createdCopyIdentity(r, store)
+	if err != nil {
+		return seal.DirIdentity{}, err
 	}
 	if err := fsync.Dir(root); err != nil {
-		return fmt.Errorf("sync staging directory %s: %w", root, err)
+		return seal.DirIdentity{}, fmt.Errorf("sync staging directory %s: %w", root, err)
 	}
-	return nil
+	return ident, nil
+}
+
+// claimStoreHook runs after claimStaging creates the copy directory and
+// before it reads its identity. Tests use it to replace the directory there.
+var claimStoreHook = func(string) {}
+
+// createdCopyIdentity returns the identity of the copy directory claimStaging
+// just created in the staging directory r holds (reached at store), read
+// through a handle opened inside r and checked to be an empty directory: a
+// directory holding anything is not the one the claim created, and is
+// refused with ErrMigrationForeignStaging.
+func createdCopyIdentity(r *os.Root, store string) (seal.DirIdentity, error) {
+	fi, err := r.Lstat(stagingStoreName)
+	if err != nil {
+		return seal.DirIdentity{}, fmt.Errorf("%w: inspect staging copy directory %s: %w", ErrMigrationForeignStaging, store, err)
+	}
+	if !fi.IsDir() {
+		return seal.DirIdentity{}, fmt.Errorf("%w: %s is not the copy directory the claim created", ErrMigrationForeignStaging, store)
+	}
+	d, err := r.Open(stagingStoreName)
+	if err != nil {
+		return seal.DirIdentity{}, fmt.Errorf("open staging copy directory %s: %w", store, err)
+	}
+	defer func() { _ = d.Close() }()
+	ident, err := openDirIdentity(d, fi, store)
+	if err != nil {
+		return seal.DirIdentity{}, fmt.Errorf("%w: %w", ErrMigrationForeignStaging, err)
+	}
+	if names, err := d.Readdirnames(1); err == nil || !errors.Is(err, io.EOF) {
+		if err != nil {
+			return seal.DirIdentity{}, fmt.Errorf("list staging copy directory %s: %w", store, err)
+		}
+		return seal.DirIdentity{}, fmt.Errorf("%w: %s holds %q, so it is not the empty copy directory the claim created", ErrMigrationForeignStaging, store, names[0])
+	}
+	return ident, nil
 }
 
 // claimStagingRoot creates the staging directory of identity id for dir

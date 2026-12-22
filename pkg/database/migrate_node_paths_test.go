@@ -118,7 +118,7 @@ func TestUnionDirsAndStrategyOf_Edges(t *testing.T) {
 
 func TestClaimStaging_FailuresAreReturned(t *testing.T) {
 	base := t.TempDir()
-	if err := claimStaging(filepath.Join(base, "missing", "pebble"), testStagingID); err == nil || errors.Is(err, ErrMigrationForeignStaging) {
+	if _, err := claimStaging(filepath.Join(base, "missing", "pebble"), testStagingID); err == nil || errors.Is(err, ErrMigrationForeignStaging) {
 		t.Fatalf("claimStaging under a missing parent = %v, want a creation error", err)
 	}
 	cases := []struct {
@@ -134,7 +134,7 @@ func TestClaimStaging_FailuresAreReturned(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(base, "pebble"+string(rune('a'+i)))
 			failSyncOf(t, tc.target(stagingRoot(dir, testStagingID)), tc.nth, nil)
-			if err := claimStaging(dir, testStagingID); !errors.Is(err, errSyncFailed) {
+			if _, err := claimStaging(dir, testStagingID); !errors.Is(err, errSyncFailed) {
 				t.Fatalf("claimStaging = %v, want %v", err, errSyncFailed)
 			}
 		})
@@ -157,7 +157,7 @@ func TestInspectStagingAt_UninspectableAndNonDirectoryRoots(t *testing.T) {
 // recording it, with the copy's identity when withIdentity is set.
 func claimedJournal(t *testing.T, dir string, withIdentity bool) *seal.MigrationJournal {
 	t.Helper()
-	if err := claimStaging(dir, testStagingID); err != nil {
+	if _, err := claimStaging(dir, testStagingID); err != nil {
 		t.Fatal(err)
 	}
 	j := &seal.MigrationJournal{StagingOwned: true, Staging: map[string]string{dir: testStagingID}}
@@ -389,7 +389,7 @@ func TestMoveLegacyStaging_Refusals(t *testing.T) {
 	t.Run("staging directory already holds a copy", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "pebble")
 		j := legacyJournal(t, dir)
-		if err := claimStaging(dir, testStagingID); err != nil {
+		if _, err := claimStaging(dir, testStagingID); err != nil {
 			t.Fatal(err)
 		}
 		if err := moveLegacyStaging(j, dir); !errors.Is(err, ErrMigrationForeignStaging) {
