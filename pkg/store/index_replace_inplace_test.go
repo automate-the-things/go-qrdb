@@ -263,7 +263,6 @@ func TestPebbleStateMachine_ReplaceAfterStagedDeleteIsGroupingIndependent(t *tes
 	}
 }
 
-
 // TestPebbleStateMachine_ReplaceAfterStagedRecordDeleteIsGroupingIndependent
 // deletes an indexed record and rescopes its index over the record's
 // prefix with a key-order create in one Update, and wants the index to end
