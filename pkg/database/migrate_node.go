@@ -591,10 +591,10 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 // committed roll-forward must adopt the staging root key over it. A key
 // under the journal's target strategy is already adopted.
 func migrationSourceStrategy(strategy seal.StrategyID, j *seal.MigrationJournal) bool {
-	switch {
-	case strategy == "", strategy == seal.StrategyNone:
+	switch strategy {
+	case "", seal.StrategyNone:
 		return true
-	case strategy == j.TargetStrategy:
+	case j.TargetStrategy:
 		return false
 	default:
 		return strategy == j.SourceStrategy || strategy == seal.StrategySystemBarrier
