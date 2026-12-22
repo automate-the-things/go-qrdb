@@ -771,17 +771,20 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	}
 	undo.catalog, undo.incarnation = cat, incarnation
 	// The catalog numbered this create (DatabaseMeta.Generation); read the
-	// record back for it. A failed read leaves generation 0 in this node's
-	// memory only: the record holds the number and every open reads it.
-	if recorded, gerr := cat.Get(ctx, meta.TenantID, meta.Name); gerr == nil && recorded.Incarnation == meta.Incarnation {
-		meta.Generation = recorded.Generation
-		undo.generation = recorded.Generation
-	} else if gerr != nil {
-		m.logger.Debug("database generation not read back",
-			slog.String("tenant", meta.TenantID),
-			slog.String("name", meta.Name),
-			slog.String("error", gerr.Error()))
+	// record back for it. The store roots are recorded under that number,
+	// and a record with none is never cleared by a later create of the
+	// name (forgetEarlierRoots), so a create whose number is not verified
+	// is undone rather than made with generation 0 (round 8 finding 7 of
+	// go-qrdb#923).
+	recorded, gerr := cat.Get(ctx, meta.TenantID, meta.Name)
+	if gerr == nil && recorded.Incarnation != meta.Incarnation {
+		gerr = fmt.Errorf("catalog holds incarnation %q, want %q", recorded.Incarnation, meta.Incarnation)
 	}
+	if gerr != nil {
+		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: fmt.Errorf("read back the database's generation: %w", gerr)})
+	}
+	meta.Generation = recorded.Generation
+	undo.generation = recorded.Generation
 
 	// The store root is made only now, once the catalog has durably
 	// numbered this create (invariant D3, docs/plans/923.md): a root never
@@ -793,7 +796,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// The roots an earlier create of the name recorded, its drop cut off
 	// after the catalog record went, are forgotten first
 	// (forgetEarlierRoots).
-	if err := m.forgetEarlierRoots(dbDir, undo.generation); err != nil {
+	if err := m.forgetEarlierRoots(dbDir, undo.generation, true); err != nil {
 		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
 	}
 	if err := m.makeStoreRoot(undo, dbDir, dataDir); err != nil {
@@ -1095,7 +1098,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// another, owes nothing to them (forgetEarlierRoots). A record a drop
 	// fenced still opens when they cannot be read: its drop's retry
 	// refuses the roots file itself, as before.
-	if err := m.forgetEarlierRoots(dbDir, meta.Generation); err != nil && !meta.Dropping {
+	if err := m.forgetEarlierRoots(dbDir, meta.Generation, false); err != nil && !meta.Dropping {
 		return nil, &OpenError{Name: name, Err: err}
 	}
 	// A sealed node refuses a store outside the seal barrier when it reopens
