@@ -674,8 +674,11 @@ func (s *CredentialService) rotateBarrier(ctx context.Context, name string, opts
 		// replaced, or a rotation or a stored value since took the staged
 		// version's place, nothing is written, so a deleted credential's
 		// records are never recreated. Any landing write since also ended
-		// the claim's operation, which the fence checks too.
-		if sched != nil && (!prevExists || !sched.holds(meta) ||
+		// the claim's operation, which the fence checks too. A soft
+		// deletion since the claim keeps the claim but ends the rotation:
+		// the batch is guarded on the record read here, so a soft delete
+		// landing after this read fails it and the retry stops here.
+		if sched != nil && (!prevExists || !meta.DeletedAt.IsZero() || !sched.holds(meta) ||
 			meta.Staged != sched.staged || newVersion != sched.staged) {
 			secure.Wipe(prevValue)
 			s.abandonScheduled(ctx, name, sched.staged)
@@ -969,12 +972,15 @@ func (s *CredentialService) listVersionsBarrier(ctx context.Context, name string
 	if err != nil {
 		return nil, err
 	}
-	if !exists {
-		return nil, ErrCredentialNotFound
-	}
-	meta, err := s.loadBarrierMeta(ctx, name)
+	meta, rawMeta, err := s.readBarrierMeta(ctx, name)
 	if err != nil {
 		return nil, err
+	}
+	// A destroyed current version leaves no current value, and the
+	// record and its tombstones establish the credential: its surviving
+	// versions are listed without a current one.
+	if !exists && !meta.currentDestroyed(rawMeta) {
+		return nil, ErrCredentialNotFound
 	}
 	if meta.CurrentVersion == 0 {
 		return []CredentialVersion{{
@@ -985,15 +991,17 @@ func (s *CredentialService) listVersionsBarrier(ctx context.Context, name string
 		}}, nil
 	}
 	out := make([]CredentialVersion, 0, 1+len(meta.History))
-	out = append(out, CredentialVersion{
-		Name:      name,
-		Version:   meta.CurrentVersion,
-		IsCurrent: true,
-		Custody:   meta.custodyOf(0),
-	})
+	if exists {
+		out = append(out, CredentialVersion{
+			Name:      name,
+			Version:   meta.CurrentVersion,
+			IsCurrent: true,
+			Custody:   meta.custodyOf(0),
+		})
+	}
 	now := time.Now().UTC()
 	for _, h := range meta.History {
-		if !h.GraceUntil.IsZero() && now.After(h.GraceUntil) {
+		if !h.GraceUntil.IsZero() && now.After(h.GraceUntil) || meta.destroyed(h.Version) {
 			continue
 		}
 		out = append(out, CredentialVersion{
