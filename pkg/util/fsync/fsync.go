@@ -170,12 +170,7 @@ func RemoveAllIn(dir *os.Root, name, at string) error {
 		return err
 	}
 	if fi.IsDir() {
-		f, err := dir.Open(name)
-		if err != nil {
-			return err
-		}
-		names, err := f.Readdirnames(-1)
-		_ = f.Close()
+		names, err := readDirNamesIn(dir, name)
 		if err != nil {
 			return err
 		}
@@ -203,6 +198,17 @@ func RemoveAllIn(dir *os.Root, name, at string) error {
 		}
 	}
 	return nil
+}
+
+// readDirNamesIn lists the entries of the directory name under dir. The
+// directory is opened through dir, so the listing is of the entry dir holds.
+func readDirNamesIn(dir *os.Root, name string) ([]string, error) {
+	f, err := dir.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Readdirnames(-1)
 }
 
 // removeInFn is nil in production, where RemoveAllIn removes through its
