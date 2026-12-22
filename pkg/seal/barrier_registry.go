@@ -1341,7 +1341,6 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	return dataRoot, tb, nil
 }
 
-
 // withPersistedStrategy returns strategies with the strategy the tenant's
 // persisted root key is sealed under added when none of them has its ID
 // and it needs nothing but the caller's credentials (none, passphrase): a
