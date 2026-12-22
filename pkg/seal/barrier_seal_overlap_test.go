@@ -17,6 +17,7 @@ package seal
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,5 +99,87 @@ func TestSeal_OverlappingSealsJoinOneTransition(t *testing.T) {
 	plain, err := b.Decrypt(*p)
 	if err != nil || string(plain) != "record" {
 		t.Fatalf("records after the overlapping seals = %q, %v; want \"record\"", plain, err)
+	}
+}
+
+
+// holdSealAudit holds the first seal's final audit event: the barrier is
+// already sealed then, but its seal transition has not ended.
+type holdSealAudit struct {
+	once    sync.Once
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (h *holdSealAudit) Log(_ context.Context, ev *AuditEvent) error {
+	if ev.Action == "seal" && ev.Outcome == "allow" {
+		h.once.Do(func() {
+			close(h.entered)
+			<-h.gate
+		})
+	}
+	return nil
+}
+
+func (h *holdSealAudit) Close() error { return nil }
+
+// TestSeal_UnsealWaitsForTheRunningSealToEnd: an unseal does not complete
+// while the seal it follows is still auditing, so a Seal after that unseal
+// runs a transition of its own and leaves the barrier sealed, instead of
+// joining the old one and returning its result over an open session
+// (#2615 review 10, finding 3).
+func TestSeal_UnsealWaitsForTheRunningSealToEnd(t *testing.T) {
+	b := newUnsealedStorageBarrier(t)
+	hold := &holdSealAudit{entered: make(chan struct{}), gate: make(chan struct{})}
+	b.config.AuditLogger = hold
+	ctx := context.Background()
+
+	sealDone := make(chan error, 1)
+	go func() { sealDone <- b.Seal() }()
+	select {
+	case <-hold.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal did not reach its audit")
+	}
+	if !b.IsSealed() {
+		t.Fatal("the barrier is not sealed at the seal's audit")
+	}
+
+	unsealDone := make(chan error, 1)
+	go func() { unsealDone <- b.Unseal(ctx, MustCredentials(ctx, []byte("pw"))) }()
+	select {
+	case err := <-unsealDone:
+		close(hold.gate)
+		t.Fatalf("Unseal returned (%v) while the seal it follows was still running", err)
+	// The window outlasts an unseal's key derivation, so an unseal that
+	// does not wait for the seal returns inside it.
+	case <-time.After(5 * time.Second):
+	}
+
+	close(hold.gate)
+	select {
+	case err := <-sealDone:
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal did not finish")
+	}
+	select {
+	case err := <-unsealDone:
+		if err != nil {
+			t.Fatalf("Unseal: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the unseal did not finish once the seal ended")
+	}
+	if b.IsSealed() {
+		t.Fatal("the barrier is sealed after Unseal succeeded")
+	}
+	if err := b.Seal(); err != nil {
+		t.Fatalf("Seal after Unseal: %v", err)
+	}
+	if !b.IsSealed() {
+		t.Fatal("Seal after Unseal reported success over an unsealed barrier")
 	}
 }
