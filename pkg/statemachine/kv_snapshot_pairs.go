@@ -90,10 +90,28 @@ func (k *KVStateMachine) lookupSnapshotPairs(q *SnapshotPairsQuery) (interface{}
 	if !ok {
 		return nil, &SnapshotPairsUnsupportedError{}
 	}
+	return collectSnapshotPairs(q, scanner.scanPointInTime, isStateMachineKey)
+}
+
+// SnapshotPairsOfStorage answers a SnapshotPairsQuery (see its contract)
+// from one snapshot of store, for an engine that holds its keyspace in a
+// storage.Storage directly. Keys in the reserved namespace (IsReservedKey)
+// are not the database's data and are skipped.
+func SnapshotPairsOfStorage(store storage.Storage, q *SnapshotPairsQuery) ([]SnapshotPair, error) {
+	scan := func(prefix []byte, visit func(key, value, binding []byte) error) error {
+		return scanStorageSnapshot(store, prefix, visit)
+	}
+	return collectSnapshotPairs(q, scan, IsReservedKey)
+}
+
+// collectSnapshotPairs reads the pairs scan visits under q's prefix,
+// skipping the keys skip names, charging each against q's byte bound and
+// decoding its lease binding.
+func collectSnapshotPairs(q *SnapshotPairsQuery, scan func(prefix []byte, visit func(key, value, binding []byte) error) error, skip func([]byte) bool) ([]SnapshotPair, error) {
 	var out []SnapshotPair
 	var read int64
-	err := scanner.scanPointInTime(q.Prefix, func(key, value, binding []byte) error {
-		if isStateMachineKey(key) {
+	err := scan(q.Prefix, func(key, value, binding []byte) error {
+		if skip(key) {
 			return nil
 		}
 		read += int64(max(len(key)-q.Uncharged, 0) + len(value))
@@ -119,8 +137,14 @@ func (k *KVStateMachine) lookupSnapshotPairs(q *SnapshotPairsQuery) (interface{}
 
 // scanPointInTime visits the keys under prefix from one storage snapshot,
 // reading each key's binding record from the same snapshot.
-func (b *DiskBackend) scanPointInTime(prefix []byte, visit func(key, value, binding []byte) error) (err error) {
-	snap, err := b.store.Snapshot()
+func (b *DiskBackend) scanPointInTime(prefix []byte, visit func(key, value, binding []byte) error) error {
+	return scanStorageSnapshot(b.store, prefix, visit)
+}
+
+// scanStorageSnapshot visits the keys of store under prefix from one
+// snapshot, reading each key's binding record from the same snapshot.
+func scanStorageSnapshot(store storage.Storage, prefix []byte, visit func(key, value, binding []byte) error) (err error) {
+	snap, err := store.Snapshot()
 	if err != nil {
 		return &StorageError{Op: "snapshot", Inner: err}
 	}
