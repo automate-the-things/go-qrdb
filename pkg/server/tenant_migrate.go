@@ -120,6 +120,10 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 
 	var j *seal.MigrationJournal
 	adopted := false
+	// installed is set once the keyed barrier replaces the source in the
+	// registry: until then the source barrier is still registered, and a
+	// released hold would let a home open through it over swapped files.
+	installed := false
 	// Quiesce the standalone home before the target is minted -- a Shamir
 	// mint distributes the new key's shares to the Security Officers, which
 	// must not happen for a migration the home then refuses. Drain the home
@@ -143,12 +147,12 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		return &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce-home", Err: herr}
 	}
 	// The hold is released on return, except after a failure past the point
-	// of no return before the keyed root key is adopted: the home's files
-	// may already be swapped for copies under a key no barrier holds yet, so
-	// the home stays closed until the journal's recovery completes the
-	// migration.
+	// of no return before the keyed barrier is installed in the registry:
+	// the home's files may already be swapped for copies under a key the
+	// registered barrier does not hold, so the home stays closed until the
+	// journal's recovery completes the migration.
 	defer func() {
-		if j != nil && j.Committed() && !adopted {
+		if j != nil && j.Committed() && !installed {
 			return
 		}
 		releaseHome()
@@ -396,10 +400,16 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-reopen-barrier", Err: rerr}
 		return err
 	}
-	if perr := r.barrierReg.ReplaceTenantBarrier(tenantID, seal.WrapTenantBarrier(tenantID, keyed)); perr != nil {
+	replace := r.barrierReg.ReplaceTenantBarrier
+	if r.replaceBarrier != nil {
+		replace = r.replaceBarrier
+	}
+	if perr := replace(tenantID, seal.WrapTenantBarrier(tenantID, keyed)); perr != nil {
+		_ = keyed.Close()
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-replace-barrier", Err: perr}
 		return err
 	}
+	installed = true
 	keyedSealed = keyed.IsSealed()
 
 	j.Phase = seal.PhaseComplete

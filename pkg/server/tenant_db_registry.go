@@ -119,6 +119,10 @@ type TenantHostRegistry struct {
 	// of MigrateEncryption, so a test can fail a swap after the point of no
 	// return.
 	swapStoreDir func(dir string) error
+	// replaceBarrier, when set, replaces the registry's ReplaceTenantBarrier
+	// in the commit of MigrateEncryption, so a test can fail the live
+	// barrier's replacement after the keyed root key is adopted.
+	replaceBarrier func(tenantID string, tb *seal.TenantBarrier) error
 
 	// raftShards is the server's raft backend factory, which runs a tenant's
 	// dedicated raft shards -- its home group -- beside its Host under the same

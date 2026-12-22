@@ -144,3 +144,28 @@ func TestTenantHostRegistry_MigrateEncryption_ReattachRecoversFailedSwap(t *test
 		t.Fatalf("KV.Get after recovery = %q, %v; want kv-value", got, err)
 	}
 }
+
+// A migration that adopts the keyed root key but fails to install the keyed
+// barrier keeps the home held: the source barrier is still registered, and
+// a released hold would let a home open through it over swapped files.
+func TestTenantHostRegistry_MigrateEncryption_ReplaceFailureKeepsHomeHeld(t *testing.T) {
+	ctx := context.Background()
+	_, hostReg, _ := migrateTestTenant(t, "vt")
+	holder := &countingHomeHolder{}
+	hostReg.SetLocalHomeHolder(holder)
+	replaceErr := errors.New("injected replace failure")
+	hostReg.replaceBarrier = func(string, *seal.TenantBarrier) error { return replaceErr }
+	opts := seal.MigrationOptions{
+		TargetStrategy: seal.StrategyPassphrase,
+		Mechanism:      seal.MechanismSwap,
+		Availability:   seal.AvailabilityQuiesced,
+		Credentials:    seal.MustCredentials(ctx, []byte("review7-replace")),
+	}
+	if err := hostReg.MigrateEncryption(ctx, "vt", opts); !errors.Is(err, replaceErr) {
+		t.Fatalf("MigrateEncryption = %v; want the injected replace failure", err)
+	}
+	if holder.held.Load() != 1 || holder.released.Load() != 0 {
+		t.Fatalf("home holds = %d, releases = %d; want the hold kept until the barrier is installed",
+			holder.held.Load(), holder.released.Load())
+	}
+}
