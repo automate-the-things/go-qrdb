@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -123,6 +126,71 @@ func TestCredentialLifecycleREST_MalformedBodyIs400(t *testing.T) {
 			t.Fatalf("%s: service called on a malformed body: %v", op.op, l.calls)
 		}
 	}
+}
+
+// TestCredentialLifecycleREST_MisspelledSelectorIs400 verifies a body whose
+// field the request does not name, or with input after its JSON value, is
+// refused before the service is called: a misspelled destroy selector must
+// not decode to an empty one, which destroys every version.
+func TestCredentialLifecycleREST_MisspelledSelectorIs400(t *testing.T) {
+	for _, tc := range []struct{ method, op, body string }{
+		{http.MethodPost, "destroy", `{"version":[2]}`},
+		{http.MethodPost, "destroy", `{"Versions":[2],"version":1}`},
+		{http.MethodPost, "destroy", `{"versions":[2]} {"versions":[]}`},
+		{http.MethodPost, "destroy", `{"versions":[2]}x`},
+		{http.MethodPut, "metadata", `{"meta":{"owner":"ops"}}`},
+		{http.MethodPut, "metadata", `{"metadata":{}} []`},
+	} {
+		l := &lifecycleCredentialService{coverageCredentialService: newCoverageCredentialService()}
+		rec := serveLifecycle(newLifecycleServer(l), tc.method, "/v1/credentials/k/"+tc.op, tc.body)
+		assertStatus(t, rec, http.StatusBadRequest)
+		if len(l.calls) != 0 {
+			t.Fatalf("%s %s: service called: %v", tc.op, tc.body, l.calls)
+		}
+	}
+}
+
+// TestCredentialLifecycleREST_MisspelledSelectorKeepsEveryVersion drives the
+// destroy route over a real credential service: the misspelled selector is
+// refused and every version stays readable.
+func TestCredentialLifecycleREST_MisspelledSelectorKeepsEveryVersion(t *testing.T) {
+	ctx := context.Background()
+	svc := newLifecycleRealService(t)
+	if err := svc.StoreCredential(ctx, "k", []byte("v1")); err != nil {
+		t.Fatalf("StoreCredential: %v", err)
+	}
+	if _, err := svc.RotateCredential(ctx, "k", credentials.RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour}); err != nil {
+		t.Fatalf("RotateCredential: %v", err)
+	}
+	s := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0", WithCredentialService(service.NewCredentialService(svc)))
+	rec := serveLifecycle(s, http.MethodPost, "/v1/credentials/k/destroy", `{"version":[2]}`)
+	assertStatus(t, rec, http.StatusBadRequest)
+	for v, want := range map[uint64]string{1: "v1", 2: "v2"} {
+		buf, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", v)
+		if err != nil {
+			t.Fatalf("version %d after a refused destroy: %v", v, err)
+		}
+		ok, err := buf.EqualBytes([]byte(want))
+		buf.Destroy()
+		if err != nil || !ok {
+			t.Fatalf("version %d is not %q (err %v)", v, want, err)
+		}
+	}
+}
+
+// newLifecycleRealService is a barrier-strategy credential service over an
+// in-memory guarded store.
+func newLifecycleRealService(t *testing.T) *credentials.CredentialService {
+	t.Helper()
+	st, err := credentials.NewKVStore(kvstoretest.NewGuardedMemoryStore())
+	if err != nil {
+		t.Fatalf("NewKVStore: %v", err)
+	}
+	svc, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier}, st, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewCredentialService: %v", err)
+	}
+	return svc
 }
 
 func TestCredentialLifecycleREST_WrongMethodIs405(t *testing.T) {
