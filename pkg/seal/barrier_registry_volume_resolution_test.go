@@ -434,6 +434,48 @@ func TestAdmitRegistration_RefusesNonDirectoryBarrierPath(t *testing.T) {
 	}
 }
 
+// TestBarrierPathSymlinkRefused proves a symlink at the tenant's barrier
+// path, {tenant directory}/barrier, is refused with *TenantPathIsSymlinkError
+// whether it links to an existing directory or dangles: at admission, before
+// an isolation change commits, and at the registration that would open the
+// store through it (#2469 round 8 finding 2).
+func TestBarrierPathSymlinkRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target func(t *testing.T) string
+	}{
+		{name: "link to a directory", target: func(t *testing.T) string { return t.TempDir() }},
+		{name: "dangling link", target: func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := newFakeVolumeResolver()
+			resolver.roots["a"] = t.TempDir()
+			r := newAdmitRegistry(t, newFakeAllocator(), resolver)
+			ctx := context.Background()
+			if err := r.SystemBarrier().Initialize(ctx, Credentials{}); err != nil {
+				t.Fatalf("Initialize (system): %v", err)
+			}
+			tenantDir := filepath.Join(resolver.roots["a"], "acme")
+			if err := os.MkdirAll(tenantDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			barrier := filepath.Join(tenantDir, "barrier")
+			if err := os.Symlink(tc.target(t), barrier); err != nil {
+				t.Fatal(err)
+			}
+
+			var refused *TenantPathIsSymlinkError
+			if err := AdmitRegistration(ctx, r, "acme"); !errors.As(err, &refused) || refused.Path != barrier {
+				t.Fatalf("AdmitRegistration(symlink at barrier) = %v, want *TenantPathIsSymlinkError for %q", err, barrier)
+			}
+			refused = nil
+			if _, err := r.RegisterBarrierTenant(ctx, "acme", true); !errors.As(err, &refused) || refused.Path != barrier {
+				t.Fatalf("RegisterBarrierTenant(symlink at barrier) = %v, want *TenantPathIsSymlinkError for %q", err, barrier)
+			}
+		})
+	}
+}
+
 // rootCountingResolver counts the Root calls made per pool on the
 // resolver it wraps.
 type rootCountingResolver struct {

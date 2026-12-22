@@ -617,18 +617,21 @@ func AdmitRegistration(ctx context.Context, r *BarrierRegistry, tenantID string)
 }
 
 // requireTenantDirectory refuses, with *TenantPathIsSymlinkError, a tenant
-// path that exists and is not a directory (a regular file, say): the
-// registration it admits could never open it as the tenant's directory. A
-// path that does not exist yet is the directory registration creates. The
-// tenant directory has passed placementRoot, so it is no symlink.
+// path that is a symlink (to a directory or dangling alike), or that exists
+// and is not a directory (a regular file, say): the registration it admits
+// could never open it as the tenant's own directory, and a link would send
+// the store elsewhere. It reads the path with Lstat, never following a link
+// at it. A path that does not exist yet is the directory registration
+// creates. Admission (AdmitRegistration) and the registration's store open
+// (registerVolumeTenant) both check the tenant's barrier path with it.
 func requireTenantDirectory(tenantID, path string) error {
-	fi, err := os.Stat(path)
+	fi, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	case err != nil:
 		return &TenantPathIsSymlinkError{TenantID: tenantID, Path: path, Err: err}
-	case !fi.IsDir():
+	case fi.Mode()&os.ModeSymlink != 0, !fi.IsDir():
 		return &TenantPathIsSymlinkError{TenantID: tenantID, Path: path}
 	}
 	return nil
@@ -1572,6 +1575,12 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	}
 
 	barrierPath := filepath.Join(dataRoot, "barrier")
+	// The store opens at barrierPath, so a symlink there (to a directory or
+	// dangling) or a non-directory is refused before anything is opened or
+	// created through it, as admission refuses it (AdmitRegistration).
+	if err := requireTenantDirectory(tenantID, barrierPath); err != nil {
+		return "", nil, err
+	}
 	// Re-attach must not silently mint a fresh barrier when the dedicated mount
 	// is absent: the store was created on a prior run, so it MUST already be
 	// present. Assert BEFORE perTenantReg.Open (which would otherwise create an
