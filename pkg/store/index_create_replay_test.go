@@ -153,7 +153,10 @@ func TestIndexCreateReplay_MergeBase(t *testing.T) {
 //     checks committed storage, as the merge base does;
 //   - an unflagged numeric replacement, a put of a new record and an
 //     unflagged text replacement backfill the same index whether the first
-//     replacement shares an Update with the last two or not.
+//     replacement shares an Update with the last two or not;
+//   - an unflagged rescope after the delete of an indexed record (and a put
+//     of a new one) in the same Update reads committed storage, as the
+//     merge base does, in place or staged alike.
 func TestIndexCreateReplay_GroupingIndependent(t *testing.T) {
 	logs := map[string][]sm.Entry{
 		"pending duplicate before a legacy key-order rescope": {
@@ -168,6 +171,12 @@ func TestIndexCreateReplay_GroupingIndependent(t *testing.T) {
 			keyOrderCreate(11, "n", protocol.IndexCreateOptions{Numeric: true, Catalog: true}),
 			replayPut(t, 12, "doc/9", "pending"),
 			keyOrderCreate(13, "n", protocol.IndexCreateOptions{Catalog: true}),
+		},
+		"record delete before an unflagged rescope": {
+			keyOrderCreate(10, "n", protocol.IndexCreateOptions{Catalog: true}),
+			replayPut(t, 11, "doc/9", "kept"),
+			{Index: 12, Cmd: mustEncode(kv.EncodeDelete([]byte("doc/1")))},
+			keyOrderCreate(13, "n", protocol.IndexCreateOptions{Catalog: true, Rescope: true, KeyPrefix: "doc/"}),
 		},
 	}
 	open := func(mergeBase bool) *PebbleStateMachine {
@@ -199,5 +208,50 @@ func TestIndexCreateReplay_GroupingIndependent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestIndexCreateReplay_UnflaggedRescopeAfterDeleteFollowsMergeBase
+// applies the delete of an indexed record and an unflagged rescope of its
+// index over the record's prefix in separate Updates and in one, through
+// the merge-base create handler and the current one. The current handler
+// leaves what the merge base leaves under each grouping. The merge base
+// itself is grouping-dependent here: its unflagged create backfills from
+// committed storage, where the record a pending delete removes is still
+// visible, so in one Update it indexes the deleted record and in two it
+// does not. A member of the merge base applies the log in whatever Updates
+// its apply loop forms, so a current member matching both groupings at
+// once would diverge from it under one of them; the grouping-independent
+// form is the key-order create (TestPebbleStateMachine_ReplaceAfterStaged
+// RecordDeleteIsGroupingIndependent), proposed once every member applies
+// it (featuregate.IndexKeyOrder).
+func TestIndexCreateReplay_UnflaggedRescopeAfterDeleteFollowsMergeBase(t *testing.T) {
+	create := keyOrderCreate(10, "n", protocol.IndexCreateOptions{Catalog: true})
+	del := sm.Entry{Index: 11, Cmd: mustEncode(kv.EncodeDelete([]byte("doc/1")))}
+	rescope := keyOrderCreate(12, "n", protocol.IndexCreateOptions{Catalog: true, Rescope: true, KeyPrefix: "doc/"})
+	open := func(mergeBase bool) *PebbleStateMachine {
+		s := openExtendedStore(t)
+		if mergeBase {
+			s.updateHandlers[protocol.OpIndexCreate] = s.mergeBaseHandleIndexCreate
+		}
+		return s
+	}
+	groupings := map[string][][]sm.Entry{
+		"apart":    {keyOrderPuts(t, 1), {create}, {del}, {rescope}},
+		"together": {keyOrderPuts(t, 1), {create}, {del, rescope}},
+	}
+	mergeBase := map[string]string{}
+	for g, steps := range groupings {
+		want := replay(t, open(true), steps)
+		got := replay(t, open(false), steps)
+		if got[len(got)-1] != want[len(want)-1] {
+			t.Fatalf("%s: current handler leaves\n%s\nmerge base leaves\n%s", g, got[len(got)-1], want[len(want)-1])
+		}
+		mergeBase[g] = want[len(want)-1]
+	}
+	if mergeBase["apart"] == mergeBase["together"] {
+		// Should the merge base ever agree under both groupings, the
+		// current handler can be made grouping-independent here too.
+		t.Errorf("the merge base leaves the same state under both groupings, so the unflagged rescope need no longer depend on the grouping:\n%s", mergeBase["apart"])
 	}
 }
