@@ -405,17 +405,22 @@ func (m *NodeStoreMigration) Run(ctx context.Context, opts seal.MigrationOptions
 // dir+backupSuffix. If a prior partial commit already moved the original away,
 // the backup is preserved and only the rename-in is performed (idempotent for
 // roll-forward recovery).
-func swapDir(dir string) error { return swapInto(dir, dir+keyedSuffix) }
+func swapDir(dir string) error {
+	_, err := swapInto(dir, dir+keyedSuffix)
+	return err
+}
 
-// swapInto is swapDir with the keyed copy at keyedDir.
-func swapInto(dir, keyedDir string) error {
+// swapInto is swapDir with the keyed copy at keyedDir. It reports whether
+// this call renamed the keyed copy into dir: false when the copy was absent
+// (the guard below), so the caller never takes dir for a store it installed.
+func swapInto(dir, keyedDir string) (bool, error) {
 	backupDir := dir + backupSuffix
 	// Idempotent for recovery: if the keyed copy is absent the swap already
 	// completed for this dir (dir holds the keyed data), so there is nothing to
 	// do. Without this guard a second call would move the keyed dir aside with
 	// no replacement, destroying it.
 	if _, err := os.Stat(keyedDir); os.IsNotExist(err) {
-		return nil
+		return false, nil
 	}
 	// Move original aside (if still present and not already backed up).
 	if _, err := os.Stat(dir); err == nil {
@@ -423,10 +428,10 @@ func swapInto(dir, keyedDir string) error {
 			// A backup already exists from a prior attempt; discard the stale
 			// original so the rename target is free.
 			if rerr := os.RemoveAll(dir); rerr != nil {
-				return rerr
+				return false, rerr
 			}
 		} else if rerr := fsync.Rename(dir, backupDir); rerr != nil {
-			return rerr
+			return false, rerr
 		}
 	}
 	// Move the keyed copy into place. Both renames are durable: the pair is a
@@ -436,12 +441,13 @@ func swapInto(dir, keyedDir string) error {
 	// completed" or the backup restores it -- and both readings depend on the
 	// directory entries surviving the crash in the order they were written
 	// (go-qrdb#268).
-	if _, err := os.Stat(keyedDir); err == nil {
-		if rerr := fsync.Rename(keyedDir, dir); rerr != nil {
-			return rerr
-		}
+	if _, err := os.Stat(keyedDir); err != nil {
+		return false, nil
 	}
-	return nil
+	if rerr := fsync.Rename(keyedDir, dir); rerr != nil {
+		return false, rerr
+	}
+	return true, nil
 }
 
 // ErrMigrationForeignStaging reports that a store directory's keyed staging
@@ -1128,6 +1134,11 @@ const swapCandidateSuffix = ".candidate"
 // and before it is isolated. Tests use it to replace the store there.
 var swapCheckedHook = func(string) {}
 
+// candidateCheckedHook runs after the swap candidate passed its identity
+// check and before it is renamed into the live directory. Tests use it to
+// remove or replace the candidate there.
+var candidateCheckedHook = func(string) {}
+
 // installCandidate moves the verified copy in root into dir. The copy is
 // first renamed to a private candidate path and verified there; only a
 // candidate that is the verified copy displaces the live store. A crash
@@ -1162,12 +1173,21 @@ func installCandidate(dir, root string, want seal.DirIdentity) error {
 	case got != want:
 		return fmt.Errorf("%w: %s is not the copy the migration verified", ErrMigrationStagingUnverified, candidate)
 	}
-	if err := swapInto(dir, candidate); err != nil {
+	candidateCheckedHook(candidate)
+	installed, err := swapInto(dir, candidate)
+	if err != nil {
 		return err
+	}
+	if !installed {
+		// The candidate vanished after its check and nothing was renamed
+		// into dir: whatever dir holds (the source still in place) is not
+		// this call's to move. The caller's check of dir refuses the swap.
+		return nil
 	}
 	if lerr := verifyLive(dir, want); lerr != nil {
 		// Replaced between the candidate check and its rename: put the
-		// occupant back where it came from and restore the live store.
+		// occupant this call installed back where it came from and
+		// restore the live store.
 		if err := fsync.Rename(dir, candidate); err != nil {
 			return errors.Join(lerr, fmt.Errorf("move the replacement out of %s: %w", dir, err))
 		}

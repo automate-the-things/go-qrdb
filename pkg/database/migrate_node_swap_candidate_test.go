@@ -160,3 +160,47 @@ func TestRecoverInterruptedMigration_IsolatedCandidateInstalled(t *testing.T) {
 	}
 	wantNoJournal(t, backend)
 }
+
+
+// TestRecoverInterruptedMigration_VanishedCandidateLeavesSource: a
+// candidate that disappears after its identity check leaves nothing to
+// install; recovery refuses the swap and never moves the source still in
+// place, so a first swap (no backup to restore) keeps its live store.
+func TestRecoverInterruptedMigration_VanishedCandidateLeavesSource(t *testing.T) {
+	backend := seal.NewMemoryBackend()
+	_ = initNoneBarrierBackend(t, backend, "root-key")
+	dir := filepath.Join(t.TempDir(), "pebble")
+	if _, err := claimStaging(dir, identityTestID); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	root := stagingRoot(dir, identityTestID)
+	store := filepath.Join(root, stagingStoreName)
+	writeIdentityFile(t, filepath.Join(store, "live"), "verified copy")
+	writeIdentityFile(t, filepath.Join(dir, "live"), "source")
+	putIdentityJournal(t, backend, committingSwapJournal(dir, identityOf(t, store), false))
+	aside := filepath.Join(t.TempDir(), "gone")
+	reached := false
+	prev := candidateCheckedHook
+	t.Cleanup(func() { candidateCheckedHook = prev })
+	candidateCheckedHook = func(candidate string) {
+		reached = true
+		if err := os.Rename(candidate, aside); err != nil {
+			t.Errorf("remove the candidate: %v", err)
+		}
+	}
+
+	err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil)
+	if !errors.Is(err, ErrMigrationStagingUnverified) {
+		t.Fatalf("recover err = %v, want ErrMigrationStagingUnverified", err)
+	}
+	if !reached {
+		t.Fatal("recovery never reached the checked candidate")
+	}
+	wantIdentityFile(t, filepath.Join(dir, "live"), "source")
+	if _, lerr := os.Lstat(root + swapCandidateSuffix); !errors.Is(lerr, os.ErrNotExist) {
+		t.Fatalf("the source was moved to the candidate path, lstat err = %v", lerr)
+	}
+	if jj := keptJournal(t, backend); jj.Swapped[dir] {
+		t.Fatalf("kept journal = %+v, want no swap recorded", jj)
+	}
+}
