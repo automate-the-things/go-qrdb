@@ -316,8 +316,8 @@ func (s *quotaKVService) List(ctx context.Context, prefix string) ([]string, err
 // ListAll passes the unfiltered enumeration through unchanged: a storage-byte
 // quota bounds writes, and has nothing to say about which keys a read sees.
 // SnapshotPairs forwards the KV-only export's point-in-time read.
-func (s *quotaKVService) SnapshotPairs(ctx context.Context, prefix string) ([]*service.KeyValue, error) {
-	return service.SnapshotKVPairsOf(ctx, s.inner, prefix)
+func (s *quotaKVService) SnapshotPairs(ctx context.Context, prefix string, limit service.SnapshotLimit) ([]*service.KeyValue, error) {
+	return service.SnapshotKVPairsOf(ctx, s.inner, prefix, limit)
 }
 
 func (s *quotaKVService) ListAll(ctx context.Context, prefix string) ([]string, error) {

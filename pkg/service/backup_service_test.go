@@ -3684,7 +3684,7 @@ func (f *fakeDatabaseView) ListAll(_ context.Context, prefix string) ([]string, 
 
 // SnapshotPairs reads the view's keys at the current revision, in one
 // locked read: the KV-only export path's point-in-time snapshot.
-func (f *fakeDatabaseView) SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
+func (f *fakeDatabaseView) SnapshotPairs(ctx context.Context, prefix string, _ SnapshotLimit) ([]*KeyValue, error) {
 	kvs, _, _, err := f.Range(ctx, []byte(prefix), tenantSnapshotKeyEnd)
 	return kvs, err
 }
@@ -4954,7 +4954,7 @@ func (b *backendView) Get(ctx context.Context, key string) ([]byte, error) {
 
 // SnapshotPairs reads every pair of the backend in one Range: the
 // KV-only export path's point-in-time snapshot.
-func (b *backendView) SnapshotPairs(ctx context.Context, prefix string) ([]*KeyValue, error) {
+func (b *backendView) SnapshotPairs(ctx context.Context, prefix string, _ SnapshotLimit) ([]*KeyValue, error) {
 	if b.db == nil {
 		return nil, nil
 	}

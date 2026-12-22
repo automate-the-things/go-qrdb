@@ -118,8 +118,11 @@ func (s *namespacedKVService) ListAll(ctx context.Context, prefix string) ([]str
 
 // SnapshotPairs reads the namespace's point-in-time snapshot under prefix
 // through the inner view, the namespace prefix stripped from every key.
-func (s *namespacedKVService) SnapshotPairs(ctx context.Context, prefix string) ([]*service.KeyValue, error) {
-	kvs, err := service.SnapshotKVPairsOf(ctx, s.inner, s.prefix+prefix)
+func (s *namespacedKVService) SnapshotPairs(ctx context.Context, prefix string, limit service.SnapshotLimit) ([]*service.KeyValue, error) {
+	// The bound is charged on keys as this view returns them: the namespace
+	// prefix the inner store holds on every key is not counted.
+	limit.Uncharged += len(s.prefix)
+	kvs, err := service.SnapshotKVPairsOf(ctx, s.inner, s.prefix+prefix, limit)
 	if err != nil {
 		return nil, err
 	}
