@@ -62,7 +62,7 @@ func readClaim(t *testing.T, cat *KVCatalog, meta DatabaseMeta) rootClaimRecord 
 // stays claimed.
 func TestSettleClaim_WritesAMissingClaimCommitted(t *testing.T) {
 	cat, meta := settleTestCatalog(t)
-	if err := cat.settleClaim(context.Background(), meta); err != nil {
+	if err := cat.settleClaim(context.Background(), meta, true); err != nil {
 		t.Fatalf("settleClaim = %v, want nil", err)
 	}
 	if claim := readClaim(t, cat, meta); !claimMatches(claim, meta) {
@@ -82,7 +82,7 @@ func TestSettleClaim_CommitsAPendingClaim(t *testing.T) {
 	if err := cat.system.Put(ctx, key, pending); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if err := cat.settleClaim(ctx, meta); err != nil {
+	if err := cat.settleClaim(ctx, meta, true); err != nil {
 		t.Fatalf("settleClaim = %v, want nil", err)
 	}
 	if claim := readClaim(t, cat, meta); claim.State != claimCommitted || !claimMatches(claim, meta) {
@@ -100,7 +100,7 @@ func TestSettleClaim_RefusesAnUndecodableClaim(t *testing.T) {
 	if err := cat.system.Put(ctx, key, garbage); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	err := cat.settleClaim(ctx, meta)
+	err := cat.settleClaim(ctx, meta, true)
 	var writeErr *CatalogWriteError
 	var readErr *CatalogReadError
 	if !errors.As(err, &writeErr) || writeErr.Key != key || !errors.As(err, &readErr) {
