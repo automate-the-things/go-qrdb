@@ -538,6 +538,8 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/v1/dek/encrypt", permission.DEKEncrypt},
 		{"POST", "/v1/dek/decrypt", permission.DEKDecrypt},
 		{"POST", "/v1/dek/rewrap", permission.DEKRewrap},
+		{"POST", "/v1/dek/keys/create", permission.DEKCreate},
+		{"GET", "/v1/dek/keys", permission.DEKList},
 		{"POST", "/v1/abac/policies", permission.ABACPoliciesCreate},
 		{"GET", "/v1/abac/policies", permission.ABACPoliciesList},
 		{"GET", "/v1/abac/policies/{name}", permission.ABACPoliciesRead},

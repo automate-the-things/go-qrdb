@@ -1382,6 +1382,16 @@ var dekRules = []rule{
 	// discipline ErrAuthenticationFailed holds one layer up, and
 	// *service.BackupDecryptionFailedError holds for backup.
 	is(dek.ErrKeyWrapFailed, InvalidArgument),
+	// Named keys (row dek-named-lifecycle). An unknown name is NotFound and
+	// a taken one AlreadyExists; a disabled or destroyed key refuses the call
+	// in its current state (disable and destroy are one-way), so both are
+	// FailedPrecondition. A composer's DEK device without named keys is a
+	// server-side capability gap, as ErrKeyDirNotConfigured is.
+	is(dek.ErrUnknownKey, NotFound),
+	is(dek.ErrKeyExists, AlreadyExists),
+	is(dek.ErrKeyDisabled, FailedPrecondition),
+	is(dek.ErrKeyDestroyed, FailedPrecondition),
+	is(dek.ErrUnsupported, Unimplemented),
 }
 
 // policyRules classify the ABAC policy service's errors (pkg/service,

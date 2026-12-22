@@ -93,6 +93,38 @@ func TestEmbeddedDEK_RefusesAnotherTenant(t *testing.T) {
 	}
 }
 
+func TestEmbeddedDEK_CreateKeyAndListKeys(t *testing.T) {
+	tr := newDEKTransport(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	key, err := tr.TenantDEKCreateKey(ctx, &transport.TenantDEKKeyRequest{KeyName: "payments"})
+	if err != nil || key.Name != "payments" || key.TenantID != "acme" || key.CurrentVersion != 1 {
+		t.Fatalf("TenantDEKCreateKey = %+v, %v", key, err)
+	}
+	var ke *dek.KeyExistsError
+	if _, err := tr.TenantDEKCreateKey(ctx, &transport.TenantDEKKeyRequest{KeyName: "payments"}); !errors.As(err, &ke) {
+		t.Fatalf("second create: %v, want KeyExistsError", err)
+	}
+	if _, err := tr.TenantDEKCreateKey(ctx, &transport.TenantDEKKeyRequest{TenantID: "globex", KeyName: "x"}); !errors.Is(err, dek.ErrCrossTenant) {
+		t.Fatalf("cross-tenant create: %v, want dek.ErrCrossTenant", err)
+	}
+	var list *transport.TenantDEKListKeysResponse
+	if err := tr.Request(ctx, "TenantDEKListKeys", &transport.TenantDEKRequest{}, &list); err != nil || list == nil ||
+		len(list.Keys) != 1 || list.Keys[0].Name != "payments" {
+		t.Fatalf("Request(TenantDEKListKeys) = %+v, %v", list, err)
+	}
+	for op, err := range map[string]error{
+		"create": second(tr.TenantDEKCreateKey(ctx, nil)),
+		"list":   second(tr.TenantDEKListKeys(ctx, nil)),
+	} {
+		var nre *transport.NilRequestError
+		if !errors.As(err, &nre) {
+			t.Errorf("%s(nil): %v", op, err)
+		}
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
 func TestEmbeddedDEK_NilServiceNilRequestAndClosed(t *testing.T) {
 	ctx := context.Background()
 	unwired := newExtTransport(t)
