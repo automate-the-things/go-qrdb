@@ -85,6 +85,14 @@ func (s *dropCrashKV) persist() error {
 	return writeFileAtomic(filepath.Dir(s.path), filepath.Base(s.path), data)
 }
 
+// persistUndo writes the store's image again after a batch undid writes in
+// its memory store directly (testBatch), so a reopen reads the rollback.
+func (s *dropCrashKV) persistUndo() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.persist()
+}
+
 func (s *dropCrashKV) Put(ctx context.Context, key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

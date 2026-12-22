@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -49,5 +50,55 @@ func TestTestBatch_UndoesAWriteThatLandedBeforeItsError(t *testing.T) {
 	}
 	if v, err := s.MemoryKVStore.Get(ctx, "before"); err != nil || string(v) != "old" {
 		t.Fatalf("earlier write = %q, %v; want it undone to old", v, err)
+	}
+}
+
+
+// persistThenFailKV is a dropCrashKV whose Put of "failing" persists the
+// write, snapshot renamed into place, and then reports an error, as a
+// directory sync that fails after the rename does.
+type persistThenFailKV struct {
+	*dropCrashKV
+}
+
+func (s persistThenFailKV) Put(ctx context.Context, key string, value []byte) error {
+	if err := s.dropCrashKV.Put(ctx, key, value); err != nil {
+		return err
+	}
+	if key == "failing" {
+		return errPersistAfterWrite
+	}
+	return nil
+}
+
+// TestTestBatch_UndoHoldsAcrossAReopen pins round 8 finding 11 of
+// go-qrdb#923: a batch that reports kvstore.ErrNotApplied on a store with a
+// durable image leaves none of its writes in that image, read back by
+// reopening the store.
+func TestTestBatch_UndoHoldsAcrossAReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.json")
+	base, err := openDropCrashKV(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Put(ctx, "before", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	s := persistThenFailKV{base}
+	applied, err := base.batch.apply(ctx, s, base.MemoryKVStore, nil,
+		[]kvstore.KV{{Key: "before", Value: []byte("new")}, {Key: "failing", Value: []byte("v")}})
+	if applied || !errors.Is(err, kvstore.ErrNotApplied) || !errors.Is(err, errPersistAfterWrite) {
+		t.Fatalf("batch = %v, %v; want not applied with kvstore.ErrNotApplied and the write's error", applied, err)
+	}
+	reopened, err := openDropCrashKV(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present, err := reopened.Exists(ctx, "failing"); err != nil || present {
+		t.Fatalf("the failing write is in the reopened image (present %v, err %v) after a batch reported not applied", present, err)
+	}
+	if v, err := reopened.Get(ctx, "before"); err != nil || string(v) != "old" {
+		t.Fatalf("earlier write in the reopened image = %q, %v; want old", v, err)
 	}
 }

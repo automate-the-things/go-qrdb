@@ -17,6 +17,13 @@ import (
 // publish as it did on the single writes it replaces. A batch that fails
 // part way is undone on the raw store, so the store is left unchanged,
 // and its error then carries kvstore.ErrNotApplied.
+// undoPersister is a test store that keeps a durable image of the memory
+// store a testBatch writes through: persistUndo writes the image again
+// after an undo, so the rollback holds across a reopen.
+type undoPersister interface {
+	persistUndo() error
+}
+
 type testBatch struct {
 	mu sync.Mutex
 }
@@ -60,6 +67,12 @@ func (b *testBatch) apply(ctx context.Context, s kvstore.AtomicKVStore, raw *kvs
 			} else {
 				errs = append(errs, raw.Delete(context.WithoutCancel(ctx), done[i]))
 			}
+		}
+		// A store that keeps a durable image of raw (dropCrashKV) may hold
+		// the undone writes in it: the rollback is definite only once the
+		// restored state is persisted, so a reopen cannot bring them back.
+		if p, ok := s.(undoPersister); ok && len(done) > 0 {
+			errs = append(errs, p.persistUndo())
 		}
 		return errors.Join(errs...)
 	}
