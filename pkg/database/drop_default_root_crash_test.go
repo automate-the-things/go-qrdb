@@ -1,0 +1,83 @@
+package database
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// errDropCrash stands for the node stopping at a drop step.
+var errDropCrash = errors.New("drop crashed at a step")
+
+// dropCrashingAt runs Drop of name on m, stopping it at step as a crash
+// would: the hook panics there and nothing after the step runs.
+func dropCrashingAt(t *testing.T, m *Manager, name string, step dropStepName) {
+	t.Helper()
+	dropStepHook = func(at dropStepName) {
+		if at == step {
+			panic(errDropCrash)
+		}
+	}
+	defer func() {
+		dropStepHook = nil
+		if r := recover(); r != errDropCrash {
+			t.Fatalf("Drop stopped with %v, want the crash at %s", r, step)
+		}
+	}()
+	_ = m.Drop(context.Background(), name)
+	t.Fatalf("Drop of %s did not reach %s", name, step)
+}
+
+// A default embedded Pebble store has a Made root record and no marker
+// token. A drop that stops after clearDBDir has removed that root, and
+// before the catalog record goes, is completed by the retry after a
+// restart: the open does not make the lost root again, and the retried
+// drop finishes (round 6 finding 4, D2 of docs/plans/923.md).
+func TestDrop_CrashAfterDBDirClearedWithADefaultRootCompletesAfterRestart(t *testing.T) {
+	node := t.TempDir()
+	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
+	m := newDropCrashManager(t, node, catalogPath, false)
+	db, err := m.Create(DatabaseConfig{Name: dropCrashName, Backend: BackendPebble})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	root := db.DataDir()
+	if root == "" {
+		t.Fatal("setup: the default store has no data directory")
+	}
+	records, err := readAdoptedRoots(m.dbDir("", dropCrashName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := records[filepath.Clean(root)]; !ok || !rec.Made || rec.Token != "" {
+		t.Fatalf("setup: root record of the default store = %+v (found %v), want Made with no token", rec, ok)
+	}
+	dropCrashingAt(t, m, dropCrashName, dropStepDBDirCleared)
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup: default root after clearDBDir: %v, want it removed", err)
+	}
+	_ = m.Close()
+
+	restarted := newDropCrashManager(t, node, catalogPath, false)
+	if err := restarted.OpenAll(context.Background()); err != nil {
+		t.Fatalf("OpenAll after the restart: %v", err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("default root after the restart: %v, want it not made again", err)
+	}
+	if err := restarted.Drop(context.Background(), dropCrashName); err != nil {
+		t.Fatalf("retried Drop: %v", err)
+	}
+	var notFound *NotFoundError
+	if _, err := restarted.GetIgnoringFence(dropCrashName); !errors.As(err, &notFound) {
+		t.Fatalf("database after the retried drop: %v, want NotFound", err)
+	}
+	if _, err := os.Stat(restarted.dbDir("", dropCrashName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("catalog directory after the retried drop: %v, want it removed", err)
+	}
+	if err := restarted.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
