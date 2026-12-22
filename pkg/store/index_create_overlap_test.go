@@ -107,7 +107,6 @@ func TestPebbleStateMachine_CreateAfterOverlappingClearIsGroupingIndependent(t *
 	}
 }
 
-
 // batchDeletesRange reports whether batch holds a range deletion covering
 // the whole key range of index name.
 func batchDeletesRange(t *testing.T, batch *pebble.Batch, name string) bool {
