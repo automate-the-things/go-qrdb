@@ -208,6 +208,28 @@ func movingRootClaim(before, after DatabaseMeta, claimedAt time.Time) ([]byte, e
 	})
 }
 
+
+// fenceRecordWriter swaps the record at key from data to a value that
+// decodes to the same record but differs in its bytes (a trailing newline
+// added or removed), so a writer that read data before the swap -- an
+// update paused between moveClaim and its record swap -- has its
+// compare-and-swap refused and retries from the record as it is now. It
+// reports false when the record changed since data was read, or when the
+// store has no compare-and-swap: the claim then keeps both roots.
+func fenceRecordWriter(ctx context.Context, store kvstore.KVStore, key string, data []byte) (bool, error) {
+	atomic, ok := store.(kvstore.AtomicKVStore)
+	if !ok {
+		return false, nil
+	}
+	next := bytes.TrimSuffix(data, []byte("\n"))
+	if len(next) == len(data) {
+		next = append(bytes.Clone(data), '\n')
+	} else {
+		next = bytes.Clone(next)
+	}
+	return atomic.CompareAndSwap(ctx, key, data, next)
+}
+
 // claimPlacement is the placement-only projection of meta a claim holds.
 func claimPlacement(meta DatabaseMeta) DatabaseMeta {
 	return DatabaseMeta{
@@ -538,6 +560,21 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 		}
 		if recorded.Incarnation != s.claim.Incarnation {
 			continue
+		}
+		// A moving claim may still be an update in flight that paused
+		// between moveClaim and its record swap: narrowed now, the swap
+		// could still commit the root the claim stopped reserving. The
+		// writer is fenced first, by a swap of the record that fails the
+		// paused writer's own (fenceRecordWriter); the reservation is
+		// narrowed only when the fence holds (D3, docs/plans/923.md).
+		if s.claim.Prior != nil {
+			fenced, err := fenceRecordWriter(ctx, store, recordKey, data)
+			if err != nil {
+				return &CatalogWriteError{Key: recordKey, Err: err}
+			}
+			if !fenced {
+				continue
+			}
 		}
 		settled, err := rootClaim(recorded, claimCommitted, now)
 		if err != nil {
