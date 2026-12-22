@@ -1086,6 +1086,15 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		return refused
 	}
 	if _, err := s.restorePairs(tctx, tenantID, name, cfg, pairs); err != nil {
+		// A restore whose leases could not all be revoked keeps its
+		// database unfenced, the leases listable: a drop fences it, and a
+		// fenced database's drop is resumed without a revoke
+		// (DropProvisioningDatabase), which would leave those leases live.
+		// The provisioning reconcile revokes them and then drops it.
+		var unrevoked *TenantImportRollbackError
+		if errors.As(err, &unrevoked) {
+			return err
+		}
 		if dropErr := s.dropDatabase(context.WithoutCancel(tctx), name); dropErr != nil {
 			return errors.Join(err, &TenantImportRollbackError{TenantID: tenantID, Err: dropErr})
 		}
@@ -1581,7 +1590,7 @@ func (s *TenantTransferStore) DropProvisioningDatabase(ctx context.Context, tena
 		if err := fence("revoke leases"); err != nil {
 			return err
 		}
-		if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
+		if err := s.revokeUnlessPlacementFenced(tctx, tenantID, name); err != nil {
 			return err
 		}
 	}
@@ -1609,6 +1618,23 @@ func (s *TenantTransferStore) dropFenced(tenantID, name string) bool {
 	_, err := s.dbs.GetOwned(name, tenantID)
 	var dropping *database.DroppingError
 	return errors.As(err, &dropping)
+}
+
+// revokeUnlessPlacementFenced revokes (tenantID, name)'s leases
+// (revokeDatabaseLeases), unless the database's replicated placement is
+// already marked dropping: a Raft-isolated database's drop marks its
+// placement before the catalog record is fenced, so dropFenced still
+// reports false while the lease view refuses it (*database.DroppingError).
+// That marker, like the catalog fence, is set only by a drop begun after
+// its leases were revoked, so the drop is resumed rather than left failing
+// on every pass.
+func (s *TenantTransferStore) revokeUnlessPlacementFenced(tctx context.Context, tenantID, name string) error {
+	err := s.revokeDatabaseLeases(tctx, tenantID, name)
+	var dropping *database.DroppingError
+	if errors.As(err, &dropping) {
+		return nil
+	}
+	return err
 }
 
 // provisioningFenceEvery is how many keys deletePairs deletes between two
@@ -1670,7 +1696,7 @@ func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantI
 		// One already fenced was fenced by an earlier rollback after its
 		// revoke succeeded.
 		if !s.dropFenced(tenantID, name) {
-			if err := s.revokeDatabaseLeases(tctx, tenantID, name); err != nil {
+			if err := s.revokeUnlessPlacementFenced(tctx, tenantID, name); err != nil {
 				errs = append(errs, err)
 				continue
 			}

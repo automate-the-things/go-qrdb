@@ -5553,6 +5553,106 @@ func TestTenantTransferStore_CleanupResumesAFencedDrop(t *testing.T) {
 	}
 }
 
+// placementFencedDatabases records drops of a catalog record that is not
+// fenced, as a Raft-isolated database's is while its drop has marked only
+// the replicated placement dropping.
+type placementFencedDatabases struct {
+	TenantTransferDatabases
+	dropped []string
+}
+
+func (f *placementFencedDatabases) GetOwned(string, string) (*database.Database, error) {
+	return nil, nil
+}
+
+func (f *placementFencedDatabases) DropForTenant(_ context.Context, name string) error {
+	f.dropped = append(f.dropped, name)
+	return nil
+}
+
+// TestTenantTransferStore_CleanupResumesAPlacementFencedDrop: a
+// Raft-isolated database whose drop marked its placement dropping (after
+// revoking its leases) and then stopped has an unfenced catalog record but
+// a lease view the registry refuses. The next cleanup resumes the drop
+// instead of failing on the lease view on every pass.
+func TestTenantTransferStore_CleanupResumesAPlacementFencedDrop(t *testing.T) {
+	ctx := context.Background()
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationRaft})
+	dbs := &placementFencedDatabases{TenantTransferDatabases: newTransferManager(t)}
+	store := NewTenantTransferStore(dbs, tenants)
+	store.SetDatabaseViews(fencedLeaseViews{newFakeDatabaseViews()})
+	if err := store.DropProvisioningDatabase(ctx, "acme", "orders"); err != nil {
+		t.Fatalf("DropProvisioningDatabase of a placement-fenced database: %v", err)
+	}
+	if err := store.DropImportedDatabases(ctx, "acme", []string{"ledger"}); err != nil {
+		t.Fatalf("DropImportedDatabases of a placement-fenced database: %v", err)
+	}
+	if !slices.Equal(dbs.dropped, []string{"orders", "ledger"}) {
+		t.Fatalf("drops resumed = %v; want [orders ledger]", dbs.dropped)
+	}
+}
+
+// revokeFailingViews serves lease views whose every Revoke fails.
+type revokeFailingViews struct {
+	*fakeDatabaseViews
+}
+
+var errFakeRevoke = errors.New("lease revoke: no leader")
+
+type revokeFailingLeases struct {
+	LeaseServicer
+}
+
+func (revokeFailingLeases) Revoke(context.Context, int64) error { return errFakeRevoke }
+
+func (v revokeFailingViews) LeaseService(tenantID, name string) (LeaseServicer, error) {
+	l, err := v.fakeDatabaseViews.LeaseService(tenantID, name)
+	if err != nil {
+		return nil, err
+	}
+	return revokeFailingLeases{l}, nil
+}
+
+// recordingDropDatabases records every drop and passes it on.
+type recordingDropDatabases struct {
+	TenantTransferDatabases
+	dropped []string
+}
+
+func (r *recordingDropDatabases) DropForTenant(ctx context.Context, name string) error {
+	r.dropped = append(r.dropped, name)
+	return r.TenantTransferDatabases.DropForTenant(ctx, name)
+}
+
+// TestTenantTransferStore_RestoreKeepsADatabaseWhoseLeasesSurvive: a
+// restore that fails and cannot revoke the leases it granted does not drop
+// its database. A drop fences it, and a fenced database's drop is resumed
+// without a revoke, so the leases would stay live; unfenced, the
+// provisioning reconcile revokes them before it drops.
+func TestTenantTransferStore_RestoreKeepsADatabaseWhoseLeasesSurvive(t *testing.T) {
+	ctx := context.Background()
+	views := newFakeDatabaseViews()
+	views.grantsLeft = 1
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	dbs := &recordingDropDatabases{TenantTransferDatabases: newTransferManager(t)}
+	store := NewTenantTransferStore(dbs, tenants)
+	store.SetDatabaseViews(revokeFailingViews{views})
+	snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory, Leases: map[int64]tenantSnapshotLease{
+		1: {Granted: 60, Remaining: 60}, 2: {Granted: 60, Remaining: 60},
+	}}, []tenantDatabasePair{{Key: []byte("a"), Value: []byte("v"), Lease: 1}, {Key: []byte("b"), Value: []byte("v"), Lease: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.RestoreTenantDatabase(ctx, "acme", "orders", snap)
+	var rollback *TenantImportRollbackError
+	if !errors.As(err, &rollback) || !errors.Is(err, errFakeRevoke) {
+		t.Fatalf("RestoreTenantDatabase = %v; want the failed revoke reported", err)
+	}
+	if len(dbs.dropped) != 0 {
+		t.Fatalf("drops = %v; want the database kept unfenced with its leases listable", dbs.dropped)
+	}
+}
+
 // failingLookupDatabases answers every GetOwned with a transient error.
 type failingLookupDatabases struct {
 	TenantTransferDatabases
