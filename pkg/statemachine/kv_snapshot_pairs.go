@@ -161,6 +161,24 @@ func scanStorageSnapshot(store storage.Storage, prefix []byte, visit func(key, v
 			err = &StorageError{Op: "snapshot-close", Inner: cerr}
 		}
 	}()
+	return scanSnapshot(snap, prefix, visit)
+}
+
+// SnapshotPairsOfSnapshot answers a SnapshotPairsQuery (see its contract)
+// from snap, one point-in-time view the caller opened and closes, for a
+// state machine that holds its keyspace and its lease bindings
+// (lease.BindingRecordKey) in one store. skip names the keys that are not
+// the database's data.
+func SnapshotPairsOfSnapshot(snap storage.Reader, q *SnapshotPairsQuery, skip func(key []byte) bool) ([]SnapshotPair, error) {
+	scan := func(prefix []byte, visit func(key, value, binding []byte) error) error {
+		return scanSnapshot(snap, prefix, visit)
+	}
+	return collectSnapshotPairs(q, scan, skip)
+}
+
+// scanSnapshot visits the keys of snap under prefix, reading each key's
+// binding record from snap.
+func scanSnapshot(snap storage.Reader, prefix []byte, visit func(key, value, binding []byte) error) error {
 	opts := &storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpperBound(prefix)}
 	iter := snap.NewIterator(opts)
 	for iter.Seek(prefix); iter.Valid(); iter.Next() {
