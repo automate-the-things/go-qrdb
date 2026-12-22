@@ -1187,7 +1187,6 @@ func TestStoreCredential_OverADestroyedCurrentVersionRaisesOnce(t *testing.T) {
 	}
 }
 
-
 // TestRetrieveCredentialVersion_Barrier_StoreBetweenRecordAndValue proves a
 // version read refuses the value a store wrote between the read of the
 // record and the read of the value: the store raised the version and kept

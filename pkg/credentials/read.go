@@ -107,7 +107,6 @@ func (s *CredentialService) credentialRead(name string, version uint64, buf *sec
 	return read
 }
 
-
 // readManual reads version (0 is the current one) of the manual credential
 // name. The value and the record that numbers it are taken under one hold
 // of the read lock, so a store landing between them never pairs the value
