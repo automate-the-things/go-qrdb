@@ -182,12 +182,11 @@ func TestStoreRoot_EmptyReplacementIsNotTheStores(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, dropping := range []bool{false, true} {
-		requireReplaced(t, m.prepareStoreRoot(dbDir, root, dropping))
-		if token, err := markerToken(root); err != nil || token != "" {
-			t.Fatalf("marker of the replacement after a reopen (dropping %v) = %q, %v; want none", dropping, token, err)
-		}
+	requireReplaced(t, m.prepareStoreRoot(dbDir, root))
+	if token, err := markerToken(root); err != nil || token != "" {
+		t.Fatalf("marker of the replacement after a reopen = %q, %v; want none", token, err)
 	}
+	requireReplaced(t, checkStoreRoot(dbDir, root))
 	requireReplaced(t, removeStoreRoot(dbDir, root))
 	if _, err := os.Lstat(root); err != nil {
 		t.Fatalf("replacement after the refused drop: %v, want it kept", err)
@@ -206,7 +205,8 @@ func TestStoreRoot_ForeignMarkerIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeForeign(t, root, "theirs")
-	requireReplaced(t, m.prepareStoreRoot(dbDir, root, true))
+	requireReplaced(t, m.prepareStoreRoot(dbDir, root))
+	requireReplaced(t, checkStoreRoot(dbDir, root))
 	requireReplaced(t, removeStoreRoot(dbDir, root))
 	requireForeign(t, "after the refused drop", root, []string{"theirs"}, []string{storeRootMarker, "theirs"})
 }
@@ -224,7 +224,16 @@ func TestStoreRoot_TheMarkedDirectoryWithoutItsMarkerIsStillTheStores(t *testing
 	if err := os.Remove(filepath.Join(root, storeRootMarker)); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.prepareStoreRoot(dbDir, root, false); err != nil {
+	if err := m.prepareStoreRoot(dbDir, root); err != nil {
+		t.Fatalf("prepareStoreRoot: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, storeRootMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStoreRoot(dbDir, root); err != nil {
+		t.Fatalf("checkStoreRoot of the unmarked made root: %v", err)
+	}
+	if err := m.prepareStoreRoot(dbDir, root); err != nil {
 		t.Fatalf("prepareStoreRoot: %v", err)
 	}
 	if token, err := markerToken(root); err != nil || token != "tok" {
@@ -239,10 +248,12 @@ func TestStoreRoot_TheMarkedDirectoryWithoutItsMarkerIsStillTheStores(t *testing
 	requireNoEntry(t, root)
 }
 
-// TestPrepareStoreRoot_AbsentRoot pins the round 4 P1 (earlier 5) of
-// go-qrdb#923: a lost root is made again, by the open's own Mkdir, only for
-// a database a drop fenced, which marks it and records its new identity so
-// the retried drop removes it; any other open is refused, making nothing.
+// TestPrepareStoreRoot_AbsentRoot pins the round 4 P1 (earlier 5) and the
+// round 5 P1 (a second crash during drop recovery) of go-qrdb#923: a lost
+// root is never made again, by an open of a database a drop fenced or of
+// any other. Every open is refused, making nothing, so no recovery step
+// leaves a directory whose identity differs from the record; the retried
+// drop finds nothing to remove, and the check before its teardown passes.
 func TestPrepareStoreRoot_AbsentRoot(t *testing.T) {
 	m := &Manager{dataDir: t.TempDir()}
 	dbDir := filepath.Join(t.TempDir(), "db")
@@ -253,27 +264,21 @@ func TestPrepareStoreRoot_AbsentRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var missing *StoreRootMissingError
-	if err := m.prepareStoreRoot(dbDir, root, false); !errors.As(err, &missing) || missing.Root != root {
-		t.Fatalf("prepareStoreRoot of a lost root, not dropping = %v, want *StoreRootMissingError", err)
+	for range 2 {
+		var missing *StoreRootMissingError
+		if err := m.prepareStoreRoot(dbDir, root); !errors.As(err, &missing) || missing.Root != root {
+			t.Fatalf("prepareStoreRoot of a lost root = %v, want *StoreRootMissingError", err)
+		}
+		requireNoEntry(t, root)
 	}
-	requireNoEntry(t, root)
-
-	if err := m.prepareStoreRoot(dbDir, root, true); err != nil {
-		t.Fatalf("prepareStoreRoot of a lost root, dropping: %v", err)
+	if got := mustRootRecord(t, dbDir, root); got != rec {
+		t.Fatalf("record after the refused opens = %+v, want it unchanged %+v", got, rec)
 	}
-	if token, err := markerToken(root); err != nil || token != "tok" {
-		t.Fatalf("marker of the made root = %q, %v; want tok", token, err)
-	}
-	dev, ino, _, err := dirIdentity(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := mustRootRecord(t, dbDir, root); got.Dev != dev || got.Ino != ino || got.Token != "tok" || !got.Made {
-		t.Fatalf("record after the open = %+v, want token tok and identity %d/%d", got, dev, ino)
+	if err := checkStoreRoot(dbDir, root); err != nil {
+		t.Fatalf("checkStoreRoot of a lost root: %v", err)
 	}
 	if err := removeStoreRoot(dbDir, root); err != nil {
-		t.Fatalf("removeStoreRoot of the remade root: %v", err)
+		t.Fatalf("removeStoreRoot of a lost root: %v", err)
 	}
 	requireNoEntry(t, root)
 }

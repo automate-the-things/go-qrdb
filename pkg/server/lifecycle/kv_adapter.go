@@ -563,6 +563,22 @@ func NewGuardedKVStoreAdapter(svc service.KVServicer, idx service.IndexServicer,
 	}, nil
 }
 
+
+// newCatalogStore is the database catalog's system store: the guarded
+// adapter (NewGuardedKVStoreAdapter), whose PutAllIfAllUnchanged lets a
+// create number and publish its record in one transaction, and which is
+// atomic (kvstore.AtomicKVStore) as the catalog requires. A missing
+// transaction service is refused (ErrTransactionServiceRequired).
+func newCatalogStore(svc service.KVServicer, idx service.IndexServicer, tx service.TransactionServicer) (kvstore.AtomicKVStore, error) {
+	if tx == nil {
+		return nil, ErrTransactionServiceRequired
+	}
+	return &guardedKVStoreAdapter{
+		kvStoreAdapter: &kvStoreAdapter{svc: svc, idx: idx},
+		tx:             tx,
+	}, nil
+}
+
 // PutAllIfUnchanged applies every write atomically, and only while guardKey
 // still holds guardValue: PutAllIfAllUnchanged with a single guard.
 func (a *guardedKVStoreAdapter) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {

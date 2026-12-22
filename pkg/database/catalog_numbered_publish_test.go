@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
@@ -125,21 +126,61 @@ func TestKVCatalog_GuardedBatchCreateOfAnExistingNameIsRefused(t *testing.T) {
 // TestKVCatalog_GuardedBatchRefusesACorruptCounter checks a counter of the
 // wrong size fails the create instead of restarting the numbering.
 func TestKVCatalog_GuardedBatchRefusesACorruptCounter(t *testing.T) {
-	ctx := context.Background()
-	store := kvstoretest.NewGuardedMemoryStore()
-	cat, err := NewKVCatalog(store, nil)
-	if err != nil {
-		t.Fatalf("NewKVCatalog: %v", err)
+	for name, tc := range map[string]struct {
+		value []byte
+		store func() guardedAtomicStore
+	}{
+		"wrong size": {value: []byte{1, 2, 3}, store: func() guardedAtomicStore { return kvstoretest.NewGuardedMemoryStore() }},
+		"stored empty": {value: []byte{}, store: func() guardedAtomicStore { return kvstoretest.NewGuardedMemoryStore() }},
+		"stored empty, read as absent": {value: []byte{}, store: func() guardedAtomicStore {
+			return emptyAsAbsentStore{kvstoretest.NewGuardedMemoryStore()}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The deadline only bounds a regression: a refusal returns at
+			// once, a retry loop would spin until it.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			store := tc.store()
+			cat, err := NewKVCatalog(store, nil)
+			if err != nil {
+				t.Fatalf("NewKVCatalog: %v", err)
+			}
+			if err := store.Put(ctx, catalogGenerationKey("acme", "orders"), tc.value); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
+			var corrupt *CatalogGenerationCorruptError
+			if !errors.As(err, &corrupt) || corrupt.Size != len(tc.value) {
+				t.Fatalf("Create = %v, want *CatalogGenerationCorruptError size %d", err, len(tc.value))
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("Create retried until the deadline: %v", ctx.Err())
+			}
+			if _, err := cat.Get(ctx, "acme", "orders"); !errors.As(err, new(*NotFoundError)) {
+				t.Fatalf("Get after refused create = %v, want *NotFoundError", err)
+			}
+		})
 	}
-	if err := store.Put(ctx, catalogGenerationKey("acme", "orders"), []byte{1, 2, 3}); err != nil {
-		t.Fatalf("Put: %v", err)
+}
+
+// guardedAtomicStore is a catalog store with a multi-key guarded batch.
+type guardedAtomicStore interface {
+	kvstore.AtomicKVStore
+	kvstore.MultiGuardedBatchKVStore
+}
+
+// emptyAsAbsentStore reads a stored empty value as absent (nil), as a
+// store whose Get does not keep the two apart does: its guards still see
+// the key present.
+type emptyAsAbsentStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
+
+func (s emptyAsAbsentStore) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := s.GuardedMemoryStore.Get(ctx, key)
+	if len(v) == 0 {
+		return nil, err
 	}
-	err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
-	var corrupt *CatalogGenerationCorruptError
-	if !errors.As(err, &corrupt) {
-		t.Fatalf("Create = %v, want *CatalogGenerationCorruptError", err)
-	}
-	if _, err := cat.Get(ctx, "acme", "orders"); !errors.As(err, new(*NotFoundError)) {
-		t.Fatalf("Get after refused create = %v, want *NotFoundError", err)
-	}
+	return v, err
 }

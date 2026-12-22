@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
@@ -45,5 +46,29 @@ func TestNextGeneration_CorruptCounterRefusesTheCreate(t *testing.T) {
 	}
 	if got, err := nextGeneration(ctx, store, key); err != nil || got != 8 {
 		t.Fatalf("nextGeneration(after 7) = (%d, %v), want (8, nil)", got, err)
+	}
+}
+
+
+// TestNextGeneration_EmptyCounterIsRefused pins the round 5 P1 of
+// go-qrdb#923: a counter stored empty is not an absent one. It is refused
+// at once, not retried until the context ends, and kept as it was.
+func TestNextGeneration_EmptyCounterIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	store := kvstore.NewMemoryKVStore()
+	key := catalogGenerationKey("acme", "orders")
+	if err := store.Put(ctx, key, []byte{}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	var corrupt *CatalogGenerationCorruptError
+	if got, err := nextGeneration(ctx, store, key); !errors.As(err, &corrupt) || corrupt.Size != 0 {
+		t.Fatalf("nextGeneration(empty) = (%d, %v), want *CatalogGenerationCorruptError size 0", got, err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("nextGeneration retried until the deadline: %v", ctx.Err())
+	}
+	if data, err := store.Get(ctx, key); err != nil || len(data) != 0 {
+		t.Fatalf("counter after refusal = (%x, %v), want it kept empty", data, err)
 	}
 }

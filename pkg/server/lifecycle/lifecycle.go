@@ -1667,7 +1667,15 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		dbManager.SetLocalNode(id)
 	}
 	homes, _ := n.StoreResolver.(database.CatalogHomes)
-	catalog, err := database.NewKVCatalog(newKVStoreAdapter(n.KV, n.Index), homes)
+	// The system store is the guarded adapter, so a create numbers and
+	// publishes its record in one guarded batch (invariant D3,
+	// docs/plans/923.md): no reader ever sees a record whose generation is
+	// not yet settled. n.Transaction is built above, unconditionally.
+	catalogStore, err := newCatalogStore(n.KV, n.Index, n.Transaction)
+	if err != nil {
+		return nil, &DatabaseCatalogError{Err: err}
+	}
+	catalog, err := database.NewKVCatalog(catalogStore, homes)
 	if err != nil {
 		return nil, &DatabaseCatalogError{Err: err}
 	}
