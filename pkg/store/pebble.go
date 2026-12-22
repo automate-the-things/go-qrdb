@@ -192,6 +192,12 @@ type PebbleStateMachine struct {
 	// by mu.
 	abandonedBuilds []abandonedBuild
 
+	// replacing keeps direct calls to an index out of its key range while
+	// an in-place replacement holds it emptied or partly rebuilt: from the
+	// replacement's start until the update publishing it commits, or until
+	// clearAbandonedBuilds puts the replaced entries back (replaceLocks).
+	replacing replaceLocks
+
 	// applyingDropped names the indexes the update in progress dropped,
 	// in applyingDroppedBatch, its batch (droppedInUpdate); set and cleared
 	// with applying.
@@ -556,20 +562,157 @@ var settledHook func()
 // seal's drain waits for a call admitted before it. Calls the store makes
 // inside its own admitted Update or Lookup go through the index's Admitted
 // view instead (admittedIndex) and take no second admission.
+//
+// A direct call also holds the read side of the index's replace lock
+// (replaceLocks) for its whole access, so an in-place replacement of the
+// index never empties the range under it, and a call while one holds the
+// range emptied or partly rebuilt (in flight, or abandoned and not yet put
+// back) never reads or writes it: the gate first puts an abandoned build
+// back (trySettle), and refuses with an *IndexReplacingError when it
+// cannot.
 type indexGate struct {
-	w *pebbleStorage.SealWatch
+	w    *pebbleStorage.SealWatch
+	s    *PebbleStateMachine
+	name string
 }
 
 // Enter admits one index call (see pebbleindex.Gate).
 func (g indexGate) Enter() (pebbleindex.Pass, error) {
+	unlock := func() {}
+	if g.s != nil {
+		var ok bool
+		if unlock, ok = g.s.replacing.enter(g.name); !ok {
+			g.s.trySettle()
+			if unlock, ok = g.s.replacing.enter(g.name); !ok {
+				return nil, &IndexReplacingError{Name: g.name}
+			}
+		}
+	}
 	adm, err := g.w.Admit()
 	if err != nil {
+		unlock()
 		return nil, err
 	}
 	if indexAdmittedHook != nil {
 		indexAdmittedHook()
 	}
-	return adm, nil
+	return &gatePass{Admission: adm, unlock: unlock}, nil
+}
+
+// gatePass is a direct index call's pass: its seal admission and its hold
+// on the index's replace lock, both released once by Done.
+type gatePass struct {
+	*pebbleStorage.Admission
+	unlock func()
+	once   sync.Once
+}
+
+// Done ends the admission and releases the replace lock.
+func (p *gatePass) Done() {
+	p.once.Do(func() {
+		p.Admission.Done()
+		p.unlock()
+	})
+}
+
+// IndexReplacingError refuses a direct call to index Name while an
+// in-place replacement holds its key range emptied or partly rebuilt: one
+// in flight in an update, or one a seal or a failure abandoned whose
+// replaced entries are not back yet. The call is refused before it reads
+// or writes anything; it can be retried once the update ends, or once the
+// barrier admits the undo (any later update, hash or snapshot runs it).
+type IndexReplacingError struct {
+	Name string
+}
+
+func (e *IndexReplacingError) Error() string {
+	return fmt.Sprintf("qrdb/store: index %q: an in-place replacement holds its entries", e.Name)
+}
+
+// replaceLocks holds one lock per index name. An in-place replacement
+// takes it for writing (hold) before it empties the name's key range,
+// waiting for the direct calls in flight, and keeps it until the update
+// publishing the replacement commits or the replaced entries are back
+// (release); a direct call takes it for reading without waiting (enter).
+// hold and release run under the store's mu held for writing; held
+// records which names are held, so each is taken and released once.
+type replaceLocks struct {
+	mu    sync.Mutex
+	locks map[string]*sync.RWMutex
+	held  map[string]bool
+}
+
+func (r *replaceLocks) lock(name string) *sync.RWMutex {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.locks == nil {
+		r.locks, r.held = make(map[string]*sync.RWMutex), make(map[string]bool)
+	}
+	l, ok := r.locks[name]
+	if !ok {
+		l = new(sync.RWMutex)
+		r.locks[name] = l
+	}
+	return l
+}
+
+// hold takes name's lock for writing unless it is held already, waiting
+// for the direct calls holding it for reading.
+func (r *replaceLocks) hold(name string) {
+	l := r.lock(name)
+	r.mu.Lock()
+	if r.held[name] {
+		r.mu.Unlock()
+		return
+	}
+	r.held[name] = true
+	r.mu.Unlock()
+	l.Lock()
+}
+
+// release releases name's lock if hold took it.
+func (r *replaceLocks) release(name string) {
+	l := r.lock(name)
+	r.mu.Lock()
+	if !r.held[name] {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.held, name)
+	r.mu.Unlock()
+	l.Unlock()
+}
+
+// enter takes name's lock for reading if no replacement holds it, and
+// returns its release.
+func (r *replaceLocks) enter(name string) (func(), bool) {
+	l := r.lock(name)
+	if !l.TryRLock() {
+		return nil, false
+	}
+	return l.RUnlock, true
+}
+
+// trySettle puts back the abandoned builds recorded, as
+// settleAbandonedBuilds does, when s.mu is free; it never waits for it,
+// so a direct index call made under s.mu, or during an update, refuses
+// rather than deadlocks.
+func (s *PebbleStateMachine) trySettle() {
+	if !s.mu.TryLock() {
+		return
+	}
+	defer s.mu.Unlock()
+	if s.db == nil || len(s.abandonedBuilds) == 0 {
+		return
+	}
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return
+	}
+	defer adm.Done()
+	// An error leaves the builds recorded and the lock held: the call
+	// refuses.
+	_ = s.clearAbandonedBuilds(adm)
 }
 
 // Issued reports whether pass is a live admission of g's watch (see
@@ -897,6 +1040,7 @@ func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) 
 			return &WriteError{Err: &abandonedBuildClearError{Name: r.name, Err: err}}
 		}
 		s.abandonedBuilds = s.abandonedBuilds[1:]
+		s.replacing.release(r.name)
 		if abandonedBuildClearedHook != nil {
 			abandonedBuildClearedHook(r.name)
 		}
@@ -1342,7 +1486,10 @@ func (s *PebbleStateMachine) recoverAbandonedBuilds() error {
 		return err
 	}
 	for iter.First(); iter.Valid(); iter.Next() {
-		s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: string(iter.Key()[len(lo):])})
+		name := string(iter.Key()[len(lo):])
+		s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: name})
+		// Its range may hold a partial replacement until the undo runs.
+		s.replacing.hold(name)
 	}
 	if err := iter.Error(); err != nil {
 		_ = iter.Close()
@@ -3591,7 +3738,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		keyOrderRecord: revised,
 	}
 
-	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, cfg, pebbleindex.WithGate(indexGate{w: s.seals}))
+	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, cfg, pebbleindex.WithGate(indexGate{w: s.seals, s: s, name: name}))
 	if idxErr != nil {
 		return sm.Result{}, nil, idxErr
 	}
@@ -3716,10 +3863,15 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// build unpublished and clears it, or puts back the entries a replacement
 	// replaced (recoverAbandonedBuilds).
 	if replace {
+		// Direct calls to the replaced index stay out of its range from
+		// here until the replacement publishes or is put back.
+		s.replacing.hold(name)
 		if begun, err := beginIndexReplace(s.db, adm, name); err != nil {
 			_ = idx.Close()
 			if begun {
 				s.abandonBuild(name, adm)
+			} else {
+				s.replacing.release(name)
 			}
 			return sm.Result{}, nil, err
 		}
@@ -3757,6 +3909,10 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		if err := batch.DeleteRange(bs, be, nil); err != nil {
 			return sm.Result{}, nil, err
 		}
+		// Once the update commits, the range holds the published
+		// replacement; an update that does not commit abandons the build
+		// (publishIndex), whose undo releases the lock.
+		s.stageIndexChange(func() {}, func() { s.replacing.release(name) })
 	}
 	if err := recordIndexCatalog(batch, c, opts, record, redefined); err != nil {
 		return sm.Result{}, nil, err
@@ -4291,7 +4447,7 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 	for _, d := range defs {
 		valueType := engine.IndexCreateValueType(d.opts)
 		cfg := pebbleIndexConfig(d.name, d.opts)
-		idx, err := pebbleindex.NewWithConfig(s.db, d.name, cfg, pebbleindex.WithGate(indexGate{w: s.seals}))
+		idx, err := pebbleindex.NewWithConfig(s.db, d.name, cfg, pebbleindex.WithGate(indexGate{w: s.seals, s: s, name: d.name}))
 		if err != nil {
 			return err
 		}

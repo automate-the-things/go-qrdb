@@ -368,13 +368,25 @@ func TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex(t *testin
 		t.Fatal(err)
 	}
 	inserted := 0
+	// A direct call to the old handle while the replacement is in flight,
+	// its range emptied and partly rebuilt, is refused.
+	var inFlightErr error
 	backfillEntryHook = func() {
-		if inserted++; inserted == 3 {
+		if inserted++; inserted == 2 {
+			_, inFlightErr = old.GetAll()
+		}
+		if inserted == 3 {
 			fs.sealed.Store(true)
 		}
 	}
 	defer func() { backfillEntryHook = nil }()
 	err = s.Update(context.Background(), []sm.Entry{{Index: 20, Cmd: replace}}, make([]sm.Result, 1))
+	if inserted >= 2 {
+		var inFlight *IndexReplacingError
+		if !errors.As(inFlightErr, &inFlight) {
+			t.Fatalf("old by_badge GetAll during the replacement = %v; want *IndexReplacingError", inFlightErr)
+		}
+	}
 	backfillEntryHook = nil
 	fs.sealed.Store(false)
 	if inserted < 3 {
@@ -388,12 +400,23 @@ func TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex(t *testin
 	if s.indexValueTypes["by_badge"] != index.IndexValueTypeString {
 		t.Fatalf("by_badge value type after the refused replace = %v; want the old string type", s.indexValueTypes["by_badge"])
 	}
-	// The replace built in place: the first reader after the unseal, here
-	// the settle every read path runs first (rlockSettled), puts the
-	// replaced entries back from their backup.
-	if err := s.settleAbandonedBuilds(); err != nil {
-		t.Fatalf("settle after the unseal: %v", err)
+	// The replace built in place and left the range partly rebuilt. A
+	// direct call to the old handle right after the unseal never reads or
+	// writes it: when the store cannot put the replaced entries back first
+	// (here a reader holds s.mu), the call refuses.
+	var replacing *IndexReplacingError
+	s.mu.RLock()
+	_, getErr := old.GetAll()
+	putErr := old.Put([]byte("member/99"), []byte("3"))
+	s.mu.RUnlock()
+	if !errors.As(getErr, &replacing) {
+		t.Fatalf("old by_badge GetAll before the undo = %v; want *IndexReplacingError", getErr)
 	}
+	if !errors.As(putErr, &replacing) {
+		t.Fatalf("old unique by_badge Put of a duplicate before the undo = %v; want *IndexReplacingError", putErr)
+	}
+	// Otherwise the call itself puts them back from their backup first, as
+	// every read path does (rlockSettled).
 	all, err := old.GetAll()
 	if err != nil || len(all) != members {
 		t.Fatalf("old by_badge after the refused replace = %q, %v; want all %d members", all, err, members)
