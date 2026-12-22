@@ -548,6 +548,12 @@ var backfillChunkHook func(chunk, update *pebble.Batch)
 // range commits. Nil in production.
 var abandonedBuildClearedHook func(name string)
 
+// abandonedBuildClearFailHook, when set by a test, runs in
+// clearAbandonedBuilds after the admission's write check and before one
+// abandoned build's undo; an error it returns stands for a storage failure
+// of that undo. Nil in production.
+var abandonedBuildClearFailHook func(name string) error
+
 // recoverBuildsHook, when set by a test, runs in Open right before
 // recoverAbandonedBuilds. Nil in production.
 var recoverBuildsHook func()
@@ -1077,7 +1083,14 @@ func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) 
 			return err
 		}
 		r := s.abandonedBuilds[0]
-		if err := clearIndexBuild(s.db, adm, r.name); err != nil {
+		var err error
+		if abandonedBuildClearFailHook != nil {
+			err = abandonedBuildClearFailHook(r.name)
+		}
+		if err == nil {
+			err = clearIndexBuild(s.db, adm, r.name)
+		}
+		if err != nil {
 			return &WriteError{Err: &abandonedBuildClearError{Name: r.name, Err: err}}
 		}
 		s.abandonedBuilds = s.abandonedBuilds[1:]

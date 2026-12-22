@@ -338,3 +338,43 @@ func TestPebbleStateMachine_ReplaceWaitsForAdmittedOverlappingCall(t *testing.T)
 		t.Error("the replacement of a never rebuilt its range")
 	}
 }
+
+// TestPebbleStateMachine_ReplacingGateReturnsCleanupStorageError checks a
+// direct call that finds an interrupted replacement's build, and whose
+// undo of it is admitted but fails in storage, answers with that storage
+// error, not as replacing, and leaves the build recorded and its range
+// held; a later call, once storage works, puts the build back and is
+// served whole.
+func TestPebbleStateMachine_ReplacingGateReturnsCleanupStorageError(t *testing.T) {
+	s, fs := replaceLockSetup(t)
+	interruptReplaceA(t, s, fs)
+	fs.sealed.Store(false)
+	injected := errors.New("injected storage failure")
+	abandonedBuildClearFailHook = func(string) error { return injected }
+	defer func() { abandonedBuildClearFailHook = nil }()
+	for _, name := range []string{"a", "a:b"} {
+		_, err := s.indexes[name].GetAll()
+		if !errors.Is(err, injected) {
+			t.Errorf("%s GetAll while the undo fails in storage = %v; want the storage error", name, err)
+		}
+		var replacing *indexReplacingError
+		if errors.As(err, &replacing) {
+			t.Errorf("%s GetAll while the undo fails in storage = %v; want no *indexReplacingError", name, err)
+		}
+	}
+	s.replacing.mu.Lock()
+	_, held := s.replacing.held["a"]
+	s.replacing.mu.Unlock()
+	if !held || len(s.abandonedBuilds) == 0 {
+		t.Fatalf("after the failed undo: a held %v, abandoned builds %v; want both kept", held, s.abandonedBuilds)
+	}
+	abandonedBuildClearFailHook = nil
+	for _, name := range []string{"a", "a:b"} {
+		if all, err := s.indexes[name].GetAll(); err != nil || len(all) != replaceLockMembers {
+			t.Errorf("%s after the retried undo = %q, %v; want all %d members", name, all, err, replaceLockMembers)
+		}
+	}
+	if len(s.abandonedBuilds) != 0 {
+		t.Errorf("abandoned builds after the retried undo = %v; want none", s.abandonedBuilds)
+	}
+}
