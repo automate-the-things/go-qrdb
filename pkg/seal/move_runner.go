@@ -488,6 +488,7 @@ func (r *BarrierRegistry) ReopenVolumeTenant(ctx context.Context, tenantID strin
 		return err
 	}
 	r.moveHeld.Delete(tenantID)
+	r.movedIncarnation.Delete(tenantID)
 	if !autoUnseal || !tb.IsSealed() {
 		return nil
 	}
@@ -539,6 +540,12 @@ func (e *TenantMoveHeldError) Error() string {
 // half of a TenantStoreCloser's close.
 func (r *BarrierRegistry) CloseVolumeTenant(ctx context.Context, tenantID string) error {
 	r.moveHeld.Store(tenantID, struct{}{})
+	if v, ok := r.tenants.Load(tenantID); ok {
+		if tb, isTB := v.(*TenantBarrier); isTB {
+			// The move's reattach serves the same incarnation of the tenant.
+			r.movedIncarnation.Store(tenantID, tb.incarnation)
+		}
+	}
 	if err := r.ReleaseTenant(ctx, tenantID); err != nil && !errors.Is(err, ErrTenantNotFound) {
 		return err
 	}
