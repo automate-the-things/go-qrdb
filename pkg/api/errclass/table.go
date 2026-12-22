@@ -159,6 +159,12 @@ var dominantRules = []rule{
 	// own barrier errors: a removal outside this node's pool is refused as
 	// a fault.
 	as(&seal.DataRootOutsideLocalRootsError{}, Internal),
+	// A node none of whose volume pools resolves refuses a barrier: its
+	// configuration cannot hold one (seal.ErrPoolNotConfigured). Dominant,
+	// because it keeps each pool's own failure (a locked volume's 503) for
+	// the caller, and the refusal, not that cause, is the answer
+	// (go-qrdb#2108).
+	as(&seal.PoolsUnresolvedError{}, Unprocessable),
 	// A dedicated-raft database asked of a node its placement does not name:
 	// retryable against one of the replicas the refusal lists.
 	as(&placement.NotAReplicaError{}, Unavailable),
@@ -1262,6 +1268,12 @@ var tenantRules = []rule{
 	is(tenant.ErrNotPlatformCustody, FailedPrecondition),
 	is(tenant.ErrBarrierIsolationUnavailable, Unprocessable),
 	is(tenant.ErrBarrierNotEnabled, Unprocessable),
+	// A node with the seal subsystem on but no storage.volume_pools cannot
+	// register a tenant barrier: like ErrBarrierIsolationUnavailable, this is
+	// the node's configuration refusing the feature, whatever the caller
+	// retries with. It reaches create wrapped in the provisioning error, and
+	// an isolation change to barrier bare (go-qrdb#2108).
+	is(seal.ErrPoolNotConfigured, Unprocessable),
 	is(tenant.ErrTenantAlreadyExists, AlreadyExists),
 	// A deleted tenant's id is retired permanently: taken, in exactly the
 	// sense an existing tenant's id is.
