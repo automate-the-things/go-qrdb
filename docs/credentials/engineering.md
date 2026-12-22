@@ -99,6 +99,28 @@ migration that fails returns its own error, an `*OperationError` with
 same preamble as `DescribeCredential` (`barrierOnly`), so both take the
 same admission lock and migration.
 
+A store conditional on the credential's version (row
+`credential-expected-version` of [SPEC.md](../SPEC.md)) has a gate of its
+own (`pkg/credentials/expected_version_gate.go`), because it relies on a plain
+store raising the version, which a member that predates that change does not:
+it overwrites the value under the version it had, so a caller expecting that
+version could not see the store in between.
+`CredentialService.SetExpectedVersionGate(check)` takes the check; the
+lifecycle passes `CredentialExpectedVersionRequired(host)`
+(`pkg/server/lifecycle/credential_expected_version.go`), which waits for the
+`credential-store-raises-version` feature gate
+(`featuregate.CredentialStoreRaisesVersion`) on a clustered node, keeps
+refusing on a clustered host that gates no features, and is nil, so active
+from the first start, on a standalone one. `buildSealServices` sets it on the
+system service whatever its strategy: `ForTenant` builds every tenant service
+with the `barrier` strategy and shares the gate with it, set before or after
+the derivation, so on a node whose system store is `manual` the tenant
+services still obey it. The gate lands ahead of the call it guards: no
+operation consults it yet, and the conditional store
+([plan 2577](../plans/2577.md), slice 3) is refused, writing nothing, with
+`*ExpectedVersionInactiveError` (matched by `ErrExpectedVersionInactive`)
+until the check reports true. The sealed-format gate does not open it.
+
 On the service layer every call first resolves the tenant's credential
 service (`store`, `pkg/service/credential_service.go`, through `TenantStore`,
 `pkg/credentials/tenant_store.go`). `TenantStore` builds it as `ForTenant`
