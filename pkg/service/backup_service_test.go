@@ -5469,6 +5469,43 @@ func TestTenantTransferStore_ProvisioningImplicitDatabasesSkipsRaft(t *testing.T
 	}
 }
 
+// TestTenantTransferStore_ProvisioningCleanupNeedsTheLeaseInventory: the
+// crash cleanup never takes an absent inventory for an empty one. Without
+// the data-plane views (a boot reconcile ahead of SetTenantTransferViews)
+// neither the implicit databases nor a database's leases can be listed, so
+// both refuse rather than let the tenant be undone over live leases; and
+// an implicit database whose import granted a lease before writing its
+// first key is reported, so its lease is revoked.
+func TestTenantTransferStore_ProvisioningCleanupNeedsTheLeaseInventory(t *testing.T) {
+	ctx := context.Background()
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	bare := NewTenantTransferStore(newTransferManager(t), tenants)
+	var notInstalled *TenantTransferViewsNotInstalledError
+	if names, err := bare.ProvisioningImplicitDatabases(ctx, "acme"); !errors.As(err, &notInstalled) {
+		t.Fatalf("ProvisioningImplicitDatabases without views = %v, %v; want TenantTransferViewsNotInstalledError", names, err)
+	}
+	if err := bare.DropProvisioningDatabase(ctx, "acme", tenant.DefaultDatabase); !errors.As(err, &notInstalled) {
+		t.Fatalf("DropProvisioningDatabase without views = %v; want TenantTransferViewsNotInstalledError", err)
+	}
+
+	views := newFakeDatabaseViews()
+	store := NewTenantTransferStore(newTransferManager(t), tenants)
+	store.SetDatabaseViews(views)
+	if _, err := (fakeLeases{views: views}).Grant(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	names, err := store.ProvisioningImplicitDatabases(ctx, "acme")
+	if err != nil || !slices.Contains(names, tenant.DefaultDatabase) {
+		t.Fatalf("ProvisioningImplicitDatabases with only a lease = %v, %v; want %q listed", names, err, tenant.DefaultDatabase)
+	}
+	if err := store.DropProvisioningDatabase(ctx, "acme", tenant.DefaultDatabase); err != nil {
+		t.Fatalf("DropProvisioningDatabase: %v", err)
+	}
+	if len(views.leases) != 0 || len(views.revoked) != 1 {
+		t.Fatalf("after the cleanup: leases %v, revoked %v; want none left, one revoked", views.leases, views.revoked)
+	}
+}
+
 // failingLookupDatabases answers every GetOwned with a transient error.
 type failingLookupDatabases struct {
 	TenantTransferDatabases
