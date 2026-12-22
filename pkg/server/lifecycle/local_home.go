@@ -166,40 +166,51 @@ func (h *LocalTenantHome) close(deadline <-chan time.Time) ([]byte, error) {
 		select {
 		case <-idle:
 		case <-deadline:
-			// The operations did not end in time: expiry is cancelled without
-			// waiting for the sweeper (a revoke it queued may wait behind a
-			// stuck write, and release joins it), a memory home's writes are
-			// fenced and its records taken now, under the still-live key, and
-			// the engine is closed once the operations end. The caller (a
-			// seal) goes on, within its deadline.
-			if h.cancelExp != nil {
-				h.cancelExp()
-			}
-			var sealed []byte
-			var serr error
-			if h.writes != nil {
-				h.writes.fence()
-				sealed, serr = h.sealMemory()
-			}
-			go func() {
-				<-idle
-				_ = h.release()
-			}()
-			return sealed, errors.Join(&LocalTenantHomeError{TenantID: h.tenantID, Err: ErrLocalHomeDrainTimeout}, serr)
+			return h.abandon(idle)
 		}
 	}
-	sealed, serr := h.seal()
-	return sealed, errors.Join(serr, h.release())
-}
-
-// seal stops the lease sweeper, whose revokes write the home, fences a
-// memory home's writes, and then takes its records (sealMemory).
-func (h *LocalTenantHome) seal() ([]byte, error) {
-	h.stopExp()
+	// The sweeper is stopped within the same deadline: a revoke it is
+	// running may wait on the store even when no caller holds a lease, and
+	// the seal must not wait on it past the drain timeout.
+	stopped := make(chan struct{})
+	go func() {
+		h.stopExp()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-deadline:
+		return h.abandon(stopped)
+	}
 	if h.writes != nil {
 		h.writes.fence()
 	}
-	return h.sealMemory()
+	sealed, serr := h.sealMemory()
+	return sealed, errors.Join(serr, h.release())
+}
+
+// abandon ends a close whose drain deadline passed before wait closed (the
+// operations ended, or the sweeper stopped): expiry is cancelled without
+// waiting for the sweeper (a revoke it queued may wait behind a stuck
+// write, and release joins it), a memory home's writes are fenced and its
+// records taken now, under the still-live key, and the engine and store
+// are closed once wait closes. The caller (a seal) goes on, within its
+// deadline.
+func (h *LocalTenantHome) abandon(wait <-chan struct{}) ([]byte, error) {
+	if h.cancelExp != nil {
+		h.cancelExp()
+	}
+	var sealed []byte
+	var serr error
+	if h.writes != nil {
+		h.writes.fence()
+		sealed, serr = h.sealMemory()
+	}
+	go func() {
+		<-wait
+		_ = h.release()
+	}()
+	return sealed, errors.Join(&LocalTenantHomeError{TenantID: h.tenantID, Err: ErrLocalHomeDrainTimeout}, serr)
 }
 
 // release stops the lease sweeper and closes the watch hub, the engine and
