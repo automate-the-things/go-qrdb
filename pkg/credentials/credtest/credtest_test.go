@@ -44,6 +44,17 @@ var plaintextDescriptor = credentials.BackendDescriptor{
 	Custody:  credentials.CustodyProviderPlaintext,
 }
 
+// sharedName is a broken remote backend: its Open ignores the tenant and
+// hands every tenant the whole deployment, so tenants see each other's
+// records.
+const sharedName = "credtest-remote-shared"
+
+var sharedDescriptor = credentials.BackendDescriptor{
+	Name:     sharedName,
+	Provider: "credtest-cloud",
+	Custody:  credentials.CustodyProviderEnvelope,
+}
+
 var localDescriptor = credentials.BackendDescriptor{
 	Name:     credentials.LocalBackend,
 	Provider: "qrdb",
@@ -54,7 +65,7 @@ var localDescriptor = credentials.BackendDescriptor{
 var deployments sync.Map // string -> credentials.Store
 
 func init() {
-	for _, desc := range []credentials.BackendDescriptor{remoteDescriptor, plaintextDescriptor} {
+	for _, desc := range []credentials.BackendDescriptor{remoteDescriptor, plaintextDescriptor, sharedDescriptor} {
 		err := credentials.RegisterBackend(desc.Name, func(options map[string]string) (credentials.Backend, error) {
 			return newRemote(desc, options)
 		})
@@ -65,8 +76,9 @@ func init() {
 }
 
 type remote struct {
-	desc  credentials.BackendDescriptor
-	store credentials.Store
+	desc   credentials.BackendDescriptor
+	store  credentials.Store
+	shared bool
 }
 
 func newRemote(desc credentials.BackendDescriptor, options map[string]string) (credentials.Backend, error) {
@@ -79,12 +91,19 @@ func newRemote(desc credentials.BackendDescriptor, options map[string]string) (c
 	if !ok {
 		return nil, errors.New(desc.Name + ": deployment " + deployment + " holds no store")
 	}
-	return &remote{desc: desc, store: store}, nil
+	return &remote{desc: desc, store: store, shared: desc == sharedDescriptor}, nil
 }
 
 func (r *remote) Descriptor() credentials.BackendDescriptor { return r.desc }
 
-func (r *remote) Open(credentials.Store) (credentials.Store, error) { return r.store, nil }
+// Open keeps each tenant's records under its own namespace of the one
+// deployment; a shared remote hands every tenant the whole deployment.
+func (r *remote) Open(tenant string, _ credentials.Store) (credentials.Store, error) {
+	if r.shared {
+		return r.store, nil
+	}
+	return credentials.NamespacedStore(r.store, tenant)
+}
 
 func newMemoryStore(t *testing.T) credentials.Store {
 	t.Helper()
@@ -95,15 +114,15 @@ func newMemoryStore(t *testing.T) credentials.Store {
 	return st
 }
 
-// openNodes builds two barrier-strategy services with cfg, each over the
-// store local returns.
-func openNodes(t *testing.T, cfg credentials.Config, local func() credentials.Store, source credentials.RotationValueSource) []*credentials.CredentialService {
+// openNodes builds two barrier-strategy services of tenant with cfg, each
+// over the store local returns.
+func openNodes(t *testing.T, tenant string, cfg credentials.Config, local func() credentials.Store, source credentials.RotationValueSource) []*credentials.CredentialService {
 	t.Helper()
 	var nodes []*credentials.CredentialService
 	for range 2 {
 		c := cfg
 		svc, err := credentials.NewCredentialService(&c, local(), slog.New(slog.DiscardHandler),
-			credentials.WithRotationValueSource(source))
+			credentials.WithRotationValueSource(source), credentials.WithTenant(tenant))
 		if err != nil {
 			t.Fatalf("new credential service: %v", err)
 		}
@@ -117,25 +136,26 @@ func openNodes(t *testing.T, cfg credentials.Config, local func() credentials.St
 func TestRun_Local(t *testing.T) {
 	credtest.Run(t, credtest.Target{
 		Backend: localDescriptor,
-		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
+		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			shared := newMemoryStore(t)
-			return openNodes(t, credentials.Config{Strategy: credentials.StrategyBarrier},
+			return openNodes(t, tenant, credentials.Config{Strategy: credentials.StrategyBarrier},
 				func() credentials.Store { return shared }, source)
 		},
 	})
 }
 
-// remoteTarget is a target on the remote backend desc names: two
-// services, each bound to its own local store, keep their records in one
-// remote deployment.
+// remoteTarget is a target on the remote backend desc names: the services
+// of every tenant, each bound to its own local store, keep their records in
+// one remote deployment.
 func remoteTarget(desc credentials.BackendDescriptor) credtest.Target {
 	return credtest.Target{
 		Backend: desc,
-		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
+		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			deployment := t.Name()
-			deployments.Store(deployment, newMemoryStore(t))
-			t.Cleanup(func() { deployments.Delete(deployment) })
-			return openNodes(t, credentials.Config{
+			if _, loaded := deployments.LoadOrStore(deployment, newMemoryStore(t)); !loaded {
+				t.Cleanup(func() { deployments.Delete(deployment) })
+			}
+			return openNodes(t, tenant, credentials.Config{
 				Strategy:       credentials.StrategyBarrier,
 				Backend:        desc.Name,
 				BackendOptions: map[string]string{"deployment": deployment},

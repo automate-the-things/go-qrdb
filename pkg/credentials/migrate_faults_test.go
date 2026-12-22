@@ -332,12 +332,12 @@ func TestForTenant_FailedMigrationIsRetried(t *testing.T) {
 	parent := newUnboundServiceWith(t)
 	arm(&home.failList, credentialPrefix+"db")
 
-	derived, err := parent.ForTenant(ctx, home, legacy)
+	derived, err := parent.ForTenant(ctx, "tenant-a", home, legacy)
 	require.ErrorIs(t, err, errInjectedFault)
 	assert.Nil(t, derived)
 	disarmAll(home)
 
-	derived, err = parent.ForTenant(ctx, home, legacy)
+	derived, err = parent.ForTenant(ctx, "tenant-a", home, legacy)
 	require.NoError(t, err)
 	assert.Equal(t, "v2", retrieveString(t, derived, "db"))
 }
@@ -350,11 +350,11 @@ func TestForTenant_MigratedBarrierIsNotReread(t *testing.T) {
 	writeLegacy(t, legacy, "db", "v2", "v1", nil)
 	home := &faultBackend{MemoryBackend: seal.NewMemoryBackend()}
 	parent := newUnboundServiceWith(t)
-	_, err := parent.ForTenant(ctx, home, legacy)
+	_, err := parent.ForTenant(ctx, "tenant-a", home, legacy)
 	require.NoError(t, err)
 
 	arm(&home.failList, credentialPrefix+"db")
-	derived, err := parent.ForTenant(ctx, home, legacy)
+	derived, err := parent.ForTenant(ctx, "tenant-a", home, legacy)
 	require.NoError(t, err, "a migrated barrier is not migrated again")
 	disarmAll(home)
 	assert.Equal(t, "v2", retrieveString(t, derived, "db"))
@@ -362,7 +362,7 @@ func TestForTenant_MigratedBarrierIsNotReread(t *testing.T) {
 
 // A service built without a logger cannot derive one.
 func TestForTenant_ParentWithoutLogger(t *testing.T) {
-	derived, err := (&CredentialService{}).ForTenant(context.Background(), newHomeStore(t), newLegacyBarrier(t))
+	derived, err := (&CredentialService{}).ForTenant(context.Background(), "tenant-a", newHomeStore(t), newLegacyBarrier(t))
 	assert.ErrorIs(t, err, ErrNilLogger)
 	assert.Nil(t, derived)
 }

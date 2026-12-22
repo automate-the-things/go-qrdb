@@ -146,10 +146,10 @@ func hideFrom(name string, from int) func(string) bool {
 func faultyLocal(fs faultStore) credtest.Target {
 	return credtest.Target{
 		Backend: localDescriptor,
-		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
+		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			shared := fs
 			shared.Store = newMemoryStore(t)
-			return openNodes(t, credentials.Config{Strategy: credentials.StrategyBarrier},
+			return openNodes(t, tenant, credentials.Config{Strategy: credentials.StrategyBarrier},
 				func() credentials.Store { return &shared }, source)
 		},
 	}
@@ -161,7 +161,7 @@ func faultyLocal(fs faultStore) credtest.Target {
 func localServices(backend credentials.BackendDescriptor, n int, shared bool) credtest.Target {
 	return credtest.Target{
 		Backend: backend,
-		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
+		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			one := newMemoryStore(t)
 			store := func() credentials.Store {
 				if shared {
@@ -169,7 +169,7 @@ func localServices(backend credentials.BackendDescriptor, n int, shared bool) cr
 				}
 				return newMemoryStore(t)
 			}
-			return openNodes(t, credentials.Config{Strategy: credentials.StrategyBarrier}, store, source)[:n]
+			return openNodes(t, tenant, credentials.Config{Strategy: credentials.StrategyBarrier}, store, source)[:n]
 		},
 	}
 }
@@ -221,7 +221,7 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 		{
 			name:   "one service",
 			target: localServices(localDescriptor, 1, true),
-			want:   []string{"credtest: Open returned 1 services, want at least 2"},
+			want:   []string{"credtest: Open returned 1 services for tenant credtest-tenant-a, want at least 2"},
 		},
 		{
 			name:   "declared custody class unknown",
@@ -321,6 +321,11 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 			name:   "release policy cannot be written",
 			target: faultyLocal(faultStore{fail: failOn(opPutAllMeta, credentials.MetaKeyPrefix+"credtest-release-add")}),
 			want:   []string{"release-on-evidence policy on a platform backend: create <nil>, add "},
+		},
+		{
+			name:   "tenants share one store",
+			target: remoteTarget(sharedDescriptor),
+			want:   []string{"node 0 of another tenant reads the credential: <nil>, want ErrCredentialNotFound"},
 		},
 		{
 			name:   "metadata unreadable after rotation",

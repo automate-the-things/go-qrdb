@@ -182,7 +182,7 @@ func TestResolveMigrationConflict_ImportWipesItsValue(t *testing.T) {
 	writeLegacy(t, legacyA, "db", "v2", "v1", nil)
 	writeLegacy(t, legacyB, "db", "kept", "kept-old", nil)
 	require.NoError(t, newMigratingService(t, legacyA).BindStore(ctx, home))
-	svc, err := newUnboundServiceWith(t).ForTenant(ctx, home, legacyB)
+	svc, err := newUnboundServiceWith(t).ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
 	conflicts, err := svc.ListMigrationConflicts(ctx)
 	require.NoError(t, err)
