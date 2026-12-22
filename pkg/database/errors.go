@@ -318,21 +318,6 @@ func (e *CatalogStoreNotAtomicError) Error() string {
 	return "database: the catalog store of tenant " + strconv.Quote(e.TenantID) + " has no atomic put-if-absent"
 }
 
-// CatalogStoreNoGuardedBatchError is returned by Create when the store that
-// holds the tenant's records has no multi-key guarded batch
-// (kvstore.MultiGuardedBatchKVStore that reports it, kvstore.HasGuardedBatch):
-// without one a create cannot number and publish its record in one write,
-// and a record with an unsettled generation would be visible (invariant D3,
-// docs/plans/923.md).
-type CatalogStoreNoGuardedBatchError struct {
-	TenantID string
-}
-
-// Error returns a human-readable description of the missing capability.
-func (e *CatalogStoreNoGuardedBatchError) Error() string {
-	return "database: the catalog store of tenant " + strconv.Quote(e.TenantID) + " has no multi-key guarded batch to number and publish a record in one write"
-}
-
 // CatalogStoreRequiredError is returned by NewKVCatalog when it is given no
 // system store.
 type CatalogStoreRequiredError struct{}

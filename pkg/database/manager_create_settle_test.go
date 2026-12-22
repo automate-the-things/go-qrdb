@@ -34,9 +34,10 @@ import (
 // failed. The rollback must not leave a record with no database behind it,
 // and must never remove a record that is not its own.
 
-// indeterminateStore is the catalog's system store. Its next PutIfAbsent
-// commits -- the value it was asked to write, or, with other set, another
-// node's record of the same key -- and then reports what a Raft proposal
+// indeterminateStore is the catalog's system store. Its next guarded batch
+// that publishes a record commits whole -- the counter and the record it
+// was asked to write, or, with other set, another node's record of the
+// same key -- and then reports fault, or by default what a Raft proposal
 // reports when leadership moved or its wait ended after the entry was
 // handed to Raft.
 type indeterminateStore struct {
@@ -44,26 +45,7 @@ type indeterminateStore struct {
 	batch testBatch
 	armed bool
 	other *DatabaseMeta
-}
-
-func (s *indeterminateStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	// The fault is the record write's: the generation counter the catalog
-	// advances first writes through.
-	if !s.armed || !strings.HasPrefix(key, CatalogKeyPrefix) {
-		return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
-	}
-	s.armed = false
-	if s.other != nil {
-		data, err := json.Marshal(s.other)
-		if err != nil {
-			return false, err
-		}
-		value = data
-	}
-	if _, err := s.MemoryKVStore.PutIfAbsent(ctx, key, value); err != nil {
-		return false, err
-	}
-	return false, &quicraft.MaybeAppliedError{Err: context.DeadlineExceeded}
+	fault error
 }
 
 // settleFaultCatalog fails the catalog's Get or Delete, after the write has
@@ -122,6 +104,54 @@ func TestManager_Create_IndeterminateWriteRemovesItsOwnRecord(t *testing.T) {
 	meta, err := cat.Get(context.Background(), "", "orders")
 	require.NoError(t, err)
 	assert.Equal(t, db.Incarnation(), meta.Incarnation)
+}
+
+
+// A committed batch whose ambiguous outcome a create settles keeps its
+// whole effect but the record: the generation counter the batch advanced
+// survives the settlement, so the next create of the name is numbered
+// past it (finding 7, round 6).
+func TestManager_Create_IndeterminateBatchKeepsItsCounter(t *testing.T) {
+	mgr, store, cat := newSettleManager(t)
+	store.armed = true
+
+	_, err := mgr.Create(DatabaseConfig{Name: "orders", Backend: BackendMemory})
+	require.Error(t, err)
+	assert.True(t, quicraft.MaybeApplied(err), "the batch's own error is returned: %v", err)
+	_, err = cat.Get(context.Background(), "", "orders")
+	var notFound *NotFoundError
+	require.ErrorAs(t, err, &notFound, "the committed record was removed")
+	counter, err := store.MemoryKVStore.Get(context.Background(), catalogGenerationKey("", "orders"))
+	require.NoError(t, err)
+	last, err := generationCounter("orders", counter)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), last, "the committed batch's counter survives the settlement")
+
+	_, err = mgr.Create(DatabaseConfig{Name: "orders", Backend: BackendMemory})
+	require.NoError(t, err)
+	meta, err := cat.Get(context.Background(), "", "orders")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), meta.Generation, "the next create is numbered past the settled batch")
+}
+
+// A committed batch that returns an ordinary error -- a transaction
+// response that failed to decode after its proposal applied -- is an
+// unknown outcome, not a failed create: the create reads back and removes
+// its own record rather than leaving it live behind a rolled-back
+// directory (finding 5, round 6).
+func TestManager_Create_CommittedBatchWithAnOrdinaryErrorIsSettled(t *testing.T) {
+	mgr, store, cat := newSettleManager(t)
+	decode := errors.New("transaction result: decode response")
+	store.armed, store.fault = true, decode
+
+	_, err := mgr.Create(DatabaseConfig{Name: "orders", Backend: BackendMemory})
+	require.ErrorIs(t, err, decode)
+	assert.True(t, createOutcomeUnknown(err), "an unmarked batch error is an unknown outcome: %v", err)
+	_, err = cat.Get(context.Background(), "", "orders")
+	var notFound *NotFoundError
+	require.ErrorAs(t, err, &notFound, "the settled create removed its committed record")
+	_, err = os.Stat(mgr.dbDir("", "orders"))
+	assert.True(t, os.IsNotExist(err), "the create's directory was removed: %v", err)
 }
 
 func TestManager_Create_IndeterminateWriteLeavesAnotherIncarnation(t *testing.T) {
@@ -244,6 +274,8 @@ func TestCreateOutcomeUnknown(t *testing.T) {
 		"deadline":           {write(context.DeadlineExceeded), true},
 		"canceled":           {write(context.Canceled), true},
 		"refused write":      {write(errors.New("disk full")), false},
+		"unknown batch":      {write(&batchOutcomeUnknownError{Err: errors.New("decode response")}), true},
+		"batch not applied":  {write(&kvstore.GuardedBatchUnsupportedError{}), false},
 		"already exists":     {&AlreadyExistsError{Name: "x"}, false},
 		"deadline, no write": {context.DeadlineExceeded, false},
 	}
@@ -255,7 +287,36 @@ func TestCreateOutcomeUnknown(t *testing.T) {
 }
 
 func (s *indeterminateStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+	publishes := false
+	for _, w := range writes {
+		publishes = publishes || strings.HasPrefix(w.Key, CatalogKeyPrefix)
+	}
+	if !s.armed || !publishes {
+		return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+	}
+	s.armed = false
+	if s.other != nil {
+		data, err := json.Marshal(s.other)
+		if err != nil {
+			return false, err
+		}
+		replaced := make([]kvstore.KV, len(writes))
+		for i, w := range writes {
+			if strings.HasPrefix(w.Key, CatalogKeyPrefix) {
+				w.Value = data
+			}
+			replaced[i] = w
+		}
+		writes = replaced
+	}
+	applied, err := s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+	if err != nil || !applied {
+		return applied, err
+	}
+	if s.fault != nil {
+		return false, s.fault
+	}
+	return false, &quicraft.MaybeAppliedError{Err: context.DeadlineExceeded}
 }
 
 func (s *indeterminateStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {

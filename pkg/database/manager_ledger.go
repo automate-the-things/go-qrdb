@@ -747,7 +747,9 @@ func createOutcomeUnknown(err error) bool {
 	if !errors.As(err, &write) {
 		return false
 	}
-	return quicraft.MaybeApplied(err) ||
+	var unknown *batchOutcomeUnknownError
+	return errors.As(err, &unknown) ||
+		quicraft.MaybeApplied(err) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, context.Canceled)
 }
