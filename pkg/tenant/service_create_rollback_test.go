@@ -23,7 +23,10 @@ func refusingRecoverer(refusal error) seal.MigrationRecoverer {
 // barrier then refuses a fresh initialisation.
 func rootKeyLeavingRecoverer() seal.MigrationRecoverer {
 	return func(ctx context.Context, backend seal.StorageBackend, rootKeyPath string) error {
-		return backend.Put(ctx, rootKeyPath, []byte("left by recovery"))
+		// A well-formed sealed root key, as a recovered migration leaves
+		// one: registration reads its strategy (and refuses an undecodable
+		// one, #2615 review 9), so the create fails at initialize.
+		return backend.Put(ctx, rootKeyPath, []byte(`{"strategy":"`+string(seal.StrategySystemBarrier)+`","note":"left by recovery"}`))
 	}
 }
 
