@@ -176,10 +176,12 @@ type StorageBarrier struct {
 	// prevents the wipe: see notifySealing.
 	sealingMu        sync.Mutex
 	sealingObservers []func(context.Context) error
-	// sealBegun is set, under sealingMu, when a seal takes its observers, and
-	// cleared once the barrier is sealed: OnSealingUnlessBegun refuses an
-	// observer that seal would no longer call.
-	sealBegun bool
+	// sealBegun counts, under sealingMu, the seals that have taken their
+	// observers and not yet sealed the barrier: each such seal adds one when
+	// it takes them and removes it once the barrier is sealed, so
+	// OnSealingUnlessBegun refuses an observer while any seal running would
+	// no longer call it, however the seals overlap.
+	sealBegun int
 
 	// state: 0 = sealed, 1 = unsealed
 	state atomic.Int32
@@ -867,7 +869,7 @@ func (b *StorageBarrier) Seal() error {
 
 	b.state.Store(stateSealed)
 	b.sealingMu.Lock()
-	b.sealBegun = false
+	b.sealBegun--
 	b.sealingMu.Unlock()
 
 	// Shares held toward a quorum round do not outlive the unsealed session.
@@ -1807,7 +1809,7 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error) {
 func OnSealingUnlessBegun(b *StorageBarrier, fn func(context.Context) error) bool {
 	b.sealingMu.Lock()
 	defer b.sealingMu.Unlock()
-	if b.sealBegun {
+	if b.sealBegun > 0 {
 		return false
 	}
 	b.sealingObservers = append(b.sealingObservers, fn)
@@ -1821,7 +1823,7 @@ func OnSealingUnlessBegun(b *StorageBarrier, fn func(context.Context) error) boo
 func (b *StorageBarrier) notifySealing(ctx context.Context) error {
 	b.sealingMu.Lock()
 	observers := slices.Clone(b.sealingObservers)
-	b.sealBegun = true
+	b.sealBegun++
 	b.sealingMu.Unlock()
 
 	var joined error
