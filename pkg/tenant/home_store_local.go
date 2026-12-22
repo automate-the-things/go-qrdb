@@ -16,11 +16,10 @@ package tenant
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"path/filepath"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/internal/homegen"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -48,11 +47,6 @@ type HomeKVStore interface {
 	kvstore.AtomicKVStore
 	kvstore.MultiGuardedBatchKVStore
 }
-
-// ErrHomeUnavailable marks a failure of a home store's availability (a home
-// whose close has begun) rather than a refusal of the operation itself: the
-// same operation can succeed on the home's next open.
-var ErrHomeUnavailable = errors.New("tenant: home is unavailable")
 
 // HomeOpener opens isolated tenants' standalone home stores. The composer
 // that owns the data plane implements it (lifecycle.LocalTenantHomes): each
@@ -144,9 +138,9 @@ func (h *LocalHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVSt
 		return nil, err
 	}
 	// The handle is matched on the tenant's incarnation
-	// (seal.SameIncarnation): a reused id (an undone create
+	// (homecoord.SameIncarnation): a reused id (an undone create
 	// made again) gets a store of its own, and the store handed out before
-	// is refused from then on (ErrHomeStoreStale), while a barrier a
+	// is refused from then on (homecoord.ErrHomeStoreStale), while a barrier a
 	// migration installed keeps the handle, and with it the index
 	// declarations made through it.
 	// One handle is published per incarnation, atomically: concurrent first
@@ -158,7 +152,7 @@ func (h *LocalHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVSt
 		if !loaded {
 			return hd.store, nil
 		}
-		if c, ok := cached.(homeHandle); ok && seal.SameIncarnation(c.barrier, tb) {
+		if c, ok := cached.(homeHandle); ok && homecoord.SameIncarnation(c.barrier, tb) {
 			return c.store, nil
 		}
 		if h.handles.CompareAndSwap(tenantID, cached, hd) {
@@ -174,24 +168,18 @@ type homeHandle struct {
 	store   *admittedHomeStore
 }
 
-// ErrHomeStoreStale is returned by an operation on a home store HomeStore
-// handed out for an earlier incarnation of the tenant: the tenant was
-// removed and another registered under its ID, whose home the store never
-// reaches.
-var ErrHomeStoreStale = fmt.Errorf("%w: the home store was handed out for an earlier incarnation of the tenant", seal.ErrTenantNotFound)
-
 // home returns tenantID's open home store over the barrier the registry
 // holds for it now, opening it when needed, and the release that ends the
 // caller's use of it (the opener keeps the home open until it runs). When
 // bound is set, the barrier must serve bound's incarnation of the tenant,
-// else it fails with ErrHomeStoreStale.
+// else it fails with homecoord.ErrHomeStoreStale.
 func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.TenantBarrier) (HomeKVStore, uint64, func(), error) {
 	tb, err := h.registry.GetTenant(tenantID)
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	if bound != nil && !seal.SameIncarnation(bound, tb) {
-		return nil, 0, nil, ErrHomeStoreStale
+	if bound != nil && !homecoord.SameIncarnation(bound, tb) {
+		return nil, 0, nil, homecoord.ErrHomeStoreStale
 	}
 	if tb.IsSealed() {
 		return nil, 0, nil, seal.ErrSealed

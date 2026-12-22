@@ -62,7 +62,7 @@ func TestSeal_OverlappingSealsJoinOneTransition(t *testing.T) {
 		t.Fatal("an overlapping seal ran the observers again")
 	case <-time.After(100 * time.Millisecond):
 	}
-	if OnSealingUnlessBegun(b, func(context.Context) error { return nil }) {
+	if onSealingUnlessBegun(b, func(context.Context) error { return nil }) {
 		t.Fatal("observer registered while a seal runs its observers")
 	}
 
@@ -83,7 +83,7 @@ func TestSeal_OverlappingSealsJoinOneTransition(t *testing.T) {
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("observers ran %d times for overlapping seals; want 1", n)
 	}
-	if !OnSealingUnlessBegun(b, func(context.Context) error { return nil }) {
+	if !onSealingUnlessBegun(b, func(context.Context) error { return nil }) {
 		t.Fatal("observer refused after the seal finished")
 	}
 

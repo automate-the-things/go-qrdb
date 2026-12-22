@@ -23,11 +23,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // waitClosing waits until h's close has begun.
@@ -83,7 +83,7 @@ func TestLocalHome_TimedOutMemoryWriteFailsAfterTheRecordsAreTaken(t *testing.T)
 		t.Fatal("the timed-out close kept no records")
 	}
 	after := []byte("qrdb-written-after-the-seal")
-	if err := store.Put(ctx, "user/2", after); !errors.Is(err, ErrLocalHomeClosing) || !errors.Is(err, tenant.ErrHomeUnavailable) {
+	if err := store.Put(ctx, "user/2", after); !errors.Is(err, ErrLocalHomeClosing) || !errors.Is(err, homecoord.ErrHomeUnavailable) {
 		t.Fatalf("Put after the records were taken = %v; want ErrLocalHomeClosing", err)
 	}
 	plain, err := tb.Barrier().Decrypt(sealed)

@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -635,7 +636,7 @@ func (l *LocalTenantHomes) hook(tb *seal.TenantBarrier) bool {
 	if l.hooked[id] == b {
 		return true
 	}
-	if !seal.OnSealingUnlessBegun(b, func(context.Context) error { return l.closeOver(id, b) }) {
+	if !homecoord.OnSealingUnlessBegun(b, func(context.Context) error { return l.closeOver(id, b) }) {
 		return false
 	}
 	l.hooked[id] = b
@@ -834,7 +835,7 @@ var errLocalHomeRetired = errors.New("lifecycle: tenant home is retired")
 
 // ErrLocalHomeClosing is returned when an operation is leased on a home
 // whose close has begun.
-var ErrLocalHomeClosing = fmt.Errorf("lifecycle: tenant home is closing: %w", tenant.ErrHomeUnavailable)
+var ErrLocalHomeClosing = fmt.Errorf("lifecycle: tenant home is closing: %w", homecoord.ErrHomeUnavailable)
 
 // ErrLocalHomeNotRecodable is returned by HoldHome when the tenant has a home
 // an encryption migration cannot re-encrypt: a memory home or an objstore

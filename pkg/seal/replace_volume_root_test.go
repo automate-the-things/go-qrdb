@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 )
@@ -76,14 +77,14 @@ func TestReplaceTenantBarrierKeepsTheIncarnation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterVolumeTenant: %v", err)
 	}
-	if other := seal.WrapTenantBarrier("vt", tb.Barrier()); seal.SameIncarnation(other, tb) {
+	if other := seal.WrapTenantBarrier("vt", tb.Barrier()); homecoord.SameIncarnation(other, tb) {
 		t.Fatal("a barrier the registry never installed shares the tenant's incarnation")
 	}
 	replacement := seal.WrapTenantBarrier("vt", tb.Barrier())
 	if err := reg.ReplaceTenantBarrier("vt", replacement); err != nil {
 		t.Fatalf("ReplaceTenantBarrier: %v", err)
 	}
-	if !seal.SameIncarnation(replacement, tb) || !seal.SameIncarnation(tb, replacement) {
+	if !homecoord.SameIncarnation(replacement, tb) || !homecoord.SameIncarnation(tb, replacement) {
 		t.Fatal("the migration's replacement barrier is a new incarnation of the tenant")
 	}
 	if err := reg.UnregisterTenant("vt"); err != nil {
@@ -93,7 +94,7 @@ func TestReplaceTenantBarrierKeepsTheIncarnation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterVolumeTenant again: %v", err)
 	}
-	if seal.SameIncarnation(again, tb) || seal.SameIncarnation(again, replacement) {
+	if homecoord.SameIncarnation(again, tb) || homecoord.SameIncarnation(again, replacement) {
 		t.Fatal("a tenant registered again under the ID shares the removed incarnation")
 	}
 }

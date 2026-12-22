@@ -182,7 +182,7 @@ func TestReattachVolumeTenant_RefusedDuringMoveHold(t *testing.T) {
 	}
 	var held *TenantMoveHeldError
 	if _, tb, err := reg.ReattachVolumeTenant(ctx, "vol-reattach", true); !errors.As(err, &held) {
-		if tb != nil && SameIncarnation(before, tb) {
+		if tb != nil && sameIncarnation(before, tb) {
 			t.Fatal("a reattach outside the move inherited the moved tenant's incarnation")
 		}
 		t.Fatalf("ReattachVolumeTenant during a move hold = %v, want *TenantMoveHeldError", err)
@@ -194,7 +194,7 @@ func TestReattachVolumeTenant_RefusedDuringMoveHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if !SameIncarnation(before, after) {
+	if !sameIncarnation(before, after) {
 		t.Fatal("the move's own reopen did not keep the tenant's incarnation")
 	}
 }
