@@ -97,6 +97,43 @@ func TestPebbleStateMachine_ReplaceWritesBoundedChunks(t *testing.T) {
 	}
 }
 
+
+// TestPebbleStateMachine_ReplaceAfterIndexedPutWritesBoundedChunks applies
+// a put the replaced index maintains and then a replacement of more records
+// than one chunk holds, in one update: the put's index writes, which the
+// replacement's clear erases anyway, leave the batch, and the replacement
+// commits its entries in bounded chunks while the update batch holds only
+// the put's record, rather than staging the whole backfill in the batch.
+func TestPebbleStateMachine_ReplaceAfterIndexedPutWritesBoundedChunks(t *testing.T) {
+	const chunkKeys, records = 2, 9
+	withChunkKeys(t, chunkKeys)
+	s, _, _, _ := replaceSetup(t, records)
+
+	chunks, updateMax := 0, 0
+	backfillChunkHook = func(_, update *pebble.Batch) {
+		chunks++
+		updateMax = max(updateMax, int(update.Count()))
+	}
+	defer func() { backfillChunkHook = nil }()
+	if _, err := applyAll(t, s, 30, putCmd("member/10", `{"color":"7"}`), colorNumeric); err != nil {
+		t.Fatalf("put and replace: %v", err)
+	}
+	backfillChunkHook = nil
+	if want := (records + chunkKeys - 1) / chunkKeys; chunks != want {
+		t.Fatalf("the replacement after an indexed put committed %d chunks; want %d", chunks, want)
+	}
+	if updateMax > 1 {
+		t.Errorf("the update batch held %d entries during the replacement's backfill; want at most 1, the put's record", updateMax)
+	}
+	if v, err := s.BytesLookup([]byte("member/10")); err != nil || string(v) != `{"color":"7"}` {
+		t.Errorf("member/10 after the update = %q, %v; want the put's value", v, err)
+	}
+	if got := storedIndexKeys(t, s, "by_color"); len(got) != records {
+		t.Errorf("by_color holds %d keys after the replace; want %d", len(got), records)
+	}
+	assertNoReplaceLeftovers(t, s)
+}
+
 // TestPebbleStateMachine_FailedReplacePutsReplacedEntriesBack fails a
 // replacement spanning several chunks three ways (its update's commit, a
 // seal during its backfill, a seal during its backfill then a reopen): the
