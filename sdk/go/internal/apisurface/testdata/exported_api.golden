@@ -664,6 +664,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.AdminCertPEM
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.AdminChainPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.AdminEnrollment	field github.com/jeremyhahn/go-qrdb/pkg/bootstrap.AdminEnrollmentMode
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.AdminUsername	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.BeforeActivate	field func(ctx context.Context, info *github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantInfo) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.CreateOptions	field []github.com/jeremyhahn/go-qrdb/pkg/tenant.CreateTenantOption
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.DisplayName	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.Exclusive	field bool
@@ -3682,6 +3683,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.MetadataAttestAAGUID	const untyped string =
 github.com/jeremyhahn/go-qrdb/sdk/go.MetadataAttestLevel	const untyped string = "attest_level"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodMTLS	const untyped string = "mtls"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodPIV	const untyped string = "piv"
+github.com/jeremyhahn/go-qrdb/sdk/go.MethodPeerCred	const untyped string = "peercred"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodWebAuthn	const untyped string = "webauthn"
 github.com/jeremyhahn/go-qrdb/sdk/go.MigrationAvailability	type = github.com/jeremyhahn/go-qrdb/pkg/seal.MigrationAvailability
 github.com/jeremyhahn/go-qrdb/sdk/go.MigrationDiscard	const github.com/jeremyhahn/go-qrdb/pkg/credentials.MigrationResolution = "discard"
@@ -3822,6 +3824,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewOllamaEmbeddingProvider	var func(config 
 github.com/jeremyhahn/go-qrdb/sdk/go.NewOpenAIEmbeddingProvider	var func(config github.com/jeremyhahn/go-qrdb/pkg/embedding.Config) (*github.com/jeremyhahn/go-qrdb/pkg/embedding.OpenAIProvider, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewPINService	var func(backend github.com/jeremyhahn/go-qrdb/pkg/pin.PINBackend, log *log/slog.Logger) *github.com/jeremyhahn/go-qrdb/pkg/pin.Service
 github.com/jeremyhahn/go-qrdb/sdk/go.NewPeerAttestationGate	var func(verifier github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestationVerifier, policy github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.PeerAttestationPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.PeerAttestationGate, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.NewPeerCredentialAuthenticator	var func(mappings []github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredentialMapping) *github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredentialAuthenticator
 github.com/jeremyhahn/go-qrdb/sdk/go.NewQuotaExceededError	var func(resource string, namespace string, tenantID string, limit int64, current int64, requested int64) *github.com/jeremyhahn/go-qrdb/pkg/errors.QRDBError
 github.com/jeremyhahn/go-qrdb/sdk/go.NewRBACAuthorizer	var func(roles github.com/jeremyhahn/go-qrdb/pkg/role.RoleServicer, opts ...github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.Option) *github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.RBACAuthorizer
 github.com/jeremyhahn/go-qrdb/sdk/go.NewRateLimitRegistry	var func() *github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
@@ -4124,6 +4127,19 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestationStateRejected	const github.c
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestationVerifier	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestationVerifier
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestationVerifier.VerifyPeer	method(ctx context.Context, peer github.com/jeremyhahn/go-qrdb/pkg/auth.AttestedPeer) (*github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestation, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestationVerifierError	const github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.PeerAttestationReason = "verifier-error"
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredential	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredential
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredential.GID	field uint32
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredential.PID	field int32
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredential.UID	field uint32
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialAuthenticator	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredentialAuthenticator
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialAuthenticator.Authenticate	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialAuthenticator.Name	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialFromContext	var func(ctx context.Context) (github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredential, bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialMapping	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredentialMapping
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialMapping.GID	field *uint32
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialMapping.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialMapping.UID	field *uint32
+github.com/jeremyhahn/go-qrdb/sdk/go.PeerCredentialMapping.Username	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerInfo	type = github.com/jeremyhahn/go-qrdb/pkg/service.PeerInfo
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerInfo.Address	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerInfo.IsLeader	field bool
@@ -5778,6 +5794,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.WithFirstAdmin	func(b github.com/jeremyhahn
 github.com/jeremyhahn/go-qrdb/sdk/go.WithIDGenerator	var func(gen github.com/jeremyhahn/go-qrdb/pkg/dao.IDGenerator) github.com/jeremyhahn/go-qrdb/pkg/dao.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithIdentity	var func(ctx context.Context, id *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) context.Context
 github.com/jeremyhahn/go-qrdb/sdk/go.WithKeyWrapper	var func(w github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper) github.com/jeremyhahn/go-qrdb/pkg/credentials.Option
+github.com/jeremyhahn/go-qrdb/sdk/go.WithPeerCredential	var func(ctx context.Context, cred github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredential) context.Context
 github.com/jeremyhahn/go-qrdb/sdk/go.WithPerTenantRegistry	var func(reg github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.PerTenantRegistry) github.com/jeremyhahn/go-qrdb/pkg/seal.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithRBACCacheTTL	var func(ttl time.Duration) github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithRBACRoleServiceFallback	var func(fallback github.com/jeremyhahn/go-qrdb/pkg/role.RoleServicer) github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.Option
@@ -6442,6 +6459,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.NewStandaloneNode	func(ctx context.Con
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ABACPolicyReloader	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth/abac.PolicyReloader
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.AdminService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.AdminServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ApplyFirstBootSeed	method (*T)(ctx context.Context, raw []byte, opts github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions) (*github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.AuthFactorService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.AuthFactorServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.AuthMiddleware	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.AuthMiddleware
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Authorizer	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.Authorizer
@@ -6481,6 +6499,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Cert	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Certificate	field *crypto/tls.Certificate
 github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Key	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ReplicaStorageFactory	type func(shardID uint64, replicaID uint64, dir string, dataPlaneFS github.com/jeremyhahn/go-qrdb/pkg/filesys.FS) (github.com/jeremyhahn/go-qrdb/pkg/storage.Storage, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Holder	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Policy	field github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.TakeOverFrom	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Verifier	field github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed.Verifier
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ServeSealedWindow	func(ctx context.Context, n *github.com/jeremyhahn/go-qrdb/sdk/go/node.Node, extraOpts ...github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ServerCreateError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ServerCreateError.Err	field error
