@@ -569,8 +569,9 @@ var settledHook func()
 // range emptied or partly rebuilt (in flight, or abandoned and not yet put
 // back) never reads or writes it, nor the range of an index whose name
 // the replaced name prefixes: the gate first puts an abandoned build back
-// (trySettle), and refuses with an *indexReplacingError when it
-// cannot.
+// (trySettle), refuses with the barrier's or the storage's error when that
+// fails, and with an *indexReplacingError when a replacement still holds
+// the range.
 type indexGate struct {
 	w    *pebbleStorage.SealWatch
 	s    *PebbleStateMachine
@@ -583,7 +584,12 @@ func (g indexGate) Enter() (pebbleindex.Pass, error) {
 	if g.s != nil {
 		var ok bool
 		if unlock, ok = g.s.replacing.enter(g.name); !ok {
-			g.s.trySettle()
+			// The seal refusal or the storage failure that kept the
+			// replaced entries from coming back is the call's answer;
+			// only a replacement still holding the range refuses as one.
+			if err := g.s.trySettle(); err != nil {
+				return nil, err
+			}
 			if unlock, ok = g.s.replacing.enter(g.name); !ok {
 				return nil, &indexReplacingError{Name: g.name}
 			}
@@ -729,23 +735,24 @@ func (r *replaceLocks) exit(name string) {
 // trySettle puts back the abandoned builds recorded, as
 // settleAbandonedBuilds does, when s.mu is free; it never waits for it,
 // so a direct index call made under s.mu, or during an update, refuses
-// rather than deadlocks.
-func (s *PebbleStateMachine) trySettle() {
+// rather than deadlocks. It returns the barrier's refusal of the cleanup's
+// admission, or the cleanup's own failure, which leaves the builds
+// recorded and their names held; it returns nil when s.mu is busy or
+// nothing is recorded.
+func (s *PebbleStateMachine) trySettle() error {
 	if !s.mu.TryLock() {
-		return
+		return nil
 	}
 	defer s.mu.Unlock()
 	if s.db == nil || len(s.abandonedBuilds) == 0 {
-		return
+		return nil
 	}
 	adm, err := s.seals.Admit()
 	if err != nil {
-		return
+		return err
 	}
 	defer adm.Done()
-	// An error leaves the builds recorded and the lock held: the call
-	// refuses.
-	_ = s.clearAbandonedBuilds(adm)
+	return s.clearAbandonedBuilds(adm)
 }
 
 // Issued reports whether pass is a live admission of g's watch (see

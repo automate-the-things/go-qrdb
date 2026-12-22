@@ -119,6 +119,27 @@ func TestPebbleStateMachine_ReplaceHoldsOverlappingIndexRanges(t *testing.T) {
 	})
 }
 
+// TestPebbleStateMachine_ReplacingGateReturnsSealRefusal checks a direct
+// call that finds an interrupted replacement's build while the barrier is
+// still sealed answers with the seal's refusal, not as replacing: the
+// barrier refused the undo, not an update in progress.
+func TestPebbleStateMachine_ReplacingGateReturnsSealRefusal(t *testing.T) {
+	s, fs := replaceLockSetup(t)
+	interruptReplaceA(t, s, fs)
+	for _, name := range []string{"a", "a:b"} {
+		_, err := s.indexes[name].GetAll()
+		wantSealedErr(t, name+" GetAll on the sealed barrier after the interrupted replacement", err)
+		var replacing *indexReplacingError
+		if errors.As(err, &replacing) {
+			t.Errorf("%s GetAll on the sealed barrier = %v; want no *indexReplacingError", name, err)
+		}
+	}
+	fs.sealed.Store(false)
+	if all, err := s.indexes["a:b"].GetAll(); err != nil || len(all) != replaceLockMembers {
+		t.Fatalf("a:b after the unseal = %q, %v; want all %d members", all, err, replaceLockMembers)
+	}
+}
+
 // TestPebbleStateMachine_ReplaceLocksForgetDroppedNames checks the replace
 // registry keeps no trace of a name once its replacement and its direct
 // calls are over: creating, calling, replacing and dropping indexes under
