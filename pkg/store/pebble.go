@@ -1007,8 +1007,9 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 
 	// A fresh index build left unpublished by a crash or a close mid-update
 	// still holds the chunks it committed; they are cleared before any
-	// update, hash or snapshot reads storage.
-	s.abandonedBuilds = nil
+	// update, hash or snapshot reads storage. The scan below records them
+	// again from their markers, and holds their names again.
+	s.forgetAbandonedBuilds()
 	if recoverBuildsHook != nil {
 		recoverBuildsHook()
 	}
@@ -1086,6 +1087,18 @@ func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) 
 		}
 	}
 	return nil
+}
+
+// forgetAbandonedBuilds drops the recorded abandoned builds without
+// clearing them, once storage no longer holds them (a snapshot recovery's
+// clear) or before they are recorded again from storage (Open), and
+// releases their names, so no direct call stays refused for a build no
+// cleanup will process. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) forgetAbandonedBuilds() {
+	for _, b := range s.abandonedBuilds {
+		s.replacing.release(b.name)
+	}
+	s.abandonedBuilds = nil
 }
 
 // settleAbandonedBuilds clears the recorded abandoned build ranges, if
@@ -2342,8 +2355,9 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 	// The clear took every abandoned build's chunks and marker with it; a
-	// range still recorded would delete the recovered index of its name.
-	s.abandonedBuilds = nil
+	// range still recorded would delete the recovered index of its name,
+	// and a name still held would refuse every direct call to it.
+	s.forgetAbandonedBuilds()
 	if recoverClearedHook != nil {
 		recoverClearedHook()
 	}

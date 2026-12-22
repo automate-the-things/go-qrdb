@@ -3,6 +3,8 @@
 package store
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -117,6 +119,39 @@ func TestPebbleStateMachine_ReplaceHoldsOverlappingIndexRanges(t *testing.T) {
 			t.Fatalf("a:b after the undo = %q, %v; want all %d members", all, err, replaceLockMembers)
 		}
 	})
+}
+
+// TestPebbleStateMachine_SnapshotRecoveryReleasesAbandonedReplacement
+// checks a snapshot recovery that discards an interrupted replacement's
+// build also releases its name: a direct call to the restored index is
+// served, not refused as replacing.
+func TestPebbleStateMachine_SnapshotRecoveryReleasesAbandonedReplacement(t *testing.T) {
+	s, fs := replaceLockSetup(t)
+	snapCtx, err := s.PrepareSnapshot()
+	if err != nil {
+		t.Fatalf("PrepareSnapshot: %v", err)
+	}
+	var snap bytes.Buffer
+	if err := s.SaveSnapshot(context.Background(), snapCtx, &snap, nil); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+	interruptReplaceA(t, s, fs)
+	fs.sealed.Store(false)
+	if err := s.RecoverFromSnapshot(context.Background(), &snap, nil); err != nil {
+		t.Fatalf("RecoverFromSnapshot: %v", err)
+	}
+	for _, name := range []string{"a", "a:b"} {
+		idx, ok := s.indexes[name]
+		if !ok {
+			t.Fatalf("recovery did not restore %s", name)
+		}
+		if _, err := idx.GetAll(); err != nil {
+			t.Errorf("%s GetAll after the recovery = %v; want it served", name, err)
+		}
+	}
+	if len(s.replacing.held) != 0 {
+		t.Errorf("names held after the recovery = %v; want none", s.replacing.held)
+	}
 }
 
 // TestPebbleStateMachine_ReplacingGateReturnsSealRefusal checks a direct
