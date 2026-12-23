@@ -41,21 +41,17 @@ func (admissionAuthorizer) Authorize(context.Context, *auth.Identity, string, st
 	return nil
 }
 
-// admissionAudit keeps the audit events of the admission decisions.
+// admissionAudit keeps the audit entries of the admission decisions.
 type admissionAudit struct {
-	mu     sync.Mutex
-	events []audit.AuditEvent
+	mu      sync.Mutex
+	entries []*audit.Entry
 }
 
-func (a *admissionAudit) Emit(_ context.Context, e audit.AuditEvent) error {
+func (a *admissionAudit) Log(_ context.Context, e *audit.Entry) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.events = append(a.events, e)
+	a.entries = append(a.entries, e)
 	return nil
-}
-
-func (a *admissionAudit) Query(context.Context, audit.Filter) (*audit.Page, error) {
-	return &audit.Page{}, nil
 }
 
 func (a *admissionAudit) Close() error { return nil }
@@ -66,13 +62,13 @@ func (a *admissionAudit) require(t *testing.T, method string, results ...string)
 	t.Helper()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.events) != len(results) {
-		t.Fatalf("audit events = %+v, want %d", a.events, len(results))
+	if len(a.entries) != len(results) {
+		t.Fatalf("audit entries = %d, want %d", len(a.entries), len(results))
 	}
 	for i, want := range results {
-		e := a.events[i]
+		e := a.entries[i]
 		if e.Result != want || e.Metadata["method"] != method || e.Metadata["transport"] != "grpc" {
-			t.Fatalf("event %d = {%s %v}, want %s naming %s on grpc", i, e.Result, e.Metadata, want, method)
+			t.Fatalf("entry %d = {%s %v}, want %s naming %s on grpc", i, e.Result, e.Metadata, want, method)
 		}
 	}
 }
