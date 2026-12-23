@@ -34,11 +34,11 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 | `KV` | `RangeStream` | — | `kv:range`; answers `UNIMPLEMENTED`, so a client pages with `Range` |
 | `KV` | `Put` | a one-put `TransactionService.Execute`, whose entry answers `prev_kv` and applies `ignore_value` and `ignore_lease`; without a `TransactionService`, `MVCCKVService.GetRevision` then `PutWithLease` as two operations, refusing both ignore flags | `kv:put` |
 | `KV` | `DeleteRange` | a one-delete `TransactionService.Execute`: every key of the range in one entry at one revision, with `deleted` and `prev_kvs` from that entry; a range never removes a SQLite key (it deletes the parts of the range outside the SQLite key space, and refuses a range wholly inside it); without a `TransactionService`, a single key only, through `MVCCKVService.GetRevision` then `Delete`, and a range answers `Unimplemented` | `kv:delete` |
-| `KV` | `Txn` | one `TransactionService.Execute`: the state machine evaluates every compare and applies the chosen branch at one revision. A compare on an absent key reads its version, create and mod revision as 0, and a value compare on it fails, as etcd's does. A compare with a range end or on a lease, a range op at a past revision and a nested txn answer `Unimplemented`; so does the whole `Txn` when the database has no `TransactionService` | `transaction:execute` |
+| `KV` | `Txn` | one `TransactionService.Execute`: the state machine evaluates every compare and applies the chosen branch at one revision. A compare on an absent key reads its version, create and mod revision as 0, and a value compare on it fails, as etcd's does. A compare with a range end holds when every key of the range satisfies it, and a nested txn is evaluated in the same operation. A compare on a lease, a range op at a past revision and a put with `ignore_value` or `ignore_lease` answer `Unimplemented`; so does the whole `Txn` when the database has no `TransactionService` | `transaction:execute` |
 | `KV` | `Compact` | `MVCCKVService.Compact` (this database only) | `mvcc:compact` |
 | `Watch` | `Watch` | `WatchService.Watch` / `WatchPrefix` | `watch:watch_prefix` |
 | `Lease` | `LeaseGrant` | `LeaseService.Grant` | `lease:grant` |
-| `Lease` | `LeaseRevoke` | `LeaseService.Revoke` | `lease:revoke` |
+| `Lease` | `LeaseRevoke` | `LeaseService.Revoke`; revoking a lease that does not exist succeeds, where etcd answers `NOT_FOUND` | `lease:revoke` |
 | `Lease` | `LeaseKeepAlive` | `LeaseService.KeepAlive` | `lease:keepalive` |
 | `Lease` | `LeaseTimeToLive` | `LeaseService.TimeToLive` | `lease:ttl` |
 | `Lease` | `LeaseLeases` | `LeaseService.Leases` | `lease:list` |
@@ -109,13 +109,27 @@ connection time.
 |---|---|
 | No client certificate, or one the authenticator chain rejects | `UNAUTHENTICATED` |
 | An RPC with no permission mapping, a caller from another tenant, or a missing permission | `PERMISSION_DENIED` (`etcd: permission denied` for another tenant's caller) |
-| Empty key on `Range`, `Put` or `DeleteRange` | `INVALID_ARGUMENT` (`key is required`) |
+| Empty key on `Range`, `Put`, `DeleteRange` or in a `Txn` | `INVALID_ARGUMENT` (`etcdserver: key is not provided`) |
 | `Put` on a state machine without MVCC revision history | `FAILED_PRECONDITION` |
 | A revision already compacted, or above the current one | `OUT_OF_RANGE` (etcd's `ErrGRPCCompacted` / `ErrGRPCFutureRev`) |
-| Database sealed, or a feature the database has not activated | `UNAVAILABLE` |
+| The serving group has no leader | `UNAVAILABLE` (`etcdserver: no leader`) |
+| This node does not lead the group, or the leader changed during the request | `UNAVAILABLE` (`etcdserver: leader changed`) |
+| The leader was lost while a write was in its log | `UNAVAILABLE` (`etcdserver: request timed out, possibly due to previous leader failure`) |
+| The request timed out in the cluster | `UNAVAILABLE` (`etcdserver: request timed out`) |
+| The node is stopping | `UNAVAILABLE` (`etcdserver: server stopped`) |
+| The client cancelled the call | `CANCELED` (`etcdserver: request canceled`) |
+| The client's deadline passed | `DEADLINE_EXCEEDED` (`etcdserver: context deadline exceeded`) |
+| No disk space, or a storage quota or pool is full | `RESOURCE_EXHAUSTED` (`etcdserver: mvcc: database space exceeded`) |
+| Too many proposals are waiting | `RESOURCE_EXHAUSTED` (`etcdserver: too many requests`) |
+| A `Put` or `Txn` names a lease that does not exist | `NOT_FOUND` (`etcdserver: requested lease not found`) |
+| Database sealed, a feature the database has not activated, or another condition that clears by itself | `UNAVAILABLE` |
 | Database dropped | `NOT_FOUND` |
 | `Txn` on a database with no transaction service, or `RangeStream` | `UNIMPLEMENTED` |
 | Any other service error | `INTERNAL`, with the operation named |
+
+A write answered `UNAVAILABLE`, `CANCELED` or `DEADLINE_EXCEEDED` may have been
+applied: read the key before sending it again. A write answered
+`RESOURCE_EXHAUSTED` was not applied.
 
 The qrdb transports carry no etcd RPC, so this API has no row in the
 transport-parity table and no `MISSING` marks: the etcd listener is its only
