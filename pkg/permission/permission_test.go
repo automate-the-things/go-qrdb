@@ -635,10 +635,12 @@ func TestAll_TotalCount(t *testing.T) {
 	//   mode (row registration-policy, #1861) = 433 total.
 	// + 1 admin:feature_withdraw, the operator's withdrawal of a cluster
 	//   feature activation (ScopeCross, #2124) = 434 total.
+	// + 2 dek:create and dek:list, a tenant's named data-encryption keys
+	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 436 total.
 	// + 2 tenants:set_enrollment (ScopeSelf) and
 	//   tenants:set_enrollment:cross (ScopeCross), enrollment.ek_required
-	//   (row iam-ek-required, #2165) = 436 total.
-	const expectedTotal = 436
+	//   (row iam-ek-required, #2165) = 438 total.
+	const expectedTotal = 438
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

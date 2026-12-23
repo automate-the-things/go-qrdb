@@ -11320,6 +11320,21 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest.TenantID	
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse.Ciphertext	field []byte `json:"ciphertext"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse.Version	field uint64 `json:"version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.Algorithm	field string `json:"algorithm"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.CreatedAt	field time.Time `json:"created_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.CurrentVersion	field uint64 `json:"current_version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.DestroyedAt	field *time.Time `json:"destroyed_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.DisabledAt	field *time.Time `json:"disabled_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.KeyRef	field string `json:"key_ref,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.ProviderID	field string `json:"provider_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.TenantID	field string `json:"tenant_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest.KeyName	field string `json:"key_name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest.TenantID	field string `json:"tenant_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse.Keys	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey `json:"keys"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest	type struct
@@ -12293,8 +12308,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierS
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierSignedInitComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSignedInitCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierStatus	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierUnseal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierUnsealRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKCreateKey	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKDecrypt	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKEncrypt	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKListKeys	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRetire	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRewrap	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)

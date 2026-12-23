@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -201,5 +202,133 @@ func TestWriteDEKErrorFallsBackForForeignErrors(t *testing.T) {
 	writeDEKError(rec, &dek.StoreError{TenantID: "acme", Op: "read", Err: context.DeadlineExceeded})
 	if rec.Code < 500 {
 		t.Fatalf("status %d, want a server error for an unclassified failure", rec.Code)
+	}
+}
+
+// dekKeyFields are the only JSON fields a named-key response may carry:
+// names, versions, times and the KEK reference -- none can carry a key.
+var dekKeyFields = map[string]bool{
+	"tenant_id": true, "name": true, "algorithm": true, "current_version": true, "created_at": true,
+	"disabled_at": true, "destroyed_at": true, "provider_id": true, "key_ref": true,
+}
+
+// assertDEKKeyJSONFields fails when the raw JSON object has a field outside
+// dekKeyFields.
+func assertDEKKeyJSONFields(t *testing.T, raw json.RawMessage) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("decode key object: %v", err)
+	}
+	for f := range fields {
+		if !dekKeyFields[f] {
+			t.Errorf("named-key response field %q is not a name or metadata field", f)
+		}
+	}
+}
+
+func TestHandleDEKCreateKeyAndListKeys(t *testing.T) {
+	s := newDEKServer(t)
+
+	rec := dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"})
+	raw := json.RawMessage(rec.Body.Bytes())
+	var key transport.TenantDEKKey
+	dekDecode(t, rec, &key)
+	if key.Name != "payments" || key.TenantID != "acme" || key.CurrentVersion != 1 || key.CreatedAt.IsZero() ||
+		key.ProviderID != keywrap.SoftwareProviderID || key.KeyRef == "" || key.DisabledAt != nil || key.DestroyedAt != nil {
+		t.Fatalf("create = %+v, want acme/payments at version 1", key)
+	}
+	assertDEKKeyJSONFields(t, raw)
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{TenantID: "acme", KeyName: "audit"}), &key)
+
+	rec = dekDo(t, s, http.MethodGet, "/v1/dek/keys?tenant_id=acme", nil)
+	var envelope struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var list transport.TenantDEKListKeysResponse
+	dekDecode(t, rec, &list)
+	if len(list.Keys) != 2 || list.Keys[0].Name != "audit" || list.Keys[1].Name != "payments" {
+		t.Fatalf("list = %+v, want [audit payments]", list)
+	}
+	for _, k := range envelope.Keys {
+		assertDEKKeyJSONFields(t, k)
+	}
+
+	// Without a tenant_id the caller's own tenant is listed; a tenant with
+	// no named key gets an empty list, not null.
+	dekDecode(t, dekDo(t, s, http.MethodGet, "/v1/dek/keys", nil), &list)
+	if len(list.Keys) != 2 {
+		t.Fatalf("list of the caller's tenant = %+v", list)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/dek/keys", nil)
+	req = req.WithContext(tenant.WithTenantID(req.Context(), "globex"))
+	rec = httptest.NewRecorder()
+	s.dispatch(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"keys":[]`) {
+		t.Fatalf("globex list = %d %s, want an empty keys array", rec.Code, rec.Body.String())
+	}
+
+	// Each route declares its own permission, and Operator does not hold
+	// dek:create (management, Admin only) but holds dek:list.
+	for _, c := range []struct {
+		method, path string
+		want         permission.Permission
+	}{
+		{http.MethodPost, "/v1/dek/keys/create", permission.DEKCreate},
+		{http.MethodGet, "/v1/dek/keys", permission.DEKList},
+	} {
+		if got, _, ok := s.routePerms.Lookup(c.method, c.path); !ok || got != c.want {
+			t.Errorf("%s %s permission = %q (found %v), want %q", c.method, c.path, got, ok, c.want)
+		}
+	}
+	if permission.HasRoleGrant(permission.RoleOperator, permission.DEKCreate) || !permission.HasRoleGrant(permission.RoleOperator, permission.DEKList) {
+		t.Error("Operator must hold dek:list and not dek:create")
+	}
+}
+
+func TestHandleDEKCreateKey_ErrorClasses(t *testing.T) {
+	s := newDEKServer(t)
+	var key transport.TenantDEKKey
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"}), &key)
+
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0", WithDEKService(plainSvc))
+
+	cases := []struct {
+		name   string
+		srv    *Server
+		method string
+		path   string
+		body   any
+		want   int
+	}{
+		{"taken name", s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"}, http.StatusConflict},
+		{"empty name", s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{}, http.StatusBadRequest},
+		{"invalid name", s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "../x"}, http.StatusBadRequest},
+		{"cross tenant create", s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{TenantID: "globex", KeyName: "x"}, http.StatusForbidden},
+		{"cross tenant list", s, http.MethodGet, "/v1/dek/keys?tenant_id=globex", nil, http.StatusForbidden},
+		{"unsupported create", plain, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "x"}, http.StatusNotImplemented},
+		{"unsupported list", plain, http.MethodGet, "/v1/dek/keys", nil, http.StatusNotImplemented},
+	}
+	for _, c := range cases {
+		if rec := dekDo(t, c.srv, c.method, c.path, c.body); rec.Code != c.want {
+			t.Errorf("%s: status %d (%s), want %d", c.name, rec.Code, rec.Body.String(), c.want)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/dek/keys/create", strings.NewReader("{not json"))
+	rec := httptest.NewRecorder()
+	s.dispatch(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("malformed body: status %d, want 400", rec.Code)
 	}
 }

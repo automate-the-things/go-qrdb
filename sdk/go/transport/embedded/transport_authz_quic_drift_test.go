@@ -191,6 +191,8 @@ var quicToEmbeddedMethod = map[string]string{
 	"dek.Encrypt":                         "TenantDEKEncrypt",
 	"dek.Retire":                          "TenantDEKRetire",
 	"dek.Rewrap":                          "TenantDEKRewrap",
+	"dek.CreateKey":                       "TenantDEKCreateKey",
+	"dek.ListKeys":                        "TenantDEKListKeys",
 	"dek.Rotate":                          "TenantDEKRotate",
 	"dek.Status":                          "TenantDEKStatus",
 	"abacpolicy.Create":                   "CreateABACPolicy",

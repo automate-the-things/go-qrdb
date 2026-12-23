@@ -1022,7 +1022,7 @@ const (
 // Tenant DEK keyring permissions. The keyring holds a tenant's versioned
 // data encryption keys; the keys never leave the server. Every verb acts on
 // the caller's OWN tenant only — the service refuses another tenant even for
-// a system-tenant caller — so all six are ScopeSelf (self_scope.go).
+// a system-tenant caller — so all of them are ScopeSelf (self_scope.go).
 const (
 	// DEKEncrypt seals caller data under the tenant's current key version.
 	DEKEncrypt Permission = "dek:encrypt"
@@ -1037,6 +1037,10 @@ const (
 	DEKRetire Permission = "dek:retire"
 	// DEKStatus reads the keyring's version metadata (never key material).
 	DEKStatus Permission = "dek:status"
+	// DEKCreate creates a named key beside the tenant's default keyring.
+	DEKCreate Permission = "dek:create"
+	// DEKList lists the tenant's named keys (never key material).
+	DEKList Permission = "dek:list"
 )
 
 // IndexList grants listing of secondary index names (a read, distinct from
@@ -1474,6 +1478,7 @@ var categories = []Category{
 		Group: "Security Services",
 		Permissions: []Permission{
 			DEKEncrypt, DEKDecrypt, DEKRewrap, DEKRotate, DEKRetire, DEKStatus,
+			DEKCreate, DEKList,
 		},
 	},
 	{

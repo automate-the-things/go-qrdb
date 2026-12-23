@@ -100,3 +100,35 @@ type TenantDEKRewrapResponse struct {
 	FromVersion uint64 `json:"from_version"`
 	ToVersion   uint64 `json:"to_version"`
 }
+
+// TenantDEKKeyRequest names one of the caller's named keys. KeyName is 1 to
+// 128 bytes of [A-Za-z0-9._-], starting with a letter or digit.
+type TenantDEKKeyRequest struct {
+	TenantID string `json:"tenant_id,omitempty"`
+	KeyName  string `json:"key_name"`
+}
+
+// TenantDEKKey describes one named key: its name, current version and state.
+// It never carries key material: ProviderID and KeyRef name the KEK that
+// wrapped the current version's key, and are empty once the key is
+// destroyed.
+type TenantDEKKey struct {
+	TenantID       string    `json:"tenant_id"`
+	Name           string    `json:"name"`
+	Algorithm      string    `json:"algorithm"`
+	CurrentVersion uint64    `json:"current_version"`
+	CreatedAt      time.Time `json:"created_at"`
+	// DisabledAt is set once the key has been disabled.
+	DisabledAt *time.Time `json:"disabled_at,omitempty"`
+	// DestroyedAt is set once the key's material has been destroyed.
+	DestroyedAt *time.Time `json:"destroyed_at,omitempty"`
+	ProviderID  string     `json:"provider_id,omitempty"`
+	KeyRef      string     `json:"key_ref,omitempty"`
+}
+
+// TenantDEKListKeysResponse lists the caller's named keys, sorted by name;
+// each key names its tenant. Keys is never null: a tenant with no named key
+// gets an empty list.
+type TenantDEKListKeysResponse struct {
+	Keys []TenantDEKKey `json:"keys"`
+}
