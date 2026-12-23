@@ -470,7 +470,11 @@ proto:
 		--go_out=. --go_opt=module=github.com/jeremyhahn/go-qrdb \
 		--go-grpc_out=. --go-grpc_opt=module=github.com/jeremyhahn/go-qrdb \
 		$(PROTO_ROOT)/qrdb/v1/permission.proto \
+		$(PROTO_ROOT)/plugin/v1/plugin.proto \
 		pkg/api/grpc/proto/qrdbv1/qrdb.proto
+	protoc -I $(PROTO_ROOT) --include_imports \
+		--descriptor_set_out=$(PROTO_ROOT)/plugin/v1/plugin.binpb \
+		$(PROTO_ROOT)/plugin/v1/plugin.proto
 
 # A .proto defined outside go-qrdb must compile with only $(PROTO_ROOT) on the include path.
 PUBLIC_PROTO_FIXTURE := test/buildgates/testdata/publicproto
@@ -479,10 +483,12 @@ PUBLIC_PROTO_FIXTURE := test/buildgates/testdata/publicproto
 check-public-proto:
 	@out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
 	protoc -I $(PROTO_ROOT) -I $(PUBLIC_PROTO_FIXTURE) \
-		--descriptor_set_out="$$out/billing.pb" \
+		--descriptor_set_out="$$out/fixtures.pb" \
 		--go_out="$$out" --go-grpc_out="$$out" \
-		$(PUBLIC_PROTO_FIXTURE)/billing/v1/invoice.proto && \
-	echo "check-public-proto: billing/v1/invoice.proto compiles against qrdb/v1/permission.proto"
+		$(PUBLIC_PROTO_FIXTURE)/billing/v1/invoice.proto \
+		$(PUBLIC_PROTO_FIXTURE)/pluginrelay/v1/relay.proto && \
+	echo "check-public-proto: billing/v1/invoice.proto compiles against qrdb/v1/permission.proto" && \
+	echo "check-public-proto: pluginrelay/v1/relay.proto compiles against plugin/v1/plugin.proto"
 
 # Unit tests
 

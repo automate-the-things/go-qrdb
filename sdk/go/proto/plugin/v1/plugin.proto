@@ -1,0 +1,219 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The protocol between a host and a plugin that runs as its own executable.
+//
+// The host makes one local socket for the plugin and serves gRPC on it. The
+// plugin dials it and listens on nothing. On that socket the plugin finds
+// PluginService, below, and the platform's ordinary public API, which it calls
+// under its own principal: the host knows the plugin by its socket.
+//
+// The order of a run:
+//
+//  1. The plugin opens Connect and sends Register.
+//  2. The host answers Registered, or Refused and ends the stream.
+//  3. The plugin sends Ready when it can take calls. The host sends no Call
+//     before that.
+//  4. The host sends a Call for each call of the plugin's services, and the
+//     plugin opens one Answer stream for each. The host sends HealthCheck at
+//     any time after Registered, and the plugin sends one Health for each.
+//  5. The host sends Stop. It sends no Call after it. The plugin finishes the
+//     calls it has, sends Stopped and closes its side of Connect.
+//
+// The end of Connect ends the plugin's registration and every open Answer. A
+// message out of this order ends the stream with FAILED_PRECONDITION. A
+// message whose oneof holds nothing the receiver knows ends the stream with
+// UNIMPLEMENTED.
+syntax = "proto3";
+
+package plugin.v1;
+
+option go_package = "github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1;pluginv1";
+
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// PluginService is served by the host, to the plugin whose socket it is.
+service PluginService {
+  // Connect carries the plugin's life: registration, readiness, health, calls
+  // offered to it, and stop. A plugin holds exactly one.
+  rpc Connect(stream ConnectRequest) returns (stream ConnectResponse);
+
+  // Answer carries one call of one of the plugin's services. The plugin opens
+  // it when it receives a Call and sends Accept first. Each call has a stream
+  // of its own, so a slow one holds up neither the others nor Connect.
+  //
+  // The host ends the stream with CANCELLED when the caller has gone and with
+  // DEADLINE_EXCEEDED when the call's deadline has passed; the plugin then
+  // stops working on the call.
+  rpc Answer(stream AnswerRequest) returns (stream AnswerResponse);
+}
+
+// ConnectRequest is what a plugin sends on Connect.
+message ConnectRequest {
+  oneof message {
+    Register register = 1;
+    Ready ready = 2;
+    Health health = 3;
+    Stopped stopped = 4;
+  }
+}
+
+// ConnectResponse is what a host sends on Connect.
+message ConnectResponse {
+  oneof message {
+    Registered registered = 1;
+    Refused refused = 2;
+    HealthCheck health_check = 3;
+    Call call = 4;
+    Stop stop = 5;
+  }
+}
+
+// Register is the plugin's first message. The host compares it with the
+// package it started: a manifest that is not the installed one is refused.
+message Register {
+  // The plugin's plugin.yaml, byte for byte.
+  bytes manifest = 1;
+}
+
+// Registered tells the plugin it is known.
+message Registered {
+  // The version of the plugin contract the host serves, SemVer without a
+  // leading v. It is inside the range the manifest names.
+  string contract_version = 1;
+}
+
+// Refused tells the plugin it will not run. The host ends Connect after it.
+message Refused {
+  Refusal reason = 1;
+  // What was refused, for a person to read.
+  string detail = 2;
+}
+
+// Refusal is why a host refuses a plugin.
+enum Refusal {
+  REFUSAL_UNSPECIFIED = 0;
+  // The manifest breaks the schema, or is not the installed one.
+  REFUSAL_MANIFEST = 1;
+  // The host's contract version is outside the range the manifest names.
+  REFUSAL_CONTRACT_VERSION = 2;
+  // The plugin is switched off by configuration.
+  REFUSAL_DISABLED = 3;
+  // Something the plugin requires, and not optionally, is absent.
+  REFUSAL_UNMET = 4;
+  // The host takes no more registrations: it is stopping.
+  REFUSAL_REGISTRATION_CLOSED = 5;
+}
+
+// Ready tells the host the plugin can take calls.
+message Ready {}
+
+// HealthCheck asks the plugin how it is.
+message HealthCheck {
+  // Names the question. The Health that answers it carries the same id.
+  uint64 id = 1;
+}
+
+// Health answers one HealthCheck.
+message Health {
+  uint64 id = 1;
+  HealthState state = 2;
+  // What is wrong, for a person to read. Empty when serving.
+  string detail = 3;
+}
+
+// HealthState is how a plugin is. A host treats HEALTH_STATE_UNSPECIFIED, a
+// value it does not know and no answer as not serving.
+enum HealthState {
+  HEALTH_STATE_UNSPECIFIED = 0;
+  HEALTH_STATE_SERVING = 1;
+  HEALTH_STATE_NOT_SERVING = 2;
+}
+
+// Stop asks the plugin to finish.
+message Stop {
+  // How long the plugin has before the host closes the socket.
+  google.protobuf.Duration grace = 1;
+}
+
+// Stopped tells the host the plugin has finished every call.
+message Stopped {}
+
+// Call offers the plugin one call of one of its services. The host has
+// authenticated the caller and authorized the method before it sends this.
+message Call {
+  // Names the call on this connection. The host never reuses an id.
+  uint64 id = 1;
+  // The gRPC method, as "/<package>.<Service>/<Method>".
+  string method = 2;
+  CallContext context = 3;
+}
+
+// CallContext says who makes a call and under which limits. The host fills it
+// from the authenticated request; nothing in it comes from a header the caller
+// wrote.
+message CallContext {
+  // The authenticated caller.
+  string principal = 1;
+  // The id of the tenant the call acts in.
+  string tenant_id = 2;
+  // The id the host's logs and audit records carry for this request.
+  string request_id = 3;
+  // When the caller stops waiting. Absent when the call has no deadline.
+  google.protobuf.Timestamp deadline = 4;
+}
+
+// AnswerRequest is what a plugin sends on Answer: Accept, then the call's
+// response messages in order, then Result.
+message AnswerRequest {
+  oneof message {
+    Accept accept = 1;
+    // One response message of the method, in protobuf binary form.
+    bytes payload = 2;
+    Result result = 3;
+  }
+}
+
+// AnswerResponse is what a host sends on Answer: the call's request messages
+// in order, then EndOfRequests.
+message AnswerResponse {
+  oneof message {
+    // One request message of the method, in protobuf binary form.
+    bytes payload = 1;
+    EndOfRequests end_of_requests = 2;
+  }
+}
+
+// Accept takes the call the plugin was offered. A call is accepted once; an id
+// the host did not offer on this socket, or offered and saw accepted, ends the
+// stream with NOT_FOUND.
+message Accept {
+  uint64 call_id = 1;
+}
+
+// EndOfRequests tells the plugin the caller has sent its last message.
+message EndOfRequests {}
+
+// Result ends the call. It may come before EndOfRequests; the host then drops
+// what the caller still sends.
+message Result {
+  // A gRPC status code; 0 is OK.
+  int32 code = 1;
+  // The error message for the caller. Empty when code is 0.
+  string message = 2;
+  // The error's details, as google.rpc.Status carries them.
+  repeated google.protobuf.Any details = 3;
+}

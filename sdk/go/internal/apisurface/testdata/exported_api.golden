@@ -6775,6 +6775,277 @@ github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Schema	func() []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Service	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Service.DescriptorSet	field string `json:"descriptorSet"`
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Service.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept.CallId	field uint64 `protobuf:"varint,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept.GetCallId	method (*T)() uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.GetAccept	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.GetMessage	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.isAnswerRequest_Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.GetPayload	method (*T)() []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.GetResult	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.Message	field github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.isAnswerRequest_Message `protobuf_oneof:"message"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest_Accept	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest_Accept.Accept	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Accept `protobuf:"bytes,1,opt,name=accept,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest_Payload	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest_Payload.Payload	field []byte `protobuf:"bytes,2,opt,name=payload,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest_Result	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest_Result.Result	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result `protobuf:"bytes,3,opt,name=result,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.GetEndOfRequests	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.EndOfRequests
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.GetMessage	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.isAnswerResponse_Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.GetPayload	method (*T)() []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.Message	field github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.isAnswerResponse_Message `protobuf_oneof:"message"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse_EndOfRequests	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse_EndOfRequests.EndOfRequests	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.EndOfRequests `protobuf:"bytes,2,opt,name=end_of_requests,json=endOfRequests,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse_Payload	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse_Payload.Payload	field []byte `protobuf:"bytes,1,opt,name=payload,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.Context	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext `protobuf:"bytes,3,opt,name=context,proto3" json:"context,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.GetContext	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.GetId	method (*T)() uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.GetMethod	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.Id	field uint64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.Method	field string `protobuf:"bytes,2,opt,name=method,proto3" json:"method,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.Deadline	field *google.golang.org/protobuf/types/known/timestamppb.Timestamp `protobuf:"bytes,4,opt,name=deadline,proto3" json:"deadline,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.GetDeadline	method (*T)() *google.golang.org/protobuf/types/known/timestamppb.Timestamp
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.GetPrincipal	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.GetRequestId	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.GetTenantId	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.Principal	field string `protobuf:"bytes,1,opt,name=principal,proto3" json:"principal,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.RequestId	field string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.CallContext.TenantId	field string `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.GetHealth	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.GetMessage	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.isConnectRequest_Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.GetReady	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Ready
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.GetRegister	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.GetStopped	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stopped
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.Message	field github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.isConnectRequest_Message `protobuf_oneof:"message"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest_Health	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest_Health.Health	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health `protobuf:"bytes,3,opt,name=health,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest_Ready	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest_Ready.Ready	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Ready `protobuf:"bytes,2,opt,name=ready,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest_Register	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest_Register.Register	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register `protobuf:"bytes,1,opt,name=register,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest_Stopped	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest_Stopped.Stopped	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stopped `protobuf:"bytes,4,opt,name=stopped,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.GetCall	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.GetHealthCheck	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.GetMessage	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.isConnectResponse_Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.GetRefused	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.GetRegistered	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.GetStop	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.Message	field github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.isConnectResponse_Message `protobuf_oneof:"message"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_Call	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_Call.Call	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Call `protobuf:"bytes,4,opt,name=call,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_HealthCheck	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_HealthCheck.HealthCheck	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck `protobuf:"bytes,3,opt,name=health_check,json=healthCheck,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_Refused	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_Refused.Refused	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused `protobuf:"bytes,2,opt,name=refused,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_Registered	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_Registered.Registered	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered `protobuf:"bytes,1,opt,name=registered,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_Stop	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse_Stop.Stop	field *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop `protobuf:"bytes,5,opt,name=stop,proto3,oneof"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.EndOfRequests	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.EndOfRequests.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.EndOfRequests.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.EndOfRequests.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.EndOfRequests.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.EndOfRequests.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.File_plugin_v1_plugin_proto	var google.golang.org/protobuf/reflect/protoreflect.FileDescriptor
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.Detail	field string `protobuf:"bytes,3,opt,name=detail,proto3" json:"detail,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.GetDetail	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.GetId	method (*T)() uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.GetState	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.Id	field uint64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.State	field github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState `protobuf:"varint,2,opt,name=state,proto3,enum=plugin.v1.HealthState" json:"state,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Health.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck.GetId	method (*T)() uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck.Id	field uint64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthCheck.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState	type int32
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState.Descriptor	method (T)() google.golang.org/protobuf/reflect/protoreflect.EnumDescriptor
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState.Enum	method (T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState.EnumDescriptor	method (T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState.Number	method (T)() google.golang.org/protobuf/reflect/protoreflect.EnumNumber
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState.String	method (T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState.Type	method (T)() google.golang.org/protobuf/reflect/protoreflect.EnumType
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState_HEALTH_STATE_NOT_SERVING	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState = 2
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState_HEALTH_STATE_SERVING	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState = 1
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState_HEALTH_STATE_UNSPECIFIED	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState = 0
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState_name	var map[int32]string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.HealthState_value	var map[string]int32
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.NewPluginServiceClient	func(cc google.golang.org/grpc.ClientConnInterface) github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginServiceClient
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginServiceClient	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginServiceClient.Answer	method(ctx context.Context, opts ...google.golang.org/grpc.CallOption) (google.golang.org/grpc.BidiStreamingClient[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse], error)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginServiceClient.Connect	method(ctx context.Context, opts ...google.golang.org/grpc.CallOption) (google.golang.org/grpc.BidiStreamingClient[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse], error)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginServiceServer	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginServiceServer.Answer	method(google.golang.org/grpc.BidiStreamingServer[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse]) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginServiceServer.Connect	method(google.golang.org/grpc.BidiStreamingServer[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse]) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient	type = google.golang.org/grpc.BidiStreamingClient[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse]
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient.CloseSend	method() error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient.Context	method() context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient.Header	method() (google.golang.org/grpc/metadata.MD, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient.Recv	method() (*github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient.RecvMsg	method(m any) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient.Send	method(*github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient.SendMsg	method(m any) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerClient.Trailer	method() google.golang.org/grpc/metadata.MD
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer	type = google.golang.org/grpc.BidiStreamingServer[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse]
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer.Context	method() context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer.Recv	method() (*github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer.RecvMsg	method(m any) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer.Send	method(*github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer.SendHeader	method(google.golang.org/grpc/metadata.MD) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer.SendMsg	method(m any) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer.SetHeader	method(google.golang.org/grpc/metadata.MD) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_AnswerServer.SetTrailer	method(google.golang.org/grpc/metadata.MD)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_Answer_FullMethodName	const untyped string = "/plugin.v1.PluginService/Answer"
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient	type = google.golang.org/grpc.BidiStreamingClient[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse]
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient.CloseSend	method() error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient.Context	method() context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient.Header	method() (google.golang.org/grpc/metadata.MD, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient.Recv	method() (*github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient.RecvMsg	method(m any) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient.Send	method(*github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient.SendMsg	method(m any) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectClient.Trailer	method() google.golang.org/grpc/metadata.MD
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer	type = google.golang.org/grpc.BidiStreamingServer[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse]
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer.Context	method() context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer.Recv	method() (*github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer.RecvMsg	method(m any) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer.Send	method(*github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer.SendHeader	method(google.golang.org/grpc/metadata.MD) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer.SendMsg	method(m any) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer.SetHeader	method(google.golang.org/grpc/metadata.MD) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ConnectServer.SetTrailer	method(google.golang.org/grpc/metadata.MD)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_Connect_FullMethodName	const untyped string = "/plugin.v1.PluginService/Connect"
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginService_ServiceDesc	var google.golang.org/grpc.ServiceDesc
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Ready	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Ready.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Ready.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Ready.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Ready.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Ready.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal	type int32
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal.Descriptor	method (T)() google.golang.org/protobuf/reflect/protoreflect.EnumDescriptor
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal.Enum	method (T)() *github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal.EnumDescriptor	method (T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal.Number	method (T)() google.golang.org/protobuf/reflect/protoreflect.EnumNumber
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal.String	method (T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal.Type	method (T)() google.golang.org/protobuf/reflect/protoreflect.EnumType
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal_REFUSAL_CONTRACT_VERSION	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal = 2
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal_REFUSAL_DISABLED	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal = 3
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal_REFUSAL_MANIFEST	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal = 1
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal_REFUSAL_REGISTRATION_CLOSED	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal = 5
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal_REFUSAL_UNMET	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal = 4
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal_REFUSAL_UNSPECIFIED	const github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal = 0
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal_name	var map[int32]string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal_value	var map[string]int32
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.Detail	field string `protobuf:"bytes,2,opt,name=detail,proto3" json:"detail,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.GetDetail	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.GetReason	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.Reason	field github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refusal `protobuf:"varint,1,opt,name=reason,proto3,enum=plugin.v1.Refusal" json:"reason,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Refused.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register.GetManifest	method (*T)() []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register.Manifest	field []byte `protobuf:"bytes,1,opt,name=manifest,proto3" json:"manifest,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Register.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.RegisterPluginServiceServer	func(s google.golang.org/grpc.ServiceRegistrar, srv github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.PluginServiceServer)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered.ContractVersion	field string `protobuf:"bytes,1,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered.GetContractVersion	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Registered.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.Code	field int32 `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.Details	field []*google.golang.org/protobuf/types/known/anypb.Any `protobuf:"bytes,3,rep,name=details,proto3" json:"details,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.GetCode	method (*T)() int32
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.GetDetails	method (*T)() []*google.golang.org/protobuf/types/known/anypb.Any
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.GetMessage	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.Message	field string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Result.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop.GetGrace	method (*T)() *google.golang.org/protobuf/types/known/durationpb.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop.Grace	field *google.golang.org/protobuf/types/known/durationpb.Duration `protobuf:"bytes,1,opt,name=grace,proto3" json:"grace,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stop.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stopped	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stopped.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stopped.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stopped.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stopped.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.Stopped.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.UnimplementedPluginServiceServer	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.UnimplementedPluginServiceServer.Answer	method (T)(google.golang.org/grpc.BidiStreamingServer[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.AnswerResponse]) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.UnimplementedPluginServiceServer.Connect	method (T)(google.golang.org/grpc.BidiStreamingServer[github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectRequest, github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.ConnectResponse]) error
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/plugin/v1.UnsafePluginServiceServer	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.E_Permission	var *google.golang.org/protobuf/runtime/protoimpl.ExtensionInfo
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.File_qrdb_v1_permission_proto	var google.golang.org/protobuf/reflect/protoreflect.FileDescriptor
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ConfigProcessor	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ConfigProcessor

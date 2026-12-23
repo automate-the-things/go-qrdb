@@ -35,3 +35,21 @@ requires:
 - A version range compares by SemVer precedence: `2.0.0-alpha` is inside `<2.0.0`. Write `<2.0.0-0` to leave it out.
 
 In Go, `manifest.Parse` and `manifest.Validate` (`sdk/go/plugin/manifest`) apply the schema and the rules between fields. A manifest of another `apiVersion` is a `*manifest.APIVersionError`; every other problem with a field is a `*manifest.FieldError` naming it, and all of them are reported at once.
+
+## The protocol
+
+`plugin.v1` is how a host and a plugin that runs as its own executable speak. It is [plugin.proto](../../sdk/go/proto/plugin/v1/plugin.proto), whose comments are the reference for each message, and `plugin.binpb` beside it is the same file as a descriptor set with its imports, for a language without `protoc`.
+
+The host makes one local socket for the plugin and serves gRPC on it. The plugin dials it and listens on nothing, so it needs a gRPC client and no server. On the socket it finds `PluginService` and the platform's ordinary public API, which it calls under its own principal.
+
+| Step | Plugin sends | Host sends |
+|---|---|---|
+| Register | `Register` on `Connect`, with its `plugin.yaml` | `Registered`, or `Refused` with a reason and the end of the stream |
+| Ready | `Ready` | nothing; it may now offer calls |
+| Health | one `Health` for each check | `HealthCheck` |
+| Call | opens `Answer`: `Accept`, response messages, `Result` | `Call` on `Connect`, then request messages and `EndOfRequests` on `Answer` |
+| Stop | `Stopped`, then closes its side | `Stop` with a grace period |
+
+A `Call` carries the call context: the caller's principal, the tenant, the request id and the deadline. The host has authenticated and authorized the call before it offers it.
+
+Build a proto that imports the contract with the `sdk/go` module's `proto` directory on the include path, as for the permission option in [api-server/api.md](../api-server/api.md).
