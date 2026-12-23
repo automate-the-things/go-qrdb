@@ -1,0 +1,362 @@
+// Copyright 2025 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package server
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/internal/homeservices"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/lock"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+// A barrier-isolated tenant's distributed locks (the lock record, its lease
+// and the lease's owner record) and named sequences live in the tenant's home
+// store, under the same "<tenant>/<db>/" namespace its other records have in
+// the shared store. The counters a table or a collection owns stay with that
+// table or collection: TRUNCATE and DROP TABLE change them in one transaction
+// with the table's definition, which no two stores can share.
+
+// localLockWait bounds how long one blocking Lock holds a standalone home
+// open. A seal and an encryption migration wait for the operations running on
+// the home, so a waiter gives the home back and takes it again.
+const localLockWait = time.Second
+
+// localHomeOpener returns the opener of the node's standalone homes, or nil
+// when the node has none.
+func (r *TenantHostRegistry) localHomeOpener() homeservices.Opener {
+	if r == nil {
+		return nil
+	}
+	r.localHomesMu.Lock()
+	defer r.localHomesMu.Unlock()
+	opener, ok := r.localHomes.(homeservices.Opener)
+	if !ok {
+		return nil
+	}
+	return opener
+}
+
+// openLocalHome opens tenantID's standalone home for one operation, admitted
+// against the tenant's encryption migration, until release runs.
+func (r *TenantHostRegistry) openLocalHome(ctx context.Context, opener homeservices.Opener, tenantID string) (*homeservices.Services, func(), error) {
+	done, err := r.AdmitHome(tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	svcs, release, err := opener.OpenHomeServices(ctx, tenantID)
+	if err != nil {
+		done()
+		return nil, nil, err
+	}
+	return svcs, func() { release(); done() }, nil
+}
+
+// databaseHome is one database's scope in its tenant's home store.
+type databaseHome struct {
+	tenantID string
+	db       string
+	fence    databaseFence
+	// lockWait bounds one blocking Lock's hold on the home; zero is no bound.
+	lockWait time.Duration
+	// open returns the home's un-namespaced engines for one operation.
+	open func(ctx context.Context) (*DatabaseServices, func(), error)
+	// wrap applies the tenant's quota to the namespaced view.
+	wrap func(*DatabaseServices) *DatabaseServices
+}
+
+// homeOf returns (tenantID, db)'s scope in the tenant's home store, or nil
+// when its locks and sequences stay with its data: the system tenant, a
+// tenant that is not barrier-isolated, and a node with no home stores. A home
+// that exists but cannot be reached is not nil: its operations fail rather
+// than fall back to the shared store, where a second holder could take a lock
+// already held in the home.
+func (r *restServiceRegistry) homeOf(tenantID, db string, info *tenant.TenantInfo, fence databaseFence) *databaseHome {
+	if info == nil || tenantID == r.systemTenant || info.EffectiveIsolationType() != tenant.IsolationBarrier {
+		return nil
+	}
+	h := &databaseHome{
+		tenantID: tenantID,
+		db:       db,
+		fence:    fence,
+		wrap:     func(s *DatabaseServices) *DatabaseServices { return r.applyQuota(s, tenantID, info) },
+	}
+	if opener := r.tenantHosts.localHomeOpener(); opener != nil {
+		h.lockWait = localLockWait
+		h.open = func(ctx context.Context) (*DatabaseServices, func(), error) {
+			svcs, release, err := r.tenantHosts.openLocalHome(ctx, opener, tenantID)
+			if err != nil {
+				return nil, nil, err
+			}
+			return &DatabaseServices{
+				KV: svcs.KV, MVCC: svcs.MVCC, Transaction: svcs.Transaction, Lease: svcs.Lease, Watch: svcs.Watch,
+			}, release, nil
+		}
+		return h
+	}
+	if r.raftBackend == nil {
+		return nil
+	}
+	h.open = func(ctx context.Context) (*DatabaseServices, func(), error) {
+		svcs, err := r.raftBackend.Services(ctx, tenantID, database.TenantHomeName)
+		return svcs, func() {}, err
+	}
+	return h
+}
+
+// do runs op over the database's namespaced view of the home. A write refused
+// because the home holds no fence marker for the database -- one created
+// before its locks and sequences lived here -- writes the marker of the
+// database's incarnation and runs op once more. A drop leaves its tombstone
+// even where no marker was, so a dropped database is never marked live again.
+func (h *databaseHome) do(ctx context.Context, op func(*DatabaseServices) error) error {
+	base, release, err := h.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	prefix := tenant.ComposeNamespace(h.tenantID, h.db)
+	view := h.fence.apply(&DatabaseServices{
+		KV: base.KV, MVCC: base.MVCC, Transaction: base.Transaction, Lease: base.Lease,
+	}, prefix, true)
+	view.Watch = newNamespacedWatchService(base.Watch, prefix)
+	nameView(view, h.db)
+	view = h.wrap(view)
+
+	err = op(view)
+	var dropping *database.DroppingError
+	incarnation := h.fence.binding.Incarnation
+	if incarnation == "" || !errors.As(err, &dropping) {
+		return err
+	}
+	marked, merr := base.KV.PutIfAbsent(ctx, service.DropFenceKey(h.tenantID, h.db), []byte(incarnation))
+	if merr != nil || !marked {
+		return errors.Join(err, merr)
+	}
+	return op(view)
+}
+
+// homeLocks serves a database's distributed locks from its tenant's home.
+type homeLocks struct{ home *databaseHome }
+
+// Compile-time interface check.
+var _ service.LockServicer = homeLocks{}
+
+// lockCall runs op over a lock service built on the home's engines.
+func lockCall[T any](ctx context.Context, h *databaseHome, op func(service.LockServicer) (T, error)) (T, error) {
+	var out T
+	err := h.do(ctx, func(svcs *DatabaseServices) error {
+		locks, err := service.NewLockService(svcs.Transaction, svcs.Lease, svcs.Watch, svcs.MVCC, nil)
+		if err != nil {
+			return err
+		}
+		out, err = op(locks)
+		return err
+	})
+	return out, err
+}
+
+// Lock implements service.LockServicer. It waits in rounds of the home's
+// lockWait, giving the home back between them.
+func (l homeLocks) Lock(ctx context.Context, key, holderID string, ttl time.Duration, reentrant bool) (*lock.Lock, error) {
+	for {
+		round, cancel := ctx, context.CancelFunc(func() {})
+		if l.home.lockWait > 0 {
+			round, cancel = context.WithTimeout(ctx, l.home.lockWait)
+		}
+		held, err := lockCall(round, l.home, func(s service.LockServicer) (*lock.Lock, error) {
+			return s.Lock(round, key, holderID, ttl, reentrant)
+		})
+		expired := round.Err() != nil && ctx.Err() == nil
+		cancel()
+		if err == nil || !expired {
+			return held, err
+		}
+	}
+}
+
+// TryLock implements service.LockServicer.
+func (l homeLocks) TryLock(ctx context.Context, key, holderID string, ttl time.Duration, reentrant bool) (*lock.Lock, error) {
+	return lockCall(ctx, l.home, func(s service.LockServicer) (*lock.Lock, error) {
+		return s.TryLock(ctx, key, holderID, ttl, reentrant)
+	})
+}
+
+// Unlock implements service.LockServicer.
+func (l homeLocks) Unlock(ctx context.Context, key string, fencingToken int64) error {
+	_, err := lockCall(ctx, l.home, func(s service.LockServicer) (struct{}, error) {
+		return struct{}{}, s.Unlock(ctx, key, fencingToken)
+	})
+	return err
+}
+
+// Extend implements service.LockServicer.
+func (l homeLocks) Extend(ctx context.Context, key string, fencingToken int64) (*lock.Lock, error) {
+	return lockCall(ctx, l.home, func(s service.LockServicer) (*lock.Lock, error) {
+		return s.Extend(ctx, key, fencingToken)
+	})
+}
+
+// Status implements service.LockServicer.
+func (l homeLocks) Status(ctx context.Context, key string) (*lock.Lock, error) {
+	return lockCall(ctx, l.home, func(s service.LockServicer) (*lock.Lock, error) {
+		return s.Status(ctx, key)
+	})
+}
+
+// List implements service.LockServicer.
+func (l homeLocks) List(ctx context.Context, prefix string) ([]*lock.Lock, error) {
+	return lockCall(ctx, l.home, func(s service.LockServicer) ([]*lock.Lock, error) {
+		return s.List(ctx, prefix)
+	})
+}
+
+// homeSequences serves a database's named sequences from its tenant's home,
+// and the counters its tables own from data, the store holding the tables.
+type homeSequences struct {
+	home *databaseHome
+	data service.SequenceServicer
+}
+
+// Compile-time interface check.
+var _ service.SequenceServicer = homeSequences{}
+
+// call runs op over the store that holds the sequence name.
+func (q homeSequences) call(ctx context.Context, name string, op func(service.SequenceServicer) error) error {
+	if !strings.HasPrefix(name, service.UserSequenceName("")) {
+		return op(q.data)
+	}
+	return q.home.do(ctx, func(svcs *DatabaseServices) error {
+		return op(service.NewSequenceService(svcs.MVCC, svcs.Transaction))
+	})
+}
+
+// Allocate implements service.SequenceServicer.
+func (q homeSequences) Allocate(ctx context.Context, db, name string, n uint64) (first, epoch uint64, err error) {
+	err = q.call(ctx, name, func(s service.SequenceServicer) error {
+		var err error
+		first, epoch, err = s.Allocate(ctx, db, name, n)
+		return err
+	})
+	return first, epoch, err
+}
+
+// Peek implements service.SequenceServicer.
+func (q homeSequences) Peek(ctx context.Context, db, name string) (value uint64, err error) {
+	err = q.call(ctx, name, func(s service.SequenceServicer) error {
+		var err error
+		value, err = s.Peek(ctx, db, name)
+		return err
+	})
+	return value, err
+}
+
+// Epoch implements service.SequenceServicer.
+func (q homeSequences) Epoch(ctx context.Context, db, name string) (epoch uint64, err error) {
+	err = q.call(ctx, name, func(s service.SequenceServicer) error {
+		var err error
+		epoch, err = s.Epoch(ctx, db, name)
+		return err
+	})
+	return epoch, err
+}
+
+// Advance implements service.SequenceServicer.
+func (q homeSequences) Advance(ctx context.Context, db, name string, atLeast uint64) error {
+	return q.call(ctx, name, func(s service.SequenceServicer) error { return s.Advance(ctx, db, name, atLeast) })
+}
+
+// Reset implements service.SequenceServicer.
+func (q homeSequences) Reset(ctx context.Context, db, name string) error {
+	return q.call(ctx, name, func(s service.SequenceServicer) error { return s.Reset(ctx, db, name) })
+}
+
+// Delete implements service.SequenceServicer.
+func (q homeSequences) Delete(ctx context.Context, db, name string) error {
+	return q.call(ctx, name, func(s service.SequenceServicer) error { return s.Delete(ctx, db, name) })
+}
+
+// sequences returns the sequence service of the database svcs serves.
+func (s *DatabaseServices) sequences() service.SequenceServicer {
+	data := service.NewSequenceService(s.MVCC, s.Transaction)
+	if s.home == nil {
+		return data
+	}
+	return homeSequences{home: s.home, data: data}
+}
+
+// localHomeKV is a standalone home's store as DROP DATABASE fences and
+// reclaims it: each call opens the home for that call alone.
+type localHomeKV struct {
+	hosts    *TenantHostRegistry
+	opener   homeservices.Opener
+	tenantID string
+}
+
+// Compile-time interface check.
+var _ service.ReclaimKV = localHomeKV{}
+
+// homeKVCall runs op over the home's KV engine.
+func homeKVCall[T any](ctx context.Context, h localHomeKV, op func(service.KVServicer) (T, error)) (T, error) {
+	svcs, release, err := h.hosts.openLocalHome(ctx, h.opener, h.tenantID)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	defer release()
+	return op(svcs.KV)
+}
+
+// ListAll implements service.ReclaimKV.
+func (h localHomeKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	return homeKVCall(ctx, h, func(kv service.KVServicer) ([]string, error) { return kv.ListAll(ctx, prefix) })
+}
+
+// Delete implements service.ReclaimKV.
+func (h localHomeKV) Delete(ctx context.Context, key string) error {
+	_, err := homeKVCall(ctx, h, func(kv service.KVServicer) (struct{}, error) { return struct{}{}, kv.Delete(ctx, key) })
+	return err
+}
+
+// Put implements service.ReclaimKV.
+func (h localHomeKV) Put(ctx context.Context, key string, value []byte) error {
+	_, err := homeKVCall(ctx, h, func(kv service.KVServicer) (struct{}, error) { return struct{}{}, kv.Put(ctx, key, value) })
+	return err
+}
+
+// Get implements service.ReclaimKV.
+func (h localHomeKV) Get(ctx context.Context, key string) ([]byte, error) {
+	return homeKVCall(ctx, h, func(kv service.KVServicer) ([]byte, error) { return kv.Get(ctx, key) })
+}
+
+// PutIfAbsent implements service.ReclaimKV.
+func (h localHomeKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return homeKVCall(ctx, h, func(kv service.KVServicer) (bool, error) { return kv.PutIfAbsent(ctx, key, value) })
+}
+
+// CompareAndSwap implements service.ReclaimKV.
+func (h localHomeKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return homeKVCall(ctx, h, func(kv service.KVServicer) (bool, error) { return kv.CompareAndSwap(ctx, key, expected, next) })
+}
+
+// CompareAndDelete implements service.ReclaimKV.
+func (h localHomeKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return homeKVCall(ctx, h, func(kv service.KVServicer) (bool, error) { return kv.CompareAndDelete(ctx, key, expected) })
+}

@@ -370,7 +370,24 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	if err != nil || logKV == nil {
 		return err
 	}
+	// The home holds the database's locks and named sequences beside the
+	// marker. They are deleted under the guard on this drop's tombstone
+	// there, for the reason the data's deletes are. Nothing else under the
+	// namespace is touched: the database's logs share the home.
+	homeGuard, err := dropFencedGuard(tenantID, db, claim)
+	if err != nil {
+		return err
+	}
+	if err := reclaimKeys(WithWriteGuard(unguarded, homeGuard), ReclaimTarget{KV: logKV}, homeKeyPrefixes(ns)); err != nil {
+		return supersededDrop(err, tenantID, db)
+	}
 	return ownLogTombstone(unguarded, logKV, tenantID, db, claim)
+}
+
+// homeKeyPrefixes returns the ranges a database's locks and sequences occupy
+// under its namespace ns in its tenant's home store.
+func homeKeyPrefixes(ns string) []string {
+	return []string{ns + "__sys:lock/", ns + tableSequencePrefix}
 }
 
 // ownLogTombstone reports whether the (tenantID, db) log-only marker in kv

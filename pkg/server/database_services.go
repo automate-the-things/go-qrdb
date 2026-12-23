@@ -66,6 +66,10 @@ type DatabaseServices struct {
 	// publishes (service.WithReclaimIndex) so the sweeper routes the job to
 	// the one node that can reach it (go-qrdb#547).
 	Placement service.StorePlacement
+
+	// home, when set, is the database's scope in its tenant's home store,
+	// which holds its distributed locks and named sequences.
+	home *databaseHome
 }
 
 // DatabaseServiceRegistry manages per-database service instances.
