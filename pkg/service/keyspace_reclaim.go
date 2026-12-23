@@ -370,7 +370,43 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	if err != nil || logKV == nil {
 		return err
 	}
-	return ownLogTombstone(unguarded, logKV, tenantID, db, claim)
+	if err := ownLogTombstone(unguarded, logKV, tenantID, db, claim); err != nil {
+		return err
+	}
+	return supersededDrop(s.reclaimHomeCollections(ctx, tenantID, ns), tenantID, db)
+}
+
+// homeReclaimer is the optional StoreResolver capability of a node that keeps
+// a barrier tenant's collections in the tenant's home store.
+type homeReclaimer interface {
+	// HomeReclaimTarget returns the home's engines, held open until release
+	// is called; ok=false means the tenant has no home on this node, whose
+	// collections are then in the store ReclaimTarget answers.
+	HomeReclaimTarget(ctx context.Context, tenantID string) (target ReclaimTarget, release func(), ok bool, err error)
+}
+
+// reclaimHomeCollections deletes the collections of the database whose
+// namespace is ns from the tenant's home: documents, metadata, ID sequences
+// and indexes. ctx carries the drop's guard, which the home evaluates against
+// its own marker. Only the collection ranges are deleted, not all of ns: the
+// home also holds the tenant's identity records, directly under "<tenant>/",
+// where a database's name can equal one of their segments.
+func (s *KeyspaceReclaimService) reclaimHomeCollections(ctx context.Context, tenantID, ns string) error {
+	homes, ok := s.resolver.(homeReclaimer)
+	if !ok {
+		return nil
+	}
+	target, release, ok, err := homes.HomeReclaimTarget(ctx, tenantID)
+	if err != nil {
+		return &ReclaimStoreUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if !ok {
+		return nil
+	}
+	defer release()
+	return s.reclaim(ctx, target, []string{
+		ns + collectionDataPrefix, ns + collectionMetadataPrefix, ns + tableSequencePrefix,
+	}, DatabaseIndexNamePrefixes(ns), "", nil)
 }
 
 // ownLogTombstone reports whether the (tenantID, db) log-only marker in kv

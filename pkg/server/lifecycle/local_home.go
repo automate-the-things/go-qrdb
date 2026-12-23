@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
@@ -73,7 +74,10 @@ type LocalTenantHome struct {
 	// to exit (close's drain deadline); stopExp joins it.
 	cancelExp context.CancelFunc
 	services  LocalTenantHomeServices
-	store     tenant.HomeKVStore
+	// bundle is services as pkg/server takes them, built once: the caches
+	// built over it are keyed by its address (homeServiceSource).
+	bundle *server.DatabaseServices
+	store  tenant.HomeKVStore
 	// memory is set on a memory home: its records live only in this
 	// process, so close returns them encrypted under the tenant's barrier
 	// (sealMemory) and LocalTenantHomes restores them at the next open over
@@ -1021,11 +1025,15 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 		stopExp:   StartLocalLeaseExpiry(expCtx, lr, svcs.Lease, l.logger),
 		cancelExp: cancelExp,
 		services:  svcs,
-		store:     store,
-		memory:    memory,
-		writes:    writes,
-		gen:       localHomeGen.Add(1),
-		released:  make(chan struct{}),
+		bundle: &server.DatabaseServices{
+			Name: database.TenantHomeName, KV: svcs.KV, MVCC: svcs.MVCC, Index: svcs.Index,
+			Transaction: svcs.Transaction, Lease: svcs.Lease, Watch: svcs.Watch,
+		},
+		store:    store,
+		memory:   memory,
+		writes:   writes,
+		gen:      localHomeGen.Add(1),
+		released: make(chan struct{}),
 	}, nil
 }
 

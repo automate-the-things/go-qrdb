@@ -1,0 +1,3 @@
+Changed:
+
+- **A barrier tenant's collections live in the tenant's own home (#1729).** The documents and metadata of a collection, its index catalog entries (compound definitions included), its ID sequence and its work journal are written to the tenant's encrypted home store on a standalone node, and to the tenant's home Raft group on a cluster, instead of the shared system store. The collection sweeper finds interrupted work in the home and finishes it there, and dropping a database removes its collections from the home. While the home cannot be opened, for example because the tenant is sealed, collection calls and creating or dropping one of the tenant's databases fail; nothing falls back to the shared store. Collections written by an earlier alpha are not migrated.

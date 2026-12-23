@@ -87,6 +87,10 @@ type BarrierRegistry struct {
 	unsealedMu        sync.Mutex
 	unsealedObservers []func(ctx context.Context, tenantID string)
 
+	// homeServices is the source of the node's standalone tenant homes, set
+	// and read through internal/homecoord. This package never looks inside.
+	homeServices atomic.Pointer[any]
+
 	// poolMu guards perTenantReg/volumeAllocator/volumeResolver, which may be
 	// attached either at construction (Options) or post-hoc via Attach.
 	poolMu       sync.RWMutex

@@ -31,4 +31,10 @@ var (
 	// SameIncarnation reports whether two *seal.TenantBarrier serve one
 	// incarnation of one tenant.
 	SameIncarnation func(t, other any) bool
+
+	// SetHomeServices makes source the standalone tenant-home services of a
+	// *seal.BarrierRegistry, and HomeServices returns it, nil when none is
+	// set.
+	SetHomeServices func(registry, source any)
+	HomeServices    func(registry any) any
 )

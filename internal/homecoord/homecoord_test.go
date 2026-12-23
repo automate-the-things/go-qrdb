@@ -34,7 +34,7 @@ import (
 // name of pkg/seal or pkg/tenant, whose public API the row does not extend.
 func TestCoordinationIsNotPublicAPI(t *testing.T) {
 	banned := map[string][]string{
-		"../../pkg/seal":   {"OnSealingUnlessBegun", "SameIncarnation"},
+		"../../pkg/seal":   {"OnSealingUnlessBegun", "SameIncarnation", "SetHomeServices", "HomeServices"},
 		"../../pkg/tenant": {"ErrHomeUnavailable", "ErrHomeStoreStale"},
 	}
 	for dir, names := range banned {
@@ -108,5 +108,16 @@ func TestHooksAreSet(t *testing.T) {
 	}
 	if errors.Is(ErrHomeUnavailable, seal.ErrTenantNotFound) {
 		t.Fatal("ErrHomeUnavailable matches seal.ErrTenantNotFound")
+	}
+	if SetHomeServices(nil, "source"); HomeServices(nil) != nil {
+		t.Fatal("HomeServices(nil) returned a source")
+	}
+	reg := &seal.BarrierRegistry{}
+	if got := HomeServices(reg); got != nil {
+		t.Fatalf("HomeServices before a set = %v, want nil", got)
+	}
+	SetHomeServices(reg, "source")
+	if got := HomeServices(reg); got != "source" {
+		t.Fatalf("HomeServices = %v, want the source set", got)
 	}
 }
