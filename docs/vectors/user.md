@@ -1,13 +1,11 @@
 # Vector Database — User Guide
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-29
+> **Status: NORMATIVE for shipped behaviour; "Target" notes are design, not yet implemented** ·
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" notes describe the vector half of the multi-model database program
-> ([architecture.md](architecture.md)); they are approved and not
-> implemented. OD-n refers to the ruled decisions in
-> [../databases/architecture.md](../databases/architecture.md).
+> ([architecture.md](architecture.md)).
 
 Test reference: `make integration-test-vectors`; coverage row: `test/integration/COVERAGE.md` `[vectors](../../docs/vectors/)`.
 
@@ -21,31 +19,61 @@ retrieval-and-answer pipeline is [../rag/user.md](../rag/user.md).
 - A daemon built with vector support, which `make build` includes by default
   (`WITH_QRDB_VECTOR=0` removes it).
   Check with `qrdb admin capabilities` — `vector` must be listed.
-- A reachable server, client certificates, an unsealed barrier, and the
-  `vector:*` permissions for what you do.
+- A running server. Start it with `qrdbd start --config <file>`; see
+  [../api-server/cli.md](../api-server/cli.md) and
+  [../12-configuration.md](../12-configuration.md).
+- Client connection flags (`--server`, `--transport`, `--ca-file`,
+  `--cert-file`, `--key-file`) as in
+  [../key-value/cli.md](../key-value/cli.md#global-flags).
+- An unsealed barrier (`qrdb barrier status`) and the `vector:*` permissions for
+  what you do.
 
 ## First run
 
-Create a namespace, decide its shape once, then put vectors in it.
+Create a namespace, decide its shape once, then put vectors in it and search.
+The dimension of the namespace and the length of every vector must match. This
+example uses 3 so the numbers fit on a line; use your embedding model's size in
+practice.
 
 ```bash
-qrdb vector namespace create --namespace docs --dimension 768
+# 1. Create the index (a namespace).
+qrdb vector namespace create --namespace docs --dimension 3
 
+# 2. Insert vectors. --id is a number; --vector is comma-separated floats.
 qrdb vector upsert --namespace docs --id 1 \
      --vector 0.12,0.98,-0.44 --metadata '{"source":"manual.pdf","page":3}'
+qrdb vector upsert --namespace docs --id 2 --vector 0.90,0.10,0.30
 
+# 3. Run a similarity search for the 5 nearest vectors.
 qrdb vector search --namespace docs --vector 0.11,0.97,-0.40 --k 5
+```
+
+The search prints a table with `ID`, `SCORE`, `DISTANCE` and `RANK` columns.
+Add `--output json` for machine-readable output.
+
+To load many vectors at once, put them in a JSON array and pass the file
+(`-` reads standard input):
+
+```json
+[
+  {"id": 3, "vector": [0.5, 0.5, 0.1], "metadata": {"source": "faq.md"}},
+  {"id": 4, "vector": [0.2, 0.7, 0.6]}
+]
+```
+
+```bash
+qrdb vector batch-upsert --namespace docs --file vectors.json
 ```
 
 ## Choosing the namespace shape
 
-You pick these at creation and cannot change them afterwards. A namespace's
-index parameters and its metadata can change in place; see "Update a
-namespace's index parameters or metadata" below.
+You pick the dimension, metric and index type at creation and cannot change
+them afterwards. A namespace's index parameters and its metadata can change in
+place; see "Update a namespace's index parameters or metadata" below.
 
 | Choice | Options | Rule of thumb |
 |---|---|---|
-| `--dimension` | your model's output size | must match your embedding model exactly |
+| `--dimension` (required) | your model's output size | must match your embedding model exactly |
 | `--distance-metric` | `cosine` (default), `euclidean`, `dot-product`, `manhattan` | `cosine` for normalized text embeddings |
 | `--index-type` | `hnsw` (default), `flat`, `ivf-flat` | `hnsw` for speed at scale; `flat` for exact results on small sets |
 
@@ -105,16 +133,26 @@ qrdb vector list --namespace docs --limit 100 --cursor "$NEXT"
 ```
 
 Vectors come back in ascending vector-ID order, each at its latest version.
-The cursor is opaque: pass back exactly the one the previous page returned. It
-resumes after the last ID that page returned, so a walk sees every vector once,
-and a vector written or deleted between pages does not shift the rest. An empty
-cursor means there are no more vectors. A cursor the service did not return is
-refused as an invalid argument rather than read as the first page.
+Without `--limit` (or with a value of 0 or less) a page holds 100 vectors; the
+largest page is 1000. The output ends with a `Next cursor:` line when more
+vectors follow, and a `Total:` line. Pass back exactly the cursor the previous
+page returned. It resumes after the last ID that page returned, so a walk sees
+every vector once, and a vector written or deleted between pages does not shift
+the rest. No `Next cursor:` value means there are no more vectors. A cursor the
+service did not return is refused as an invalid argument rather than read as
+the first page.
 
 **Update metadata without re-sending the vector.**
 
 ```bash
 qrdb vector update-metadata --namespace docs --id 1 --metadata '{"page":4}'
+```
+
+**Delete vectors.**
+
+```bash
+qrdb vector delete --namespace docs --id 2
+qrdb vector batch-delete --namespace docs --ids 3,4
 ```
 
 **Update a namespace's index parameters or metadata** without re-creating it.
@@ -174,9 +212,9 @@ are replicated with everything else in it; dropping the database drops them.
 **Similarity search returns nothing after the server restarted.** The server
 rebuilds the search index from the stored vectors, under the namespace's own
 metric, when it starts. If results are still empty, run
-`qrdb vector rebuild-index` for the namespace and poll `rebuild-progress`. The
-target design answers "index warming, retry" while a large namespace's rebuild
-is still in progress, instead of returning an empty result.
+`qrdb vector rebuild-index` for the namespace and poll `rebuild-progress`.
+**Target:** a large namespace's rebuild answers "index warming, retry" while it
+is in progress, instead of returning an empty result.
 
 **"dimension mismatch" on upsert.** Your vector has a different length from the
 namespace. That is refused rather than padded, because a padded vector produces

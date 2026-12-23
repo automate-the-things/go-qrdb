@@ -1,6 +1,6 @@
 # Firstboot and System Bootstrap — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Firstboot is the **admin bootstrap**: system tenant, built-in roles, the
@@ -26,7 +26,7 @@ Two bootstraps, run in order, each idempotent:
 The control-plane (system) and data-plane (tenant) scopes are orchestrated through the `pkg/bootstrap` entry points:
 
 - **System bootstrap** — system barrier + system tenant + system admin + admin-mTLS.
-- **Provision tenant** — minimal control-plane tenant record + tenant-admin enrollment per `AdminEnrollmentMode` (no tenant barrier key held by the system admin): `cert` (default) enrolls the tenant-admin cert during provisioning; `deferred` creates the tenant admin PENDING with no credential bound, returning the user + role ids so the composing host (go-quicbaas) can attach a single-use invitation (`pkg/invite` `TenantStore`) whose redemption binds the admin's first auth factor and activates the account.
+- **Provision tenant** — minimal control-plane tenant record + tenant-admin enrollment per `AdminEnrollmentMode` (no tenant barrier key held by the system admin): `cert` (default) enrolls the tenant-admin cert during provisioning; `deferred` creates the tenant admin PENDING with no credential bound, returning the user + role ids so the composing host can attach a single-use invitation (`pkg/invite` `TenantStore`) whose redemption binds the admin's first auth factor and activates the account.
 - **Initialize tenant barrier** — tenant-admin self-service (authenticated): initialize THIS tenant's barrier and scope.
 
 
@@ -41,12 +41,11 @@ sanctioned invitation seam, and it applies to tenant admins only.
 composer uses when it drives first boot directly** (`Node.FirstBoot`, or the
 re-exports `sdk.FirstBootInitialize`, `sdk.CertProvider` and `sdk.CertSigner`
 in `sdk/go/types_firstboot.go`) **and supplies its own `CA`/`Signer`, so first
-boot issues the admin's certificate itself.** go-xkms's CA adapter implements
-both interfaces. go-qrdb's own compositions (`qrdbd`, `sdk/go/node`'s
-`Node.FirstBootWithCeremony`, the embedded composition) never set `CA` or
-`Signer`: they resolve the admin's certificate through the ceremony and always
-land on Path C, fed the ceremony's output. See "How go-qrdb's own compositions
-wire the three paths" below.
+boot issues the admin's certificate itself.** go-qrdb's own compositions
+(`qrdbd`, `sdk/go/node`'s `Node.FirstBootWithCeremony`, the embedded
+composition) never set `CA` or `Signer`: they resolve the admin's certificate
+through the ceremony and always land on Path C, fed the ceremony's output. See
+"How go-qrdb's own compositions wire the three paths" below.
 
 `firstboot.Initialize` binds the admin's SPKI thumbprint by one of three
 mutually-exclusive paths, selected by which `Dependencies` inputs it receives:
@@ -293,10 +292,9 @@ no `SOPINs`; with no live PIN (a PIN record instead), an `SOPINs` that does
 not implement `SOPINRecordSetter`, or `SOPINRecordMatcher`; no `Binder`; a
 CSR with no `Signer`; a `CertPEM` with neither its own `PoolPEM` nor an
 `AdminCertPool`; and a `CertPEM` with a `PoolPEM` but no `TrustAnchors`, or
-no `ClientTrust`. These helpers moved here from
-`pkg/bootstrap`'s tenant SO; tenant create uses the same ones.
+no `ClientTrust`. Tenant create uses the same helpers.
 
-**The SO is optional in both postures (SPEC row 124).** With or without
+**The SO is optional in both postures.** With or without
 `SeparationOfDuties`, `Initialize` boots a node given no `SO`; every check on
 an SO that is given still applies. A strict node with no SO refuses only the
 SO-exclusive operations (role create and the built-in reconciles run only as
@@ -393,21 +391,25 @@ check, an SO handed over as a PIN record needs an SOPINs implementing
 
 1. Configuration loading
 2. TLS certificate generation
-3. Storage initialization
-4. Raft initialization
-5. Barrier initialization (if needed) — [../barrier-seal/](../barrier-seal/)
-6. Role and user bootstrap — this feature
-7. Multi-protocol servers start — [../api-server/](../api-server/)
+3. Barrier initialization or unseal. While the barrier is sealed, a
+   sealed-window listener serves the unseal and ceremony surface on the
+   public host and ports, so `qrdb init` can run before the node's own
+   servers start — [../barrier-seal/](../barrier-seal/)
+4. Storage and Raft initialization
+5. Role and user bootstrap — this feature
+6. Multi-protocol servers start — [../api-server/](../api-server/)
+
+The full sequence is in [../bootstrap.md](../bootstrap.md).
 
 ## Component boundaries
 
-| Piece | Package | Owner |
-|---|---|---|
-| Admin/tenant/role bootstrap | `pkg/firstboot` | go-qrdb |
-| System / tenant orchestration entry points | `pkg/bootstrap` | go-qrdb |
-| Barrier custody bootstrap | `pkg/ceremony` — see [../ceremony/](../ceremony/) | go-qrdb |
-| Roles, users, permissions | `pkg/role`, `pkg/user`, `pkg/permission` — see [../identity-rbac/](../identity-rbac/) | go-qrdb |
-| Certificate issuance | `pkg/cert` — see [../certificate-authority/](../certificate-authority/) | go-qrdb |
+| Piece | Package |
+|---|---|
+| Admin/tenant/role bootstrap | `pkg/firstboot` |
+| System / tenant orchestration entry points | `pkg/bootstrap` |
+| Barrier custody bootstrap | `pkg/ceremony` — see [../ceremony/](../ceremony/) |
+| Roles, users, permissions | `pkg/role`, `pkg/user`, `pkg/permission` — see [../identity-rbac/](../identity-rbac/) |
+| Certificate issuance | `pkg/cert` — see [../certificate-authority/](../certificate-authority/) |
 
 ## Trust boundaries
 
