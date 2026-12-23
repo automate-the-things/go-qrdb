@@ -32,6 +32,7 @@ var goCodecGapSites = map[string]string{
 	"pkg/config/strict.go":                 "walks a yaml.Node tree for known-field checks; go-codec yaml exposes no Node",
 	"pkg/auth/abac/loader.go":              "reads a multi-document stream on one yaml.Decoder; go-codec Decode opens a new decoder per call",
 	"cmd/qrdb/abac_policy.go":              "reads a multi-document stream on one yaml.Decoder; go-codec Decode opens a new decoder per call",
+	"sdk/go/plugin/manifest/manifest.go":   "refuses a second YAML document on one yaml.Decoder; go-codec Decode opens a new decoder per call and Unmarshal drops the rest",
 	"pkg/secret/secret_value_codec.go":     "implements yaml.Marshaler/Unmarshaler hooks that take *yaml.Node",
 	"pkg/dao/secret_bytes_msgpack.go":      "implements msgpack CustomEncoder/CustomDecoder and uses the GetEncoder pool",
 	"pkg/dao/codec_cbor.go":                "builds fxamacker DecOptions/EncOptions for go-codec cbor.NewWithOptions",
