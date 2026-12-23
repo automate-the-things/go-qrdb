@@ -1,6 +1,6 @@
 # Sealed-window endpoint allowlist
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 While the storage barrier is sealed, the daemon serves the unseal call, the
@@ -27,15 +27,16 @@ with no store lookup, and grants nothing past the seal.
 
 ## Activation
 
-The sealed-window gate is installed whenever `seal.enabled: true` in the
-daemon's YAML config (`config.SealConfig.Enabled`). The probe is
+The sealed-window gate is installed whenever `seal.enabled: true`, the default,
+in the daemon's YAML config (`config.SealConfig.Enabled`). The probe is
 `*seal.StorageBarrier`, threaded through the orchestrator via
 `server.WithSealedWindowProbe(barrier)` and into every protocol server via
 its own `WithSealedWindowProbe` option: REST, gRPC, QUIC, MCP, Unix,
 PostgreSQL and MySQL.
 
 When `seal.enabled: false` the option is not threaded, the gate is not
-installed, and data is stored plaintext.
+installed, and data is stored plaintext. `auth.enabled: true` requires
+`seal.enabled: true`.
 
 ## Canonical allowlist (all transports)
 
@@ -317,8 +318,9 @@ samples the node barrier on every request and picks one of two paths:
   requires one; it authenticates the unseal caller and grants nothing past
   the seal.
 - **Node barrier unsealed**: the regular chain. On REST it runs, from the
-  outside in, `canonical path → CORS → scope → sealed-window → auth → SO dual
-  factor → router`; on gRPC and Unix the sealed-window interceptor runs after
+  outside in, `canonical path → CORS → client-address limit → scope →
+  sealed-window dispatch → awaiting-admin-credential gate → sealed-window gate →
+  forward version gate → auth → SO dual factor → replica forwarding → router`; on gRPC and Unix the sealed-window interceptor runs after
   the auth interceptor. The gate here closes only for the cluster-wide reasons
   above -- a cluster seal holding the node, no fresh lease on the seal
   records, or no read of them since start -- and **an allowlisted request is
