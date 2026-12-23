@@ -20,6 +20,14 @@ bin/qrdb sqlite exec app.db "INSERT INTO t (v) VALUES ('hello')"
 bin/qrdb sqlite query app.db "SELECT id, v FROM t"
 ```
 
+`bin/qrdb` uses the `unix` transport by default, at
+`/var/run/qrdbd/qrdbd.sock`. If the node is not listening there, name the
+transport and address, for example gRPC on its default port:
+
+```bash
+bin/qrdb --transport grpc --server localhost:63003 sqlite query app.db "SELECT id, v FROM t"
+```
+
 `exec` and `query` take `--concurrency lock|optimistic` (default `lock`) and
 `--stage-threshold`. Exit code 5 is `SQLITE_BUSY` and 13 is `SQLITE_FULL`. A
 database name must be a valid name; `:memory:` is refused. Restore a database
@@ -90,7 +98,9 @@ The extended code `SQLITE_BUSY_SNAPSHOT` is 517; `code & 0xff` is
 `qrdb sqlite` needs a binary-safe transaction and range wire, because page
 keys and values are raw bytes. It refuses the REST and MCP transports before
 it writes anything: their keys are JSON strings, so they carry only UTF-8
-keys. Use the `grpc`, `quic` or `unix` transport.
+keys. Use the `grpc`, `quic` or `unix` transport. The default is `unix`; for
+the others pass `--transport grpc|quic` and `--server host:port`
+(defaults `localhost:63003` for gRPC and `localhost:63004` for QUIC).
 
 ## Restore
 
