@@ -15,6 +15,7 @@
 package server
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -66,6 +67,11 @@ func (h *HomeScope) Incarnation(t *testing.T, tenantID, db, incarnation string) 
 		t.Fatal("homeOf = nil, want the tenant's home")
 	}
 	return homeLocks{home: home}, homeSequences{home: home}
+}
+
+// HasData reports what the isolation-change probe answers for tenantID.
+func (h *HomeScope) HasData(ctx context.Context, tenantID string) (bool, error) {
+	return newHomeDataProbe(h.reg).TenantHasData(ctx, tenantID)
 }
 
 // Reclaimer returns the DROP DATABASE reclaim service over the shared store.
