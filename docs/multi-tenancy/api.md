@@ -139,12 +139,71 @@ carry named permissions because they are administrative acts on the tenant.
 These endpoints apply only to tenants with a **dedicated** isolation type. A
 tenant on the shared system barrier has no barrier of its own.
 
+### Go client methods and messages
+
+Every transport implements the same Go methods on `transport.TenantClient`:
+
+| Method | Purpose |
+|--------|---------|
+| `TenantBarrierInit(ctx, *TenantBarrierInitRequest) (*TenantBarrierInitResponse, error)` | Initialize a per-tenant barrier. Share-free response: `{Threshold, TotalShares, ShareCount}` for shamir. |
+| `TenantBarrierSignedInitBegin(ctx, *TenantBarrierSignedInitBeginRequest) (*TenantBarrierSignedInitBeginResponse, error)` | Return the init statement and a single-use reference, for a first admin whose key signs away from the connection. |
+| `TenantBarrierSignedInitComplete(ctx, *TenantBarrierSignedInitCompleteRequest) (*TenantBarrierInitResponse, error)` | Redeem the statement with the detached signature and initialize the barrier. |
+| `TenantBarrierUnseal(ctx, *TenantBarrierUnsealRequest) error` | Unseal with the barrier credential (`Key`); refused for Shamir. |
+| `TenantBarrierSeal(ctx, *TenantBarrierSealRequest) error` | Seal a previously-initialized barrier (`none`/`passphrase`; Shamir seals through the holder quorum). |
+| `TenantBarrierStatus(ctx, *TenantBarrierStatusRequest) (*TenantBarrierStatusResponse, error)` | Report `Sealed`, `Initialized`, `Strategy`, `HardwareBacked`, the Shamir parameters, the cluster seal state, this node's key fingerprint and the replica nodes. |
+| `TenantBarrierOfficerRegister(ctx, *TenantOfficerRegisterRequest) (*OfficerRegisterResponse, error)` | Enrol a tenant share holder (CSR → CA-issued certificate). |
+| `TenantBarrierOfficerList(ctx, tenantID) ([]*OfficerStatus, error)` | List tenant holders and their claim state (never share bytes). |
+| `TenantBarrierShareClaimBegin(ctx, *TenantShareClaimBeginRequest) (*ShareClaimBeginResponse, error)` | Issue the holder's claim nonce. |
+| `TenantBarrierShareClaimComplete(ctx, *TenantShareClaimCompleteRequest) (*ShareClaimCompleteResponse, error)` | Verify the nonce signature; deliver the sealed envelope once. |
+| `TenantBarrierQuorumBegin(ctx, *TenantQuorumBeginRequest) (*QuorumChallenge, error)` | Issue a holder's factor challenge. |
+| `TenantBarrierQuorumSubmit(ctx, *TenantQuorumSubmitRequest) (*QuorumOutcome, error)` | Submit a holder's share to the open round. The share that completes an unseal quorum leaves the barrier usable and runs the tenant service's barrier-ready hook, as `TenantBarrierUnseal` does. |
+| `TenantBarrierRekeyStart(ctx, *TenantRekeyStartRequest) (*QuorumRound, error)` | Open a quorum-gated rekey round. |
+| `TenantBarrierOfficerRevoke(ctx, *TenantOfficerRevokeRequest) (*QuorumRound, error)` | Revoke a holder through a quorum-gated rekey. |
+
+`TenantBarrierInitRequest` carries an optional `strategy` field (empty = passphrase default):
+
+```go
+type TenantBarrierInitRequest struct {
+    TenantID   string // required
+    Passphrase []byte // required for "passphrase" strategy; base64 on the REST wire
+    Threshold  int    // Shamir threshold
+    Shares     int    // Shamir shares
+    Strategy   string // seal strategy ID; empty = "passphrase"
+    Officers   []OfficerRegisterRequest // inline Shamir roster
+    Policy     string                   // factor policy for Officers
+    Signer     crypto.Signer            // first admin's key; never serialized
+}
+```
+
+`Signer` is the first admin's key; see [Barrier init proof of possession](#barrier-init-proof-of-possession).
+The embedded transport is in process and does not use it.
+
+`TenantBarrierStatusResponse` shape:
+
+```go
+type TenantBarrierStatusResponse struct {
+    TenantID        string
+    Sealed          bool
+    Initialized     bool
+    Strategy        string // active StrategyID:
+                           //   qrdb-owned:    "passphrase" | "shamir" | "none"
+                           //   xkms-injected: "tpm2" | "pkcs11" | "aws-kms" | ...
+    HardwareBacked  bool
+    ShamirThreshold int                 // zero unless Shamir
+    ShamirTotal     int                 // zero unless Shamir
+    ClusterSeal     *ClusterSeal        // the barrier's cluster seal state
+    KeyFingerprint  string              // the answering node's own key; empty while sealed
+    Nodes           []TenantBarrierNode // replica nodes; empty on a standalone node
+    KeyProvider     *TenantBarrierKeyProvider // last key-provider release attempt; nil without a provider or before one was asked
+}
+```
+
 ## Scoping — how the tenant is determined
 
 **The tenant comes from the authenticated mTLS identity (certificate OU), never
 from a request field, header or metadata value.** The database is selected
 separately by `X-QRDB-Database` or its per-transport equivalent. Detail:
-[scoping.md](../scoping.md).
+[architecture.md](architecture.md#scoping).
 
 ## Schemas
 
@@ -520,6 +579,8 @@ leaks to a caller with no access to the tier.
 | Condition | REST | gRPC / Unix |
 |---|---|---|
 | Success | 200 (201 for create) | `OK` |
+| Database does not exist | 404 | `NOT_FOUND` — `service: database not found: <database> (tenant: <tenant>)` |
+| Vector namespace create as the `system` tenant under a `strict` floor | 403 | `PERMISSION_DENIED` — `*service.TenantRequiredError` |
 | Isolation change with data present | 409 | `FAILED_PRECONDITION` — `ErrTenantHasData` |
 | Mode or feature not entitled | 403 | `PERMISSION_DENIED` — `*EntitlementError` |
 | Seal strategy not in `allowed_barrier_modes` | 403 | `PERMISSION_DENIED` — hardware fail-closed by default |

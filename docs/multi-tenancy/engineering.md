@@ -1407,6 +1407,141 @@ own evidence, separate from the argument against widening: what this wait
 absorbs is host descheduling rather than election time, and the two do not
 shrink together.
 
+## Tenant barrier registry
+
+### BarrierRegistry
+
+`BarrierRegistry` manages multiple tenant barriers with independent lifecycles:
+
+```go
+registry, err := seal.NewBarrierRegistry(logger, systemBarrier)
+
+// Register a tenant with its own root key and DEK
+tb, err := registry.RegisterTenant(ctx, "tenant-a", tenantStorage,
+    seal.BarrierConfig{RootKeyPath: "tenant/tenant-a/root-key"},
+)
+
+// Initialize and unseal independently
+err = registry.InitializeTenant(ctx, "tenant-a", creds)
+err = registry.UnsealTenant(ctx, "tenant-a", creds)
+
+// Check status
+status, err := registry.TenantStatus("tenant-a")
+```
+
+### TenantBarrier
+
+Each `TenantBarrier` wraps its own `*StorageBarrier` over a `NamespacedBackend` that prefixes every key with `<tenantID>/`. Its root key lives at `tenant/<tenantID>/root-key` unless `BarrierConfig.RootKeyPath` names another path, so a compromised tenant key cannot decrypt another tenant's data.
+
+```go
+type TenantBarrier struct {
+    tenantID    string
+    barrier     *StorageBarrier    // independent barrier (not shared with system)
+    incarnation *tenantIncarnation // the registration of the tenant this barrier serves
+}
+```
+
+### Lifecycle
+
+| Operation | Description |
+|-----------|-------------|
+| `InitializeTenant` | Generate root key, derive tenant DEK, unseal |
+| `UnsealTenant` | Unseal a credential-strategy tenant barrier; a Shamir barrier unseals through its holder quorum |
+| `SealTenant` | Seal tenant barrier, zero DEK |
+| `TenantStatus` | Report tenant seal state |
+
+Tenant barriers wrap `StorageBarrier`, so they inherit **unseal-key indirection** and the **holder roster**: the tenant's holders' shares carry a random unseal key that AEAD-wraps the tenant root key (wrapped blob at `tenant/<id>/root-key.wrapped`, bound to its path and roster through the AEAD associated data), and a tenant rekey cryptographically revokes all prior tenant shares. A tenant seal reaches every replica once the cluster has activated `cluster-seal`; an unseal acts on the node that receives it — see [../barrier-seal/architecture.md](../barrier-seal/architecture.md#sealing-in-a-cluster).
+
+### Tenant barrier strategy resolution
+
+By default, a tenant barrier is sealed with the **passphrase (software)** strategy — the tenant
+admin supplies a passphrase at init time and the same passphrase is used at every unseal. An
+empty `Strategy` on `TenantBarrierInit` selects it.
+
+To select a different strategy (e.g., a hardware or cloud KMS strategy injected from go-xkms),
+set a non-empty `strategy` field in the init request on any transport; the service resolves
+it in `TenantBarrierInitWithStrategy`:
+
+```go
+// SDK call — select "none" strategy (plaintext, test/dev only). adminKey is
+// the first admin's crypto.Signer: over a network transport the SDK proves
+// possession of it on the connection (init/begin + init/complete).
+_, err := client.Tenants().TenantBarrierInit(ctx, &transport.TenantBarrierInitRequest{
+    TenantID: "acme",
+    Strategy: "none",
+    Signer:   adminKey,
+})
+
+// Select hardware TPM-backed strategy (requires go-xkms injection at composition time)
+_, err = client.Tenants().TenantBarrierInit(ctx, &transport.TenantBarrierInitRequest{
+    TenantID: "secure-tenant",
+    Strategy: "tpm2", // resolved from server's StrategyRegistry
+    Signer:   adminKey,
+})
+```
+
+The tenant service resolves every strategy through one seam,
+`seal.BarrierKeyProvider` (see
+[barrier-seal architecture](../barrier-seal/architecture.md#the-barrier-key-seam--barrierkeyprovider)).
+It asks for this node's key for `tenant/<id>`, passing the node's identity and
+the tenant's opaque `KeyRef` (`tenant.WithBarrierKeyRef`).
+
+1. A provider injected with `WithBarrierKeyProvider` (server option, or
+   `lifecycle.Infra.BarrierKeyProvider`) answers. go-xkms supplies hardware- and
+   KMS-backed providers; go-qrdb ships none.
+2. Otherwise the default provider, `seal.NewBarrierKeyProvider`, resolves the
+   name from the `StrategyRegistry` injected with `WithStrategyRegistry`
+   (`lifecycle.Infra.StrategyRegistry`), or from the default registry when none
+   is: `"passphrase"` (default) and `"none"`.
+3. A name the provider does not know returns `InvalidStrategyError` with the
+   list of available strategies. Any other provider failure returns
+   `BarrierError{Op: "strategy"}` carrying the cause.
+
+#### Passphrase requirement by strategy
+
+The provider declares what a client must supply (`CredentialKind`); the tenant
+service requires a passphrase exactly when it says `CredentialPassphrase`.
+
+| Strategy | Credential | Notes |
+|----------|------------|-------|
+| `passphrase` (default) | passphrase | Tenant admin's caller-supplied secret; no derived fallback. |
+| `none` | none | Plaintext barrier; use only where OS-level FDE provides equivalent protection. |
+| `shamir` | shares | Threshold/shares configured at init time via Shamir flow. |
+| injected (`tpm2`, a KMS key, …) | as the provider declares | Root key wrapped by the provider's key; go-qrdb never parses the `KeyRef`. |
+
+#### Who can release the key
+
+The provider also declares `Custody`: who can release the key without the
+tenant present. When the tenant's strategy wraps under a key the tenant itself
+controls, the provider declares `owner`, and an operator with file-system
+access cannot unseal the barrier without that key. When the tenant opts into
+auto-unseal — `system-barrier`, or a key held on the node — the provider
+declares `platform`. That is the tenant's choice to make. The default provider
+reports `platform` for every registered strategy it cannot see into; only a
+composer that knows the key is the tenant's declares `owner`.
+
+#### Wiring the provider into TenantService
+
+```go
+// lifecycle.Infra fields (pkg/server/lifecycle)
+infra := lifecycle.Infra{
+    SealBarrier:        barrier,
+    BarrierRegistry:    barrierRegistry,
+    BarrierKeyProvider: myProvider,         // xkms-supplied; wins over the registry
+    StrategyRegistry:   myStrategyRegistry, // used by the default provider otherwise
+    ...
+}
+node, err := lifecycle.BuildServices(ctx, infra)
+
+// Direct construction
+svc, err := tenant.NewTenantService(store, registry, logger,
+    tenant.WithBarrierKeyProvider(seal.NewBarrierKeyProvider(myStrategyRegistry)),
+    tenant.WithNodeID(nodeID),
+)
+```
+
+Each transport serves the tenant-barrier operations only when it is given a non-nil `tenant.TenantServicer`.
+
 ## Test strategy
 
 **Integration target:** `make integration-test-multi-tenancy` (no Docker; selection in `test/integration/features.mk`). The tenant CLI suites (lifecycle, deleted-id retirement, isolation, barrier) run the real `qrdb` binary against a self-spawned `qrdbd`. Per-transport accounting, including the transports a capability does not reach, is the `multi-tenancy` row of `test/integration/COVERAGE.md`.

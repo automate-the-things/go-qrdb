@@ -46,12 +46,33 @@ costs.
 | Piece | Package | Owner |
 |---|---|---|
 | Index types, metadata, tag parsing, compound definitions | `pkg/index` | go-qrdb |
-| Cost-based planner, plan cache | `pkg/planner` | go-qrdb |
+| Cost-based planner | `pkg/planner` | go-qrdb |
 | DAO fluent query API (`Find`, `Where`, `QueryBuilder`, `Condition`) | `pkg/dao` | go-qrdb |
 | Index storage (`StoragePebbleIndex`, any `storage.Storage` backend) | `pkg/index`, `pkg/storage` | go-qrdb |
 | Index over a raw `*pebble.DB` (the Raft state machine's) | `pkg/index/pebbleindex` | go-qrdb |
 | SDK surface | `sdk/go` (`Client.Index()`, `Client.KVStore()`) | go-qrdb |
 | Full-text search | `pkg/fts` — see [../full-text-search/](../full-text-search/) | go-qrdb |
+
+## Storage
+
+An index has no backend of its own: it lives in the store of the database it
+indexes, so it persists exactly as that store does.
+
+| Where | Index implementation | Backing |
+|---|---|---|
+| `KVEngine`, `MVCCEngine` | `index.StoragePebbleIndex`; `KVEngine` builds a compound index as `index.CompoundIndex` | the engine's `storage.Storage`: memory, file, pebble or objstore |
+| Pebble state machine (`pkg/store`) | `pebbleindex.NewWithConfig` | the state machine's `*pebble.DB` |
+| In-process `kvstore.MemoryKVStore` | `index.ExtendedMemoryIndex` | process memory, lost on exit |
+
+`storage.backend` selects the database's store, never a separate index store.
+`StoragePebbleIndex` keeps one entry per (value, entity key), ordered by value,
+which is what serves range scans:
+
+```
+idx:{indexName}:{fieldValue}:{entityKey}{uint32BE(len(entityKey))} → (empty)
+```
+
+`index.MemoryIndex` (`pkg/index/memory_index.go`) is a map under a `sync.RWMutex`; the engines do not use it.
 
 ## Index naming
 
@@ -292,7 +313,7 @@ predicate stays in the plan's post-filters and trims the over-read.
 |---|---|---|
 | Non-unique | `index:"true"` | many entities per value |
 | Unique | `index:"unique"` | uniqueness enforced on write |
-| Sparse | sparse flag | entities missing the field are simply not indexed |
+| Sparse | sparse flag | recorded on the definition; every index already leaves out an entity missing the field, and only `kvstore.MemoryKVStore` also leaves out an empty value |
 | Numeric | numeric flag | exact order-preserving numeric terms — see [Numeric order](#numeric-order) |
 | Case-insensitive | `index:"case_insensitive"` | string normalisation before indexing |
 | Compound | `CompoundIndexRegisterer` | multiple fields, order significant |
@@ -388,9 +409,47 @@ create by a different owner is refused before the value type is compared.
 | CompoundIndexScan, unique | 20 | 20 |
 | Single-field IndexLookup, non-unique | 10 | n/a |
 | Single-field IndexLookup, unique | 1 | n/a |
+| Single-field IndexLookup for `IN`, unique or not | 10 | n/a |
+| Single-field IndexScan (`>`, `>=`, `<`, `<=`, `BETWEEN`, `PREFIX`) | 50 | n/a |
+| Index intersection | highest sub-plan cost, plus 15 | n/a |
+| Full scan | 1000 | n/a |
+
+Each predicate left to a post-filter adds a penalty of 20. A plan's effective
+cost is its base cost plus the penalties; the lowest effective cost wins, and
+on a tie the later candidate wins (single-field, then compound, then
+intersection). The planner keeps no plan cache: every query builds the index
+catalog from the entity type and plans again.
 
 A compound index covering two or more predicates is normally cheaper than any
 single-field index, because it avoids post-filtering.
+
+## Entity-to-SQL bridge
+
+```
+pkg/entity/              ← Standalone registry (stdlib only)
+   ^          ^
+   |          |
+pkg/dao/      pkg/sql/provider/
+(registers)   (reads registry, creates EntityTable)
+```
+
+- `pkg/entity/` imports only the standard library (`reflect`, `sort`, `sync`, `time`).
+- `pkg/dao/` registers the entity type at the end of `dao.New()`, through `entity.Global().Register`. The registration error is discarded: registering the same name with the same struct type is a no-op, and registering it with a different struct type leaves the first registration in place.
+- `pkg/sql/provider/` reads the registry in `Database.GetTableInsensitive` and `Database.GetTableNames` and creates an `EntityTable` on each lookup.
+
+The registry is `entity.Global()`, a variable of the process. An entity becomes a SQL table only for the SQL provider running in the process that called `dao.New()`, such as an embedded node; a DAO built in a client process registers nothing on a remote server. The `qrdbd` daemon registers one entity type itself, `bridge_users` (`cmd/qrdbd/test_entities.go`), for its end-to-end tests.
+
+### Layers
+
+| Layer | Interface | Path |
+|-------|-----------|------|
+| 0 | KV service `Put`/`Get` | Raft-backed KV. No entity layer. |
+| 1 | `dao.Save`/`dao.Get` | Codec + KVStore. |
+| 2 | `dao.Find().Where()` | Query planner + indexes. |
+| 3 | SQL `EntityTable` | Same data through the KV service. Same indexes. |
+| 4 | SQL `kv` / collections | Raw KV and schemaless collections. |
+
+The contract is in [engineering.md](engineering.md#entity-to-sql-bridge).
 
 ## Trust boundaries
 
@@ -460,9 +519,3 @@ plaintext barrier it is stored in plaintext like everything else. See
   [../full-text-search/](../full-text-search/).
 - **No eventual consistency.** Indexes update atomically with the entity, and
   that is a deliberate write-amplification cost.
-
-## Companion documents
-
-- [../08-secondary-indexes.md](../08-secondary-indexes.md) — index types, creation and management in detail.
-- [../16-query-planner.md](../16-query-planner.md) — the query planner and its fluent API.
-- [../17-entity-sql-bridge.md](../17-entity-sql-bridge.md) — the entity-to-SQL bridge.

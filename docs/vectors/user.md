@@ -196,6 +196,23 @@ qrdb vector rebuild-progress --namespace docs --job-id "$JOB"
 qrdb vector index-stats --namespace docs --output json
 ```
 
+**Search from an SDK.** In Go, `client.Vector()` gives the vector operations; it
+panics if the client's transport does not offer them. In TypeScript,
+`client.vector` is `VectorClient | null`:
+
+```typescript
+const client = new RestClient("https://db.example.com:63002");
+await client.connection.connect("https://db.example.com:63002");
+
+if (client.vector !== null) {
+    const results = await client.vector.searchSimilar({
+        namespace: "docs",
+        vector: [0.1, 0.2, 0.3],
+        k: 10,
+    });
+}
+```
+
 ## Where your vectors live
 
 Today, every database's vectors on a server go into one store on that server,

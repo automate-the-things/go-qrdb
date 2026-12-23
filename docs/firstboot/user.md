@@ -26,7 +26,7 @@ qrdbd start --mode standalone --data-dir ./data
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--mode` | | `standalone` or `raft` |
+| `--mode` | `raft` | `standalone` or `raft` |
 | `--data-dir` | `./data` | Where the CA, certificates, storage and Raft WAL live |
 | `--listen` | `0.0.0.0:63001` | Raft bind address (peer traffic) |
 | `--admin-port` | `63002` | Admin and REST HTTP listener |
@@ -119,6 +119,54 @@ and names through the environment instead —
 
 `--policy` selects the enrollment policy. Left empty it means `designated`.
 Every flag is listed in [cli.md](cli.md).
+
+## Walkthrough: one node from your own certificates
+
+The commands below start one node on the certificates you supply and bring up its barrier. They run from an empty directory and need `openssl`.
+
+```bash
+# 1. A CA and one node certificate (ECDSA P-256).
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ca-key.pem
+openssl req -x509 -new -key ca-key.pem -subj "/CN=qrdb-example-ca" -days 30 -sha256 \
+  -out ca.pem \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out node1-key.pem
+openssl req -new -key node1-key.pem -subj "/CN=node-1" -out node1.csr
+printf '%s\n' \
+  'subjectAltName=IP:127.0.0.1,URI:spiffe://qrdb.cluster/node/127.0.0.1:63001' \
+  'keyUsage=critical,digitalSignature' \
+  'extendedKeyUsage=serverAuth,clientAuth' > node1.ext
+openssl x509 -req -in node1.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
+  -days 30 -sha256 -extfile node1.ext -out node1.pem
+
+# 2. Start the daemon (Raft mode, a one-replica group).
+qrdbd start --data-dir ./data/node1 \
+  --tls-ca-file ca.pem --tls-cert-file node1.pem --tls-key-file node1-key.pem
+```
+
+Use `--mode standalone` for a node without a consensus layer; see [../run-modes.md](../run-modes.md).
+
+In a second terminal, check that the node answers and has not been initialized:
+
+```bash
+curl --cacert ca.pem https://127.0.0.1:63002/v1/config/initialized
+```
+
+Then run first boot. It needs an SO PIN and a User PIN, each from a file here; `qrdb` refuses a PIN file that group or other can access. `--barrier-strategy none` stores data unencrypted and takes no passphrase; `--admin-generate` has `qrdb init` generate the bootstrap admin credential. Use `--barrier-strategy passphrase --passphrase '<passphrase>'` (the default strategy) for encryption at rest, and `--admin-csr` or `--admin-cert` to bring your own admin credential.
+
+```bash
+printf '%s' 'change-me-so-pin'   > so.pin
+printf '%s' 'change-me-user-pin' > user.pin
+chmod 600 so.pin user.pin
+
+qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
+  init --so-pin-file so.pin --user-pin-file user.pin \
+  --barrier-strategy none --admin-generate
+```
+
+Exactly one of `--admin-csr`, `--admin-cert` or `--admin-generate` is required. All `qrdb init` flags are in [cli.md](cli.md). For three nodes, see [../clustering/user.md](../clustering/user.md#start-a-three-node-cluster-with-static-peers).
 
 ## Check it worked
 

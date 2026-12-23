@@ -194,7 +194,7 @@ Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
   admin surface (the entitlement and the cap on every transport, the CLI and
   config defaults) are built. The tier 1 engine binding
   (`pkg/sqlitevfs/moderncvfs` on `modernc.org/sqlite`, see
-  [usage.md](usage.md)) is built, and so is the restore hook: every
+  [user.md](user.md)) is built, and so is the restore hook: every
   scope's MVCC service in `pkg/server` is wrapped so a restore to a
   revision that changed a key under `sqlite/<db>/` restores that database
   through its page store (`Store.RestoreToRevision`) in one commit that
@@ -203,7 +203,7 @@ Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
   puts a database's meta record while none is live, and count each create
   and drop in the tenant's `sqlite_databases` usage. The Store stays in the
   application; a Store over an SDK client is package `sdk/go/sqlitevfs`
-  (see [usage.md](usage.md#from-an-sdk-client)).
+  (see [user.md](user.md#from-an-sdk-client)).
 - If any tier requires CGo (`mattn`, the loadable extension), that binding
   lives in its **own Go module**: CGo must not enter the root module's
   dependency graph. The pure-Go tier via `modernc.org/sqlite` avoids CGo
@@ -231,13 +231,37 @@ below is settled; the text says how.
    comes free via the barrier. A restore to a revision bumps the
    generation of each database it touched, in the same commit that restores
    the database's pages, built as the restore hook in `pkg/server` (see
-   [usage.md](usage.md#restore)).
+   [user.md](user.md#restore)).
 5. **Quota/entitlement accounting** — pages are opaque to the entity/SQL
    planes; per-tenant quotas need to count the namespace. Creation is gated
    by `sqlitevfs.Admit` (entitlement and count cap), which the server calls
    on its write path. An operator sets both on any transport with
    `qrdb tenant set-entitlement --allow-sqlite-vfs` and
    `qrdb tenant update-quotas --max-sqlite-databases`.
+
+### Alternatives rejected
+
+- **Replicating WAL frames, or accepting `journal_mode=WAL` and running
+  batch-atomic underneath.** Rejected: the first adds a cluster-wide
+  shared-memory and checkpoint protocol that duplicates MVCC, whose snapshots
+  already keep readers from blocking the writer; the second reports a mode that
+  is not in force.
+- **Refusing oversized transactions, disabling `VACUUM`, or raising the Raft
+  entry size limit.** Rejected: the first two remove SQLite behaviour that
+  applications use; the third makes every large commit a long replication stall
+  and needs a go-quicraft change.
+- **Optimistic concurrency as the default, or serialized only.** Rejected:
+  applications handle `SQLITE_BUSY` when they take the write lock, and many do
+  not retry it at commit. Serialized only would give up write scaling for
+  transactions that touch different pages.
+- **SQLite-file export and import as the backup mechanism, or excluding the
+  pages from point-in-time restore.** Rejected: the first is a second backup
+  path that restore does not cover and the barrier stops protecting once the
+  file leaves the cluster; the second loses the main gain over a local file.
+  Export and import are not built.
+- **A separate SQLite storage quota, or SQLite's `max_page_count` as the
+  quota.** Rejected: a second quota lets a tenant exceed its intended total,
+  and `max_page_count` limits one database, not the tenant.
 
 ## Non-goals
 

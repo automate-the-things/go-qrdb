@@ -1454,6 +1454,35 @@ key.
 | Rolling migration: the owner on its turn never acks (no credential, recycle failing, left sealed) | its step stays `recycling` and every later owner stays `pending`; the cluster keeps quorum on the owners not yet recycled | **yes** |
 | Rolling migration: the coordinating leader changes mid-migration | the new leader's coordinator resumes from the replicated `Steps`; no owner is recycled twice | **yes** |
 
+## SO PIN lockout
+
+For rekey start and holder revocation, the barrier **service**
+verifies the request's `so_pin` field. Every SO PIN comparison on the node -- these, the
+transports' checks for seal, recovery-key generation and initialization, and
+`CeremonySignCSR` -- runs through the PIN backend's SO PIN lockout
+(`pin.NewLockoutBackend`), installed once where the node's backend is chosen,
+so a guess costs the same on every operation and every transport. The
+lockout counts each caller separately -- each authenticated identity, each
+verified client certificate, and, for a caller with neither, its remote address
+(an IPv6 one by its /64) (`auth.CallerPrincipal`) -- so neither anonymous guesses nor a tenant user's
+or share holder's certificate can lock the officer's rekey or revocation out.
+Two separate aggregate caps, each 64 failures per 15 minutes, bound guessing by
+many callers together: one over authenticated principals, one over remote
+addresses. Reaching the authenticated cap delays authenticated checks for the
+rest of the window, but never those of a known-good principal: one that has
+presented the correct SO PIN before, remembered persistently (as an unkeyed
+digest, so the record does not store principal ids, read and written under
+no lock with a bounded deadline). The residual is
+a delay only for an officer that has not yet done so from that principal. The tenant SO PIN this
+gate verifies (`auth.SOAuthenticator`) is held to the same lockout, per
+tenant (`auth.SOPINLockout`); a locked tenant PIN answers `429` with the
+delay rather than "invalid PIN". Rekey and revocation refuse while no SO PIN has been
+provisioned (`pin.ErrPINNotSet`, `412` / `FAILED_PRECONDITION`). A
+locked-out check answers `429` / `RESOURCE_EXHAUSTED`, with the wait as a
+gRPC / Unix `google.rpc.RetryInfo` detail, a `google.rpc.RetryInfo` detail in
+the QUIC error frame's payload, MCP `retry_after_seconds`, and `Retry-After` on
+REST -- the tenant SO PIN's lockout from the SO gate included.
+
 ## Permission model
 
 | Permission | Gates | Scope |

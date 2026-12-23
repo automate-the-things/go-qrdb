@@ -105,7 +105,7 @@ The authenticator is wired into protocol middleware:
 - **REST**: `pkg/auth/middleware/rest.go` extracts TLS peer cert, calls `Authenticate()`
 - **gRPC and gRPC over the Unix socket**: `pkg/auth/middleware/grpc.go` extracts from gRPC TLS credentials; the Unix socket server applies the same middleware as TCP gRPC, never a local-trust bypass
 - **QUIC**: `pkg/auth/middleware/quic.go`
-- **MCP**: `pkg/auth/middleware/mcp.go`; bearer-token validation is an embedder authenticator ([custom-authorizers.md](custom-authorizers.md))
+- **MCP**: `pkg/auth/middleware/mcp.go`; bearer-token validation is an embedder authenticator ([embedder authenticators and authorizers](../identity-rbac/api.md#embedder-authenticators-and-authorizers))
 - **MySQL / PostgreSQL**: `pkg/auth/middleware/sql.go`
 
 ## RBAC Authorizer
@@ -194,11 +194,11 @@ go-xkms registers its own `Authenticator` implementations through the embedder h
 
 The registration seams an embedding application uses to supply custom
 authenticators and authorizers — including the MCP OAuth 2.1 discovery
-surface (401 + `WWW-Authenticate`, RFC 9728 Protected Resource Metadata)
-that go-quicbaas drives — are documented in
-[custom-authorizers.md](custom-authorizers.md). qrdb defines the interfaces
-and transport plumbing only; token validation is always the embedder's
-implementation.
+surface (401 + `WWW-Authenticate`, RFC 9728 Protected Resource Metadata) —
+are documented in
+[embedder authenticators and authorizers](../identity-rbac/api.md#embedder-authenticators-and-authorizers).
+qrdb defines the interfaces and transport plumbing only; token validation is
+always the embedder's implementation.
 
 ## Embedder Service Principal
 

@@ -257,4 +257,4 @@ issuance and binding; see
 
 ## Companion documents
 
-- [../ceremony-sdk.md](../ceremony-sdk.md) — the ceremony from the SDK side.
+- [api.md](api.md#go-sdk) — the ceremony from the SDK side.

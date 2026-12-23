@@ -275,12 +275,10 @@ both SDKs and the CLI: start (`volume_pools:move`), inspect
 [api.md](api.md) and [cli.md](cli.md). Each refusal takes its status from
 the shared errclass row of its error.
 
-The design is
-[../decisions/volume-pool-tenant-moves.md](../decisions/volume-pool-tenant-moves.md):
-a rolling, per-node copy behind a move journal, cut over by one assignment
-write. A move off a Lockable pool onto one that is not runs only with the
-explicit, audited `allow_unencrypted_destination` flag. Only the parts built
-and described here are part of this contract.
+A move is a rolling, per-node copy behind a move journal, cut over by one
+assignment write, so the tenant stays served except on the node being copied
+(for a single-replica tenant, all of it). A move off a Lockable pool onto one that is not runs only with the
+explicit, audited `allow_unencrypted_destination` flag.
 
 The node step runs on a node's own pools through
 `seal.BarrierRegistry.RunMoveCopyStep`: it resolves the tenant's source
@@ -358,7 +356,10 @@ name the destination pool; with no recorder wired a copied move waits. Each
 copied node then retires its source copy, retried without bound,
 and the last retire releases the source reservation and deletes the journal in
 one transaction. `Catalog.CancelMove` sends a move not yet cut over
-to `aborting` and refuses one past it. Abort steps remove the destination
+to `aborting` and refuses one past it. An abort step on a copied node first
+copies the destination tree back over the source and verifies it, for single-
+and multi-replica tenants alike, so writes acknowledged on the destination are
+kept ([engineering.md](engineering.md)). Abort steps remove the destination
 copy on copied nodes first, then on pending nodes, retried without bound;
 the last releases the destination reservation and deletes the journal,
 leaving the assignment untouched. In a running node the system shard's
@@ -441,6 +442,38 @@ tick.
   would let a sealed node's volume unlock without qrdb ever unsealing. The routine key comes from qrdb's own barrier
   derivation; go-xkms's hardware key slots are for break-glass recovery
   only, not routine unlock.
+
+For moving a tenant:
+
+- **Refusing the whole tenant for the length of a move.** Rejected: it trades
+  availability for a simpler and faster copy.
+- **Adding a replica on the destination pool and removing the source one.**
+  Rejected: it needs go-quicraft to host two replicas of one shard on one node.
+- **Snapshot export and import, or re-replicating from peers, in place of a
+  file copy.** Rejected: the first needs a go-quicraft API; the second leaves
+  the node with no local copy for a while, so another failure in the group can
+  lose a quorum's data. A file copy keeps the source intact until cut over.
+- **Starting when a quorum of replica nodes has the destination ready.**
+  Rejected: a node that never maps the pool leaves the move stuck.
+- **Verifying by reopening alone, or by a state-machine hash.** Rejected: the
+  first passes a truncated file the store does not read at open; the second
+  needs a go-quicraft API.
+- **A per-node location in the assignment.** Rejected: it is a second kind of
+  location record. The journal sits beside the one assignment.
+- **Nodes scheduling their own steps with leases.** Rejected: one reconciler
+  holds the one-node-at-a-time rule, and a stale lease would stall a move.
+- **Keeping the source for a retention window.** Rejected: it reserves the
+  tenant on two pools and leaves a second copy of its data behind.
+- **No cancel.** Rejected: the abort path exists for failures anyway, and an
+  operator who chose the wrong pool would have to wait and move back.
+- **Making a node's resume on the destination the point after which a move only
+  rolls forward.** Rejected: cancel would end at the first resume, and a later
+  node with an unready pool would leave the tenant split with no way back.
+- **Allowing a move to an unencrypted pool on entitlement alone, or refusing it
+  outright.** Rejected: entitlement does not say the operator meant to drop
+  encryption at rest, and refusing forces the tenant to be recreated.
+- **Letting tenant delete cancel a running move.** Rejected: a delete would
+  imply an abort the operator did not ask for.
 
 ## What this feature deliberately does not do
 

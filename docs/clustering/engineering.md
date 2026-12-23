@@ -1025,8 +1025,8 @@ type ImbalanceReport struct {
 - **A settling wait outlasts a forming cluster.** The budget of
   `server.WhileSystemShardSettling` (`server.SystemShardSettleBudget`, 15s)
   counts only while the system shard has a leader that has committed in its
-  term (decision record
-  [startup-wait-cascade](../decisions/startup-wait-cascade.md), option A).
+  term (the alternatives are under
+  [architecture.md](architecture.md#alternatives-rejected)).
   Before the first attempt and after every attempt that fails with a settling
   answer or is cut off unanswered, the wait asks the shard's `LeaderSource`:
   a leader must be known, and, on a `quicraft.Host`, a linearizable read

@@ -585,7 +585,7 @@ which stays with the Security Officer, as `roles:delete` does.
 ## ABAC policies
 
 `qrdb abac policy` manages the stored ABAC policy documents of the caller's
-own tenant (the document format is [the ABAC reference](../auth/abac.md)).
+own tenant (the document format is [the policy schema](user.md#policy-schema)).
 Every verb acts on that tenant and works on every transport the root
 `--transport` flag selects. A stored policy does **not** feed the ABAC
 evaluator yet: these verbs store and return documents, and an authorization

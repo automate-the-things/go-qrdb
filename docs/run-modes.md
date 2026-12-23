@@ -28,8 +28,9 @@ qrdbd start --mode standalone --data-dir ./data/solo \
   --tls-ca-file ca.pem --tls-cert-file solo.pem --tls-key-file solo-key.pem
 ```
 
-Certificate generation, `qrdb init` and the three-node cluster commands are in
-[bootstrap.md](bootstrap.md). A data directory keeps the mode of its first
+Certificate generation and `qrdb init` are in
+[firstboot/user.md](firstboot/user.md#walkthrough-one-node-from-your-own-certificates), and the three-node cluster commands in
+[clustering/user.md](clustering/user.md#start-a-three-node-cluster-with-static-peers). A data directory keeps the mode of its first
 start (see [Changing the mode of an existing data
 directory](#changing-the-mode-of-an-existing-data-directory)).
 

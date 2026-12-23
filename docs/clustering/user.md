@@ -37,8 +37,28 @@ default ports.
 1. Create a CA and one certificate per node. Each certificate must be ECDSA
    P-256, carry both `serverAuth` and `clientAuth` extended key usages, and
    have a URI SAN `spiffe://qrdb.cluster/node/<raft-address>` (the trust domain
-   is `--cluster-trust-domain`, default `qrdb.cluster`). The openssl steps are
-   in [../bootstrap.md](../bootstrap.md).
+   is `--cluster-trust-domain`, default `qrdb.cluster`). Create the CA (`ca-key.pem`,
+   `ca.pem`) as in the
+   [one-node walkthrough](../firstboot/user.md#walkthrough-one-node-from-your-own-certificates),
+   then one certificate per node:
+
+   ```bash
+   # One certificate per node. The SAN address must equal the node's --raft-address.
+   issue() { # <n> <raft-address>
+     openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "node$1-key.pem"
+     openssl req -new -key "node$1-key.pem" -subj "/CN=node-$1" -out "node$1.csr"
+     printf '%s\n' \
+       "subjectAltName=IP:127.0.0.1,URI:spiffe://qrdb.cluster/node/$2" \
+       'keyUsage=critical,digitalSignature' \
+       'extendedKeyUsage=serverAuth,clientAuth' > "node$1.ext"
+     openssl x509 -req -in "node$1.csr" -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
+       -days 30 -sha256 -extfile "node$1.ext" -out "node$1.pem"
+   }
+   issue 1 127.0.0.1:63001
+   issue 2 127.0.0.1:63011
+   issue 3 127.0.0.1:63021
+   ```
+
 2. Print each node's identity:
 
    ```bash
@@ -78,9 +98,13 @@ default ports.
      admin peers --shard-id 0
    ```
 
-See [../bootstrap.md](../bootstrap.md) and
-[../deployment-multi-node-raft.md](../deployment-multi-node-raft.md) for the
-full walkthrough, including a single-node first run.
+The result is replicated; every node leaves "awaiting admin credential" when
+the admin binding commits. A cluster on certificates you supply has no cluster
+CA to hand out, so it never binds ports 63006 or 63007; to join a node without
+issuing its certificate by hand, see
+[Adding a node](#adding-a-node-member-side-csr-join). The full walkthrough is
+[../deployment-multi-node-raft.md](../deployment-multi-node-raft.md); a
+single-node first run is in [../firstboot/user.md](../firstboot/user.md).
 
 ### Discovery methods
 

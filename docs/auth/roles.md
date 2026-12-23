@@ -251,7 +251,7 @@ Non-SO roles authenticate with an **mTLS client certificate**. On the Unix
 socket, a node configured with `unix.peer_credentials` also accepts the
 peer's operating-system uid or gid, mapped to an account. qrdb validates no
 bearer token, JWT or API key: an embedding application adds those as its own
-authenticators ([custom-authorizers.md](custom-authorizers.md)).
+authenticators ([embedder authenticators and authorizers](../identity-rbac/api.md#embedder-authenticators-and-authorizers)).
 
 ## Separation of Duties
 
@@ -461,7 +461,7 @@ On daemon initialization (`qrdbd start`), the five system roles are created dete
 - Roles are persisted in the KV store at `__sys:roles/id/<id>` (Raft-replicated in raft mode)
 - A role that already exists (restart scenario) is tolerated, not duplicated
 
-See [bootstrap.md](../bootstrap.md) for the full bootstrap sequence.
+See [firstboot/architecture.md](../firstboot/architecture.md#startup-sequence) for the full bootstrap sequence.
 
 ### Role Assignment and Revocation
 
@@ -502,8 +502,8 @@ See [identity-rbac/api.md](../identity-rbac/api.md#capability-matrix--iam-groups
 ## See Also
 
 - [xkms docs/init/roles.md](https://github.com/jeremyhahn/go-xkms/blob/main/docs/init/roles.md) — Extended xkms role model with hardware attestation
-- [compliance.md](../seal/compliance.md) — Per-framework requirement cross-reference
+- [compliance mapping](../barrier-seal/architecture.md#compliance-mapping) — Per-framework requirement cross-reference
 - [../shamir-custody/](../shamir-custody/) — share holders (Security Officers and custodians), the quorum, and the recovery tier
-- [bootstrap.md](../bootstrap.md) — Deterministic role initialization
+- [firstboot/architecture.md](../firstboot/architecture.md) — Deterministic role initialization
 - [FIPS 140-3 ISO/IEC 19790](https://csrc.nist.gov/publications/detail/fips/140/3) — AS10.03, AS10.05, AS10.06, AS10.09, AS10.10
 - [PCI-DSS v4](https://www.pcisecuritystandards.org/documents/PCI-DSS-v4-0.pdf) — Requirement 7.1, 3.2.x, 3.6.x, 10.2.x

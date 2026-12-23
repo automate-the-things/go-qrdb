@@ -78,7 +78,7 @@ the code, the document is wrong and gets fixed — never the reverse.
 | [databases](databases/) | multi-database lifecycle, per-database protocol, raft and barrier config |
 | [storage-engines](storage-engines/) | the `Engine` interface, file/memory/pebble/namespace, objstore; the object-storage LSM design *(partly built, see [the decision record](decisions/object-storage-lsm.md))* |
 | [volume-pools](volume-pools/) | named volume pools: per-node mounts, tenant placement, entitlements and capacity, management, the `VolumeProvider` seam |
-| [sqlite-vfs](sqlite-vfs/) | *(partly built)* qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (Go library on `modernc.org/sqlite`) and the restore hook are built, see [usage.md](sqlite-vfs/usage.md); the server constructing a Store for a remote caller is not; design in `architecture.md` |
+| [sqlite-vfs](sqlite-vfs/) | *(partly built)* qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (Go library on `modernc.org/sqlite`) and the restore hook are built, see [user.md](sqlite-vfs/user.md); the server constructing a Store for a remote caller is not; design in `architecture.md` |
 | [backup-restore](backup-restore/) | shard snapshots, verification, selective restore |
 | [clustering](clustering/) | peer discovery, cluster formation, membership, node admin, rebalance |
 | [serving-set-placement](serving-set-placement/) | *(in progress)* a tenant's signed placement policy: which nodes may hold its Raft groups |
@@ -130,7 +130,7 @@ These folders hold fewer than the five files:
 |---|---|
 | [async-replica](async-replica/), [etcd-kubernetes-conformance](etcd-kubernetes-conformance/), [etcd-range-delete](etcd-range-delete/), [etcd-status](etcd-status/), [etcd-watch](etcd-watch/), [firstboot-seed](firstboot-seed/), [serving-set-placement](serving-set-placement/) | `README.md` |
 | [rolling-upgrades](rolling-upgrades/) | `engineering.md` |
-| [sqlite-vfs](sqlite-vfs/) | `architecture.md`, [usage.md](sqlite-vfs/usage.md) |
+| [sqlite-vfs](sqlite-vfs/) | `architecture.md`, [user.md](sqlite-vfs/user.md) |
 
 Some documents are **companions**, not duplicates: they carry
 deeper reference material the five-file layout points at rather than restates.
@@ -142,20 +142,13 @@ They are listed below and are linked from the feature folder that owns them.
 |---|---|
 | [GLOSSARY.md](GLOSSARY.md) | everything |
 | [01-architecture.md](01-architecture.md) | [key-value](key-value/), [storage-engines](storage-engines/) |
-| [05-consistency.md](05-consistency.md) | [key-value](key-value/) |
-| [08-secondary-indexes.md](08-secondary-indexes.md), [16-query-planner.md](16-query-planner.md), [17-entity-sql-bridge.md](17-entity-sql-bridge.md) | [secondary-indexes](secondary-indexes/) |
 | [12-configuration.md](12-configuration.md) | [configuration](configuration/) — the full field-by-field reference |
-| [15-vectors.md](15-vectors.md) | [vectors](vectors/) |
-| [18-distributed-locking.md](18-distributed-locking.md) | [distributed-locks](distributed-locks/) |
 | [run-modes.md](run-modes.md) | [run-modes](run-modes/) — the ratified requirements statement |
-| [bootstrap.md](bootstrap.md) | [firstboot](firstboot/) |
-| [ceremony-sdk.md](ceremony-sdk.md) | [ceremony](ceremony/) |
-| [scoping.md](scoping.md) | [multi-tenancy](multi-tenancy/) |
 | [deployment-multi-node-raft.md](deployment-multi-node-raft.md) | [multi-tenancy](multi-tenancy/), [clustering](clustering/) |
 | [embedding.md](embedding.md) | [api-server](api-server/), [run-modes](run-modes/) — embedding qrdb in a Go program |
 | [databases/README.md](databases/README.md) | [databases](databases/) |
-| [auth/](auth/) — README, roles, abac, layering, custom-authorizers | [identity-rbac](identity-rbac/) |
-| [seal/](seal/) — README, sealed-window, fips140-mode, compliance, multi-tenant, enabling-encryption, so-dual-factor, auth-factors | [barrier-seal](barrier-seal/), [shamir-custody](shamir-custody/) |
+| [auth/](auth/) — README, roles | [identity-rbac](identity-rbac/) |
+| [seal/](seal/) — README, sealed-window, fips140-mode, enabling-encryption | [barrier-seal](barrier-seal/), [shamir-custody](shamir-custody/) |
 | [sql/gorm.md](sql/gorm.md), [sql/upstream-gaps.md](sql/upstream-gaps.md) | [sql](sql/) |
 | [credentials/secret-resolution.md](credentials/secret-resolution.md) | [credentials](credentials/) |
 | [identity-rbac/registration.md](identity-rbac/registration.md) | [identity-rbac](identity-rbac/) — who may register an account |

@@ -277,8 +277,8 @@ The built-in `so` role holds every `groups:*` verb, `admin` all but
 | Update policy | `PUT /v1/abac/policies/{name}` | `UpdateABACPolicy` | `abacpolicy.Update` | `qrdb_abac_policy_update` | `UpdateABACPolicy` | `abac_policies:update` |
 | Delete policy | `DELETE /v1/abac/policies/{name}` | `DeleteABACPolicy` | `abacpolicy.Delete` | `qrdb_abac_policy_delete` | `DeleteABACPolicy` | `abac_policies:delete` |
 
-A stored policy is the ABAC policy document of [the ABAC
-reference](../auth/abac.md) (`apiVersion`, `kind`, `metadata`, `spec`), kept
+A stored policy is the ABAC policy document of [the policy
+schema](user.md#policy-schema) (`apiVersion`, `kind`, `metadata`, `spec`), kept
 as a record of the **caller's own tenant**. Every capability acts on that
 tenant: a `tenant_id`, or a document's `metadata.tenant`, is optional and,
 when set, must name it; any other tenant is refused with 403 /
@@ -312,8 +312,12 @@ Request and response bodies:
 Every read returns the document exactly as it was written. `spec.enabled` is
 presence-tracked (an `optional bool` in the gRPC message): an unset field
 stays unset and `false` stays `false`. `metadata.created` and
-`metadata.updated` are RFC 3339 timestamps the server sets; a value sent on a
-write is ignored, and an update keeps the creation time.
+`metadata.updated` are RFC 3339 timestamps the server sets; an update keeps
+the creation time. An update whose document carries `metadata.updated`
+replaces only that stored version: if the policy was written since (every
+write moves `updated` forward), the update fails as a conflict and the stored
+document is unchanged. A document without `updated` replaces whatever is
+stored.
 
 A policy name is 1 to 253 bytes of letters, digits, `.`, `_` and `-`,
 starting with a letter or digit.
@@ -749,6 +753,169 @@ resurrects a binding that was just withdrawn. `add` and `withdraw` each say what
 to do to the set without depending on what the caller last saw it contain, so
 the server can re-apply them against whatever committed first.
 
+## ABAC SDK surface
+
+SDK re-exports (`sdk/go/types_abac.go`): `ABACPolicy`, `ABACRule`,
+`ABACEffectAllow/Deny`, `ABACPolicyReloader`, `DecorateAuthorizer`,
+`ABACWithPolicyDir`, `ABACWithPolicies`, `ABACWithLiveReload`,
+`LoadABACPolicyDir`, `LoadABACPolicyFile`, `ABACPolicyDeniedError`, plus
+`DaemonAuthABACConfig` in the daemon config aliases. `node.WithABACLiveReload`
+and `Node.ABACPolicyReloader` live in `sdk/go/node`, imported directly (not
+re-exported through `sdk/go`).
+
+The condition parser is re-exported beside them, so a consumer validates a
+condition expression with the parser the server evaluates, not a fork of it:
+
+- `ABACConditionParser` is `abac.ConditionParser`.
+- `NewABACConditionParser` is `abac.NewConditionParser`.
+- `ABACCompiledCondition` is `abac.CompiledCondition`, the result of `Parse`.
+- `ABACConditionParseError` is `abac.ConditionParseError`, the error `Parse`
+  returns; match it with `errors.As`.
+
+## Embedder authenticators and authorizers
+
+go-qrdb ships two authenticators — mTLS and, when
+`unix.peer_credentials` maps a uid or gid to an account, the Unix
+socket's peer credential, which runs last in the chain — and one
+authorization stack (RBAC, optionally decorated with ABAC). Everything else
+— OAuth 2.1 bearer validation, external policy engines, adaptive
+authentication — is the embedding application's to implement and register
+through the hooks below. **qrdb defines the interfaces and the transport
+plumbing only; it contains no OAuth, JWT, or token-validation code and
+imports no such library.**
+
+### The two interfaces (`pkg/auth`)
+
+```go
+type Authenticator interface {
+    Authenticate(ctx context.Context) (*Identity, error)
+    Name() string
+}
+
+type Authorizer interface {
+    Authorize(ctx context.Context, identity *Identity, resource, action string) error
+}
+```
+
+Authenticators run as a first-success-wins chain. Each embedder-supplied
+authenticator takes an explicit position relative to the built-in mTLS
+authenticator: before it (it decides every request it accepts, including one
+that also presents a client certificate), after it (only requests mTLS
+declines reach it), or replacing it (a client certificate alone authenticates
+nobody; the transport's TLS stays in place). See
+[Consumer authenticators](#consumer-authenticators-nodewithauthenticators). The authorizer renders every permission decision on the
+resulting identity.
+
+### Registration hooks
+
+| Layer | Hook | Use |
+|---|---|---|
+| `pkg/auth/wiring` | `AuthMiddlewareConfig.ExtraAuthenticators` | Place authenticators in the canonical chain (`[]auth.AuthenticatorPlacement`: before, after, or replacing mTLS) |
+| `pkg/auth/wiring` | `AuthMiddlewareConfig.WrapAuthorizer` | Decorate the built RBAC[+ABAC] authorizer (compose over / defer to it) |
+| `sdk/go/node` | `node.WithAuthenticators(...)` | Same, for applications embedding qrdb via the SDK node |
+| `sdk/go/node` | `node.WithAuthorizerWrapper(...)` | Same; the wrapped instance is shared by the embedded transport and every network transport |
+| `pkg/server` | `server.WithMCPServerOptions(...)` | Pass MCP transport options (the OAuth discovery surface below) through the multi-protocol server |
+
+Because every transport (REST, gRPC, gRPC-over-UDS, QUIC, MCP, MySQL,
+PostgreSQL) shares the one `AuthMiddleware`, a hook registered once applies
+everywhere at once.
+
+### Credential carriers per transport
+
+An embedder authenticator resolves its credential from the request context:
+
+- **REST and MCP (HTTP):** the raw `Authorization` header is carried via
+  `auth.HTTPAuthorizationFromContext(ctx)`; mTLS state via
+  `auth.TLSStateFromContext(ctx)`.
+- **gRPC / gRPC-over-UDS:** the `authorization` metadata is carried by the
+  same `auth.HTTPAuthorizationFromContext(ctx)`; any other request metadata is
+  read directly (`metadata.FromIncomingContext(ctx)`).
+- **Unix socket:** the kernel-reported peer credential, via
+  `auth.PeerCredentialFromContext(ctx)`.
+- **QUIC (native frames):** mTLS only; the framing carries no
+  bearer-credential field.
+
+#### DPoP (RFC 9449) request metadata
+
+A sender-constrained-token authenticator also needs the `DPoP` proof and the
+method and URI it is bound to (`htm`, `htu`). The context carries them as
+`auth.DPoPRequestFromContext(ctx)` (SDK: `sdk.DPoPRequestFromContext`), a
+`DPoPRequest{Proof, Method, URI}`; the bool is false when the request had no
+`DPoP` header. qrdb only carries the data: it does not verify proofs, track
+`jti` replay or issue nonces, and the authenticator order is unchanged.
+
+- **REST and MCP (HTTP/2 and HTTP/3):** the `DPoP` header, `r.Method`, and
+  `scheme://host/path` (https when the connection is TLS; no query or
+  fragment, per RFC 9449 section 4.2).
+- **gRPC / gRPC-over-UDS:** the `dpop` metadata, method `POST` (every gRPC
+  call is one), and `scheme://:authority/<service>/<method>`.
+- **Not applicable:** native QUIC frames, the embedded transport and MCP
+  stdio are not HTTP requests, so DPoP is REST/gRPC-only and the context
+  never carries it there.
+
+### MCP authorization (OAuth 2.1, RFC 9728)
+
+Per the MCP authorization specification, an MCP server acting as an OAuth
+protected resource must (1) answer credential-less requests with
+`401 Unauthorized` plus a `WWW-Authenticate` header whose
+`resource_metadata` parameter points at (2) a public RFC 9728 Protected
+Resource Metadata document, and (3) validate bearer tokens (signature,
+audience, scope).
+
+The split of responsibilities:
+
+- **qrdb (transport plumbing only):**
+  - `mcp.WithBearerChallenge(value)` — the exact `WWW-Authenticate` value
+    emitted with 401 when no authenticator accepts the request.
+  - `mcp.WithProtectedResourceMetadata(doc)` — serves the embedder's JSON
+    document, unauthenticated, at
+    `/.well-known/oauth-protected-resource`
+    (`mcp.ProtectedResourceMetadataPath`).
+  - Carries the `Authorization` header to the authenticator chain.
+- **The embedder:** composes the challenge value,
+  authors the metadata document, and implements token validation as an
+  `auth.Authenticator` registered via `ExtraAuthenticators` /
+  `node.WithAuthenticators`. Scope-to-permission mapping, if any, is
+  implemented in a `WrapAuthorizer` decorator.
+
+```go
+node, err := node.NewStandaloneNode(ctx, cfg,
+    []server.ServerOption{
+        server.WithMCPServerOptions(
+            mcp.WithBearerChallenge(`Bearer realm="mcp", resource_metadata="https://db.example.com/.well-known/oauth-protected-resource"`),
+            mcp.WithProtectedResourceMetadata(prmJSON),
+        ),
+    },
+    node.WithAuthenticators(sdk.ChainBeforeMTLS, platformOAuthAuthenticator), // embedder-implemented
+    node.WithAuthorizerWrapper(platformScopeAuthorizer), // embedder-implemented, optional
+)
+```
+
+Without `WithBearerChallenge`, an unauthenticated MCP request is still
+refused with `401` at the HTTP layer, before the MCP layer reads it, but
+without a `WWW-Authenticate` header. `initialize`, `ping` and `tools/list`
+are never answered to an anonymous caller, unless a module declares public
+tools (`MCPPublicToolLister`, see
+[api-server/engineering.md](../api-server/engineering.md#mcp-public-tools)):
+then `initialize` and `tools/list` are answered, the listing shows the
+public set only, and those tools alone may be called. The challenge rides only a `401`:
+a request the node could not finish checking (user store unavailable, rate
+limited) is answered `503` or `429` with `Retry-After`, as REST answers it.
+
+### Composition with built-in semantics
+
+Embedder hooks compose with, and never bypass, the built-in rules:
+
+- **Default-deny:** an identity no authorizer admits is denied.
+- **IdentityGated routes** (officer claims, tenant barrier bootstrap)
+  authenticate but skip RBAC by design; handler-level rules still apply.
+- **Sealed-window semantics:** identities authenticated while their
+  tenant's IAM is unreachable are marked and constrained exactly as with
+  mTLS (see [architecture.md](architecture.md)).
+- A `WrapAuthorizer` decorator receives the inner RBAC[+ABAC] stack and
+  chooses when to defer to it; returning nil fails node construction
+  closed.
+
 ## Schemas
 
 `Role`:
@@ -906,7 +1073,9 @@ disabled or deleted in the meantime: any other state — `active`, `disabled`,
 `ACCOUNT_NOT_PENDING` on every transport, rebuilt by the Go SDK as
 `*transport.AccountNotPendingError` for `errors.As`) and nothing is written. Of
 concurrent activations of one pending account exactly one succeeds. It is
-authorized as `users:enable`, like `EnableUser`. `SuspendUser` and
+authorized as `users:enable`, like `EnableUser`. A user store that cannot
+activate a pending account is refused with `sdk.ErrActivationUnsupported`
+(`errors.Is`, in process). `SuspendUser` and
 `UnsuspendUser` move only between `active` and `suspended`: each is a no-op on
 an account already in its target state and a `LifecycleTransitionError` from
 any other state. A suspended account is refused on every request, including
@@ -992,7 +1161,7 @@ cross-tenant read and list (see
 namespace — `subject.user_attrs.<key>` in a policy condition, `user_attrs.<key>`
 as a match key — so an attribute can never satisfy a policy written against a
 certificate- or token-derived value of the same name (see
-[../auth/abac.md](../auth/abac.md#tenant-scoping)).
+[Tenant scoping](architecture.md#tenant-scoping)).
 
 Writing `roleIDs` (on `CreateUser` or `UpdateUser`), or `roleBindings`/
 `attributes` (on `UpdateUser` only — neither is settable at create time)

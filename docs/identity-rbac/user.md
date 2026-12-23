@@ -378,7 +378,7 @@ An attribute set with `--attribute` is visible to ABAC policies as
 `subject.user_attrs.<name>` (or the match key `user_attrs.<name>`), never as
 a certificate or token attribute: setting `--attribute organization=acme`
 cannot satisfy a policy that trusts the organization in the caller's
-certificate. See [../auth/abac.md](../auth/abac.md).
+certificate. See [Attribute-based policies](#attribute-based-policies-abac).
 
 ## Giving a set of people the same roles: groups
 
@@ -629,6 +629,151 @@ auth:
 If you embed qrdb with the Go SDK, run first boot through `Node.FirstBoot`
 rather than `firstboot.Initialize` directly: it holds first boot to the node's
 policy and checks the result against the node's own user store.
+
+## Attribute-based policies (ABAC)
+
+ABAC policies sit in front of the role-based check: a matching deny rule
+refuses, a matching allow rule admits, and otherwise the roles decide. See
+[ABAC authorization decorator](architecture.md#abac-authorization-decorator).
+The policies that are evaluated come from the `policy_dir` files and the SDK.
+The `qrdb abac policy` verbs store documents and do not feed the evaluator
+([cli.md](cli.md#abac-policies)).
+
+### Turning ABAC on
+
+qrdbd (`auth.abac` in the daemon YAML; config-only, no CLI flag):
+
+```yaml
+auth:
+  enabled: true
+  abac:
+    enabled: true
+    policy_dir: /etc/qrdb/abac
+```
+
+`enabled: true` with an empty `policy_dir` fails validation. A missing
+directory, unparsable file, or invalid/uncompilable policy aborts the boot
+(fail closed). The decorator wraps the single authorizer handed to the
+auth middleware, so every transport (REST/gRPC/QUIC/MCP/Unix) enforces the
+composed decision, and the middleware audits it on the one path.
+
+Embedded hosts enable it per node — via the SDK only:
+
+```go
+n, err := node.NewStandaloneNode(ctx, cfg, nil,
+    node.WithABACPolicyDir("/etc/qrdb/abac"),          // and/or
+    node.WithABACPolicies([]*qrdbsdk.ABACPolicy{...}), // programmatic
+    node.WithABACLiveReload(),                         // keep Reload available even from zero policies
+)
+
+// Later, e.g. from a policy CRUD handler:
+if reloader := n.ABACPolicyReloader(); reloader != nil {
+    if err := reloader.Reload(updatedPolicies); err != nil {
+        // typed error (e.g. *abac.CompilationFailedError); the previous
+        // policy set is still fully in force.
+    }
+}
+```
+
+### Policy schema
+
+```yaml
+apiVersion: abac.qrdb.io/v1
+kind: Policy
+metadata:
+  name: engineering-guardrail
+  tenant: system        # system = platform-wide; otherwise tenant-scoped
+  priority: 100         # higher evaluates first
+spec:
+  enabled: true         # optional; absent means enabled, false skips the policy
+  subjects:             # who the policy applies to (any one selector matches)
+    users: ["alice"]
+    groups: ["editors"]
+    roles: ["admin"]
+    services: ["api-service"]
+    match: { department: engineering, level: { gte: 3 }, user_attrs.region: us-east }
+    authenticated: true # any authenticated subject
+    any: false          # everyone, including anonymous
+  variables:
+    env: production
+  rules:
+    - name: deny-secret-reads
+      effect: deny      # allow | deny
+      priority: 10
+      actions: ["read", "write*"]        # "*" and trailing-* prefix match
+      resources: ["/secrets/**"]         # exact, *, **, ${var}, in-segment globs
+      when:                              # all must be true
+        - expression: subject.attrs.clearance < 3
+      unless:                            # all must be false
+        - expression: request.tenant == "system"
+```
+
+#### Enabled
+
+`spec.enabled` switches a policy off without deleting it. The field is
+optional and presence-tracked: in Go it is `PolicySpec.Enabled *bool`, `nil`
+when the document did not set it, and an absent field means enabled. With
+`enabled: false` the evaluator skips the policy: its deny rules do not deny
+and its allow rules do not allow, and a policy set holding only disabled
+policies behaves as an empty one. A disabled policy is still validated and
+compiled, so a malformed document fails the boot or the `Reload` whether or
+not it is enabled.
+
+The document is never normalised. A policy written without `enabled` is
+held and re-serialised without it, and one written with `false` keeps
+`false`, so a reader sees whether the field was set and not only its
+effective value. `PolicySpec.EnabledSet()` reports presence and
+`PolicySpec.IsEnabled()` the effective value (true when absent). The field
+reaches the evaluator through its two policy inputs, the `policy_dir` files
+and the SDK's `ABACPolicySpec`.
+
+Condition expressions support comparison (`==`, `!=`, `>`, `>=`, `<`,
+`<=`, `between`), string (`startswith`, `endswith`, `contains`,
+`matches`, `like`), set (`in` — including CIDR for IPs — `notin`, `containsall`,
+`containsany`, `notcontains`, `overlaps`, `disjoint`), existence (`exists`, `notexists`),
+and logical (`and`, `or`, `not`) operators over `subject.*`, `request.*`,
+`resource`, and `time.*` fields. `subject.owns_resource` is a built-in
+condition that fails closed: it is false when the object's ownership is not
+known. Parentheses group a sub-expression.
+
+#### Quoted condition values
+
+A condition value may be written as an RFC 8259 (section 7) JSON string:
+double quotes, backslash escapes and `\uXXXX`. The parser tokenizes before it
+splits, so a quoted value is one token whatever it contains, including an
+operator, ` and `, ` or `, a parenthesis or a comma:
+
+```yaml
+when:
+  - expression: subject.attrs.team == "research and development" and request.tenant != "system"
+  - expression: subject.attrs.label in ["a,b", "c"]
+  - expression: subject.email matches "^[a-z]+@example\\.com$"
+```
+
+The escapes are exactly RFC 8259's: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`,
+`\r`, `\t` and `\uXXXX` with four hex digits; a character outside the Basic
+Multilingual Plane is written as a UTF-16 surrogate pair of two `\uXXXX`
+escapes. A quoted value is decoded once, when the condition is parsed, and
+compares equal to the attribute value it decodes to:
+
+```yaml
+when:
+  # matches the attribute value: R&D, "core" and ops
+  - expression: subject.attrs.department == "R&D, \"core\" and ops"
+```
+
+An unquoted value keeps its meaning and is read as written. A quoted value is
+a whole operand or list element; JSON double quotes are the only quoting form.
+`Parse` returns `ConditionParseError` for an unterminated quote, an escape
+RFC 8259 does not define (a regular expression writes `\.` as `\\.`), a
+`\uXXXX` escape without four hex digits, a surrogate escape that is not half
+of a high-then-low pair (RFC 8259 section 8.2 leaves its meaning
+unpredictable, so it is refused rather than replaced), an unescaped control
+character (U+0000 to U+001F), text that is not UTF-8, text joined to a quoted
+value, and a single-quoted value, whose error names the double-quoted form.
+The error's `Offset` is the byte offset in its `Expression` at which the
+failure was found: the offending byte of a quoted value, or the start of the
+operand that could not be parsed.
 
 ## From the SDK
 

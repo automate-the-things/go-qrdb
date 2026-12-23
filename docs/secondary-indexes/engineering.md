@@ -165,6 +165,16 @@ type User struct {
 | `index:"unique"` | unique index |
 | `index:"case_insensitive"` | case-insensitive (strings) |
 | `index:"unique,case_insensitive"` | options combine, comma-separated |
+| `index:"normal"` | same as `true` |
+| `index:"ci"` | same as `case_insensitive` |
+| `index:"case_sensitive"`, `index:"cs"` | case-sensitive (the tag default) |
+| `index:"sparse"` | recorded on the definition |
+| `index:"fulltext"`, `index:"fts"` | a normal index; [full-text search](../full-text-search/) is separate |
+
+An empty tag is an error. A tag's case default is case-sensitive, while the
+zero value of `index.IndexConfig.CaseSensitive` folds case, so a caller of
+`IndexService.CreateIndex` sets it explicitly. A numeric index is never
+case-folded.
 
 Tag-declared indexes are registered in the planner catalog at DAO construction.
 **No runtime `IndexCreate` call is required for them.**
@@ -195,6 +205,31 @@ writes of one transaction that share a tuple are refused with `ErrConflict` and
 write nothing; a tuple moved from one key to another in op order is admitted.
 An unflagged transaction keeps the committed-storage check, so an existing log
 replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`).
+
+### Index names
+
+Index names are scoped to a database. A DAO names a tag-declared index by entity type (`genericDAO.indexName`, `pkg/dao/generic_dao.go`); a compound index joins its fields with `_`. A collection names its indexes by collection (`collectionIndexName`, `pkg/service/collection_types.go`):
+
+```
+{database}.{entityType}.{field}     # DAO; {entityType}.{field} with no database
+{database}.{collection}.{field}     # collection
+```
+
+**Examples:**
+
+```
+qrdb.User.Email                 # DAO index on User entities in "qrdb"
+User.ConversationID_Timestamp   # DAO compound index, no database
+qrdb.users.Email                # Email index on the "users" collection in "qrdb"
+myapp.users.Email               # Email index in "myapp" (different from qrdb.users.Email)
+```
+
+A collection declares indexes in `CreateCollectionRequest.Indexes`
+(`service.IndexDefinition{FieldName, Unique, Sparse}`). Its indexes are
+case-sensitive, scoped to its documents, and owned by the collection's
+incarnation (`index.CollectionOwner`). The collection serves no documents until
+every declared index exists; a create whose indexes cannot all be built unwinds
+and leaves nothing behind.
 
 ## Invariants
 
@@ -500,6 +535,175 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   remove its predecessor's leftovers either. See
   [../collections/architecture.md](../collections/architecture.md#index-ownership).
 
+## Index lifecycle
+
+The methods below are `service.IndexServicer`'s (`index.IndexServicer`).
+
+### Creation
+
+```go
+err := indexService.CreateIndex(ctx, "qrdb.User.Email", "Email", service.IndexConfig{
+    Unique:        true,
+    CaseSensitive: true,
+})
+if err != nil {
+    // e.g. service.IndexExistsError when the name is taken
+}
+```
+
+### Lookup
+
+```go
+// Exact match: the keys of every entity whose Email is the value
+keys, err := indexService.Query(ctx, "qrdb.User.Email", []byte("alice@example.com"))
+```
+
+### Range Scan
+
+```go
+// Half-open range [start, end): index value → matching keys
+entries, err := indexService.Scan(ctx, "qrdb.User.Status", []byte("active"), []byte("inactive"))
+// Returns every value v with "active" <= v < "inactive"
+```
+
+### Listing
+
+```go
+// The names of every registered index
+names, err := indexService.ListIndexes(ctx)
+```
+
+### Deletion
+
+```go
+// Drop an index created through the index API
+err := indexService.DropOwnedIndex(ctx, "qrdb.User.Email", index.ExplicitOwner)
+// Query and Scan on the name now return not-found
+```
+
+`DropOwnedIndex` refuses an index a collection owns (`*index.OwnershipError`);
+an absent index is success. `DropIndex` drops whoever owns the index and is
+reserved for whole-scope teardown (DROP DATABASE, tenant deletion); no
+transport reaches it.
+
+There is no rebuild call: drop the index and create it again, and the create
+backfills it from the entities already stored.
+
+## Query planner
+
+The DAO's `QueryBuilder` turns its filters into `planner.Predicate` values, builds an index catalog from the entity, calls `planner.New(catalog).Plan(predicates)`, and executes the plan against the DAO's `kvstore.KVStore`.
+
+The `pkg/planner/` package contains:
+
+- **Planner** -- Cost-based query optimizer
+- **Predicate** -- Query filter representation (field, operator, value)
+- **Plan** -- The chosen strategy (`PlanType`: `PlanFullScan`, `PlanIndexLookup`, `PlanIndexScan`, `PlanCompoundIndexLookup`, `PlanCompoundIndexScan`, `PlanIndexIntersection`) plus the post-filters
+- **Cost estimates** (`pkg/planner/cost.go`) -- Hardcoded constants per strategy
+
+The planner works on `planner.Predicate` (`pkg/planner/types.go`):
+
+```go
+type Predicate struct {
+    Field    string
+    Op       Op
+    Value    interface{}
+    ValueEnd interface{}   // upper bound; used with OpBetween
+    Values   []interface{} // membership set; used with OpIn
+}
+```
+
+### Fluent query API
+
+```go
+// Terminal methods execute the query; builder methods chain.
+func (d *genericDAO[E]) Find(ctx context.Context) *QueryBuilder[E]
+
+func (q *QueryBuilder[E]) Where(expr string, args ...interface{}) *QueryBuilder[E]
+func (q *QueryBuilder[E]) OrderBy(field string, dir ...SortDirection) *QueryBuilder[E]
+func (q *QueryBuilder[E]) Limit(n int) *QueryBuilder[E]
+func (q *QueryBuilder[E]) Page(page, pageSize int) *QueryBuilder[E]
+
+// Terminals: context is captured at Find(ctx), not re-passed here.
+func (q *QueryBuilder[E]) Execute() ([]E, error)
+func (q *QueryBuilder[E]) ExecutePage() (PageResult[E], error)
+func (q *QueryBuilder[E]) First() (E, error)
+func (q *QueryBuilder[E]) Count() (int, error)
+```
+
+`SortDirection` is an int alias with constants `dao.SortAscending`
+(default) and `dao.SortDescending`. Direction is **not** a string.
+
+`ExecutePage` defaults to page 1 with 25 entities; `First` returns a
+`NotFoundError` when nothing matches.
+
+### Operators and validation
+
+`Where` parses each expression before anything executes (`parseExpression`,
+`pkg/dao/filter.go`). The builder records the first error and the terminal
+method returns it without running the query. Exactly these nine operators are
+accepted; any other is `*dao.UnsupportedOperatorError`.
+
+| Operator | Syntax | Example | Index Strategy |
+|----------|--------|---------|-----------------|
+| Equality | `=` | `Age = 30` | IndexLookup (cost 1 unique, 10 normal) |
+| Inequality | `!=` | `Status != "inactive"` | FullScan + post-filter |
+| Greater than | `>` | `Price > 100` | IndexScan (cost 50) |
+| Greater or equal | `>=` | `CreatedAt >= 2024-01-01` | IndexScan (cost 50) |
+| Less than | `<` | `Stock < 10` | IndexScan (cost 50) |
+| Less or equal | `<=` | `Score <= 100` | IndexScan (cost 50) |
+| IN (multi-value) | `IN` | `Role IN ?` with a slice argument | IndexLookup (cost 10) |
+| BETWEEN (range) | `BETWEEN` | `Age BETWEEN ? AND ?` | IndexScan (cost 50) |
+| Prefix matching | `PREFIX` | `Name PREFIX ?` | IndexScan (cost 50) with `PREFIX` kept as a post-filter; never on a numeric field |
+
+`BETWEEN` takes two arguments; every other operator takes one. `IN` takes one
+slice. Values come only from the `?` arguments: the parser reads the field and
+the operator and ignores the rest of the expression, so a value concatenated
+into the string is never read, and with no argument the query fails with
+`*dao.ExpressionParseError`.
+
+A field name that is neither an exported struct field nor its `json` tag name
+is `*dao.FieldNotFoundError`. Index selection and post-filtering match Go field
+names only, so a query that uses a `json` tag name that differs from the Go name
+matches nothing.
+
+A post-filtered `=`, `!=` compares the argument with the field by
+`reflect.DeepEqual`, so pass a value of the field's exact Go type.
+
+### Execution
+
+`!=` never uses an index. `OrderBy` sorts the full result in memory after
+filtering, by each value's text form (`fmt.Sprint`), so numbers order as text;
+`Limit` applies after sorting. The planner does not consider ordering. If an
+index plan's store reports `kvstore.ErrIndexUnsupported`, the query falls back
+to a full scan with every predicate as a post-filter.
+
+### Explicit index methods
+
+These bypass the planner. The single-field methods take the indexed field's
+name; the compound methods take the compound index name,
+`<Entity>.<Field1>_<Field2>`, prefixed with `<database>.` on a database-scoped
+DAO. They never fall back to a full scan: a store that cannot serve the index
+returns `kvstore.ErrIndexUnsupported`. Compound indexes hold numeric members as
+text, so a compound range over one compares text.
+
+```go
+// Exact-value lookup on an indexed field:
+results, err := userDAO.QueryByIndex(ctx, "Email", "alice@example.com")
+
+// Half-open range scan on an indexed field:
+results, err := userDAO.ScanByIndex(ctx, "Age", 18, 65)
+
+// Paginated lookup on an indexed field:
+page, err := userDAO.PageByIndex(ctx, "Status", "active",
+    dao.PageQuery{Page: 1, PageSize: 25})
+
+// Compound index lookup:
+results, err := userDAO.QueryByCompoundIndex(ctx, "User.TenantID_Status",
+    []interface{}{"acme", "active"})
+results, err = userDAO.ScanByCompoundIndex(ctx, "User.TenantID_Status",
+    []interface{}{"acme"}, "active", "pending")
+```
+
 ## Query security
 
 The fluent query API takes caller text and is hardened accordingly:
@@ -517,10 +721,52 @@ A change that relaxes any of these is a security change and needs review under
 
 ## DAO aggregations
 
-`Find(ctx).GroupBy(...).Aggregate(...)` runs on top of whatever plan the
-planner chose, so it inherits index selection. The aggregation API, its result
-types and its limits are the DAO's, documented in
-[../16-query-planner.md](../16-query-planner.md#dao-aggregations).
+The fluent query API can aggregate as well as filter. Aggregation runs on top of
+whatever plan the planner chose, so it inherits index selection.
+
+```go
+result, err := orderDAO.Find(ctx).
+	GroupBy("CustomerID").
+	Aggregate(dao.Count(), dao.Sum("Amount"), dao.Avg("Amount"),
+		dao.Min("Amount"), dao.Max("Amount"))
+```
+
+| Constructor | Result alias | Result type |
+|---|---|---|
+| `dao.Count()` | `count` | `int64` |
+| `dao.Sum(field)` | `sum_{field}` | `float64` |
+| `dao.Avg(field)` | `avg_{field}` | `float64` |
+| `dao.Min(field)` | `min_{field}` | `float64` |
+| `dao.Max(field)` | `max_{field}` | `float64` |
+
+```go
+type AggregateResult struct{ Groups []GroupResult }
+type GroupResult struct {
+	Key    interface{}            // group key value; nil when no GroupBy
+	Values map[string]interface{} // alias -> computed value
+}
+```
+
+**Without `GroupBy`, every matching entity is one group**, so the result is
+`Groups[0]`.
+
+Every entity the `Where` filters match is loaded first, then fed to one
+in-memory accumulator set per group, so memory grows with the matching entities.
+`OrderBy` and `Limit` do not apply.
+
+Aggregation limitations:
+
+- Values are `float64` except `Count`, which is `int64`. **Integer precision is
+  lost above 2^53.**
+- **`GroupBy` supports a single field only.** Multi-field grouping does not
+  exist.
+- Results are unsorted; sort in application code.
+- All matching entities are loaded before grouping, so a wide query is bounded
+  only by its `Where` filters.
+- `GroupBy` and the aggregated fields are named by Go field name.
+
+Time-series aggregation is a different mechanism with its own functions and
+bucketing; see [time-series/engineering.md](../time-series/engineering.md).
 
 ## Secret entity fields
 
@@ -607,6 +853,75 @@ that wipes the decoded secret, byte-equality with a plain `[]byte` field, and
 heap-allocation measurements showing decode allocates no copy of the secret
 and encode allocates only the record, each beside a control that allocates the
 copies and so proves the measurement can fail).
+
+## Entity-to-SQL bridge
+
+### Registry
+
+`entity.Global()` (`pkg/entity`) is a process-wide, thread-safe registry keyed
+by entity type name, with `Get`, `List` and `ListForDatabase`. Each
+`entity.Registration` holds:
+
+- `EntityType` — table name (e.g., `"users"`); the registry key
+- `StructType` — `reflect.Type` for schema derivation
+- `Fields` — ordered `FieldMeta` with type info, index flags, PK designation
+- `IDFieldJSON` / `IDFieldGo` — JSON and Go names of the primary-key field
+- `MarshalFunc` / `UnmarshalFunc` — closures capturing the DAO codec
+- `NewFunc` — factory for creating zero-value entities
+- `Database` — optional database scope
+- `CodecType` — codec identifier string
+
+`Register` is idempotent for the same `EntityType` and struct type and returns `AlreadyRegisteredError` for the same `EntityType` with a different struct type; `dao.New()` ignores that error, so the first registration of a name wins.
+
+### Schema and types
+
+| Go Type | SQL Type |
+|---------|----------|
+| `string` | `VARCHAR(65535)` |
+| `int64`, `int`, `int32`, `int16`, `int8` | `BIGINT` |
+| `uint64`, `uint`, `uint32`, `uint16`, `uint8` | `BIGINT UNSIGNED` |
+| `float64`, `float32` | `DOUBLE` |
+| `bool` | `BOOLEAN` |
+| `[]byte` | `BLOB` |
+| `time.Time` | `DATETIME` |
+| `map`, `struct`, slices other than `[]byte` | `JSON` |
+| any other kind | `VARCHAR(65535)` |
+
+Pointer types map as the type they point to (`entity.GoTypeToSQLType`, `pkg/entity/type_mapping.go`). The `_id` column is always `BIGINT UNSIGNED PRIMARY KEY NOT NULL`, mapped to `EntityID()`; the Go field that holds the ID is not repeated as a column. The remaining fields follow `_id` as nullable columns named by their JSON names, in alphabetical order (`buildEntitySchema`). A field that holds a `dao.SecretBytes` is never a column, and the DAO refuses an index on one.
+
+`EntityTable.GetIndexes` reports the DAO's tag indexes to the SQL planner from
+the fields' `Indexed` and `Unique` flags, over the same index entries.
+
+### Codecs
+
+Every codec is a `go-codec` codec reached through `dao.Codec[E]`: entity serialization is selected per DAO via `dao.WithCodec()`, and the collection service encodes documents with `dao.NewCodec[map[string]any]` for the collection's storage codec (one of `dao.DocumentCodecs()`).
+
+`dao.New()` stores `MarshalFunc` and `UnmarshalFunc` closures over its codec in
+the registration, so the `EntityTable` returns the same rows under any codec.
+
+### Supported Codecs
+
+`go-codec` compiles JSON, YAML, TOML, MsgPack, BSON and ProtoBuf into every build; only CBOR needs a build tag. `make -s print-build-tags` prints the default set.
+
+| Codec | `dao` constant | Build tag | In the default build | Format |
+|-------|----------------|-----------|----------------------|--------|
+| JSON | `CodecJSON` | none | yes | Human-readable |
+| YAML | `CodecYAML` | none | yes | Human-readable |
+| TOML | `CodecTOML` | none | yes | Human-readable |
+| MsgPack | `CodecMsgPack` | none | yes | Binary, compact |
+| BSON | `CodecBSON` | none | yes | Binary, MongoDB-compatible |
+| CBOR | `CodecCBOR` | `codec_cbor` | no | Binary, IoT-friendly |
+| ProtoBuf | `CodecProtoBuf` | none | yes | Binary, schema-based |
+
+`dao.New()` returns a `CodecCreationError` for a codec not compiled in, and for `CodecProtoBuf`, which needs a `proto.Message` entity built with `dao.NewProtoBufCodec[E]()` and so has no SQL bridge.
+
+### Database scoping
+
+`dao.WithDatabase` qualifies the DAO's index names (`myapp.users.Email`) and sets the registration's `Database` field. Because the registry is keyed by entity type name alone, one process holds one registration per name whatever its database, and the scope affects listing only:
+
+- `GetTableNames` lists an entity in the database it is scoped to. An entity registered without a database is listed in every database.
+- `GetTableInsensitive` looks the lower-cased table name up in the registry without checking the scope, so a scoped entity resolves as a table from any database, including those that do not list it. A built-in table of the same name wins over the entity, and the entity wins over a relational table of the same name.
+- The lookup lower-cases the name and the registry key is exact, so an entity type registered with upper-case letters is listed but does not resolve.
 
 ## Error semantics
 
@@ -716,8 +1031,7 @@ is not enforced. A standalone node gates nothing and carries it at once.
 
 - **Unit**: `pkg/index` (tag parsing per tag form, compound definition
   registration, encoding round-trips including the `\x00` escape), `pkg/planner`
-  (plan selection for each row of the prefix-matching table, cost comparison,
-  plan cache hit/miss).
+  (plan selection for each row of the prefix-matching table, cost comparison).
 - **Conformance**: `pkg/index/indextest` holds the numeric-scan, string-scan
   and case-folding contracts as suites. `index.MemoryIndex`,
   `index.StoragePebbleIndex` and `pebbleindex.Index` each run them against

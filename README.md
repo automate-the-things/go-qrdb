@@ -112,7 +112,7 @@ is the full index; start with the [glossary](docs/GLOSSARY.md).
 | [databases](docs/databases/) | multi-database lifecycle, per-database protocol, raft and barrier config |
 | [storage-engines](docs/storage-engines/) | the `Engine` interface, file/memory/pebble/namespace, objstore; the object-storage LSM design *(partly built, see [the decision record](docs/decisions/object-storage-lsm.md))* |
 | [volume-pools](docs/volume-pools/) | named volume pools: per-node mounts, tenant placement, entitlements and capacity, management, the `VolumeProvider` seam |
-| [sqlite-vfs](docs/sqlite-vfs/) | *(partly built)* qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (Go library on `modernc.org/sqlite`) and the restore hook are built, see [usage.md](docs/sqlite-vfs/usage.md); the server constructing a Store for a remote caller is not; design in `architecture.md` |
+| [sqlite-vfs](docs/sqlite-vfs/) | *(partly built)* qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (Go library on `modernc.org/sqlite`) and the restore hook are built, see [user.md](docs/sqlite-vfs/user.md); the server constructing a Store for a remote caller is not; design in `architecture.md` |
 | [backup-restore](docs/backup-restore/) | shard snapshots, verification, selective restore |
 | [clustering](docs/clustering/) | peer discovery, cluster formation, membership, node admin, rebalance |
 | [serving-set-placement](docs/serving-set-placement/) | *(in progress)* a tenant's signed placement policy: which nodes may hold its Raft groups |

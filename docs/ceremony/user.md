@@ -110,6 +110,107 @@ doubles from 1 second up to 15 minutes, and the server answers `429` with
 This issues a certificate, not a share. To give someone a share, enrol
 them as a holder and rekey.
 
+## From Go
+
+A fresh node starts in `awaiting_init` and serves the ceremony on its sealed
+listener without client authentication. The program below connects over REST,
+reads the state and runs a single-admin ceremony. It selects the generated
+admin credential, so it is suitable for evaluation only.
+
+```go
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"log"
+	"os"
+
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
+)
+
+func main() {
+	ctx := context.Background()
+
+	caPEM, err := os.ReadFile("ca.pem") // the node's CA certificate
+	if err != nil {
+		log.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
+
+	t, err := rest.New(
+		transport.WithAddress("db.example.com:63002"),
+		transport.WithTLSConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	client, err := sdk.NewClient(t)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Connect(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	st, err := client.Ceremony().CeremonyStatus(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("state:", st.State) // awaiting_init on a fresh node
+
+	resp, err := client.Ceremony().CeremonyInitialize(ctx, &transport.CeremonyInitializeRequest{
+		SOPin:         transport.Secret("so-pin-value"),
+		UserPin:       transport.Secret("user-pin-value"),
+		Threshold:     1, // below 2: single-admin mode
+		AdminGenerate: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("state:", resp.State, "spki pin:", resp.SPKIPin)
+	// resp.AdminKeyPEM is returned once; store it now.
+}
+```
+
+The `qrdb` command line runs the same verbs; see [cli.md](cli.md).
+
+The request and response types are in [api.md](api.md#go-sdk).
+
+### M-of-N from Go
+
+```go
+initResp, err := client.Ceremony().CeremonyInitialize(ctx, &transport.CeremonyInitializeRequest{
+    SOPin:         transport.Secret(soPIN),
+    UserPin:       transport.Secret(userPIN),
+    Threshold:     2,
+    AdminGenerate: true,
+    Officers: []transport.CeremonyOfficerRequest{
+        {Username: "alice", Role: transport.RoleSecurityOfficer, CSRPEM: aliceCSR},
+        {Username: "carol", Role: transport.RoleCustodian, CSRPEM: carolCSR},
+    },
+})
+if err != nil {
+    return err
+}
+for _, h := range initResp.Holders {
+    deliver(h.Username, h.CertPEM) // out of band, to each holder
+}
+
+// Each holder, over a connection presenting its own certificate:
+begin, err := holderClient.Barrier().ShareClaimBegin(ctx, &transport.ShareClaimBeginRequest{Username: "alice"})
+// ... sign the raw nonce bytes with alice's key ...
+env, err := holderClient.Barrier().ShareClaimComplete(ctx, &transport.ShareClaimCompleteRequest{
+    Username: "alice", NonceHex: begin.NonceHex, Signature: sig,
+})
+```
+
 ## Troubleshooting
 
 **"M-of-N requires at least one officer".** You asked for `--threshold >= 2`

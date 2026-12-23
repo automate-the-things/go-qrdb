@@ -151,6 +151,42 @@ through the certs CSR-sign or BYOC flow
 requires an authenticated, authorized caller rather than only the SO PIN.
 `sign-csr` refuses any other role with `ceremony.ErrInvalidRole`.
 
+## Go SDK
+
+Defined in `sdk/go/transport/client.go`:
+
+```go
+type CeremonyClient interface {
+    CeremonyInitialize(ctx context.Context, req *CeremonyInitializeRequest) (*CeremonyInitializeResponse, error)
+    CeremonyStatus(ctx context.Context) (*CeremonyStatusResponse, error)
+    CeremonySignCSR(ctx context.Context, req *SignCSRInitRequest) (*SignCSRInitResponse, error)
+}
+```
+
+Each method delegates to the method of the same name on `CeremonyServicer`
+(`pkg/service/ceremony_service.go`). The request types are in
+`sdk/go/transport/ceremony_types.go`:
+
+| Type | Fields |
+|---|---|
+| `CeremonyInitializeRequest` | `SOPin`, `UserPin` (both `transport.Secret`, a `[]byte`), `Threshold`, `Policy`, `Officers`, `Hostname`, `SANs`, `AdminCSRPEM`, `AdminCertPEM`, `AdminCertPoolPEM`, `AdminGenerate`, `SOUsername`, `SOCSRPEM`, `SOCertPEM`, `SOChainPEM`, `Secret`, `CredentialSealStrategy` |
+| `CeremonyOfficerRequest` | `Username`, `Role` (`transport.RoleSecurityOfficer` or `transport.RoleCustodian`), `CSRPEM`, `EncryptionKEM`, `EncryptionKey`, `Factors`, `Designated` |
+| `CeremonyInitializeResponse` | `SPKIPin`, `CACertPEM`, `TLSCertPEM`, `State`, `ShareCount`, `Holders` (`[]CeremonyHolderCert{Username, Role, CertPEM}`), `AdminCertPEM`, `AdminKeyPEM`, `AdminCredentialSource`, `SOCertPEM` |
+| `CeremonyStatusResponse` | `State`, `SPKIPin` |
+| `SignCSRInitRequest` | `Username`, `SOPin`, `CSRPEM`, `Role` |
+| `SignCSRInitResponse` | `CertPEM` |
+
+The transport consumes and zeroes `SOPin` and `UserPin` on every
+`CeremonyInitialize` call, success or failure. Build a new request for each
+attempt.
+
+Every SDK transport (embedded, REST, gRPC, Unix, QUIC and MCP) implements
+`CeremonyClient` with a compile-time interface assertion.
+
+`CeremonyInitialize` must name the bootstrap admin's credential path: exactly
+one of `AdminCSRPEM`, `AdminCertPEM` or `AdminGenerate`. A request that selects
+none is refused with `*NoAdminCredentialSelectedError`.
+
 ## Bootstrap-window routes
 
 | Route | Auth | Purpose |

@@ -5,7 +5,8 @@
 
 A distributed lock lets one process at a time into a critical section across
 machines. Each acquisition comes with a **fencing token** — a number that only
-goes up — and using it is what separates a safe lock from a hopeful one.
+goes up — and using it is what separates a safe lock from a hopeful one. Typical
+uses are leader election and mutual exclusion around a shared resource.
 
 ## Prerequisites
 
@@ -124,6 +125,22 @@ refuse anything lower:
 run-the-report --fence "$TOKEN"
 ```
 
+The protected service makes the check. The lock service cannot make it, because
+only the service receiving the write sees a stale holder arrive late:
+
+```go
+// Pseudocode for a downstream service guarding a resource.
+func (s *Store) Write(token int64, data []byte) error {
+    s.mu.Lock()
+    defer s.mu.Unlock()
+    if token < s.highestToken {
+        return &StaleTokenError{Token: token, Highest: s.highestToken}
+    }
+    s.highestToken = token
+    return s.apply(data)
+}
+```
+
 This is the step people skip, and it is the one that actually prevents
 split-brain. Without it, a process that stalls past its TTL and then wakes up
 will happily write over the new holder's work.
@@ -146,6 +163,158 @@ qrdb lock release cfg/rewrite --token <T>                              # release
 ```bash
 qrdb lock status jobs/nightly-report
 qrdb lock list --prefix jobs/
+```
+
+## Using the SDKs
+
+The Go SDK exposes locks as `Client.Lock()`. A simple mutex:
+
+```go
+import (
+    "context"
+    "log"
+
+    sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+    "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+    "github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc"
+)
+
+func main() {
+    t, err := grpc.New(
+        transport.WithAddress("db.example.com:63003"),
+        transport.WithTLS("client.pem", "client-key.pem", "ca.pem"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    client, err := sdk.NewClient(t)
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer client.Close()
+
+    ctx := context.Background()
+    if err := client.Connect(ctx); err != nil {
+        log.Fatal(err)
+    }
+
+    l, err := client.Lock().LockAcquire(ctx, &transport.LockAcquireRequest{Key: "myresource", TTL: 30})
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer client.Lock().LockRelease(ctx, &transport.LockReleaseRequest{Key: "myresource", FencingToken: l.FencingToken})
+
+    // Critical section, protected by the lock.
+}
+```
+
+### Leader election
+
+`LockAcquire` blocks until the lock is free, so a node waits for leadership by
+acquiring and keeps it by extending well inside the TTL:
+
+```go
+func runAsLeader(ctx context.Context, client *sdk.Client, nodeID string) error {
+    l, err := client.Lock().LockAcquire(ctx, &transport.LockAcquireRequest{
+        Key: "leader", HolderID: nodeID, TTL: 60,
+    })
+    if err != nil {
+        return err
+    }
+    defer client.Lock().LockRelease(context.Background(), &transport.LockReleaseRequest{
+        Key: "leader", FencingToken: l.FencingToken,
+    })
+
+    ticker := time.NewTicker(20 * time.Second)
+    defer ticker.Stop()
+    for {
+        select {
+        case <-ctx.Done():
+            return ctx.Err()
+        case <-ticker.C:
+            // An error here means leadership is lost: stop leader work.
+            if _, err := client.Lock().LockExtend(ctx, &transport.LockExtendRequest{
+                Key: "leader", FencingToken: l.FencingToken,
+            }); err != nil {
+                return err
+            }
+        }
+    }
+}
+```
+
+### Errors
+
+The embedded transport returns the lock service's typed errors, and the network
+transports rebuild them (see [api.md](api.md#status-and-error-mapping)):
+
+```go
+_, err := client.Lock().LockTryLock(ctx, &transport.LockAcquireRequest{Key: "resource", TTL: 30})
+
+var held *sdk.LockHeldError
+if errors.As(err, &held) {
+    fmt.Printf("Lock held by %s\n", held.HolderID)
+}
+
+var notHolder *sdk.NotLockHolderError
+if errors.As(err, &notHolder) {
+    fmt.Printf("Stale token: expected %d, actual %d\n", notHolder.ExpectedToken, notHolder.ActualToken)
+}
+
+var notFound *sdk.LockNotFoundError
+if errors.As(err, &notFound) {
+    fmt.Println("Lock was released or never acquired")
+}
+```
+
+### Releasing when the work is cancelled
+
+Release with a context that the work's cancellation does not cancel:
+
+```go
+l, err := client.Lock().LockAcquire(ctx, &transport.LockAcquireRequest{Key: "resource", TTL: 30})
+if err != nil {
+    return err
+}
+defer func() {
+    _ = client.Lock().LockRelease(context.WithoutCancel(ctx), &transport.LockReleaseRequest{
+        Key: "resource", FencingToken: l.FencingToken,
+    })
+}()
+
+return doWork(ctx)
+```
+
+### Avoiding deadlocks
+
+The lock service does no deadlock detection: acquire locks in a consistent order,
+and bound every blocking acquisition with a context deadline:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+l, err := client.Lock().LockAcquire(ctx, &transport.LockAcquireRequest{Key: "resource", TTL: 30})
+if err != nil {
+    return err // not acquired within 5 seconds, or refused
+}
+```
+
+### TypeScript
+
+```typescript
+import { RestClient } from "@qrdb/sdk";
+
+async function main() {
+    const client = new RestClient("https://db.example.com:63002");
+    await client.connection.connect("https://db.example.com:63002");
+
+    const lock = await client.lock.acquire({ key: "myresource", ttl: 30 });
+    try {
+        await doImportantWork(lock.fencingToken);
+    } finally {
+        await client.lock.release({ key: "myresource", fencing_token: lock.fencingToken });
+    }
+}
 ```
 
 ## Troubleshooting

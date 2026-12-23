@@ -438,6 +438,104 @@ carried between nodes. A Shamir key is the exception (below).
   readable by the platform; choose an isolated type to keep data from the
   platform.
 
+## Security Officer dual factor (SO PIN)
+
+The SO dual-factor gate adds an in-band Security Officer PIN as a
+second factor — on top of the mTLS SO identity — for the governance
+operations that change key material or ceremony membership. It exists
+for FedRAMP / FIPS 140-3 separation-of-duties postures where possession
+of the SO client certificate alone must not be sufficient to rekey the
+barrier or alter the custodian set.
+
+### Turning it on
+
+The gate is OFF by default and is enabled explicitly:
+
+```yaml
+auth:
+  so_dual_factor: true
+```
+
+Two conditions must both hold for the gate to be installed:
+
+1. `auth.so_dual_factor: true` (threaded as `rest.WithSODualFactor()`
+   by the orchestrator), and
+2. an SO authenticator is wired (`server.WithSOAuthenticator` →
+   `rest.WithSOAuthenticator`), backed by the Argon2id PIN commit
+   stored at SO bootstrap (`auth.SOAuthenticator.SetSOPIN`).
+
+These two conditions are the only ones, and every network transport follows
+them. The gate does not depend on authentication being configured. With the
+gate on and no authentication, there is no Security Officer to admit, so
+every SO-gated operation is refused on every transport. It is never skipped.
+
+An embedded node (`sdk/go/node`) also commits each tenant SO's PIN through
+the authenticator passed with `server.WithSOAuthenticator`. A tenant create
+that names an SO needs it, in either posture: without the option the node refuses the create
+with an error that names `server.WithSOAuthenticator` and wraps
+`*bootstrap.MissingProvisioningSeamError`.
+
+If the flag is set without a verifier the gate is not installed,
+so a misconfigured deployment cannot lock out the SO surface behind an
+unverifiable check. When disabled (default) every transport's chain is
+unchanged.
+
+### Sending the SO PIN from the Go SDK
+
+Bind the PIN to the context of the SO call; every network transport sends it
+in its own carrier:
+
+```go
+ctx, release, err := sdk.WithSOPIN(ctx, pin)
+if err != nil {
+	return err
+}
+defer release()
+_, err = client.Barrier().BarrierRekeyStart(ctx, &transport.RekeyStartRequest{Domain: transport.DomainUnseal, Threshold: 2})
+```
+
+**The SDK sends the PIN only over TLS, and only to the configured host.**
+
+- gRPC and the Unix socket send it only when the connection uses TLS
+  credentials.
+- REST and MCP send it only on a hop that is `https` and addressed to the host
+  the transport was configured with, and neither one follows a redirect with
+  the PIN.
+
+A PIN-bound call on a plaintext connection, or redirected to `http`, is
+refused with `sdk.SOPINRequiresTLSError` before anything is sent. A call
+redirected to another host is refused with `sdk.SOPINForeignHostError`, and
+any other redirect, to the configured host included, with
+`sdk.SOPINRedirectError`. A
+request that carries a barrier secret in its body (init secret, unseal key,
+passphrase, Shamir share or holder PIN) gets the same TLS check and is refused
+with `sdk.BarrierSecretRequiresTLSError`. A Unix
+socket is a local channel, not an encrypted one: **SO operations over the Unix
+socket need TLS**, like every other transport. The server refuses an SO PIN
+read off a non-TLS connection in any case.
+
+`WithSOPIN` seals a copy of the PIN in protected memory (`secure.Secret`) and
+leaves the caller's buffer alone; `release` destroys the SDK's copy, after
+which the context presents no PIN. Its error is a protected-memory failure
+sealing the PIN. The transports open a plaintext copy per request, write it
+and wipe it, and never log it; a PIN that cannot be opened fails the call
+before it is sent. HTTP header and gRPC metadata values are Go strings, which
+cannot be wiped.
+
+Some operations also carry the PIN in their request's own `so_pin` field,
+which the server reads as well: `BarrierSeal`, `BarrierInitializeShamir`,
+`BarrierRekeyStart`, `BarrierOfficerRevoke`, `BarrierGenerateRecoveryKeys`,
+`CeremonyInitialize` and `CeremonySignCSR`. On QUIC that field is the only
+carrier. **Every network
+transport fills `so_pin` from the bound PIN** when the request carries none, so a
+caller never sets `SOPin` by hand on any transport. A request whose own
+`SOPin` differs from the bound PIN is refused with `sdk.SOPINConflictError`
+before anything is sent, on every transport. Every call wipes the request's
+PINs when it returns, so a request object resent after an earlier call is
+refused with `sdk.ConsumedPINError` (naming the method and which PIN, never its
+value) before anything is sent, on every transport: the resend costs no SO PIN
+attempt. Set the PIN again on a fresh request before retrying.
+
 ## Troubleshooting
 
 **Everything returns "unavailable" or "barrier sealed".** The barrier is

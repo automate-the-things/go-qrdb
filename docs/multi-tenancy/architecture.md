@@ -47,8 +47,9 @@ namespace in an independent backend allocated from the storage volume pool) over
 the tenant's IAM data. The tenant's KV data plane still rides the shared shard
 with key prefixing. Requires `storage.volume_pools` to be configured; without a
 pool, registering a barrier fails with `volume pool not configured on barrier
-registry`. See [seal/multi-tenant.md](../seal/multi-tenant.md) for the barrier
-lifecycle, officer enrollment, and seal strategy selection.
+registry`. See [Per-tenant barriers](#per-tenant-barriers) for key custody and
+[user.md](user.md#the-tenants-own-barrier) for the lifecycle and officer
+enrollment.
 
 ### `volume` — dedicated filesystem volume, full engines
 
@@ -508,9 +509,58 @@ include a tier is refused without consulting counters at all.
 ## Scoping
 
 The tenant comes from **the authenticated mTLS identity**, never from a request
-field. The database is selected separately by `X-QRDB-Database` (or its
-per-transport equivalent). Keyspace and vector namespaces are tenant-partitioned
-on top of that. Detail: [scoping.md](../scoping.md).
+field. The database is selected separately by `X-QRDB-Database`.
+
+### Tenant scope
+
+The request's tenant is the `TenantID` of the authenticated principal. The shared
+auth middleware binds it into the request context (`tenant.WithTenantID`) right
+after authentication, so every downstream service (KV, watch, lease, index,
+time-series and vector) operates within that tenant.
+
+| Aspect | Details |
+|--------|---------|
+| **Source** | The authenticated mTLS identity's `TenantID` (never a client header) |
+| **Default** | An identity with no tenant resolves to the structurally privileged `system` tenant |
+| **Scope** | All KV, watch, lease, index, time-series, and vector operations |
+| **"Is this system scope?"** | Use `tenantid.IsSystem(id string) bool` (or `rbac.IsSystemTenant(identity *auth.Identity) bool` for an `*auth.Identity`), the canonical predicate, re-exported through `sdk/go` as `IsSystemTenant` / `IdentityIsSystemTenant`. Never re-derive `id == "" \|\| id == tenantid.System` at a call site. |
+| **Cross-tenant** | Data operations have no per-request tenant selection: to use another tenant's data, authenticate as an identity in that tenant. For user and role records see [The isolation policy](#the-isolation-policy). |
+
+There is no `X-QRDB-Tenant` header: a client-supplied tenant is never read.
+
+### Database scope
+
+Specifies the database name within the tenant. If omitted, defaults to the
+implicit bootstrap database `system` (`tenant.DefaultDatabase`). Selecting `system`
+explicitly is equivalent to supplying no database scope.
+
+```
+X-QRDB-Database: user-data
+```
+
+| Aspect | Details |
+|--------|---------|
+| **Required** | No (defaults to the `system` database) |
+| **Source** | `X-QRDB-Database` header (gRPC: `x-qrdb-database` metadata), or the SDK scoped client |
+| **Example Values** | `users`, `analytics`, `logs` |
+| **Scope** | All KV, transaction, batch, and query operations |
+| **Invalid Database** | Returns `404 Not Found` |
+
+### Keyspace isolation
+
+Isolation holds regardless of the database selected:
+
+1. **Tenant and Database Prefix**: Keys are prefixed with `<tenant>/<database>/` (`tenant.ComposeNamespace`), e.g. `acme-corp/users/key`; an empty tenant or database falls back to `system`, so the bootstrap pair is `system/system/`
+2. **Vector Namespace Tenant-Partitioning**: Vector namespace names are scoped by the authenticated tenant ID
+   (e.g., tenant-a's `embeddings` namespace is stored separately from tenant-b's `embeddings`),
+   preventing namespace-name collision or cross-tenant access
+3. **Crypto Isolation** (optional): A tenant with dedicated isolation (`barrier`, `volume` or `raft`) has its own barrier, whose DEK encrypts that tenant's KV data.
+   Vector data is encrypted at rest under the node's seal barrier; its tenant isolation comes from the namespace partitioning in step 2, not a per-tenant vector DEK (see [../databases/architecture.md](../databases/architecture.md#current-state)).
+   A dedicated-isolation tenant also chooses how that barrier's key is managed (self-managed by default, or system-managed auto-unseal); see
+   [Tenant barrier key management](#tenant-barrier-key-management)
+
+Tenant and namespace names are validated to exclude control bytes (including the
+internal `\x1f` namespace-scoping separator), preventing key-injection attacks.
 
 ### Every data-plane surface resolves per `(tenant, database)`
 
@@ -708,6 +758,64 @@ scope index maintenance the same way.
 home store (see [Strict tenant isolation](#strict-tenant-isolation--design)),
 which encrypts every value under the tenant DEK and refuses every index
 operation with `kvstore.ErrIndexUnsupported`; `pkg/dao` plans a full scan.
+
+## Per-tenant barriers
+
+Each tenant barrier has its own root key, DEK and `{tenantID}/` storage namespace. A tenant on the shared system barrier cannot change that barrier: enable-encryption is refused with `ErrSharedBarrierImmutable`. When the seal subsystem is not configured, the dedicated-barrier modes cannot be registered.
+
+A per-tenant cryptographic barrier (an `IsolationBarrier` tenant, or `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` for any tenant) is backed by a dedicated per-tenant store allocated from a storage **volume pool**. The daemon must therefore have `storage.volume_pools` configured; without one, barrier registration fails with `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`), so creating an `IsolationBarrier` tenant fails.
+
+### Isolation guarantees
+
+- Each tenant has its own root key and a `<tenantID>/` storage namespace
+- DEKs are independently derived — no shared key material between tenants
+- A read or write through a sealed tenant barrier returns `ErrSealed`
+- System barrier and tenant barriers have independent lifecycles
+- **Vector data is barrier-encrypted at rest**: the vector PebbleDB store is wrapped by
+  the node's at-rest encryptor over the system `StorageBarrier` (`atrest.New`), so vectors,
+  metadata, and index data are encrypted at rest under that barrier's (per-node) DEK — the
+  same model as the KV/MVCC store, not a per-tenant vector DEK. Tenant *isolation* of vectors
+  comes from tenant-partitioned namespace keys (`tenant-a`'s `embeddings` is stored apart
+  from `tenant-b`'s).
+
+### Tenant barrier key management
+
+A dedicated-isolation tenant (`IsolationBarrier`, `IsolationVolume` or `IsolationRaft`) chooses **how its barrier's key is managed** at creation time. The choice is recorded on the tenant as `TenantInfo.BarrierAutoUnseal` and does not change the cryptography of the barrier itself — only *who holds the unseal authority*. The entitlement and the create call are in [user.md](user.md#choosing-the-mode-at-tenant-creation).
+
+| Mode | `barrier_auto_unseal` | Unseal authority | Lifecycle | Use case |
+|------|-----------------------|------------------|-----------|----------|
+| **Self-managed** (default) | `false` | The tenant admin (passphrase / Shamir / hardware strategy) | Created **sealed and uninitialized**; the tenant admin initializes and unseals it, and must re-unseal after every daemon restart | Strongest separation. The operator and the system hold no tenant key. |
+| **System-managed auto-unseal** (opt-in) | `true` | The **system barrier** (strategy id `system-barrier`) | Auto-initialized at create and auto-unsealed credential-free at every boot | Convenience for low-security tenants that must come up unattended. |
+
+#### Self-managed (default, strongest separation)
+
+When `barrier_auto_unseal` is `false` (the default), `CreateTenant` registers the per-tenant barrier but does **not** initialize it — the barrier comes up **sealed**. The tenant admin then drives the barrier lifecycle through the tenant-barrier API:
+
+1. **Initialize** — `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` (`TenantBarrierInitWithStrategy`) with the chosen strategy (`passphrase` default, `none`, `shamir`, or an injected hardware strategy). See [engineering.md](engineering.md#tenant-barrier-strategy-resolution).
+2. **Unseal** — `POST /v1/tenants/{id}/barrier/unseal` (single key) or, for Shamir, the holder quorum (`POST /v1/tenants/{id}/barrier/quorum/submit`).
+
+After a daemon restart the barrier comes up sealed again and the tenant's data is unreachable until it is re-unsealed. This is the strongest posture: the infrastructure operator and the system barrier hold no copy of the tenant key, so they cannot read the tenant's data at rest.
+
+#### System-managed auto-unseal (opt-in convenience)
+
+When `barrier_auto_unseal` is `true`, the tenant root key is AEAD-wrapped under the **system barrier's** master key using the `system-barrier` sealing strategy (the single KEK/DEK custody model; see [architecture.md](architecture.md)). The barrier is **auto-initialized at create** and **auto-unsealed credential-free at boot** whenever the system barrier is unsealed (which it always is after the daemon's own unseal). No per-tenant credential is held or required.
+
+This trades separation for convenience: the system custodies the tenant key, so a system-tenant operator can reach the tenant's data, and the barrier survives an unattended restart. **It is not suitable for high-security tenants** — those should stay on the self-managed default.
+
+**Enable-encryption from auto-unseal:** A tenant on the `StrategySystemBarrier` strategy (auto-unseal) can enable encryption by migrating to a keyed strategy (passphrase/shamir). Like `StrategyNone`, it is a credential-free migration source: the system barrier holds the key, so no credential is loaded. The tenant barrier transitions from system-managed to self-managed at this point, and the tenant admin becomes responsible for the new credential.
+
+System-managed auto-unseal is gated by the `AllowSystemManagedBarrier` entitlement (feature id `system_managed_barrier`). A create request that sets `barrier_auto_unseal: true` for a tenant whose plan does not grant the entitlement is rejected with an `EntitlementError`; the self-managed default is always permitted.
+
+### Who can release the key
+
+The provider also declares `Custody`: who can release the key without the
+tenant present. When the tenant's strategy wraps under a key the tenant itself
+controls, the provider declares `owner`, and an operator with file-system
+access cannot unseal the barrier without that key. When the tenant opts into
+auto-unseal — `system-barrier`, or a key held on the node — the provider
+declares `platform`. That is the tenant's choice to make. The default provider
+reports `platform` for every registered strategy it cannot see into; only a
+composer that knows the key is the tenant's declares `owner`.
 
 ## Per-node-independent key design
 
@@ -1853,9 +1961,8 @@ Open question: SNI as the passthrough routing input.
 
 ## Companion documents
 
-- [scoping.md](../scoping.md) — tenant and database scoping in detail.
-- [seal/multi-tenant.md](../seal/multi-tenant.md) — `BarrierRegistry`,
-  `TenantBarrier`, per-tenant DEK isolation and key-management modes.
+- [engineering.md](engineering.md#tenant-barrier-registry) — `BarrierRegistry`,
+  `TenantBarrier` and seal strategy resolution.
 - [Strict tenant isolation](#strict-tenant-isolation--design) — the
   design that moves every non-required tenant record out of the system tenant.
 - [deployment-multi-node-raft.md](../deployment-multi-node-raft.md) — deploying

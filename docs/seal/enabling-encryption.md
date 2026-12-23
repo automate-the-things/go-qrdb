@@ -382,7 +382,7 @@ toggle. This is not implemented.
 ## See Also
 
 - [README.md](README.md) — Seal subsystem overview
-- [compliance.md](compliance.md) — FIPS/PCI/HIPAA/FedRAMP capability matrix
+- [compliance mapping](../barrier-seal/architecture.md#compliance-mapping) — FIPS/PCI/HIPAA/FedRAMP capability matrix
   (see the `StrategyNone` row)
 - [shamir-custody](../shamir-custody/) — share holders, the recovery domain and the
   authenticated quorum

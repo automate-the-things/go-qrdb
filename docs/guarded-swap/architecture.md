@@ -127,8 +127,7 @@ raw bytes rather than inventing an encoding it would then have to version.
 
 ## Related
 
-- [../distributed-locks/](../distributed-locks/) and
-  [../18-distributed-locking.md](../18-distributed-locking.md) — the lock
+- [../distributed-locks/](../distributed-locks/) — the lock
   primitives built on the same transaction plane.
 - [../key-value/api.md](../key-value/api.md) — the single-key guarded verbs:
   one compare against the value, decided in the state machine, on every

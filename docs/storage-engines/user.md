@@ -152,7 +152,7 @@ a node started with the seal on — see
 ## Tenant isolation
 
 You do not configure this at the storage layer. A tenant's isolation mode
-decides which barrier and which store its data uses. See [../seal/multi-tenant.md](../seal/multi-tenant.md).
+decides which barrier and which store its data uses. See [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers).
 
 ## Volume pools
 

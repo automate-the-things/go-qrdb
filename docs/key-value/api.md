@@ -205,12 +205,27 @@ The response is `{"revision": N}`, the revision of the move.
 - **Database scope** travels in `X-QRDB-Database` on REST, the
   `x-qrdb-database` metadata value on gRPC and Unix, and the equivalent frame
   field on QUIC/MCP. Absent, the server's default database (`system`) is used.
-- **Consistency** travels as the `consistency` query parameter on REST and as a
-  request field elsewhere: `strong`, `linearizable`, `lease_read`, `eventual`,
-  `follower_read`. An unknown value on REST is a 400.
-- **Write mode** travels as the `write_mode` query parameter on REST and as a
-  request field elsewhere: `sync`, `wal_durable`, `batched`. An unknown value
-  on REST is a 400.
+- **Consistency** and **write mode** are selected per request, as below. An
+  unknown value on REST is a 400.
+
+## Consistency and write mode per transport
+
+Read consistency and write durability are selectable on every transport for
+the KV, MVCC, and time-series read/write operations. The wire contract uses an
+**unspecified** default: when a client omits the field the server applies its
+default (linearizable reads / sync writes).
+
+| Transport | Consistency (reads) | Write mode (writes) |
+|-----------|--------------------|---------------------|
+| **gRPC / Unix** | `ConsistencyLevel` enum on the request (`CONSISTENCY_LEVEL_STRONG/LINEARIZABLE/EVENTUAL`; `UNSPECIFIED`=default) | `WriteMode` enum (`WRITE_MODE_SYNC/WAL_DURABLE/BATCHED`) |
+| **QUIC** | Same protobuf request enums as gRPC | Same |
+| **REST** | `?consistency=` query param, any wire name in [engineering.md](engineering.md#consistency-levels--pkgconsistency) | `?write_mode=sync\|wal_durable\|batched` query param |
+| **MCP** | optional `consistency` tool argument, any wire name in [engineering.md](engineering.md#consistency-levels--pkgconsistency) | optional `write_mode` tool argument |
+| **Embedded / SDK** | `transport.WithConsistency(level)` (`ConsistencyStrong/Linearizable/Eventual/Follower`) / `WithAllowStale()` read option | `transport.WithWriteMode(mode)` write option |
+| **Time-series** | `Consistency` field on the TS request structs (SDK) / `consistency` arg/param/enum on each transport | n/a (writes go through Raft proposal) |
+
+REST and MCP accept `follower_read`. The gRPC, Unix and QUIC `ConsistencyLevel`
+enum has no value for `lease_read` or `follower_read`.
 
 ## Request and response schemas
 

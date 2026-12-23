@@ -1,6 +1,6 @@
 # Release — Compatibility policy
 
-> **Status: NORMATIVE; choices A to G adopted as recommended** · Scope: go-qrdb · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-10
 
 <!--
 Copyright 2026 Jeremy Hahn
@@ -19,10 +19,10 @@ limitations under the License.
 -->
 
 What go-qrdb promises its users about change: which surfaces are public, what
-a version number says about each, and how a public thing is retired. This is
-item 9 of the public-release checklist (recorded in
-[readiness.md](readiness.md)). The [owner choices](#owner-choices) at the end
-are settled.
+a version number says about each, and how a public thing is retired. It is the
+compatibility item of the public-release checklist
+([readiness.md](readiness.md)). The [policy choices](#policy-choices) at the end
+give the reasons.
 
 ## Before the first release candidate
 
@@ -56,11 +56,11 @@ the root module and `sdk/go`, which are tagged in lockstep (see
 | Go SDK | Exported identifiers of the `github.com/jeremyhahn/go-qrdb/sdk/go` module and its packages, outside `internal/`. | Removing or renaming an exported identifier; changing a signature, a struct field's type, or documented behaviour; adding a method to an interface users implement. | New packages, functions, types, struct fields, options; new methods on interfaces users only consume. |
 | Wire | Every message, field, method, path, status and error code of the REST, gRPC, QUIC and Unix-socket transports, and the protocol versions they negotiate. | Removing or renaming a method, path, field or enum value; changing a field's type or meaning; reusing a protobuf field number or name; making an optional field required; changing an error code for an existing condition. | New methods, paths, optional fields, enum values clients must already tolerate as unknown; new error detail beside an unchanged code. |
 | CLI | Command names, flags and their arguments, exit codes, and machine-readable output (JSON and other structured formats). | Removing or renaming a command or flag; changing a default; changing an exit code or a structured-output field. | New commands, flags, output fields. Human-readable text and its layout are not public. |
-| On-disk formats | The data directory, Raft log and snapshots, backups and exports. | A release that cannot read data written by an earlier release of the same MAJOR. | A new format the previous release cannot read, if it is enabled only after an explicit finalize step (see [owner choice C](#owner-choices)). |
+| On-disk formats | The data directory, Raft log and snapshots, backups and exports. | A release that cannot read data written by an earlier release of the same MAJOR. | A new format the previous release cannot read, if it is enabled only after an explicit finalize step (see [choice C](#policy-choices)). |
 | Configuration | Configuration file keys, their types and defaults, and the environment variables and flags that set them. | Removing or renaming a key; changing a type, a default, or the meaning of a value. | New keys with a default that keeps earlier behaviour. |
 
 Not public: the root module's Go packages (they back the binaries, not
-callers; see [owner choice F](#owner-choices)), log text, metric names marked
+callers; see [choice F](#policy-choices)), log text, metric names marked
 experimental, test helpers, and any surface behind a feature gate that is not
 yet on by default.
 
@@ -117,7 +117,7 @@ line here.
 ### Deprecation
 
 1. A deprecated thing keeps working, unchanged, for the lifetime of its MAJOR
-   (see [owner choice B](#owner-choices) for the minimum).
+   (see [choice B](#policy-choices) for the minimum).
 2. Deprecation is announced in the release that makes it, under the
    CHANGELOG's `### Deprecated` heading, naming the replacement.
 3. The surface itself says so: a `// Deprecated:` comment in Go, the
@@ -126,25 +126,23 @@ line here.
 4. Removal happens only in a MAJOR, under `### Removed`, and nothing replaced
    is kept beyond it as a shim or alias.
 
-## Owner choices
+## Policy choices
 
-Each adopted the recommendation.
-
-| # | Question | Options | Decision |
-|---|---|---|---|
-| A | What version does the first release candidate carry? | (a) `1.0.0-rc.1`; (b) `0.N.0-rc.1`, keeping the 0.x line through the first public release. | (a): semver gives 0.x no stability promise, so a policy that binds from the first RC needs MAJOR 1. |
-| B | How long does a deprecated wire field, method, CLI flag or configuration key live? | (a) until the next MAJOR, and at least two MINOR releases after the one that deprecates it; (b) until the next MAJOR only; (c) a fixed time (for example 12 months) regardless of version. | (a): removal is breaking, so it can only be a MAJOR; the two-MINOR floor stops a deprecation landing just before a MAJOR with no warning period. |
-| C | Which on-disk data must a release read, and may it be downgraded? | (a) any data written by any earlier release of the same MAJOR; a format the previous MINOR cannot read is enabled only by an explicit finalize step, so a downgrade by one MINOR works until finalize; (b) only data of the previous MINOR, upgrades step by step; (c) as (a) without the finalize step. | (a): it is what lets a cluster roll back a bad upgrade, and it keeps the promise within a MAJOR. |
-| D | Which mixed-version clusters are supported during a rolling upgrade? | (a) adjacent MINOR releases (N and N+1) of one MAJOR, and any PATCH mix; (b) PATCH mixes only, MINOR upgrades take the cluster down; (c) any two releases of one MAJOR. | (a): the industry norm for replicated databases, and testable as a fixed pair in CI. |
-| E | Which releases get fixes? | (a) the latest MINOR, plus security fixes for the previous MINOR for 6 months after its successor; (b) the latest MINOR only. | (b) for the first RC; (a) from the first release with outside users. |
-| F | Is any root-module Go package public API? | (a) no: only `sdk/go` is; root packages users must not import move under `internal/` before the first RC; (b) every exported root package is public. | (a): keeps the promise to the surface that is documented and tested as a client, and lets the server change freely. |
-| G | Are feature-gated surfaces covered? | (a) no, until the gate is on by default; then from that release; (b) yes, from the release that adds them. | (a): a gate exists so the surface can still change. |
+| # | Question | Chosen | Rejected | Why |
+|---|---|---|---|---|
+| A | What version does the first release candidate carry? | `1.0.0-rc.1` | `0.N.0-rc.1`, keeping the 0.x line through the first public release. | Semver gives 0.x no stability promise, so a policy that binds from the first RC needs MAJOR 1. |
+| B | How long does a deprecated wire field, method, CLI flag or configuration key live? | Until the next MAJOR, and at least two MINOR releases after the one that deprecates it. | Until the next MAJOR only; a fixed time regardless of version. | Removal is breaking, so it can only be a MAJOR; the two-MINOR floor stops a deprecation landing just before a MAJOR with no warning period. |
+| C | Which on-disk data must a release read, and may it be downgraded? | Any data written by any earlier release of the same MAJOR; a format the previous MINOR cannot read is enabled only by an explicit finalize step, so a downgrade by one MINOR works until finalize. | Only data of the previous MINOR, upgrading step by step; any data of the MAJOR with no finalize step. | It lets a cluster roll back a bad upgrade, and it keeps the promise within a MAJOR. |
+| D | Which mixed-version clusters are supported during a rolling upgrade? | Adjacent MINOR releases (N and N+1) of one MAJOR, and any PATCH mix. | PATCH mixes only, so a MINOR upgrade takes the cluster down; any two releases of one MAJOR. | It is the industry norm for replicated databases, and testable as a fixed pair in CI. |
+| E | Which releases get fixes? | The latest MINOR for the first RC; from the first release with outside users, also security fixes for the previous MINOR for 6 months after its successor. | - | - |
+| F | Is any root-module Go package public API? | No: only `sdk/go` is; root packages users must not import move under `internal/` before the first RC. | Every exported root package is public. | It keeps the promise to the surface that is documented and tested as a client, and lets the server change freely. |
+| G | Are feature-gated surfaces covered? | No, until the gate is on by default; then from that release. | Yes, from the release that adds them. | A gate exists so the surface can still change. |
 
 ## Gaps
 
-- Before choice F (a) holds, the root module's exported packages that callers
-  must not import need moving under `internal/`; no audit of them is recorded.
-- The guards listed under [Versioned surfaces](#versioned-surfaces) run in
-  every build. Still missing: the upstream etcd client suites (row
-  etcd-kubernetes-conformance) and the mixed-version cluster test of
-  choice D (rolling-upgrades).
+- The root module's exported packages that callers must not import are not yet
+  under `internal/` (choice F).
+- `make release-alpha` and the Release workflow refuse an `-rc.N` version, so a
+  release candidate has no tagging path yet.
+- The upstream etcd client suites are still missing (row
+  etcd-kubernetes-conformance).

@@ -27,7 +27,16 @@ The control-plane (system) and data-plane (tenant) scopes are orchestrated throu
 
 - **System bootstrap** — system barrier + system tenant + system admin + admin-mTLS.
 - **Provision tenant** — minimal control-plane tenant record + tenant-admin enrollment per `AdminEnrollmentMode` (no tenant barrier key held by the system admin): `cert` (default) enrolls the tenant-admin cert during provisioning; `deferred` creates the tenant admin PENDING with no credential bound, returning the user + role ids so the composing host can attach a single-use invitation (`pkg/invite` `TenantStore`) whose redemption binds the admin's first auth factor and activates the account.
-- **Initialize tenant barrier** — tenant-admin self-service (authenticated): initialize THIS tenant's barrier and scope.
+- **Initialize tenant barrier** — tenant-admin self-service (authenticated): register (if needed) and initialize THIS tenant's barrier. The caller's authorization is checked at the API layer, not here.
+
+No key is generated for a tenant admin, and provisioning initializes no tenant barrier.
+
+### System and per-tenant barriers
+
+- **System barrier** holds the **system tenant** (control plane: tenant records, and the identities of every tenant that does not keep them behind its own barrier, `tenant.IAMBehindTenantBarrier`). `bootstrap.BootstrapSystem` initializes a sealed `none` or `passphrase` barrier per `SystemConfig.Strategy`, leaves one that is already unsealed as it is, and never initializes a `shamir` barrier, which is the ceremony's job. A passphrase is supplied at initialize and at every unseal; no configuration key holds it.
+- **Per-tenant barriers** are registered when a tenant is created with `barrier`, `volume` or `raft` isolation (`tenant.TenantService`, `seal.BarrierRegistry.RegisterBarrierTenant`). A system-managed (auto-unseal) tenant's DEK is wrapped under the system barrier and its barrier is initialized at once. A self-managed tenant's barrier is registered sealed and uninitialized: the tenant admin initializes it with `none` or `passphrase` (`bootstrap.InitializeTenantBarrier`), or with `shamir` over the tenant's enrolled share holders. The system admin holds no key for a self-managed tenant's barrier.
+
+The strategies are listed in [../seal/README.md](../seal/README.md); the user model and SPKI binding in [../identity-rbac/architecture.md](../identity-rbac/architecture.md).
 
 
 **System-level admin enrollment is certificate-based** — CSR-sign or
@@ -399,7 +408,20 @@ check, an SO handed over as a PIN record needs an SOPINs implementing
 5. Role and user bootstrap — this feature
 6. Multi-protocol servers start — [../api-server/](../api-server/)
 
-The full sequence is in [../bootstrap.md](../bootstrap.md).
+`qrdbd start` runs this one sequence on first boot and on every restart; only
+the first run initializes. Each step belongs to a feature folder, which is the
+contract for it:
+
+| Step | Owner |
+|------|-------|
+| Configuration, listeners and flags | [../12-configuration.md](../12-configuration.md), [../api-server/cli.md](../api-server/cli.md) |
+| Barrier initialization and unsealing | [../barrier-seal/architecture.md](../barrier-seal/architecture.md), [../seal/README.md](../seal/README.md) |
+| M-of-N share enrollment and claim | [../ceremony/architecture.md](../ceremony/architecture.md), [../shamir-custody/architecture.md](../shamir-custody/architecture.md) |
+| First admin, built-in roles, idempotency | this document |
+| Joining an existing cluster | [../clustering/architecture.md](../clustering/architecture.md), [../clustering/cli.md](../clustering/cli.md) |
+
+First-boot orchestration is idempotent: roles and the admin user are created
+once, and a restart skips every step that already completed.
 
 ## Component boundaries
 
@@ -602,4 +624,4 @@ performs initialization.
 
 ## Companion documents
 
-- [../bootstrap.md](../bootstrap.md) — the bootstrap sequence and deterministic role initialization.
+- [user.md](user.md#walkthrough-one-node-from-your-own-certificates) — the first run, command by command.

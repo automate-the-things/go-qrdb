@@ -240,6 +240,106 @@ at creation wraps the tenant's key under the *system* barrier so the node can
 unseal without the tenant present. Convenient; strictly weaker; entitlement-gated
 for that reason.
 
+### Choosing a strategy
+
+The **tenant admin chooses the per-tenant barrier strategy** — `none` / `passphrase` / `shamir` (or an injected hardware strategy) — via `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` (`TenantBarrierInitWithStrategy`); an empty strategy means `passphrase`. The passphrase strategy requires a passphrase (no derived fallback).
+
+### Shamir tenant barriers
+
+Per-tenant `shamir` is fully supported and follows the **share-holder model** of [shamir-custody](../shamir-custody/): share material is never returned from init or rekey. The flow:
+
+1. **Enrol tenant holders.** `POST /v1/tenants/{id}/barrier/officers` (`{username, role, csr_pem, …}`) has the ceremony CA issue each holder a certificate with a CA-assigned identity, `CN=<username>`, `OU=[<tenant>, <profile>]`, whose only SAN is the agreeing tenant SPIFFE ID, which authenticates with no roles. `GET /v1/tenants/{id}/barrier/officers` lists them and their claim state.
+2. **Initialize.** `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` with `strategy: "shamir"` (and `threshold`/`shares`, where `shares` equals the enrolled holder count) splits the tenant unseal key and seals one HPKE envelope per holder into a `secure.Secret`. The response is **share-free** (`{threshold, total_shares, share_count}`).
+3. **Claim.** Each holder claims its envelope exactly once over a connection presenting its certificate: `POST /v1/tenants/{id}/barrier/officers/{username}/claim/begin` (nonce) → sign → `.../claim/complete`. The claim routes are **identity-gated**: the handler matches the presented certificate against the **target tenant's** holder registry, so a cross-tenant claim fails.
+4. **Unseal.** M holders each submit to `POST /v1/tenants/{id}/barrier/quorum/submit` with `op: unseal`, after a challenge from `.../quorum/begin`; each is counted once, authenticated against the tenant roster. Each tenant barrier owns its own quorum rounds, so quorum state is isolated per tenant. The single-credential `POST /v1/tenants/{id}/barrier/unseal` is for the credential strategies and refuses a Shamir barrier.
+5. **Seal.** Sealing a Shamir tenant barrier also requires a quorum: single-admin `POST /v1/tenants/{id}/barrier/seal` is refused, and M holders submit with `op: seal` instead. `none`/`passphrase` tenant barriers seal directly.
+
+`GET /v1/tenants/{id}/barrier/status` reports `shamir_threshold`/`shamir_total` for shamir barriers. Tenant holders enrol, claim and submit quorum shares with the CLI (`qrdb tenant barrier-officer …` and `qrdb tenant barrier-quorum …`, both taking `--tenant-id`), the SDKs or the desktop application.
+
+### Choosing the mode at tenant creation
+
+The mode is selected on the create call. A system-managed tenant becomes self-managed only by enabling encryption (above); a self-managed tenant cannot become system-managed.
+
+- **REST** — `POST /v1/tenants` with the `barrier_auto_unseal` boolean. Every create names the first admin (`admin_username`) and carries exactly one of `admin_csr_pem` or `admin_cert_pem`:
+
+  ```bash
+  # Self-managed barrier tenant (default; field may be omitted)
+  curl -X POST https://localhost:63002/v1/tenants \
+    --cert system-admin.pem --key system-admin-key.pem \
+    -H 'Content-Type: application/json' \
+    -d '{"id":"acme","name":"Acme Corp","isolation_type":"barrier","admin_username":"alice","admin_csr_pem":"<PEM CSR>"}'
+
+  # System-managed auto-unseal (requires the entitlement)
+  curl -X POST https://localhost:63002/v1/tenants \
+    --cert system-admin.pem --key system-admin-key.pem \
+    -H 'Content-Type: application/json' \
+    -d '{"id":"acme","name":"Acme Corp","isolation_type":"barrier","barrier_auto_unseal":true,"admin_username":"alice","admin_csr_pem":"<PEM CSR>"}'
+  ```
+
+- **CLI** — the `--barrier-auto-unseal` flag on `qrdb tenant create`, which also requires `--admin-username` and one of `--admin-csr` or `--admin-cert`:
+
+  ```bash
+  # Self-managed (default)
+  qrdb tenant create --id acme --name "Acme Corp" --isolation-type barrier \
+    --admin-username alice --admin-csr alice.csr
+
+  # System-managed auto-unseal
+  qrdb tenant create --id acme --name "Acme Corp" --isolation-type volume --barrier-auto-unseal \
+    --admin-username alice --admin-csr alice.csr
+  ```
+
+- **Go SDK** — the `BarrierAutoUnseal` field on `transport.CreateTenantRequest` (carried across all transports), or the `tenant.WithBarrierAutoUnseal` option for the embedded `TenantServicer`:
+
+  ```go
+  _, err := client.Tenants().CreateTenant(ctx, &transport.CreateTenantRequest{
+      ID:                "acme",
+      Name:              "Acme Corp",
+      IsolationType:     transport.TenantIsolationBarrier,
+      BarrierAutoUnseal: true, // opt into system-managed auto-unseal
+      AdminUsername:     "alice",
+      AdminCSRPEM:       csrPEM,
+  })
+  ```
+
+- **TypeScript SDK** — the `barrierAutoUnseal` field on `CreateTenantRequest`:
+
+  ```ts
+  await client.tenants.create({
+      id: 'acme',
+      name: 'Acme Corp',
+      isolationType: 'barrier',
+      barrierAutoUnseal: true,
+      adminUsername: 'alice',
+      adminCsrPem: csrPem,
+  });
+  ```
+
+The `barrier_auto_unseal` create field and the `allow_system_managed_barrier` entitlement field are carried identically across REST, gRPC, QUIC, MCP, Unix, and embedded transports.
+
+### Granting the entitlement (operator)
+
+An operator grants or denies the entitlement per tenant, or sets a deployment-wide default:
+
+- **Per tenant** — `PATCH /v1/tenants/{id}/entitlements` with `allow_system_managed_barrier: true`, or:
+
+  ```bash
+  qrdb tenant set-entitlement acme \
+    --isolation-modes prefix,barrier,volume \
+    --allow-system-managed-barrier
+  ```
+
+- **Deployment default** — `tenant.default_entitlements.allow_system_managed_barrier` in the YAML config applies to any tenant whose own entitlements are unset:
+
+  ```yaml
+  tenant:
+    default_entitlements:
+      allowed_isolation_modes: [prefix, barrier, volume]
+      allow_volume_storage: true
+      allow_system_managed_barrier: false   # secure default: deny
+  ```
+
+The built-in default is `false` (deny) — a tenant must be explicitly entitled before it can opt into system-managed auto-unseal.
+
 ## Working as a tenant
 
 You do not pass a tenant flag. **The tenant comes from your certificate's OU.**
@@ -250,6 +350,65 @@ qrdb --cert-file alice/cert.pem --key-file alice/key.pem kv list app/
 
 The tenant's Admin issues further users' certificates itself, into its own
 tenant only — see [../certificate-authority/user.md](../certificate-authority/user.md).
+
+The database within the tenant is selected by the `X-QRDB-Database` header
+(gRPC: `x-qrdb-database` metadata) or the SDK's scoped client; without one it
+is `system`.
+
+### REST API
+
+```bash
+# Read from the "users" database. The tenant is whatever acme-admin.pem
+# authenticates as; it is NOT specified in the request.
+curl --cacert ca.pem "https://localhost:63002/kv/users/123" \
+  --cert acme-admin.pem --key acme-admin-key.pem \
+  -H "X-QRDB-Database: users"
+
+# Operating as a different tenant means authenticating with that tenant's cert:
+curl --cacert ca.pem "https://localhost:63002/kv/setting" \
+  --cert system-admin.pem --key system-admin-key.pem   # → system tenant
+```
+
+### SDK usage
+
+```go
+client, err := sdk.NewClient(t) // t is a transport built with the tenant's credentials
+if err != nil {
+    return err
+}
+if err := client.Connect(ctx); err != nil {
+    return err
+}
+
+// Tenant is fixed by the credentials the transport authenticated with.
+// The scoped client selects the DATABASE within that tenant.
+users, err := client.DatabaseScoped("users") // a *Client scoped to "users"
+if err != nil {
+    return err // *transport.DatabaseScopeUnsupportedError on a transport without scoping
+}
+val, err := users.KV().Get(ctx, "mykey")
+```
+
+`client.KV()` on the unscoped client reads the `system` database. The SDK
+selects the database scope; the tenant is determined by the authenticated
+identity and cannot be overridden by the client.
+
+### Several databases in one tenant
+
+A tenant (authenticated identity) can use multiple logical databases for different
+workloads, selected via the database scope:
+
+```
+# Same tenant (one identity), different databases:
+X-QRDB-Database: users        # user service
+X-QRDB-Database: analytics    # analytics service
+X-QRDB-Database: prod         # production data
+```
+
+Each database has its own secondary indexes and scheduled-compaction policy.
+Multi-tenant SaaS isolation is achieved by issuing each customer an identity in
+their own tenant; the tenant boundary is then enforced by authentication,
+not by a request parameter.
 
 ## Troubleshooting
 
@@ -430,6 +589,13 @@ CLI verb or API endpoint reads or sets a policy.
 tenant:
   isolation_policy: strict
 ```
+
+Under `operator-access`, system-tenant identities may create vector namespaces,
+and all of them pool into `system`. That is not cross-tenant isolation: use it
+for local development, a single operator or trusted internal tools. Use
+`strict` where namespace ownership must be enforced per authenticated identity
+(multi-tenant SaaS, HIPAA, PCI DSS): a caller acting as the `system` tenant is
+then refused.
 
 **An isolated tenant keeps its own identity.** For a `barrier`, `volume` or
 `raft` tenant, under either policy, its users, roles, role bindings, data-key

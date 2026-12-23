@@ -51,6 +51,31 @@ type LockListResponse   struct{ Locks []*LockInfo }
 `ErrEmptyKey` and `NewLocker`. The embedded transport takes its servicer from
 `embedded.WithLockService(service.LockServicer)`.
 
+`sdk/typescript`, reached as `client.lock` (`LockClient` in
+`sdk/typescript/src/interfaces.ts`):
+
+```typescript
+interface LockClient {
+    acquire(req: LockAcquireRequest): Promise<LockInfo>
+    tryLock(req: LockAcquireRequest): Promise<LockInfo>
+    release(req: LockReleaseRequest): Promise<void>
+    extend(req: LockExtendRequest): Promise<LockInfo>
+    status(key: string): Promise<LockInfo | null>
+    list(prefix?: string): Promise<LockListResponse>
+}
+```
+
+The Go SDK transports:
+
+| Transport | Mechanism | File |
+|-----------|-----------|------|
+| Embedded | Direct service call | `sdk/go/transport/embedded/lock.go` |
+| REST | HTTP JSON POST/GET | `sdk/go/transport/rest/transport_lock.go` |
+| gRPC | Protobuf unary RPC | `sdk/go/transport/grpc/transport_lock.go` |
+| QUIC | Protobuf over QUIC | `sdk/go/transport/quic/transport_lock.go` |
+| Unix | gRPC over UDS | `sdk/go/transport/unix/transport_lock.go` |
+| MCP | MCP tool call | `sdk/go/transport/mcp/transport_lock.go` |
+
 `pkg/lock`:
 
 ```go
@@ -127,7 +152,12 @@ configured, which is the registry-less composition.
   number of times to be fully released. `AcquireCount` is always 1 for
   non-reentrant locks.
 - **`lock.Service.Lock` blocks, `TryLock` does not.** Blocking is implemented as a watch on
-  the lock key plus a CAS retry on release, not a poll loop.
+  the lock key plus a CAS retry on release, not a poll loop. Only a delete event
+  triggers the retry. Every waiter on the key sees the same event and the CAS
+  lets one succeed. When the watch closes, `Lock` retries `TryLock` once and
+  returns its result.
+- **A read failure is not an answer.** `Status` and `Extend` report "no lock" only
+  for a missing key; any other read error is returned as it is.
 - **`Extend` is a keepalive of the lock's lease**, sent after the token check. It
   restores the granted TTL and cannot change it.
 - **TTL expiry releases the lock.** A crashed holder's lock is released by lease

@@ -336,7 +336,7 @@ Built first, in the page store and the server:
 
 Built since: the tier 1 binding on `modernc.org/sqlite`,
 `moderncvfs.Register`, registering VFS `qrdb` over the page store
-([usage](../sqlite-vfs/usage.md)); and the Q4 A restore hook: a restore to
+([user guide](../sqlite-vfs/user.md)); and the Q4 A restore hook: a restore to
 a revision through a scope's MVCC service that changed a key under
 `sqlite/<db>/` restores that database through its page store in one commit
 that carries the generation bump past every earlier one

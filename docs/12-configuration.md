@@ -962,7 +962,7 @@ Configures authentication and role-based access control (RBAC).
   and `qrdb_audit_gate_failures_total{component,outcome="permitted"}`
   respectively. There is deliberately no `auth.so_audit_failure_policy`: two
   keys would let a deployment end up recording one assertion and not the other.
-  See [seal/so-dual-factor.md](seal/so-dual-factor.md).
+  See [barrier-seal/user.md](barrier-seal/user.md#security-officer-dual-factor-so-pin).
 - **`cluster_trust_domain` is the cluster's own trust domain, which no tenant
   may be.** A tenant is a SPIFFE trust domain: a client certificate names a
   tenant only when its first Subject OU and the trust domain of its SPIFFE ID
@@ -1352,7 +1352,7 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 **Notes:**
 
 - The tenant is derived from the authenticated identity, not a request header (see
-  [scoping.md](scoping.md)).
+  [multi-tenancy/architecture.md](multi-tenancy/architecture.md#scoping)).
 - Vector namespaces are tenant-partitioned under either floor.
 
 ---

@@ -272,4 +272,4 @@ entry while its peers applied it.
 ## Companion documents
 
 - [../01-architecture.md](../01-architecture.md) — the system architecture overview: layers, request path, state machines.
-- [../05-consistency.md](../05-consistency.md) — consistency levels, linearizable and lease reads, routing.
+- [engineering.md](engineering.md#consistency-levels--pkgconsistency) — consistency levels, linearizable and lease reads, routing.

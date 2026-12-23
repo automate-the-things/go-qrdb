@@ -605,7 +605,7 @@ less.
 
 ## See Also
 
-- [compliance.md](compliance.md) — FIPS 140-3 / FedRAMP / PCI-DSS / HIPAA requirement matrices
+- [compliance mapping](../barrier-seal/architecture.md#compliance-mapping) — FIPS 140-3 / FedRAMP / PCI-DSS / HIPAA requirement matrices
 - [shamir-custody](../shamir-custody/) — share-holder envelopes and the HPKE suites
 - [Go FIPS 140-3 documentation](https://go.dev/doc/security/fips140) — `GOFIPS140`, `GODEBUG=fips140`, and the module's approved-algorithm list
 - [NIST SP 800-38D](https://csrc.nist.gov/publications/detail/sp/800-38d/final) — GCM, including the IV construction requirement

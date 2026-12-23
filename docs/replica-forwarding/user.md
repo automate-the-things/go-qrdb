@@ -13,7 +13,7 @@ permissions, exactly as if you had asked it directly.
 
 Nothing beyond a running raft cluster. Forwarding is on by default.
 
-To start a cluster, see [bootstrap.md](../bootstrap.md). A node that forwards logs
+To start a cluster, see [clustering/user.md](../clustering/user.md#start-a-three-node-cluster-with-static-peers). A node that forwards logs
 `replica forwarding enabled` with its `timeout` at startup. To change the two
 settings, pass the flags to `qrdbd start` (or set `replica_forwarding.enabled`
 and `replica_forwarding.timeout` in the config file):

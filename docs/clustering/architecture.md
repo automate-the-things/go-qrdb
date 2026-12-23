@@ -844,6 +844,15 @@ when the named replica does.
   works over every transport including unary-only REST; it polls at
   `DefaultMembershipPollInterval`.
 
+- **Ending every startup wait only on a signal.** Rejected: a read that is
+  truly stuck would hold the boot for ever, with the progress log as the only
+  sign. A settling wait instead stops counting its budget while the system
+  shard has no leader that has committed in its term
+  ([engineering.md](engineering.md)).
+- **Failing the boot on any exhausted settling budget and leaving recovery to a
+  supervisor.** Rejected: a short election storm can then make every node exit,
+  and without a supervisor the cluster stays down.
+
 ## Replica state hashes
 
 **Problem.** Raft guarantees every replica of a shard applies the same log in

@@ -276,7 +276,3 @@ not from a vector-specific shard. The `shard_id` field is removed.
   means creating a new namespace and re-upserting.
 - **No cross-namespace search.** A search targets exactly one namespace.
 - **No cross-database search.** A namespace belongs to one database (target).
-
-## Companion documents
-
-- [../15-vectors.md](../15-vectors.md) — the vector reference in detail.

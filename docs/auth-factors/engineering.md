@@ -141,6 +141,95 @@ A PIN is a Go `string` in `PINBackend`, `Service` and the helpers
 
 Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
 
+## Factor interface and registry
+
+`pkg/authfactors/` defines the **Factor** interface and the **FactorRegistry** lookup table that hold the qrdb authentication-factor framework together. It is the contract every concrete factor (FIDO2, PIV, PKCS#11, software mTLS) implements; concrete hardware implementations ship in go-xkms and are registered into qrdb at composition time. The framework and how it is composed are in [architecture.md](architecture.md#the-factor-framework-and-its-composition).
+
+```go
+// pkg/authfactors/factors.go
+type Factor interface {
+    Name() string                                                                          // "fido2", "piv", "pkcs11", "mtls", ...
+    Enroll(ctx context.Context, params *EnrollParams) (*Enrollment, error)
+    Challenge(ctx context.Context, enrollment *Enrollment) (*Challenge, error)
+    Verify(ctx context.Context, challenge *Challenge, response *Response) error
+}
+```
+
+`Enroll` returns only public credential material. `Challenge` issues a nonce with a TTL. `Verify` confirms the response proves possession of the private key without ever seeing the private key.
+
+### Wire types
+
+```go
+type EnrollParams struct {
+    UserID       string
+    MethodParams map[string]any   // factor-specific (slot, attestation_type, ...)
+    TenantID     string
+}
+
+type Enrollment struct {
+    EnrollmentID string
+    UserID       string
+    FactorName   string
+    TenantID     string
+    PublicKey    []byte           // DER public key or WebAuthn serialised credential
+    Metadata     map[string]string
+    EnrolledAt   time.Time
+    RevokedAt    time.Time        // zero == still active
+}
+
+type Challenge struct {
+    ChallengeID  string
+    EnrollmentID string
+    Nonce        []byte           // 32 bytes minimum
+    ExpiresAt    time.Time        // default 5 minutes
+    MethodData   map[string]any
+}
+
+type Response struct {
+    Value    []byte                 // signature / WebAuthn assertion
+    Metadata map[string]string
+}
+```
+
+See `pkg/authfactors/factors.go` for the canonical wire-type definitions and field-by-field encoding rules per factor.
+
+### FactorRegistry
+
+`FactorRegistry` (`pkg/authfactors/registry.go`) is the canonical name -> `Factor` lookup. Names are case-insensitive (`NormalizeName` lower-cases them). It is safe for concurrent use: `Register` / `Unregister` take a short write lock; `Lookup` / `List` / `All` take a short read lock.
+
+```go
+type FactorRegistry struct { ... }
+
+func NewFactorRegistry() *FactorRegistry
+func (r *FactorRegistry) Register(f Factor) error             // name comes from f.Name()
+func (r *FactorRegistry) Unregister(name string)
+func (r *FactorRegistry) Lookup(name string) (Factor, error)  // FactorNotFoundError if absent
+func (r *FactorRegistry) List() []string                      // lexicographic
+func (r *FactorRegistry) All() []Factor                       // lexicographic-by-name snapshot
+```
+
+### Adding a factor
+
+To add a new factor (e.g., an SSH-agent factor for development environments) outside go-xkms:
+
+1. Implement the `Factor` interface in a new package.
+2. Hand `Register` a constructed instance during application startup.
+3. Custodian enrolment, ceremony challenge issuance, and SDK callers route to it by `Name()` automatically.
+
+```go
+type sshFactor struct{ agent agent.Agent }
+
+func (s *sshFactor) Name() string { return "ssh" }
+func (s *sshFactor) Enroll(ctx context.Context, p *authfactors.EnrollParams) (*authfactors.Enrollment, error) { ... }
+func (s *sshFactor) Challenge(ctx context.Context, e *authfactors.Enrollment) (*authfactors.Challenge, error) { ... }
+func (s *sshFactor) Verify(ctx context.Context, c *authfactors.Challenge, r *authfactors.Response) error { ... }
+
+reg := authfactors.NewFactorRegistry()
+if err := reg.Register(&sshFactor{agent: agent}); err != nil { ... }
+
+srv := server.New(cfg, kvSvc, adminSvc, server.WithFactorRegistry(reg))
+```
+
 ## Invariants
 
 - **Minimum PIN length is 6 characters** (counted in bytes), enforced in `Service` **before**

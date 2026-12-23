@@ -156,7 +156,9 @@ the server's answer: REST returns the decoded 429, gRPC and the Unix socket
 the `ResourceExhausted` status, QUIC the `RESOURCE_EXHAUSTED` frame
 (`callerRefusal`, which also stops its connect retry), each a
 `*transport.RequestError` carrying `RetryAfter`, never a
-`*transport.ConnectionError`.
+`*transport.ConnectionError`. When the caller's deadline or cancel cuts the
+last QUIC connect attempt short, `Connect` reports the failure held from the
+attempt before it, not the timeout.
 
 ### The no-login verbs
 

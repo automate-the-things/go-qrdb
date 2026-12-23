@@ -19,12 +19,13 @@ nodes. For the design rationale and implementation details, see
 
 Start a three-node Raft cluster and run `qrdb init` first. The full walkthrough,
 including the CA, is in
-[bootstrap.md](bootstrap.md#first-run-three-node-cluster). The rest of this
+[clustering/user.md](clustering/user.md#start-a-three-node-cluster-with-static-peers). The rest of this
 guide assumes that cluster is running.
 
 This example runs three nodes on one host, so each node has its own Raft, REST
 and gRPC port and data directory. It assumes a CA (`ca.pem`, `ca-key.pem`) from
-the one-node steps in [bootstrap.md](bootstrap.md). On separate hosts, keep the
+the
+[one-node walkthrough](firstboot/user.md#walkthrough-one-node-from-your-own-certificates). On separate hosts, keep the
 default ports and give each host its own address.
 
 ```bash
@@ -362,7 +363,7 @@ the node's Raft address. This is mandatory. The key-delivery sender verifies
 that the recipient certificate has this SAN and that it matches the target node
 before sending the key.
 
-See [bootstrap.md](bootstrap.md#first-run-three-node-cluster) for the
+See [clustering/user.md](clustering/user.md#start-a-three-node-cluster-with-static-peers) for the
 `openssl` commands that issue SPIFFE-SAN node certificates.
 
 ### At the receiving node
@@ -528,11 +529,13 @@ each node (more operational burden, higher security).
 
 ## See Also
 
-- [bootstrap.md](bootstrap.md) — First run: node certificates, SPIFFE URIs,
-  starting a node and a three-node cluster, `qrdb init`
+- [firstboot/user.md](firstboot/user.md#walkthrough-one-node-from-your-own-certificates) — First run of one node:
+  certificates, start, `qrdb init`
+- [clustering/user.md](clustering/user.md#start-a-three-node-cluster-with-static-peers) — A three-node cluster:
+  node certificates and SPIFFE URIs
 - [multi-tenancy/architecture.md](multi-tenancy/architecture.md) — Isolation
   modes, quotas, entitlements
-- [seal/multi-tenant.md](seal/multi-tenant.md) — Barrier lifecycle, key
+- [multi-tenancy/architecture.md](multi-tenancy/architecture.md#per-tenant-barriers) — Barrier lifecycle, key
   management
 - [clustering/user.md](clustering/user.md) — Membership, drain, rebalancing
 - [multi-tenancy/](multi-tenancy/) — Design and implementation details

@@ -60,6 +60,12 @@ Note the naming: the SDK methods drop the `Vector` prefix that the gRPC RPCs
 carry (`SearchSimilar` here, `VectorSearchSimilar` on the wire). The mapping is
 one-to-one and is tabulated in [api.md](api.md).
 
+`VectorService` (`pkg/service/vector_service.go`; `VectorServicer` is an alias)
+is the one service interface behind the gRPC, REST, QUIC and MCP handlers.
+
+`Client.Vector()` never returns nil: it panics when the client's transport does
+not implement `transport.VectorClient`.
+
 ## Namespace geometry
 
 Fixed at creation, immutable thereafter:
@@ -112,6 +118,14 @@ node of its own. An `hnsw` namespace is gated as `flat` and `ivf_flat` are: a
 replica on an older binary reads a metric it does not know as euclidean, so a
 `manhattan` `hnsw` namespace would rank differently there. A host with no feature gates refuses nothing. Every transport reports that type as the
 `transport.VectorIndexType` value.
+
+`index_config` keys: an HNSW namespace reads `m`, `ef_construction` and
+`ef_search` (a value that does not parse is left at its default); an IVF
+namespace reads `num_centroids`.
+
+A namespace name is refused with `InvalidNamespaceNameError` when it is empty,
+longer than 255 bytes, or contains a control character (including the 0x1f
+separator).
 
 ## Namespace update
 
@@ -206,6 +220,28 @@ text.
   (measured). The target design puts them under the database binding's
   encryptor.
 
+## Tenancy, encryption and auto-provisioning
+
+- **Tenant key.** The physical namespace key is the request-context tenant ID,
+  a Unit Separator (0x1f) and the namespace name (`scopedNamespace`,
+  `pkg/service/vector.go`); the `system` tenant's key is the separator and the
+  name. Two tenants can each hold a namespace named `embeddings`.
+- **Strict isolation floor.** Under a `strict` cluster isolation-policy floor
+  ([../multi-tenancy/architecture.md](../multi-tenancy/architecture.md#the-isolation-policy)),
+  `CreateNamespace` with no tenant in the request context fails with
+  `TenantRequiredError`. Under `operator-access` the `system` tenant owns
+  un-tenanted requests.
+- **Encryptor.** The Pebble vector store is opened with
+  `vectorstorage.WithEncryptor` on `lifecycle.Infra.Encryptor`, the instance the
+  MVCC state machine uses; when that is nil the lifecycle derives one from the
+  seal barrier (`atrest.New(infra.SealBarrier)`). With no barrier configured the
+  vector store is plaintext, as the KV store is.
+- **RAG auto-provisioning.** A RAG ingest creates its tenant-scoped namespace if
+  it is absent (`VectorStoreAdapter.EnsureNamespace`,
+  `pkg/service/rag_adapters.go`): the embedding model's dimension, cosine
+  distance unless another metric is given, HNSW index. An existing namespace is
+  not an error.
+
 ## Search modes
 
 | Method | Input | Cost shape |
@@ -250,6 +286,45 @@ Namespace geometry is per namespace, not global. Build flags:
 `WITH_QRDB_VECTOR=1` compiles the feature in; `WITH_QRDB_GPU=1` adds the `gpu`
 tag and the GPU index paths (`pkg/vector/gpu`, with a remote index service
 defined by `pkg/vector/gpu/remote/proto/vector_index.proto`).
+
+### Build tags
+
+With `qrdb_vector`, `cmd/qrdb/vector_enabled.go` registers the `qrdb vector`
+command tree. Without it, `newVectorCmd()` (`cmd/qrdb/vector_stub.go`) returns
+nil, and every desktop GUI vector binding
+(`cmd/qrdb/bindings_vector_stub.go`) returns `FeatureDisabledError`.
+
+### GPU acceleration
+
+`pkg/vector/gpu` provides GPU indexes over NVIDIA cuVS, built under
+`qrdb_vector && gpu`. Under `qrdb_vector && !gpu` the same types compile as
+stubs whose operations return `ErrGPUNotCompiled`. The package is not wired
+into `VectorService`: `CreateNamespaceRequest` has no GPU field, and the service
+builds HNSW, FLAT and IVF indexes only. Outside the package, only
+`sdk/go/vector/index.go` imports it.
+
+| `GPUIndexType` | `String()` | Index |
+|---|---|---|
+| `GPUIndexCAGRA` | `gpu_cagra` | proximity graph, approximate |
+| `GPUIndexIVFFlat` | `gpu_ivf_flat` | inverted file, flat quantization |
+| `GPUIndexIVFPQ` | `gpu_ivf_pq` | inverted file, product quantization |
+| `GPUIndexBruteForce` | `gpu_brute_force` | exhaustive, exact |
+
+`GPUConfig` carries `DeviceID`, `MemoryLimitBytes` (0 = unlimited),
+`BuildBatchSize` and `Enabled`. `NewDeviceManager` returns a `DeviceManager`
+with `Initialize`, `HealthCheck`, `GetMemoryInfo` and `Close`.
+
+`GPUIndexFactory.CreateIndex` returns an `interfaces.HNSWIndex`:
+
+- a remote GPU index when the factory's `RemoteGPUConfig` is enabled;
+- otherwise a CAGRA index in a `GPUIndexAdapter` when `GPUConfig` is enabled and
+  a GPU was detected; an error creating it is returned, not replaced by a CPU
+  index;
+- otherwise the index of the fallback `interfaces.HNSWIndexFactory` given to
+  `NewGPUIndexFactory`.
+
+A GPU build needs CGO, CUDA Toolkit 12.x or later and cuVS (the bridge links
+`-lcuvs -lcudart -lraft`): `make build WITH_QRDB_GPU=1`.
 
 ### IVF clustering and `Config.Seed`
 
@@ -390,6 +465,13 @@ compaction job handles are node-local: the progress call is routed to the node
 that issued the handle, and a handle that node no longer knows (after a restart
 or a leader change) is not-found, after which `GetIndexStats` reports the
 index's state.
+
+`protocol.EncodeVectorUpsert` lays an `OpVectorUpsert` command out as below; the
+op codes are 70-77 (`pkg/protocol/vector.go`).
+
+```
+[op:1][nameLen:2 LE][namespace][timestampUnixNano:8 LE][hasID:1][id:8 LE][dim:4 LE][embedding:dim*4 float32 LE][metadata param block]
+```
 
 ### Keys in the database's store
 

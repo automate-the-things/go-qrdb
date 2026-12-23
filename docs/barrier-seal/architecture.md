@@ -359,7 +359,7 @@ All persistent data is encrypted transparently at rest via the `StorageBarrier`:
 - The barrier operates transparently: callers put/get plaintext, the barrier handles encryption/decryption
   automatically.
 
-See [multi-tenant.md](../seal/multi-tenant.md) for the full tenant-barrier lifecycle and key-management modes.
+See [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers) for the full tenant-barrier lifecycle and key-management modes.
 
 ## Sealing quiesces the encrypted stores
 
@@ -752,6 +752,102 @@ bound, and it falls on nodes that already cannot serve linearizable reads.
 - **A plaintext "sealed" latch file per node.** A restarting node already
   refuses until it reads the replicated records, and a file an attacker with
   disk access can delete is no control.
+
+## Security Officer dual-factor gate
+
+Activation is in [user.md](user.md#security-officer-dual-factor-so-pin); gated operations, carriers and the request contract are in [api.md](api.md#so-dual-factor).
+
+### The node barrier is platform scope
+
+`seal:rekey`, `seal:rotate_root_key`, `seal:generate_recovery`,
+`seal:initialize_shamir` and `seal:seal` act on the **node** barrier, a
+singleton that protects every tenant's data. They are `ScopeCross`: only an
+identity of the system tenant may exercise them, on every transport, with the
+gate on or off. An SO of any other tenant -- holding that tenant's SO role and
+presenting that tenant's own valid PIN -- is refused with `403` /
+`PERMISSION_DENIED`, and so is another tenant's Admin or Operator sealing the
+node barrier. A tenant's own barrier is governed by the `tenant_barrier:*`
+permissions.
+
+The rest of the node barrier's permissions are `ScopeCross` for the same
+reason, whether or not the gate covers them: `seal:bootstrap`, `seal:unseal`,
+`seal:enable_encryption`, `seal:store_manage`, the holder registry (`seal:officer_register`,
+`seal:officer_list`, `seal:officer_revoke`) and the node key ceremony
+(`ceremony:initialize`, `ceremony:sign_csr`). See
+[../auth/roles.md](../auth/roles.md#node-barrier-permissions-are-platform-operator-only).
+
+Sealing is not an SO-gated operation: Admin and Operator hold `seal:seal` by
+design, and the dual-factor gate does not cover it. When a barrier SO PIN is
+configured (the `pin.PINBackend`), a seal must present it in the request's
+`so_pin` on **every** transport: on gRPC, the Unix socket and QUIC,
+`BarrierSeal` takes `BarrierSealRequest{so_pin}`. The Go SDK fills that `so_pin` from
+the PIN bound by `sdk.WithSOPIN`, since `BarrierSeal` takes no request of its
+own.
+
+### The server's copy of the PIN
+
+The server holds the PIN the same way. Each transport seals the PIN it reads
+into the request's factor (`middleware.NewSOFactor`), the gate opens it only
+for the verifier and wipes that copy when the verifier returns, and the sealed
+PIN is destroyed once the gate has decided, or when the request ends if the
+gate never ran. A PIN the node cannot hold in protected memory is refused as
+`SOPINUnavailableError` (503 / `Unavailable`, retryable) and is not audited as
+an invalid PIN.
+
+### The record is part of the decision
+
+**A gated request is refused when its SO-factor record cannot be written.** The
+gate is fail-closed by default, on the operator's `auth.audit_failure_policy` —
+the same single setting that governs the authorization decision one layer out.
+There is no separate SO setting.
+
+An SO operation is the most privileged action the system offers, and an
+unrecorded second factor is exactly the event the trail exists to capture. Both
+halves of the check propagate a failed audit write:
+
+- `middleware.SOMiddleware`, for the route-level dual-factor record, and
+- `auth.SOAuthenticator.VerifySOPIN`, for the PIN verification itself.
+
+What the caller sees when the audit sink is down:
+
+| Condition | Healthy sink | Sink cannot write, `fail-closed` (default) | Sink cannot write, `fail-open` |
+|---|---|---|---|
+| PIN missing | `401 SO PIN required` | `503`, body names the audit failure | `401` as usual |
+| PIN wrong | `401 SO PIN verification failed` | `503`, body names the audit failure | `401` as usual |
+| PIN correct | handler runs | `503`, handler does **not** run | handler runs, gap counted |
+
+`503` and not `401`, because the credential is good and what failed is the
+node: `retry` is the honest instruction, and telling an officer holding a valid
+PIN that the PIN is wrong would send them to re-enrol. The refusal rides
+`qrdb_audit_gate_failures_total{component="so-dual-factor"|"so-auth"}` and an
+`ERROR` log line; it is **not** written to the sink that just failed.
+
+**`SetSOPIN` and `RotateSOPIN` are not gated the same way.** Their own
+completion records are post-commit — the hash is already replicated through
+Raft — so a failed write there is logged and counted rather than propagated;
+refusing would report a completed operation as failed. The *rotation* still
+verifies the old PIN through the gate above before it commits anything.
+
+### Chain position
+
+On REST the middleware sits directly inside the auth middleware, so it runs
+after the caller's identity is resolved into the request context. Only replica
+forwarding, when configured, sits between it and the router:
+
+```
+canonical path → CORS → client-address limit → scope → sealed-window dispatch →
+awaiting-admin-credential gate → sealed-window gate → forward version gate →
+auth → SO dual-factor → replica forwarding → router
+```
+
+Interaction with the sealed window: while the node barrier is sealed, every
+request takes the boot-time listener's path over the raw router, with no
+authentication and no SO gate (see
+[sealed-window.md](../seal/sealed-window.md#auth-model-during-the-sealed-window)). The
+SO-gated verbs on the sealed-window allowlist (`shamir-initialize`,
+`ceremony-initialize`, `ceremony-sign-csr`) are first-boot verbs, served there
+only while enrollment is open; `CeremonySignCSR` still checks the request's own
+`so_pin`.
 
 ## CA key lifecycle
 
@@ -1705,6 +1801,146 @@ memory. They convert after the interface ships, not before:
 - **No custody model.** Officers, shares, quorum, recovery and root tokens are
   [../shamir-custody/](../shamir-custody/).
 
+## Compliance mapping
+
+Cross-reference of go-qrdb cryptographic capabilities against FIPS 140-3, FedRAMP, PCI-DSS v4, and HIPAA requirements. This section maps each regulatory requirement to the qrdb feature that satisfies it.
+
+### Executive Summary
+
+#### FIPS 140-3 (ISO/IEC 19790)
+
+go-qrdb implements the core compliance posture for FIPS 140-3 Level 2:
+
+- **Separation of Duties** (AS10.03): Five-role model with SO governance-only constraint
+- **Split Knowledge** (AS10.05): Shamir M-of-N unseal with quorum threshold
+- **Dual Authorization** (AS10.06): mTLS + SO PIN for SO operations; challenge-response for Custodians
+- **Key Zeroization** (AS10.09): go-enclave locked-memory buffers with secure wipe on barrier operations
+- **Audit Logging** (AS10.10): Append-only hash-chained audit trail with tamper-evidence
+- **Cryptographic Integrity** (AS10.11): SHA-256 hash-chain validation on audit entries
+
+FIPS 140-3 Level 3 requires additional hardware measures (physical tamper detection, secure facility) provided by downstream integrations (hardware seal strategies from go-xkms).
+
+#### FedRAMP Moderate/High
+
+go-qrdb satisfies baseline access control, audit, and key lifecycle requirements:
+
+- **AC-6**: Least Privilege — Role-based access with explicit deny-lists
+- **AU-2**: Audit Events — All barrier, ceremony, RBAC, key operations logged
+- **AU-12**: Audit Generation — Structured audit events with actor, resource, action, outcome
+- **SI-12**: Information Handling — Key zeroization via go-enclave; recovery keys offline
+- **CA-6**: Security Planning — Architecture documentation (this document)
+
+FedRAMP High adds continuous monitoring, incident response, and SIEM integration (addressed via audit API export).
+
+#### PCI-DSS v4
+
+go-qrdb satisfies key management, access control, and logging requirements:
+
+- **3.2.x**: Key Management Program — Documented lifecycle (generate, store, rotate, retire, revoke)
+- **3.6.x**: Key Lifecycle — Rotation, secure deletion via secure wipe
+- **7.1**: Role-Based Access Control — Five-role model with denial enforcement
+- **10.2.x**: Audit Event Logging — Structured logs with actor, resource, action, outcome
+- **12.x**: Security Policies — Documented in code and compliance matrices
+
+#### HIPAA (45 CFR 164.308, 164.312, 164.412)
+
+go-qrdb addresses encryption, access control, and breach notification requirements:
+
+- **164.312(a)(2)(i)**: Encryption & Decryption — AES-256-GCM encryption at rest, TLS 1.3 in flight
+- **164.312(b)**: Audit Controls — Structured event logging with retention policies
+- **164.412**: Breach Notification — Audit trail integrity (tamper-evident hash-chain)
+- **164.308(a)(1)(ii)(B)**: Information Access Control — Role-based access, principle of least privilege
+
+### FIPS 140-3 Requirement Matrix
+
+| Requirement ID | Requirement | go-qrdb Capability | File |
+|---|---|---|---|
+| **AS10.03** | Roles, Services, and Authentication | Five-role model (SO, Admin, Operator, User, Auditor); SO governance-only; RBAC with explicit deny-lists | `docs/auth/roles.md`, `pkg/role/`, `pkg/auth/rbac/` |
+| **AS10.05** | Split Knowledge Procedure | Shamir M-of-N custody of the unseal key by named share holders (Security Officers and custodians); no single holder, operator or administrator ever holds a key or sees a share | `docs/shamir-custody/`, `pkg/seal/quorum.go`, `pkg/seal/holders.go` |
+| **AS10.06** | Dual Authorization Procedure | SO governance: mTLS + PIN; every share-gated operation (unseal, seal, root token, rekey, revocation) needs M distinct holders, each authenticated by an enrolled factor against the roster bound to the key | `pkg/auth/so_auth.go`, `pkg/seal/quorum.go`, `pkg/ceremony/holder_scope.go` |
+| **AS10.09** | Key Zeroization | go-enclave locked pages for material in use and sealed enclaves for material at rest in memory; byte-by-byte wipe on barrier seal; `defer Destroy()` on secret buffers | `go-enclave`, `pkg/seal/`, `pkg/secure/` |
+| **AS10.10** | Integrity of Key Information | SHA-256 hash-chain on audit entries; every audit event includes hash of previous entry; tamper-evident verification | `pkg/audit/chain_file_logger.go`, `pkg/audit/chain.go` |
+| **AS10.11** | Secret Information Integrity | Integrity validation via hash-chain; audit read gated by the `audit:read` and `audit:query` permissions | `pkg/audit/`, `pkg/permission/` |
+| **AS10.14** | Cryptographic Parameters | Approved algorithms: AES-256-GCM (FIPS 197), HKDF-SHA256 (NIST SP 800-56C), Argon2id/PBKDF2-SHA256 (FIPS-aware KDF mode), ECDSA P-256 (FIPS 186-4), HMAC-SHA256 | `pkg/seal/strategy.go`, `pkg/seal/kdf/` |
+| **AS10.19** | Delivery of Key Information | Each share HPKE-sealed (RFC 9180; P-256/P-384 DHKEM in FIPS mode) to its holder's enrolled key; delivered once to the holder's own mTLS session; server copy wiped; the holder opens it locally | `docs/shamir-custody/`, `pkg/ceremony/envelope.go`, `pkg/keydelivery/` |
+| **AS10.23** | Access Control | RBAC with five roles; permission-based enforcement at middleware; explicit deny-lists for SO crypto ops | `docs/auth/roles.md`, `pkg/auth/rbac/rbac.go` |
+| **AS10.27** | Identification and Authentication | mTLS certificates (X.509); SO PIN (via `pkg/pin.PINBackend`); challenge-response via auth factors (PIV, PKCS#11, FIDO2 implementations in go-xkms; software mTLS in qrdb) | `pkg/cert/`, `pkg/authfactors/` (Factor framework + registry), `pkg/pin/` |
+| **AS10.31** | User Zeroization | User PIN held in locked memory during verification; zeroed after use; sealing the barrier wipes the root key and DEKs | `pkg/seal/`, `pkg/secure/`, `go-enclave` |
+
+### FedRAMP Moderate/High Requirement Matrix
+
+| Control | Requirement | go-qrdb Capability | File |
+|---|---|---|---|
+| **AC-6** | Least Privilege | Role-based access with five roles; explicit deny-lists; share holders hold no RBAC access | `docs/auth/roles.md`, `pkg/auth/rbac/` |
+| **AC-3** | Access Enforcement | RBAC middleware on all API endpoints; permission-based denial; audit-logged denials | `pkg/auth/middleware/`, `pkg/audit/` |
+| **IA-2** | Authentication (Enhanced) | mTLS certificates; SO dual-factor (PIN via `pkg/pin.PINBackend`); challenge-response for Custodian (FIDO2, PIV, PKCS#11 implementations injected from go-xkms via `WithFactorRegistry`) | `pkg/cert/`, `pkg/authfactors/`, `pkg/pin/` |
+| **IA-5** | Password Policy | SO PIN hash-committed (Argon2id, PBKDF2-SHA256 in FIPS mode), never stored in clear; a `pkg/pin` PIN shorter than 6 characters is refused (`pin.ErrPINTooShort`) | `pkg/auth/so_auth.go`, `pkg/pin/pin.go` |
+| **AU-2** | Audit Events | Structured audit events for barrier, ceremony, RBAC, keys, tenants, users, roles | `pkg/audit/`, `docs/audit/architecture.md` |
+| **AU-12** | Audit Generation | Slog integration; every event includes timestamp, actor, tenant, role, resource, action, outcome, attributes | `pkg/audit/slog_sink.go` |
+| **SI-12** | Information Management | An independent recovery key split to its own holders; shares sealed to their holders and never persisted server side | `pkg/seal/recovery.go`, `docs/shamir-custody/` |
+| **CA-6** | Security Planning | Documented architecture, role model, audit trail, key lifecycle, threat model | `docs/seal/`, `docs/auth/`, `docs/audit/` |
+
+### PCI-DSS v4 Requirement Matrix
+
+| Requirement | Sub-Requirement | go-qrdb Capability | File |
+|---|---|---|---|
+| **3.2** | Key Management Program | Documented key lifecycle (generate, store, rotate, retire, revoke, distribute, escrow) | `docs/seal/`, `pkg/dek/`, `pkg/cert/` |
+| **3.2.1** | Key Generation | Cryptographically secure random (crypto/rand); FIPS 140-3 approved algorithms (AES, ECDSA, HMAC) | `pkg/seal/barrier.go`, `pkg/cert/` |
+| **3.4.1** | Strong Cryptography | AES-256-GCM (at rest), TLS 1.3 (in flight), ECDSA P-256 (certificates) | `pkg/seal/`, `pkg/cert/` |
+| **3.6.1** | Key Rotation | Quorum-gated rekey of the unseal key (new shares, all earlier shares revoked); DEK rotation (configurable); certificate rotation | `pkg/seal/quorum.go`, `pkg/seal/redistribute.go`, `pkg/dek/` |
+| **3.6.2** | Cryptographic Key Destruction | Secure wipe via go-enclave (unmapped locked pages) and `pkg/secure`; byte-by-byte overwrite for operational keys; recovery shares are held only by their holders | `go-enclave`, `pkg/secure/` |
+| **7.1** | Limit User Access | Role-based access control; five-role model; explicit deny-lists; permission matrix documented | `docs/auth/roles.md`, `pkg/auth/rbac/` |
+| **10.2.1** | User Access to Cardholder Data | Audit events for all access attempts (successful and failed) | `pkg/audit/` |
+| **10.2.2** | User Access to Audit Trail | Audit read gated by the `audit:read` and `audit:query` permissions; the Auditor role holds them with read-only access | `pkg/audit/`, `pkg/permission/`, `docs/auth/roles.md` |
+| **10.2.3** | User Actions on Cardholder Data | Structured audit events capture actor, timestamp, resource, action, outcome | `pkg/audit/` |
+| **10.2.7** | Invalid Access Attempts | Audit logs both successful and failed authentication attempts | `pkg/audit/`, `pkg/auth/middleware/` |
+| **12.2** | Security Policies | Documented in code comments, architecture docs, and compliance matrices | All `docs/` files |
+
+### HIPAA Requirement Matrix
+
+| CFR § | Requirement | go-qrdb Capability | File |
+|---|---|---|---|
+| **164.308(a)(1)(ii)(B)** | Information Access Control (Administrative) | Role-based access control; principle of least privilege; SO governance only; Auditor read-only | `docs/auth/roles.md`, `pkg/auth/rbac/` |
+| **164.312(a)(2)(i)** | Encryption and Decryption (Technical) | AES-256-GCM at rest; TLS 1.3 in flight; approved algorithms per FIPS 140-3 | `pkg/seal/`, `pkg/cert/` |
+| **164.312(b)** | Audit Controls (Technical) | Structured audit event logging with retention; query API; integrity validation via hash-chain | `pkg/audit/`, `docs/audit/architecture.md` |
+| **164.412** | Breach Notification (Administrative) | Audit trail integrity (tamper-evident hash-chain); event immutability; comprehensive logging for breach investigation | `pkg/audit/chain_file_logger.go`, `pkg/audit/chain.go` |
+
+### Features
+
+| Feature | Notes |
+|---------|-------|
+| **Separation of Duties (SO governance-only)** | Explicit deny-lists in RBAC; defense-in-depth enforcement. The built-in `owner` role, outside the five, is inert under strict separation of duties (FIPS mode or `auth.separation_of_duties: true`). |
+| **Shamir M-of-N Custody** | `pkg/seal` (roster, quorum) + `pkg/ceremony` (holder engine) |
+| **Share-Holder Enrolment & Authenticated Quorum** | Security Officers and custodians enrolled alike; public records only; shares HPKE-sealed to each holder |
+| **Auth Factor framework (Factor interface + FactorRegistry)** | qrdb owns the `Factor` framework and the software mTLS factor. FIDO2, PIV, PKCS#11 factor implementations live in go-xkms and register through `WithFactorRegistry`. |
+| **Hardware seal strategies (PKCS#11, TPM2, cloud KMS)** | Implemented in go-xkms and registered into qrdb's `seal.StrategyRegistry`. |
+| **FIPS-Aware KDF** | `seal.FIPSEnabled()` — the runtime FIPS module state, then `GOFIPS140` (with `off` honoured as disabled) — selects PBKDF2-SHA256 (NIST SP 800-132); Argon2id otherwise. The sealed blob records its KDF: a PBKDF2 blob unseals in either mode, an Argon2id blob is refused while FIPS is active. |
+| **PIN Management (canonical `pkg/pin`)** | `pin.PINBackend` + `SoftwareBackend` in qrdb; TPM2 / PKCS#11 hardware backends in go-xkms injected via `WithPINBackend`. |
+| **Versioned Credential Rotation** | `credentials.CredentialService.RotateCredential` with a grace period (`RotateOptions.GracePeriod`); see [../credentials/architecture.md](../credentials/architecture.md). |
+| **Audit Event Logging** | Hash-chained, tamper-evident, query API across all protocols |
+| **`StrategyNone` (no-encryption barrier)** | Dev / OS-level FDE deployments. |
+| **Recovery Key** | `pkg/seal/recovery.go`; independent Shamir split |
+| **Multi-Tenant Barriers** | `pkg/seal/barrier_registry.go`, `pkg/dek/` |
+| **Root Token Generation** | Derived from the root key a share quorum reconstructs, for emergency unlock (`pkg/seal/quorum.go`, `pkg/seal/root_token.go`) |
+
+### What go-qrdb Does NOT Claim
+
+The following are out of scope for go-qrdb and are handled by downstream consumers or deployment:
+
+- **Physical Security** (FIPS 140-3 PH*): Secure facility, tamper detection, physical access controls — handled by deployment environment
+- **Hardware-Specific Strategies** (TPM2, cloud KMS): Provided by go-xkms or consumer application
+- **Long-Term Key Archival**: External storage (e.g., AWS Secrets Manager, HashiCorp Vault); qrdb focuses on runtime key lifecycle
+- **SIEM Integration**: Audit events are exported via REST/gRPC/MCP API; consumer integrates with SIEM
+- **Multi-Node Key Replication**: qrdb uses Raft for state replication; hardware-specific key replication (e.g., HSM synchronization) is deployment-specific
+- **Forensics & Post-Incident Analysis**: qrdb provides audit logs; forensic analysis is consumer responsibility
+- **Regulatory Compliance Certification**: This section is a capability map, not a formal certification. Legal review is required before deployment.
+
+### Verification & Testing
+
+- **Unit tests**: Role matrix conformance, permission denial, algorithm selection
+- **Integration tests**: End-to-end ceremony with audit trail; custodian unseal with share envelope delivery
+- **Compliance tests**: Table-driven: for each (role, resource, action), assert allowed/denied; every FIPS/PCI/HIPAA event is emitted
+
 ## Companion documents
 
 - [seal/sealed-window.md](../seal/sealed-window.md) — the sealed-window endpoint
@@ -1712,7 +1948,15 @@ memory. They convert after the interface ships, not before:
   sequence.
 - [seal/enabling-encryption.md](../seal/enabling-encryption.md) — the
   encryption-at-rest lifecycle.
-- [seal/compliance.md](../seal/compliance.md) — FIPS, FedRAMP, PCI-DSS and
-  HIPAA mapping.
-- [seal/multi-tenant.md](../seal/multi-tenant.md) — per-tenant barrier
+- [multi-tenancy/architecture.md](../multi-tenancy/architecture.md#per-tenant-barriers) — per-tenant barrier
   isolation; see also [../multi-tenancy/](../multi-tenancy/).
+- [fips140-mode.md](../seal/fips140-mode.md) — The `GODEBUG=fips140=only` CI job, the approved-algorithm remediation, the exemption register, and what remains permanently unavailable under strict enforcement
+- [roles.md](../auth/roles.md) — Canonical five-role definitions and SoD constraints
+- [shamir-custody](../shamir-custody/) — share holders, envelope delivery and the authenticated quorum
+- [auth-factors/engineering.md](../auth-factors/engineering.md#factor-interface-and-registry) — `Factor` framework + `FactorRegistry` (hardware factor implementations ship in go-xkms)
+- [audit/architecture.md](../audit/architecture.md) — Audit event schema and retrieval API
+- [FIPS 140-3 ISO/IEC 19790](https://csrc.nist.gov/publications/detail/fips/140/3) — Official standard
+- [NIST SP 800-57 Part 2 §5](https://csrc.nist.gov/publications/detail/sp/800-57-part-2/final) — Key management best practices
+- [PCI-DSS v4](https://www.pcisecuritystandards.org/documents/PCI-DSS-v4-0.pdf) — Payment Card Industry Security Standard
+- [FedRAMP Moderate/High Baseline](https://www.fedramp.gov/documents-documents/) — Federal security requirements
+- [HIPAA 45 CFR 164](https://www.ecfr.gov/current/title-45/section-164.312) — HIPAA Technical Safeguards

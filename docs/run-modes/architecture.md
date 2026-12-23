@@ -298,7 +298,10 @@ Reaching zero is a package split, one feature at a time. Already separate:
   binding). The two modes keep
   separate stores and no migration exists, so the remedy is to start with the
   recorded mode or use a fresh data directory. A data directory without the
-  marker is fresh and records the starting mode.
+  marker is fresh and records the starting mode. A marker naming the starting
+  mode is accepted only after the data directory is synced, so a claim whose
+  directory sync failed cannot be lost to a power cut and let the other mode
+  start.
 
 ## Companion documents
 

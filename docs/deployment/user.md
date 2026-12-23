@@ -150,7 +150,7 @@ does not matter. A VM whose clock rate wanders after live migration or a long
 pause is the case to watch.
 
 Near or after lease expiry a read falls back to the heartbeat round on its own;
-nothing needs configuring for that. See [../05-consistency.md](../05-consistency.md#3-leaseread) for why.
+nothing needs configuring for that. See [../key-value/engineering.md](../key-value/engineering.md#leaseread) for why.
 
 ## Troubleshooting
 

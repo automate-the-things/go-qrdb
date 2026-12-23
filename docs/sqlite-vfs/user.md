@@ -1,4 +1,7 @@
-# SQLite VFS — Using Tier 1 as a Go Library
+# SQLite VFS — User Guide
+
+> **Status: NORMATIVE** · Scope: go-qrdb
+> Conflicts with this document are defects. Fix them here first.
 
 Tier 1 of the SQLite VFS backend ([architecture](architecture.md)) runs a
 stock SQLite application on qrdb's MVCC store: package
@@ -28,11 +31,8 @@ transport and address, for example gRPC on its default port:
 bin/qrdb --transport grpc --server localhost:63003 sqlite query app.db "SELECT id, v FROM t"
 ```
 
-`exec` and `query` take `--concurrency lock|optimistic` (default `lock`) and
-`--stage-threshold`. Exit code 5 is `SQLITE_BUSY` and 13 is `SQLITE_FULL`. A
-database name must be a valid name; `:memory:` is refused. Restore a database
-to an earlier revision with
-`qrdb sqlite restore app.db --revision N [--dry-run] [--force]`.
+The verbs, their flags and exit codes, and the database name rules are in
+[cli.md](cli.md).
 
 For a first Go program, read `ExampleRegister`: it builds a backend with
 `sqlitevfs.NewMVCCBackend(ms)`, a Store with
@@ -98,9 +98,8 @@ The extended code `SQLITE_BUSY_SNAPSHOT` is 517; `code & 0xff` is
 `qrdb sqlite` needs a binary-safe transaction and range wire, because page
 keys and values are raw bytes. It refuses the REST and MCP transports before
 it writes anything: their keys are JSON strings, so they carry only UTF-8
-keys. Use the `grpc`, `quic` or `unix` transport. The default is `unix`; for
-the others pass `--transport grpc|quic` and `--server host:port`
-(defaults `localhost:63003` for gRPC and `localhost:63004` for QUIC).
+keys. The transports it takes, with their addresses and flags, are in
+[cli.md](cli.md#connection).
 
 ## Restore
 
@@ -135,10 +134,8 @@ error instead.
 Creating a new database is gated by `sqlitevfs.Admit`: the tenant needs the
 `sqlite-vfs` entitlement and a free slot under its SQLite-database count
 cap; an existing database opens with neither. The system tenant is always
-entitled and has no count cap. An operator sets them with
-`qrdb tenant set-entitlement <tenant-id> --allow-sqlite-vfs` and
-`qrdb tenant update-quotas <tenant-id> --max-sqlite-databases`. A library user calling
-`NewStore` over an embedded Backend is not gated. The server gates the
+entitled and has no count cap. An operator sets them with the
+commands in [cli.md](cli.md#tenant-settings). A library user calling `NewStore` over an embedded Backend is not gated. The server gates the
 write that creates a database on its services of every isolation type: a
 commit or staged publish that puts a database's meta record while none is
 live is refused with the entitlement or quota error and writes nothing, and

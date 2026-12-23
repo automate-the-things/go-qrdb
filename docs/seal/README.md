@@ -24,8 +24,8 @@ The first two ship inside qrdb. The third ships in go-xkms and is **registered i
 
 - [sealed-window.md](sealed-window.md) — Sealed-window endpoint allowlist, format-version sentinel, pre-host listener boot sequence.
 - [shamir-custody](../shamir-custody/) — share holders (Security Officers and key custodians), the authenticated quorum, rekey, revocation and recovery.
-- [multi-tenant.md](multi-tenant.md) — Per-tenant barrier isolation via `NamespacedBackend`.
-- [compliance.md](compliance.md) — FIPS, FedRAMP, PCI-DSS, HIPAA mapping.
+- [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers) — Per-tenant barrier isolation.
+- [Compliance mapping](../barrier-seal/architecture.md#compliance-mapping) — FIPS, FedRAMP, PCI-DSS, HIPAA mapping.
 - [enabling-encryption.md](enabling-encryption.md) — Encryption-at-rest lifecycle: transparent decryption, strategy-fixed-at-init, enabling encryption on an existing `none` deployment in place, and how encrypted backups are recovered.
 - [../auth-factors/architecture.md](../auth-factors/architecture.md) — PIN backend used by the SO/User PIN ceremony.
 
@@ -161,7 +161,7 @@ Use cases:
 | Feature | Description | Documentation |
 |---------|-------------|---------------|
 | Shamir threshold unsealing | M-of-N unseal by a quorum of authenticated share holders | [shamir-custody](../shamir-custody/) |
-| Multi-tenant barriers | Independent barrier per tenant via BarrierRegistry, with per-node-independent key custody | [multi-tenant.md](multi-tenant.md) |
+| Multi-tenant barriers | Independent barrier per tenant via BarrierRegistry, with per-node-independent key custody | [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers) |
 | Recovery key | An independent key wrapping the root key, split to its own recovery holders | [shamir-custody](../shamir-custody/) |
 | Rekey | Quorum-gated redistribution; cryptographically revokes all prior shares without rotating the root key | [shamir-custody](../shamir-custody/) |
 | Root token generation | One-time admin token minted by a holder quorum | [shamir-custody](../shamir-custody/) |
@@ -201,7 +201,7 @@ All persistent data is encrypted transparently at rest via the `StorageBarrier`:
 - The barrier operates transparently: callers put/get plaintext, the barrier handles encryption/decryption
   automatically.
 
-See [multi-tenant.md](multi-tenant.md) for the full tenant-barrier lifecycle and key-management modes.
+See [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers) for key-management modes and [the tenant barrier lifecycle](../multi-tenancy/user.md#the-tenants-own-barrier).
 
 ## No cross-node share exchange
 
@@ -513,12 +513,12 @@ The desktop GUI's `SealBinding` (`cmd/qrdb/bindings_seal.go`) is a thin delegate
 
 ### Per-tenant barriers
 
-The **tenant admin chooses the barrier strategy** — `none` / `passphrase` / `shamir` — defaulting to `passphrase`. A cryptographic barrier requires a storage **volume pool** configured on the daemon (`storage.volume_pools`); without one, `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` returns `volume pool not configured`. New tenants default to `prefix` isolation (no pool needed). Per-tenant `shamir` follows the same share-holder model as the system barrier: holders are enrolled per tenant (`POST /v1/tenants/{id}/barrier/officers`), init responses are share-free, each holder claims its envelope once via the tenant claim endpoints, and the tenant barrier is unsealed and sealed only by a holder quorum (`POST /v1/tenants/{id}/barrier/quorum/submit`). See [multi-tenant.md](multi-tenant.md).
+The **tenant admin chooses the barrier strategy** — `none` / `passphrase` / `shamir` — defaulting to `passphrase`. A cryptographic barrier requires a storage **volume pool** configured on the daemon (`storage.volume_pools`); without one, `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` returns `volume pool not configured`. New tenants default to `prefix` isolation (no pool needed). Per-tenant `shamir` follows the same share-holder model as the system barrier: holders are enrolled per tenant (`POST /v1/tenants/{id}/barrier/officers`), init responses are share-free, each holder claims its envelope once via the tenant claim endpoints, and the tenant barrier is unsealed and sealed only by a holder quorum (`POST /v1/tenants/{id}/barrier/quorum/submit`). See [multi-tenancy](../multi-tenancy/user.md#choosing-a-strategy).
 
 ## Compliance Documentation
 
 - **[../auth/roles.md](../auth/roles.md)** — Five-role model (SO, Admin, Operator, User, Auditor) with FIPS 140-3 AS10.03 separation of duties
-- **[compliance.md](compliance.md)** — FIPS 140-3, FedRAMP, PCI-DSS v4, HIPAA requirement cross-reference
+- **[Compliance mapping](../barrier-seal/architecture.md#compliance-mapping)** — FIPS 140-3, FedRAMP, PCI-DSS v4, HIPAA requirement cross-reference
 - **[shamir-custody](../shamir-custody/)** — share holders, the two domains (unseal and recovery), envelope delivery and the authenticated quorum
 
 ## See Also

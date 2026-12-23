@@ -366,7 +366,7 @@ browser:
 
 ## Companion documents
 
-- [../seal/so-dual-factor.md](../seal/so-dual-factor.md) — SO PIN
+- [../barrier-seal/architecture.md](../barrier-seal/architecture.md#security-officer-dual-factor-gate) — SO PIN
   authentication of governance operations.
 - [../seal/sealed-window.md](../seal/sealed-window.md) — the listener that
   serves holders while the node is sealed.

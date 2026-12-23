@@ -544,7 +544,7 @@ one, and a bound Owner role is stripped in the tenant that issued it.
 the authenticated one (`subject.attrs.<key>`) that certificate fields and
 token claims populate, so an attribute written to a user record can never
 satisfy a policy written against an authentication-derived value of the same
-name. See [../auth/abac.md](../auth/abac.md#tenant-scoping).
+name. See [Tenant scoping](#tenant-scoping).
 
 **Which tenant a request is authorized in.** Every transport, the embedded
 one included, makes its entry permission check in the caller's own tenant —
@@ -1223,6 +1223,180 @@ the policy is that grant written down.
   policy is deleted and the serial revoked; every transport applies the same
   requirement.
 
+## Identity layer boundary
+
+go-qrdb's auth subsystem is **identity-layer**. It owns tenants, users,
+roles, role memberships, and the permission registry. That registry carries
+the stack's shared permission vocabulary: besides the identity-domain
+operations it declares the families downstream services check — cryptographic
+keys, the broker data-plane families (`objstore:*`, `orchestrator:*`) and
+`passwords:*` — and `pkg/permission/builtin_role_grants.go` grants them to the
+built-in roles.
+
+Downstream consumers (go-xkms and others) read identity / role
+membership from qrdb via the SDK and decide over their own resources with
+those permission names.
+
+### What lives in qrdb
+
+- **Tenants** (`pkg/tenant`) — including the reserved `system` tenant.
+- **Users** (`pkg/user`) — passwordless principals scoped to a tenant.
+- **Roles** (`pkg/role`) — name + permission list, scoped to a tenant.
+- **Role memberships** — `User.RoleIDs` (roles of the user's own tenant) and
+  `User.RoleBindings` (tenant-scoped grants) are the assignment edges.
+- **Permission registry** (`pkg/permission/constants.go`) — comprehensive permission
+  set including:
+  - tenant CRUD, its cross-tenant variants (`tenants:*:cross`), `tenants:approve`, and tenant barriers
+  - user CRUD and authentication factors
+  - role CRUD and permission listing
+  - audit log access (read, query, stream)
+  - KV / MVCC / transaction / batch / watch / lease / index / time-series / vector / lock operations
+  - cryptographic keys (sign, verify, encrypt, decrypt, wrap, unwrap, create, rotate, delete, derive)
+  - certificate management (issue, enroll, delegate, revoke, list, read) and trust anchors (add, list, remove)
+  - certificate authority (CA) and ACME operations
+  - seal/barrier operations and recovery
+  - ceremony operations
+  - broker data-plane operations (`objstore:*`, `orchestrator:*`) and static passwords (`passwords:*`)
+- **System-tenant rule** — a cross-scope permission (`:cross`, tagged
+  `ScopeCross`) takes effect only for an identity in the `system` tenant;
+  every other identity is bound to its own tenant.
+
+### What does NOT live in qrdb
+
+- Hardware-specific authentication factor implementations (FIDO2, PIV, PKCS#11, TPM2). These live in go-xkms and implement the `authfactors.Factor` interface, registered in an `authfactors.FactorRegistry`.
+- Hardware seal strategy implementations (TPM2, PKCS#11, cloud KMS, Vault). These live in go-xkms and register into qrdb's `seal.StrategyRegistry`.
+- Application-specific resource models beyond the core qrdb / go-xkms domains (e.g. a static-password / team domain). qrdb's registry declares the permission names such a domain checks (`passwords:*`), not the domain's model.
+- Policies over an application's own resources. qrdb implements role-based access control, with an optional ABAC decorator over it ([ABAC authorization decorator](#abac-authorization-decorator)); a downstream application's resource policies belong to that application.
+
+The split respects module boundaries: qrdb owns core identity, cryptographic operations, and seal/barrier lifecycle. go-xkms and the applications inject hardware backends and application-specific domains via composition.
+
+### Pattern for downstream applications
+
+```go
+// Look up identity / role membership through qrdb (sdk/go Client).
+perms, err := qrdbClient.RBAC().ListPermissions(ctx, identity)
+// or:
+user, err := qrdbClient.Users().GetUserByUsername(ctx, tenantID, username)
+
+// Then make the permission decision in the application's own domain.
+allowed := app.CheckPermission(user.RoleIDs, "keys", "sign")
+```
+
+The downstream app owns the permission semantics; qrdb owns the membership.
+
+### Why the split
+
+- **Cohesion.** qrdb holds one shared permission vocabulary for the stack, so
+  a new permission family is a change to qrdb's registry; how a downstream
+  application models the resources behind it stays in that application.
+- **Multi-tenant security.** A bug in a downstream application's permission map cannot leak
+  cross-tenant identity data, because the identity layer is upstream of
+  the permission decision.
+- **Multiple consumers.** Multiple apps can share one qrdb identity service
+  without colliding on each other's permission names.
+
+### Cross-cutting authorization in qrdb
+
+Authorization in qrdb itself uses qrdb's permission registry (e.g.
+`tenants:list:cross`, `certs:revoke:cross`). Downstream apps that need to
+perform identity-layer operations (e.g. an admin UI listing all tenants)
+go through qrdb's RBACClient:
+
+```go
+err := qrdbClient.RBAC().Authorize(ctx, identity, "tenants", "list:cross")
+```
+
+Authorization for the app's *own* domain stays inside the app.
+
+## ABAC authorization decorator
+
+`pkg/auth/abac` layers attribute-based access control over the RBAC
+authorizer. It is the canonical home of the policy engine (compiler,
+resource trie, condition parser, evaluator); it does not store, replicate or
+cache policies, which the host supplies.
+
+The policy document format and its configuration are in
+[user.md](user.md#attribute-based-policies-abac).
+
+### Decorator semantics
+
+`abac.Decorate(inner, opts...)` returns an `auth.Authorizer` composing
+ABAC with the wrapped (RBAC) authorizer:
+
+1. **Explicit DENY match** → deny immediately with `*abac.PolicyDeniedError`
+   (wraps `auth.ErrUnauthorized`, names the policy and rule). ABAC deny
+   overrides an RBAC allow.
+2. **Explicit ALLOW match** → allow immediately. ABAC can grant beyond RBAC.
+3. **No rule matched** → delegate to the inner authorizer. RBAC decides.
+
+One addition to step 3: before delegating, an explicit allow of a permission
+that implies the requested one (`users:create` implies `admin:capabilities`)
+also allows the request, except for a delegated identity or one carrying token
+scope.
+
+With zero policies configured (and `WithLiveReload` not supplied), `Decorate`
+returns the inner authorizer unchanged. Deny rules of
+**all** applicable policies are evaluated before any allow rule
+(deny-overrides combining), so an allow in one policy can never shadow a
+deny in another.
+
+### Tenant scoping
+
+Policies are owned by `metadata.tenant`. A request targeting tenant *T*
+(from `tenant.FromContext`) is evaluated against *T*'s policies **plus the
+reserved system tenant's policies** — system-tenant policies are
+platform-wide guardrails. One tenant's policies never affect another
+tenant. When the target *is* the system tenant, the set is evaluated once.
+
+The check subject is built from the `auth.Identity`: `Subject` becomes
+the subject's `ID` (`subject.id`), `AccountName()` its `Name`
+(`subject.name`), and `TenantID`, `Roles` and `Groups` map directly; `Authenticated`
+is true only for a non-nil identity. A nil identity matches no policy and always falls through
+to the inner authorizer. The target tenant is available in conditions as
+`request.tenant`.
+
+The subject carries two attribute namespaces, and they are never merged:
+
+| Namespace | Source | Condition | `match` key |
+|---|---|---|---|
+| authenticated | `Identity.Metadata` — certificate fields, token claims | `subject.attrs.<key>` | `<key>` |
+| user record | `Identity.Attributes` — the user's stored `attributes`, written by an administrator holding `roles:assign` | `subject.user_attrs.<key>` | `user_attrs.<key>` |
+
+A bare name only ever reads the authenticated namespace. A user-record
+attribute called `organization` is therefore invisible to a policy that
+matches `organization`, whether or not the authenticator set one: nobody who
+can edit a user record can forge a value a policy treats as coming from the
+certificate or token.
+
+### Live reload
+
+The active policy set can be replaced at runtime, without restarting the
+process, via `Decorator.Reload(policies []*abac.Policy) error`. Reload
+compiles and validates the new set before swapping it in: a failed reload
+(bad policy, parse error) returns the typed compilation/validation error and
+leaves the previously active set fully in force — a reload never partially
+applies. The swap is a single atomic pointer store, so `Authorize` reads the
+active set lock-free and concurrently with any number of in-flight `Reload`
+calls.
+
+`Decorate` returns a `*Decorator` (which implements `Reload`) whenever it
+wraps at all — i.e. whenever at least one policy was configured, or
+`WithLiveReload()` was passed. `WithLiveReload` forces the wrapper even with
+zero initial policies, so an embedder that starts with none can still add
+its first policy later (e.g. from a downstream policy CRUD store) instead of
+restarting.
+
+`sdk/go/node.Node` exposes the seam as `Node.ABACPolicyReloader()
+abac.PolicyReloader`, non-nil whenever the node was built with
+`WithABACPolicies`, `WithABACPolicyDir`, or `WithABACLiveReload`. The
+embedded in-process transport (`node.Client().RBAC()`) and, when auth is
+enabled, every network transport's `AuthMiddleware` (REST, gRPC, unix, QUIC,
+MCP, MySQL, PostgreSQL) share the SAME composed authorizer instance
+(`pkg/auth/wiring.AuthorizerConfig.Authorizer` /
+`AuthMiddlewareConfig.Authorizer`), so a single `Reload` call is visible to
+every transport atomically — qrdb stays the one authorization decision
+point rather than each transport caching an independently-reloadable copy.
+
 ## Component boundaries
 
 | Piece | Package | Owner |
@@ -1359,8 +1533,4 @@ describes the code.
 - [auth/roles.md](../auth/roles.md) — the built-in roles with their full
   permission matrix and the FIPS 140-3 AS10.03 separation-of-duties
   constraints.
-- [auth/abac.md](../auth/abac.md) — attribute-based access control.
-- [auth/layering.md](../auth/layering.md) — how the authorization layers compose.
-- [auth/custom-authorizers.md](../auth/custom-authorizers.md) — replacing or
-  extending the authorizer.
 - [registration.md](registration.md) — registration policy: `invite_only` or `open` per tenant and the public `Register` verb.

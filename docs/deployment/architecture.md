@@ -196,7 +196,7 @@ an acknowledgement toward the lease only when that window covers the lease. So:
 
 A wall-clock step does not affect the lease. When the lease is out the read
 falls back to the heartbeat quorum round. [user.md](user.md#keep-replica-clocks-disciplined)
-states the operator requirement; [../05-consistency.md](../05-consistency.md#3-leaseread)
+states the operator requirement; [../key-value/engineering.md](../key-value/engineering.md#leaseread)
 the read guarantee.
 
 ## Build and CI dev-cache passthrough

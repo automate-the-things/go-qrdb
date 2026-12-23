@@ -49,7 +49,7 @@ projects share a shape without either importing the other's declaration.
 
 An engine carries no tenant knowledge. A tenant's isolation mode is applied
 above it; see
-[../seal/multi-tenant.md](../seal/multi-tenant.md).
+[multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers).
 
 ### The file engine: a hashed, flat, content-addressed layout
 
@@ -419,6 +419,38 @@ between nodes.
   Anything richer (revisions, ranges, transactions) is built above it, which is
   what lets a new backend be small.
 
+For the segment layout:
+
+- **One object per key as the layout.** Rejected: write and listing cost scale
+  with the key count. An in-house LSM was rejected as well: qrdb already runs
+  and tests Pebble, and a second compaction, manifest and WAL implementation
+  buys nothing.
+- **Waiting for Pebble to stabilise its remote-storage API, or forking it.**
+  Rejected: the surface is marked experimental for the shape of its Go API,
+  there is no date for a stable one, and a fork is code qrdb would maintain.
+  `go.mod` pins the exact Pebble version instead.
+- **A WAL that is not durable on the node, relying on the Raft log, or a remote
+  WAL.** Rejected: a standalone store has no log beneath it, one rule for both
+  cases is simpler, and Pebble has no remote WAL or MANIFEST.
+- **SSTables shared between replicas.** Rejected: replicas would stop being
+  independent appliers, which needs a change to the go-quicraft apply model. A
+  prefix per store keeps compaction ownership inside one instance.
+- **go-objstore's own encryption, or provider server-side encryption alone.**
+  Rejected: the first is a second cipher path with its own keys, outside the
+  barrier's key custody; the second does not exist on the local and memory
+  providers and leaves the data outside the barrier.
+- **Migrating the one-object-per-key layout in place, or reading both
+  layouts.** Rejected: either keeps the old decoder alive as a compatibility
+  surface. Data moves by logical copy or by backup and restore.
+- **Caching whole objects as the permanent answer, or calling provider SDKs for
+  ranged reads.** Rejected: the first leaves cold reads of large SSTables slow
+  and the cache growing with the working set; the second ends go-objstore being
+  the only source of backends.
+- **Allowing object storage for databases and Raft state machines in one step,
+  or for neither.** Rejected: under Raft every replica would write to a bucket
+  under load with no tested failover, and allowing neither would leave the
+  layout to standalone nodes only.
+
 ### The closed engine is part of the interface, not an afterthought
 
 `Close` is one of the interface's methods, so "what happens to a call that
@@ -513,9 +545,35 @@ credential file and settings the backend rejects are refused at open only.
 
 A project above go-quicbaas reaches the provider only through the go-quicbaas
 SDK, never through go-qrdb. The consumer's open returns go-qrdb's key-value
-`Storage`, not a go-objstore blob interface. The answers to the seam's
-questions are in
-[../decisions/object-storage-provider-seam.md](../decisions/object-storage-provider-seam.md).
+`Storage`, not a go-objstore blob interface.
+
+### Alternatives rejected for the provider seam
+
+- **Choosing the provider over the wire, alone or beside the in-process SDK.**
+  Rejected: it needs a route that carries a credential on the wire. The REST
+  and gRPC database-create requests take no provider settings.
+- **Leaving provider discovery to the consumer through go-objstore.** Rejected:
+  it would miss the providers registered with go-qrdb and couple the consumer
+  to go-objstore.
+- **An engine over a go-objstore pool of backends.** Rejected: an engine's data
+  must stay on one backend for its life. A pick per open can put the same
+  database on another backend and lose it, and pinning the pick makes a
+  one-entry pool. Placement across backends is the consumer's.
+- **Archive-only backends as stores.** Rejected: a store needs low-latency
+  read and write. An archive tier is a backup destination.
+- **Creating and deleting buckets from go-qrdb.** Rejected: that is account
+  administration at the provider, and it needs a bucket-admin credential.
+  The consumer creates the bucket before it hands go-qrdb the settings.
+- **Changing settings or the credential on an open engine.** Rejected:
+  go-objstore keeps no credential handle, so a change builds a new backend
+  anyway, and a live swap adds a concurrency surface to every read and write.
+  The consumer closes the engine and opens a new one.
+- **A go-qrdb creator type for `RegisterObjStoreProvider`.** Rejected: go-qrdb
+  would be defining a backend interface. It takes go-objstore's
+  `factory.StorageCreator`.
+- **Returning go-objstore's blob interface, or a blob interface of go-qrdb's
+  own, from the consumer's open.** Rejected: the first hands the consumer
+  go-objstore types; the second is another storage API to design.
 
 ## Trust boundaries
 
@@ -569,8 +627,8 @@ The SPEC row `object-storage-lsm` is `future`. Of it, main does not have:
   database's raft state storage accept `pebble`, `file` and `memory` only.
 - **Ranged reads.** They need a ranged read in go-objstore.
 
-The decisions behind the layout, with the alternatives, are in
-[../decisions/object-storage-lsm.md](../decisions/object-storage-lsm.md).
+The layout's rejected alternatives are under
+[Alternatives rejected](#alternatives-rejected).
 
 ## Companion documents
 

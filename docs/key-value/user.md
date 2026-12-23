@@ -54,10 +54,8 @@ qrdb kv put app/config/timeout 30s
 qrdb kv get app/config/timeout
 ```
 
-**Pick how fresh the read must be.** The default is good for almost everything.
-Reach for `--consistency strong` only when a stale read would be a correctness
-bug (a balance check before a transfer), and `--consistency eventual` for
-dashboards where staleness is fine and speed matters.
+**Pick how fresh the read must be.** The default is good for almost everything;
+see [Choosing a consistency level](#choosing-a-consistency-level).
 
 ```bash
 qrdb kv get accounts/123/balance --consistency strong
@@ -110,6 +108,36 @@ exactly where it is.
 ```bash
 qrdb --database billing kv list invoices/
 ```
+
+## Choosing a consistency level
+
+| Level | What you get | Cost |
+|---|---|---|
+| `strong` or `linearizable` (default) | every write that completed before the read | one round trip to a quorum |
+| `lease_read` (REST and MCP) | the same, answered locally while the leader holds its lease | local lookup while the lease holds |
+| `follower_read` | everything the replica you asked knew to be committed; during a network partition it can miss newer writes | wait for that replica to catch up |
+| `eventual` (alias `stale`) | whatever the replica holds, possibly old | local lookup |
+
+| Data | Level |
+|---|---|
+| Account balance, audit log | `strong` or `linearizable` |
+| Configuration values, notifications | `linearizable` |
+| User settings | `linearizable` or `lease_read` |
+| Session tokens | `lease_read` or `eventual` |
+| Metrics, dashboards, caches, search indices, debugging | `eventual` |
+
+A single-node server has one copy of the data, so every level sees every
+committed write. To try the levels against one:
+
+```bash
+qrdbd start --config configs/qrdb.yaml
+qrdb kv put mykey v
+qrdb kv get mykey --consistency eventual
+```
+
+`qrdbd --listen` (default `0.0.0.0:63001`) is the Raft bind address. The REST
+and admin HTTP port is `--admin-port` (default `63002`). See
+[../clustering/cli.md](../clustering/cli.md) for connection flags.
 
 ## Reading a key's version
 

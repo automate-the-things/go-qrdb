@@ -43,12 +43,12 @@ initializes its barrier and leaves it unsealed (a Shamir barrier stays sealed
 until its holders initialize custody); a node that opens the database from disk
 starts it sealed. Dropping the database removes its key material. The
 self-managed and system-managed tenant
-barrier modes are described in [../seal/multi-tenant.md](../seal/multi-tenant.md).
+barrier modes are described in [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers).
 
 ## Cross-References
 
 - [Architecture Overview](../01-architecture.md)
 - [Configuration Reference](../12-configuration.md)
 - [API Reference](../api-server/api.md)
-- [Tenant & Database Scoping](../scoping.md)
+- [Tenant & Database Scoping](../multi-tenancy/architecture.md#scoping)
 - [Multi-Tenancy: Isolation, Quotas & Entitlements](../multi-tenancy/architecture.md)

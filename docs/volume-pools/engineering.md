@@ -163,7 +163,7 @@ type Service interface {
 counts. `PoolDetail` is a `PoolView` plus one `NodeReportRow` per node.
 
 The node-local step of the tenant move
-([../decisions/volume-pool-tenant-moves.md](../decisions/volume-pool-tenant-moves.md))
+([architecture.md](architecture.md#moving-a-tenant-between-pools))
 is built in `move_copy.go`; these functions are called by
 `seal.BarrierRegistry.RunMoveCopyStep`, which `seal.MoveStepRunner` calls on
 each node:
