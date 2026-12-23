@@ -19,8 +19,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-This document goes with the SPEC row `rolling-upgrades` ([SPEC.md](../SPEC.md),
-issue #1628). It states the release negotiation as built:
+This document goes with the SPEC row `rolling-upgrades` ([SPEC.md](../SPEC.md)).
+It states the release negotiation as built:
 the set of adjacent releases a node accepts (SPEC clause (1)), what each
 node-to-node channel announces and where it refuses a gap (clauses (2) and
 (3)), the feature gate (clause (4)), the review of the row against the
@@ -82,12 +82,12 @@ predate the catalog").
 | Cluster enrolment | `JoinRequest.ReleaseVersion` (the joiner's release); `JoinResponse.ReleaseVersion` carries the member's release on a refusal. The first frame keeps its version ‖ suite byte (`0x01`) | the signing member, before the join token is consumed, so the same token works once the joiner runs an adjacent release; a pending join keeps the checked release | `*release.GapError`, channel `enrollment`; REST 409; the joiner rebuilds the typed gap from the response and exits | `pkg/clusterenroll` (`join_csr.go`, `join_http.go`, `pending_join.go`) |
 | Cluster enrolment wire | TLS ALPN (RFC 7301) `qrdb-enroll/1`, the only identifier the joiner offers; the member's REST listener lists it beside the key-delivery identifiers and serves it as HTTP/1.1 | the TLS 1.3 handshake; then the join route, which refuses a connection that negotiated anything else before reading the CSR | `*clusterkeys.WireVersionError`, channel `cluster-enrolment`, answered REST 426 Upgrade Required; a member that does not speak the version refuses the handshake (alert 120). The joiner reports either refusal as a `*clusterkeys.WireVersionError` | `pkg/clusterenroll` (`alpn.go`, `join_http.go`), `pkg/api/rest` (`server.go`) |
 | Raft membership | `Member.ReleaseVersion` in each node's member record | `featuregate.Gate.AdmitReplica` / `admitRelease` on every add, reading the member stores afresh and rechecking immediately before the proposal; `Gate.Start` refuses a restart onto a release no longer adjacent to the committed members; a node whose state machine has no leases starts the gate for release admission alone (`Gate.StartAdmission`: the restart release check, the release record and admission reads of the stored records, no activation) | `*release.GapError`, channel `raft-membership`; a candidate with no announced release is `*featuregate.UnannouncedCandidateError`; gRPC and QUIC `FAILED_PRECONDITION`, REST 409 | `pkg/cluster` (`membership.go`), `pkg/cluster/featuregate` |
-| Key delivery | TLS ALPN (RFC 7301) from `keydelivery.Protocols` (today `qrdb-keydelivery/1` only), offered by the sender and by the REST listener of a key-receiving node after its own entries, on the Key B `GetConfigForClient` path too; the request header `X-Qrdb-Keydelivery-Wire` (`keydelivery.HeaderWireVersions`), the sender's `keydelivery.Protocols` comma-separated (ruling 1888); then `Envelope.ReleaseVersion` (the sender's release), bound into the HPKE info string (`sealInfo`), so it cannot be altered without failing `Open` | the TLS 1.3 handshake; then the receiver, which refuses a connection that negotiated no key-delivery protocol (h2, http/1.1 or none), then a request whose header names none of `keydelivery.Protocols`, both before the body is read, and checks the envelope release before the placement gate and before `Open` | alert 120 `no_application_protocol` from the handshake; REST 426 for a connection that negotiated none or a header that names none; REST 409 with the receiver's release for a release gap. No common wire version (the alert or the 426) is not a release gap: the sender returns `ErrDelivery` joined with a `*clusterkeys.WireVersionError`, channel `key-delivery`, naming the wire versions it offered and, after a 426, the recipient's wire versions and release (both unknown after the alert). A 409 is `ErrDelivery` joined with a `*release.GapError`, channel `key-delivery`. Neither is retried | `pkg/keydelivery` (`protocol.go`, `hpke.go`, `keydelivery.go`), `pkg/clusterkeys` (`receiver.go`, `sender.go`), `pkg/api/rest` (`server.go`) |
-| Replica forwarding (REST, gRPC, QUIC, MCP) | `CallerAssertion.WireVersion` (JSON `wire_version`), the forwarding node's forwarding wire version (`forward.WireVersion`, today `qrdb-forward/1`; the receiver accepts `forward.WireVersions`, the current one first and at most one previous), and `CallerAssertion.ReleaseVersion` (JSON `release_version`), its release, both inside the signed on-behalf assertion. REST, gRPC and MCP listeners negotiate `h2` / `http/1.1` by ALPN, so the wire version cannot travel in the handshake | the receiving node, after the assertion's signature verifies: the wire version first, then the release, both before any handler. On REST and MCP the signature-verified wire version (`forward.SignedVersions`) is checked before the body is read; the gRPC interceptor receives a decoded message, so there the check follows the decode | a wire version it does not speak, or none (no compatibility path, ruling 1354): `*clusterkeys.WireVersionError`, channel `replica-forwarding`, naming both sides' wire versions and both releases, never admitted; a release that is not adjacent: `*release.GapError`, channel `replica-forwarding`; the release gap answers REST and MCP 409 (never the opaque 401, never admitted anonymously), gRPC and QUIC `FAILED_PRECONDITION`. The wire-version refusal answers REST 426 Upgrade Required, MCP 426 (no bearer challenge, never admitted anonymously), gRPC `FAILED_PRECONDITION` and QUIC `FAILED_PRECONDITION` (`statusWireVersion`; the QUIC wire has no Upgrade Required code), each carrying the `WireVersionError` text; never the authentication fallback | `pkg/auth/forward` (`assertion.go`, `signed_versions.go`), `pkg/auth/middleware` (`onbehalf.go`, `rest.go`, `grpc.go`), `pkg/api/mcp` (`auth.go`), `pkg/api/quic` (`auth.go`) |
+| Key delivery | TLS ALPN (RFC 7301) from `keydelivery.Protocols` (today `qrdb-keydelivery/1` only), offered by the sender and by the REST listener of a key-receiving node after its own entries, on the Key B `GetConfigForClient` path too; the request header `X-Qrdb-Keydelivery-Wire` (`keydelivery.HeaderWireVersions`), the sender's `keydelivery.Protocols` comma-separated; then `Envelope.ReleaseVersion` (the sender's release), bound into the HPKE info string (`sealInfo`), so it cannot be altered without failing `Open` | the TLS 1.3 handshake; then the receiver, which refuses a connection that negotiated no key-delivery protocol (h2, http/1.1 or none), then a request whose header names none of `keydelivery.Protocols`, both before the body is read, and checks the envelope release before the placement gate and before `Open` | alert 120 `no_application_protocol` from the handshake; REST 426 for a connection that negotiated none or a header that names none; REST 409 with the receiver's release for a release gap. No common wire version (the alert or the 426) is not a release gap: the sender returns `ErrDelivery` joined with a `*clusterkeys.WireVersionError`, channel `key-delivery`, naming the wire versions it offered and, after a 426, the recipient's wire versions and release (both unknown after the alert). A 409 is `ErrDelivery` joined with a `*release.GapError`, channel `key-delivery`. Neither is retried | `pkg/keydelivery` (`protocol.go`, `hpke.go`, `keydelivery.go`), `pkg/clusterkeys` (`receiver.go`, `sender.go`), `pkg/api/rest` (`server.go`) |
+| Replica forwarding (REST, gRPC, QUIC, MCP) | `CallerAssertion.WireVersion` (JSON `wire_version`), the forwarding node's forwarding wire version (`forward.WireVersion`, today `qrdb-forward/1`; the receiver accepts `forward.WireVersions`, the current one first and at most one previous), and `CallerAssertion.ReleaseVersion` (JSON `release_version`), its release, both inside the signed on-behalf assertion. REST, gRPC and MCP listeners negotiate `h2` / `http/1.1` by ALPN, so the wire version cannot travel in the handshake | the receiving node, after the assertion's signature verifies: the wire version first, then the release, both before any handler. On REST and MCP the signature-verified wire version (`forward.SignedVersions`) is checked before the body is read; the gRPC interceptor receives a decoded message, so there the check follows the decode | a wire version it does not speak, or none (no compatibility path): `*clusterkeys.WireVersionError`, channel `replica-forwarding`, naming both sides' wire versions and both releases, never admitted; a release that is not adjacent: `*release.GapError`, channel `replica-forwarding`; the release gap answers REST and MCP 409 (never the opaque 401, never admitted anonymously), gRPC and QUIC `FAILED_PRECONDITION`. The wire-version refusal answers REST 426 Upgrade Required, MCP 426 (no bearer challenge, never admitted anonymously), gRPC `FAILED_PRECONDITION` and QUIC `FAILED_PRECONDITION` (`statusWireVersion`; the QUIC wire has no Upgrade Required code), each carrying the `WireVersionError` text; never the authentication fallback | `pkg/auth/forward` (`assertion.go`, `signed_versions.go`), `pkg/auth/middleware` (`onbehalf.go`, `rest.go`, `grpc.go`), `pkg/api/mcp` (`auth.go`), `pkg/api/quic` (`auth.go`) |
 | QUIC frame protocol (clients and replica forwarding) | TLS ALPN (RFC 7301) from `wire.Protocols()`: the current identifier first and at most one previous; today `qrdb-quic/3` only (`protocols_release.go`; the test-only `qrdb_upgrade_probe` and `qrdb_upgrade_gap` builds swap the list) | the TLS 1.3 handshake | alert 120 `no_application_protocol` (QUIC error `0x178`), never a decode failure; the Go SDK reports it as a typed, non-retryable refusal; the replica `FrameForwarder` returns `*clusterkeys.WireVersionError`, channel `quic`, at once without retrying | `pkg/api/quic/wire`, `pkg/api/quic` (`replica_forward.go`), `sdk/go/transport/quic` |
 | Raft transport | unchanged: ALPN `quicraft`, go-quicraft `WireVersion` / `WireWindow`, internal to go-quicraft | go-quicraft | go-quicraft `ErrUnsupportedVersion` | go-quicraft (seam Q3, clause (7), open) |
 | Raft command encoding | `[op:1][payload]`, no version; a new command is used only after its feature activates (clause (4)) | the feature gate, before proposing | `UnsupportedFeatureError` / the documented pre-activation fallback | `pkg/protocol`, `pkg/cluster/featuregate` |
-| SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` is listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included (review finding #2465), and `users:create` also grants the capability report (`internal/impliedgrant`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). After the create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
+| SDK request fields | `activeFeatures` in the capability report: `pending-user-ttl` is listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included, and `users:create` also grants the capability report (`internal/impliedgrant`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). After the create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; the post-response checks in `sdk/go/transport` |
 
 **Feature gate (clause (4)).** Each node advertises its features.
 `Gate.Enabled` is true only once a feature is activated cluster-wide (every
@@ -119,10 +119,9 @@ and outcome). A system-shard configuration change ID past an intent's bound one
 does not retire it: go-quicraft checks the ID before it enqueues the add, not
 when the add is applied, so an add paused after that check can still commit.
 An intent of another claimant is kept until its candidate records a release
-or the claimant retires it, so an add still in flight is never forgotten. go-quicraft #1192
-(a configuration check on the Raft worker at the proposal boundary) is no
-longer needed for the release rule; it stays a hardening item
-([plans/1628.md](../plans/1628.md) "rw1628wa").
+or the claimant retires it, so an add still in flight is never forgotten. A
+configuration check in go-quicraft on the Raft worker at the proposal boundary
+is no longer needed for the release rule; it stays a hardening item.
 
 Documents that said version equality was required and change with this row:
 [clustering/user.md](../clustering/user.md) "Upgrading a cluster",
@@ -155,9 +154,9 @@ compatibility statement" (module tags; cluster adjacency is this document),
 
 ## Questions for review
 
-The owner ruled on Q4 (a) and approved the SPEC row text as written. Q5 is
-answered by ruling 1354 (owner decision 224): no capability probe and no
-code that exists only for an earlier alpha release. Q1 and Q2 are settled by convention. Q3 stays open.
+Q4 (a) is decided and the SPEC row text is approved as written. Q5 is
+answered: no capability probe and no code that exists only for an earlier
+alpha release. Q1 and Q2 are settled by convention. Q3 stays open.
 
 1. **What "adjacent" means before 1.0.** Adopted; see
    [Adjacent releases](#adjacent-releases).
@@ -174,8 +173,8 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    activation and uses every feature of its build from its first start.
    Its `qrdbd` start therefore commits every feature it supports to the
    ledger right after `featuregate.CheckLedger` passes and before any shard
-   starts (`checkFeatureLedger`, `cmd/qrdbd/feature_gate.go`; owner
-   decision QR-4c Q6, ruling 1888). An older binary that lacks one of those
+   starts (`checkFeatureLedger`, `cmd/qrdbd/feature_gate.go`). An older
+   binary that lacks one of those
    features refuses the data directory with `UnsupportedFeatureError`: a
    standalone downgrade across a release that adds a gated feature is
    refused. Tested by `TestCheckFeatureLedger_*` (`cmd/qrdbd`). The Go
@@ -242,15 +241,15 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    acknowledges, completing the round. Restarted on a binary without the
    feature, it never acknowledges, so the round never writes the activation
    key and no member enables the feature: no entry that needs it exists.
-   A release that carries #2123 also refuses that member at startup
+   A current release also refuses that member at startup
    (`featuregate.CheckActivated` reads the `activated` decision, not only
-   the activation key). A release before #2123 reads only the activation
+   the activation key). An earlier release reads only the activation
    key, so it starts normally; it is held off by the open round, not by a
    startup refusal. Tested by
    `TestRealStore_DownMemberRestartedOnNRefusesBeforeEnable`, standalone
    and Raft. The decision record
-   can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`,
-   owner item 476). The operator reaches it with
+   can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`).
+   The operator reaches it with
    `qrdb cluster features withdraw <feature>` over every transport (REST
    `POST /admin/features/withdraw`, gRPC and Unix `WithdrawFeature`, QUIC
    `admin.WithdrawFeature`, MCP `qrdb_feature_withdraw`, embedded
@@ -290,12 +289,12 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
 4. **SPEC Boundaries ban on compatibility shims** ([SPEC.md](../SPEC.md)
    Boundaries; [multi-tenancy/architecture.md](../multi-tenancy/architecture.md)
    "No backward-compatibility code"). Speaking release N's wire from N+1 is
-   compatibility code. Ruled: the ban is
+   compatibility code. The ban is
    scoped. Code that speaks exactly one previous release's wire, behind the
    version negotiation and deleted in the release after, is allowed
    (`wire.Protocols` keeps at most one previous identifier). Any other shim
    stays banned.
-5. **How a client learns what a server supports** (the #1601 TTL case).
+5. **How a client learns what a server supports** (the pending-user TTL case).
    There is no capability bit and no release-version comparison in the SDK.
    Every Go SDK transport checks the answer to a TTL-bearing `CreateUser`
    (`transport.EnforcePendingTTL`): an answer without `PendingExpiresAt`
@@ -305,7 +304,7 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    returned statuses (`transport.EnforceStatusFilter`).
    **Send-side refusal (clause (5)).** docs/SPEC.md line 204, clause (5),
    requires the SDK to refuse before it sends a field the server would
-   drop. The owner decided how (ruling 1888, QR-4a (b)): one capability
+   drop. The mechanism is one capability
    entry per gated feature, shown only once that feature is activated; the
    release version is not offered to clients for this. Before a
    TTL-bearing `CreateUser`, every Go SDK transport reads the capability
@@ -314,8 +313,8 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    that predates the list, or one where the feature is not active yet),
    returns `*transport.CapabilityUnsupportedError` without sending the
    create. A report that cannot be read refuses the create too, the read
-   error wrapped, a read refused on permissions included (review finding
-   #2465). So that a provisioner holding `users:create` but not
+   error wrapped, a read refused on permissions included. So that a
+   provisioner holding `users:create` but not
    `admin:capabilities` (the case
    `TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol` keeps) can still
    send its TTL, a role grant of `users:create` also grants the capability
@@ -324,19 +323,18 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    delegation's scope is never widened; the permissions listing and the
    Authorize endpoint report the same). The permission refusal stays in the
    error chain beside the `CapabilityUnsupportedError`. An older server lacks that grant and refuses the
-   report, so such a caller's TTL create is refused there. Ruling 1354 (owner decision 224: alpha
-   releases carry no backward compatibility) removed the row's earlier
-   pending-user-ttl capability bit and SDK pre-flight; the per-feature
-   entry of ruling 1888 replaces them. `EnforcePendingTTL` and
-   `EnforceStatusFilter` came to main with #1587 and #1651 and stay. A peer
+   report, so such a caller's TTL create is refused there. Alpha
+   releases carry no backward compatibility, so there is no
+   pending-user-ttl capability bit and no SDK pre-flight probe; the
+   per-feature entry replaces them. `EnforcePendingTTL` and
+   `EnforceStatusFilter` stay. A peer
    node of an earlier alpha release announces no release and is refused on
    every node-to-node channel ([Channels](#channels)), never served by a
    fallback. The permission a
-   TTL-bearing create needs is an owner question (owner-questions.md,
-   12-05) and is not changed here.
+   TTL-bearing create needs is not changed here.
 6. **An N binary that meets an N+1 command in its log** (clause (3): never a
-   decode failure or divergence). The owner decided (ruling 1888, Q7 (b)):
-   the activation check runs before log replay, so the case cannot occur.
+   decode failure or divergence). The activation check runs before log
+   replay, so the case cannot occur.
    An N+1 command enters the log only once its feature is activated, and
    activation waits until every system-shard member has committed the
    feature to its ledger (see Rollback, above). Every start reads that
@@ -368,20 +366,20 @@ row. Each test states which pair of builds it runs on:
   (`buildReleaseBinary`), so N, N+1 and N+2 announce real, parseable releases.
 - **Released pair.** No release differs from the one before it in feature
   support yet: v0.58.5-alpha and earlier lack the pending-user TTL (feature
-  `pending-user-ttl`, #1587). Once the first release that carries #1587 and
+  `pending-user-ttl`). Once the first release that carries that feature and
   this row is tagged, T1-T4, T6 and T7 also run on the released pair, which is
   not run yet. The released pair is the newest release of the newest minor and
   the newest release of the previous minor, so the pair is always one minor
   apart. Two patch releases of one minor are never the pair. The T4
   `pending-user-ttl` activation case runs on a fixed historical pair, the first
-  release that carries #1587 against v0.58.5-alpha.
+  release that carries the feature against v0.58.5-alpha.
 
 | Test | What it proves | Test |
 |---|---|---|
 | T1 | Roll a three-node cluster N → N+1 one node at a time under a recorded workload. The clusterproof linearizability checker (`test/clusterproof/cmd/historycheck`) passes on the history, and no write is lost. | `TestRollingUpgrade_RollForward_CLI` |
 | T2 | Mid-upgrade clusters, 2×N + 1×(N+1) and 1×N + 2×(N+1). Every transport serves through the CLI on every node, and forwarding works in both directions. | `TestRollingUpgrade_MixedCluster_CLI` |
 | T3 | Roll back N+1 → N before activation. Data written during the mixed phase reads back. | `TestRollingUpgrade_RollBackBeforeActivation_CLI` |
-| T4 | After activation, an N binary refuses to start, with the typed error naming the feature (the test-only feature on the synthetic pair). Probe commands committed while the member is down are in the log the N binary would replay: its log shows no apply of `OpUpgradeProbe` and no unknown-opcode or absent-capability refusal. After the member rejoins on N+1, every shard's replicas agree on state hash and record count at one applied index (clause (3), Q7 (b)). The `pending-user-ttl` case on the fixed historical pair waits on that release. | `TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` |
+| T4 | After activation, an N binary refuses to start, with the typed error naming the feature (the test-only feature on the synthetic pair). Probe commands committed while the member is down are in the log the N binary would replay: its log shows no apply of `OpUpgradeProbe` and no unknown-opcode or absent-capability refusal. After the member rejoins on N+1, every shard's replicas agree on state hash and record count at one applied index (clause (3)). The `pending-user-ttl` case on the fixed historical pair waits on that release. | `TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` |
 | T5 | Version-gap refusal (N and N+2): enrolment returns the typed refusal naming both releases and the founders keep exactly their members on every transport; a QUIC client offering no protocol the node speaks ends in alert 120; a candidate with no announced release is refused. The Raft `WireWindow` leg waits on Q3. | `TestRollingUpgrade_VersionGapRefused_CLI`, `TestRollingUpgrade_UnannouncedCandidateRefused_CLI` |
 | T6 | Enrolment across versions: an N+1 node joins an N cluster, and an N node joins an N+1 cluster before activation. | `TestRollingUpgrade_EnrolmentAcrossVersions_CLI` |
 | T7 | Key delivery across versions, in both directions. | `TestRollingUpgrade_KeyDeliveryAcrossVersions_CLI` |
@@ -390,7 +388,7 @@ row. Each test states which pair of builds it runs on:
 
 ## Delivery
 
-PR #2076 delivers, on the row branch:
+The row delivers:
 
 1. The release stamp and the adjacency rule (`pkg/release`: `Version`,
    `Adjacent`, `Check`, `GapError`), and `qrdbd version`.
@@ -416,7 +414,7 @@ PR #2076 delivers, on the row branch:
    node quarantine; the decision record's withdrawal (`Gate.Withdraw`, the
    operator's `qrdb cluster features withdraw`) and
    its automatic clear once every withdrawing member is removed.
-4. The standalone ledger (Q6 (a), ruling 1888): a standalone `qrdbd`
+4. The standalone ledger: a standalone `qrdbd`
    commits every feature of its build to the data directory's ledger
    before its shards start (`checkFeatureLedger`,
    `cmd/qrdbd/feature_gate.go`), so an older binary refuses the data
@@ -431,8 +429,8 @@ What remains open:
   window waits on the go-quicraft seam.
 - **Released-pair runs**: they start once a release carrying this row is
   tagged.
-- **The Q7 backstop**: ruling 1888 decided Q7 (b), and that recommendation
-  keeps option (a), a replica that stops on a command it has no handler
+- **The log-entry backstop**: the decision keeps
+  option (a), a replica that stops on a command it has no handler
   for, as a backstop behind the ledger check. That backstop is not built.
   Each state machine answers such an entry with a capability refusal and
   moves past it (`TestPebbleStateMachineRefusesUnknownOpcodeWithoutHalting`,
@@ -445,9 +443,9 @@ What remains open:
   N+1 opcode from a client's unknown one, so the backstop cannot halt on
   the first alone. Options: (a) leave the ledger check as the only guard;
   (b) halt only on an entry that carries a feature marker no client can
-  set, which needs a log format change; (c) halt as Q7 (a) says and accept
+  set, which needs a log format change; (c) halt as option (a) above says and accept
   that a client can stop a shard again.
-- **Clause (5) send-side refusal (Q5, decided (b) by ruling 1888)**: the
+- **Clause (5) send-side refusal**: the
   per-feature capability entry is built: `activeFeatures` in the capability
   report on every transport (REST, gRPC and Unix `active_features`, QUIC,
   MCP) and `transport.Capabilities.ActiveFeatures` in the Go SDK, filled by
@@ -460,4 +458,4 @@ What remains open:
   transport (`pendingttl.Require`, T8). Open: its CLI run against a real
   older server, which waits on the released pair. A caller without
   `admin:capabilities` reads the report through `users:create`
-  (`internal/impliedgrant`, review finding #2465).
+  (`internal/impliedgrant`).
