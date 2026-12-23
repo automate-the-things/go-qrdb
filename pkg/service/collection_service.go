@@ -1277,7 +1277,9 @@ func (s *CollectionService) InsertDocument(ctx context.Context, req *InsertDocum
 	return resp, nil
 }
 
-// GetDocument retrieves a document by ID from an ACTIVE collection.
+// GetDocument retrieves a document by ID from an ACTIVE collection. An absent
+// document is CollectionDocumentNotFoundError; a read that failed is returned
+// as that failure (see documentReadError).
 func (s *CollectionService) GetDocument(ctx context.Context, req *GetDocumentRequest) (*GetDocumentResponse, error) {
 	if err := validateCollectionRequest(req.Database, req.Collection); err != nil {
 		return nil, err
@@ -1300,12 +1302,8 @@ func (s *CollectionService) GetDocument(ctx context.Context, req *GetDocumentReq
 	} else {
 		data, err = s.kvSvc.Get(ctx, docKey)
 	}
-	if err != nil || data == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, data, err); err != nil {
+		return nil, err
 	}
 
 	var entity dao.DynamicEntity
@@ -1344,12 +1342,8 @@ func (s *CollectionService) UpdateDocument(ctx context.Context, req *UpdateDocum
 	// Verify document exists.
 	docKey := collectionDocumentKey(info, req.ID)
 	existing, err := s.kvSvc.Get(ctx, docKey)
-	if err != nil || existing == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, existing, err); err != nil {
+		return nil, err
 	}
 
 	// The document's identity comes from the request, never from the body:
@@ -1540,12 +1534,8 @@ func (s *CollectionService) DeleteDocument(ctx context.Context, req *DeleteDocum
 	}
 	docKey := collectionDocumentKey(info, req.ID)
 	existing, err := s.kvSvc.Get(ctx, docKey)
-	if err != nil || existing == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, existing, err); err != nil {
+		return nil, err
 	}
 
 	if req.IfRevision != "" {
@@ -2172,9 +2162,7 @@ func (s *CollectionService) reserveExplicitDocumentID(ctx context.Context, info 
 // only charge every re-insert again.
 //
 // A write that FAILS is never read as an absent document: the error is
-// returned and the insert fails. This is deliberately stricter than
-// GetDocument, which treats any read failure as not-found because on a read
-// path there is nothing to destroy.
+// returned and the insert fails.
 func (s *CollectionService) storeNewDocument(ctx context.Context, info *CollectionInfo, req *InsertDocumentRequest, docKey string, docData []byte, id uint64, explicit bool, c dao.Codec[map[string]any]) (*InsertDocumentResponse, error) {
 	if !mayOverwrite(info.IDStrategy, explicit) {
 		stored, err := s.kvSvc.PutIfAbsent(ctx, docKey, docData)
@@ -2331,6 +2319,22 @@ func inferSQLType(v interface{}) string {
 	default:
 		return "VARCHAR"
 	}
+}
+
+// documentReadError judges the outcome of reading one document's key: nil when
+// the document was read, CollectionDocumentNotFoundError when the store
+// answered that the key is absent, and otherwise the failure with its cause. A
+// read that failed says nothing about whether the document exists, so it is
+// never reported as not-found: a caller that acts on "absent" would write or
+// give up on the strength of an outage.
+func documentReadError(database, collection string, id uint64, data []byte, err error) error {
+	if err != nil && !isKeyNotFound(err) {
+		return &CollectionMetadataError{Op: "read-document", Err: err}
+	}
+	if err != nil || data == nil {
+		return &CollectionDocumentNotFoundError{Database: database, Collection: collection, ID: id}
+	}
+	return nil
 }
 
 // validateCollectionRequest validates that database and collection names
