@@ -6,7 +6,7 @@
 >
 > "Target" sections describe the multi-model database program in
 > [architecture.md](architecture.md); they are approved and not
-> implemented. OD-n refers to that document's ruled decisions.
+> implemented.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
 gRPC wire over a UDS, so its methods match the gRPC column.
@@ -105,8 +105,8 @@ Shipped:
 Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
 `storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
 Raft block reports no shard ID of its own: the database's is `shardId`.
-`status` is `remote` on a node that does not hold a non-replicated database
-(OD-2): another node, the catalog record's `owner_node`, holds it, and this
+`status` is `remote` on a node that does not hold a non-replicated database:
+another node, the catalog record's `owner_node`, holds it, and this
 node forwards its requests there. The Go `database.DatabaseInfo` carries that
 node as `OwnerNode`; the transport shape below does not.
 Every transport sends the same shape: REST, QUIC, MCP, the embedded transport and the desktop bindings emit the JSON form, gRPC and the
@@ -173,12 +173,14 @@ invalid cluster size, mode, storage codec or etcd listen address -- are
 **There is no `engine` field.** A request carrying it on REST,
 QUIC or MCP is refused as an unknown field, and on gRPC the field numbered 2
 in `DatabaseCreateRequest` and `DatabaseInfoResponse` is
-`reserved 2; reserved "engine";` so there is no field to set (OD-13).
-`backend` is `memory`, `file`, `pebble`, `raft` or `objstore`. The backend
+`reserved 2; reserved "engine";` so there is no field to set.
+`backend` is `memory`, `file`, `pebble`, `raft` or `objstore`. When it is
+absent, the node's default backend (`database_defaults.backend`, else the run
+mode's) is written into the record. The backend
 does not decide where most databases' data lives, and
 `objstore` is open to a prefix- or barrier-isolated tenant (the system
 tenant included) and refused for a volume- or raft-isolated tenant
-(`BackendIsolationConflictError`). A create request carries no `objstore`
+(`BackendIsolationConflictError`, `422` / `FAILED_PRECONDITION`). A create request carries no `objstore`
 block, so an `objstore` database created through the API keeps its store in
 the node's bucket; only a node-config entry (`databases[].objstore`, see
 [../storage-engines/cli.md](../storage-engines/cli.md)) names a provider of
@@ -186,10 +188,6 @@ its own — see
 [architecture.md](architecture.md) "Current state".
 
 ### Target: create and info (remaining, unshipped)
-
-`backend` becomes optional; when absent the run mode's default (`raft` in raft
-mode, `pebble` in standalone mode) is written into the record (OD-3). `raft.stateStorage` selects a raft
-database's state-machine store (OD-8).
 
 ```json
 { "name": "billing", "backend": "raft", "replicas": 3,
@@ -200,7 +198,7 @@ database's state-machine store (OD-8).
 ```
 
 `DatabaseInfo` gains a read-only `binding` block reporting what the resolver
-decided:
+decided. The transports carry no `binding` field today.
 
 ```json
 { "name": "billing", "tenantId": "acme", "backend": "raft", "status": "open",
@@ -215,8 +213,8 @@ the replica nodes of a raft one; `encryption` is `node`, `tenant` or
 dropped-and-recreated database is distinguishable from its predecessor.
 
 `DatabaseInfoResponse` gains a `DatabaseBindingInfo binding` message field.
-The `connection` block and the update-connection capability are removed on
-every transport (OD-9).
+The target design removes the `connection` block and the update-connection
+capability on every transport. Both exist today.
 
 ### Updates, scale and unseal
 
@@ -557,7 +555,7 @@ allow it `FailedPrecondition`.
 | Turning an existing database's barrier on or off (`BarrierMigrationNotSupportedError`) | 409 | `FAILED_PRECONDITION` |
 | `cluster_mode` / `replicas` on a non-raft backend | 400 | `INVALID_ARGUMENT` |
 | `target_replicas < 1` | 400 | `INVALID_ARGUMENT` |
-| Target: etcd enabled on a non-`raft` database | 400 | `FAILED_PRECONDITION` — `database.EtcdRequiresRaftBackendError` |
+| etcd enabled on a non-`raft` database | 400 | `INVALID_ARGUMENT` — `database.EtcdRequiresRaftBackendError` |
 | Wrong unseal secret | 403 | `PERMISSION_DENIED` — the database stays sealed |
 | A create or barrier update carrying a secret, an unseal, or a holder's quorum submission, on a connection without TLS or redirected to `http` | not sent | not sent — the SDK returns `sdk.BarrierSecretRequiresTLSError`, naming the transport and the kind of secret, never its value |
 | A REST or MCP create, barrier update, unseal or quorum submission carrying a secret, redirected (307 or 308) to a host other than the one it was sent to | not sent — the SDK returns `sdk.BarrierSecretForeignHostError`, naming the transport, the kind of secret and both hosts, never its value. A redirect to the same host is followed | not applicable — gRPC and Unix do not redirect |
@@ -576,15 +574,15 @@ allow it `FailedPrecondition`.
 | Invalid compaction policy (unknown mode, a field of another mode, `retainRevisions < 1`, `retainPeriod` unparseable or under `1s`) | 400 | `INVALID_ARGUMENT` — `compaction.InvalidPolicyError` |
 | Compaction policy on another tenant's database (the system tenant included) | 404 | `NOT_FOUND` — indistinguishable from a missing database |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| A create carrying `engine` on REST, QUIC or MCP; gRPC/Unix have no field to set (OD-13) | 400 | `INVALID_ARGUMENT` |
-| Target: `backend: raft` on a standalone node | 400 | `FAILED_PRECONDITION` — `database.RaftBackendUnavailableError` |
-| Target: raft options on a non-raft backend | 400 | `INVALID_ARGUMENT` — `database.RaftOptionsRequireRaftBackendError` |
-| Target: barrier on `backend: memory` | 400 | `FAILED_PRECONDITION` — `database.BarrierRequiresPersistentBackendError` |
-| Target: `data_dir` outside a volume/raft tenant's root | 400 | `INVALID_ARGUMENT` — `database.DataDirOutsideTenantRootError` |
-| Target: backend conflicts with the tenant's isolation (OD-7) | 400 | `FAILED_PRECONDITION` — `database.BackendIsolationConflictError` |
-| Target: a database's binding cannot be opened | 503 | `UNAVAILABLE` — `database.BindingUnavailableError` |
-| A non-replicated database held by another node, forwarded there, and the owner did not serve the request (OD-2) | 503 | `UNAVAILABLE` — `database.BindingOwnerUnavailableError`, naming the owner. QUIC and MCP return their Unavailable code; the PostgreSQL and MySQL wire protocols do not forward and return the `placement.NotAReplicaError` refusal, also Unavailable |
-| Target: the cluster feature gate for a command is not yet open on every member | 503 | `UNAVAILABLE` — `feature.NotActiveError`, the one feature-gate refusal |
+| A create carrying `engine` on REST, QUIC or MCP; gRPC/Unix have no field to set | 400 | `INVALID_ARGUMENT` |
+| Backend conflicts with the tenant's isolation (`objstore` for a volume- or raft-isolated tenant) | 422 | `FAILED_PRECONDITION` — `database.BackendIsolationConflictError` |
+| A non-replicated database held by another node, forwarded there, and the owner did not serve the request | 503 | `UNAVAILABLE` — `database.BindingOwnerUnavailableError`, naming the owner. QUIC and MCP return their Unavailable code; the PostgreSQL and MySQL wire protocols do not forward and return the `placement.NotAReplicaError` refusal, also Unavailable |
+| The cluster feature gate for a command is not yet open on every member (`cluster-shard-ids` for a raft create) | 503 | `UNAVAILABLE` — `feature.NotActiveError` |
+| Target: raft options on a non-raft backend | 400 | `INVALID_ARGUMENT` — `database.RaftOptionsRequireRaftBackendError` (mapped, but only the resolver returns it, and it is not on the create path) |
+| Target: `backend: raft` on a standalone node | not yet mapped | `database.RaftBackendUnavailableError` (returned only by the resolver) |
+| Target: barrier on `backend: memory` | not yet mapped | `database.BarrierRequiresPersistentBackendError` (returned only by the resolver) |
+| Target: `data_dir` outside a volume/raft tenant's root | not yet mapped | `database.DataDirOutsideTenantRootError` (returned only by the resolver) |
+| Target: a database's binding cannot be opened | not yet mapped | `database.BindingUnavailableError` |
 
 ## Pagination
 
@@ -594,5 +592,5 @@ count is bounded by operator action.
 ## Versioning
 
 Database REST paths are under `/v1/`. The target design's removal of
-`connection` (OD-9) is breaking and ships in a MINOR release; there is no
+`connection` is breaking and ships in a MINOR release; there is no
 deprecation period in the pre-1.0 series.

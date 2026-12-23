@@ -1,6 +1,6 @@
 # Query Planner & Fluent Query API
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 ## 1. Overview
@@ -50,28 +50,29 @@ The planner assigns costs to different execution strategies to guide plan select
 | Strategy | Cost | Reason |
 |----------|------|--------|
 | Unique index lookup (=), single-field or compound | 1 | O(1) hash lookup |
-| Compound index exact match | 3 | One lookup over several fields |
+| Compound index exact match, non-unique | 3 divided by the number of matched fields | One lookup over several fields |
 | Normal index lookup (key match), or `IN` on any index | 10 | O(k) where k is cardinality |
-| Index intersection | 15 added | Overhead of intersecting two index results |
-| Compound index prefix match | 20 | Bounded scan over a compound prefix |
+| Index intersection | highest sub-plan cost, plus 15 | Overhead of intersecting index results |
+| Compound index prefix match, non-unique | 20 divided by the number of matched fields | Bounded scan over a compound prefix |
 | Index range scan (>, >=, <, <=, BETWEEN) | 50 | O(log n + k) with range iteration |
 | Full table scan | 1000 | O(n) linear scan |
 
-Each predicate left to a post-filter adds a penalty of 20. The planner
-combines costs additively. For example:
+A compound plan needs at least two matched fields.
+
+Each predicate left to a post-filter adds a penalty of 20. A plan's effective
+cost is its strategy cost plus the penalties; the lowest effective cost wins,
+and on a tie the later candidate wins. For example:
 
 - Query: `WHERE Status = 'active' AND Age > 30`
 - If `Status` has a unique index: Cost = 1 (unique lookup) + 20 (post-filter Age > 30)
 - If only `Age` is indexed: Cost = 50 (range scan Age > 30) + 20 (post-filter Status)
 - If neither is indexed: Cost = 1000 (full scan)
 
-The planner selects the lowest-cost plan.
-
 ## 4. DAO Fluent API
 
 The DAO layer provides a GORM-style query builder interface. This is the
 **recommended** way to query entities. You do not name indexes, pick
-strategies, or hand-write lookups — the planner does that automatically
+strategies, or hand-write lookups; the planner does that automatically
 based on struct tags on your entity.
 
 ### Defining an indexed entity
@@ -95,7 +96,7 @@ func (u *User) SetEntityID(id uint64) { u.ID = id }
 
 Tag values are listed in
 [08-secondary-indexes.md §5](08-secondary-indexes.md#5-struct-tag-integration). Compound indexes are declared
-by implementing the `index.CompoundIndexRegisterer` interface — see
+by implementing the `index.CompoundIndexRegisterer` interface; see
 [08-secondary-indexes.md](08-secondary-indexes.md).
 
 ### QueryBuilder signature
@@ -109,7 +110,7 @@ func (q *QueryBuilder[E]) OrderBy(field string, dir ...SortDirection) *QueryBuil
 func (q *QueryBuilder[E]) Limit(n int) *QueryBuilder[E]
 func (q *QueryBuilder[E]) Page(page, pageSize int) *QueryBuilder[E]
 
-// Terminals — context is captured at Find(ctx), not re-passed here.
+// Terminals: context is captured at Find(ctx), not re-passed here.
 func (q *QueryBuilder[E]) Execute() ([]E, error)
 func (q *QueryBuilder[E]) ExecutePage() (PageResult[E], error)
 func (q *QueryBuilder[E]) First() (E, error)
@@ -140,7 +141,7 @@ users, err := userDAO.Find(ctx).
 // Planner selects: IndexScan on Age index (cost 50); Name is sorted in memory
 ```
 
-**Compound query (picks best index, post-filters rest):**
+**Several predicates (picks best plan, post-filters the rest):**
 
 ```go
 users, err := userDAO.Find(ctx).
@@ -150,8 +151,9 @@ users, err := userDAO.Find(ctx).
     Limit(100).
     Execute()
 // Planner evaluates:
-// - Use Status index: cost 10 + post-filter Age >= 18
-// - Use Age index: cost 50 + post-filter Status
+// - Use Status index: cost 10 + 20 post-filter Age >= 18
+// - Use Age index: cost 50 + 20 post-filter Status
+// - Intersect both indexes: cost 50 + 15, no post-filter
 // - Full scan: cost 1000
 // Selects lowest cost plan
 ```
@@ -293,7 +295,7 @@ The execution flow from application code through to results is:
    - Post-filters: none (Status was the only predicate)
 
 7. QueryBuilder executes the plan:
-   a. QueryByIndex(ctx, "Status", "active") → matching entities
+   a. QueryByIndex(ctx, "Status", "active") -> matching entities
    b. Apply post-filters
    c. Sort by Name in memory
    d. Apply limit (100 items)
@@ -356,7 +358,7 @@ An explicit method names its access path, so it never falls back to a full
 scan: a store that cannot serve the index returns `kvstore.ErrIndexUnsupported`.
 
 Prefer `Find().Where()` in application code. The explicit methods are
-fully supported but require you to know index names and selectivity —
+fully supported but require you to know index names and selectivity,
 responsibilities the fluent API handles for you.
 
 ## DAO aggregations
@@ -392,7 +394,7 @@ type GroupResult struct {
 
 Execution is two-phase: the base query runs under the planner's chosen index,
 then matching entities stream through in-memory accumulators. **Memory is
-proportional to the number of groups, not the number of entities** — 10,000
+proportional to the number of groups, not the number of entities**: 10,000
 unread messages across 50 conversations allocates 50 accumulators.
 
 Aggregation limitations:
@@ -406,7 +408,7 @@ Aggregation limitations:
   only by its `Where` filters.
 
 Time-series aggregation is a different mechanism with its own functions and
-bucketing — see [time-series/engineering.md](time-series/engineering.md).
+bucketing; see [time-series/engineering.md](time-series/engineering.md).
 
 ## Cross-References
 

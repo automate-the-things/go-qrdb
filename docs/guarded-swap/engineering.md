@@ -1,6 +1,6 @@
 # Guarded Swap — Engineering
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Where it lives
@@ -25,10 +25,11 @@
 4. Execute `{guard, OpPut(write)}` with **no failure ops**. Success returns.
 5. On refusal, re-read with step 1's call and go to 2.
 
-Step 4 carries no failure branch because transaction branches carry writes
-only; see [architecture.md](architecture.md) for the constraint and why the
-read cannot be folded in. Steps 1 and 5 deliberately share one code path
-(`swapRead`), so the initial read and the read-back resolve absence
+Step 4 carries no failure branch. A transaction branch can carry reads only
+when the `transaction-reads` feature is active on an MVCC state machine, and the
+helper does not require either, so it reads back through `GetRevision` instead;
+see [architecture.md](architecture.md). Steps 1 and 5 deliberately share one
+code path (`swapRead`), so the initial read and the read-back resolve absence
 identically — otherwise the progress precondition below would be comparing two
 different things.
 
