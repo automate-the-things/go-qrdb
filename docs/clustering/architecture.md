@@ -177,9 +177,22 @@ committed identity with `*service.MemberIdentityError`; each is logged and
 counted as a failed move. A brand-new node's identity has to come
 from outside the cluster for the reason above: the new node's own connection is
 exactly what cannot be trusted to say which replica it is. So adding a
-brand-new node to a running cluster is two steps — print its identity with
-`qrdbd node-identity --cert`, and pass it to `member add`; every later add of a
-replica on that host is automatic.
+brand-new node to a running cluster is two steps. First print its identity from
+the certificate it will present:
+
+```sh
+qrdbd node-identity --cert <tls-cert-file>
+```
+
+Then pass that identity, with the shard and replica ID, to `member add` on any
+node:
+
+```sh
+qrdb admin member add --shard-id <shard-id> --replica-id <replica-id> \
+    --identity spki:<hex> <raft-address>
+```
+
+Every later add of a replica on that host is automatic.
 
 ## Member-side CSR join (Key A, cluster CA)
 
@@ -452,7 +465,8 @@ states (`clusterenroll.identityState`): **absent**, a live **reservation**
   case for the signing member to get wrong.
 - **Retirement (`clusterenroll.RetireJoinIdentity`) is permanent.** An
   admin who removes a member from the cluster, or who must treat an
-  issued leaf as revoked, retires its node identity: the ledger record
+  issued leaf as revoked, retires its node identity
+  (`qrdb admin join-token retire <node-id>`): the ledger record
   becomes `retired`, which blocks `MintJoinToken` (with the distinct
   `*RetiredJoinIdentityError`, since this is an authenticated admin
   action, not the anonymous join wire path) and `ConsumeJoinToken` (with
