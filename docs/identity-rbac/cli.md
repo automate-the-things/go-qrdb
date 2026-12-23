@@ -529,9 +529,6 @@ holds the group's roles in addition to its own, from its next request on.
 Group names are unique within a tenant. A group carries only roles of its own
 tenant, and only users of that tenant can be members.
 
-The desktop app manages the same groups under Admin > Groups: list, create,
-edit the description and roles, add and remove members, and delete.
-
 ### `qrdb groups create`
 
 | Flag | Type | Meaning |
