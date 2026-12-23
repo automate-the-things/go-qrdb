@@ -1,6 +1,6 @@
 # etcd Compatibility — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated: `qrdb_etcd`** (`WITH_QRDB_ETCD=1`, on by default). Disable
@@ -24,21 +24,36 @@ databases:
         - "https://node1:2379"
 ```
 
-**Validation is strict and fails startup, not the first request:**
+`qrdbd` checks every configured database before it creates any, and does not
+start when an entry enables etcd without a `listen_addr`
+(`database.EtcdListenAddrRequiredError`), on a backend other than `raft`
+(`database.EtcdRequiresRaftBackendError`), or on a binary built without
+`qrdb_etcd` (`service.CapabilityUnsupportedError`). `create` and `update-etcd`
+refuse the same three before anything is recorded.
 
-- TLS and auth must both be enabled when the etcd protocol is active.
+**The listener refuses to start, rather than fail the first request, unless:**
+
+- The node has TLS and its authentication configured.
 - The node must run in mode `raft`: the etcd listener is a raft-only surface
   (`capabilities.Etcd`), and a standalone node's listener refuses to start.
-- Any `backend` serves it: the listener resolves the database through the
-  service registry regardless of backend.
-- `raft.sm_type` must be `mvcc`; any other state machine keeps no revision
-  history and the listener refuses to start.
+- `raft.sm_type` is `mvcc`; any other state machine, the default `pebble`
+  included, keeps no revision history.
+- `listen_addr` can be bound.
+
+A listener that cannot start does not stop the daemon. At boot, on create and
+on a setting adopted from another node, the failure is logged as `etcd listener
+did not follow the database's etcd setting`. On `update-etcd` it is the call's
+error; the setting is recorded, and applying it again retries the listener.
+
+`advertise_client_urls` is recorded and returned with the database. The listener
+does not use it: `MemberList` answers with each member's node address.
 
 ## RPC mapping
 
 The RPC-to-service and RPC-to-permission map is
 [api.md](api.md#rpc-coverage). `translate.go` converts qrdb `kv.KeyValue`
-records to etcd `mvccpb.KeyValue` and builds the etcd response header.
+records to etcd `mvccpb.KeyValue`, maps etcd's key and `range_end` to qrdb range
+bounds, and builds the etcd response header.
 
 ## Exported surface
 
@@ -47,14 +62,15 @@ records to etcd `mvccpb.KeyValue` and builds the etcd response header.
 - `Server`, built by `NewServer(dbName, addr string, opts ...ServerOption)`,
   with `Start`, `Stop` and `Addr`.
 - `ServerOption` constructors: `WithTLS`, `WithClusterID`, `WithMemberID`,
-  `WithRaftTerm`, `WithMVCC`, `WithTransaction`, `WithWatch`, `WithLease`,
-  `WithAdmin` and `WithRequestAuthorizer`.
+  `WithServingGroup`, `WithMVCC`, `WithTransaction`, `WithWatch`, `WithLease`,
+  `WithAdmin`, `WithClientLimiter` and `WithRequestAuthorizer`.
 - `RequestAuthorizer` and `StreamGuard`, the seams the composer fills;
   `MethodPermission`, the RPC-to-permission map; `ValidateConfig`, the
   per-database config check.
+- `ServerVersion`, the etcd server version `Status` reports (`3.5.13`).
 - The typed errors in `errors.go`: `StartError`, `InvalidRequestError`,
   `AuthRequiredError`, `ScopeUnavailableError`, `MethodNotAllowedError`,
-  `TenantMismatchError`, `PermissionDeniedError`, `AuthNotEnabledError` and
+  `TenantMismatchError`, `PermissionDeniedError` and
   `RevisionHistoryRequiredError`.
 
 ## Invariants
@@ -76,6 +92,13 @@ records to etcd `mvccpb.KeyValue` and builds the etcd response header.
 - **The listener refuses to start without TLS and an authorizer**
   (`etcd.AuthRequiredError`), and the composer refuses without a database
   catalog or service registry (`etcd.ScopeUnavailableError`).
+- **A write is one entry.** `Put`, `DeleteRange` and `Txn` are each one
+  `TransactionService.Execute`: compares are evaluated and the chosen branch is
+  applied at one revision, and the answer comes from that entry. A `Put` with
+  `ignore_value` or `ignore_lease` reads the key first and writes under a compare
+  that its mod revision is unchanged, trying up to 16 times.
+- **A `Range` is one read at one revision.** With a `limit` it loads the values
+  of the keys it answers and no others, except when it sorts by value.
 - **`Compact` compacts this database's history only.** The namespaced MVCC
   service compacts the database's own `<tenant>/<database>/` prefix (its whole
   shard under raft isolation); revisions stay store-global on the shared shard,
@@ -108,6 +131,7 @@ records to etcd `mvccpb.KeyValue` and builds the etcd response header.
 | Built without `qrdb_etcd` | enabling etcd is refused before anything is persisted: `service.CapabilityUnsupportedError` ("requires build tag qrdb_etcd") | **yes** |
 | Node in mode `standalone` | listener refused: `service.CapabilityUnsupportedError` ("requires mode: raft") | **yes** |
 | TLS or the node's authentication not configured | listener refused: `etcd.AuthRequiredError` | **yes** |
+| Database on a backend other than `raft` | enabling etcd is refused: `database.EtcdRequiresRaftBackendError` | **yes** |
 | No database catalog or service registry to confine the listener | listener refused: `etcd.ScopeUnavailableError` | **yes** |
 | Client presents no certificate | `UNAUTHENTICATED` on every RPC | **yes** |
 | Caller from another tenant | `PERMISSION_DENIED` with the generic `etcd.PermissionDeniedError` text; the detail (`etcd.TenantMismatchError`) is logged server-side only | **yes** |
@@ -117,6 +141,7 @@ records to etcd `mvccpb.KeyValue` and builds the etcd response header.
 | Compacted revision requested | etcd's compacted-revision error; a `Watch` is created then cancelled with `CompactRevision` set to the floor | **yes** |
 | `Compact` to a revision already compacted, or above the current one | `ErrGRPCCompacted` / `ErrGRPCFutureRev`; nothing changes | **yes** |
 | Barrier sealed | requests refused | **yes** |
+| Serving Raft group unknown or not held by this node | `MemberList` and `Status` are `UNAVAILABLE` | **yes** |
 | The state machine keeps no MVCC revision history (the default `pebble`) | the server refuses to start (`etcd.RevisionHistoryRequiredError`); a `Put` that reaches one is `FailedPrecondition`, never revision 0 | **yes** |
 
 **Streams end when their database stops serving.** A `Watch` or
@@ -151,20 +176,29 @@ make coverage-etcd        # etcd coverage; fails below COVER_MIN (91%)
   through the service registry returns only its database's keys from a store
   shared with other tenants and databases, refuses another tenant's caller and
   an unauthenticated one, and refuses the next RPC once the database is sealed.
-- **Integration**: `clientv3` flows in `test/integration/etcd_test.go` against
-  a self-spawned `qrdbd` (`make integration-test-etcd-compatibility`). The
+  `Watch` is also driven through the upstream etcd client.
+- **Integration**: `clientv3` flows for KV, `Txn`, `Watch`, leases, `Compact`,
+  `MemberList` and `Status` in `test/integration/etcd_test.go` and
+  `etcd_range_delete_test.go`, against a self-spawned `qrdbd`
+  (`make integration-test-etcd-compatibility`). The
   per-transport accounting is the `etcd-compatibility` row of
   [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
 
 ## Observability
 
-- `Maintenance.Status` reports the database's current revision (in the header
-  and as `RaftIndex`). The other fields are fixed, not the node's real status:
-  `Leader` is the listener's own member ID, `RaftTerm` is `1` and `DbSize` is
-  `0`.
+- `Maintenance.Status` reports the serving Raft group: `Leader` (0 when there is
+  none), `RaftTerm`, `IsLearner`, and the last applied index as both `RaftIndex`
+  and `RaftAppliedIndex`. `Version` is `etcd.ServerVersion`. `DbSize` and
+  `DbSizeInUse` are the bytes of the database's live keys and values, at the
+  header's revision. A changed revision costs one walk of the keyspace; the size
+  is cached until the revision moves.
+- Response headers carry cluster ID `0`, and member ID `0` except on
+  `MemberList` and `Status`, which name members by Raft replica ID. Lease,
+  `MemberList` and `Alarm` headers carry no revision.
 - `Maintenance.Alarm` returns no alarms.
 - Log events, each carrying `database`: `etcd server started` (with `addr`),
   `etcd server stopped`, and `etcd server error` (with `error`) when serving
-  ends in an error. The listener exports no metrics of its own.
-- Each RPC's authorization decision is audited by the auth middleware, through
+  ends in an error. A caller from another tenant is logged as `etcd request
+  refused`. The listener exports no metrics of its own.
+- Each RPC's permission decision is audited by the auth middleware, through
   [../audit/](../audit/) like any other data-plane access.

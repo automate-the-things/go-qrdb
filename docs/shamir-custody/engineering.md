@@ -18,20 +18,32 @@ type HolderRoster struct { Version, Domain, Policy, Threshold, Total, Distributi
 func (b *StorageBarrier) SetCeremonyDistributor(d CeremonyDistributor)
 func (b *StorageBarrier) SetHolderVerifier(v HolderVerifier)
 func (b *StorageBarrier) InitializeShamir(ctx, policy FactorPolicy) (*ShamirInitParams, error)
+func (b *StorageBarrier) PrepareShamir(ctx, policy FactorPolicy) (*ShamirInitParams, error)
+func (b *StorageBarrier) PreparedShamir() (*ShamirInitParams, bool)
+func (b *StorageBarrier) CompleteShamir(ctx, roster, check []byte) error
+func (b *StorageBarrier) ShamirPrepared() bool
+func (b *StorageBarrier) ArmShamir(ctx, roster, check []byte) error
+func (b *StorageBarrier) ShamirArmed() bool
+func (r *BarrierRegistry) ArmTenantShamir(ctx, tenantID string, roster, check []byte) error
 func (b *StorageBarrier) GenerateRecoveryKeys(ctx, threshold int, policy FactorPolicy) (*RecoveryKeyResult, error)
+func (b *StorageBarrier) HasRecoveryKeys(ctx) (bool, error)
+func (b *StorageBarrier) DeleteRecoveryKeys(ctx) error
 func (b *StorageBarrier) StartRekey(ctx, domain QuorumDomain, p RekeyParams) (*QuorumRoundInfo, error)
 func (b *StorageBarrier) SubmitHolderShare(ctx, sub *HolderSubmission) (*QuorumOutcome, error)
+func (b *StorageBarrier) SubmitHolderShareWith(ctx, sub *HolderSubmission, seal func() error) (*QuorumOutcome, error)
 func (b *StorageBarrier) HolderRoster(ctx, domain QuorumDomain) (*HolderRoster, []byte, error)
 ```
 
 `CeremonyDistributor` (`PrepareRoster`, `Distribute`, `Committed`) and
 `HolderVerifier` (`AdmitSubmission`, `VerifyHolder`) are consumer-side interfaces; `pkg/ceremony`
-implements both. `SubmitHolderShare` is the **only** way a share reaches a
-quorum: there is no string-share unseal, seal-vote, root-token or recovery
+implements both. `SubmitHolderShare` and `SubmitHolderShareWith` are the
+**only** way a share reaches a quorum. They are one path: the second takes the
+function a completed `seal` round runs, which the barrier service uses to seal
+the whole node or cluster. There is no string-share unseal, seal-vote, root-token or recovery
 entry point.
 
-`pkg/ceremony` — the holder engine shared by the system, recovery and every
-tenant scope:
+`pkg/ceremony` — the holder engine shared by the system, recovery, tenant
+and database scopes:
 
 ```go
 func (s *CeremonyService) RegisterOfficer(ctx, domain, RegisterOfficerRequest) (*RegisterOfficerResult, error)
@@ -45,6 +57,11 @@ func (s *CeremonyService) InitializeShamir(ctx, policy seal.FactorPolicy) (*seal
 func (s *CeremonyService) GenerateRecoveryKeys(ctx, threshold int, policy seal.FactorPolicy) (*seal.RecoveryKeyResult, error)
 func (s *CeremonyService) SetAuditLogger(l audit.AuditLogger)
 func (t *ScopedCeremonyService) StartRekey(ctx, barrier *seal.StorageBarrier, p seal.RekeyParams) (*seal.QuorumRoundInfo, error)
+func (t *ScopedCeremonyService) InitializeShamir(ctx, barrier *seal.StorageBarrier, policy seal.FactorPolicy) (*seal.ShamirInitParams, error)
+func (t *ScopedCeremonyService) PrepareShamir(ctx, barrier *seal.StorageBarrier, policy seal.FactorPolicy) (*seal.ShamirInitParams, error)
+func (t *ScopedCeremonyService) InitializeShamirWithRoster(ctx, barrier *seal.StorageBarrier, roster []OfficerConfig, enroller string, policy seal.FactorPolicy) (*seal.ShamirInitParams, []*RegisterOfficerResult, error)
+func (t *ScopedCeremonyService) PrepareShamirWithRoster(ctx, barrier *seal.StorageBarrier, roster []OfficerConfig, enroller string, policy seal.FactorPolicy) (*seal.ShamirInitParams, []*RegisterOfficerResult, error)
+func (t *ScopedCeremonyService) UnenrolOfficer(ctx, username string) error
 func (s *CeremonyService) Rebind(barrier *seal.StorageBarrier)
 func ParseShareEnvelope(raw []byte) (*ShareEnvelope, error)
 func (e *ShareEnvelope) Open(dec keydelivery.Decrypter) ([]byte, error)
@@ -75,10 +92,48 @@ is on the compliance trail. `HolderDeps.Audit` is that trail.
 verifier and drives quorum rounds, for tests of code that sits on a Shamir
 barrier.
 
+## Inline roster
+
+A tenant initialization may name its holders in the same call
+(`InitializeShamirWithRoster`, `PrepareShamirWithRoster`). Every holder is
+validated before any is registered. When a registration or the split then
+fails, the holders already registered are removed again, last first.
+
+## Tenant barriers served by several nodes
+
+Each node holds its own root key. One split serves them all, in three steps:
+
+1. **Prepare.** `PrepareShamir` on the first node generates the unseal key,
+   splits it to the holders and returns the encoded roster and a 32-byte check
+   value (HKDF-SHA256, label `qrdb/seal/unseal-key-check/v1`). The unseal key
+   stays in that node's memory only: a restart discards it, and another
+   prepare replaces it.
+2. **Complete.** The client signs an init statement carrying the roster and
+   the check value. `CompleteShamir` requires exactly those bytes
+   (`PreparedShamirMismatchError` otherwise, with the prepared key kept;
+   `ErrShamirNotPrepared` when nothing is prepared), generates the node's root
+   key and wraps it under the unseal key.
+3. **Arm.** Every other serving node is armed from the statement
+   (`ArmShamir`). An armed node holds the roster and the check value and no key
+   material. Its first `unseal` quorum rebuilds the unseal key, which is checked
+   against the check value (`UnsealKeyCheckMismatchError`, which matches
+   `ErrUnsealKeyMismatch`). The node then generates its own root key, wraps it
+   and unseals.
+
+The unseal key is never relayed between nodes. Arming a node that already has a
+key does nothing. `HolderRoster` returns the armed roster on an armed node.
+
 ## Holder record
 
-`ceremony.PersistentOfficer`, stored behind the barrier under
-`ceremony/officers/` of each scope — public material only:
+`ceremony.PersistentOfficer`, stored behind the barrier —
+public material only. Each scope has its own prefix:
+
+| Scope | Prefix |
+|---|---|
+| system, unseal domain | `ceremony/officers/` |
+| system, recovery domain | `ceremony/recovery/officers/` |
+| tenant | `ceremony/tenants/<id>/officers/` |
+| database | `ceremony/tenants/<id>/databases/<name>/officers/` |
 
 | Field | Meaning |
 |---|---|
@@ -87,6 +142,7 @@ barrier.
 | `EncryptionKEM`, `EncryptionKey` | the envelope recipient key |
 | `Factors`, `Designated` | each enrolled factor's public credential; the designated one |
 | `EnrolledAt`, `ClaimedAt`, `ShareIndex` | lifecycle |
+| `Distribution` | the distribution `ShareIndex` belongs to |
 
 Records written while the barrier is sealed are cached and written the first
 time the barrier is seen unsealed. That is legitimate only **before
@@ -217,12 +273,14 @@ holders, the unclaimed envelopes and the pending challenges.
 - HPKE (RFC 9180) with the holder's KEM: `dhkem-p256`, `dhkem-p384`,
   `dhkem-x25519`, `mlkem768-x25519`; HKDF-SHA256/384 and AES-256-GCM.
 - Held as `secure.Secret` (go-enclave sealed) per holder, with a timer that
-  wipes it at `CeremonyConfig.ShareTTL` (default `ceremony.DefaultShareTTL`,
-  24h). The timer destroys the enclave before the share leaves the store's
+  wipes it at the envelope's time-to-live: `CeremonyConfig.ShareTTL` for the
+  system and recovery scopes (`ceremony.DefaultShareTTL`, 24h, when zero), always
+  `ceremony.DefaultShareTTL` for tenant and database scopes. The timer destroys the enclave before the share leaves the store's
   index, under the same lock, so a share the store reports expired can never
   still be opened. Never persisted.
 - Claimed once: `claim/begin` issues a 32-byte nonce (5-minute TTL) to a caller
-  whose verified client certificate is the enrolled one; `claim/complete` checks
+  whose verified client certificate is the enrolled one (the embedded transport,
+  which has no connection, uses the enrolled certificate itself); `claim/complete` checks
   the thumbprint again, verifies the certificate key's signature over the
   share-claim message, returns the envelope and destroys the held copy. The
   message (`ceremony.ShareClaimMessage`) is `qrdb/share-claim/v1`, the scope's
@@ -267,9 +325,9 @@ roster is re-read under the lock:
   round keeps the shares already counted.
 - Only a round that is itself stale is replaced. Admission (`admitLocked`) requires, in order:
 
-1. a holder verifier is installed (`ErrHolderVerifierNotConfigured`);
-2. the op is valid in the domain and the barrier's state
-   (`QuorumOpInvalidError`);
+1. the op is valid in the domain (`QuorumOpInvalidError`) and in the barrier's
+   state (`ErrSealed`, `ErrAlreadyUnsealed`);
+2. a holder verifier is installed (`ErrHolderVerifierNotConfigured`);
 3. the verifier admits the submission at all (`HolderVerifier.AdmitSubmission`):
    pkg/ceremony throttles it per caller with the policy its challenge
    requests have, in a submission bucket of its own, and the refusal
@@ -288,7 +346,8 @@ roster is re-read under the lock:
    (`ShareIndexMismatchError`).
 
 At M the round is detached, the key is combined and must open the domain's
-blob (`ErrUnsealKeyMismatch` otherwise), and the op's finisher runs with the
+blob (`ErrUnsealKeyMismatch` otherwise; an armed node checks it against the
+check value instead), and the op's finisher runs with the
 authenticated root key, which it must not retain.
 
 A share is custodied from the moment the round accepts it to the moment the
@@ -351,7 +410,7 @@ hardened against a caller who is not the holder:
 
 - **Throttled per caller.** Every request -- a challenge request, and a share
   submission through `AdmitSubmission` -- passes `HolderDeps.QuorumLimiter`
-  before anything else, including a request for an unknown holder. Each kind
+  before anything about the holder is looked at, including a request for an unknown holder. Each kind
   has a bucket of its own per caller: a holder answers every challenge with
   one submission, so a shared bucket would halve the quorums the anonymous
   bucket can serve. The key names the scope instance and the caller: an
@@ -409,7 +468,8 @@ hardened against a caller who is not the holder:
   at a cost that does not itself reveal the decoy, so an RSA holder would be
   told apart from a stranger by the key type.
 - **Bounded per holder and operation.** A holder keeps at most 2 pending
-  challenges per operation, and a further request evicts the oldest. A
+  challenges per operation, and a further request evicts the oldest unbound
+  one; only a bound request can evict a bound one. A
   challenge requested over a connection presenting the holder's own enrolled
   certificate is *bound*. A request that does not present the holder's
   certificate never evicts a bound challenge. When every slot is bound, such
@@ -462,7 +522,9 @@ rate-limit package's own key (`tenantid.Normalize`): a claim naming `""` and
 one naming the system tenant are the same barrier and must not be split
 across two buckets.
 
-`sdk/go/node` installs `lifecycle.QuorumLimit` -- the SAME engine and
+`sdk/go/node` installs `lifecycle.QuorumLimitWith` over the limiter given to
+`node.WithHolderActLimiter`, or over the process-wide token bucket
+(`lifecycle.QuorumLimit`) when none is given -- the SAME engine and
 anonymous policy (5/s, burst 20) `HolderDeps.QuorumLimiter` applies to quorum
 challenges above -- wrapped in a closure that prefixes every key with a
 16-byte random hex identifier generated once per node (`newHolderActLimit`),
@@ -473,8 +535,10 @@ never share a bucket despite sharing the underlying engine.
 
 `StartRekey(domain, RekeyParams{Threshold, Policy, Remove})` validates the
 redistribution up front through `PrepareRoster`, so an impossible one is
-refused before any holder is asked; a revocation that would leave fewer than M
-holders fails with `RevocationBreaksQuorumError`. The round is completed by M
+refused before any holder is asked. A zero value in `RekeyParams` keeps the
+current threshold or policy. `RevocationBreaksQuorumError` refuses a rekey whose
+remaining holders are fewer than the current or the new threshold, and
+`HolderNotInRosterError` the removal of a name not in the roster. The round is completed by M
 current holders not in `Remove`, and then redistributes. Only one rekey round
 per domain may be open (`ErrQuorumRoundInProgress`).
 
@@ -482,7 +546,8 @@ per domain may be open (`ErrQuorumRoundInProgress`).
 
 - **Shares never appear in a response** other than a claim, and there only
   sealed to one holder.
-- **No API accepts a share except `SubmitHolderShare`**, and it counts a share
+- **No API accepts a share except `SubmitHolderShare` and
+  `SubmitHolderShareWith`**, one path that counts a share
   only for an authenticated holder, once, at that holder's own index.
 - **The roster is bound to the key.** Its digest is in the wrapped blob's AEAD
   associated data and in every envelope's HPKE info.
@@ -517,12 +582,23 @@ per domain may be open (`ErrQuorumRoundInProgress`).
 | `ErrShamirThresholdInvalid` | threshold < 2 or > total |
 | `ErrShamirUnsealRequiresQuorum` | a credential unseal of a Shamir barrier |
 | `ErrShamirBarrierRequiresQuorum` | a single-caller seal of a Shamir barrier |
+| `ErrSealed`, `ErrAlreadyUnsealed` | the op does not run in the barrier's state |
+| `*StaleRosterError` | the roster changed while the submission was being checked; retry |
+| `ErrRestartRequired` | initialization after a rolled-back one, before the node restarts |
+| `*ShamirInitRollbackError` | a failed initialization could not be rolled back |
+| `ErrShamirNotPrepared`, `PreparedShamirMismatchError` | completing a split that is not prepared, or not the one prepared |
+| `UnsealKeyCheckMismatchError` | an armed node's quorum rebuilt a different unseal key |
 | `ErrCeremonyDistributorNotConfigured` | a distribution with no distributor |
 | `ErrRecoveryKeysExist` | recovery generation when a recovery key exists; rekey it |
 | `HolderNotInRosterError`, `HolderRevokedError`, `HolderAlreadySubmittedError`, `ShareIndexMismatchError`, `FactorNotAdmittedError`, `HolderAuthenticationError` | admission refusals |
 | `QuorumOpInvalidError` | op not valid in the domain or state |
 | `RevocationBreaksQuorumError`, `HolderCountMismatchError`, `InvalidRosterError` | distribution refusals |
 | `ceremony.HolderLimitReachedError` | registration past a database barrier's N before initialization |
+| `ceremony.ErrRegistrationWhileSealed` | registration on a sealed, initialized barrier |
+| `ceremony.HolderRecordConflictError` | a holder cached while sealed conflicts with the persisted one |
+| `ceremony.StagedDistributionMissingError` | nothing is staged for the distribution being committed |
+| `ceremony.ErrCANotInitialized` | enrolment on a node with no ceremony CA |
+| `ceremony.UnsupportedHolderKeyError`, `CSRParseError`, `ErrMissingUsername`, `ErrMissingCSRPEM` | enrolment input refused |
 | `ceremony.ErrUnenrolInitialized` | unenrolment once the barrier is initialized; revoke instead |
 | `ceremony.ErrInitializationInProgress` | a registration, an unenrolment or a second initialization while one is in flight; retry |
 | `ceremony.ErrSelfEnrolment`, `ErrDuplicateUsername`, `ErrDuplicateHolderKey`, `ErrInvalidHolderRole`, `InvalidHolderNameError`, `EncryptionKeyRequiredError`, `FactorNotEnrolledError`, `DuplicateFactorError`, `HolderFactorEnrollmentError` | enrolment refusals |
@@ -530,17 +606,19 @@ per domain may be open (`ErrQuorumRoundInProgress`).
 | `ceremony.ErrQuorumChallengeNotFound`, `ErrQuorumChallengeMismatch`, `*QuorumRateLimitedError` | challenge refusals (`ErrTooManyPendingChallenges` is internal: a request it would refuse gets a challenge stored in the decoy table, which verifies when answered) |
 | `ceremony.ErrShareEnvelopeMalformed`, `ShareEnvelopeError` | envelope parse/open failures |
 
-Every one is classified by the `holderRules` block of `pkg/api/errclass`;
-see
+The errors that reach a caller are classified in `pkg/api/errclass`, mostly by
+its `holderRules` and `ceremonyRules` blocks; see
 [api.md](api.md#error-classes).
 
 ## Configuration
 
 | Key | Env | Default | Meaning |
 |---|---|---|---|
-| `seal.share_ttl` | `QRDB_SEAL_SHARE_TTL` | `15m` | how long a quorum round stays open |
+| `seal.share_ttl` | `QRDB_SEAL_SHARE_TTL` | `15m` | how long a quorum round on the system barrier stays open |
 
-The envelope time-to-live is `CeremonyConfig.ShareTTL` (24h). Threshold, total
+A tenant's or a database's quorum round always stays open 15 minutes. The
+envelope time-to-live is not a configuration key: it is 24 hours
+(see [Envelopes](#envelopes)). Threshold, total
 and policy are per distribution, not configuration.
 
 ## Persistence
@@ -548,7 +626,8 @@ and policy are per distribution, not configuration.
 - **Wrapped blobs**: `<RootKeyPath>.wrapped` (unseal) and
   `<RootKeyPath>.recovery.wrapped` (recovery), version 2, each carrying its
   roster.
-- **Holder records**: `ceremony/officers/` behind the barrier.
+- **Holder records**: behind the barrier, under each scope's prefix
+  (see [Holder record](#holder-record)).
 - **Envelopes, rounds, challenges**: memory only.
 - **Shares**: nowhere.
 
@@ -599,7 +678,7 @@ Every holder scope records its holder events on the node's compliance trail
 holder and the
 operation and never a share, an envelope, a PIN, a signature, a factor
 response or a key; a refusal's reason is a fixed token, never an error's
-text. A registration, a claim and a rekey opening are recorded before they
+text. A registration, a claim, a rekey opening and an unenrolment are recorded before they
 take effect and, under the node's `fail-closed` audit posture, refused with
 `*audit.GateError` when the trail cannot record them -- a refused claim
 leaves the envelope held and claimable. See

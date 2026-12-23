@@ -57,8 +57,8 @@ enrolment:
 - has the **ceremony CA** — on every node, the replicated cluster CA key
   (Key A) once the barrier is unsealed — issue the holder a certificate whose identity
   comes from the registration, never the CSR: `CN=<username>`,
-  `OU=[<scope tenant>, <profile>]` (`security-officer` or `custodian`) and no
-  Subject Alternative Name, where the scope tenant is `system` for the node
+  `OU=[<scope tenant>, <profile>]` (`security-officer` or `custodian`) and, as
+  the only Subject Alternative Name, the matching tenant SPIFFE ID, where the scope tenant is `system` for the node
   barrier and recovery scope and the tenant itself for a tenant or database
   barrier. The CSR contributes only its public key, after its proof of
   possession; whatever Subject or SANs it asks for are ignored, and the
@@ -144,7 +144,8 @@ anonymous claim begin and complete — system unseal and recovery, tenant and
 database scopes — is charged to its barrier's bucket under
 `embedded.WithHolderActLimiter` before the service sees it, and refused over
 it with `*embedded.HolderActRateLimitedError`. `sdk/go/node` installs
-`lifecycle.QuorumLimit` — the same engine and anonymous policy the ceremony
+`lifecycle.QuorumLimitWith`, over the limiter given to
+`node.WithHolderActLimiter` or a process-wide default — the same engine and anonymous policy the ceremony
 already applies to quorum challenges — under a key prefixed with a random
 identifier for the node, so nodes sharing one process never share a bucket.
 The bucket is one per barrier, shared by every anonymous caller of it (so
@@ -190,7 +191,9 @@ from its envelope (`quorum submit`). A share counts only when:
 When M holders have been counted the round reconstructs the domain key and
 must open the wrapped blob with it. Because the roster digest is in that
 blob's associated data, the roster the holders were checked against is exactly
-the roster the reconstructed key authenticates.
+the roster the reconstructed key authenticates. A tenant barrier's node that has
+no root key yet checks the key against the value in the tenant's signed init
+statement instead, then makes its own root key.
 
 ### The roster is readable while sealed
 
@@ -338,15 +341,16 @@ distinct, authenticated holders present.
   no store holds them.
 - **No hardware factors of its own.** They are go-xkms implementations reaching
   go-qrdb through the factor registry.
-- **No multi-node custody.** Custody is per node: each node's barrier has its
-  own holders and shares.
+- **No shared root key.** Each node's barrier has its own root key and is
+  unsealed by its own quorum. The system barrier has its own holders and shares
+  on each node. A tenant barrier served by several nodes has one split and one
+  set of holders, who submit to each node.
 - **No quorum on `none` or `passphrase` barriers.**
-- **No holder keys in the web UI.** The web UI and the TypeScript SDK
-  administer holders — enrol, list, rekey, revoke, status — and nothing more.
+- **No holder keys in the web UI.** The web UI is a separate project,
+  qrdb-console, and handles no holder private key.
   Claiming an envelope and submitting a share use the holder's private keys,
   which stay in the qrdb CLI or the desktop app (where the Go binding answers
-  the `mtls` factor and opens the envelope in process). A sealed Shamir
-  barrier's web view says which command its holders run and waits for them.
+  the `mtls` factor and opens the envelope in process).
 
 ## Not in the browser
 

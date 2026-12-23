@@ -1,6 +1,6 @@
 # Trust Anchors — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 A trust anchor is a CA certificate your tenant registers so that certificates
@@ -34,9 +34,13 @@ new ones from CSRs.
    qrdb ca enroll --username bob --cert bob.pem --chain intermediates.pem
    ```
 
-   The certificate's subject must name the account (CN `bob`) and your tenant,
-   it must permit client authentication, and it must chain to one of your
-   anchors.
+   The certificate must:
+
+   - have the username as its CN (`bob`);
+   - name your tenant twice: as its first OU (`acme`) and in a SPIFFE ID URI
+     SAN (`spiffe://acme/user/bob`);
+   - permit client authentication;
+   - chain to one of your anchors.
 
 3. Bob connects to `db.example.com` with that certificate and key.
 
@@ -51,8 +55,10 @@ qrdb tenant trust-anchors remove --tenant-id acme --fingerprint <fingerprint>
 ```
 
 Logins by certificates that only that anchor vouched for stop at once: every
-login checks your tenant's anchors fresh. The bindings stay on the accounts; remove them with the identity commands if the
-certificates are retired for good.
+login checks your tenant's anchors fresh. The bindings stay on the accounts;
+remove them with the identity commands
+([identity-rbac/cli.md](../identity-rbac/cli.md)) if the certificates are
+retired for good.
 
 ## Limits
 
@@ -68,5 +74,5 @@ certificates are retired for good.
 |---|---|
 | `enroll` reports the tenant has no trust anchors | Register one first |
 | `enroll` reports the certificate is not trusted | It does not chain to any of your anchors; pass its intermediates with `--chain` |
-| `enroll` reports an identity mismatch | The certificate's CN or tenant is not the account you named |
+| `enroll` reports the certificate does not authenticate as the account | Its CN is not the username, or its OU and SPIFFE ID do not both name your tenant |
 | Permission denied | You named another tenant; anchors are managed by each tenant's own admin |
