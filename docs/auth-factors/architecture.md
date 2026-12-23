@@ -142,6 +142,11 @@ way to undo any revocation, and the claims a revocation keeps are the whole of
 what makes it permanent. The two verbs therefore partition the factor's life:
 `Delete` before revocation, nothing after it.
 
+The one exception is the deletion of the account itself.
+`service.UserAuthFactorPurger` removes every factor of the user, revoked ones
+included, and seals the factor set so no later enrolment can commit for it. It
+is in process only: no transport carries it.
+
 A store that cannot commit several guarded keys at once cannot make the delete
 atomic and does not try: `Delete` on it is refused with
 `service.ErrUserAuthFactorBatchStoreRequired`. Every production store — the
