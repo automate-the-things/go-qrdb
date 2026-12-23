@@ -284,12 +284,56 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   by `KVEngine` and `MVCCEngine`, before anything is cleared or written, only
   when the command also carries `protocol.IndexCreateOptions.KeyOrderUnique`,
   the flag `protocol.IndexCreateFlagKeyOrderUnique` (0x08), which the decoder
-  released with `KeyOrderRecord` refuses; the index service sets it, beside
-  `KeyOrderRecord`, only once the cluster feature `index-key-order-unique`
-  (`featuregate.IndexKeyOrderUnique`) is enabled for the group. A revised
-  create without it applies as that release applies it: the backfill indexes
-  the first record of a duplicated value and skips the second, so members of
-  both releases keep equal state. Index entries are keyed `idx:` + name +
+  released with `KeyOrderRecord` refuses, or `UniqueStrict` (below); the
+  index service sets `KeyOrderUnique`, beside `KeyOrderRecord`, only once the
+  cluster feature `index-key-order-unique` (`featuregate.IndexKeyOrderUnique`)
+  is enabled for the group. A revised create with neither flag applies as
+  that release applies it: the backfill indexes the first record of a
+  duplicated value and skips the second, so members of both releases keep
+  equal state. The Pebble store does not refuse a `KeyOrderUnique` create: it
+  skips the later record in its backfill and commits the index without it,
+  and every engine's backfill skips an entry a unique violation refuses,
+  unless the create also carries `protocol.IndexCreateOptions.UniqueStrict`,
+  the flag `protocol.IndexCreateFlagUniqueStrict` (0x20), which a decoder
+  that does not know it refuses: that create is refused by every engine, and
+  its backfill fails rather than skip an entry. A refusal stages nothing, so the existing
+  index, its entries and its catalog record stay as they were. The first
+  `UniqueStrict` create of the definition of a unique index no such create
+  built (its catalog record lacks the flag, so its backfill may have skipped
+  an entry) is no no-op on any engine: it checks the records and rebuilds the
+  index, its uniqueness taken from the existing definition, so a re-create
+  with the API default `Unique=false` checks it too, and the rebuild records
+  the flag. The duplicate check runs for exactly the creates the strict
+  backfill builds (on MVCC, `revisedStrictBackfill` gates both). A create
+  carrying `UniqueStrict` reads the records through the configuration the
+  index is opened with (`indexConfigFor`, `pebbleIndexConfig`), so the strict
+  backfill never meets a conflict the check let through, and no strict unique
+  create over duplicates fails its `Update`; every other create, a rescope
+  included, compares values through their value type and case sensitivity
+  alone, as the release before the flag does (`engine.UniqueCheckConfig`), so
+  members on either release, and a replay of an older log, refuse or accept it
+  alike. A failed `Update` on the Pebble store keeps the fail-stop contract:
+  the shard stops, and a reopen restores the index set, the catalog marks and
+  every other in-memory table from committed storage. Until then the store
+  serves each index the failed `Update` rebuilt in its apply batch under the
+  definition the name held before the `Update` first changed it, sets again
+  the strict marks its writes cleared, and restores the lessor from committed
+  storage; it restores nothing else (an index the `Update` dropped and no
+  later entry re-bound, a create built outside the batch, the key-order marks
+  of such names and the audit chain stay as the failed `Update` left them), so
+  a retry on the same open store is not supported. When an index cannot be
+  opened again, or the lessor cannot be restored, every later `Update` is
+  refused until the store is reopened. An unscoped strict create reads the
+  record stored under the zero-length key and the client keys that begin with
+  0xFF, and stops just above the longest key its scope can hold
+  (`protocol.MaxClientKeyLength`); every record a state machine keeps for
+  itself begins below 0xFF. The index
+  service sets `UniqueStrict`, with `KeyOrderRecord`, on every text create
+  once the cluster feature `index-unique-strict`
+  (`featuregate.IndexUniqueStrict`) is enabled for the group, unique or not,
+  since only the apply handler knows the definition a re-create keeps; a
+  create whose applied definition is not unique drops the flag and applies as
+  one without it. Index entries are keyed `idx:` + name +
   `:` + value, so the key range of an index `a` holds every entry of an
   index `a:b`, and neither can tell the other's entries from its own: a
   create of a new index named another index's name extended by `:`, or

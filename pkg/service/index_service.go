@@ -121,6 +121,19 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// (featuregate.IndexKeyOrderUnique); until then every member skips
 		// the duplicate, as the release that introduced KeyOrderRecord does.
 		KeyOrderUnique: keyOrderRecord && s.featureEnabled(featuregate.IndexKeyOrderUnique),
+		// The strict unique form (a create over duplicate values refused,
+		// no entry skipped) is proposed only with the revised form and once
+		// every member applies it alike (featuregate.IndexUniqueStrict);
+		// until then a revised create applies the rules of the release
+		// before it on every member. Every text create carries
+		// it, unique or not: a same-owner re-create keeps the existing
+		// definition's uniqueness, so one asking for none -- the default --
+		// re-creates a unique index as unique, and the apply handler, which
+		// knows the retained definition, decides whether there is
+		// uniqueness to check. A numeric create has no value-ordered
+		// uniqueness, so it keeps the KeyOrderRecord form alone.
+		UniqueStrict: keyOrderRecord && config.ValueType != index.IndexValueTypeNumeric &&
+			s.featureEnabled(featuregate.IndexUniqueStrict),
 		// A new index whose entries would share a key range with an index
 		// the shard holds ("a" beside "a:b"), or a rebuild of an index that
 		// already shares one, is refused only once every member refuses it

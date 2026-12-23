@@ -113,6 +113,18 @@ type MVCCEngine struct {
 	// from its catalog record. Guarded by indexMu with the maps above.
 	indexKeyOrderRecord map[string]bool
 
+	// indexUniqueStrict marks, by name, each unique value-ordered text index
+	// a create carrying protocol.IndexCreateOptions.UniqueStrict built
+	// (uniqueStrictBuild): that create refused duplicates and its backfill
+	// skipped no entry, so the index holds one for every record in its
+	// scope. A revised create without the flag -- one applied before
+	// go-qrdb#2677 included -- can skip an entry, so the first strict create
+	// over an unmarked unique index of its definition and encoding checks
+	// the records and rebuilds it rather than report success. The catalog
+	// record carries the flag, so a restored index takes the mark from it.
+	// Guarded by indexMu with the maps above.
+	indexUniqueStrict map[string]bool
+
 	// readerIndexes is the index set readers (Lookup) see. The maps above
 	// are the apply view: a create or drop changes them as it is applied,
 	// so later entries of the same batch maintain the new set, but the
@@ -288,6 +300,7 @@ func NewMVCCEngine(stg storage.Storage, opts ...MVCCOption) (*MVCCEngine, error)
 
 		indexValueTypes:     make(map[string]index.IndexValueType),
 		indexKeyOrderRecord: make(map[string]bool),
+		indexUniqueStrict:   make(map[string]bool),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -561,6 +574,7 @@ func (e *MVCCEngine) restoreIndexes() error {
 	e.indexOwners = make(map[string]string, len(defs))
 	e.indexValueTypes = make(map[string]index.IndexValueType, len(defs))
 	e.indexKeyOrderRecord = make(map[string]bool)
+	e.indexUniqueStrict = make(map[string]bool)
 	for _, d := range defs {
 		idx, scope, err := e.openIndex(d.name, d.opts)
 		if err != nil {
@@ -3913,8 +3927,11 @@ func (e *MVCCEngine) handleLeaseRevoke(s *mvcc.Store, lr *lease.Lessor, batch st
 			// the removal may reach are noted (directIndexRemovals) and
 			// resyncIndexes refuses their pages (#2625, Codex P1
 			// mvcc_engine.go:978).
+			// An index a strict unique create built stages its removal in the
+			// batch instead (removeRevokedIndexes): noting it as well only
+			// refuses its pages after a failed commit, which fails closed.
 			e.noteDirectIndexRemovals(key)
-			if ierr := RemoveIndexes(e.indexes, e.indexFields, e.indexScopes, key, prevKv); ierr != nil {
+			if ierr := e.removeRevokedIndexes(batch, key, prevKv); ierr != nil {
 				return sm.Result{}, nil, ierr
 			}
 			deleteKv := &service.KeyValue{
@@ -3934,6 +3951,44 @@ func (e *MVCCEngine) handleLeaseRevoke(s *mvcc.Store, lr *lease.Lessor, batch st
 	}
 
 	return sm.Result{Value: uint64(len(keys))}, notifs, nil
+}
+
+// removeRevokedIndexes retracts the secondary-index entries of a key a lease
+// revoke deleted. An index a strict unique create built (indexUniqueStrict)
+// retracts them through the apply batch, as every other delete of the
+// engine does: an entry an earlier command of the same Update staged -- the
+// leased put's own, or one the create's backfill wrote through the batch --
+// is only in the batch, where a delete against committed storage cannot
+// reach it, so it would commit for the deleted record. Through the batch the
+// revoke removes the committed entry and the staged one alike, so such an
+// index ends the same however the commands are grouped into Updates. The
+// strict create that marks the index is a logged command proposed only once
+// every member applies it (featuregate.IndexUniqueStrict), and its catalog
+// record carries the mark across a restore, so every member retracts the
+// same entries for it.
+//
+// Every other index -- and one that cannot stage a delete
+// (index.BatchableIndex) -- is retracted from committed storage, exactly as
+// the release before the strict create does: a member running that release,
+// and a replay of a historical log, commit the same index state for it, a
+// staged entry of the same Update included.
+func (e *MVCCEngine) removeRevokedIndexes(batch storage.Batch, key []byte, prevKv *service.KeyValue) error {
+	if len(e.indexUniqueStrict) == 0 {
+		return RemoveIndexes(e.indexes, e.indexFields, e.indexScopes, key, prevKv)
+	}
+	staged := make(map[string]index.Index, len(e.indexUniqueStrict))
+	direct := make(map[string]index.Index, len(e.indexes))
+	for name, idx := range e.indexes {
+		if _, ok := idx.(index.BatchableIndex); ok && e.indexUniqueStrict[name] {
+			staged[name] = idx
+		} else {
+			direct[name] = idx
+		}
+	}
+	if err := RemoveIndexesBatch(batch, staged, e.indexFields, e.indexScopes, key, prevKv); err != nil {
+		return err
+	}
+	return RemoveIndexes(direct, e.indexFields, e.indexScopes, key, prevKv)
 }
 
 // handleLeaseKeepAlive resets a lease's TTL.
@@ -4166,7 +4221,17 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		// marked; a revised create over a marked index of its definition and
 		// encoding changes nothing.
 		adopt := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
-		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
+		// The first strict create over a unique index no strict create built
+		// (indexUniqueStrict) -- a revised create without UniqueStrict, or one
+		// applied before go-qrdb#2677, whose backfill skipped any duplicate
+		// it met -- does not report success over it: it rebuilds it as an
+		// upgrade does, so the duplicate refusal below reads the records and
+		// refuses on a duplicate, leaving the index as it was, and a rebuild
+		// records the flag and marks the index. The uniqueness is the
+		// retained definition's (indexdef.RebuildOptions), not the command's.
+		tighten := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && opts.UniqueStrict &&
+			(opts.Rescope || opts.Catalog) && definitionUnique(definitionOf(existing)) && !e.indexUniqueStrict[name]
+		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
 		}
@@ -4208,13 +4273,26 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			opts.KeyOrderRecord = true
 			redefined = true
 		}
+		// A rebuild of a unique index a strict create built keeps it strict
+		// the same way: a command without UniqueStrict -- a rescope proposed
+		// before featuregate.IndexUniqueStrict was enabled -- can commit
+		// after the strict create, and clearing the mark would send later
+		// lease revokes back to committed storage. The mark is replicated
+		// state, set only once every member applies the strict form, so
+		// every member applies this rule alike.
+		if e.indexUniqueStrict[name] && !opts.UniqueStrict && opts.Unique && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.Catalog = true
+			opts.KeyOrderRecord = true
+			opts.UniqueStrict = true
+			redefined = true
+		}
 		// A different value type (see IndexCreateValueType) or key scope
 		// rebuilds the index at the requested one: the old terms are cleared
 		// and only the new scope is backfilled. The stale index leaves the
 		// apply view now; readers keep it, over its committed terms, until the
 		// batch carrying the rebuild commits, and it is closed then.
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
-			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
 			start, end := backfillRange(scope)
 			conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
 				kvs, _, _, err := store.RangeInBatch(batch, start, end)
@@ -4238,7 +4316,19 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		e.indexMu.Unlock()
 		return refusal, nil, err
 	}
-	if redefined {
+	// The service proposes UniqueStrict for every text create once the
+	// feature is enabled, since the uniqueness a same-owner re-create applies
+	// is the retained definition's (indexdef.RebuildOptions), not the
+	// request's. A create whose applied definition is not unique has no
+	// uniqueness to check, so it applies as one without the flag.
+	// The catalog record of such a create is encoded again without the
+	// flag (strictDropped), so no record a decoder from before the flag
+	// refuses is kept for an index the flag does not apply to.
+	strictDropped := opts.UniqueStrict && !opts.Unique
+	if !opts.Unique {
+		opts.UniqueStrict = false
+	}
+	if redefined || strictDropped {
 		rebuilt, err := indexdef.Record(name, fieldName, opts)
 		if err != nil {
 			e.indexMu.Unlock()
@@ -4277,6 +4367,11 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 	// staged; a command without it clears committed storage and backfills
 	// directly, as every replica of the merge base does.
 	start, end := backfillRange(scope)
+	if revisedStrictBackfill(opts, valueType) {
+		// A strict unique rebuild reads the whole keyspace its scope
+		// allows, keys that begin with 0xFF included (strictBackfillRange).
+		start, end = strictBackfillRange(scope, opts.UniqueStrict)
+	}
 	scan := func() ([]*service.KeyValue, error) {
 		kvs, _, _, err := store.RangeInBatch(batch, start, end)
 		return kvs, err
@@ -4306,8 +4401,8 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
-		if opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
-			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope); err != nil {
+		if revisedStrictBackfill(opts, valueType) {
+			if err := backfillIndexInBatchStrict(batch, scan, idx, fieldName, scope, opts.UniqueStrict); err != nil {
 				_ = idx.Close()
 				return sm.Result{}, nil, err
 			}
@@ -4396,6 +4491,29 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 // and the restore path (restoreIndexes) both build through it, so an index
 // restored on open is configured exactly as the create configured it.
 func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*index.StoragePebbleIndex, []byte, error) {
+	cfg := indexConfigFor(name, opts)
+	log := e.logger
+	if log == nil {
+		log = defaultLogger()
+	}
+	idx, err := index.NewStoragePebbleIndex(e.stg, cfg, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The key prefix every key this index may hold must carry: the namespace
+	// read back off the name plus the prefix the creator declared. It bounds
+	// both the create's backfill and every subsequent maintenance call
+	// (go-qrdb#410).
+	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
+}
+
+// indexConfigFor is the configuration of the index a create applied with
+// opts opens (openIndex). The duplicate checks a strict create runs ahead
+// of its backfill (revisedUniqueDuplicates, the rescope check) read the
+// records through this same configuration, so they compare values exactly
+// as the index's own unique constraint does; a create without UniqueStrict
+// compares as the release before the flag did (UniqueCheckConfig).
+func indexConfigFor(name string, opts protocol.IndexCreateOptions) index.IndexConfig {
 	// Sparse is carried on the config for fidelity with the command, but no
 	// Index implementation reads it: skipping absent fields happens in the
 	// backfill/maintenance callers (see indexing.go), not in the index.
@@ -4430,45 +4548,39 @@ func (e *MVCCEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*
 	if opts.Unique {
 		cfg.Type = index.IndexTypeUnique
 	}
-
-	log := e.logger
-	if log == nil {
-		log = defaultLogger()
-	}
-	idx, err := index.NewStoragePebbleIndex(e.stg, cfg, log)
-	if err != nil {
-		return nil, nil, err
-	}
-	// The key prefix every key this index may hold must carry: the namespace
-	// read back off the name plus the prefix the creator declared. It bounds
-	// both the create's backfill and every subsequent maintenance call
-	// (go-qrdb#410).
-	return idx, ComposeIndexScope(name, opts.KeyPrefix), nil
+	return cfg
 }
 
 // revisedUniqueDuplicates refuses a unique value-ordered text create of the
 // revised form -- the create backfillIndexInBatchStrict builds -- that
-// carries protocol.IndexCreateOptions.KeyOrderUnique when the records in its
-// scope, read through the apply batch the backfill reads, hold a value twice
+// carries protocol.IndexCreateOptions.KeyOrderUnique or
+// protocol.IndexCreateOptions.UniqueStrict when the records in its scope,
+// read through the apply batch the backfill reads, hold a value twice
 // (go-qrdb#2677). The create's index is unique, so a backfill that skipped
 // the second record would commit a unique index that does not index a
 // record in its scope, with its catalog record. The refusal is an
 // application conflict, answered before the existing index leaves the apply
 // view or anything is cleared, so the create writes neither index entries
 // nor a catalog record and the Update commits the other entries. A create
-// without the flag -- every revised create of the release that introduced
+// with neither flag -- every revised create of the release that introduced
 // KeyOrderRecord -- reports false, and its backfill skips the second record
 // of a duplicated value as that release does, so members of both releases
 // reach the same state (go-qrdb#2752). Any other create reports false and
 // applies as before.
 func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, fieldName string, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
-	strict := (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
-	if !strict || !opts.Unique || !opts.KeyOrderUnique {
+	// The check runs for exactly the creates the strict backfill builds
+	// (revisedStrictBackfill), so a unique create that reaches that backfill
+	// carrying KeyOrderUnique or UniqueStrict has always had its records
+	// checked first. A revised create with neither flag is not refused, as
+	// the release that introduced KeyOrderRecord does not refuse it
+	// (go-qrdb#2752); only its backfill skips the duplicate.
+	strict := revisedStrictBackfill(opts, valueType)
+	if !strict || !opts.Unique || (!opts.KeyOrderUnique && !opts.UniqueStrict) {
 		return sm.Result{}, false, nil
 	}
 	scope := ComposeIndexScope(name, opts.KeyPrefix)
-	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
-	start, end := backfillRange(scope)
+	check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
+	start, end := strictBackfillRange(scope, opts.UniqueStrict)
 	conflict, err := check.ScanConflict(func() ([]*service.KeyValue, error) {
 		kvs, _, _, err := store.RangeInBatch(batch, start, end)
 		return kvs, err
@@ -4479,25 +4591,54 @@ func revisedUniqueDuplicates(store *mvcc.Store, batch storage.Batch, name, field
 	if !conflict {
 		return sm.Result{}, false, nil
 	}
-	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
+	return sm.Result{Data: indexdef.UniqueConflict(name)}, true, nil
 }
 
-// backfillStrictPutHook, when set, runs before each insert of
-// backfillIndexInBatchStrict and fails it with the error it returns. It is
-// nil outside tests, which use it to inject a storage failure.
+// revisedStrictBackfill reports whether a create applied with opts, of
+// value type valueType, backfills through backfillIndexInBatchStrict: a
+// value-ordered text create of the revised form that clears and backfills
+// in the apply batch. revisedUniqueDuplicates checks the records of every
+// unique create this reports true for, and handleIndexCreate sends exactly
+// these creates to the strict backfill, so no unique create reaches it
+// unchecked.
+func revisedStrictBackfill(opts protocol.IndexCreateOptions, valueType index.IndexValueType) bool {
+	return (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && valueType != index.IndexValueTypeNumeric
+}
+
+// backfillStrictPutHook, when set, answers each insert of
+// backfillIndexInBatchStrict in place of the index (backfillStrictPut) with
+// the error it returns. It is nil outside tests, which use it to inject an
+// insert failure -- a storage failure or a unique conflict -- where the
+// index's own would be returned.
 var backfillStrictPutHook func(key []byte) error
+
+// backfillStrictPut inserts one backfilled entry into idx in batch, or
+// returns the error backfillStrictPutHook answers for key when a test set it.
+func backfillStrictPut(batch storage.Batch, idx interface {
+	PutBatch(storage.Batch, []byte, []byte) error
+}, key, value []byte) error {
+	if backfillStrictPutHook != nil {
+		if err := backfillStrictPutHook(key); err != nil {
+			return err
+		}
+	}
+	return idx.PutBatch(batch, key, value)
+}
 
 // backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
 // create of the revised form: a scan failure and an insert failure are
 // returned rather than logged, so the create fails and its batch does not
-// commit. A unique create carrying KeyOrderUnique whose records hold a
-// value twice is refused before it reaches here (revisedUniqueDuplicates);
-// a unique violation the backfill still meets -- every one a create without
-// that flag meets -- is not a storage failure, and is logged and the entry
-// skipped, as BackfillIndexInBatch does.
+// commit. A unique create carrying KeyOrderUnique or UniqueStrict whose
+// records hold a value twice is refused before it reaches here
+// (revisedUniqueDuplicates). A unique conflict the backfill still meets is
+// returned too when uniqueStrict is set
+// (protocol.IndexCreateOptions.UniqueStrict): the index would otherwise
+// commit without an entry for a record in its scope. Without the flag the
+// conflicting entry is logged and skipped, as the release before the flag
+// does, so every member applies the command alike.
 func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
 	PutBatch(storage.Batch, []byte, []byte) error
-}, fieldName string, scope []byte) error {
+}, fieldName string, scope []byte, uniqueStrict bool) error {
 	kvs, err := scanner()
 	if err != nil {
 		return fmt.Errorf("engine: index backfill scan of field %q: %w", fieldName, err)
@@ -4514,13 +4655,8 @@ func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.
 		if !exists {
 			continue
 		}
-		if backfillStrictPutHook != nil {
-			if err := backfillStrictPutHook(kv.Key); err != nil {
-				return err
-			}
-		}
-		if err := idx.PutBatch(batch, kv.Key, UnquoteJSON(raw)); err != nil {
-			if qrdberrors.Is(err, qrdberrors.ErrConflict) {
+		if err := backfillStrictPut(batch, idx, kv.Key, UnquoteJSON(raw)); err != nil {
+			if !uniqueStrict && qrdberrors.Is(err, qrdberrors.ErrConflict) {
 				slog.Warn("engine: index backfill entry failed; index built without this entry",
 					"field", fieldName, "key", string(kv.Key), "error", err)
 				continue
@@ -4547,7 +4683,21 @@ func (e *MVCCEngine) publishIndex(name, fieldName string, idx index.Index, scope
 	} else {
 		delete(e.indexKeyOrderRecord, name)
 	}
+	if uniqueStrictBuild(opts) {
+		e.indexUniqueStrict[name] = true
+	} else {
+		delete(e.indexUniqueStrict, name)
+	}
 	e.indexPublishPending = true
+}
+
+// uniqueStrictBuild reports whether a create applied with opts -- or the
+// catalog record it wrote, read back by restoreIndexes -- built a unique
+// value-ordered text index through the strict backfill with UniqueStrict
+// set (handleIndexCreate), so the index skipped no entry.
+func uniqueStrictBuild(opts protocol.IndexCreateOptions) bool {
+	return (opts.Rescope || opts.Catalog) && opts.KeyOrderRecord && opts.KeyOrder && opts.Unique && opts.UniqueStrict &&
+		IndexCreateValueType(opts) != index.IndexValueTypeNumeric
 }
 
 // batchClearableIndex is an index that can stage the removal of its entries
@@ -4568,6 +4718,7 @@ func (e *MVCCEngine) unpublishIndex(name string, idx index.Index) {
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
 	delete(e.indexKeyOrderRecord, name)
+	delete(e.indexUniqueStrict, name)
 	e.indexRetired = append(e.indexRetired, idx)
 	e.indexPublishPending = true
 }
