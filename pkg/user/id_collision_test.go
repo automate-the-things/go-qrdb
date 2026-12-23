@@ -186,7 +186,7 @@ func TestCreateUser_Sequential_TakenIDKeepsAdoptedEmail(t *testing.T) {
 // and no index (go-qrdb#2628).
 func TestCreateUser_Atomic_OccupiedPrimaryRefused(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("tenant.NewIdentityIndex: %v", err)
 	}

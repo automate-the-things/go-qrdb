@@ -122,6 +122,10 @@ type Limiter struct {
 	owned   bool
 	policy  ratelimit.Policy
 	trusted []TrustedProxy
+
+	// interfaceByName resolves a named IPv6 zone to its interface. Nil
+	// reads as net.InterfaceByName; a test replaces it.
+	interfaceByName func(name string) (*net.Interface, error)
 }
 
 // Option configures New.
@@ -220,7 +224,10 @@ func (l *Limiter) AdmitRemoteAddr(remoteAddr string, header HeaderFunc) error {
 
 // ClientAddress returns the client address a request from peer is keyed by:
 // an IPv4 address, an IPv6 /64 prefix, or, for a peer with no IP address (a
-// Unix socket), its network and address.
+// Unix socket), its network and address. A peer with a scoped IPv6 address
+// ("fe80::1%eth0") is keyed by its /64 on the link it reached this host
+// on, "fe80::%2/64" (keyOf, canonicalZone): one link-local prefix on two
+// links is two clients, and one link however its zone is spelled is one.
 func (l *Limiter) ClientAddress(peer net.Addr, header HeaderFunc) string {
 	ip, ok := peerIP(peer)
 	if !ok {
@@ -229,12 +236,48 @@ func (l *Limiter) ClientAddress(peer net.Addr, header HeaderFunc) string {
 		}
 		return peer.Network() + ":" + peer.String()
 	}
+	// The zone names the link the peer reached this host on. It is kept
+	// out of the address the trusted proxies are matched against (a
+	// netip.Prefix never contains a zoned address), and it belongs to the
+	// peer alone: a client a trusted proxy forwards for is on the proxy's
+	// links, not this host's, so its key carries no zone.
+	zone := ip.Zone()
+	ip = ip.WithZone("")
 	if header != nil {
 		if proxy, ok := l.trustedProxy(ip); ok {
-			ip = l.forwardedClient(ip, proxy.Header, header)
+			if client := l.forwardedClient(ip, proxy.Header, header); client != ip {
+				ip, zone = client, ""
+			}
 		}
 	}
-	return keyOf(ip)
+	return keyOf(ip, l.canonicalZone(zone))
+}
+
+// canonicalZone is the one spelling of an IPv6 zone, so every spelling of
+// one link keys one bucket and two links never share one: a numeric zone is
+// the interface index in decimal, and a named zone is the index of the
+// interface of that name. A name this host has no interface of (the
+// interface is gone, or the table cannot be read) is kept as written: a
+// limiter refuses only on rate, so the name is still a key of its own, and
+// never one another link's index spells.
+func (l *Limiter) canonicalZone(zone string) string {
+	if zone == "" {
+		return ""
+	}
+	if index, err := strconv.ParseUint(zone, 10, 32); err == nil {
+		return strconv.FormatUint(index, 10)
+	}
+	var lookup func(name string) (*net.Interface, error)
+	if l != nil {
+		lookup = l.interfaceByName
+	}
+	if lookup == nil {
+		lookup = net.InterfaceByName
+	}
+	if ifi, err := lookup(zone); err == nil && ifi != nil {
+		return strconv.Itoa(ifi.Index)
+	}
+	return zone
 }
 
 // forwardedClient walks the forwarding chain right to left from the trusted
@@ -302,15 +345,17 @@ func validatePolicy(p ratelimit.Policy) error {
 // maxRate is the largest finite float64; anything above it is +Inf.
 const maxRate = 1.7976931348623157e308
 
+// peerIP is the immediate peer's IP address, unmapped, with the IPv6 zone
+// of a scoped address kept as the socket reported it.
 func peerIP(peer net.Addr) (netip.Addr, bool) {
 	switch a := peer.(type) {
 	case *net.TCPAddr:
 		if ip, ok := netip.AddrFromSlice(a.IP); ok {
-			return ip.Unmap().WithZone(""), true
+			return ip.WithZone(a.Zone).Unmap(), true
 		}
 	case *net.UDPAddr:
 		if ip, ok := netip.AddrFromSlice(a.IP); ok {
-			return ip.Unmap().WithZone(""), true
+			return ip.WithZone(a.Zone).Unmap(), true
 		}
 	case nil:
 		return netip.Addr{}, false
@@ -324,23 +369,30 @@ func peerIP(peer net.Addr) (netip.Addr, bool) {
 // parseHostPort parses "host:port" or a bare address.
 func parseHostPort(s string) (netip.Addr, bool) {
 	if ap, err := netip.ParseAddrPort(s); err == nil {
-		return ap.Addr().Unmap().WithZone(""), true
+		return ap.Addr().Unmap(), true
 	}
 	if ip, err := netip.ParseAddr(s); err == nil {
-		return ip.Unmap().WithZone(""), true
+		return ip.Unmap(), true
 	}
 	return netip.Addr{}, false
 }
 
-func keyOf(ip netip.Addr) string {
+// keyOf is the key of a client at ip, a zoneless address, reached over
+// the link zone names (canonicalZone; "" for none): an IPv4 address, or an
+// IPv6 /64 prefix, written for a scoped address in RFC 4007 §11.7 form
+// ("fe80::%2/64"), since a link-local prefix is unique only on its link.
+func keyOf(ip netip.Addr, zone string) string {
 	if ip.Is4() {
 		return ip.String()
 	}
 	p, err := ip.Prefix(ipv6KeyBits)
 	if err != nil {
-		return ip.String()
+		return ip.WithZone(zone).String()
 	}
-	return p.String()
+	if zone == "" {
+		return p.String()
+	}
+	return p.Addr().WithZone(zone).String() + "/" + strconv.Itoa(p.Bits())
 }
 
 func unmapPrefix(p netip.Prefix) netip.Prefix {

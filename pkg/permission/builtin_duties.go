@@ -80,8 +80,9 @@ func registerCryptoUseDuties() {
 		// (piv:read / piv:write / piv:delete) but never uses their keys.
 		PIVUse,
 		// Tenant DEK keyring use. Encrypt, decrypt and rewrap apply a tenant
-		// key to caller data; rotate, retire and status are lifecycle and
-		// read verbs and stay undeclared like the rest of the data plane.
+		// key to caller data; rotate, retire, create, status and list are
+		// lifecycle and read verbs and stay undeclared like the rest of the
+		// data plane.
 		DEKEncrypt, DEKDecrypt, DEKRewrap,
 	)
 }
@@ -141,7 +142,7 @@ func registerGovernanceDuties() {
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant administration.
 		TenantsCreate, TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList, TenantsSetRegistration,
+		TenantsDelete, TenantsList, TenantsSetRegistration, TenantsSetEnrollment,
 		TenantsSetIsolation, TenantsSetEntitlements, TenantsSetStatus,
 		// Key lifecycle — creation, rotation, destruction, inventory, and key
 		// entry/output. Never key use: the crypto verbs of the same family are

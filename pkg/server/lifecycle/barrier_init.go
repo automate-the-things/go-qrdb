@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -72,10 +73,10 @@ func (b *BarrierInit) now() time.Time {
 }
 
 // barrierSelfIniter initializes this node's own tenant barrier key from a
-// verified statement's strategy and key reference, or, for a Shamir barrier,
+// verified statement's strategy, key reference and epoch, or, for a Shamir barrier,
 // arms it to take its own key from its holders' first quorum.
 type barrierSelfIniter interface {
-	TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error
+	TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error
 	TenantBarrierArmShamir(ctx context.Context, tenantID string, roster, check []byte) error
 }
 
@@ -208,6 +209,45 @@ func (t tenantInitBook) TenantInit(ctx context.Context, tenantID string) (tenant
 	return tenant.BarrierInitTerms{StrategyID: s.StrategyID, KeyRef: s.KeyRef, Epoch: s.Epoch}, true, nil
 }
 
+// placementPolicies is the tenants' signed placement policies over the same
+// system store and anchors as their barrier init statements: a policy
+// verifies against the tenant barrier's signers, at this node's time, with
+// the cluster's allowed algorithms. Nothing is recorded until required
+// returns nil (featuregate.ServingSetPlacement). A named set is counted
+// against the committed member identities of host's cluster
+// (service.ClusterMemberIdentities), never its Raft addresses.
+func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, required func() error) *placementpolicy.Service {
+	anchors := func(ctx context.Context, tenantID string) (barrierinit.Anchors, error) {
+		return b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
+	}
+	return placementpolicy.NewService(placementpolicy.NewBook(b.KV, required), anchors,
+		placementpolicy.DefaultAlgorithms(), func(ctx context.Context) ([]string, error) {
+			return service.ClusterMemberIdentities(ctx, host)
+		}, b.now)
+}
+
+// featureRequired is the activation check of f for host: nil on a host that
+// gates nothing, otherwise one that refuses with *feature.NotActiveError
+// until the cluster has activated f.
+func featureRequired(host service.Host, f feature.Feature) func() error {
+	gated, ok := host.(service.FeatureGatedHost)
+	if !ok {
+		return nil
+	}
+	return func() error {
+		if gated.FeatureEnabled(0, f) {
+			return nil
+		}
+		return &feature.NotActiveError{Feature: f}
+	}
+}
+
+// servingSetPlacementRequired is the serving-set-placement activation check
+// for host, which no placement policy is recorded before.
+func servingSetPlacementRequired(host service.Host) func() error {
+	return featureRequired(host, featuregate.ServingSetPlacement)
+}
+
 // perNodeBarrierKeysRequired is the per-node-barrier-keys activation check
 // for host: nil on a host that gates nothing (a standalone node, whose groups
 // hold only this binary), otherwise one that refuses with
@@ -261,10 +301,16 @@ type barrierInitWatch struct {
 func (w *barrierInitWatch) handle(ctx context.Context, s barrierinit.InitStatement) error {
 	handlers := map[clusterseal.Kind]func(context.Context, barrierinit.InitStatement) error{
 		clusterseal.KindTenant: func(ctx context.Context, s barrierinit.InitStatement) error {
+			// No built-in strategy honors a key reference: a signed
+			// statement naming one with a reference arms and initializes
+			// nothing, whichever entry point its strategy dispatches to.
+			if err := seal.CheckKeyRef(string(s.Barrier), s.StrategyID, s.KeyRef); err != nil {
+				return err
+			}
 			if s.StrategyID == seal.StrategyShamir {
 				return w.init.selfInit.TenantBarrierArmShamir(ctx, s.Barrier.Tenant(), s.Roster, s.UnsealKeyCheck)
 			}
-			return w.init.selfInit.TenantBarrierSelfInit(ctx, s.Barrier.Tenant(), s.StrategyID, s.KeyRef)
+			return w.init.selfInit.TenantBarrierSelfInit(ctx, s.Barrier.Tenant(), s.StrategyID, s.KeyRef, s.Epoch)
 		},
 	}
 	h, ok := handlers[s.Barrier.Kind()]

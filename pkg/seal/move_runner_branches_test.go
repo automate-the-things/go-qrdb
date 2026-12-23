@@ -144,6 +144,38 @@ func TestMoveStepRunner_SettleAbortFailures(t *testing.T) {
 	})
 }
 
+// TestMoveStepRunner_AbortWithNoDestinationKeepsSource proves an abort whose
+// journal names no ToPool fails without touching the source. Neither a
+// resumed copied abort (SettleMoveStep) nor an uncopied one (RunMoveStep)
+// may resolve the missing destination to a pool chosen by default: this
+// node's first pool is the source here, so the destination removal they end
+// with would delete the directory the abort just reopened.
+func TestMoveStepRunner_AbortWithNoDestinationKeepsSource(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		run  func(r *MoveStepRunner, step volume.MoveStep) error
+		step volume.MoveStep
+	}{
+		{"resumed copied abort", func(r *MoveStepRunner, step volume.MoveStep) error { return r.SettleMoveStep(ctx, step) }, runnerStep(volume.MoveStepPhaseAbort, true)},
+		{"uncopied abort", func(r *MoveStepRunner, step volume.MoveStep) error { return r.RunMoveStep(ctx, step) }, runnerStep(volume.MoveStepPhaseAbort, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx, _, r := newRunnerFixture(t)
+			if pools := fx.open.Pools(); len(pools) == 0 || pools[0] != tc.step.FromPool {
+				t.Fatalf("pools = %v, want the source %q first", pools, tc.step.FromPool)
+			}
+			step := tc.step
+			step.ToPool = ""
+			if err := tc.run(r, step); err == nil {
+				t.Fatal("abort with no destination pool succeeded")
+			}
+			mustExist(t, filepath.Join(fx.src, "MANIFEST-000001"))
+			mustExist(t, filepath.Join(fx.src, "sub", "deeper", "000002.sst"))
+		})
+	}
+}
+
 func TestMoveStepRunner_PlacementResolutionFailures(t *testing.T) {
 	ctx := context.Background()
 	tests := []struct {

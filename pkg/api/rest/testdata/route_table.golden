@@ -99,6 +99,7 @@ GET /v1/databases/list
 GET /v1/databases/{name}
 GET /v1/databases/{name}/barrier/officers
 GET /v1/databases/{name}/barrier/status
+GET /v1/dek/keys
 GET /v1/dek/status
 GET /v1/embedding/models
 GET /v1/rag/documents
@@ -110,6 +111,7 @@ GET /v1/tenants/list
 GET /v1/tenants/{id}
 GET /v1/tenants/{id}/barrier/officers
 GET /v1/tenants/{id}/barrier/status
+GET /v1/tenants/{id}/placement-policy
 GET /v1/tenants/{id}/registration
 GET /v1/tenants/{id}/trust-anchors
 GET /v1/tenants/{tenant}/volume-move
@@ -258,6 +260,7 @@ POST /v1/databases/{name}/seal
 POST /v1/databases/{name}/unseal
 POST /v1/dek/decrypt
 POST /v1/dek/encrypt
+POST /v1/dek/keys/create
 POST /v1/dek/retire
 POST /v1/dek/rewrap
 POST /v1/dek/rotate
@@ -325,6 +328,7 @@ PUT /v1/collections/{database}/{name}/documents/{id}
 PUT /v1/credentials/{name}/metadata
 PUT /v1/credentials/{name}/rotation-policy
 PUT /v1/tenants/{id}
+PUT /v1/tenants/{id}/placement-policy
 PUT /v1/tenants/{id}/registration
 PUT /v1/users/factors/{id}/label
 PUT /v1/volume-pools/{pool}
