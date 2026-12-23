@@ -191,9 +191,10 @@ The mode is read at start; changing it is a restart. The two modes keep their
 data in different subdirectories of the data directory:
 
 - Standalone (`lifecycle.NewLocalStorage`, `pkg/server/lifecycle/local.go`)
-  opens `pebble/` (pebble backend), `file/` (file backend) or `objstore/`
-  (objstore backend with the `local` provider and no `path` setting); the
-  memory backend opens nothing.
+  opens `pebble/` (pebble backend), `file/` (file backend) or the objstore
+  backend's directories: `objstore/` (the `local` provider bucket, with no
+  `path` setting), `objstore-lsm/` (its WAL and MANIFEST) and
+  `objstore-lsm-cache/` (its object cache); the memory backend opens nothing.
 - Raft (`buildHostConfig`, `cmd/qrdbd/start.go`) opens `wal/` and
   `nodehost/`.
 
