@@ -32,7 +32,7 @@ lock the rows it touches. Turn it on for a whole database:
 qrdb database update-sql shop --concurrency pessimistic
 ```
 
-or for one session:
+(The command is part of a `qrdb` built with SQL support.) Or for one session:
 
 ```sql
 SET qrdb_concurrency = 'pessimistic';
@@ -49,8 +49,8 @@ configuration file writes the same record at that node's start. A session can
 still choose for itself with `SET qrdb_concurrency`. Locks are cluster-wide
 too: a lock taken through one node blocks a session on any other.
 
-With the in-process driver or GORM, put it in the DSN so every pooled connection
-gets it:
+The in-process driver, and GORM over it, do not read the database setting. Put
+the mode in the DSN so every pooled connection gets it:
 
 ```go
 dialector, err := qrdbgorm.Open("node://memory?database=shop&concurrency=pessimistic")

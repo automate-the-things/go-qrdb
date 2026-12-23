@@ -1,6 +1,6 @@
 # Row Locking — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Row locking is reached two ways:
@@ -38,6 +38,9 @@ PATCH /v1/databases/shop/sql
 }
 ```
 
+The response is the whole database object; the example leaves out its other
+fields.
+
 An absent `sql` object, or an empty `concurrency`, means `optimistic`. An
 update with an absent `sql` clears the database's SQL settings, restoring the
 defaults; on MCP that is `qrdb_database_update_sql` with `concurrency` omitted
@@ -66,7 +69,8 @@ defaults; on MCP that is `qrdb_database_update_sql` with `concurrency` omitted
 | `FOR KEY SHARE` | — | yes | `S` |
 | `LOCK IN SHARE MODE` | yes | — | `S` |
 | `FOR UPDATE OF t [, ...]` | yes | yes | `X` on the named tables only |
-| `... NOWAIT` | yes | yes | zero-length wait |
+| `FOR SHARE OF t [, ...]` | yes | yes | `S` on the named tables only |
+| `... NOWAIT` | yes | yes | zero-length wait, for every lock clause of the statement |
 | `... SKIP LOCKED` | refused | refused | — |
 
 ### Session variables
@@ -89,7 +93,9 @@ defaults; on MCP that is `qrdb_database_update_sql` with `concurrency` omitted
 | `SKIP LOCKED` | 1235 (42000) | 0A000 | 501 / `UNIMPLEMENTED` / `StatusUnimplemented` |
 
 The in-process driver reports the MySQL numbers through
-`*mysql.MySQLError` (`Number`).
+`*mysql.MySQLError` (`Number`). Its DSN parameter
+`concurrency=optimistic|pessimistic` sets `qrdb_concurrency` on every connection;
+it does not read the database's `sql.concurrency`.
 
 ## Versioning
 

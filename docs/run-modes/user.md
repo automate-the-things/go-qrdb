@@ -1,6 +1,6 @@
 # Run Modes — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Test reference: `make integration-test IT_FEATURE=run_modes`; coverage row: `test/integration/COVERAGE.md` `[run-modes](../../docs/run-modes/)`.
@@ -91,12 +91,15 @@ Then confirm the mode with `qrdb admin capabilities --output json`.
 standalone, not a third mode, and it serves watch, leases and locks:
 
 ```go
-node, err := node.NewStandaloneNode(...)
-client := node.Client()
-defer node.Close()
+n, err := node.NewStandaloneNode(ctx, cfg, nil)
+if err != nil {
+	return err
+}
+defer n.Close()
+client := n.Client()
 
-lease, _ := client.Lease().LeaseGrant(ctx, 10)
-lock, _ := client.Lock().LockTryLock(ctx, &transport.LockAcquireRequest{
+lease, err := client.Lease().LeaseGrant(ctx, 10) // TTL in seconds
+lock, err := client.Lock().LockTryLock(ctx, &transport.LockAcquireRequest{
 	Key: "scheduler", HolderID: "node-a", TTL: 10,
 })
 ```
@@ -106,7 +109,10 @@ it alive, and if the process dies the lease expires and the lock is free for
 the next holder. On a standalone node the server runs the expiry itself.
 
 **Pick any backend.** The memory, file, pebble and objstore backends all serve
-the whole data plane, revisions, watch, leases and locks included.
+the whole data plane, revisions, watch, leases and locks included. On a
+standalone node `storage.backend` chooses it; `pebble` is the default. Keep it
+the same for a data directory: a directory holding one backend's store is
+refused under another.
 
 **Compile in the optional features you want.** Build tags are the outermost
 gate — config cannot switch on something the binary does not contain. SQL,
@@ -133,9 +139,14 @@ from the last revision it saw.
 ## Troubleshooting
 
 **"requires mode: raft" or "cluster operation not supported".** The feature
-needs a cluster: the etcd listener, membership or a snapshot. Rebalance and
-shard backup need one too. Move to raft mode — a single-node raft server is enough — or do without
+needs a cluster: the etcd listener, membership, replica states or a snapshot.
+Rebalance and shard backup need one too; a standalone daemon does not serve
+them. Move to raft mode — a single-node raft server is enough — or do without
 it.
+
+**etcd is enabled on a database but nothing listens.** On a standalone node
+the listener never starts and the log has a warning, `etcd listener did not
+follow the database's etcd setting`. Use raft mode.
 
 **A capability reports `false` and you do not know why.** Three possibilities:
 it was not compiled in, the run mode forbids it, or config disabled it. Check
@@ -148,8 +159,8 @@ config. This is a deliberately separate check from ordinary config validation,
 so config files stay valid independent of how a binary was built.
 
 **The daemon refused to start on a standalone config.** You asked for a
-cluster: a `raft.join`, or a multi-member `raft.peers` list. Remove it, or
-switch to raft mode.
+cluster: a `raft.join`, a multi-member `raft.peers` list, or `backend: raft`
+on the storage or a database. Remove it, or switch to raft mode.
 
 **`raft.sm_storage` was rejected.** Objstore is a snapshot and backup tier and
 is refused as a hot apply path. Use `pebble` (the default), `file` or `memory`.
