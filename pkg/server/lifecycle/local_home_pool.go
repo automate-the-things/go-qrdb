@@ -177,7 +177,7 @@ func (l *LocalTenantHomes) makeRoomLocked() (*LocalTenantHome, error) {
 		return victim, nil
 	}
 	for _, h := range l.closing {
-		if h.evicted {
+		if h.gone != nil {
 			return nil, &homeEvictingError{gone: h.gone}
 		}
 	}
@@ -187,7 +187,7 @@ func (l *LocalTenantHomes) makeRoomLocked() (*LocalTenantHome, error) {
 // evictLocked detaches h, idle, for the pool to close: an open of its tenant
 // waits for that close instead of failing. The caller holds l.mu.
 func (l *LocalTenantHomes) evictLocked(h *LocalTenantHome) {
-	h.evicted = true
+	h.gone = make(chan struct{})
 	l.detachLocked(h)
 }
 

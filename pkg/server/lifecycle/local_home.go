@@ -102,11 +102,10 @@ type LocalTenantHome struct {
 	// ended (idleSince).
 	lastUsed time.Time
 
-	// evicted is set when the pool closes the home because it is idle
-	// (evictLocked); LocalTenantHomes.mu guards it. gone is closed once the
-	// home has left the closing set (endClose).
-	evicted bool
-	gone    chan struct{}
+	// gone is set when the pool closes the home because it is idle
+	// (evictLocked), under LocalTenantHomes.mu, and closed once the home has
+	// left the closing set (endClose).
+	gone chan struct{}
 }
 
 // LocalTenantHomeServices are the services of one tenant's standalone home.
@@ -459,7 +458,7 @@ func (l *LocalTenantHomes) openHome(ctx context.Context, tb *seal.TenantBarrier,
 	for {
 		h, old, err := l.openLocked(tb)
 		if old != nil {
-			evicted := old.evicted
+			evicted := old.gone != nil
 			l.mu.Unlock()
 			if evicted {
 				l.closeEvicted(old)
@@ -539,7 +538,7 @@ func (l *LocalTenantHomes) openLocked(tb *seal.TenantBarrier) (h, old *LocalTena
 		return nil, nil, &LocalTenantHomeError{TenantID: id, Err: seal.ErrSealed}
 	}
 	if h, ok := l.closing[id]; ok {
-		if h.evicted {
+		if h.gone != nil {
 			return nil, nil, &homeEvictingError{gone: h.gone}
 		}
 		l.reopen[id] = struct{}{}
@@ -625,8 +624,10 @@ func (l *LocalTenantHomes) closeDetached(h *LocalTenantHome, deadline <-chan tim
 // no block of h's outlives the close.
 func (l *LocalTenantHomes) endClose(h *LocalTenantHome) {
 	defer l.closes.Done()
-	defer close(h.gone)
 	l.mu.Lock()
+	if h.gone != nil {
+		defer close(h.gone)
+	}
 	if l.pool.caches != nil && l.sealingOver(h.tenantID, h.barrier.Barrier()) {
 		l.pool.caches.purge()
 	}
@@ -714,7 +715,7 @@ func (l *LocalTenantHomes) closeOver(tenantID string, b *seal.StorageBarrier) er
 		// The pool may be closing the home, or have closed it and left blocks
 		// of it in the shared cache: neither outlives the seal.
 		prior := l.closing[tenantID]
-		evicting := prior != nil && prior.evicted && prior.barrier.Barrier() == b
+		evicting := prior != nil && prior.gone != nil && prior.barrier.Barrier() == b
 		l.mu.Unlock()
 		if evicting {
 			return awaitEvicted(prior, b)
@@ -1086,7 +1087,6 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 		gen:       localHomeGen.Add(1),
 		released:  make(chan struct{}),
 		lastUsed:  time.Now(),
-		gone:      make(chan struct{}),
 	}, nil
 }
 
