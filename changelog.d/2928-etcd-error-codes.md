@@ -8,3 +8,7 @@ Fixed:
   `INTERNAL`, which an etcd client does not retry. A write that may have been
   applied never answers `RESOURCE_EXHAUSTED`, and an empty key answers etcd's
   `key is not provided`.
+- **A database lookup refused while the leader changes no longer answers "not
+  found" (#2928).** On every transport, such a request answered that the
+  database does not exist. It now answers the refusal itself: gRPC
+  `UNAVAILABLE`, HTTP 503, or the transport's timeout code.
