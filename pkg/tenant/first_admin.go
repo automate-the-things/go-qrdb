@@ -126,6 +126,12 @@ func WithCreateOwner(owner string) CreateTenantOption {
 	return func(c *createTenantConfig) { c.owner = owner }
 }
 
+// CreateOwnerOf returns the owner opts carry (WithCreateOwner), or "" when
+// they carry none.
+func CreateOwnerOf(opts ...CreateTenantOption) string {
+	return resolveCreateTenantOptions(opts).owner
+}
+
 // CreateOwnerReader reads back what WithCreateOwner stamped. This package's
 // tenant services implement it; TenantServicer does not carry it.
 type CreateOwnerReader interface {
