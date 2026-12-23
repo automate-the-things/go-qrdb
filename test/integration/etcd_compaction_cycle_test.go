@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,7 +46,7 @@ func TestEtcd_CompactionCycleRace(t *testing.T) {
 		rounds     = 6
 	)
 	_, etcdPort, ca := startThreeNodesWithEtcd(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
 	clis := make([]*clientv3.Client, clients)
@@ -72,6 +73,16 @@ func TestEtcd_CompactionCycleRace(t *testing.T) {
 	sameKV := func(a, b *mvccpb.KeyValue) bool {
 		return string(a.Key) == string(b.Key) && string(a.Value) == string(b.Value) &&
 			a.CreateRevision == b.CreateRevision && a.ModRevision == b.ModRevision && a.Version == b.Version
+	}
+
+	// The cluster activates transactions, which deletes also need, a few
+	// seconds after it boots; until then they are refused before any effect.
+	var gateErr error
+	if !pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+		_, gateErr = clis[0].Delete(ctx, registry+"absent")
+		return gateErr == nil || !strings.Contains(gateErr.Error(), "is not active yet")
+	}) || gateErr != nil {
+		t.Fatalf("Delete of an absent key once the cluster is up: %v", gateErr)
 	}
 
 	put(clis[0], registry+"untouched", "kept")
