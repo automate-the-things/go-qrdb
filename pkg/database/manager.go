@@ -1130,9 +1130,21 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// the record droppable, and the drop refuses the root before it
 	// destroys anything (requireOwnStoreRoots).
 	var backend Backend
-	err := m.prepareStoreRoot(dbDir, dataDir)
+	err := m.prepareStoreRoot(dbDir, dataDir, meta.Generation)
+	if err == nil {
+		err = m.prepareBindingRoot(dbDir, dataDir, cfg, meta.Generation)
+	}
 	if err == nil {
 		backend, err = m.factory.Create(cfg, dataDir)
+		// The factory opened the root by its path: that path must still
+		// name the directory prepareStoreRoot proved, or the backend may
+		// serve another directory's files (invariant D4).
+		if err == nil {
+			if cerr := checkStoreRoot(dbDir, dataDir); cerr != nil {
+				err = errors.Join(cerr, backend.Close())
+				backend = nil
+			}
+		}
 	}
 	remnant := false
 	if err != nil {
@@ -3035,6 +3047,39 @@ func (m *Manager) recordBindingDirs(undo *createUndo, cfg DatabaseConfig) error 
 		}
 	}
 	return nil
+}
+
+// prepareBindingRoot answers, at an open, the root a database materialized
+// in a store of its own opens at (RecordBinding), as the create's
+// makeStoreRoot does: a root whose record is a tombstone an earlier
+// generation left is refused while it holds entries, and otherwise made
+// generation's before the factory opens it (claimClearedRoot, review
+// finding 3 of PR #2793, round 9). A root that is dataDir was answered
+// with it (prepareStoreRoot); any other record is the factory's to check.
+func (m *Manager) prepareBindingRoot(dbDir, dataDir string, cfg DatabaseConfig, generation uint64) error {
+	resolver, ok := m.factory.(RecordBindingResolver)
+	if !ok {
+		return nil
+	}
+	b, err := resolver.RecordBinding(cfg)
+	if err != nil {
+		return err
+	}
+	if b == nil || strings.TrimSpace(b.DataRoot) == "" {
+		return nil
+	}
+	root := filepath.Clean(b.DataRoot)
+	if strings.TrimSpace(dataDir) != "" && root == filepath.Clean(dataDir) {
+		return nil
+	}
+	records, err := readAdoptedRoots(dbDir)
+	if err != nil {
+		return err
+	}
+	if !records[root].Cleared {
+		return nil
+	}
+	return m.claimClearedRoot(dbDir, root, generation, mkdirStoreRoot)
 }
 
 // newDropRemnant stands in for the store of a database a drop fenced whose

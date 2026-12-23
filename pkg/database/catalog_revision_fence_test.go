@@ -20,8 +20,44 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
+
+// revisionWrittenBetweenReads is a store on which another catalog writes
+// the revision at key between a reader's Get, which finds it absent, and
+// its Exists.
+type revisionWrittenBetweenReads struct {
+	*kvstore.MemoryKVStore
+	key   string
+	value []byte
+}
+
+func (s revisionWrittenBetweenReads) Exists(ctx context.Context, key string) (bool, error) {
+	if key == s.key {
+		if err := s.MemoryKVStore.Put(ctx, key, s.value); err != nil {
+			return false, err
+		}
+	}
+	return s.MemoryKVStore.Exists(ctx, key)
+}
+
+// A revision another catalog initializes between the reader's Get and its
+// Exists is read and advanced, not refused as stored empty (round 9,
+// finding 8).
+func TestReadRevision_ConcurrentInitialWriteIsRead(t *testing.T) {
+	ctx := context.Background()
+	key := catalogRevisionKey("acme", "orders")
+	written := []byte{0, 0, 0, 0, 0, 0, 0, 1}
+	store := revisionWrittenBetweenReads{MemoryKVStore: kvstore.NewMemoryKVStore(), key: key, value: written}
+	current, next, err := readRevision(ctx, store, key)
+	if err != nil {
+		t.Fatalf("readRevision = %v, want the revision the other catalog wrote", err)
+	}
+	if string(current) != string(written) || string(next) != string([]byte{0, 0, 0, 0, 0, 0, 0, 2}) {
+		t.Fatalf("readRevision = %v, %v; want %v and its successor", current, next, written)
+	}
+}
 
 // casOnlyHome is a record store that swaps a record by comparing its bytes
 // alone: it reports no multi-key guarded batch, so no write of the record
@@ -32,39 +68,34 @@ type casOnlyHome struct {
 
 func (casOnlyHome) HasGuardedBatch() bool { return false }
 
-// On a record store with no revision fence, an update by a second catalog
-// that leaves the record's bytes as they were does not stop a relocation
-// paused before its swap. Its settle must not narrow the paused writer's
-// moving claim to the old root: when the paused swap commits, the new root
-// is still reserved (review round 8, finding 8).
-func TestKVCatalog_CASOnlyStoreKeepsAPausedRelocationsClaim(t *testing.T) {
+// On a record store with no revision fence, a writer that swaps the record
+// by its bytes alone cannot see another writer's write that left them as
+// they were, so no settle could tell its moving claim from a stale one. A
+// relocation there is refused before it changes any claim, and nothing
+// is swapped (review round 8 finding 8, round 9 finding 6).
+func TestKVCatalog_CASOnlyStoreRefusesARelocation(t *testing.T) {
 	ctx := context.Background()
 	_, home, homes, cats := newRelocationRace(t, 2)
 	homes.homes["iso"] = casOnlyHome{home}
 	catA, catB := cats[0], cats[1]
-	committed := false
-	home.before = func() {
-		if err := catB.Update(ctx, "iso", "app", "i1", func(*DatabaseMeta) error { return nil }); err != nil {
-			t.Fatalf("B Update: %v", err)
-		}
-		home.after = func(swapped bool) {
-			if !swapped {
-				return
-			}
-			committed = true
-			homes.sealed["iso"] = true
-			dirs := sealedRootDirs(t, catB)
-			homes.sealed["iso"] = false
-			if !containsDir(dirs, "/new/app") {
-				t.Fatalf("sealed roots when the paused relocation's swap committed = %v, want /new/app reserved", dirs)
-			}
-		}
+	swapped := false
+	home.before = func() { swapped = true }
+	err := catA.Update(ctx, "iso", "app", "i1", moveTo("/new/app"))
+	if !errors.Is(err, errUnfencedClaimMove) {
+		t.Fatalf("relocation on a CAS-only store = %v, want errUnfencedClaimMove", err)
 	}
-	if err := catA.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); err != nil {
-		t.Fatalf("Update: %v", err)
+	if swapped {
+		t.Fatal("the refused relocation reached its record swap")
 	}
-	if !committed {
-		t.Fatal("setup: the relocation did not commit")
+	homes.sealed["iso"] = true
+	dirs := sealedRootDirs(t, catB)
+	homes.sealed["iso"] = false
+	if containsDir(dirs, "/new/app") {
+		t.Fatalf("sealed roots after the refused relocation = %v, want /new/app not claimed", dirs)
+	}
+	// An update that moves no root still commits there.
+	if err := catB.Update(ctx, "iso", "app", "i1", func(*DatabaseMeta) error { return nil }); err != nil {
+		t.Fatalf("B Update: %v", err)
 	}
 }
 

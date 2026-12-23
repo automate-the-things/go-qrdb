@@ -198,12 +198,28 @@ func (m *Manager) makeStoreRoot(undo *createUndo, dbDir, root string) error {
 		return nil
 	}
 	root = filepath.Clean(root)
+	records, err := readAdoptedRoots(dbDir)
+	if err != nil {
+		return err
+	}
+	if records[root].Cleared {
+		// A root an earlier generation left (forgetEarlierRoots) is never
+		// opened as this create's, whether or not this Mkdir finds it.
+		return m.claimClearedRoot(dbDir, root, undo.generation, undo.mkdirOwn)
+	}
 	made, err := undo.mkdirOwn(root)
 	if err != nil || !made {
 		// A root that already existed is not recorded: what it holds is
 		// not the create's.
 		return err
 	}
+	return m.recordMadeRoot(dbDir, root, undo.generation)
+}
+
+// recordMadeRoot records root, which this call's caller's own Mkdir has
+// just made, in dbDir's adoptedRootsFile as generation's, with the device
+// and inode it has now (makeStoreRoot).
+func (m *Manager) recordMadeRoot(dbDir, root string, generation uint64) error {
 	dev, ino, known, err := dirIdentity(root)
 	if err != nil {
 		return fmt.Errorf("record store root %q: %w", root, err)
@@ -214,14 +230,51 @@ func (m *Manager) makeStoreRoot(undo *createUndo, dbDir, root string) error {
 		// proves the path holds nothing an earlier generation left, so a
 		// tombstone there (forgetEarlierRoots) is lifted.
 		return m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) {
-			*r = storeRootRecord{Adopted: r.Adopted, Generation: undo.generation}
+			*r = storeRootRecord{Adopted: r.Adopted, Generation: generation}
 		})
 	}
 	// An adopted record (recordAdoptedRoot) keeps its directory; what an
 	// earlier create of the path left is reset.
 	return m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) {
-		*r = storeRootRecord{Adopted: r.Adopted, Made: true, Dev: dev, Ino: ino, Generation: undo.generation}
+		*r = storeRootRecord{Adopted: r.Adopted, Made: true, Dev: dev, Ino: ino, Generation: generation}
 	})
+}
+
+// claimClearedRoot answers, before anything opens it, a store root whose
+// record is a tombstone (storeRootRecord.Cleared): one that holds entries
+// is refused (refuseClearedRoot), whatever an earlier generation left
+// never taken as generation's; an absent or empty one is made generation's
+// first -- the empty directory removed, made again by mkdir and recorded
+// with its identity under generation (recordMadeRoot), replacing the
+// tombstone -- so the store initialized in it is generation's at its next
+// open and its drop (review findings 3 and 10 of PR #2793, round 9). A
+// directory put at the path between the removal and the Mkdir is refused.
+// With generation not known (0), nothing is recorded and an absent or
+// empty root opens as it is.
+func (m *Manager) claimClearedRoot(dbDir, root string, generation uint64, mkdir func(string) (bool, error)) error {
+	if err := refuseClearedRoot(root); err != nil {
+		return err
+	}
+	if generation == 0 {
+		return nil
+	}
+	if err := rmdirDurably(root); err != nil {
+		return err
+	}
+	made, err := mkdir(root)
+	if err != nil {
+		return fmt.Errorf("make store root %q: %w", root, err)
+	}
+	if !made {
+		return &StoreRootSwappedError{Root: root, Mode: os.ModeDir, Replaced: true}
+	}
+	return m.recordMadeRoot(dbDir, root, generation)
+}
+
+// mkdirStoreRoot is createUndo.mkdirOwn for an open, which has no create
+// to undo: it reports whether this call's own Mkdir made root.
+func mkdirStoreRoot(root string) (bool, error) {
+	return (&createUndo{}).mkdirOwn(root)
 }
 
 // forgetEarlierRoots clears from dbDir's adoptedRootsFile every record an
@@ -266,9 +319,21 @@ func (m *Manager) forgetEarlierRoots(dbDir string, generation uint64, creating b
 			// it (recordAdoptedRoot): it proves nothing and refuses
 			// nothing, and makeStoreRoot keeps its directory.
 			continue
-		case rec.Generation == 0 && !creating && rec.Made && requireOwnStoreRoot(path, rec) == nil:
-			rec.Generation = generation
-			records[path] = rec
+		case rec.Generation == 0 && !creating && rec.Made:
+			// A record written before records were numbered: it does not
+			// say which catalog lifetime made its root, so it is never
+			// numbered as this one's. While its root is still the one it
+			// records it stays as it is, and the open goes by its marker
+			// or identity; only a root proven gone or replaced is cleared.
+			// A failed inspection proves neither and fails the open.
+			gone, err := legacyRootGone(path, rec)
+			if err != nil {
+				return fmt.Errorf("forget earlier store roots of %q: %w", dbDir, err)
+			}
+			if !gone {
+				continue
+			}
+			records[path] = storeRootRecord{Cleared: true, Generation: generation}
 		default:
 			records[path] = storeRootRecord{Cleared: true, Generation: generation}
 		}
@@ -285,6 +350,33 @@ func (m *Manager) forgetEarlierRoots(dbDir string, generation uint64, creating b
 		return fmt.Errorf("forget earlier store roots of %q: %w", dbDir, err)
 	}
 	return nil
+}
+
+// legacyRootGone reports whether the root an unnumbered Made record names
+// is absent or no longer the directory the record proves: a refusal by its
+// marker or identity (*StoreRootSwappedError). Any other failure to inspect
+// it is returned, never taken as proof either way.
+func legacyRootGone(root string, rec storeRootRecord) (bool, error) {
+	exists, err := lstatDir(root)
+	var swapped *StoreRootSwappedError
+	if errors.As(err, &swapped) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return true, nil
+	}
+	err = requireOwnStoreRoot(root, rec)
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.As(err, &swapped):
+		return true, nil
+	default:
+		return false, err
+	}
 }
 
 // relocateStoreRoots records, under its path below toRoot, each store root
@@ -324,13 +416,18 @@ func (m *Manager) relocateStoreRoots(dbDir, fromRoot, toRoot string, forget bool
 		if adopted, inside := relocatedPath(rec.Adopted, fromRoot, toRoot); inside {
 			rec.Adopted = adopted
 		}
-		if _, ok := records[moved]; !ok {
-			if err := copiedRootIdentity(&rec, moved); err != nil {
-				return fmt.Errorf("relocate store roots of %q: %w", dbDir, err)
-			}
-			records[moved] = rec
-			changed = true
+		if published, ok := records[moved]; ok {
+			// An earlier attempt recorded the copy: this attempt publishes
+			// the new path again, so the directory there is proved again,
+			// as the first attempt proved it, and the record takes the
+			// identity it has now.
+			rec = published
 		}
+		if err := copiedRootIdentity(&rec, moved); err != nil {
+			return fmt.Errorf("relocate store roots of %q: %w", dbDir, err)
+		}
+		records[moved] = rec
+		changed = true
 	}
 	if !changed {
 		return nil
@@ -410,24 +507,12 @@ func copiedRootIdentity(rec *storeRootRecord, moved string) error {
 	return nil
 }
 
-// prepareStoreRoot checks, before an open of a recorded database opens its
-// store, that the store root the create marked is still the database's own
-// (invariant D4): a root whose marker holds the recorded token, or that is
-// still the directory the create made (its recorded device and inode) with
-// its marker gone, which gets the token back. Anything else at the path is
-// refused (*StoreRootSwappedError), so an open never serves, marks or later
-// lets a drop remove a directory someone else put there. A root that is
-// gone is never made again: the open is refused (*StoreRootMissingError).
-// Opening would serve an empty store under its name, and for a database a
-// drop fenced, which removed the root before a crash, the open registers
-// the store unopened, so the retried drop finds nothing left to remove and
-// no step of the recovery writes a root whose identity is not recorded
-// (invariant D2). A root the create did not mark records nothing to check.
-// refuseClearedRoot is prepareStoreRoot's answer for a root whose record is
-// a tombstone (storeRootRecord.Cleared): an absent or empty directory
-// holds nothing of an earlier generation and is opened; one that holds
-// entries is refused (*StoreRootUnprovenError), never taken as the later
-// generation's (round 8 finding 5 of go-qrdb#923).
+// refuseClearedRoot is the check for a root whose record is a tombstone
+// (storeRootRecord.Cleared): an absent or empty directory holds nothing of
+// an earlier generation; one that holds entries is refused
+// (*StoreRootUnprovenError), never taken as the later generation's (round 8
+// finding 5 of go-qrdb#923). claimClearedRoot then makes the root this
+// generation's own.
 func refuseClearedRoot(root string) error {
 	exists, err := lstatDir(root)
 	if err != nil || !exists {
@@ -451,7 +536,22 @@ func refuseClearedRoot(root string) error {
 	return &StoreRootUnprovenError{Root: root, Entries: entries}
 }
 
-func (m *Manager) prepareStoreRoot(dbDir, root string) error {
+// prepareStoreRoot checks, before an open of a recorded database opens its
+// store, that the store root the create marked is still the database's own
+// (invariant D4): a root whose marker holds the recorded token, or that is
+// still the directory the create made (its recorded device and inode) with
+// its marker gone, which gets the token back. Anything else at the path is
+// refused (*StoreRootSwappedError), so an open never serves, marks or later
+// lets a drop remove a directory someone else put there. A root that is
+// gone is never made again: the open is refused (*StoreRootMissingError).
+// Opening would serve an empty store under its name, and for a database a
+// drop fenced, which removed the root before a crash, the open registers
+// the store unopened, so the retried drop finds nothing left to remove and
+// no step of the recovery writes a root whose identity is not recorded
+// (invariant D2). A root the create did not mark records nothing to check.
+// A tombstoned root is refused while it holds entries and otherwise made
+// and recorded as generation's own (claimClearedRoot).
+func (m *Manager) prepareStoreRoot(dbDir, root string, generation uint64) error {
 	if strings.TrimSpace(root) == "" {
 		return nil
 	}
@@ -462,7 +562,7 @@ func (m *Manager) prepareStoreRoot(dbDir, root string) error {
 	}
 	rec, ok := records[root]
 	if ok && rec.Cleared {
-		return refuseClearedRoot(root)
+		return m.claimClearedRoot(dbDir, root, generation, mkdirStoreRoot)
 	}
 	if !ok || !rec.Made {
 		return nil
@@ -730,7 +830,20 @@ func markOwnStoreRoot(root string, rec storeRootRecord, token string, record fun
 	if hook := storeRootMarkHook; hook != nil {
 		hook(root)
 	}
-	return writeOpenedMarker(root, dir, token)
+	if err := writeOpenedMarker(root, dir, token); err != nil {
+		return err
+	}
+	// The marker is in the proved directory whatever the path names now;
+	// the open that follows goes by the path, so the path must still name
+	// that directory once the marker is written (invariant D4).
+	again, err := os.Lstat(root)
+	if err != nil {
+		return fmt.Errorf("mark store root %q: %w", root, err)
+	}
+	if !again.IsDir() || !os.SameFile(opened, again) {
+		return &StoreRootSwappedError{Root: root, Mode: again.Mode(), Replaced: true}
+	}
+	return nil
 }
 
 // writeOpenedMarker writes token as the marker of the open directory dir,
@@ -761,10 +874,9 @@ func writeOpenedMarker(root string, dir *os.Root, token string) error {
 	if err := dir.Rename(tmp, storeRootMarker); err != nil {
 		return fmt.Errorf("mark store root %q: %w", root, err)
 	}
-	// The rename is synced by the path, the seam a power-loss test
-	// records directory syncs at; a directory swapped in meanwhile gains
-	// nothing from it, and the marker itself is already in the one proved.
-	if err := fsync.Dir(root); err != nil {
+	// The rename is synced through the proved directory's handle, not
+	// its path, which may name another directory by now.
+	if err := fsync.SyncRoot(dir, root); err != nil {
 		return fmt.Errorf("sync store root %q: %w", root, err)
 	}
 	return nil

@@ -239,14 +239,14 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 		return dbDir
 	}
 	t.Run("no root", func(t *testing.T) {
-		if err := m.prepareStoreRoot(corruptRootsDir(t), " "); err != nil {
+		if err := m.prepareStoreRoot(corruptRootsDir(t), " ", 0); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("unreadable records", func(t *testing.T) {
 		dbDir := corruptRootsDir(t)
 		root := t.TempDir()
-		requireRootsReadError(t, m.prepareStoreRoot(dbDir, root), dbDir)
+		requireRootsReadError(t, m.prepareStoreRoot(dbDir, root, 0), dbDir)
 		requireNoEntry(t, filepath.Join(root, storeRootMarker))
 	})
 	for name, rec := range map[string]*storeRootRecord{
@@ -259,7 +259,7 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 			if rec != nil {
 				dbDir = recorded(t, root, *rec)
 			}
-			if err := m.prepareStoreRoot(dbDir, root); err != nil {
+			if err := m.prepareStoreRoot(dbDir, root, 0); err != nil {
 				t.Fatal(err)
 			}
 			requireNoEntry(t, root)
@@ -271,7 +271,7 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "gone")
 		dbDir := recorded(t, root, storeRootRecord{Made: true, Dev: 1, Ino: 1})
 		var missing *StoreRootMissingError
-		if err := m.prepareStoreRoot(dbDir, root); !errors.As(err, &missing) {
+		if err := m.prepareStoreRoot(dbDir, root, 0); !errors.As(err, &missing) {
 			t.Fatalf("err = %v, want *StoreRootMissingError", err)
 		}
 		requireNoEntry(t, root)
@@ -280,7 +280,7 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 		root := t.TempDir()
 		dbDir := recorded(t, root, storeRootRecord{Made: true, Dev: 1, Ino: 1})
 		var swapped *StoreRootSwappedError
-		if err := m.prepareStoreRoot(dbDir, root); !errors.As(err, &swapped) || !swapped.Replaced {
+		if err := m.prepareStoreRoot(dbDir, root, 0); !errors.As(err, &swapped) || !swapped.Replaced {
 			t.Fatalf("err = %v, want *StoreRootSwappedError (replaced)", err)
 		}
 		requireNoEntry(t, filepath.Join(root, storeRootMarker))
@@ -292,7 +292,7 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 		}
 		dbDir := recorded(t, root, storeRootRecord{Made: true, Token: "tok", Dev: 1, Ino: 1})
 		var swapped *StoreRootSwappedError
-		if err := m.prepareStoreRoot(dbDir, root); !errors.As(err, &swapped) || swapped.Replaced {
+		if err := m.prepareStoreRoot(dbDir, root, 0); !errors.As(err, &swapped) || swapped.Replaced {
 			t.Fatalf("err = %v, want *StoreRootSwappedError (not a directory)", err)
 		}
 	})
@@ -377,10 +377,10 @@ func TestRelocateStoreRoots_RootTakesTheCopysIdentityOnItsMarker(t *testing.T) {
 		if got := records[moved]; got.Token != "tok" || !got.Made || got.Dev != movedDev || got.Ino != movedIno {
 			t.Fatalf("relocated marked record = %+v, want the token and the copy's identity %d/%d", got, movedDev, movedIno)
 		}
-		if err := m.prepareStoreRoot(dbDir, moved); err != nil {
+		if err := m.prepareStoreRoot(dbDir, moved, 0); err != nil {
 			t.Fatalf("prepare of the relocated copy = %v, want nil", err)
 		}
-		if err := m.prepareStoreRoot(dbDir, src); err != nil {
+		if err := m.prepareStoreRoot(dbDir, src, 0); err != nil {
 			t.Fatalf("prepare of the source, kept until forget = %v, want nil", err)
 		}
 	})
@@ -430,7 +430,7 @@ func TestPrepareStoreRoot_MarksAProvenUnmarkedRoot(t *testing.T) {
 	if err := m.writeStoreRoot(dbDir, root, func(r *storeRootRecord) { *r = storeRootRecord{Made: true, Dev: dev, Ino: ino} }); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.prepareStoreRoot(dbDir, root); err != nil {
+	if err := m.prepareStoreRoot(dbDir, root, 0); err != nil {
 		t.Fatalf("prepare = %v, want nil", err)
 	}
 	rec := mustRootRecord(t, dbDir, root)
@@ -471,5 +471,49 @@ func TestSyncAncestors_OutsideTop(t *testing.T) {
 	}
 	if err := syncAncestors(dir, filepath.Join(base, "other")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A relocation's retry, finding the new path already recorded by an earlier
+// attempt, proves the directory there again before it publishes the path:
+// a copy gone since, or another directory put there, fails the retry, and
+// the record keeps the identity it had (round 9 finding 4).
+func TestRelocateStoreRoots_RetryProvesTheCopyAgain(t *testing.T) {
+	m := &Manager{dataDir: t.TempDir()}
+	from, to := t.TempDir(), t.TempDir()
+	src := filepath.Join(from, "db")
+	rec := markedRoot(t, src, "tok")
+	moved := filepath.Join(to, "db")
+	if err := os.Mkdir(moved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStoreMarker(moved, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	dbDir := t.TempDir()
+	writeRootRecords(t, dbDir, map[string]storeRootRecord{src: rec})
+	if err := m.relocateStoreRoots(dbDir, from, to, false); err != nil {
+		t.Fatalf("first attempt: %v", err)
+	}
+	first := mustRootRecord(t, dbDir, moved)
+
+	if err := os.Rename(moved, moved+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.relocateStoreRoots(dbDir, from, to, false); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retry with the copy gone = %v, want os.ErrNotExist", err)
+	}
+	if err := os.Mkdir(moved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStoreMarker(moved, "other"); err != nil {
+		t.Fatal(err)
+	}
+	var swapped *StoreRootSwappedError
+	if err := m.relocateStoreRoots(dbDir, from, to, false); !errors.As(err, &swapped) {
+		t.Fatalf("retry onto another directory = %v, want *StoreRootSwappedError", err)
+	}
+	if got := mustRootRecord(t, dbDir, moved); got != first {
+		t.Fatalf("record after the refused retries = %+v, want %+v", got, first)
 	}
 }

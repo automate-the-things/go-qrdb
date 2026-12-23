@@ -182,7 +182,7 @@ func TestStoreRoot_EmptyReplacementIsNotTheStores(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	requireReplaced(t, m.prepareStoreRoot(dbDir, root))
+	requireReplaced(t, m.prepareStoreRoot(dbDir, root, 0))
 	if token, err := markerToken(root); err != nil || token != "" {
 		t.Fatalf("marker of the replacement after a reopen = %q, %v; want none", token, err)
 	}
@@ -205,7 +205,7 @@ func TestStoreRoot_ForeignMarkerIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeForeign(t, root, "theirs")
-	requireReplaced(t, m.prepareStoreRoot(dbDir, root))
+	requireReplaced(t, m.prepareStoreRoot(dbDir, root, 0))
 	requireReplaced(t, checkStoreRoot(dbDir, root))
 	requireReplaced(t, removeStoreRoot(dbDir, root))
 	requireForeign(t, "after the refused drop", root, []string{"theirs"}, []string{storeRootMarker, "theirs"})
@@ -224,7 +224,7 @@ func TestStoreRoot_TheMarkedDirectoryWithoutItsMarkerIsStillTheStores(t *testing
 	if err := os.Remove(filepath.Join(root, storeRootMarker)); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.prepareStoreRoot(dbDir, root); err != nil {
+	if err := m.prepareStoreRoot(dbDir, root, 0); err != nil {
 		t.Fatalf("prepareStoreRoot: %v", err)
 	}
 	if err := os.Remove(filepath.Join(root, storeRootMarker)); err != nil {
@@ -233,7 +233,7 @@ func TestStoreRoot_TheMarkedDirectoryWithoutItsMarkerIsStillTheStores(t *testing
 	if err := checkStoreRoot(dbDir, root); err != nil {
 		t.Fatalf("checkStoreRoot of the unmarked made root: %v", err)
 	}
-	if err := m.prepareStoreRoot(dbDir, root); err != nil {
+	if err := m.prepareStoreRoot(dbDir, root, 0); err != nil {
 		t.Fatalf("prepareStoreRoot: %v", err)
 	}
 	if token, err := markerToken(root); err != nil || token != "tok" {
@@ -266,7 +266,7 @@ func TestPrepareStoreRoot_AbsentRoot(t *testing.T) {
 
 	for range 2 {
 		var missing *StoreRootMissingError
-		if err := m.prepareStoreRoot(dbDir, root); !errors.As(err, &missing) || missing.Root != root {
+		if err := m.prepareStoreRoot(dbDir, root, 0); !errors.As(err, &missing) || missing.Root != root {
 			t.Fatalf("prepareStoreRoot of a lost root = %v, want *StoreRootMissingError", err)
 		}
 		requireNoEntry(t, root)
@@ -308,7 +308,7 @@ func TestNoteStoreRoot_RefusesADirectoryTheCreateDidNotMake(t *testing.T) {
 // identity proof and the marker write receives no marker, on a first open's
 // marking (noteStoreRoot, through prepareStoreRoot) and on a lost marker's
 // rewrite. The proved directory holds the recorded token, and the
-// replacement is refused at the next open.
+// replacement is refused at that open and the next.
 func TestMarkOwnStoreRoot_SwapAfterTheProofGetsNoMarker(t *testing.T) {
 	for name, token := range map[string]string{"first marking": "", "marker rewrite": "tok"} {
 		t.Run(name, func(t *testing.T) {
@@ -331,9 +331,10 @@ func TestMarkOwnStoreRoot_SwapAfterTheProofGetsNoMarker(t *testing.T) {
 				}
 			}
 			t.Cleanup(func() { storeRootMarkHook = nil })
-			if err := m.prepareStoreRoot(dbDir, root); err != nil {
-				t.Fatalf("prepareStoreRoot = %v, want nil", err)
-			}
+			// The path no longer names the proved directory once the marker
+			// is written: the open that would follow by the path is refused
+			// (round 9 finding 9).
+			requireReplaced(t, m.prepareStoreRoot(dbDir, root, 0))
 			storeRootMarkHook = nil
 			requireNoEntry(t, filepath.Join(root, storeRootMarker))
 			got := mustRootRecord(t, dbDir, root)
@@ -341,7 +342,7 @@ func TestMarkOwnStoreRoot_SwapAfterTheProofGetsNoMarker(t *testing.T) {
 			if err != nil || got.Token == "" || string(data) != got.Token {
 				t.Fatalf("proved directory's marker = %q, %v; want the recorded token %q", data, err, got.Token)
 			}
-			requireReplaced(t, m.prepareStoreRoot(dbDir, root))
+			requireReplaced(t, m.prepareStoreRoot(dbDir, root, 0))
 		})
 	}
 }
