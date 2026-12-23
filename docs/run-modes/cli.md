@@ -60,8 +60,9 @@ their tags), plus the always-compiled core — `auth`, `users`, `roles`,
 
 ## Exit codes
 
-`qrdbd` and `qrdb` exit `0` on success and `1` on any error, which they print
-to stderr. A mode refusal is an error like any other, so a raft-only verb run
+`qrdbd` and `qrdb` exit `0` on success and `1` on an error, which they print
+to stderr. The one exception is `qrdb sqlite`, whose busy and full errors exit
+with the SQLite result codes `5` and `13`. A mode refusal is an error like any other, so a raft-only verb run
 against a standalone daemon exits `1`; `qrdb admin capabilities` itself exits
 `0` whatever it reports.
 
