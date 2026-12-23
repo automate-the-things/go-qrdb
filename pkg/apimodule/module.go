@@ -154,8 +154,10 @@ type ServiceModule interface {
 	// google.api.http rule, or POST /<package.Service>/<Method> without one,
 	// with the request and response transcoded as protojson, under the same
 	// permission option (a method declared through GRPCPublicMethodLister is
-	// public; a method with neither gets no REST route). The call must
-	// therefore only register, with no other side effect.
+	// public; a method with neither gets no REST route). When the node has
+	// method rate-limit rules it is invoked once more, before any listener
+	// opens, to check that each rule names a method a module serves. The call
+	// must therefore only register, with no other side effect.
 	RegisterGRPC(reg grpc.ServiceRegistrar)
 
 	// RegisterHTTP attaches the module's routes through the server's
@@ -203,8 +205,9 @@ type ServiceModule interface {
 	RegisterQUIC(reg grpc.ServiceRegistrar)
 
 	// Start acquires the module's background resources (connection pools, hardware
-	// handles, timers) before the server begins serving; it runs after all
-	// transports register and before they accept traffic.
+	// handles, timers). It runs after every transport has registered the module
+	// and is already serving, so a request can reach the module's handlers
+	// before Start returns. An error stops the whole server.
 	Start(ctx context.Context) error
 
 	// Stop releases the module's resources during graceful shutdown (LIFO with the
@@ -273,9 +276,6 @@ type MCPPublicToolLister interface {
 	PublicMCPTools() []string
 }
 
-// BaseModule provides no-op defaults for every hook except Name, so a module
-// embeds it and overrides only what applies. It does not implement Name, forcing
-// each module to supply its own identity.
 // TenantTargetAuthorizer is the minimal capability a module needs to
 // authorize its OWN handler against a request-supplied target tenant, under
 // the host's RBAC ScopeCross/ScopeSelf rules -- the identical check
@@ -317,6 +317,9 @@ type ModuleTenantTargetAware interface {
 	SetTenantTargetAuthorizer(a TenantTargetAuthorizer)
 }
 
+// BaseModule provides no-op defaults for every hook except Name, so a module
+// embeds it and overrides only what applies. It does not implement Name, forcing
+// each module to supply its own identity.
 type BaseModule struct{}
 
 // RegisterGRPC is a no-op default.

@@ -17,8 +17,12 @@ package grpc
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -122,6 +126,16 @@ func TestGRPC_JoinAdmin_UnsupportedAdminService(t *testing.T) {
 				t.Fatalf("%s on an admin service without the capability succeeded, want a refusal", name)
 			}
 		})
+	}
+}
+
+// TestGRPC_AddObserverMember_UnsupportedNamesObserver proves the refusal of
+// an admin service that cannot add observers names adding an observer.
+func TestGRPC_AddObserverMember_UnsupportedNamesObserver(t *testing.T) {
+	s := &qrdbServiceServer{adminSvc: newMockAdminService()}
+	err := joinAdminCalls["AddObserverMember"](s)
+	if status.Code(err) != codes.Unimplemented || !strings.Contains(status.Convert(err).Message(), "adding an observer") {
+		t.Fatalf("err = %v, want Unimplemented naming adding an observer", err)
 	}
 }
 

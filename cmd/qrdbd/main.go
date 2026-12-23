@@ -55,8 +55,9 @@ func main() {
 // would refuse a plain `qrdbd version` on a host sized only for what `start`
 // needs (go-qrdb#114 review).
 func run() int {
+	// cobra prints the error on stderr itself; printing it here would show it
+	// twice.
 	if err := newRootCmd().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	return 0

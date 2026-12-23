@@ -28,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 )
@@ -35,8 +36,10 @@ import (
 // version, gitCommit, and buildDate are set at build time via ldflags:
 //
 //	go build -ldflags "-X main.version=... -X main.gitCommit=... -X main.buildDate=..."
+//
+// Read the version through buildVersion, which falls back when it is unset.
 var (
-	version   = "dev"
+	version   = release.Dev
 	gitCommit = "unknown"
 	buildDate = "unknown"
 )

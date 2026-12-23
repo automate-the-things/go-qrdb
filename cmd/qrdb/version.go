@@ -18,7 +18,19 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
+
+// buildVersion returns the version this binary was built as: main.version's
+// link stamp, else release.Version, which falls back to the Go build info
+// (a binary installed with go install at a version).
+func buildVersion() string {
+	if version != release.Dev {
+		return version
+	}
+	return release.Version()
+}
 
 // newVersionCmd creates the version command that displays build information.
 func newVersionCmd() *cobra.Command {
@@ -26,7 +38,7 @@ func newVersionCmd() *cobra.Command {
 		Use:   "version",
 		Short: "Print version information",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			_, _ = fmt.Fprintf(outputWriter, "QRDB CLI v%s\n", version)
+			_, _ = fmt.Fprintf(outputWriter, "QRDB CLI v%s\n", buildVersion())
 			_, _ = fmt.Fprintf(outputWriter, "  commit: %s\n", gitCommit)
 			_, _ = fmt.Fprintf(outputWriter, "  built:  %s\n", buildDate)
 			return nil

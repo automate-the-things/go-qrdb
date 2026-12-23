@@ -96,13 +96,10 @@ func EffectiveTenant(ctx context.Context, requested, op string) (string, error) 
 // system identity is held to the same "act only on your own tenant" rule as
 // every other caller.
 //
-// This is EffectiveTenant's rule minus its system-tenant lift. qrdb's own
-// IAM routing uses EffectiveTenant because the system tenant legitimately
-// acts across tenants (first-boot bootstrap, platform provisioning,
-// AuthorizeTenantTarget's RBAC-gated admin paths). A caller enforcing the
-// irreducible "no caller, system included, ever acts on another tenant"
-// rule (go-qrdb#587) uses OwnTenant instead; go-quicbaas's audit surfaces
-// are one such caller.
+// This is the same rule EffectiveTenant applies, which has no system-tenant
+// lift either. qrdb's own IAM routing uses EffectiveTenant; OwnTenant is the
+// name for a caller that enforces "no caller, system included, ever acts on
+// another tenant" (go-qrdb#587), such as go-quicbaas's audit surfaces.
 //
 // Rules:
 //   - An empty or matching request tenant resolves to the identity tenant.
