@@ -56,7 +56,6 @@ func TestService_SetGet(t *testing.T) {
 	}
 }
 
-
 // TestService_SetReturnsStoredRecord retries a recorded policy signed again,
 // later: Set answers with the record stored, its own signature and issue
 // time, which is what Get returns -- not the retry it was sent.
