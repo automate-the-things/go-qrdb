@@ -75,7 +75,7 @@ secret, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-sta
 `sdk/go/server/server.go` (package `server`, imported as
 `github.com/jeremyhahn/go-qrdb/sdk/go/server`) — the Tier 2 alias file. It
 lives outside the `sdk/go` root so that importing the root's config, entity,
-seal and error types links no server (#627):
+seal and error types links no server:
 
 ```go
 type ServerOption = qrdbserver.ServerOption

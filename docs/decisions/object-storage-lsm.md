@@ -9,7 +9,7 @@
 > option needs. Built and wired: a standalone `storage.backend: objstore` node
 > opens the Pebble engine with its SSTables in the bucket through the
 > go-objstore adapter, the encrypting wrapper, `remotelsm.WithRemote` and the
-> cache (SPEC row #924). Also built: a database's `backend: objstore` opens the
+> cache. Also built: a database's `backend: objstore` opens the
 > same layout under a bucket prefix of its own (OS-7 A, phase 2, row
 > `object-storage-provider`). Not built: the flat engine deleted (its package
 > code still exists) and the Raft hot apply path (OS-7 phase 3).
@@ -36,11 +36,14 @@ OS-7 are the questions adopting it raises.
 
 ### Dependencies
 
-The row builds only against the tagged releases already in `go.mod`:
-go-objstore v0.9.1-alpha, go-quicraft v0.24.3-alpha, go-enclave v0.11.1-alpha,
-go-codec v1.5.1-alpha, and `github.com/cockroachdb/pebble/v2` (an external
-dependency qrdb already pins for the `pebble` engine). The go-objstore v0.9.1-alpha
-surface the options use is `common.Storage`: `PutWithContext` (for
+The row builds only against tagged releases that `go.mod` already pins. This
+record was written against go-objstore v0.9.1-alpha, go-quicraft v0.24.3-alpha,
+go-enclave v0.11.1-alpha and go-codec v1.5.1-alpha; `go.mod` has since moved to
+go-objstore v0.9.2-alpha, go-quicraft v1.0.0-rc.2 and go-enclave v0.13.1-alpha
+(go-codec is unchanged), and `github.com/cockroachdb/pebble/v2` (an external
+dependency qrdb already pins for the `pebble` engine). The go-objstore
+surface the options use, as analysed against v0.9.1-alpha, is `common.Storage`:
+`PutWithContext` (for
 `CreateObject`), `GetWithContext` returning a whole-object `io.ReadCloser`
 (for `ReadObject`), `ListWithContext(ctx, prefix)` (for `List`; it takes no
 delimiter, so the adapter folds delimited names itself), `DeleteWithContext`
@@ -57,10 +60,10 @@ what qrdb already uses.
 
 - **A: adopt it** — Pebble v2 remote storage over go-objstore; the flat engine
   and its journal are deleted when it ships (no side-by-side engines).
-  Needs: go-objstore v0.9.1-alpha `common.Storage`; Pebble v2 (already pinned).
+  Needs: go-objstore `common.Storage`; Pebble v2 (already pinned).
 - **B: keep the one-object-per-key engine** under encoded names. Needs: none
   (shipped). Cost per key, journal per batch and the barrier gap stay.
-- **C: write an in-house LSM.** Needs: go-objstore v0.9.1-alpha `common.Storage`;
+- **C: write an in-house LSM.** Needs: go-objstore `common.Storage`;
   a new compaction, manifest and WAL implementation in qrdb.
 
 **Decided: A.** It removes every listed cost
@@ -105,7 +108,7 @@ for both modes is simpler and costs nothing. C is not available.
 
 - **A: one bucket prefix and one `CreatorID` per owning instance, never
   shared** — a replaced replica's objects are reclaimed as obsolete SSTables.
-  Needs: go-objstore v0.9.1-alpha `common.Storage` (`ListWithContext` by
+  Needs: go-objstore `common.Storage` (`ListWithContext` by
   prefix, `DeleteWithContext`).
 - **B: shared SSTables across replicas** (CockroachDB-style disaggregated
   storage, followers read shared objects). Needs: changes to the go-quicraft
@@ -123,7 +126,7 @@ The barrier wraps `pebble.Options.FS` with `seal/encfs`; remote objects never
 pass through `FS`, so today nothing encrypts them.
 
 - **A: go-objstore's own `Encrypter`/`NewEncryptedStorage`.** Needs:
-  go-objstore v0.9.1-alpha `common.Encrypter`, `common.NewEncryptedStorage`. A second crypto path with its own
+  go-objstore `common.Encrypter`, `common.NewEncryptedStorage`. A second crypto path with its own
   key material, outside the barrier's key custody.
 - **B: provider server-side encryption only** (SSE-S3, SSE-KMS). Needs: none
   in go-objstore beyond provider settings; the local and memory providers
@@ -131,7 +134,7 @@ pass through `FS`, so today nothing encrypts them.
 - **C: an encrypting `remote.Storage` wrapper in `pkg/storage/objstore`**
   sealing each whole object with the same `seal.StorageBarrier` AEAD
   (AES-256-GCM) and per-tenant DEK `encfs` uses, before `Put`, after `Get`.
-  Needs: go-objstore v0.9.1-alpha `common.Storage` only; qrdb's own barrier.
+  Needs: go-objstore `common.Storage` only; qrdb's own barrier.
 
 **Recommendation: C.** One cipher and one key hierarchy, the barrier's; it
 works on every provider and closes the `unencryptedAtRest` gap instead of
@@ -148,7 +151,7 @@ chunks so a future ranged read can decrypt only the chunks it covers.
   marker; opening a `qrdb-objstore-format` version `2` store returns the typed
   format error; data moves by logical copy or backup/restore. Needs: none.
 - **B: in-place migration at open** — read every key from the old layout and
-  write it into the LSM. Needs: go-objstore v0.9.1-alpha `common.Storage`;
+  write it into the LSM. Needs: go-objstore `common.Storage`;
   the flat engine's decoder kept alive in the new binary.
 - **C: keep both layouts readable** side by side. Needs: none; keeps the flat
   engine.
@@ -163,7 +166,7 @@ between formats.
 ### OS-6 — go-objstore has no ranged read
 
 Pebble's `remote.ObjectReader.ReadAt` wants concurrent offset reads;
-go-objstore v0.9.1-alpha `common.Storage.Get`/`GetWithContext` return the
+go-objstore `common.Storage.Get`/`GetWithContext` return the
 whole object only.
 
 - **A: ask go-objstore for a ranged read on `common.Storage`** (e.g.
@@ -171,9 +174,9 @@ whole object only.
   and `ReadAt` on local), filed on go-objstore first; until a tagged release
   has it, `ReadObject` fetches each object once per open, caches it locally by
   object name and serves `ReadAt` from the cache. Needs: go-objstore
-  v0.9.1-alpha `Get` now; the ranged read from a later go-objstore tag.
+  `Get` now; the ranged read from a later go-objstore tag.
 - **B: whole-object fetch with a local cache, permanently.** Needs:
-  go-objstore v0.9.1-alpha `Get`. Cold reads of large SSTables stay slow and
+  go-objstore `Get`. Cold reads of large SSTables stay slow and
   the local cache grows with the working set.
 - **C: qrdb calls provider SDKs directly for ranged reads.** Needs: provider
   SDKs in qrdb; breaks "go-objstore is the only source of backends".
@@ -206,11 +209,11 @@ like every Raft-visible change.
 
 | Question | Recommendation | Decision | Lower-project dependency |
 |---|---|---|---|
-| OS-0 adopt | A: adopt, delete the flat engine | A | go-objstore v0.9.1-alpha `common.Storage` |
+| OS-0 adopt | A: adopt, delete the flat engine | A | go-objstore `common.Storage` |
 | OS-1 Experimental surface | A: proceed, exact pin | open | none (Pebble v2 pinned) |
 | OS-2 WAL placement | A: local, durable, both modes | A | none |
-| OS-3 ownership | A: own prefix + `CreatorID` per instance | open | go-objstore v0.9.1-alpha `ListWithContext`/`DeleteWithContext` |
-| OS-4 encryption | C: barrier-AEAD `remote.Storage` wrapper, chunked | C | go-objstore v0.9.1-alpha `common.Storage` |
+| OS-3 ownership | A: own prefix + `CreatorID` per instance | open | go-objstore `ListWithContext`/`DeleteWithContext` |
+| OS-4 encryption | C: barrier-AEAD `remote.Storage` wrapper, chunked | C | go-objstore `common.Storage` |
 | OS-5 old layout | A: refuse at open, no migration | A | none |
 | OS-6 ranged read | A: request on go-objstore, cache meanwhile | A | ranged read missing from go-objstore v0.9.1-alpha |
 | OS-7 hot apply path | A: per-database now, Raft in a gated phase 3 | open | none |

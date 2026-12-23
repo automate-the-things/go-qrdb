@@ -14,7 +14,24 @@ passed verification.
 
 It is off unless the product you run turns it on; a stock `qrdbd` gates
 nothing. Products built on qrdb (for example those that include go-xkms's
-attestation verifier) enable it for the operations that need it.
+attestation verifier) enable it for the operations that need it. There is no
+flag or config key for it: the product composes the gate in Go, beside the
+verifier it depends on.
+
+```go
+gate, err := sdk.NewPeerAttestationGate(verifier, sdk.PeerAttestationPolicy{
+	Permissions:    []sdk.Permission{/* the operations that need an attested peer */},
+	MaxEvidenceAge: 5 * time.Minute,
+})
+if err != nil {
+	return err // the policy does not describe a gate
+}
+n, err := node.NewStandaloneNode(ctx, cfg, serverOpts, node.WithPeerAttestationGate(gate))
+```
+
+Here `verifier` is an `sdk.PeerAttestationVerifier`, `sdk` is
+`github.com/jeremyhahn/go-qrdb/sdk/go` and `node` is its `node` package. See
+[cli.md](cli.md).
 
 ## What a caller sees
 
@@ -35,9 +52,17 @@ perform: the gate runs after the ordinary permission check.
 
 **Tell a gate refusal from an ordinary denial** in the audit trail: a gate
 refusal has its own record with action `auth.peer_attestation`, and attributes
-`reason` and `security_relevant`. Filter on `security_relevant=true` for the
+`reason` and `security_relevant`. List them with `qrdb audit query`, which
+filters on action; the attributes are in the JSON output:
+
+```
+qrdb audit query --action auth.peer_attestation --from 2026-12-01T00:00:00Z --output json
+```
+
+Look for `"security_relevant"` set to true in each event's `attributes` for the
 events that warrant investigation; `no-evidence` and `evidence-stale` are
-operational (the collector is behind), not attacks.
+operational (the collector is behind), not attacks. `qrdb audit query` has no
+filter on attributes, so select them from the JSON yourself.
 
 **Send gated writes to the leader.** A write a follower forwards to the leader
 arrives with the follower's certificate, not the original caller's, and is

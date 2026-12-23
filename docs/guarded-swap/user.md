@@ -20,9 +20,17 @@ than one writer might try at once.
   permissions"). A token that grants all three works on every transport.
 - On a clustered store, an MVCC state machine (`raft.sm_type: mvcc`): the read
   `GuardedSwap` makes is an MVCC read, and any other state machine refuses it
-  with `service: this operation requires an MVCC-backed shard`.
+  with `service: this operation requires an MVCC-backed shard`. Start the
+  server on it with the `--sm` flag (or set `raft.sm_type` in the config file):
+
+  ```
+  qrdbd start --sm mvcc
+  ```
 
 ## First run
+
+The snippets here are Go, in a program that imports
+`github.com/jeremyhahn/go-qrdb/sdk/go` as `sdk` and has a connected `client`.
 
 Create a record only if it is absent, and confirm the write landed:
 
@@ -116,7 +124,7 @@ _, err := sdk.GuardedSwap(ctx, client, sdk.GuardedSwapRequest{
 |---|---|---|
 | a permission-denied error from the first call | the token lacks the read permission: `kv:get` over REST (a `403` on `GET /kv/{key}?revision=true`), `mvcc:get_revision` on every other transport | grant the one the transport checks |
 | a permission-denied error after `Decide` returned `SwapWrite` | the token lacks `transaction:execute` | grant it |
-| `service: this operation requires an MVCC-backed shard (configure raft.sm_type: mvcc)` from the first call | the shard's state machine is not `raft.sm_type: mvcc` (the default is `pebble`), so it keeps no revisions to read; `GuardOnValue` does not help | run the shard on `raft.sm_type: mvcc`, or use the single-key guarded verbs |
+| `service: this operation requires an MVCC-backed shard (configure raft.sm_type: mvcc)` from the first call | the shard's state machine is not `raft.sm_type: mvcc` (the default is `pebble`), so it keeps no revisions to read; `GuardOnValue` does not help | run the shard on `raft.sm_type: mvcc` (`qrdbd start --sm mvcc`), or use the single-key guarded verbs |
 | `SwapStalledError` on every call | a `SwapPlane` of your own that does not evaluate `CompareModRevision` | make it evaluate the compare, or set `GuardOnValue` if the record's value is monotonic |
 | every swap of an absent key fails with an error | the transport reports a missing key as something other than `*transport.KeyNotFoundError` or a nil record | a transport defect ([api.md](api.md), "Transport requirements") |
 | `Written: true` with `Revision: 0` | the transport does not propagate `TransactionResponse.Revision` | a transport defect ([api.md](api.md), "Transport requirements") |

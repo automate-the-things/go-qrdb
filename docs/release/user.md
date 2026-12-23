@@ -40,6 +40,12 @@ It looks in this order:
 3. `$XDG_CONFIG_HOME/go-qrdb/public-release-patterns` (`~/.config/...` when
    `XDG_CONFIG_HOME` is unset).
 
+To run the gate yourself, from the repository root:
+
+```
+PUBLIC_RELEASE_PATTERNS_FILE=/path/to/public-release-patterns make check-public-releasable
+```
+
 `make release-alpha` runs this gate before anything else, so a release cannot
 be cut without the pattern file or with a hit.
 

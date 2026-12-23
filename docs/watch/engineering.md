@@ -209,7 +209,7 @@ beyond the current one.
 | Key | Default | Effect |
 |---|---|---|
 | `watch.enabled` | `true` | `false` removes the watch service from the node; a watch is refused with `CapabilityUnsupportedError` |
-| `watch.buffer_size` | 1024 | every watcher's event buffer, in responses; a consumer that falls this far behind is evicted and its stream ends with the overflow reason. `0` keeps the package default of 4096; a negative value is rejected |
+| `watch.buffer_size` | 1024 | every watcher's event buffer, in responses; a consumer that falls this far behind is evicted and its stream ends with the overflow reason. 1024 is the server configuration default; the `pkg/watch` package default is 4096, and a value of `0` uses that package default. A negative value is rejected |
 | `watch.max_watchers` | 0 (unlimited) | client watches open at once on the node, across every database and tenant; one past it is refused with `WatcherLimitError`. A negative value is rejected |
 
 Only a watch a client opens takes a `watch.max_watchers` slot, on every
