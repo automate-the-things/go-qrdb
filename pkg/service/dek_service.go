@@ -52,6 +52,16 @@ type DEKServicer interface {
 	// Rewrap re-seals a ciphertext under the current version without
 	// returning its plaintext.
 	Rewrap(ctx context.Context, tenantID string, ciphertext, aad []byte) (*dek.Rewrapped, error)
+
+	// CreateKey creates the named key keyName at version 1, beside the
+	// tenant's default keyring. A taken name is *dek.KeyExistsError; a
+	// provider without named keys answers *dek.UnsupportedError. It never
+	// returns key material.
+	CreateKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
+
+	// ListKeys lists the caller's named keys, sorted by name; the default
+	// keyring is not among them. It never returns key material.
+	ListKeys(ctx context.Context, tenantID string) ([]dek.KeyInfo, error)
 }
 
 // DEKService implements DEKServicer over a dek.Provider: the software
@@ -140,6 +150,43 @@ func (s *DEKService) Rewrap(ctx context.Context, tenantID string, ciphertext, aa
 // dekTenant resolves the tenant a keyring request acts on: the caller's own,
 // whatever the request names. Unlike tenant.EffectiveTenant there is no
 // system-tenant exception.
+// CreateKey implements DEKServicer.
+func (s *DEKService) CreateKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	np, err := s.named("CreateKey")
+	if err != nil {
+		return nil, err
+	}
+	return np.CreateKey(ctx, t, keyName)
+}
+
+// ListKeys implements DEKServicer.
+func (s *DEKService) ListKeys(ctx context.Context, tenantID string) ([]dek.KeyInfo, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	np, err := s.named("ListKeys")
+	if err != nil {
+		return nil, err
+	}
+	return np.ListKeys(ctx, t)
+}
+
+// named returns the provider's named-key interface. A composer's device that
+// does not implement dek.NamedProvider answers every named-key call with
+// *dek.UnsupportedError, naming the operation op.
+func (s *DEKService) named(op string) (dek.NamedProvider, error) {
+	np, ok := s.provider.(dek.NamedProvider)
+	if !ok {
+		return nil, &dek.UnsupportedError{Op: op}
+	}
+	return np, nil
+}
+
 func dekTenant(ctx context.Context, requested string) (string, error) {
 	caller := tenant.FromContext(ctx)
 	if requested == "" || tenantid.Normalize(requested) == caller {

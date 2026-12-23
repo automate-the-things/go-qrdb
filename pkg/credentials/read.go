@@ -40,17 +40,11 @@ type CredentialRead struct {
 // version) with the custody class recorded for it. It fails as
 // RetrieveCredentialVersionBuffer does.
 func (s *CredentialService) ReadCredential(ctx context.Context, name string, version uint64) (*CredentialRead, error) {
+	if s.strategy == StrategyManual {
+		return s.readManual(ctx, name, version)
+	}
 	if s.strategy != StrategyBarrier {
-		buf, err := s.RetrieveCredentialVersionBuffer(ctx, name, version)
-		if err != nil {
-			return nil, err
-		}
-		meta, err := s.readMetaFor(ctx, name)
-		if err != nil {
-			buf.Destroy()
-			return nil, err
-		}
-		return s.credentialRead(name, version, buf, meta), nil
+		return nil, ErrInvalidStrategy
 	}
 	if err := validateName(name); err != nil {
 		return nil, err
@@ -111,6 +105,57 @@ func (s *CredentialService) credentialRead(name string, version uint64, buf *sec
 		}
 	}
 	return read
+}
+
+// readManual reads version (0 is the current one) of the manual credential
+// name. The value and the record that numbers it are taken under one hold
+// of the read lock, so a store landing between them never pairs the value
+// read with the version of the value replacing it. A current read of a
+// credential not yet submitted blocks for its submission, as
+// RetrieveCredentialBuffer does, then reads again under the lock.
+func (s *CredentialService) readManual(ctx context.Context, name string, version uint64) (*CredentialRead, error) {
+	if err := validateName(name); err != nil {
+		return nil, err
+	}
+	release, err := s.ensureMigrated(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	for range rotationMetaRetries {
+		read, ok, err := s.readManualLocked(ctx, name, version)
+		if ok {
+			return read, err
+		}
+		buf, err := s.retrieveManual(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		buf.Destroy()
+	}
+	return nil, &OperationError{Op: "read credential", Cause: ErrRotationMetaContended}
+}
+
+// readManualLocked reads version of name and its record under the read
+// lock. ok is false only for a current read of a credential with no value.
+func (s *CredentialService) readManualLocked(ctx context.Context, name string, version uint64) (read *CredentialRead, ok bool, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	meta := s.manualMeta[name]
+	var buf *secure.Buffer
+	if version == 0 {
+		sec, exists := s.manualCreds[name]
+		if !exists {
+			return nil, false, nil
+		}
+		buf, err = sec.Open(ctx)
+	} else {
+		buf, err = s.retrieveManualVersionLocked(ctx, name, version)
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	return s.credentialRead(name, version, buf, meta), true, nil
 }
 
 // readMetaFor returns the named credential's metadata record, nil when it
