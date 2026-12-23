@@ -18,6 +18,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -267,4 +268,89 @@ func TestHandleRAGListDocuments_ServiceError(t *testing.T) {
 	result, err := handler(context.Background(), req)
 	require.Error(t, err, "a service error is returned for errorCodeMiddleware to classify")
 	assert.Nil(t, result)
+}
+
+// ---------------------------------------------------------------------------
+// Tests: metadata and filter arguments
+// ---------------------------------------------------------------------------
+
+// TestHandleRAG_StringMapArgs proves ingest's metadata and query's filter
+// refuse a value they cannot read with a tool error and no service call, and
+// that a readable, empty or absent value reaches the service.
+func TestHandleRAG_StringMapArgs(t *testing.T) {
+	tools := []struct {
+		arg  string
+		call func(args map[string]interface{}) (got map[string]string, called bool, result *mcp.CallToolResult, err error)
+	}{
+		{
+			arg: "metadata",
+			call: func(args map[string]interface{}) (got map[string]string, called bool, result *mcp.CallToolResult, err error) {
+				svc := &mockRAGSvc{
+					ingestFn: func(_ context.Context, req *service.IngestDocumentRequest) (*service.IngestDocumentResponse, error) {
+						got, called = req.Metadata, true
+						return &service.IngestDocumentResponse{}, nil
+					},
+				}
+				result, err = handleRAGIngest(svc)(context.Background(), newRAGCallRequest(args))
+				return got, called, result, err
+			},
+		},
+		{
+			arg: "filter",
+			call: func(args map[string]interface{}) (got map[string]string, called bool, result *mcp.CallToolResult, err error) {
+				svc := &mockRAGSvc{
+					queryFn: func(_ context.Context, req *service.RAGQueryRequest) (*service.RAGQueryResponse, error) {
+						got, called = req.Filter, true
+						return &service.RAGQueryResponse{}, nil
+					},
+				}
+				result, err = handleRAGQuery(svc)(context.Background(), newRAGCallRequest(args))
+				return got, called, result, err
+			},
+		},
+	}
+	tests := []struct {
+		name    string
+		value   interface{}
+		absent  bool
+		want    map[string]string
+		wantErr string // a prefix; %s is the argument's name
+	}{
+		{name: "object", value: `{"lang":"en"}`, want: map[string]string{"lang": "en"}},
+		{name: "absent", absent: true},
+		{name: "null", value: nil},
+		{name: "empty", value: ""},
+		{name: "not JSON", value: `{"lang":`, wantErr: "invalid %s JSON: "},
+		{name: "array", value: `["en"]`, wantErr: "invalid %s JSON: "},
+		{name: "one value not a string", value: `{"lang":"en","year":2026}`, wantErr: "invalid %s JSON: "},
+		{
+			name:    "not a string argument",
+			value:   map[string]interface{}{"lang": "en"},
+			wantErr: (&ToolArgumentError{Argument: "%s", Reason: "must be a string"}).Error(),
+		},
+	}
+	for _, tool := range tools {
+		for _, tt := range tests {
+			t.Run(tool.arg+"/"+tt.name, func(t *testing.T) {
+				args := map[string]interface{}{
+					"document_id": "doc1", "text": "text", "query": "q", "namespace": "ns",
+				}
+				if !tt.absent {
+					args[tool.arg] = tt.value
+				}
+				got, called, result, err := tool.call(args)
+				require.NoError(t, err)
+				if tt.wantErr != "" {
+					require.True(t, result.IsError)
+					text := result.Content[0].(mcp.TextContent).Text
+					assert.Contains(t, text, strings.ReplaceAll(tt.wantErr, "%s", tool.arg))
+					assert.False(t, called, "the service must not be called")
+					return
+				}
+				assert.False(t, result.IsError)
+				require.True(t, called)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	}
 }
