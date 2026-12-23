@@ -1842,7 +1842,8 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			return &DropError{Name: name, Err: err}
 		}
 	}
-	if err := clearDBDir(dbDir); err != nil {
+	cleared, err := clearDBDir(dbDir)
+	if err != nil {
 		return &DropError{Name: name, Err: err}
 	}
 	dropStep(dropStepDBDirCleared)
@@ -1860,7 +1861,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		// root made and now removed would refuse the successor's open on
 		// this node (prepareStoreRoot, *StoreRootMissingError).
 		superseded := &DropSupersededError{Name: name, TenantID: db.TenantID()}
-		if err := removeDurably(dbDir); err != nil {
+		if err := retireDBDir(dbDir, cleared); err != nil {
 			return errors.Join(superseded, &DropError{Name: name, Err: fmt.Errorf("remove the superseded drop's directory %q: %w", dbDir, err)})
 		}
 		if m.databases.CompareAndDelete(key, db) {
@@ -1872,8 +1873,11 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    The record goes last. A crash before this removal leaves a catalog
 	//    directory holding only the record, of a database the catalog no
 	//    longer has; a create of the name merges into it (noteAdoptedRoot),
-	//    so it can only keep more, never remove more.
-	if err := removeDurably(dbDir); err != nil {
+	//    so it can only keep more, never remove more. Only what clearDBDir
+	//    left of this incarnation goes, through the directory it cleared:
+	//    a successor's directory put at the path since keeps what it holds
+	//    (retireDBDir).
+	if err := retireDBDir(dbDir, cleared); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
 

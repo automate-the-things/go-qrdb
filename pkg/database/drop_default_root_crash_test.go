@@ -81,3 +81,58 @@ func TestDrop_CrashAfterDBDirClearedWithADefaultRootCompletesAfterRestart(t *tes
 		t.Fatalf("Close: %v", err)
 	}
 }
+
+// A catalog directory put at a dropped database's path after its drop
+// deleted the catalog record -- a successor's -- keeps everything it
+// holds, its own roots file included: the drop retires only the directory
+// it cleared, by identity, never by a recursive removal of the path
+// (review finding 1 of PR #2793, round 9).
+func TestDrop_KeepsACatalogDirectoryPutAtThePathAfterTheRecordGoes(t *testing.T) {
+	node := t.TempDir()
+	m := newDropCrashManager(t, node, filepath.Join(t.TempDir(), "catalog.json"), false)
+	t.Cleanup(func() { _ = m.Close() })
+	if _, err := m.Create(DatabaseConfig{Name: dropCrashName, Backend: BackendPebble}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	dbDir := m.dbDir("", dropCrashName)
+	theirs := []string{filepath.Join(dbDir, "theirs"), filepath.Join(dbDir, adoptedRootsFile)}
+	dropStepHook = func(at dropStepName) {
+		if at != dropStepCatalogDeleted {
+			return
+		}
+		if err := os.Rename(dbDir, dbDir+".moved"); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Mkdir(dbDir, 0o750); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, p := range theirs {
+			if err := os.WriteFile(p, []byte("successor"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { dropStepHook = nil })
+	if err := m.Drop(context.Background(), dropCrashName); err != nil {
+		t.Fatalf("Drop: %v", err)
+	}
+	dropStepHook = nil
+	for _, p := range theirs {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("the drop removed %s, in a directory put at its path after the record went: %v", p, err)
+		}
+	}
+
+	// Without a replacement, the drop leaves nothing of the directory.
+	if _, err := m.Create(DatabaseConfig{Name: "plain", Backend: BackendPebble}); err != nil {
+		t.Fatalf("Create(plain): %v", err)
+	}
+	if err := m.Drop(context.Background(), "plain"); err != nil {
+		t.Fatalf("Drop(plain): %v", err)
+	}
+	if _, err := os.Stat(m.dbDir("", "plain")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("catalog directory after the drop: %v, want it removed", err)
+	}
+}
