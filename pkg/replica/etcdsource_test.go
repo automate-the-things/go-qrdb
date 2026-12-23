@@ -235,10 +235,10 @@ func TestEtcdSourceShipsWritesWithinLag(t *testing.T) {
 	}
 	etcdPut(t, cli, srcPrefix+"k00", "overwritten")
 	last := etcdDelete(t, cli, srcPrefix+"k01")
-	waitFor(t, 5*time.Second, "source writes at the replica", func() bool {
+	waitFor(t, sh, 5*time.Second, "source writes at the replica", func() bool {
 		return equalMaps(etcdSnapshot(t, cli), replicaSnapshot(t, st))
 	})
-	waitFor(t, 5*time.Second, "replica caught up within MaxLag", func() bool {
+	waitFor(t, sh, 5*time.Second, "replica caught up within MaxLag", func() bool {
 		s := sh.Status()
 		return s.AppliedRevision >= last && s.RevisionLag == 0 && s.WithinBound && s.Streaming
 	})
@@ -262,7 +262,7 @@ func TestEtcdSourceRestartResumesWithoutGapOrDuplicate(t *testing.T) {
 	// The position persisted is the revision before the last one applied:
 	// a live revision may arrive in fragments, so the last is shipped again
 	// whole on a restart, which rewrites the same values.
-	waitFor(t, 5*time.Second, "first batch applied and its position persisted", func() bool {
+	waitFor(t, sh, 5*time.Second, "first batch applied and its position persisted", func() bool {
 		return equalMaps(etcdSnapshot(t, cli), replicaSnapshot(t, st)) && sh.Status().ResumeRevision >= last-1
 	})
 	if err := stop(); !errors.Is(err, context.Canceled) {
@@ -282,9 +282,9 @@ func TestEtcdSourceRestartResumesWithoutGapOrDuplicate(t *testing.T) {
 	if resume < last-1 {
 		t.Fatalf("persisted position %d is behind the first batch at %d", resume, last)
 	}
-	_, stop2 := startShipper(t, cfg)
+	sh2, stop2 := startShipper(t, cfg)
 	defer func() { _ = stop2() }()
-	waitFor(t, 5*time.Second, "replica equals source after restart", func() bool {
+	waitFor(t, sh2, 5*time.Second, "replica equals source after restart", func() bool {
 		return equalMaps(etcdSnapshot(t, cli), replicaSnapshot(t, st))
 	})
 	if got := src.lastStart(); got != resume+1 {
@@ -305,7 +305,7 @@ func TestEtcdSourceIdlePositionAdvancesByProgress(t *testing.T) {
 	src := cfg.Source.(*EtcdSource)
 	sh, stop := startShipper(t, cfg)
 	defer func() { _ = stop() }()
-	waitFor(t, 5*time.Second, "position advanced past the out-of-prefix writes", func() bool {
+	waitFor(t, sh, 5*time.Second, "position advanced past the out-of-prefix writes", func() bool {
 		s := sh.Status()
 		return s.ResumeRevision == last && s.RevisionLag == 0
 	})
@@ -351,7 +351,7 @@ func TestEtcdSourcePromoteWhileShipping(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		last = etcdPut(t, cli, fmt.Sprintf("%sk%d", srcPrefix, i), "1")
 	}
-	waitFor(t, 5*time.Second, "writes applied", func() bool { return sh.Status().AppliedRevision >= last })
+	waitFor(t, sh, 5*time.Second, "writes applied", func() bool { return sh.Status().AppliedRevision >= last })
 
 	if _, err := sh.Promote(ctx, 2); err != nil {
 		t.Fatalf("Promote: %v", err)
@@ -421,7 +421,7 @@ func TestEtcdSourceWatcherMapsAndCloses(t *testing.T) {
 	if _, open := <-w.Events(); open {
 		t.Fatal("Events open after Close")
 	}
-	waitFor(t, 5*time.Second, "watch goroutines gone after Close", func() bool {
+	waitFor(t, nil, 5*time.Second, "watch goroutines gone after Close", func() bool {
 		return runtime.NumGoroutine() <= before
 	})
 }
@@ -544,7 +544,7 @@ func TestEtcdSourceBrokenStreamResumesMidRevision(t *testing.T) {
 
 	etcdPut(t, cli, srcPrefix+"range/a", "1")
 	etcdPut(t, cli, srcPrefix+"range/b", "2")
-	waitFor(t, 5*time.Second, "both keys at the replica", func() bool {
+	waitFor(t, sh, 5*time.Second, "both keys at the replica", func() bool {
 		return equalMaps(etcdSnapshot(t, cli), replicaSnapshot(t, st))
 	})
 	// The etcd listener's DeleteRange deletes key by key, a revision each;
@@ -555,8 +555,8 @@ func TestEtcdSourceBrokenStreamResumesMidRevision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MovePrefix: %v", err)
 	}
-	waitFor(t, 5*time.Second, "the stream cut between the two deletes", cut.wasCut)
-	waitFor(t, 5*time.Second, "replica holds neither key after the reconnect", func() bool {
+	waitFor(t, sh, 5*time.Second, "the stream cut between the two deletes", cut.wasCut)
+	waitFor(t, sh, 5*time.Second, "replica holds neither key after the reconnect", func() bool {
 		snap := replicaSnapshot(t, st)
 		_, a := snap[srcPrefix+"range/a"]
 		_, b := snap[srcPrefix+"range/b"]
@@ -626,18 +626,18 @@ func TestEtcdSourceStalledStreamShowsLag(t *testing.T) {
 	defer func() { _ = stop() }()
 
 	caught := etcdPut(t, cli, srcPrefix+"a", "1")
-	waitFor(t, 5*time.Second, "replica caught up", func() bool {
+	waitFor(t, sh, 5*time.Second, "replica caught up", func() bool {
 		s := sh.Status()
 		return s.AppliedRevision >= caught && s.RevisionLag == 0 && s.WithinBound
 	})
 
 	src.stalled.Store(true)
 	written := etcdPut(t, cli, srcPrefix+"b", "2")
-	waitFor(t, 5*time.Second, "the stalled write shows as lag", func() bool {
+	waitFor(t, sh, 5*time.Second, "the stalled write shows as lag", func() bool {
 		s := sh.Status()
 		return s.SourceRevision >= written && s.RevisionLag > 0
 	})
-	waitFor(t, 5*time.Second, "WithinBound false past MaxLag", func() bool {
+	waitFor(t, sh, 5*time.Second, "WithinBound false past MaxLag", func() bool {
 		s := sh.Status()
 		return !s.WithinBound && s.OldestUnappliedAge > cfg.MaxLag
 	})
@@ -646,11 +646,11 @@ func TestEtcdSourceStalledStreamShowsLag(t *testing.T) {
 	}
 
 	src.failing.Store(true)
-	waitFor(t, 5*time.Second, "the failed sample in LastError", func() bool {
+	waitFor(t, sh, 5*time.Second, "the failed sample in LastError", func() bool {
 		return strings.Contains(sh.Status().LastError, errSampleRefused.Error())
 	})
 	src.failing.Store(false)
-	waitFor(t, 5*time.Second, "LastError clears once a sample succeeds", func() bool {
+	waitFor(t, sh, 5*time.Second, "LastError clears once a sample succeeds", func() bool {
 		return !strings.Contains(sh.Status().LastError, errSampleRefused.Error())
 	})
 }
@@ -668,12 +668,12 @@ func TestEtcdSourceStaleSampleBreaksBound(t *testing.T) {
 	defer func() { _ = stop() }()
 
 	caught := etcdPut(t, cli, srcPrefix+"a", "1")
-	waitFor(t, 5*time.Second, "replica caught up", func() bool {
+	waitFor(t, sh, 5*time.Second, "replica caught up", func() bool {
 		s := sh.Status()
 		return s.AppliedRevision >= caught && s.RevisionLag == 0 && s.WithinBound
 	})
 	src.failing.Store(true)
-	waitFor(t, 5*time.Second, "WithinBound false once the sample is older than MaxLag", func() bool {
+	waitFor(t, sh, 5*time.Second, "WithinBound false once the sample is older than MaxLag", func() bool {
 		s := sh.Status()
 		return !s.WithinBound && s.RevisionLag == 0 && strings.Contains(s.LastError, errSampleRefused.Error())
 	})
