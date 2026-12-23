@@ -1700,7 +1700,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 
 	// ABAC policy documents ride the same StoreResolver.
 	if n.StoreResolver != nil {
-		policySvc, err := buildPolicyService(n.StoreResolver)
+		policySvc, err := buildPolicyService(n.StoreResolver, n.Tenant)
 		if err != nil {
 			return nil, err
 		}
@@ -1968,9 +1968,14 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 }
 
 // buildPolicyService builds the tenant-scoped ABAC policy store over
-// resolver.
-func buildPolicyService(resolver tenant.StoreResolver) (service.PolicyServicer, error) {
-	svc, err := service.NewPolicyService(resolver)
+// resolver, held to the max_abac_policies quota tenantSvc reports. A node
+// without a tenant service has no tenant quotas to hold it to.
+func buildPolicyService(resolver tenant.StoreResolver, tenantSvc tenant.TenantServicer) (service.PolicyServicer, error) {
+	var opts []service.PolicyServiceOption
+	if tenantSvc != nil {
+		opts = append(opts, service.WithPolicyQuotas(tenant.QuotasOf(tenantSvc)))
+	}
+	svc, err := service.NewPolicyService(resolver, opts...)
 	if err != nil {
 		return nil, &PolicyServiceError{Err: err}
 	}

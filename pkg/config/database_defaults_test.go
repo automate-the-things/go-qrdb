@@ -69,6 +69,16 @@ func TestLoadDatabaseDefaults(t *testing.T) {
 	}
 }
 
+// TestTenantDefaultsABACPolicies checks the operator's default policy cap
+// reaches the domain type unchanged, -1 and unset included.
+func TestTenantDefaultsABACPolicies(t *testing.T) {
+	for _, limit := range []int64{-1, 0, 4} {
+		if q := (TenantQuotaDefaults{MaxABACPolicies: limit}).ToQuotas(); q.MaxABACPolicies != limit {
+			t.Fatalf("MaxABACPolicies = %d, want %d", q.MaxABACPolicies, limit)
+		}
+	}
+}
+
 // TestTenantDefaultsSQLiteVFS checks the sqlite-vfs entitlement and the
 // SQLite database cap reach the domain types, and that their zero values
 // mean "not entitled" and "unlimited".

@@ -31,14 +31,15 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// dropSQLiteFields is what a server without the sqlite-vfs row does to a
-// tenant update: its protobuf decoder drops max_sqlite_databases and
-// allow_sqlite_vfs as unknown fields before the handler runs.
+// dropSQLiteFields is what a server older than the client does to a tenant
+// update: its protobuf decoder drops max_sqlite_databases, max_abac_policies
+// and allow_sqlite_vfs as unknown fields before the handler runs.
 func dropSQLiteFields(ctx context.Context, req any, _ *googlegrpc.UnaryServerInfo, h googlegrpc.UnaryHandler) (any, error) {
 	switch r := req.(type) {
 	case *pb.TenantUpdateQuotasRequest:
 		if r.GetQuotas() != nil {
 			r.Quotas.MaxSqliteDatabases = 0
+			r.Quotas.MaxAbacPolicies = 0
 		}
 	case *pb.TenantUpdateEntitlementsRequest:
 		if r.GetEntitlements() != nil {
@@ -103,6 +104,29 @@ func TestGRPCTenant_UpdateQuotas_SQLiteQuotaNeedsServerCapability(t *testing.T) 
 	if _, err := connectSQLiteTenants(t, true).UpdateTenantQuotas(t.Context(),
 		&transport.UpdateTenantQuotasRequest{TenantID: "acme", Quotas: transport.TenantQuotas{MaxDatabases: 7}}); err != nil {
 		t.Fatalf("old server, no sqlite cap: %v", err)
+	}
+}
+
+// TestGRPCTenant_UpdateQuotas_ABACPolicyQuotaNeedsServerCapability pins the
+// same for max_abac_policies, whose -1 a server that drops it would also
+// report as stored.
+func TestGRPCTenant_UpdateQuotas_ABACPolicyQuotaNeedsServerCapability(t *testing.T) {
+	for _, limit := range []int64{-1, 3} {
+		req := &transport.UpdateTenantQuotasRequest{TenantID: "acme", Quotas: transport.TenantQuotas{MaxABACPolicies: limit}}
+
+		resp, err := connectSQLiteTenants(t, true).UpdateTenantQuotas(t.Context(), req)
+		var unsupported *transport.CapabilityUnsupportedError
+		if resp != nil || !errors.As(err, &unsupported) {
+			t.Fatalf("old server: UpdateTenantQuotas = %v, %v; want *CapabilityUnsupportedError", resp, err)
+		}
+
+		resp, err = connectSQLiteTenants(t, false).UpdateTenantQuotas(t.Context(), req)
+		if err != nil {
+			t.Fatalf("UpdateTenantQuotas: %v", err)
+		}
+		if q := resp.Tenant.Quotas; q == nil || q.MaxABACPolicies != limit {
+			t.Fatalf("quotas = %+v, want max_abac_policies %d", q, limit)
+		}
 	}
 }
 

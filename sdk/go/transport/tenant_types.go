@@ -46,6 +46,9 @@ type TenantQuotas struct {
 	// MaxSQLiteDatabases caps the number of SQLite databases a tenant may hold
 	// in the sqlite-vfs page store (a soft bound). -1 or 0 = unlimited.
 	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
+	// MaxABACPolicies caps the number of stored ABAC policies a tenant may hold.
+	// -1 = unlimited; 0 = system default.
+	MaxABACPolicies int64 `json:"max_abac_policies"`
 }
 
 // TenantEntitlements describes which isolation tiers and dedicated-storage

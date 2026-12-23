@@ -755,6 +755,16 @@ func TestTenantUpdateQuotasCmd_MaxSQLiteDatabases(t *testing.T) {
 	}
 }
 
+func TestTenantUpdateQuotasCmd_MaxABACPolicies(t *testing.T) {
+	svc := &sqliteVFSCapturingTenantService{mockTenantService: &mockTenantService{}}
+	if _, err := executeTenantCmd(t, svc, "update-quotas", "tenant-001", "--max-abac-policies", "-1"); err != nil {
+		t.Fatalf("tenant update-quotas --max-abac-policies: %v", err)
+	}
+	if svc.quotas == nil || svc.quotas.MaxABACPolicies != -1 {
+		t.Fatalf("service saw quotas %+v, want MaxABACPolicies -1", svc.quotas)
+	}
+}
+
 func TestTenantSetEntitlementCmd_AllowSQLiteVFS(t *testing.T) {
 	for _, tc := range []struct {
 		name string

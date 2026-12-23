@@ -25,6 +25,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -44,7 +45,7 @@ func (p grpcPolicyStores) Resolve(_ context.Context, tenantID string) (kvstore.K
 
 func newPolicyServiceServer(t *testing.T) (*qrdbServiceServer, context.Context) {
 	t.Helper()
-	svc, err := service.NewPolicyService(grpcPolicyStores{grpcPolicyTenant: kvstore.NewMemoryKVStore()})
+	svc, err := service.NewPolicyService(grpcPolicyStores{grpcPolicyTenant: kvstoretest.NewGuardedMemoryStore()})
 	if err != nil {
 		t.Fatal(err)
 	}

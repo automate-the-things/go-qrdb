@@ -23,11 +23,12 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // dekCLIStores resolves one in-memory store per tenant.
-type dekCLIStores map[string]*kvstore.MemoryKVStore
+type dekCLIStores map[string]*kvstoretest.GuardedMemoryStore
 
 var (
 	_ dek.StoreResolver    = dekCLIStores(nil)
@@ -37,7 +38,7 @@ var (
 func (d dekCLIStores) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
 	s, ok := d[tenantID]
 	if !ok {
-		s = kvstore.NewMemoryKVStore()
+		s = kvstoretest.NewGuardedMemoryStore()
 		d[tenantID] = s
 	}
 	return s, nil
