@@ -444,7 +444,8 @@ and the plan always aims at an equal byte count per node.
 ```
 
 The SDK types, and so `qrdb rebalance ... --output json`, name the two durations
-`estimated_duration` and `duration` and carry them in nanoseconds.
+`estimated_duration` and `duration` and carry them as Go `time.Duration`
+integers (1 ms is `1000000`).
 
 `failures` carries one entry per failed move, in plan order, so its length
 equals `moves_failed`; it is omitted when every move completed. `step` names
