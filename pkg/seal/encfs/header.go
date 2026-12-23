@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 const (
@@ -170,13 +172,8 @@ func (h *header) marshal() []byte {
 	return buf
 }
 
-// readHeader reads and unwraps a header from r. The barrier must be
-// unsealed; if sealed, the wrapping seal.ErrSealed is returned via the
-// barrier's Decrypt call.
-func readHeader(r io.Reader, barrier barrierKEK) (*header, error) {
-	if barrier == nil {
-		return nil, ErrNilBarrier
-	}
+// parseHeader reads and checks a header from r, leaving its data key wrapped.
+func parseHeader(r io.Reader) (*header, error) {
 	var fixed [fixedHeaderSize]byte
 	if _, err := io.ReadFull(r, fixed[:]); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -220,6 +217,36 @@ func readHeader(r io.Reader, barrier barrierKEK) (*header, error) {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, ErrTruncatedHeader
 		}
+		return nil, err
+	}
+	return h, nil
+}
+
+// HeaderEpoch reads the key epoch an encrypted file's data key is wrapped
+// under from the file's header, without the key, so that it works on a file
+// whose barrier is sealed. Everything after the header is encrypted under that
+// data key, so this is the only epoch the file needs.
+func HeaderEpoch(r io.Reader) (uint64, error) {
+	h, err := parseHeader(r)
+	if err != nil {
+		return 0, err
+	}
+	epoch, ok := seal.CiphertextEpoch(h.WrappedDEK)
+	if !ok {
+		return 0, ErrInvalidHeader
+	}
+	return epoch, nil
+}
+
+// readHeader reads and unwraps a header from r. The barrier must be
+// unsealed; if sealed, the wrapping seal.ErrSealed is returned via the
+// barrier's Decrypt call.
+func readHeader(r io.Reader, barrier barrierKEK) (*header, error) {
+	if barrier == nil {
+		return nil, ErrNilBarrier
+	}
+	h, err := parseHeader(r)
+	if err != nil {
 		return nil, err
 	}
 	plaintext, err := barrier.Decrypt(h.WrappedDEK)

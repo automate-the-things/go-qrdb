@@ -46,6 +46,27 @@ func TestHeader_RoundTrip(t *testing.T) {
 	}
 }
 
+// TestHeaderEpoch reads the wrapping epoch of a header with no barrier, and
+// refuses anything that is not a complete header.
+func TestHeaderEpoch(t *testing.T) {
+	h := &header{Version: headerVersion, BlockSize: BlockSize,
+		WrappedDEK: []byte{0, 0, 0, 0, 0, 0, 1, 7, 0xAA, 0xBB}}
+	raw := h.marshal()
+	if epoch, err := HeaderEpoch(bytes.NewReader(raw)); err != nil || epoch != 263 {
+		t.Fatalf("HeaderEpoch = (%d, %v), want (263, nil)", epoch, err)
+	}
+	if _, err := HeaderEpoch(bytes.NewReader(raw[:len(raw)-1])); !errors.Is(err, ErrTruncatedHeader) {
+		t.Errorf("truncated header error = %v, want ErrTruncatedHeader", err)
+	}
+	if _, err := HeaderEpoch(bytes.NewReader(bytes.Repeat([]byte{'x'}, 128))); !errors.Is(err, ErrInvalidHeader) {
+		t.Errorf("foreign file error = %v, want ErrInvalidHeader", err)
+	}
+	h.WrappedDEK = []byte{1, 2, 3}
+	if _, err := HeaderEpoch(bytes.NewReader(h.marshal())); !errors.Is(err, ErrInvalidHeader) {
+		t.Errorf("short data key error = %v, want ErrInvalidHeader", err)
+	}
+}
+
 func TestHeader_NewHeader_NilBarrier(t *testing.T) {
 	if _, err := newHeader(nil); !errors.Is(err, ErrNilBarrier) {
 		t.Errorf("newHeader(nil) error = %v, want ErrNilBarrier", err)
