@@ -32,6 +32,10 @@ const (
 	BackupSuffixForTest = backupSuffix
 )
 
+// StagingDirForTest is where the migration j records builds dir's keyed
+// copy: inside the attempt's staging directory.
+func StagingDirForTest(j *seal.MigrationJournal, dir string) string { return stagingDir(j, dir) }
+
 const migrationTestPassphrase = "powerloss-migration-pass"
 
 // journalHookBackend is a seal backend that calls hook after every
