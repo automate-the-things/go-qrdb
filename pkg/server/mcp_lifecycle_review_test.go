@@ -18,6 +18,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"os"
+	"strconv"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -181,14 +185,152 @@ func TestStart_RefusedSecondStartKeepsServedMCPOptionListener(t *testing.T) {
 	_ = conn.Close()
 }
 
-// requireRefused fails the test while anything still accepts on addr.
-func requireRefused(t *testing.T, what, addr string) {
+// listeningSockets returns the inode of every socket on which this process
+// listens at addr. The inode names one socket for its whole life, so it tells
+// a listener from any later one bound to the same port; and no connection is
+// made, so neither another process's listener nor a dial that connected to
+// itself is mistaken for one of this process.
+func listeningSockets(t *testing.T, addr string) map[uint64]bool {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-	if err == nil {
-		_ = conn.Close()
-		t.Fatalf("%s %s still accepts after Stop: its MCP server leaked", what, addr)
+	want, err := net.ResolveTCPAddr("tcp", addr)
+	if err != nil {
+		t.Fatalf("resolve %q: %v", addr, err)
 	}
+	fds, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Fatalf("list this process's open files: %v", err)
+	}
+	inodes := make(map[uint64]bool)
+	for _, entry := range fds {
+		fd, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			t.Fatalf("open file %q: %v", entry.Name(), err)
+		}
+		// A descriptor that is no listening socket, or that was closed since
+		// the directory was read, fails one of these calls.
+		if on, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN); err != nil || on == 0 {
+			continue
+		}
+		sa, err := syscall.Getsockname(fd)
+		if err != nil {
+			continue
+		}
+		var ip net.IP
+		var port int
+		switch sa := sa.(type) {
+		case *syscall.SockaddrInet4:
+			ip, port = sa.Addr[:], sa.Port
+		case *syscall.SockaddrInet6:
+			ip, port = sa.Addr[:], sa.Port
+		default:
+			continue
+		}
+		if port != want.Port || !ip.Equal(want.IP) {
+			continue
+		}
+		var st syscall.Stat_t
+		if err := syscall.Fstat(fd, &st); err != nil {
+			continue
+		}
+		inodes[st.Ino] = true
+	}
+	return inodes
+}
+
+// mcpListeners holds the listening sockets of the MCP servers one Server
+// built, by address.
+type mcpListeners struct {
+	mu     sync.Mutex
+	built  []*mcpapi.Server
+	inodes map[string]map[uint64]bool
+}
+
+// option records every MCP server a Start builds, also one no Stop reaches.
+func (l *mcpListeners) option() ServerOption {
+	return WithMCPServerOptions(func(m *mcpapi.Server) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.built = append(l.built, m)
+	})
+}
+
+// record notes the listening socket of every MCP server that was built since
+// the last record and bound one. It runs while they serve, before Stop.
+func (l *mcpListeners) record(t *testing.T) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.inodes = make(map[string]map[uint64]bool)
+	for _, m := range l.built {
+		addr := m.Addr()
+		if _, port, err := net.SplitHostPort(addr); err != nil {
+			t.Fatalf("MCP server address %q: %v", addr, err)
+		} else if port == "0" {
+			continue // refused before it bound
+		}
+		inodes := listeningSockets(t, addr)
+		if len(inodes) == 0 {
+			t.Fatalf("no listening socket found for the MCP server serving on %s: the leak check proves nothing", addr)
+		}
+		l.inodes[addr] = inodes
+	}
+	l.built = nil
+	if len(l.inodes) == 0 {
+		t.Fatal("no MCP server bound a listener: the leak check proves nothing")
+	}
+}
+
+// requireClosed fails the test while a recorded listening socket is open.
+func (l *mcpListeners) requireClosed(t *testing.T) {
+	t.Helper()
+	for addr, inodes := range l.inodes {
+		for inode := range listeningSockets(t, addr) {
+			if inodes[inode] {
+				t.Errorf("the MCP listener %s is still open after Stop: its MCP server leaked", addr)
+			}
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+}
+
+// TestListeningSockets_TellsListenersOnOnePortApart: a listener bound to the
+// port another one just released is not taken for it, although a dial to that
+// address succeeds (#2939).
+func TestListeningSockets_TellsListenersOnOnePortApart(t *testing.T) {
+	for range 20 {
+		first, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		addr := first.Addr().String()
+		before := listeningSockets(t, addr)
+		_ = first.Close()
+		if len(before) != 1 {
+			t.Fatalf("%d listening sockets at %s, want one", len(before), addr)
+		}
+		if open := listeningSockets(t, addr); len(open) != 0 {
+			t.Fatalf("%d listening sockets at %s after Close, want none", len(open), addr)
+		}
+		second, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue // another process took the port: try the next one
+		}
+		defer func() { _ = second.Close() }()
+		requireDialable(t, "the second listener", addr)
+		after := listeningSockets(t, addr)
+		if len(after) != 1 {
+			t.Fatalf("%d listening sockets at %s after the rebind, want one", len(after), addr)
+		}
+		for inode := range after {
+			if before[inode] {
+				t.Fatalf("the listener that reused %s was taken for the closed one", addr)
+			}
+		}
+		return
+	}
+	t.Fatal("no released port could be bound again")
 }
 
 // TestStart_SecondStartRefusedWhileMCPServes: a second Start on an MCP-only
@@ -206,7 +348,8 @@ func TestStart_SecondStartRefusedWhileMCPServes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
 			cfg.MCP.Port = 0
-			opts := []ServerOption{WithCeremonyCA(testServerCA)}
+			var listeners mcpListeners
+			opts := []ServerOption{WithCeremonyCA(testServerCA), listeners.option()}
 			var mcpLn net.Listener
 			if tc.prebound {
 				ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -240,18 +383,20 @@ func TestStart_SecondStartRefusedWhileMCPServes(t *testing.T) {
 				t.Fatalf("the first Start's MCP server after the refused second Start: handshake: %v", err)
 			}
 			_ = conn.Close()
+			listeners.record(t)
 			stopWithin(t, srv, 30*time.Second)
 			if tc.prebound {
 				requireAccepts(t, mcpLn)
 				return
 			}
-			requireRefused(t, "the first Start's MCP listener", addr)
+			listeners.requireClosed(t)
 		})
 	}
 	t.Run("concurrent", func(t *testing.T) {
 		cfg := testConfigFull(t, protocolFlags{mcp: true}, "")
 		cfg.MCP.Port = 0
-		srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA))
+		var listeners mcpListeners
+		srv := New(cfg, newMockKVService(), &mockAdminService{}, WithCeremonyCA(testServerCA), listeners.option())
 		for round := 0; round < 10; round++ {
 			errs := make(chan error, 2)
 			start := make(chan struct{})
@@ -275,12 +420,12 @@ func TestStart_SecondStartRefusedWhileMCPServes(t *testing.T) {
 					t.Fatalf("round %d: concurrent Start = %T(%v), want nil or *mcp.StartError: an MCP server is serving", round, err, err)
 				}
 			}
-			addr := srv.MCPAddr()
+			listeners.record(t)
 			stopWithin(t, srv, 30*time.Second)
 			if started != 1 {
-				t.Fatalf("round %d: %d of two racing Starts bound an MCP server, want exactly one", round, started)
+				t.Errorf("round %d: %d of two racing Starts bound an MCP server, want exactly one", round, started)
 			}
-			requireRefused(t, "the started MCP listener", addr)
+			listeners.requireClosed(t)
 		}
 	})
 }

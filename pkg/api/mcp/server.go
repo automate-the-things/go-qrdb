@@ -121,6 +121,9 @@ type Server struct {
 	mcpSrv    *mcpserver.MCPServer
 	httpSrv   *http.Server
 	listener  net.Listener
+	// served is closed once the goroutine Start spawned has returned from
+	// http.Server.Serve, which closes listener on its way out.
+	served chan struct{}
 
 	// preboundListener is the listener the embedder bound and handed over
 	// (WithListener). When set, Start serves on it instead of binding addr.
@@ -1237,7 +1240,10 @@ func (s *Server) Start() error {
 	}
 	slog.Info("MCP server started", "addr", ln.Addr().String(), "proto", proto)
 
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.httpSrv.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("MCP server error", "error", serveErr)
 		}
@@ -1257,6 +1263,11 @@ func (s *Server) Start() error {
 // idle connection before the server does. The REST server uses the same
 // value.
 const serverIdleTimeout = 120 * time.Second
+
+// serveExitTimeout bounds how long Stop waits for Serve to return after
+// Shutdown: only a handed-over listener whose Accept outlives its Close can
+// reach it.
+const serveExitTimeout = 5 * time.Second
 
 // newHTTPServer is the MCP listener's http.Server around handler.
 func newHTTPServer(handler http.Handler) *http.Server {
@@ -1339,7 +1350,8 @@ func (s *Server) endpointHandler() http.Handler {
 
 // Stop gracefully shuts down the MCP server. A server never started does
 // nothing: the listener it was handed (WithListener) is the server's only
-// from Start on, so until then it stays with the caller, open (#2632).
+// from Start on, so until then it stays with the caller, open (#2632). The
+// listener is closed when Stop returns (#2939).
 func (s *Server) Stop() {
 	if s.httpSrv == nil {
 		return
@@ -1348,6 +1360,15 @@ func (s *Server) Stop() {
 	defer cancel()
 	if err := s.httpSrv.Shutdown(ctx); err != nil {
 		slog.Error("MCP server shutdown error", "error", err)
+	}
+	// Shutdown closes only a listener Serve has registered. When Stop comes
+	// before the goroutine Start spawned got that far, Serve itself closes
+	// the listener and returns, after Shutdown did: wait for it, so no caller
+	// finds the port still accepting (#2939).
+	select {
+	case <-s.served:
+	case <-time.After(serveExitTimeout):
+		slog.Error("MCP server still serving after shutdown", "addr", s.Addr(), "timeout", serveExitTimeout)
 	}
 	if s.forwarder != nil {
 		s.forwarder.close()

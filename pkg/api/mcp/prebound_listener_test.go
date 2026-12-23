@@ -17,6 +17,8 @@ package mcp
 import (
 	"errors"
 	"net"
+	"runtime"
+	"sync/atomic"
 	"testing"
 )
 
@@ -62,5 +64,43 @@ func TestWithListener_RefusedStartClosesIt(t *testing.T) {
 	}
 	if _, err := ln.Accept(); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("listener still open after a refused Start (Accept err = %v)", err)
+	}
+}
+
+// closeRecorder is a listener that records that it was closed.
+type closeRecorder struct {
+	net.Listener
+	closed atomic.Bool
+}
+
+func (l *closeRecorder) Close() error {
+	err := l.Listener.Close()
+	l.closed.Store(true)
+	return err
+}
+
+// TestServer_StopRightAfterStartClosesListener: a Stop that runs before the
+// goroutine Start spawned has reached http.Server.Serve still returns only
+// once the listener is closed. Shutdown does not know that listener yet, so
+// on its own it returns while the socket still accepts (#2939). On one
+// processor the spawned goroutine does not run before Stop unless Stop waits
+// for it.
+func TestServer_StopRightAfterStartClosesListener(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	for round := range 50 {
+		inner, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		ln := &closeRecorder{Listener: inner}
+		srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
+			WithTLS(testTLSConfig(t)), WithListener(ln))
+		if err := srv.Start(); err != nil {
+			t.Fatalf("round %d: Start: %v", round, err)
+		}
+		srv.Stop()
+		if !ln.closed.Load() {
+			t.Fatalf("round %d: Stop returned while the listener was still open", round)
+		}
 	}
 }
