@@ -1641,6 +1641,46 @@ func TestExecuteRebalance_MixedMoves(t *testing.T) {
 	}
 }
 
+// TestExecuteRebalance_SharedRoutingAfterDedicatedMove pins that a shared
+// shard led elsewhere redirects the call only while no dedicated move has
+// changed anything: past that, a redirect would lose the dedicated result.
+func TestExecuteRebalance_SharedRoutingAfterDedicatedMove(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		from      string
+		redirects bool
+	}{
+		{"dedicated move completed", "node-a:9100", false},
+		{"dedicated move refused before a change", "node-z:9100", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newMovingHost()
+			host.leader = 3
+			svc := NewRebalanceService(host,
+				WithRebalancePlacementStore(newTestPlacementStore(t, newTestPlacement("acme", "db1", 10))),
+				WithRebalanceSelfNodeID("node-b:9100"),
+				WithRebalanceRaftHost(&fakeRaftHost{leaderID: 2, leaderOK: true}),
+			)
+			result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{
+				Moves: []RebalanceMovePlan{
+					{ShardID: 10, FromNode: tc.from, ToNode: "node-c:9100"},
+					moveOff(moveNode2),
+				},
+			})
+			if tc.redirects {
+				var nle *NotLeaderError
+				if !errors.As(err, &nle) || nle.LeaderAddress != moveNode3 {
+					t.Fatalf("ExecuteRebalance = (%+v, %v), want *NotLeaderError naming %s", result, err, moveNode3)
+				}
+				return
+			}
+			if err != nil || result.MovesCompleted != 1 || len(result.Failures) != 1 || result.Failures[0].Step != "leader-routing" {
+				t.Fatalf("ExecuteRebalance = (%+v, %v), want the dedicated move completed and a leader-routing failure", result, err)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // buildShardPlacementIndex: List failure
