@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -82,6 +83,101 @@ func runNameRangeSteps(t *testing.T, apply func(sm.Entry) sm.Result, holds func(
 	if !strings.Contains(string(res.Data), `"x:y"`) {
 		t.Fatalf("refusal %q does not name the held index \"x:y\"", res.Data)
 	}
+}
+
+// nameRangeReplacements are the creates that rebuild the held raw-encoded
+// text index name over "name": an encoding upgrade, a value-type change and a
+// key-scope change.
+func nameRangeReplacements(name string) map[string]protocol.IndexCreateOptions {
+	return map[string]protocol.IndexCreateOptions{
+		name + " key order":        {KeyOrder: true, Catalog: true},
+		name + " key order record": {KeyOrder: true, KeyOrderRecord: true, Catalog: true},
+		name + " numeric":          {Numeric: true, Catalog: true},
+		name + " rescope":          {KeyPrefix: "u/", Rescope: true, Catalog: true},
+	}
+}
+
+// runNameRangeReplacements holds "a" and "a:b", created without NameRanges,
+// over two records and proves a create carrying the flag that would rebuild
+// either is refused, naming the other, with both indexes still answering
+// whole; and that the same create applies once the other is dropped.
+func runNameRangeReplacements(t *testing.T, put func(idx uint64, key, value string) sm.Entry, open func(*testing.T) (apply func(sm.Entry) sm.Result, count func(name, value string) int)) {
+	t.Helper()
+	for _, pair := range [][2]string{{"a", "a:b"}, {"a:b", "a"}} {
+		name, other := pair[0], pair[1]
+		for label, opts := range nameRangeReplacements(name) {
+			t.Run(label, func(t *testing.T) {
+				apply, count := open(t)
+				apply(put(1, "u/1", `{"name":"x"}`))
+				apply(put(2, "u/2", `{"name":"b:y"}`))
+				apply(nameRangeCreate(t, 3, "a", false))
+				apply(nameRangeCreate(t, 4, "a:b", false))
+				// The create of "a:b" cleared the entry of "a" for "b:y"
+				// (the fault the flag refuses); write the record again.
+				apply(put(5, "u/2", `{"name":"b:y"}`))
+				whole := func(when string) {
+					t.Helper()
+					for _, n := range []string{"a", "a:b"} {
+						for _, v := range []string{"x", "b:y"} {
+							if count(n, v) == 0 {
+								t.Fatalf("%s: index %q lost its entry for %q", when, n, v)
+							}
+						}
+					}
+				}
+				whole("before the rebuild")
+
+				opts.NameRanges = true
+				create := mustEncode(protocol.EncodeIndexCreateOpts(name, "name", opts))
+				res := apply(sm.Entry{Index: 6, Cmd: create})
+				if want := protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage(name, other)); !bytes.Equal(res.Data, want) {
+					t.Fatalf("rebuild of %q beside %q: result %q, want %q", name, other, res.Data, want)
+				}
+				whole("after the refused rebuild")
+
+				apply(sm.Entry{Index: 7, Cmd: mustEncode(protocol.EncodeIndexDropOpts(other, protocol.IndexDropOptions{Catalog: true}))})
+				if res := apply(sm.Entry{Index: 8, Cmd: create}); len(res.Data) != 0 {
+					t.Fatalf("rebuild of %q after the drop of %q: result %q, want it applied", name, other, res.Data)
+				}
+				if !opts.Numeric && count(name, "b:y") != 1 {
+					t.Fatalf("rebuilt index %q does not hold the record of %q", name, "b:y")
+				}
+			})
+		}
+	}
+}
+
+func TestKVEngine_IndexCreate_NameRangesRefusesAReplacement(t *testing.T) {
+	runNameRangeReplacements(t, kvPutEntry, func(t *testing.T) (func(sm.Entry) sm.Result, func(string, string) int) {
+		eng := newKVKeyOrderRecordEngine(t)
+		return func(e sm.Entry) sm.Result { return applyKVEntries(t, eng, []sm.Entry{e})[0] },
+			func(name, value string) int { return nameRangeCount(t, eng.indexes[name], value) }
+	})
+}
+
+func TestMVCCEngine_IndexCreate_NameRangesRefusesAReplacement(t *testing.T) {
+	put := func(idx uint64, key, value string) sm.Entry { return mvccPutEntry(idx, []byte(key), []byte(value), 0) }
+	runNameRangeReplacements(t, put, func(t *testing.T) (func(sm.Entry) sm.Result, func(string, string) int) {
+		stg := memory.NewStorage()
+		t.Cleanup(func() { _ = stg.Close() })
+		eng := openCatalogEngine(t, stg)
+		return func(e sm.Entry) sm.Result { return applyMVCCEntries(t, eng, []sm.Entry{e})[0] },
+			func(name, value string) int {
+				eng.indexMu.RLock()
+				defer eng.indexMu.RUnlock()
+				return nameRangeCount(t, eng.indexes[name], value)
+			}
+	})
+}
+
+// nameRangeCount is how many records idx answers for value.
+func nameRangeCount(t *testing.T, idx index.Index, value string) int {
+	t.Helper()
+	keys, err := idx.Get([]byte(value))
+	if err != nil {
+		t.Fatalf("Get %q: %v", value, err)
+	}
+	return len(keys)
 }
 
 func TestKVEngine_IndexCreate_NameRangesRefusesSharedRanges(t *testing.T) {

@@ -2732,6 +2732,13 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
 			return sm.Result{Value: 1}, nil, nil
 		}
+		// What follows clears the entries under the name, and with them those
+		// of any index sharing its key range (go-qrdb#2825).
+		if opts.NameRanges {
+			if other, collides := index.NameRangeCollision(name, s.indexes); collides {
+				return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage(name, other))}, nil, nil
+			}
+		}
 		if sameDefinition {
 			fieldName = s.indexFields[name]
 			opts = indexdef.RebuildOptions(definition, opts)

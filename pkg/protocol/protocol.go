@@ -884,8 +884,10 @@ type IndexCreateOptions struct {
 	// other's entries from its own (go-qrdb#2753). A create carrying it,
 	// naming an index the shard does not hold, is refused as an application
 	// conflict when an index the shard holds is named name + ":" + anything,
-	// or name is that index's name + ":" + anything. A binary from before
-	// the flag refuses it, so the proposer sets it only once
+	// or name is that index's name + ":" + anything. So is one that would
+	// rebuild an index the shard holds beside such an index, since the
+	// rebuild clears the shared range (go-qrdb#2825); a re-create that
+	// changes nothing is not refused. A binary from before the flag refuses it, so the proposer sets it only once
 	// featuregate.IndexNameRanges is enabled for the group; a create without
 	// it applies as before on every member.
 	NameRanges bool

@@ -1153,6 +1153,13 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			return sm.Result{}, nil
 		}
+		// What follows clears the entries under the name, and with them those
+		// of any index sharing its key range (go-qrdb#2825).
+		if opts.NameRanges {
+			if other, collides := index.NameRangeCollision(name, e.indexes); collides {
+				return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage(name, other))}, nil
+			}
+		}
 		if sameDefinition {
 			fieldName = e.indexFields[name]
 			opts = indexdef.RebuildOptions(definitionOf(existing), opts)
