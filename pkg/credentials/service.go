@@ -564,8 +564,9 @@ func bufferFromHeap(value []byte) (*secure.Buffer, error) {
 	return secure.NewBufferFromBytes(value) // wipes value
 }
 
-// storeManual seals a credential into an in-memory go-enclave sealed enclave.
-// Any prior enclave for the same name is destroyed first.
+// storeManual seals a credential into an in-memory go-enclave sealed enclave
+// as its next version. Any prior enclave for the same name is destroyed: the
+// replaced version keeps no copy.
 func (s *CredentialService) storeManual(ctx context.Context, name string, value []byte) error {
 	sec, err := newSecretCopy(ctx, value)
 	if err != nil {
@@ -573,7 +574,21 @@ func (s *CredentialService) storeManual(ctx context.Context, name string, value 
 	}
 
 	s.mu.Lock()
-	if old := s.manualCreds[name]; old != nil {
+	old, exists := s.manualCreds[name]
+	meta := s.manualMeta[name]
+	// The stored value is the next version, numbered as a rotation numbers
+	// it: an untracked existing value is version 1, and a first store is
+	// version 1 with no record. The replaced enclave is destroyed: no
+	// copy of it is kept.
+	if exists || meta != nil {
+		s.ensureManualVersionStore()
+		if meta == nil {
+			meta = &credentialMeta{CurrentVersion: 1}
+		}
+		_, meta.CurrentVersion = rotationVersions(meta.CurrentVersion, exists)
+		s.manualMeta[name] = meta
+	}
+	if old != nil {
 		old.Destroy()
 	}
 	s.manualCreds[name] = sec

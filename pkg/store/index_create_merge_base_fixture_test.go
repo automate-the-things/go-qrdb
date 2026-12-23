@@ -116,7 +116,7 @@ func (s *PebbleStateMachine) mergeBaseHandleIndexCreate(_ *PebbleStateMachine, b
 			redefined = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
-			conflict, err := s.rescopeHasDuplicates(s.db, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			conflict, err := s.rescopeHasDuplicates(s.db, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive}, false)
 			if err != nil {
 				return sm.Result{}, nil, err
 			}

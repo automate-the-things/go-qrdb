@@ -23,23 +23,31 @@ limitations under the License.
 tooling, not a capability of a running node, so none of the six transports
 (REST, gRPC, Unix, QUIC, MCP, embedded) exposes it.
 
-**The only entry point is the tag push itself.** `make release-alpha`, run by
-hand, creates and pushes the tags (architecture.md); there is no
-workflow-dispatch input and nothing to call to start a release. Pushing the
-tag is what starts `.github/workflows/release.yml`, and that workflow takes
+**A release starts from a `v*` tag, and nothing else.** There are two ways a
+tag is made (architecture.md): `make release-alpha`, run by hand, creates and
+pushes the tags, and the push starts `.github/workflows/release.yml`; and
+`.github/workflows/release-on-push.yml`, after CI passes on a push to `main`,
+creates the next `-alpha` tags on that commit and then runs
+`gh workflow run release.yml --ref <tag>`, because a tag pushed with the
+workflow's own token starts no workflow. `release.yml` declares
+`workflow_dispatch:` for that call, with no inputs, and its `validate` job
+fails a dispatch on any ref that is not a tag. Either way the workflow takes
 no inputs of its own — everything it checks comes from the tag
 (`${{ github.ref_name }}`) and the repository content at the commit it
 points to.
 
-`release.yml` exposes one indirect side effect a caller can observe: once its
-`validate` and `gate` jobs pass, `publish` calls the forge's own releases API
+`release.yml` exposes two indirect side effects a caller can observe: its
+`image` job pushes `ghcr.io/<repository owner>/go-qrdb:<version>` (the owner
+lower-cased), and once its `validate` and `gate` jobs pass, `publish` calls
+the forge's own releases API
 (`POST {{ github.api_url }}/repos/{owner}/{repo}/releases`) with the matching
-`CHANGELOG.md` section as the release body, then attaches the
+`CHANGELOG.md` section as the release body (or, for an `-alpha` tag with no
+section, the commits since the previous release tag), then attaches the
 `make release-artifacts` binaries and `SHA256SUMS` to that release
-(`.../releases/{id}/assets`). Those two calls are the workflow's only writes;
-everything before them is read-only re-verification of what `release-alpha`
-already published.
+(`.../releases/{id}/assets`). Those are the workflow's only writes;
+everything before them is read-only re-verification of the tags already
+published.
 
 What a consumer sees is the published result: three Go module versions at one
-commit, plus a release object carrying that version's CHANGELOG section and
-its binaries, as described in [architecture.md](architecture.md).
+commit, plus a release object carrying that version's notes, its binaries
+and its image, as described in [architecture.md](architecture.md).

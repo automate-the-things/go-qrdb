@@ -94,7 +94,7 @@ func registerSOGrants() {
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant management
 		TenantsCreate, TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList, TenantsSetRegistration,
+		TenantsDelete, TenantsList, TenantsSetRegistration, TenantsSetEnrollment,
 		TenantsSetIsolation, TenantsSetEntitlements, TenantsSetStatus,
 		// Key lifecycle (infrastructure keys — delete any key; create infra keys)
 		KeysCreate, KeysDelete, KeysList, KeysGet,
@@ -150,8 +150,10 @@ func registerAdminGrants() {
 		// Wrap/unwrap for key transport
 		KeysWrap, KeysUnwrap,
 		// Tenant DEK keyring lifecycle: rotate, rewrap stored ciphertexts to
-		// the current version, retire old versions, read status.
+		// the current version, retire old versions, read status; create and
+		// list named keys.
 		DEKRotate, DEKRewrap, DEKRetire, DEKStatus,
+		DEKCreate, DEKList,
 		// Key material import/export (privileged lifecycle)
 		KeysImport, KeysExport,
 		// Key escrow — full lifecycle (parallels keys:import/export above; a
@@ -196,7 +198,7 @@ func registerAdminGrants() {
 		CeremonyStatus,
 		// Tenant management (self-scope: act on own tenant)
 		TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList, TenantsSetRegistration,
+		TenantsDelete, TenantsList, TenantsSetRegistration, TenantsSetEnrollment,
 		// Per-tenant barrier management (tenant-only scope: a tenant admin
 		// may init/unseal/seal their OWN tenant's barrier and read its
 		// status; the system tenant is structurally denied these by the
@@ -314,7 +316,7 @@ func registerAdminGrants() {
 		// Cross-scope tenant management — only effective for system-tenant Admin.
 		TenantsListCross, TenantsCreateCross, TenantsApprove,
 		TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
-		TenantsSetRegistrationCross,
+		TenantsSetRegistrationCross, TenantsSetEnrollmentCross,
 		// Cross-scope read of another tenant's roles and users (#1768) —
 		// read and list only, like the tenants:*:cross reads above.
 		RolesReadCross, RolesListCross, UsersReadCross, UsersListCross,
@@ -409,8 +411,9 @@ func registerOperatorGrants() {
 		KeysSign, VlogSignHead, KeysVerify,
 		KeysEncrypt, KeysDecrypt,
 		KeysList, KeysGet,
-		// Tenant DEK keyring use, plus rewrap and status for rotation runs.
-		DEKEncrypt, DEKDecrypt, DEKRewrap, DEKStatus,
+		// Tenant DEK keyring use, plus rewrap and status for rotation runs,
+		// and the named-key listing that sits beside status.
+		DEKEncrypt, DEKDecrypt, DEKRewrap, DEKStatus, DEKList,
 		// Key rotation (not creation/deletion)
 		KeysRotate,
 		// Key derivation (KDF / ECDH key agreement)
