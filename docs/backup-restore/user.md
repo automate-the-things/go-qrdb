@@ -1,25 +1,22 @@
 # Backup and Restore — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Test reference: `make integration-test-backup-restore`; coverage row: `test/integration/COVERAGE.md` `[backup-restore](../../docs/backup-restore/)`.
-
-Capture shard state to somewhere else, check it is intact, and put it back.
-This is disaster recovery. For undoing a handful of keys, use
-[`kv restore`](../key-value/user.md) instead — that is a different operation.
+Capture shard state, check it is intact, and rebuild a lost node from it. This is
+disaster recovery. To undo a handful of keys, use
+[`kv restore`](../key-value/user.md) instead.
 
 ## Prerequisites
 
-- **Raft mode.** Backups are shard snapshots; a standalone server has no
-  shards to snapshot and runs without the backup service.
-- A reachable server, client certificates, and the relevant `backup:*`
-  permissions. Note `backup:restore` is a separate grant from `backup:create` —
-  restore overwrites shard state.
+- **Raft mode.** A standalone server has no shards to snapshot and runs without
+  the backup service.
+- A reachable server, client certificates, and an identity of the `system`
+  tenant holding the `backup:*` permissions you need. Each verb has its own.
 - For backups that outlive the daemon process, start `qrdbd` with
   `--backup-dir <dir>` or a `backup.destination` block in its configuration
   (object storage, see [Backups on object storage](#backups-on-object-storage)).
-  Without either, backups are held in memory only.
+  Without either, backups are held in memory and lost when the daemon exits.
 
 ## Encryption is the default
 
@@ -57,11 +54,14 @@ qrdb backup create --destination /backups/daily --encryption-key-file backup.key
 qrdb backup list
 ```
 
-Record the `id`. You will need it to verify or restore.
+Record the `id`. You need it to verify or restore.
+
+A backup covers the shards loaded on the server you ask. On a multi-node cluster
+that may not be every shard.
 
 ## Common tasks
 
-**A nightly backup.** Encrypted (the default), labelled so you can tell it apart.
+**A nightly backup.** Encrypted, and labelled so you can tell it apart.
 
 ```bash
 qrdb backup create --destination /backups/nightly --encryption-key-file backup.key
@@ -82,36 +82,51 @@ backup.
 qrdb backup verify 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --output json
 ```
 
-An unverified backup is a backup you have not got. Verification recomputes the
-checksum and compares — the result shows you both values.
+The command exits 0 even when the check fails, so have your job read `valid` in
+the output. It needs no key. It proves the backup is not corrupt; it does not
+prove you still have the key.
 
-**Restore everything, checking first.**
+**Rebuild a lost node.** Start `qrdbd` on an empty data directory with the
+node's usual configuration, the backup location, the key directory and the
+backup ID:
 
 ```bash
-qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --validate
+qrdbd start --backup-dir /var/lib/qrdb/backups --backup-key-dir /etc/qrdb/keys \
+     --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 ...
 ```
 
-`--validate` runs verification before touching any shard, so a corrupt backup
-aborts instead of half-applying.
+With `backup.destination` in the configuration, leave `--backup-dir` off. The
+daemon verifies the backup, restores the system shard, and only then accepts
+connections. If anything fails it does not start. If the node uses a seal
+strategy, the new data directory has to be initialized and unsealed as for any
+new node before the restore runs.
 
-**Restore only some shards.**
+The system shard is the only one restored this way. Restore a database that has
+its own raft shard afterwards, as below. Remove `--restore-backup-id` from the
+start command once the node is up; if you leave it, later starts log a warning
+and keep the node's own state.
+
+**Restore one database's shard on a running server.** The database must have its
+own raft shard with a single voting replica. Find the shard ID, then restore it:
 
 ```bash
-qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --shards 1,2 --validate
+qrdb database info orders          # ShardID: 1000
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --shards 1000 --validate
 ```
 
-**Restore an encrypted backup.** No key flag needed — qrdb remembers which
-key file a backup was wrapped under and resolves it automatically.
+The shard is stopped while it is restored. `--validate` checks the checksum
+first.
+
+**A restore does not undo later writes.** If the shard already holds a snapshot
+as new as the backup's, the backup is skipped and the shard is still counted as
+restored. Check the data, not only the count.
+
+**Restore an encrypted backup.** No key flag is needed: the backup records which
+key file it was made with. Supply `--decryption-key-file` only when that file has
+a new name:
 
 ```bash
-qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --validate
-```
-
-Supply `--decryption-key-file` only to OVERRIDE the stored reference (the
-key file moved, or you're restoring on a different machine):
-
-```bash
-qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --shards 1000 \
      --decryption-key-file backup.key --validate
 ```
 
@@ -123,12 +138,13 @@ every tenant's login CA key material in the clear.
 qrdb backup create --destination /backups/scratch --encryption none
 ```
 
-The CLI prints a warning when you do this, and the server logs it (and
-audits it, where a compliance audit trail is configured). Restoring a
-plaintext backup is refused unless you add `--allow-plaintext`:
+The server's at-rest encryption does not protect such a backup: shard data is
+exported in plaintext. The CLI prints a warning, and the server
+logs it. Restoring a plaintext backup is refused unless you add
+`--allow-plaintext` (`--allow-plaintext-restore` on `qrdbd start`):
 
 ```bash
-qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --allow-plaintext --validate
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --shards 1000 --allow-plaintext --validate
 ```
 
 **See what you have and clear out the old.**
@@ -190,7 +206,7 @@ backup:
 ```
 
 ```yaml
-# Azure Blob Storage: settings are the go-objstore azure provider's keys (accountName, containerName, optional endpoint for an Azure-compatible service); the account key is the one credential.
+# Azure Blob Storage: settings are the provider's keys; the account key is the one credential.
 backup:
   destination:
     provider: azure
@@ -230,8 +246,8 @@ backup:
 
 ## Troubleshooting
 
-**"backups are encrypted by default".** You left `--encryption` unset (or
-named `aes256` explicitly) and supplied no `--encryption-key-file`. The
+**"backups are encrypted by default".** You left `--encryption` unset and
+supplied no `--encryption-key-file`. The
 default is encrypted, not plaintext, so this is refused rather than minting
 a key you don't have or falling back to plaintext you didn't ask for.
 Supply a key file, or say `--encryption none` if you actually want
@@ -241,58 +257,49 @@ plaintext.
 `--encryption aes256` explicitly and supplied no `--encryption-key-file`. The
 fix is the same: supply `--encryption-key-file`, or choose `--encryption none`.
 
-**A typed refusal on restore naming the key.** The backup's own stored key
-reference did not resolve (the key file is gone, or you overrode it with
-the wrong name via `--decryption-key-file`). There is no recovery path
-without the matching key file — this is why the key file belongs in your
-key management, not only on the machine being backed up.
+**A restore is refused with a decryption error.** The key file the backup names
+is gone or is not the same key, or `--decryption-key-file` names the wrong one.
+There is no recovery without the matching key.
 
 **Restore aborted with a checksum mismatch.** `--validate` did its job: the
 backup is corrupt or truncated, and nothing was written. Try an older backup.
 
-**Restore refused outright, nothing written.** A tampered or missing shard,
-a tampered manifest, or a stored-metadata/artifact mismatch all abort the
-WHOLE restore with one typed error before anything is imported — restore
-verifies every target shard before importing any of them, specifically so
-a problem with one shard can never leave another already imported. There
-is no partial state to clean up; fix the underlying problem (a wrong key,
-a corrupted artifact) and retry the whole restore.
+**Restore refused outright.** A tampered or missing shard, a tampered manifest,
+or metadata that disagrees with the stored backup fails the whole restore before
+anything is imported. Use another backup.
 
-**Restore finished but some shards failed.** This is a different, narrower
-case: every shard already passed verification, and the underlying storage
-layer itself refused the import for some of them (an operational failure,
-not a cryptographic one). The result lists per-shard errors and counts the
-ones that succeeded; fix the underlying storage problem and re-run the
-restore for just those shards with `--shards`.
+**"online restore of shard 1 refused".** Shard 1 is the system shard, and a
+running server cannot restore it. Use `qrdbd start --restore-backup-id`. You also
+see this when you leave `--shards` off, because the backup includes shard 1.
 
-**A backup shows `status: failed` in `list`.** A failed create is recorded
-rather than discarded, and `error_message` says why.
+**Restore finished but some shards failed.** The output names each shard and why.
+The usual causes are shard 1, a shard with more than one voting replica, or a
+shard that is not a database's own raft shard on this server. If the message says
+the shard could not be restarted, that shard may be down: restart the server.
+
+**A failed backup is not in `list`.** With `--backup-dir` or
+`backup.destination`, `list` shows only stored backups. The `create` command
+returned the error; act on its exit code.
 
 **Backups keep getting bigger and slower.** Every backup is a **full** capture
 of the shards it names; there are no incremental or differential backups, and
 shard data is stored uncompressed (`--compression` is recorded, not applied).
-Prune old ones.
+Delete old ones.
 
 **`qrdb backup` says the backup service is not configured or not
 implemented.** The server is standalone. Backups operate on shard snapshots
 and there are none.
 
 **Restore fails with a format-marker error (`FormatMarkerMissingError`).**
-`qrdbd start --restore-backup-id <id> --backup-dir <dir>` and any
-`sm_storage: file`/`BackendFile` restore target open the backup directory
-through the same `file.New` the data plane uses, which accepts only the hashed
-flat layout
+`--backup-dir` points at a directory in a layout this version does not read. It
+accepts only the hashed flat layout
 ([storage-engines/architecture.md](../storage-engines/architecture.md#the-file-engine-a-hashed-flat-content-addressed-layout))
-and does not migrate a directory without its format marker. Restore that
-backup with the binary that wrote it. A backup made with
-`sm_storage: pebble`/`BackendPebble`/`BackendMemory` is unaffected.
+and does not migrate others. Restore that backup with the binary that wrote it.
 
 **`qrdbd start --restore-backup-id` says it needs a source.** The restore
 reads from `--backup-dir` or `backup.destination`; name one. Naming both
 refuses the boot with the conflict error naming `--backup-dir` and
 `backup.destination`; keep one.
 
-**You want to migrate data to a database with a different engine or backend.**
-Backup and restore is the usual route, but note the shard snapshot format is the
-compatibility surface — restoring onto a materially different topology is not a
-supported migration path. For a logical export, use SQL or `kv range`.
+**You want to move data to a different engine, backend or topology.** Backup and
+restore does not do that. Export and import the data with SQL or `kv range`.
