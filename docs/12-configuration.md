@@ -1,6 +1,6 @@
 # Configuration Reference
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference for the YAML keys; the code (`pkg/config`) wins on any disagreement.
 
 QRDB uses YAML-based configuration loaded at startup via the `--config` flag.
@@ -191,7 +191,7 @@ seal:
   strategy: "none"
 
 cors:
-  allowed_origins: ["*"]
+  allowed_origins: []           # none: the REST API sends no CORS headers
   allowed_headers: ["Authorization", "Content-Type"]
   max_age: 3600
 
@@ -246,7 +246,7 @@ Configures the QRDB server's network listeners.
 **Notes:**
 
 - The `admin_port` serves both the REST API and operational endpoints (`/status`, `/health`, `/metrics`, `/peers`, `/drain`).
-- When using non-static discovery methods (multicast, dns) without a config file, the server auto-selects free ports for `admin_port` and `grpc_port`, and for `quic_port` when QUIC is enabled.
+- With a non-static discovery method (multicast, dns, token) and no `--config` file, the server auto-selects free ports for `admin_port` and `grpc_port` (and for `quic_port` when QUIC is enabled), unless the matching flag is set.
 - `host` binds **every** API listener: REST, the HTTP/3 (QUIC) listener that
   shares the REST port, gRPC, the native QUIC transport, MCP, MySQL and
   PostgreSQL. Settable by `server.host`, `QRDB_SERVER_HOST` or `--host` under
@@ -484,7 +484,7 @@ the store engine (`kv` or `mvcc`) and storage backend (`memory`, `file`,
 The `peers` field uses a comma-separated `replicaID=address` format:
 
 ```yaml
-peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
 ```
 
 **Member identities format:**
@@ -504,6 +504,10 @@ omitted. Ignored for a single-node cluster.
 **Notes:**
 
 - When `listen_address` is empty, `raft_address` is used as the bind address.
+- `--listen` is the Raft bind address, not the REST listener. Its flag default is
+  `0.0.0.0:63001`; when `--config` is given and `--listen` is not, the bind
+  address comes from `raft.listen_address`, else `raft.raft_address`. REST/admin
+  HTTP is `--admin-port` (63002).
 - Setting `snapshot_entries` to `0` uses go-quicraft's default of 100000
   entries; it does not disable snapshots. `18446744073709551615`
   (go-quicraft's `SnapshotsDisabled`) disables automatic snapshots.
@@ -622,6 +626,11 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 | `min_version`    | string   | `"TLS1.3"`| no       | N/A               | Minimum TLS version: `"TLS1.2"` or `"TLS1.3"`       |
 | `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
 
+Client CAs used only to verify client certificates go under the top-level
+`mtls.client_ca_files` key (a list of PEM file paths). They are merged into the
+server listeners' client-CA pool and do not change the trust chain that
+authenticates the server.
+
 TLS material comes from `resolveTLS` (`cmd/qrdbd/bootstrap.go`), an ordered
 fallback driven by what is set:
 
@@ -702,10 +711,10 @@ detail in [clustering](clustering/architecture.md).
 |-----------------------------|--------|--------------|----------------------------|------------------------------------------------------|
 | `method`                    | string | `static`     | `--discovery`              | Discovery mechanism (default: single-node static)    |
 | `multicast_secret`          | string | `""`         | `--multicast-secret`       | Shared PSK for multicast auth; **required** for multicast, no default, minimum 16 bytes |
-| `multicast_group`           | string | `""`         | —                          | Override multicast address (host:port)               |
+| `multicast_group`           | string | `""` (`239.255.77.77:63777`) | `--multicast-group` | Override multicast address (host:port)       |
 | `dns_domain`                | string | `""`         | `--dns-domain`             | DNS domain for DNS SRV peer discovery                |
-| `dns_service`               | string | `_raft`      | —                          | SRV service label                                    |
-| `dns_proto`                 | string | `_udp`       | —                          | SRV protocol label                                   |
+| `dns_service`               | string | `_raft`      | `--dns-service`            | SRV service label                                    |
+| `dns_proto`                 | string | `_udp`       | `--dns-proto`              | SRV protocol label                                   |
 | `token_endpoint`            | string | `""`         | `--discovery-endpoint`     | Token discovery service URL (token method)           |
 | `token`                     | string | `""`         | `--discovery-token`        | Shared bootstrap token (token method)                |
 | `token_cluster_size`        | int    | `0`          | `--discovery-cluster-size` | Expected cluster size for token discovery            |
@@ -1471,6 +1480,120 @@ observability:
 
 ---
 
+### mode
+
+A top-level key, not a section.
+
+| Field | Type | Default | CLI Flag | Description |
+|---|---|---|---|---|
+| `mode` | string | `"raft"` | `--mode` | `"raft"`: single- or multi-node consensus with the full feature set. `"standalone"`: no Raft; the data plane runs on one node, without the cluster, backup, rebalance or etcd families. Empty means `"raft"`; any other value is refused |
+
+A database `backend` of `raft` is refused in standalone mode. An explicit
+`--mode` overrides the file.
+
+---
+
+### mcp
+
+Configures the Model Context Protocol server. The service itself is switched
+on by `protocols.mcp` (`--enable-mcp`).
+
+| Field | Type | Default | CLI Flag | Description |
+|---|---|---|---|---|
+| `port` | int | `63005` | `--mcp-port` | TCP port of the MCP HTTP server; 0 to 65535 |
+| `endpoint` | string | `"/mcp"` | `--mcp-endpoint` | HTTP path of MCP requests; must start with `/` |
+
+---
+
+### mtls
+
+Extra client-certificate trust, kept apart from the node's own CA.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `client_ca_files` | []string | `[]` | CA PEM file paths used only to verify client certificates. They merge into the server's client-CA pool (duplicates by file name are dropped) and do not change the chain that authenticates the server |
+
+---
+
+### backup
+
+Where the node keeps its backup repository. The block is optional.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `destination.provider` | string | none | Required when `destination` is set. Object-storage provider that backup artifacts are written to and restored from: `local` (a directory outside the data directory), `s3` (MinIO is an S3 endpoint), `azure` or `gcs` |
+| `destination.settings` | map[string]string | `{}` | Provider settings passed through as given, such as `bucket`, `region`, `endpoint` or `path`. A credential here is refused |
+| `destination.credentials.key_file` | string | `""` | Path to the access-key identifier (for S3, the access key ID). Requires `secret_file` |
+| `destination.credentials.secret_file` | string | `""` | Path to the secret key, or to the one key a provider uses alone (an Azure storage account key). With no credential files the provider uses its SDK's default credential chain |
+
+Credential files must be regular files, owned by the daemon's user, mode
+`0600` or `0400`.
+
+`backup.destination` and `--backup-dir` (a file-backed repository) are
+mutually exclusive. With neither, the repository is in memory and lost on
+restart. The restore and key-directory options are flags only:
+`--restore-backup-id`, `--restore-decryption-key-file`,
+`--allow-plaintext-restore`, `--backup-key-dir` and `--dek-key-dir`. See the
+CLI table below.
+
+---
+
+### write_mode
+
+Default write durability and the batch aggregator.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `default` | string | `"sync"` | `"sync"`, `"wal_durable"` or `"batched"`. Empty means `"sync"` |
+| `batch.max_size` | int | `1000` | Operations per batch before a flush |
+| `batch.flush_interval_ms` | int | `50` | Longest wait, in milliseconds, before a partly full batch flushes |
+| `batch.queue_size` | int | `10000` | Buffered pending proposals |
+
+The `batch` values apply when the mode is `"batched"`. A negative value is
+refused.
+
+---
+
+### codec
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `storage_codec` | string | `"msgpack"` | Encoding for stored values: `json`, `msgpack`, `yaml` or `protobuf` |
+| `wire_codec` | string | `"json"` | Encoding for API wire responses: `json`, `msgpack`, `yaml` or `protobuf` |
+| `use_optimized` | bool | `true` | Reuse buffers through `sync.Pool` on hot paths |
+
+---
+
+### sql
+
+Settings shared by the MySQL and PostgreSQL servers. It does not enable a
+protocol (see `protocols.mysql`, `protocols.postgresql` and the per-database
+fields).
+
+| Field | Type | Default | CLI Flag | Description |
+|---|---|---|---|---|
+| `default_database` | string | `"qrdb"` | `--sql-database` | Database name reported to SQL clients |
+| `max_connections` | int | `100` | N/A | Concurrent SQL connections across all SQL servers; `0` is unlimited, negative is refused |
+| `query_timeout` | string | `"30s"` | N/A | Longest a single MySQL statement may run before it is cancelled; `"0"` disables |
+| `wait_timeout` | string | `"8h"` | N/A | Idle time before a MySQL connection is closed; `"0"` disables |
+| `write_timeout` | string | `"60s"` | N/A | Longest wait for a write to a stalled MySQL client; `"0"` disables |
+
+The three timeouts are Go duration strings, zero or more.
+
+---
+
+### replica_forwarding
+
+A raft-mode node that holds no replica of a database forwards a request for it
+to a node that does, as the caller.
+
+| Field | Type | Default | CLI Flag | Description |
+|---|---|---|---|---|
+| `enabled` | bool | on in raft mode | `--replica-forwarding` | With it off, the node answers a request for a database it holds no replica of with a typed refusal naming the replica set |
+| `timeout` | string | `"10s"` | `--replica-forwarding-timeout` | Bound on one forward, connection included; a Go duration greater than zero |
+
+---
+
 ## Configuration Loading
 
 ### Load Order
@@ -1562,7 +1685,7 @@ discovery:
 A production cluster with three nodes using PebbleDB storage, manual TLS
 certificates, and static peer discovery.
 
-**Node 1** (`/etc/qrdb/qrdb.yaml` on `10.0.0.1`):
+**Node 1** (`/etc/qrdb/qrdb.yaml` on `192.0.2.1`):
 
 ```yaml
 server:
@@ -1579,9 +1702,9 @@ raft:
   deployment_id: 1
   shard_id: 1
   replica_id: 1
-  raft_address: "10.0.0.1:63001"
+  raft_address: "192.0.2.1:63001"
   listen_address: "0.0.0.0:63001"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Identities of the other replicas: qrdbd node-identity --cert <their cert>
   member_identities: "2=spki:<node-2 identity>,3=spki:<node-3 identity>"
   snapshot_entries: 10000
@@ -1612,7 +1735,7 @@ discovery:
   method: "static"
 ```
 
-**Node 2** (`/etc/qrdb/qrdb.yaml` on `10.0.0.2`):
+**Node 2** (`/etc/qrdb/qrdb.yaml` on `192.0.2.2`):
 
 ```yaml
 server:
@@ -1625,9 +1748,9 @@ raft:
   deployment_id: 1
   shard_id: 1
   replica_id: 2
-  raft_address: "10.0.0.2:63001"
+  raft_address: "192.0.2.2:63001"
   listen_address: "0.0.0.0:63001"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Identities of the other replicas: qrdbd node-identity --cert <their cert>
   member_identities: "1=spki:<node-1 identity>,3=spki:<node-3 identity>"
   snapshot_entries: 10000
@@ -1658,7 +1781,7 @@ discovery:
   method: "static"
 ```
 
-**Node 3** (`/etc/qrdb/qrdb.yaml` on `10.0.0.3`):
+**Node 3** (`/etc/qrdb/qrdb.yaml` on `192.0.2.3`):
 
 ```yaml
 server:
@@ -1671,9 +1794,9 @@ raft:
   deployment_id: 1
   shard_id: 1
   replica_id: 3
-  raft_address: "10.0.0.3:63001"
+  raft_address: "192.0.2.3:63001"
   listen_address: "0.0.0.0:63001"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Identities of the other replicas: qrdbd node-identity --cert <their cert>
   member_identities: "1=spki:<node-1 identity>,2=spki:<node-2 identity>"
   snapshot_entries: 10000
@@ -1724,9 +1847,9 @@ raft:
   deployment_id: 1
   shard_id: 1
   replica_id: 1
-  raft_address: "10.0.0.1:63001"
+  raft_address: "192.0.2.1:63001"
   listen_address: "0.0.0.0:63001"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Identities of the other replicas: qrdbd node-identity --cert <their cert>
   member_identities: "2=spki:<node-2 identity>,3=spki:<node-3 identity>"
   snapshot_entries: 50000
@@ -1805,7 +1928,7 @@ precedence. The following table maps CLI flags to their YAML equivalents.
 | `--shard-id`                    | `raft.shard_id`                    |
 | `--replica-id`                  | `raft.replica_id`                  |
 | `--raft-address`                | `raft.raft_address`                |
-| `--listen`                      | `raft.listen_address`              |
+| `--listen`                      | `raft.listen_address` (Raft bind address, not REST) |
 | `--peers`                       | `raft.peers`                       |
 | `--member-identities`           | `raft.member_identities`           |
 | `--join`                        | `raft.join`                        |
@@ -1828,6 +1951,63 @@ precedence. The following table maps CLI flags to their YAML equivalents.
 | `--dns-domain`                  | `discovery.dns_domain`             |
 | `--debug-raft`                  | N/A (forces `logging.level: debug`)|
 | `--auth-enabled`                | `auth.enabled`                     |
+| `--mode`                        | `mode`                             |
+| `--host`                        | `server.host`                      |
+| `--advertise-host`              | `server.advertise_host`            |
+| `--quic-port`                   | `server.quic_port`                 |
+| `--mysql-port`                  | `server.mysql_port`                |
+| `--pgsql-port`                  | `server.pgsql_port`                |
+| `--secure-memory-budget-mib`    | `server.secure_memory_budget_mib`  |
+| `--enable-quic`                 | `protocols.quic`                   |
+| `--enable-http3`                | `protocols.http3`                  |
+| `--enable-unix`                 | `protocols.unix`                   |
+| `--enable-mcp`                  | `protocols.mcp`                    |
+| `--enable-mysql`                | `protocols.mysql`                  |
+| `--enable-pgsql`                | `protocols.postgresql`             |
+| `--unix-socket-path`            | `unix.socket_path`                 |
+| `--mcp-port`                    | `mcp.port`                         |
+| `--mcp-endpoint`                | `mcp.endpoint`                     |
+| `--sql-database`                | `sql.default_database`             |
+| `--tls-client-auth`             | `tls.client_auth`                  |
+| `--multicast-group`             | `discovery.multicast_group`        |
+| `--dns-service`                 | `discovery.dns_service`            |
+| `--dns-proto`                   | `discovery.dns_proto`              |
+| `--discovery-endpoint`          | `discovery.token_endpoint`         |
+| `--discovery-token`             | `discovery.token`                  |
+| `--discovery-cluster-size`      | `discovery.token_cluster_size`     |
+| `--discovery-insecure-http`     | `discovery.allow_insecure_token_http` |
+| `--cluster-min-peers`           | `discovery.min_peers`              |
+| `--dynamic-membership`          | `discovery.dynamic_membership`     |
+| `--replica-forwarding`          | `replica_forwarding.enabled`       |
+| `--replica-forwarding-timeout`  | `replica_forwarding.timeout`       |
+| `--cluster-trust-domain`        | `auth.cluster_trust_domain`        |
+| `--bootstrap-noise-key`         | `bootstrap.noise_key`              |
+| `--bootstrap-p256-key`          | `bootstrap.p256_key`               |
+| `--bootstrap-noise-addr`        | `bootstrap.noise_addr`             |
+| `--bootstrap-noise-port`        | `bootstrap.noise_port`             |
+| `--bootstrap-noise-host`        | `bootstrap.noise_host`             |
+| `--bootstrap-spki-pin`          | `bootstrap.spki_pin`               |
+| `--bootstrap-dane-dns`          | `bootstrap.dane_dns`               |
+| `--bootstrap-dane-dot`          | `bootstrap.dane_dot`               |
+| `--bootstrap-direct-url`        | `bootstrap.direct_url`             |
+| `--bootstrap-addr`              | `bootstrap.addr`                   |
+| `--bootstrap-join-addr`         | `bootstrap.join_addr`              |
+| `--bootstrap-join-key`          | `bootstrap.join_key`               |
+| `--bootstrap-join-p256-key`     | `bootstrap.join_p256_key`          |
+| `--bootstrap-join-url`          | `bootstrap.join_http_url`          |
+| `--bootstrap-join-token-file`   | `bootstrap.join_token_file`        |
+| `--bootstrap-join-token-env`    | `bootstrap.join_token_env`         |
+| `--bootstrap-join-approval-poll-interval` | `bootstrap.join_approval_poll_interval` |
+| `--cluster-join-enabled`        | `cluster_join.enabled`             |
+| `--cluster-join-listen-host`    | `cluster_join.listen_host`         |
+| `--cluster-join-listen-port`    | `cluster_join.listen_port`         |
+| `--allow-degraded-volume-boot`  | `storage.allow_degraded_volume_boot` |
+| `--backup-dir`                  | N/A (file-backed backup repository; exclusive with `backup.destination`) |
+| `--backup-key-dir`              | N/A (directory of backup key-wrap key files) |
+| `--dek-key-dir`                 | N/A (directory of tenant DEK key-wrap key files) |
+| `--restore-backup-id`           | N/A (one-shot offline restore of this backup ID) |
+| `--restore-decryption-key-file` | N/A (key file name, inside `--backup-key-dir`, for the restore) |
+| `--allow-plaintext-restore`     | N/A (permits restoring a plaintext backup) |
 
 There is no `--audit-enabled` flag or `audit.enabled` key -- audit logging is
 always on; see the [audit](#audit) section above.

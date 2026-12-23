@@ -14,6 +14,19 @@ permissions for the verbs you use. Attaching a key also needs
 
 ## First run
 
+`qrdb` talks to the Unix socket `/var/run/qrdbd/qrdbd.sock` unless told
+otherwise, and `qrdbd start` serves that socket only with `--enable-unix`. To
+reach a running server over gRPC instead, add the root flags to every command
+below, for example:
+
+```bash
+qrdb --transport grpc --server localhost:63003 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+  lease grant --ttl 60
+```
+
+The examples that follow leave those flags out.
+
 ```bash
 # Create a 60-second lease
 qrdb lease grant --ttl 60

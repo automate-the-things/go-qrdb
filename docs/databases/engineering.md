@@ -132,6 +132,7 @@ type Defaults struct {
 	Replicas         int         // zero: one
 	RaftClusterMode  RaftClusterMode
 	RaftStateStorage BackendType // empty: DefaultRaftStateStorage
+	RunMode          RunMode     // the node's run mode; a create whose backend neither the request nor Backend names records the run mode's default (raft in raft mode, pebble standalone); empty records none
 }
 
 type BindingNode struct {
@@ -692,8 +693,7 @@ Invariants:
     credential. A record can be missing because a drop finished, which
     released the namespace itself, and also because the catalog was restored
     to an earlier state; a wrongly deleted database cannot be recovered and
-    an orphan can be cleaned up later, so the release fails closed (owner
-    ruling 1888, QR-9c (a)).
+    an orphan can be cleaned up later, so the release fails closed.
   - **A create on data no database owns is refused.** The open refuses a
     namespace with no owner marker that holds anything besides the format
     marker (`objstore.UnownedNamespaceError`, wrapped in
@@ -1366,7 +1366,7 @@ The per-node reconciler (`TenantShardReconciler`) skips every placement
 watch (`handleEvent`) paths: a local binding has no Raft group for it to
 attach, start or tear down. The owning node opens it from its catalog record.
 
-**The catalog record names the owner (OD-2, shipped).** `Manager.Create`
+**The catalog record names the owner (shipped).** `Manager.Create`
 stamps `DatabaseMeta.OwnerNode` (`owner_node`) with `Manager.LocalNode()`,
 which `lifecycle` sets through `Manager.SetLocalNode` to the node's Raft
 address. `Manager.ownerFor` leaves it empty for a provisioned database, for

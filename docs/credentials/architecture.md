@@ -16,7 +16,7 @@ in config files would put them on disk in plaintext.
 ## Shape chosen
 
 One interface, one service, **two strategies**
-(`pkg/credentials/config.go:11-24`):
+(`pkg/credentials/config.go`):
 
 | Strategy | Description |
 |----------|-------------|
@@ -41,6 +41,7 @@ one per kind of record:
 | metadata | `__sys:credential-meta/<name>` |
 | retained version `<n>` | `__sys:credential-versions/<e>/<n>` |
 | staged rotation value for version `<n>` | `__sys:credential-staged/<e>/<n>` |
+| the store's wrapped data key, its value-format record and, with no key wrapper configured, the key-encryption key | `__sys:credential-keys/` |
 
 `<e>` is the name in unpadded URL-safe base64 and `<n>` the decimal version.
 A name may be any non-empty string, so no record is told apart by a character
@@ -57,10 +58,21 @@ system shard's storage (its Raft log, state machine and KV) is encrypted at
 rest under each node's system barrier ([../barrier-seal/](../barrier-seal/),
 "Transparent at-rest encryption"), and Raft carries it between nodes over the
 mutually authenticated QUIC transport. So every unsealed node reads the same
-records, and no node can read them while it is sealed. No second key is
-layered over the records, and none is carried between nodes. This is the
-protection the system shard's other secret-bearing records already have, such
-as the DEK keyring of a prefix tenant ([../tenant-dek/](../tenant-dek/)).
+records, and no node can read them while it is sealed.
+
+**Values are also sealed under the store's own data key.** Current values,
+retained versions and staged values are written as AES-256-GCM ciphertext,
+each bound to the key it is stored under; metadata records are not sealed this
+way. The data key is stored only wrapped, and replicates with the records. A
+`KeyWrapper` wraps it: an embedder passes one with
+`node.WithCredentialKeyWrapper`, and every node of the store must be given one
+that unwraps the same key. Without one, the software strategy keeps its
+key-encryption key in the same store, so the barrier stays the protection that
+holds the records closed. On a cluster, values are written in plaintext under
+the barrier until every member reads the sealed format
+(`credential-sealed-values` feature gate); a value written before that stays
+plaintext until it is next written. Reads accept both formats.
+
 The data plane holds the records only when its composer names a persistent
 engine (`pebble`, `file` or `raft`) and passes an at-rest Encryptor bound to
 the barrier. A standalone node whose backend is `objstore` (no at-rest
@@ -87,7 +99,7 @@ that is sealed moves nothing: the move stays pending and every credential
 verb returns `seal.ErrSealed` until the source unseals.
 
 **The prefixes are reached only through the credential verbs.** Every record
-under the four prefixes above is a secret or governs one, so the embedded
+under the prefixes above, and every migration and store-move record, is a secret or governs one, so the embedded
 transport's KV, MVCC, batch, transaction and watch services confine each
 prefix whole, the way they confine a CA's private key material: a point read, write,
 compare or watch on any record under it is refused with
@@ -129,8 +141,9 @@ value, its retained versions and its metadata record (rotation policy and
 claim). The key layout under the prefix is unchanged; only the prefix moves.
 The old store accepted any name, so a key ending in `#meta` or `#v<n>` is
 read as a record of the shorter name only when validated metadata accounts
-for it: a `#meta` value must decode as a metadata record, and a `#v<n>` key
-must be a version that record lists. Any other such key is a credential of
+for it: the old store must hold the shorter name's value, a `#meta` value must
+decode as a metadata record, and a `#v<n>` key must be a version that record
+lists. Any other such key is a credential of
 its own and moves under its whole name.
 A `manual`-strategy node keeps no records and has nothing to move.
 
@@ -177,8 +190,9 @@ writes again. Before deleting its old
 records a node writes a settled note under the old prefix and deletes the
 note last, so a rerun interrupted mid-deletion finishes the deletion instead
 of reading the remainder as a different copy. A claim record that does not
-decode is never overwritten: the migration fails with `ErrStoreUnavailable`
-and the node serves no credential verb until the record is repaired.
+decode is never overwritten: a node that still holds an old copy of that name
+fails its migration with `ErrCorruptMigrationClaim`, naming the credential,
+and serves no credential from that store until an operator removes the record.
 
 **A delete leaves a tombstone.** Deleting a credential writes a deletion
 tombstone claim for the name in the same guarded write as the delete (or
@@ -332,12 +346,11 @@ platform's secrets. `pkg/secret` refuses the same tenants for the same reason
 ([secret-resolution.md](secret-resolution.md)). A tenant that needs
 credentials is onboarded with `barrier`, `volume` or `raft` isolation.
 
-**Rotations of one name are not serialized against each other.** Two
-concurrent `Rotate` calls on the same name in the same store each read the
-current version and write the next one, and the later write wins. This is a
-known property of the store, the same in every tenant and in the system store.
-Serializing those writes is the job of the row-lock work at the same point,
-not of this feature.
+**Concurrent writers of one name commit one at a time.** Two concurrent
+`Rotate` calls on the same name in the same store never take the same version:
+the call whose guarded batch is refused reads again and takes the next one. A
+call that loses eight times in a row returns `ErrRotationMetaContended` and
+writes nothing. This holds in every tenant and in the system store.
 
 ## Protected-memory boundary
 
@@ -397,10 +410,8 @@ process boundary.
 
 A named credential under the `barrier` strategy can carry a rotation policy:
 `enabled`, an `interval`, and `retain_versions`, the number of versions kept
-after a rotation, the current one included. An owner ruling replaced the
-earlier "no automatic rotation policy" non-goal: the engine's own secrets
-need scheduled rotation even in a standalone qrdb with no KMS above it. The
-policy is set and read through `CredentialServicer`
+after a rotation, the current one included. The engine's own secrets need
+scheduled rotation even in a standalone qrdb with no KMS above it. The policy is set and read through `CredentialServicer`
 (`CredentialSetRotationPolicy`, `CredentialRotationPolicy`). The `manual` strategy refuses every policy, because its
 values come from an officer, not the engine.
 
