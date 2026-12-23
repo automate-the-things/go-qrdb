@@ -196,12 +196,6 @@ wraps.
 | `ErrKeyDisabled` | `FailedPrecondition` | 409 |
 | `ErrKeyDestroyed` | `FailedPrecondition` | 409 |
 | `ErrUnsupported` | `Unimplemented` | 501 |
-<<<<<<< row
-=======
-
-The last five belong to named keys (see
-[architecture.md](architecture.md#named-keys)).
->>>>>>> lt5
 
 `ErrAuthenticationFailed` deliberately does not say whether the cause was
 tampering, a different AAD or another tenant's ciphertext; saying which would

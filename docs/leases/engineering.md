@@ -195,18 +195,10 @@ are lease-backed.
 - **The sweep holds while the node barrier is sealed.** A revoke is a Raft
   proposal, and a sealed node barrier's log cannot take one. `cmd/qrdbd` and
   `sdk/go/node` pass `lease.WithExpiryHold` the node barrier's sealed state;
-<<<<<<< row
   a held sweep revokes nothing, proposes no checkpoint and answers
   `RequestCheckpoint` with `*lease.NotPrimaryError`. When the hold is released
   every lease gets its full granted TTL from that moment, checkpointed or not,
   before the sweep resumes; a later deadline is kept. Holders could not renew while the
-=======
-  a held sweep revokes nothing, and when the hold is released every lease is
-  given a full TTL from that moment before the sweep resumes. The release
-  extends a deadline and never shortens one, and it ignores checkpoints: it is
-  not `Lessor.Promote`, which floors a deadline at the effective TTL plus the
-  grace. Holders could not renew while the
->>>>>>> lt5
   node was sealed, so they are not revoked for it; a lease still unrenewed a
   full TTL after the unseal is revoked as usual.
 - **Assert the reap by reading the STORE, not `Lessor.Leases()`.** On
