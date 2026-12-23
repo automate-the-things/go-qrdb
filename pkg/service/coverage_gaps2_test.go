@@ -104,7 +104,7 @@ func TestTenantRequiredError_Error(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // vector.go – pure helpers (0%): convertToStringMap, convertFromStringMap,
-//             matchesMetadataFilter, unscopedNamespace, namespaceMetricLabels
+//             matchesMetadataFilter, unscopedNamespace
 // ---------------------------------------------------------------------------
 
 func TestConvertToStringMap_Nil(t *testing.T) {
