@@ -1,20 +1,62 @@
 # Firstboot and System Bootstrap — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Getting a brand-new server from nothing to something you can log into.
 
 ## Prerequisites
 
+- The `qrdbd` daemon and the `qrdb` client binaries.
 - A daemon that has never been initialized. Check without credentials:
 
 ```bash
-curl -k https://db.example.com/v1/config/initialized
+curl -k https://db.example.com:63002/v1/config/initialized
 ```
 
 - The SO and User PINs you intend to set. Both are required.
+- A CSR for the administrator, generated with their own key.
 - For M-of-N: a CSR from each officer, generated with their own key.
+
+## Start the daemon
+
+```bash
+qrdbd start --mode standalone --data-dir ./data
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--mode` | | `standalone` or `raft` |
+| `--data-dir` | `./data` | Where the CA, certificates, storage and Raft WAL live |
+| `--listen` | `0.0.0.0:63001` | Raft bind address (peer traffic) |
+| `--admin-port` | `63002` | Admin and REST HTTP listener |
+| `--grpc-port` | `63003` | gRPC listener |
+| `--enable-quic` | off | Native QUIC transport (port `63004`) |
+| `--enable-mcp` | off | MCP transport (port `63005`) |
+| `--enable-unix` | off | Unix socket transport (`--unix-socket-path`, default `/var/run/qrdbd/qrdbd.sock`) |
+
+While the barrier is uninitialized or sealed, the daemon serves only the
+ceremony and unseal surface on the same host and ports. `qrdb init` runs
+against that surface. The node's full servers take over the same ports once
+the barrier is unsealed.
+
+## Point the client at the node
+
+`qrdb` takes the node address with `--server`. The form of the address picks
+the transport:
+
+| `--server` | Transport |
+|---|---|
+| `db.example.com:63003` | gRPC |
+| `https://db.example.com:63002` | REST |
+| `unix:///var/run/qrdbd/qrdbd.sock` | Unix socket (the daemon needs `--enable-unix`) |
+
+```bash
+qrdb --server db.example.com:63003 ceremony status
+```
+
+The examples below omit `--server`; add it to each command unless you run the
+client on the daemon's host over the Unix socket.
 
 ## First run
 
@@ -49,13 +91,16 @@ node started with `seal.enabled: false` is refused at config validation ---
 so a deployment that wants no encryption runs `--barrier-strategy none`
 above (no `--passphrase`) rather than disabling the seal.
 
-For a production M-of-N setup, name the officers up front:
+For a production M-of-N setup, name the officers and custodians up front. The
+number of named holders (`--officers` plus `--custodians`) must equal
+`--shares`:
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
           --so-pin-file so.pin --user-pin-file user.pin --admin-csr admin.csr \
           --officers alice=alice.csr --officers bob=bob.csr \
-          --officers carol=carol.csr
+          --officers carol=carol.csr \
+          --custodians dave=dave.csr --custodians erin=erin.csr
 ```
 
 The PINs never come from the command line or the environment: `qrdb init`
@@ -63,11 +108,17 @@ prompts for them without echo, or reads them from an owner-only file
 (`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter; on Windows a
 DACL granting only you, SYSTEM and Administrators, set with
 `icacls FILE /inheritance:r /grant:r "%USERNAME%:R"`) or one line on
-stdin (`--so-pin-stdin` or `--user-pin-stdin`, one PIN per command). You can
-supply the strategy, shares and names through the environment instead —
+stdin (`--so-pin-stdin` or `--user-pin-stdin`, one PIN per command). When
+stdin is not a terminal and neither a file nor stdin flag is given, `qrdb`
+refuses with `qrdb: <PIN name> required: stdin is not a terminal; pass
+--<flag>-file PATH or --<flag>-stdin`. You can supply the strategy, shares
+and names through the environment instead —
 `QRDB_BARRIER_STRATEGY`,
 `QRDB_PASSPHRASE`, `QRDB_SHARES`,
-`QRDB_THRESHOLD`, `QRDB_HOSTNAME`, `QRDB_SANS`.
+`QRDB_THRESHOLD`, `QRDB_HOSTNAME`, `QRDB_SANS`, `QRDB_SO_USERNAME`.
+
+`--policy` selects the enrollment policy. Left empty it means `designated`.
+Every flag is listed in [cli.md](cli.md).
 
 ## Check it worked
 
