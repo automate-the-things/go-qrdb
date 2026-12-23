@@ -259,6 +259,108 @@ func TestMCPDEKCreateKeyAndListKeys(t *testing.T) {
 	}
 }
 
+// TestMCPDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
+// keyring tools with key_name set: each acts on that named key and leaves the
+// default keyring alone, the status result names the key, the refusals keep
+// their codes, and each tool declares the optional key_name argument.
+func TestMCPDEK_StatusRotateEncryptDecryptByKeyName(t *testing.T) {
+	svc := newTestDEKService(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	b64 := base64.StdEncoding.EncodeToString
+	if err := dekCall(t, ctx, handleDEKCreateKey(svc), map[string]any{"key_name": "payments"}, &transport.TenantDEKKey{}); err != nil {
+		t.Fatal(err)
+	}
+
+	var st transport.TenantDEKStatusResponse
+	if err := dekCall(t, ctx, handleDEKStatus(svc), map[string]any{"key_name": "payments"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.KeyName != "payments" || st.TenantID != "acme" || st.CurrentVersion != 1 || st.DisabledAt != nil || st.DestroyedAt != nil {
+		t.Fatalf("qrdb_dek_status(payments) = %+v, want acme/payments at version 1", st)
+	}
+	if err := dekCall(t, ctx, handleDEKRotate(svc), map[string]any{"key_name": "payments"}, &st); err != nil || st.KeyName != "payments" || st.CurrentVersion != 2 {
+		t.Fatalf("qrdb_dek_rotate(payments) = %+v, %v; want payments at version 2", st, err)
+	}
+	var def transport.TenantDEKStatusResponse
+	if err := dekCall(t, ctx, handleDEKStatus(svc), map[string]any{}, &def); err != nil || def.KeyName != "" || def.CurrentVersion != 0 {
+		t.Fatalf("default qrdb_dek_status after a named rotate = %+v, %v; want the unmade default keyring", def, err)
+	}
+
+	var enc transport.TenantDEKEncryptResponse
+	if err := dekCall(t, ctx, handleDEKEncrypt(svc), map[string]any{"key_name": "payments", "plaintext": b64([]byte("card")), "aad": b64([]byte("a"))}, &enc); err != nil || enc.Version != 2 {
+		t.Fatalf("named qrdb_dek_encrypt = %+v, %v; want version 2", enc, err)
+	}
+	var dec transport.TenantDEKDecryptResponse
+	if err := dekCall(t, ctx, handleDEKDecrypt(svc), map[string]any{"key_name": "payments", "ciphertext": b64(enc.Ciphertext), "aad": b64([]byte("a"))}, &dec); err != nil ||
+		string(dec.Plaintext) != "card" || dec.Version != 2 {
+		t.Fatalf("named qrdb_dek_decrypt = %+v, %v; want card at version 2", dec, err)
+	}
+
+	for name, c := range map[string]struct {
+		h    func(service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
+		args map[string]any
+		want wire.Code
+	}{
+		"default decrypt of a named ciphertext": {dekDecryptHandler, map[string]any{"ciphertext": b64(enc.Ciphertext), "aad": b64([]byte("a"))}, wire.CodeInvalidArgument},
+		"unknown status":                        {dekStatusHandler, map[string]any{"key_name": "nope"}, wire.CodeNotFound},
+		"unknown rotate":                        {dekRotateHandler, map[string]any{"key_name": "nope"}, wire.CodeNotFound},
+		"unknown encrypt":                       {dekEncryptHandler, map[string]any{"key_name": "nope", "plaintext": b64([]byte("x"))}, wire.CodeNotFound},
+		"unknown decrypt":                       {dekDecryptHandler, map[string]any{"key_name": "nope", "ciphertext": b64(enc.Ciphertext)}, wire.CodeNotFound},
+		"invalid name":                          {dekStatusHandler, map[string]any{"key_name": "a/b"}, wire.CodeInvalidArgument},
+		"cross tenant status":                   {dekStatusHandler, map[string]any{"tenant_id": "globex", "key_name": "payments"}, wire.CodePermissionDenied},
+		"cross tenant encrypt":                  {dekEncryptHandler, map[string]any{"tenant_id": "globex", "key_name": "payments", "plaintext": b64([]byte("x"))}, wire.CodePermissionDenied},
+	} {
+		err := dekCall(t, ctx, c.h(svc), c.args, &transport.TenantDEKStatusResponse{})
+		if code := ServiceErrorCode(err); code != c.want {
+			t.Errorf("%s: code %v (err %v), want %v", name, code, err, c.want)
+		}
+	}
+
+	// Each tool takes the optional key_name and keeps its permission.
+	tools := map[string]bool{"qrdb_dek_status": true, "qrdb_dek_rotate": true, "qrdb_dek_encrypt": true, "qrdb_dek_decrypt": true}
+	want := map[string]permission.Permission{
+		"qrdb_dek_status": permission.DEKStatus, "qrdb_dek_rotate": permission.DEKRotate,
+		"qrdb_dek_encrypt": permission.DEKEncrypt, "qrdb_dek_decrypt": permission.DEKDecrypt,
+	}
+	seen := 0
+	for _, st := range dekTools(svc) {
+		if !tools[st.Tool.Name] {
+			continue
+		}
+		seen++
+		if _, ok := st.Tool.InputSchema.Properties["key_name"]; !ok {
+			t.Errorf("%s does not declare key_name", st.Tool.Name)
+		}
+		for _, r := range st.Tool.InputSchema.Required {
+			if r == "key_name" {
+				t.Errorf("%s requires key_name; it must stay optional", st.Tool.Name)
+			}
+		}
+		if st.Perm != want[st.Tool.Name] {
+			t.Errorf("%s permission = %q, want %q", st.Tool.Name, st.Perm, want[st.Tool.Name])
+		}
+	}
+	if seen != len(tools) {
+		t.Errorf("found %d of the %d keyring tools", seen, len(tools))
+	}
+}
+
+func dekStatusHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return handleDEKStatus(svc)
+}
+
+func dekRotateHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return handleDEKRotate(svc)
+}
+
+func dekEncryptHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return handleDEKEncrypt(svc)
+}
+
+func dekDecryptHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return handleDEKDecrypt(svc)
+}
+
 func dekCreateKeyHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return handleDEKCreateKey(svc)
 }

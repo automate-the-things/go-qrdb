@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 
@@ -331,4 +332,127 @@ func TestHandleDEKCreateKey_ErrorClasses(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("malformed body: status %d, want 400", rec.Code)
 	}
+}
+
+// TestHandleDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
+// keyring routes with key_name set -- the status route as a query parameter,
+// the others in the body -- and checks each acts on that named key only, and
+// that the refusals keep their statuses.
+func TestHandleDEK_StatusRotateEncryptDecryptByKeyName(t *testing.T) {
+	s := newDEKServer(t)
+	var key transport.TenantDEKKey
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"}), &key)
+
+	var st transport.TenantDEKStatusResponse
+	dekDecode(t, dekDo(t, s, http.MethodGet, "/v1/dek/status?key_name=payments", nil), &st)
+	if st.KeyName != "payments" || st.TenantID != "acme" || st.CurrentVersion != 1 || len(st.Versions) != 1 ||
+		st.DisabledAt != nil || st.DestroyedAt != nil {
+		t.Fatalf("status(payments) = %+v, want acme/payments at version 1", st)
+	}
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/rotate", transport.TenantDEKRequest{KeyName: "payments"}), &st)
+	if st.KeyName != "payments" || st.CurrentVersion != 2 {
+		t.Fatalf("rotate(payments) = %+v, want payments at version 2", st)
+	}
+	dekDecode(t, dekDo(t, s, http.MethodGet, "/v1/dek/status?tenant_id=acme&key_name=payments", nil), &st)
+	if st.KeyName != "payments" || st.CurrentVersion != 2 {
+		t.Fatalf("status(acme, payments) = %+v, want payments at version 2", st)
+	}
+	var def transport.TenantDEKStatusResponse
+	dekDecode(t, dekDo(t, s, http.MethodGet, "/v1/dek/status", nil), &def)
+	if def.KeyName != "" || def.CurrentVersion != 0 {
+		t.Fatalf("default status after a named rotate = %+v, want the unmade default keyring", def)
+	}
+
+	var enc transport.TenantDEKEncryptResponse
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/encrypt", transport.TenantDEKEncryptRequest{KeyName: "payments", Plaintext: []byte("card"), AAD: []byte("a")}), &enc)
+	if enc.Version != 2 {
+		t.Fatalf("named encrypt version = %d, want 2", enc.Version)
+	}
+	var dec transport.TenantDEKDecryptResponse
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/decrypt", transport.TenantDEKDecryptRequest{KeyName: "payments", Ciphertext: enc.Ciphertext, AAD: []byte("a")}), &dec)
+	if !bytes.Equal(dec.Plaintext, []byte("card")) || dec.Version != 2 {
+		t.Fatalf("named decrypt = %+v, want card at version 2", dec)
+	}
+
+	cases := []struct {
+		name, method, path string
+		body               any
+		want               int
+	}{
+		{"default decrypt of a named ciphertext", http.MethodPost, "/v1/dek/decrypt", transport.TenantDEKDecryptRequest{Ciphertext: enc.Ciphertext, AAD: []byte("a")}, http.StatusBadRequest},
+		{"unknown status", http.MethodGet, "/v1/dek/status?key_name=nope", nil, http.StatusNotFound},
+		{"unknown rotate", http.MethodPost, "/v1/dek/rotate", transport.TenantDEKRequest{KeyName: "nope"}, http.StatusNotFound},
+		{"unknown encrypt", http.MethodPost, "/v1/dek/encrypt", transport.TenantDEKEncryptRequest{KeyName: "nope", Plaintext: []byte("x")}, http.StatusNotFound},
+		{"unknown decrypt", http.MethodPost, "/v1/dek/decrypt", transport.TenantDEKDecryptRequest{KeyName: "nope", Ciphertext: enc.Ciphertext}, http.StatusNotFound},
+		{"invalid name", http.MethodGet, "/v1/dek/status?key_name=a%2Fb", nil, http.StatusBadRequest},
+		{"cross tenant status", http.MethodGet, "/v1/dek/status?tenant_id=globex&key_name=payments", nil, http.StatusForbidden},
+		{"cross tenant encrypt", http.MethodPost, "/v1/dek/encrypt", transport.TenantDEKEncryptRequest{TenantID: "globex", KeyName: "payments", Plaintext: []byte("x")}, http.StatusForbidden},
+	}
+	for _, c := range cases {
+		if rec := dekDo(t, s, c.method, c.path, c.body); rec.Code != c.want {
+			t.Errorf("%s: status %d (%s), want %d", c.name, rec.Code, rec.Body.String(), c.want)
+		}
+	}
+
+	// Another tenant's name is not the caller's: globex holds no payments.
+	req := httptest.NewRequest(http.MethodGet, "/v1/dek/status?key_name=payments", nil)
+	req = req.WithContext(tenant.WithTenantID(req.Context(), "globex"))
+	rec := httptest.NewRecorder()
+	s.dispatch(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("globex status(payments) = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+
+	// A key name does not change which permission a route needs.
+	for _, c := range []struct {
+		method, path string
+		want         permission.Permission
+	}{
+		{http.MethodGet, "/v1/dek/status", permission.DEKStatus},
+		{http.MethodPost, "/v1/dek/rotate", permission.DEKRotate},
+		{http.MethodPost, "/v1/dek/encrypt", permission.DEKEncrypt},
+		{http.MethodPost, "/v1/dek/decrypt", permission.DEKDecrypt},
+	} {
+		if got, _, ok := s.routePerms.Lookup(c.method, c.path); !ok || got != c.want {
+			t.Errorf("%s %s permission = %q (found %v), want %q", c.method, c.path, got, ok, c.want)
+		}
+	}
+}
+
+// TestHandleDEKStatus_DefaultKeyringResponseIsUnchanged pins the JSON the
+// status and rotate routes return for the default keyring, the shape the
+// qrdb-console Tenant keys page (#1899) reads: exactly tenant_id, algorithm,
+// current_version and versions, with no key_name, disabled_at or
+// destroyed_at, before the keyring exists and after, and while named keys
+// exist beside it. A named key's status carries key_name.
+func TestHandleDEKStatus_DefaultKeyringResponseIsUnchanged(t *testing.T) {
+	s := newDEKServer(t)
+	want := []string{"algorithm", "current_version", "tenant_id", "versions"}
+	assertFields := func(label string, rec *httptest.ResponseRecorder, want []string) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d (%s)", label, rec.Code, rec.Body.String())
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, 0, len(fields))
+		for f := range fields {
+			got = append(got, f)
+		}
+		sort.Strings(got)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("%s JSON fields = %v, want %v (%s)", label, got, want, rec.Body.String())
+		}
+	}
+
+	assertFields("status before the keyring exists", dekDo(t, s, http.MethodGet, "/v1/dek/status", nil), want)
+	assertFields("rotate", dekDo(t, s, http.MethodPost, "/v1/dek/rotate", transport.TenantDEKRequest{}), want)
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"}), &transport.TenantDEKKey{})
+	assertFields("status with a named key beside it", dekDo(t, s, http.MethodGet, "/v1/dek/status", nil), want)
+	assertFields("status naming the tenant", dekDo(t, s, http.MethodGet, "/v1/dek/status?tenant_id=acme", nil), want)
+
+	assertFields("named status", dekDo(t, s, http.MethodGet, "/v1/dek/status?key_name=payments", nil),
+		[]string{"algorithm", "current_version", "key_name", "tenant_id", "versions"})
 }
