@@ -469,6 +469,14 @@ func bootUserCell(t *testing.T, tk transportKind) userClients {
 // identity, for suites that exercise a surface beyond identity.
 func bootCell(t *testing.T, tk transportKind, extraPerms ...permission.Permission) userClients {
 	t.Helper()
+	return bootSeededCell(t, tk, func(*node.Node) {}, extraPerms...)
+}
+
+// bootSeededCell is bootCell with seed run on the node before the client
+// enrols and connects: the place to replace a service, since every request
+// the server handles reads the enrolment written after it.
+func bootSeededCell(t *testing.T, tk transportKind, seed func(*node.Node), extraPerms ...permission.Permission) userClients {
+	t.Helper()
 	var (
 		roleID     string
 		realUserID uint64
@@ -476,6 +484,7 @@ func bootCell(t *testing.T, tk transportKind, extraPerms ...permission.Permissio
 	)
 	c := bootAuthorizedCell(t, tk, func(n *node.Node) {
 		booted = n
+		seed(n)
 		roleID, realUserID = seedIdentityFixtures(t, n, extraPerms...)
 	})
 	return userClients{
