@@ -1,11 +1,7 @@
 # Databases — User Guide
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
 > Conflicts with this document are defects. Fix them here first.
->
-> "Coming change" sections describe the multi-model database design in
-> [architecture.md](architecture.md). It is approved and not yet implemented.
 
 Test reference: `make integration-test-databases`; coverage row: `test/integration/COVERAGE.md` `[databases](../../docs/databases/)`.
 
@@ -47,10 +43,11 @@ You pick the backend at creation and cannot change it afterwards.
 
 | Backend | What you get | Pick it when |
 |---|---|---|
-| `pebble` (default) | local durable store | single-node workloads, development |
+| `pebble` (default on a standalone node) | local durable store | single-node workloads, development |
 | `memory` | nothing survives a restart | tests, caches |
 | `file` | filesystem-mapped store | small metadata sets |
-| `raft` | its own Raft group, replicated | you need replication or etcd |
+| `raft` (default in a cluster) | its own Raft group, replicated | you need replication or etcd |
+| `objstore` | its own store in object storage | large, cold data |
 
 **In a cluster, a non-raft database lives on the node that created it.** You
 can still reach it through any node. That node sends the request to the owner
@@ -59,10 +56,13 @@ node, with status `remote` on the nodes that do not hold it. While the owner
 is down, the database is unavailable. This holds for `pebble`, `memory`,
 `file` and `objstore` databases.
 
-**Know what the backend does today.** For most databases the backend you choose
-is recorded but is not where the data goes: the tenant's isolation mode and the
-server's own settings decide that. Vector data from every database on a node
-goes to one node-local store. The design below fixes both. An `objstore`
+**Know what the backend decides.** A `raft` database has its own Raft group and
+an `objstore` database its own object store. A `pebble`, `memory` or `file`
+database's data goes to the node's shared store, and the backend is only
+recorded, unless the database has its own encryption key over its own
+`--data-dir`. A volume- or raft-isolated tenant's databases are served from the
+tenant's own store. Vector data of databases without a store of their own goes
+to one node-local store. An `objstore`
 database keeps its store in the node's object-storage bucket
 ([../storage-engines/user.md](../storage-engines/user.md)), the node's one
 object-storage provider, unless its node-config entry carries an `objstore`
@@ -71,23 +71,9 @@ block naming a provider of its own
 the system tenant included, may create one, except a volume- or raft-isolated
 tenant, whose databases are all served from the tenant's own store.
 
-### Coming change: every database is multi-model
-
-- **The backend you choose is where all of it lives** — vectors and time series
-  included, and on every tenant isolation level.
-
-| Backend | What you get | Pick it when |
-|---|---|---|
-| `raft` | its own Raft group, replicated across the cluster | anything you cannot afford to lose to one node |
-| `pebble` | a durable store on one node | single-node deployments, or data you can rebuild |
-| `file` | a store of plain files on one node | small data sets you want to inspect with ordinary tools |
-| `objstore` | an object store (local directory, S3, GCS, Azure…) | large, cold data where object-store durability is what you want |
-| `memory` | nothing survives a restart | tests and caches |
-
 If you leave `--backend` out, the server's default is used: replicated `raft`
 on a cluster and `pebble` on a standalone node, unless your operator sets a
-different one. `qrdb database info <name>` shows where a
-database actually lives.
+different one. `qrdb database info <name>` shows the backend recorded.
 
 ## Common tasks
 
@@ -150,8 +136,8 @@ qrdb database unseal secure --secret "$SECRET"
 qrdb database update-protocol app --postgresql
 ```
 
-**Make a database look like etcd.** The node must run in raft mode; a
-standalone node refuses the etcd protocol.
+**Make a database look like etcd.** The database must use `--backend raft`, so
+the node must run in raft mode; a standalone node refuses it.
 
 ```bash
 qrdb database create k8s --backend raft --etcd --etcd-listen-addr :2379
@@ -446,16 +432,6 @@ with `501 Not Implemented` (`UNIMPLEMENTED`).
 **You want to change backend.** Not possible in place. Create a new
 database with the shape you want and migrate the data — backup and restore
 ([../backup-restore/user.md](../backup-restore/user.md)) is the usual route.
-
-**Coming change: `--backend raft` is refused.** You are on a standalone node,
-which has no Raft groups. Use `pebble`, or run a cluster.
-
-**Coming change: `--replicas` or `--cluster-mode` is refused.** Those apply to
-`--backend raft` only, and any other backend refuses them rather than ignoring
-them.
-
-**Coming change: a barrier on a `memory` database is refused.** Nothing is
-stored at rest, so there is nothing for it to protect.
 
 **Everything in one database returns "unavailable" while others work.** That
 database is sealed; every engine on every transport refuses it until it is
