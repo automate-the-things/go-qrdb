@@ -365,6 +365,13 @@ func (s *RebalanceService) CreateRebalancePlan(ctx context.Context, opts *Rebala
 	// Generate moves by shifting load from overloaded to underloaded nodes.
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 
+	// A tenant group is proposed only for a node its tenant's placement
+	// policy admits, and not at all when the placements cannot be read.
+	placementIndex, err := s.buildShardPlacementIndex(ctx)
+	if err != nil {
+		return nil, &RebalancePlanError{Err: err}
+	}
+
 	moves := make([]RebalanceMovePlan, 0)
 	moveCount := 0
 
@@ -390,9 +397,14 @@ func (s *RebalanceService) CreateRebalancePlan(ctx context.Context, opts *Rebala
 				continue
 			}
 
-			// Find the most underloaded node (last in sorted order).
+			// Find the most underloaded node (last in sorted order) that may
+			// hold the shard.
 			for j := len(balances) - 1; j > i; j-- {
 				if balances[j].delta >= 0 {
+					continue
+				}
+				if p, ok := placementIndex[si.ShardID]; ok &&
+					s.placementStore.AdmitReplica(ctx, p.TenantID, balances[j].node.Address) != nil {
 					continue
 				}
 
@@ -602,6 +614,18 @@ func (s *RebalanceService) moveGenericShard(ctx context.Context, info *quicraft.
 	}
 	newReplicaID := maxID + 1
 
+	// A shard placed for a tenant since the plan's index was read is still
+	// its tenant's group: the tenant's placement policy decides it too.
+	placements, err := s.buildShardPlacementIndex(ctx)
+	if err != nil {
+		return &RebalancePlacementReadError{Err: err}
+	}
+	if p, ok := placements[move.ShardID]; ok {
+		if err := s.placementStore.AdmitReplica(ctx, p.TenantID, move.ToNode); err != nil {
+			return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "add-node", Err: err}
+		}
+	}
+
 	// With a join-attestation gate set, the destination joins as a voter
 	// only with an attestation, and a MOVE carries none: refuse before the
 	// proposal, as a tenant-group MOVE's destination is refused.
@@ -715,8 +739,12 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 	// refused (addObserverReplica's refusal), so refuse before Step 0 can
 	// transfer leadership away from a local source for a MOVE that would
 	// never run.
-	if s.joinAttestation != nil {
-		err := s.joinAttestation.Admit(ctx, p.ShardID, placementMaxReplicaID(p)+1, move.ToNode, "", nil)
+	if gate := tenantJoinGate(s.placementStore, s.joinAttestation); gate != nil {
+		err := gate.Admit(ctx, p.ShardID, placementMaxReplicaID(p)+1, move.ToNode, "", nil)
+		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "add-observer", Err: err}
+	}
+	// So is a destination the tenant's placement policy refuses.
+	if err := s.placementStore.AdmitReplica(ctx, p.TenantID, move.ToNode); err != nil {
 		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "add-observer", Err: err}
 	}
 

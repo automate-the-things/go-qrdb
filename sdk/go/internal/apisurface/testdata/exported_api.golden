@@ -7124,6 +7124,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Logger	field *log/slo
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.MTLSBindingPolicy	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.NoClusterCAKey	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.NoRevisionHistory	field bool
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.NodeAdmission	field github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.NodeAdmission
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.NodeAttributeSource	field github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.NodeAttributeSource
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.PINBackend	field github.com/jeremyhahn/go-qrdb/pkg/pin.PINBackend
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Profile	field *github.com/jeremyhahn/go-qrdb/pkg/capabilities.Capabilities
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RAGConfig	field github.com/jeremyhahn/go-qrdb/pkg/config.RAGConfig
