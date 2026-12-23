@@ -1,6 +1,6 @@
 # Identity and RBAC — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -47,11 +47,13 @@ validation error, `CertBindingExpiredError` and store errors.
 | Redeem an invitation | `POST /invitations/redeem` (public) | `RedeemInvitation` (public method) | `invitation.Redeem` (public frame) | `qrdb_invitation_redeem` on the separate, public `/mcp/enroll` server | `RedeemInvitation` | none — unauthenticated |
 
 Invite is `ScopeSelfStrict`: it acts on the caller's own tenant, same as
-every certificate-enrolment verb. Redeem is the one capability in this
-document reachable with no credential at all; see
-[../identity-rbac/architecture.md#invitation-self-enrolment](architecture.md#invitation-self-enrolment)
-for why, and for the per-source/per-tenant throttling and optional key
-pinning that compensate for having no identity to rate-limit by.
+every certificate-enrolment verb. Three verbs in the product need no
+credential: Health, `RedeemInvitation` and `Register`. See
+[architecture.md](architecture.md#invitation-self-enrolment) for why
+redemption is one of them, and for the per-source and per-tenant throttling
+and optional key pinning that compensate for having no identity to rate-limit
+by. `Register` and the tenant's registration mode are in
+[registration.md](registration.md#register).
 
 Both requests take the same fields regardless of transport: `username`,
 optional `email`, `name`, `roleIDs` (or `role_ids`) and
@@ -154,10 +156,6 @@ and `LookupScope` returns an error, never `self`, when an entry has an empty
 scope. `Client.RBAC()` still returns **nil** on a transport that does not
 implement `RBACProvider`; nil-check it.
 
-`CustodianGroups()` and `Shares()` are not part of this capability set: they
-were removed when share holders were unified (b53a019c15) and the
-ShareService was deleted (f704da972e).
-
 **Own permissions and Authorize are identity-gated.** Any authenticated
 caller may list its own effective permissions and ask whether it may perform
 an action: neither needs a grant of its own, because the answer is about the
@@ -194,7 +192,7 @@ IDs. `sdk.SystemRoleID(tenantID, name)` returns one role's ID, and
 `sdk.SystemRoleIDs(tenantID)` returns the name-to-ID map of every system role
 (the built-in roles and the owner role), each value equal to
 `sdk.SystemRoleID(tenantID, name)`. Each role has exactly one canonical
-(UUIDv8) ID; there is no legacy UUIDv5 alias. An empty tenant ID means the
+(UUIDv8) ID. An empty tenant ID means the
 system tenant, and each call returns a fresh map the caller may change.
 Every tenant other than `system` has the built-in `tenant-agent` role
 (`sdk.RoleNameTenantAgent`); the `system` tenant has none, and assigning
@@ -251,8 +249,8 @@ The JSON body of a group on REST, QUIC and MCP is
 `{"id", "tenantID", "name", "description", "roleIDs", "createdAt",
 "updatedAt"}`; a member is `{"userID", "username", "tenantID"}`; a membership
 write is `{"userID", "groupID"}`. `userID` is the uint64 user ID as a decimal
-JSON string (`"userID":"18446744073709551557"`) on REST, QUIC, MCP and the
-desktop bindings, so a JavaScript client never rounds an ID above 2^53-1; a
+JSON string (`"userID":"18446744073709551557"`) on REST, QUIC and
+MCP, so a JavaScript client never rounds an ID above 2^53-1; a
 JSON number is refused as a malformed request (REST 400). gRPC `user_id` is
 a uint64 field, which protojson also renders as a string. An update sets only the fields it carries:
 REST and QUIC `roleIDs` replaces the role set when present (`[]` clears it),
@@ -290,8 +288,8 @@ the policy service whenever it has a tenant store resolver; without one, REST,
 QUIC and MCP do not register these routes and tools, and the gRPC and Unix
 RPCs answer `UNIMPLEMENTED` (the policy service is not configured).
 
-**Stored policies do not feed the evaluator yet.** The ABAC evaluator still
-reads only the `policy_dir` files and the SDK's `ABACPolicySpec`; storing,
+**Stored policies do not feed the evaluator.** The ABAC evaluator reads
+only the `policy_dir` files and the SDK's `ABACPolicySpec`; storing,
 updating or deleting a policy here does not change an authorization
 decision.
 
@@ -915,11 +913,13 @@ any other state. A suspended account is refused on every request, including
 one carrying a credential issued before the suspension.
 
 The `User` schema and its create and update requests carry no group
-membership: access resolves user → role bindings → roles → permissions, and a
-layer that needs groups stores them itself. gRPC reserves `group_ids` and
+membership. Membership is managed by the group verbs
+([IAM groups](#capability-matrix--iam-groups)), and a member's effective roles
+include its groups' roles. gRPC reserves `group_ids` and
 `has_group_ids` (`CreateUserRequest` 7; `UpdateUserProtoRequest` 6 and 7;
 `UserResponse` 12). On REST and QUIC an unknown key in a request body is
-ignored, so a body carrying `group_ids` is not refused and nothing is stored.
+ignored, so a body carrying `group_ids` is not refused and changes no
+membership.
 
 `authMethods` is a **policy** statement of what the account may present
 (`webauthn`, `piv`, …), distinct from `factors`, which records what it has
@@ -985,8 +985,9 @@ settable on `CreateUser`, matching the domain request shape:
 `roleBindings` are **additive** to `roleIDs`; effective permissions are the
 union. A binding's `tenantID` must be the user's own tenant — for a
 system-tenant user too — and a binding naming any other tenant is refused.
-A tenant's own administrators act only in their tenant; a system-tenant
-`admin` can also administer a tenant's users and roles (see
+Every administrator, the system tenant's included, creates, updates and
+deletes users and roles only in its own tenant; the one exception is the
+cross-tenant read and list (see
 [architecture.md](architecture.md#three-authorization-inputs-on-one-user)). `attributes` are ABAC inputs in their own
 namespace — `subject.user_attrs.<key>` in a policy condition, `user_attrs.<key>`
 as a match key — so an attribute can never satisfy a policy written against a
@@ -1039,9 +1040,8 @@ resolution itself is `sdk.ResolveStrictSeparation(configured bool) bool`:
 FIPS 140-3 mode answers `true`, and otherwise `configured` decides. The
 setting `auth.separation_of_duties` is system-wide (every tenant shares the
 node's posture), read at first boot and at every start, and defaults to off
-(the standard posture) unless FIPS 140-3 mode forces it on. go-quicbaas is
-the embedder this seam serves: it reads the posture through
-`node.Node.StrictSeparation()` and matches the refusals as
+(the standard posture) unless FIPS 140-3 mode forces it on. An embedder
+reads the posture through `node.Node.StrictSeparation()` and matches the refusals as
 `sdk.SORoleRequiredError` and `sdk.SORoleConflictError`. The
 posture last recorded is the cluster record `__sys:cluster/separation_of_duties`
 (`strict` or `standard`). When a start or first boot resolves a posture that
@@ -1124,7 +1124,8 @@ of its own, and the listing never contains one.
 | The user's auth factors could not be listed while building the response | 503 | `UNAVAILABLE` |
 | A user/role request whose body (REST) or payload (QUIC) does not decode | 400 | `INVALID_ARGUMENT` |
 | A REST user or role administration body larger than 1 MiB | 413 | — |
-| A create, list or name lookup by a caller outside the system tenant naming a tenant other than its own (`tenant.CrossTenantDeniedError`) | 403 | `PERMISSION_DENIED` |
+| A create, list or name lookup by any caller, the system tenant's included, naming a tenant other than its own, except a granted cross-tenant read (`tenant.CrossTenantDeniedError`) | 403 | `PERMISSION_DENIED` |
+| A cross-tenant user or role read of a tenant whose isolation policy is not `operator-access`, or whose policy cannot be resolved (`middleware.CrossTenantIsolationError`) | 403 | `PERMISSION_DENIED` |
 | An invitation token cannot be redeemed — unknown, wrong tenant, expired, already used, superseded by a later re-invite, or for an account no longer pending — whatever the specific cause | 401 | `UNAUTHENTICATED` |
 | Invite or redeem request missing a required field | 400 | `INVALID_ARGUMENT` |
 | Redeemed key already bound to an account of the tenant | 409 | `ALREADY_EXISTS` |
