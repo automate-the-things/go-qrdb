@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -649,22 +650,23 @@ func TestShardPauser_WriteInFlightAtTheSealCommitsOrIsRefused(t *testing.T) {
 	}
 }
 
-// heldProposer is the raft host behind an adapter whose SyncPropose parks
-// each proposal, once armed, until released: a write submitted to Raft whose
+// heldProposer is the raft host behind an adapter whose SyncPropose parks the
+// first proposal until released, closing held as it parks, and passes every
+// later one on. It parks whether or not the test is waiting on held yet: a write submitted to Raft whose
 // result is still outstanding when the seal starts (CI run 46040678597: the
 // state machine's storage sync took 1.16 s, and the seal paused the shard
 // 1 ms after it returned, with writes still submitted behind it).
 type heldProposer struct {
 	*quicraft.Host
+	parked  atomic.Bool
 	held    chan struct{}
 	release chan struct{}
 }
 
 func (h *heldProposer) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
-	select {
-	case h.held <- struct{}{}:
+	if h.parked.CompareAndSwap(false, true) {
+		close(h.held)
 		<-h.release
-	default:
 	}
 	return h.Host.SyncPropose(ctx, shardID, cmd)
 }
