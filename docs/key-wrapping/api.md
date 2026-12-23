@@ -1,98 +1,84 @@
 # Key Wrapping — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Key wrapping adds no new RPC surface of its own. It changes the request and
-response shapes of `POST /v1/backups` and `POST /v1/backups/restore`
-(and their gRPC/QUIC/MCP/embedded equivalents), documented in full in
-[backup-restore/api.md](../backup-restore/api.md). This document covers only
-the fields this feature adds or changes to that existing schema.
+Key wrapping has no endpoint of its own. It is a few fields on the backup
+create and restore calls. The full messages are in
+[backup-restore/api.md](../backup-restore/api.md).
 
-## `POST /v1/backups` — `BackupRequest`, new fields
+No message carries key bytes. A caller names a key, and the server resolves the
+name on its own node.
+
+## Create
 
 ```json
-{ "destination": "s3://acme-backups/qrdb",
-  "compression": "zstd",
+{ "destination": "/backups/daily",
   "encryption": "aes256",
   "key_provider_id": "software",
-  "key_ref": "backup.key",
-  "metadata": { "schedule": "nightly" },
-  "shard_ids": [1, 2, 3] }
+  "key_ref": "backup.key" }
 ```
 
-| Field | Type | Meaning |
-|---|---|---|
-| `key_provider_id` | string | the registered `keywrap.Provider` ID to wrap this backup's DEK with. Empty defaults to `"software"` when `key_ref` is set. |
-| `key_ref` | string | the key reference the named provider resolves — for `"software"`, the bare NAME of a key file inside the server's configured key directory (`--backup-key-dir`), never a path. |
+| Field | Meaning |
+|---|---|
+| `key_provider_id` | ID of the registered provider that wraps the backup's key. Empty means `software`. |
+| `key_ref` | The provider's key reference. For `software`, the bare name of a file in the server's `--backup-key-dir`. Required unless `encryption` is `none`. |
 
-**There is no inline key field** (see
-[architecture.md](architecture.md#no-inline-key)): raw key bytes never
-cross the wire on this message. `key_ref` is required when `encryption` is `"aes256"` (or
-defaulted to it); `key_ref` naming an unregistered `key_provider_id` is
-refused before any shard is captured.
+A provider or reference that does not work is refused before any shard is read.
 
-## Response — `BackupInfo`, new field
+## Restore
 
 ```json
-{ "id": "bkp-20261004-0300", "timestamp": "2026-10-04T03:00:00Z",
-  "size": 4823945216, "shard_count": 3, "status": "complete",
-  "checksum": "sha256:…", "destination": "s3://acme-backups/qrdb",
-  "compression": "zstd", "encryption": "aes256",
-  "key_provider_id": "software",
-  "metadata": { "schedule": "nightly" },
-  "duration_ms": 184000 }
+{ "backup_id": "3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43",
+  "decryption_key_ref": "backup-copy.key" }
 ```
 
-`key_provider_id` is empty for a `"none"` backup. Nothing about the wrapped
-DEK, the envelope's nonce, or the format version is surfaced here — see
-[architecture.md](architecture.md#backup-integration) for why.
+| Field | Meaning |
+|---|---|
+| `decryption_key_ref` | Used instead of the key reference stored in the backup. Leave it empty to use the stored one. |
+| `allow_plaintext` | Must be `true` to restore a plaintext backup. Default `false`. |
 
-## `POST /v1/backups/restore` — `RestoreRequest`, new field
+A request cannot choose the provider. Restore uses the one that made the
+backup.
 
-```json
-{ "backup_id": "bkp-20261004-0300",
-  "target_shards": [1, 2],
-  "validate_first": true,
-  "decryption_key_ref": "backup.key" }
-```
+## Backup information
 
-| Field | Type | Meaning |
-|---|---|---|
-| `decryption_key_ref` | string | overrides the key reference stored in the backup's own envelope (e.g. the key file moved, or restore runs on a different node). Left empty, the stored reference is used — restore needs no key material supplied at all in the common case. Mirrors `key_ref` on create. |
-
-There is no inline `decryption_key` field either — see
-[architecture.md](architecture.md#no-inline-key).
-
-The provider actually used to `Unwrap` is whichever `key_provider_id` the
-backup itself was created under — a restore request does not choose a
-different provider than the one that wrapped the DEK; `decryption_key_ref`
-only supplies that provider's own reference (a bare file NAME inside the
-server's configured key directory, for `"software"`).
+Create, get and list return `key_provider_id`. It is empty for a `none` backup,
+and REST then leaves it out. The key reference and the wrapped key are not
+returned.
 
 ## Capability matrix
 
-Key wrapping adds fields to two existing messages, not new verbs. Every
-transport carries the fields above on these two capabilities:
-
-| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | `scp` permission |
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Go SDK | Permission |
 |---|---|---|---|---|---|---|
 | Create | `POST /v1/backups` | `BackupCreate` | `backup.Create` | `qrdb_backup_create` | `BackupClient.CreateBackup` | `backup:create` |
-| Restore | `POST /v1/backups/restore` | `BackupRestore` | `backup.Restore` | `qrdb_backup_restore` | `RestoreBackup` | `backup:restore` |
+| Restore | `POST /v1/backups/restore` | `BackupRestore` | `backup.Restore` | `qrdb_backup_restore` | `BackupClient.RestoreBackup` | `backup:restore` |
 
-The other backup capabilities are in the
+All transports use the field names above. The Go SDK, remote and embedded, uses
+`KeyProviderID` and `KeyRef` on `BackupRequest`, and `DecryptionKeyRef` and
+`AllowPlaintext` on `RestoreRequest`. MCP returns the provider as
+`KeyProviderID`.
+
+The other backup calls are in the
 [backup-restore matrix](../backup-restore/api.md#capability-matrix).
 
 ## Status and error mapping
 
-| Condition | REST | gRPC / Unix |
-|---|---|---|
-| `key_provider_id` names an unregistered provider (create or restore) | 400 | `INVALID_ARGUMENT` — `*BackupDecryptionFailedError` |
-| Wrong key file on restore (an explicit `decryption_key_ref` override, or the stored reference, that does not match) | 400 | `INVALID_ARGUMENT` — `*BackupDecryptionFailedError` |
-| Tampered shard ciphertext on restore — aborts the WHOLE restore, before any shard is imported | 400 | `INVALID_ARGUMENT` — `*BackupVerificationFailedError` (wrapping `*BackupShardIntegrityError`) |
-| Tampered manifest on restore (the sealed header, not a shard) — aborts before any shard is touched | 400 | `INVALID_ARGUMENT` — `*BackupManifestInvalidError`, returned directly (not wrapped in `*BackupVerificationFailedError`: the manifest is authenticated once, up front, before PASS 1's per-shard verification loop even starts) |
-| Stored metadata and the artifact disagree about encryption (a downgrade attempt) | 400 | `INVALID_ARGUMENT` — `*BackupMetadataMismatchError` |
-| The built-in `"software"` key-wrap provider is resolved with no key directory configured (`--backup-key-dir` / `server.WithKeyDir` / `lifecycle.Infra.KeyDir`) — a server-side capability gap, never a caller-supplied-value problem | 501 | `UNIMPLEMENTED` — `*BackupKeyDirNotConfiguredError` |
+QUIC uses the status of the same name as gRPC.
 
-These join, not replace, the existing mapping table in
+| Condition | REST | gRPC / Unix | Error |
+|---|---|---|---|
+| No key reference, encryption left at its default | 400 | `INVALID_ARGUMENT` | `BackupEncryptionRequiredError` |
+| No key reference, `aes256` named | 400 | `INVALID_ARGUMENT` | `BackupEncryptionKeyRequiredError` |
+| Unregistered provider, unusable key reference, or wrong key | 400 | `INVALID_ARGUMENT` | `BackupDecryptionFailedError` |
+| Tampered or missing target shard | 400 | `INVALID_ARGUMENT` | `BackupVerificationFailedError` |
+| Tampered shard, with `validate_first` | 409 | `FAILED_PRECONDITION` | `BackupChecksumMismatchError` |
+| Tampered manifest | 400 | `INVALID_ARGUMENT` | `BackupManifestInvalidError` |
+| Unknown envelope version | 400 | `INVALID_ARGUMENT` | `BackupEnvelopeVersionError` |
+| Unknown manifest algorithm | 400 | `INVALID_ARGUMENT` | `BackupManifestAlgorithmError` |
+| Metadata and envelope disagree | 400 | `INVALID_ARGUMENT` | `BackupMetadataMismatchError` |
+| Plaintext backup without `allow_plaintext` | 400 | `INVALID_ARGUMENT` | `BackupPlaintextRestoreNotAllowedError` |
+| `software` needed, no key directory on the server | 501 | `UNIMPLEMENTED` | `BackupKeyDirNotConfiguredError` |
+
+The rest of the table is in
 [backup-restore/api.md](../backup-restore/api.md#status-and-error-mapping).

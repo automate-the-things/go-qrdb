@@ -1,14 +1,12 @@
 # Key Wrapping — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-## Exported surface
-
-`pkg/keywrap`:
+## `pkg/keywrap`
 
 ```go
-package keywrap
+const SoftwareProviderID = "software"
 
 type Provider interface {
 	ProviderID() string
@@ -25,262 +23,144 @@ type Registry interface {
 	ListAvailable() []string
 }
 
-type DefaultRegistry struct { /* unexported */ }
+type DefaultRegistry struct { /* unexported */ } // implements Registry
 
-func NewRegistry() *DefaultRegistry                             // empty
-func NewDefaultRegistry(keyDir string) (*DefaultRegistry, error) // pre-populated with "software"
-
-func (r *DefaultRegistry) Register(id string, factory ProviderFactory) error
-func (r *DefaultRegistry) Unregister(id string)
-func (r *DefaultRegistry) LookupFactory(id string) (ProviderFactory, error)
-func (r *DefaultRegistry) ListAvailable() []string
-
-// Lookup resolves and constructs in one call -- the shape every caller
-// other than a registry inspector actually wants.
-func Lookup(r Registry, id string) (Provider, error)
+func NewRegistry() *DefaultRegistry                              // empty
+func NewDefaultRegistry(keyDir string) (*DefaultRegistry, error) // has "software"
+func Lookup(r Registry, id string) (Provider, error)             // find and construct
 func (r *DefaultRegistry) Lookup(id string) (Provider, error)
 
-type SoftwareProvider struct { /* unexported */ }
+type SoftwareProvider struct { /* unexported */ } // implements Provider
 
 func NewSoftwareProvider(keyDir string) (*SoftwareProvider, error)
-
-func (p *SoftwareProvider) ProviderID() string
-func (p *SoftwareProvider) Wrap(ctx context.Context, keyRef string, dek []byte) ([]byte, error)
-func (p *SoftwareProvider) Unwrap(ctx context.Context, keyRef string, wrapped []byte) ([]byte, error)
-func (p *SoftwareProvider) Close() error
+func (p *SoftwareProvider) Close() error // releases the key directory
 ```
 
-`keyRef` is a bare file NAME inside `keyDir`, opened through an `*os.Root` —
-never a path. `Close` releases that root.
+A `Provider` must be safe for concurrent use.
 
-`pkg/service` (backup), additions over the existing surface in
-[backup-restore/engineering.md](../backup-restore/engineering.md):
+## `pkg/service` (backup)
 
-```go
-type BackupOptions struct {
-	Destination   string
-	Compression   CompressionType
-	Encryption    EncryptionType
-	KeyProviderID string // defaults to "software" when KeyRef is set
-	KeyRef        string // required when Encryption resolves to "aes256"
-	Metadata      map[string]string
-	ShardIDs      []uint64
-}
+These are the key-wrapping parts. The rest of the backup surface is in
+[backup-restore/engineering.md](../backup-restore/engineering.md).
 
-type BackupInfo struct {
-	// ... existing fields unchanged ...
-	KeyProviderID string // empty for "none" backups
-}
+| Name | Meaning |
+|---|---|
+| `BackupOptions.KeyProviderID` | Provider to wrap the DEK with. Empty means `software`. |
+| `BackupOptions.KeyRef` | Key reference. Required for `aes256`. |
+| `BackupInfo.KeyProviderID` | Provider used. Empty for a `none` backup. |
+| `RestoreOptions.DecryptionKeyRef` | Overrides the stored key reference. Empty uses the stored one. |
+| `RestoreOptions.AllowPlaintext` | Required to restore a plaintext backup. |
+| `BackupEnvelope` | Stored envelope: `FormatVersion`, `ProviderID`, `KeyRef`, `WrappedDEK`, `SealedManifest`. |
+| `WithKeyWrapRegistry(r)` | Service option: use this registry. |
+| `WithKeyWrapProvider(p)` | Service option: add one provider to the default registry. |
+| `WithKeyDir(dir)` | Service option: key directory for `software`. |
 
-type RestoreOptions struct {
-	// ... existing fields unchanged ...
+`NewBackupService` returns `*keywrap.ProviderAlreadyRegisteredError` when
+`WithKeyWrapProvider` names an ID the registry already has.
 
-	// DecryptionKeyRef overrides the key reference stored in the backup's
-	// own envelope. Left empty, the stored reference is used -- restore
-	// needs no key material supplied at all in the common case.
-	DecryptionKeyRef string
-}
-
-func WithKeyWrapRegistry(r keywrap.Registry) BackupServiceOption
-func WithKeyWrapProvider(p keywrap.Provider) BackupServiceOption
-func WithKeyDir(dir string) BackupServiceOption
-func WithAuditFailurePolicy(p audit.FailurePolicy) BackupServiceOption
-
-// NewBackupService returns a WithKeyWrapProvider collision with an ID
-// already registered as a typed error, never discarded.
-func NewBackupService(provider ShardSnapshotProvider, opts ...BackupServiceOption) (BackupServicer, error)
-```
-
-**No raw KEK bytes** (see
-[architecture.md](architecture.md#no-inline-key)).
-There is no inline-bytes path on `BackupOptions` or `RestoreOptions`; `KeyRef`
-is the only way to name a key, and it is always a provider-resolved
-reference (the bare NAME of a key file inside the server's configured key
-directory for `"software"`, never a path), never raw bytes.
+`pkg/dek` has options of the same names, plus `WithProviderID` and
+`WithKeyRef`. See [tenant-dek/engineering.md](../tenant-dek/engineering.md).
 
 ## Invariants
 
-- **`Provider.Wrap`/`Unwrap` never return the KEK.** Only `dek`/`wrapped`
-  cross the interface boundary. A future `Provider` implementation that
-  returned key material through an out-of-band channel (a debug log, an
-  error string) would violate this contract even if `Wrap`/`Unwrap`'s own
-  return values never did; reviewers hold implementations to the same
-  "never export" discipline `cakey.Provider` holds for signing keys.
-- **Every DEK is fresh random, every backup, never reused.** `crypto/rand`,
-  32 bytes, generated inside `CreateBackup` and nowhere persisted
-  unwrapped.
-- **`SoftwareProvider` refuses a key file that is not exactly 32 bytes, or
-  a `keyRef` that is not a bare file name inside its configured
-  directory.** Not truncated, not padded, not hashed to size. Every such
-  failure -- a rejected name, a missing file, a non-regular file, the
-  wrong length -- collapses into ONE detail-free `*KeyAccessError`: the
-  directory, the rejected name, the OS error, and the length actually
-  read are logged on the server only, never returned, so the error cannot
-  be used as a filesystem oracle by a caller who may be remote.
-  `*KeyDirectoryError`
-  stays separate and detailed: it fires only at construction, when the
-  configured directory itself cannot be opened.
-- **AES-256-GCM, both envelope layers, no hand-rolled crypto.** `Wrap`/
-  `Unwrap` and the per-shard payload encryption both use `crypto/aes` +
-  `crypto/cipher.NewGCM`, a fresh 12-byte nonce per call (`crypto/rand`),
-  never a static or derived nonce.
-- **AAD at the payload layer binds a shard to its backup.** The additional
-  authenticated data `Open` checks is recomputed from the backup's own
-  trusted metadata (ID, destination, shard ID, format version) at restore
-  time, never read back from the (untrusted, until authenticated) stored
-  artifact itself.
-- **A GCM authentication failure on the DEK-wrap layer is
-  `*UnwrapFailedError` (keywrap) / `*BackupDecryptionFailedError`
-  (service); a failure on a SHARD's own ciphertext is
-  `*BackupShardIntegrityError` -- a DIFFERENT type, deliberately, since
-  the latter has nothing to do with the KEK or the wrapped DEK.**
-  Neither layer distinguishes "tampered" from "wrong key" WITHIN itself --
-  both collapse to one typed, fail-closed outcome per layer so a caller
-  cannot use the distinction to narrow down a correct key.
-- **Every key buffer is zeroed after use.** `secure.Wipe` on the DEK after
-  it has sealed/opened every shard in a backup, and on `SoftwareProvider`'s
-  in-memory copy of the key file's contents after each `Wrap`/`Unwrap`
-  call.
-- **A registered provider ID is immutable once registered; `Register`
-  refuses a duplicate.** Matches `seal.StrategyRegistry`'s own rule — a
-  caller wanting replacement semantics must `Unregister` first.
-- **`KeyRef` empty on an `"aes256"` (defaulted or explicit) create request
-  is refused.** `*BackupEncryptionRequiredError` when the default applied,
-  `*BackupEncryptionKeyRequiredError` when `"aes256"` was named explicitly
-  — the same two-error split `backup-restore/engineering.md` documents,
-  keyed off `KeyRef`.
-- **An unregistered `KeyProviderID` is refused, not silently treated as
-  unencrypted, at EITHER create or restore time.**
-  `*ProviderNotRegisteredError` (keywrap) surfaces as
-  `*BackupDecryptionFailedError` (service) in both directions — at create,
-  a `KeyProviderID` naming a provider this node does not have registered
-  is a configuration mistake caught before any shard is captured; at
-  restore, it means a provider the backup was created under is no longer
-  registered on this node, an environment/deployment problem rather than a
-  wrong-key one, but given the same fail-closed typed refusal rather than
-  a distinguishable one that would let a caller narrow a guess between
-  "provider missing" and "key wrong".
-- **Restore needs no key material supplied at all, in the common case.**
-  The backup's own envelope stores the `KeyRef` it was wrapped under, so
-  `RestoreOptions.DecryptionKeyRef` left empty still resolves and unwraps
-  correctly — only an override (the key file moved, or restore runs on a
-  different node) needs to name anything.
+- **`Wrap` and `Unwrap` never expose the KEK**, in a return value, an error or
+  a log line.
+- **Every backup has its own random 32-byte DEK**, never stored unwrapped.
+- **Both layers use AES-256-GCM** through `cipher.NewGCMWithRandomNonce`: a
+  fresh 96-bit nonce per call, in front of the ciphertext. A third-party
+  provider may wrap in its own way.
+- **`SoftwareProvider` accepts only a bare file name and exactly 32 bytes.**
+  Any other case is `*KeyAccessError`, with the detail in the server log.
+- **Shard authenticated data is recomputed on restore**, never read from the
+  artifact.
+- **Wrong key and tampered bytes look the same.** `Unwrap` returns
+  `*UnwrapFailedError` for both.
+- **KEK failures and shard failures are different types.** The first is
+  `*BackupDecryptionFailedError`, the second `*BackupShardIntegrityError`.
+- **Key buffers are zeroed after use** with `secure.Wipe`: the DEK after the
+  backup or restore, the KEK after each `Wrap` or `Unwrap`.
+- **`Register` refuses a duplicate ID.** Call `Unregister` first to replace a
+  provider.
+- **An unregistered provider is refused** at create and at restore. It never
+  leads to an unencrypted backup.
+- **The registered provider list stays on the server.**
+  `ProviderNotRegisteredError` has it in `Available`, but its message names
+  only the requested ID.
 
-## Error semantics
+## Errors
 
 `pkg/keywrap`:
 
-| Error type | Condition | Fails closed? |
-|---|---|---|
-| `KeyAccessError` | `keyRef` is not a bare name, or does not resolve to a regular, exactly-32-byte file inside the configured directory | yes |
-| `KeyDirectoryError` | `NewSoftwareProvider`'s configured directory cannot be opened as an `*os.Root` | yes (construction-time) |
-| `ProviderClosedError` | `Wrap`/`Unwrap` called after this provider's own `Close` has already run | yes |
-| `ProviderAlreadyRegisteredError` | `Register` called with a duplicate ID | yes |
-| `ProviderNotRegisteredError` | `LookupFactory`/`Lookup` called with an unregistered ID | yes |
-| `UnwrapFailedError` | GCM authentication failed on `Unwrap` (wrong KEK or tampered `wrapped`) | **yes** |
+| Error | Raised when |
+|---|---|
+| `KeyAccessError` | The key reference is not a bare name, or does not name a regular 32-byte file. |
+| `KeyDirectoryError` | The key directory cannot be opened. |
+| `ProviderRegisterError` | `Register` got an empty ID or a nil factory. |
+| `ProviderAlreadyRegisteredError` | `Register` got an ID already in use. |
+| `ProviderNotRegisteredError` | `LookupFactory` or `Lookup` got an unknown ID. |
+| `ProviderClosedError` | `Wrap` or `Unwrap` was called after `Close`. |
+| `WrapFailedError` | The cipher could not be built from a valid key. |
+| `UnwrapFailedError` | Authentication failed on `Unwrap`: wrong KEK or tampered bytes. |
 
-`pkg/service` (backup), additions:
+`pkg/service` (backup):
 
-| Error type | Condition | Fails closed? |
-|---|---|---|
-| `BackupDecryptionFailedError` | An unregistered `KeyProviderID` (create or restore), or a `Wrap`/`Unwrap` failure (bad key reference, wrong KEK, or a tampered wrapped DEK) | **yes** |
-| `BackupShardIntegrityError` | A shard's own digest or GCM `Open` failed during restore -- distinct from the KEK-layer failure above | **yes** |
-| `BackupManifestInvalidError` | The authenticated manifest failed to authenticate or decode | **yes** |
-| `BackupMetadataMismatchError` | The stored metadata and the artifact disagree about encryption, or the manifest's own backup ID/destination/provider does not match the metadata it was read alongside | **yes** |
-| `BackupVerificationFailedError` | RestoreBackup's top-level, pre-import verification failure for a specific target shard (wraps one of the above) | **yes** |
-| `BackupShardNotFoundError` | A target shard has no stored payload, or no manifest entry | **yes** |
-| `BackupKeyDirNotConfiguredError` | The built-in `"software"` provider is resolved with no `WithKeyDir`/`lifecycle.Infra.KeyDir` configured | **yes** |
-| `BackupEnvelopeVersionError` | The envelope names a `FormatVersion` this build does not implement | **yes** |
-| `BackupManifestAlgorithmError` | The authenticated manifest names an `Algorithm` this build does not implement | **yes** |
-| `BackupPlaintextRestoreNotAllowedError` | Restoring a backup whose stored state is plaintext without the caller's explicit `AllowPlaintext` opt-in | **yes** |
+| Error | Raised when |
+|---|---|
+| `BackupEncryptionRequiredError` | Encryption was left at its default and no key reference was given. |
+| `BackupEncryptionKeyRequiredError` | `aes256` was named and no key reference was given. |
+| `BackupKeyDirNotConfiguredError` | `software` is needed and no key directory is set. |
+| `BackupDecryptionFailedError` | The provider is not registered or cannot be built, or `Wrap` or `Unwrap` failed. |
+| `BackupEnvelopeVersionError` | The envelope has an unknown `FormatVersion`. |
+| `BackupManifestInvalidError` | The manifest does not authenticate or decode. |
+| `BackupManifestAlgorithmError` | The manifest names an unknown algorithm. |
+| `BackupMetadataMismatchError` | Metadata and envelope or manifest disagree. |
+| `BackupShardNotFoundError` | A target shard has no stored bytes or no manifest entry. |
+| `BackupShardIntegrityError` | A shard's digest or authentication failed. |
+| `BackupVerificationFailedError` | A target shard failed before import. Wraps one of the two errors above. |
+| `BackupPlaintextRestoreNotAllowedError` | The backup is plaintext and `AllowPlaintext` is not set. |
 
-Restore requires the caller to supply nothing (the envelope's own stored
-`KeyRef` resolves it), so there is no "decryption key required" refusal.
-`UnwrapFailedError` surfaces as `BackupDecryptionFailedError`, which maps
-to `InvalidArgument` on every transport (`pkg/api/errclass`) — a caller-supplied credential or reference that does
-not work, not a server-side failure.
-
-## Test strategy
-
-**Integration target:** `make integration-test-key-wrapping` (no Docker; selection in `test/integration/features.mk`). It runs `key_wrapping_cli_test.go`, which drives `qrdb backup` per protocol: the encrypted-backup envelope round trip (provider recorded and shown by `backup get`, the stored key reference resolving on restore, a right override accepted and a wrong one refused) and the refusals (unregistered provider, a path or `..` instead of a bare key name, missing and wrong-length key files). Per-transport accounting is the `key-wrapping` row of `test/integration/COVERAGE.md`.
-
-- **Unit, `pkg/keywrap`**: `SoftwareProvider` round-trips a DEK through a
-  real 32-byte key file; refuses a 31-byte and a 33-byte file with
-  `*KeyAccessError`; `Unwrap` with a different 32-byte key file
-  returns `*UnwrapFailedError`; a single-bit flip in `wrapped` also
-  returns `*UnwrapFailedError`, not a panic or a different decode. Each
-  `Wrap`/`Unwrap` call zeroes its own in-memory key copy, proven the same
-  way `pkg/cakey`/`pkg/seal`'s own wipe tests are — a swappable `wipeFn`
-  indirection, not an assertion on process memory.
-- **Unit, `pkg/keywrap`**: `DefaultRegistry.Register` refuses a duplicate
-  ID; `LookupFactory`/`Lookup` on an unregistered ID returns
-  `*ProviderNotRegisteredError` naming the requested id -- its `Error()`
-  never renders the registered set, which is logged on the server only
-  (`LookupFactory`'s own `slog.Error`), since `id` is reachable from a
-  remote caller (`BackupOptions.KeyProviderID`) and the set is server
-  configuration a prober should not learn one request at a time;
-  `NewDefaultRegistry(keyDir)` has exactly `"software"` registered.
-- **Unit, `pkg/keywrap`**: a `fakeHardwareProvider` test double, registered
-  through `Registry.Register` exactly as a real go-xkms provider would be,
-  proves the registry path works for ANY `Provider`, not only
-  `SoftwareProvider` — the same "prove the seam through an interface, not
-  the one production type" discipline `cakey.Adapter`'s own tests hold.
-- **Unit, `pkg/service` (backup)**: the encrypt-by-default scenarios,
-  proven under the envelope (not merely "a key was supplied"):
-  the default with no key/provider configured is refused
-  (`BackupEncryptionRequiredError`); the default with a key-file `KeyRef`
-  produces a backup whose PERSISTED SHARD BYTES ARE NOT THE PLAINTEXT
-  (read the sink/registry's raw stored bytes directly, bypassing
-  `RestoreBackup`, and assert they do not contain the known plaintext
-  fixture) and which restores correctly with the matching key file; a
-  wrong key file on restore gives `*BackupDecryptionFailedError`; a
-  single-byte tamper of a stored shard's ciphertext gives
-  `*BackupShardIntegrityError`, wrapped in a top-level
-  `*BackupVerificationFailedError`, with NOTHING imported; an explicit
-  `none` backup's stored bytes ARE the plaintext (negative control for the
-  "not the plaintext" assertion above) and still warn/audit exactly as the
-  plaintext-override mechanism does.
-- **Unit, `pkg/service` (backup), regression suite**: a
-  backup whose stored metadata and envelope disagree (either direction) is
-  refused with `*BackupMetadataMismatchError`; a tampered manifest is
-  refused with `*BackupManifestInvalidError`; a shard dropped from storage
-  after creation (present in the manifest, absent from the artifact) is
-  caught by the DEFAULT restore target (no explicit `TargetShards`), not
-  only an explicit one; a plaintext-override audit write failure under
-  `FailClosed` refuses the backup/restore and stores nothing, while
-  `FailOpen` (and `SetAuditFailurePolicy` applied after construction)
-  still proceeds; a duplicate `WithKeyWrapProvider` registration returns
-  `*keywrap.ProviderAlreadyRegisteredError` from `NewBackupService` rather
-  than being discarded.
-- **Unit, `pkg/service` (backup)**: a backup created with a
-  `fakeKeyWrapProvider` registered under a non-`"software"` ID round-trips through create,
-  list (confirms `KeyProviderID` on `BackupInfo` matches), and restore —
-  proving the service layer never special-cases `"software"` anywhere in
-  its own logic.
+With `ValidateFirst`, changed shard bytes are caught earlier, as
+`*BackupChecksumMismatchError`. `DecryptBackupShard`, used by the offline
+restore, returns shard errors without the `BackupVerificationFailedError`
+wrapper. Transport codes are in [api.md](api.md#status-and-error-mapping).
 
 ## Configuration
 
-The `Registry` itself is composed in code (`WithKeyWrapRegistry`/
-`WithKeyWrapProvider`), matching `StrategyRegistry`'s own
-composition-not-configuration shape. The one genuinely configured value is
-the built-in `"software"` provider's key DIRECTORY (`WithKeyDir`/
-`lifecycle.Infra.KeyDir`/`--backup-key-dir`): every key file it reads must
-live inside it, by NAME, confined via `*os.Root`. The backup surface's own flags/fields
-(`--encryption-key-file`, `KeyRef`) are documented in [cli.md](cli.md) and
-[backup-restore/cli.md](../backup-restore/cli.md).
+Providers are composed in code
+([Injection](architecture.md#injection)). The daemon configures only the two
+key directories, by flag. Both are empty by default, and neither has a
+config-file key or an environment variable.
+
+| `qrdbd start` flag | `lifecycle.Infra` field | Consumer |
+|---|---|---|
+| `--backup-key-dir` | `KeyDir` | Backup |
+| `--dek-key-dir` | `DEKKeyDir` | Tenant DEK keyring |
+
+The backup service opens the `software` provider once, on first use, and keeps
+the result, including a failure. Restart the daemon after fixing a key
+directory that could not be opened.
 
 ## Persistence
 
-A backup's envelope (`BackupEnvelope`, stored as JSON under its Go field
-names: `FormatVersion`, `ProviderID`, `KeyRef`, `WrappedDEK`, and
-`SealedManifest` -- the AUTHENTICATED
-manifest described under [architecture.md's envelope
-format](architecture.md#envelope-format), not to be confused with the
-backup's own ordinary metadata record below) is stored SEPARATELY from
-`BackupInfo` (ID, timestamp, checksum, ...), wherever that metadata record
-already lives — the in-memory registry for a non-durable backup, or the
-configured `BackupSink` for a durable one. The envelope is read back only
-by `RestoreBackup`, `DecryptBackupShard`, and `VerifyBackup`;
-`ListBackups`/`GetBackup` expose `KeyProviderID` alone
-(see [architecture.md](architecture.md#backup-integration) for why the
-wrapped DEK itself is not surfaced on the wire).
+The envelope is stored as JSON under its Go field names, separate from the
+backup's metadata record, in the same place: the configured `BackupSink`, or
+memory without one. `ListBackups` and `GetBackup` return only `KeyProviderID`
+from it.
+
+The keyring stores the wrapped key, the provider ID and the key reference in
+each version's record.
+
+## Tests
+
+- `pkg/keywrap`: round trip, wrong length, wrong key, tampered bytes, refused
+  names, FIFO, key wiping, rotation side by side, and the registry. The
+  registry tests use `fakeHardwareProvider`, so the seam is proven with a
+  provider that is not `SoftwareProvider`.
+- `pkg/service`: the envelope, the refusals above, tampering, dropped shards,
+  the plaintext audit gate, and a round trip with `fakeKeyWrapProvider`.
+- `cmd/qrdbd/restore_test.go`: an injected registry or provider reaches the
+  offline restore.
+- `make integration-test-key-wrapping`: runs
+  `test/integration/key_wrapping_cli_test.go`, which drives `qrdb backup` over
+  each protocol for the round trip and the refusals. Coverage per transport is
+  the `key-wrapping` row of `test/integration/COVERAGE.md`.
