@@ -29,3 +29,30 @@ plugins:
 Every field is required. An unknown field, a second YAML document, and two
 entries with one `id` or one `repository` are refused; a refusal names the
 plugin.
+
+## The build check
+
+Run in the distribution's directory, before its build:
+
+```
+go run github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock/cmd/pluginlock check
+```
+
+In this repository, `make check-plugin-lock PLUGIN_DIST=<directory>` runs the
+same command. It fails, naming the plugin, when:
+
+- `go.mod` does not require a locked plugin, or requires another version;
+- `go.sum` has no digest for a locked plugin, or another one;
+- a `replace` directive applies to a locked plugin. A replacement is not the
+  locked module, and a directory has no digest. To ship a fork, lock the fork's
+  own module;
+- `go.mod` requires a plugin the lock does not hold. A plugin is a module with
+  a `plugin.yaml` at its root; the command downloads the required modules to
+  look for one, and a module it cannot download is a failure.
+
+It also refuses a `go.mod` with a `go` directive before 1.17, which does not
+list every module of the build, and a distribution with a `vendor` directory,
+whose files the Go toolchain does not verify against `go.sum`. It ignores a
+`go.work` file and changes no file of the distribution.
+
+`Lock.Check` is the same comparison for a program that has the files.
