@@ -241,9 +241,12 @@ type cliPlacementPolicies struct {
 	getErr error
 }
 
-func (s *cliPlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) error {
+func (s *cliPlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) (placementpolicy.Policy, error) {
 	s.set = append(s.set, p)
-	return s.setErr
+	if s.setErr != nil {
+		return placementpolicy.Policy{}, s.setErr
+	}
+	return p, nil
 }
 
 func (s *cliPlacementPolicies) Get(_ context.Context, _ string) (placementpolicy.Policy, bool, error) {
@@ -347,6 +350,7 @@ func TestTenantPlacementPrepare_NamesTheSignerAndWritesTheMessage(t *testing.T) 
 		t.Fatalf("prepare -o yaml = %q, %v", yamlOut, err)
 	}
 }
+
 
 func TestTenantPlacementPrepare_RefusesBadInput(t *testing.T) {
 	f := newPlacementFixture(t)
