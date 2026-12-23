@@ -182,9 +182,8 @@ func (t *Transport) doWatchStream(req *http.Request, cancelStream context.Cancel
 	}
 	resp, err := streamClient.Do(req)
 	if err != nil {
-		if terr := opened(); terr != nil {
-			terr.(*watchHeaderTimeoutError).Cause = err
-			return nil, nil, terr
+		if opened() != nil {
+			return nil, nil, &watchHeaderTimeoutError{After: timeout, Cause: err}
 		}
 		return nil, nil, err
 	}
