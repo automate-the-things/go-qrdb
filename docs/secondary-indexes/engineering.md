@@ -125,6 +125,7 @@ type IndexConfig struct {
 	Sparse          bool `json:"sparse"`
 	Numeric         bool `json:"numeric"`          // order-preserving numeric terms
 	CaseInsensitive bool `json:"case_insensitive"`
+	KeyPrefix       string `json:"key_prefix"`     // index only keys under this prefix
 }
 
 type IndexQueryResponse struct{ Keys []string }
@@ -164,7 +165,12 @@ type User struct {
 | `index:"true"` | non-unique index |
 | `index:"unique"` | unique index |
 | `index:"case_insensitive"` | case-insensitive (strings) |
+| `index:"sparse"` | records the sparse flag |
 | `index:"unique,case_insensitive"` | options combine, comma-separated |
+
+`normal` is a synonym of `true`, `ci` of `case_insensitive`, and `cs` or
+`case_sensitive` states the default. `fulltext` and `fts` parse as a normal
+index here. An empty tag or an unknown option fails `dao.New`.
 
 Tag-declared indexes are registered in the planner catalog at DAO construction.
 **No runtime `IndexCreate` call is required for them.**
@@ -238,12 +244,12 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   once on a standalone or embedded store. A command without it, written by an
   older binary or proposed before the feature was enabled, keeps the existing
   index and its original scope, so every replica and every replay agrees.
-- **A sparse index simply omits entities missing the field** — it does not index
-  them under a zero value, which would make "missing" and "empty" the same
-  query.
+- **An entity missing the field has no index entry**, whether or not the index is
+  sparse. The sparse flag is recorded with the definition; the engines do not
+  read it.
 - **Compound prefix rule**: an index `(A, B, C)` serves a query only for a
-  contiguous prefix. `B = ?` alone does not use it; `A = ? AND C = ?` uses the
-  `A` prefix and post-filters `C`.
+  contiguous prefix of at least two fields. `A = ?` alone, `B = ?` alone and
+  `A = ? AND C = ?` do not use it.
 - **Compound key encoding is order-preserving.** Strings: byte-stuffed,
   null-terminated, `\x00` escaped as `\x00\xFF`, terminated `\x00\x00`.
   Numerics: the self-delimiting numeric term (`index.EncodeNumericValue`).
@@ -380,9 +386,9 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   width. Their stored key format is independent of the numeric index term.
 - **Every index adds one storage write per entity `Put`/`Delete`.** Read speed
   is bought with write amplification, and that is the whole trade.
-- **Index entries live under the reserved `__idx:` namespace** and are invisible
-  to user KV enumeration — see
-  [../key-value/engineering.md](../key-value/engineering.md).
+- **Index entries have their own storage prefix.** Secondary-index entries are
+  stored under `idx:{index name}:`; a relational table's index entries are
+  stored under `__idx:` (see [Persistence](#persistence)).
 - **A store that cannot index says so; it never answers empty.**
   `kvstore.KVStore` implementations return `kvstore.ErrIndexUnsupported` from
   `RegisterEntityIndexes` and from every index query method when they maintain
@@ -570,8 +576,8 @@ copies and so proves the measurement can fail).
 | `IndexCreate` for a new name when the shard already holds `index.max_indexes` indexes | `*service.IndexLimitError` (429 / `RESOURCE_EXHAUSTED`) | **yes** — refused at apply, nothing written |
 | Query or scan against an unknown index | not-found | **yes** — never silently falls back to a full scan |
 | Unique constraint violated on entity write | write refused | **yes** |
-| Unknown field in `Where` | parse error | **yes** |
-| Non-whitelisted operator | parse error | **yes** |
+| Unknown field in `Where` | `*dao.FieldNotFoundError` from the terminal call | **yes** |
+| Non-whitelisted operator | `*dao.UnsupportedOperatorError` from the terminal call | **yes** |
 | Missing `index:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
 | Store maintains no indexes — `RegisterEntityIndexes` | `kvstore.ErrIndexUnsupported`; DAO plans full scans | **yes** — the capability is recorded, results stay correct |
@@ -669,8 +675,7 @@ is not enforced. A standalone node gates nothing and carries it at once.
 
 - **Unit**: `pkg/index` (tag parsing per tag form, compound definition
   registration, encoding round-trips including the `\x00` escape), `pkg/planner`
-  (plan selection for each row of the prefix-matching table, cost comparison,
-  plan cache hit/miss).
+  (plan selection for each row of the prefix-matching table, cost comparison).
 - **Conformance**: `pkg/index/indextest` holds the numeric-scan, string-scan
   and case-folding contracts as suites. `index.MemoryIndex`,
   `index.StoragePebbleIndex` and `pebbleindex.Index` each run them against
@@ -690,9 +695,8 @@ is not enforced. A standalone node gates nothing and carries it at once.
 ## Observability
 
 - Index create and drop are audited through [../audit/](../audit/).
-- Plan selection is observable at debug log level, which is the way to confirm a
-  query used the index you expected rather than a full scan.
+- The planner does not log or report the plan it chose.
 
 ## Integration testing
 
-`make integration-test-secondary-indexes` runs this feature's self-spawned integration tests: `index_cli_test.go`. The per-transport accounting, including every gap, is the `secondary-indexes` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
+`make integration-test-secondary-indexes` runs this feature's self-spawned integration tests: `index_cli_test.go` and `dao_cluster_test.go`. The per-transport accounting, including every gap, is the `secondary-indexes` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).

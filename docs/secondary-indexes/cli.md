@@ -26,7 +26,11 @@ Create a new secondary index.
 | `--field` | string | — | field name to index; required |
 | `--unique` | bool | false | enforce a uniqueness constraint |
 | `--sparse` | bool | false | allow missing indexed field values |
-| `--numeric` | bool | false | index values as numbers, so scans run in numeric order |
+| `--numeric` | bool | false | index values as numbers, so a range compares numbers |
+| `--key-prefix` | string | empty | index only keys under this prefix |
+
+There is no flag for a case-insensitive index; the API's `case_insensitive`
+field and the struct tag create one. `create` and `drop` print `OK`.
 
 The index name is database-scoped: `{database}.{entityType}.{FieldName}`.
 
@@ -79,8 +83,10 @@ qrdb index scan qrdb.Order.Total --start 100 --end 500
 qrdb index scan qrdb.User.Email --start a --end b
 ```
 
-The range is half-open `[start, end)`. Ordering follows the index's encoding:
-byte order for a text index, numeric order for a `--numeric` one. On a
+The range is half-open `[start, end)`. A flag set to an empty string is a
+bound; leave the flag out for an open side. The range compares bytes on a text
+index and numbers on a `--numeric` one. The order entries print in is not part
+of the contract: it can be text order or no order, on a numeric index too. On a
 numeric index each bound must be a number (`2`, `-1.5`, `6.02e23`, `Inf`);
 `NaN` or a non-number is refused. Values print in canonical form, so a
 stored `1.50` is listed as `1.5`.
@@ -102,7 +108,10 @@ qrdb --database billing index list
 ## Notes
 
 - Querying a name that is not an index is an error, not a silent full scan.
-- Creating a unique index over data that already violates uniqueness fails.
+- Creating a unique text index over records that already share a value fails,
+  and nothing is created. In a cluster this needs the `index-key-order-unique`
+  feature. A new unique `--numeric` index is created anyway: the second record
+  of a shared value is left out of it.
 - Compound indexes are declared in Go (`CompoundIndexRegisterer`) and have no
   CLI creation verb; `index list` shows them.
 

@@ -62,21 +62,28 @@ field, the gRPC / Unix `IndexCreateRequest.numeric`, the QUIC and embedded
 `transport.IndexConfig.Numeric`). The order is specified in
 [architecture.md](architecture.md#numeric-order).
 
-`IndexQuery` request: `index_name`, `value`. Response:
+`IndexQuery` request: `index_name`, `value`. REST takes both as query
+parameters. REST and MCP refuse an empty `value`; gRPC, Unix and QUIC accept
+one. Response:
 
 ```json
 { "keys": ["users/1", "users/7"] }
 ```
 
 `IndexScan` request: `index_name`, `start`, `end` (half-open `[start, end)`).
-Either bound may be omitted for an unbounded side. REST response, a map from
-index value to keys:
+Either bound may be omitted for an unbounded side; a bound sent as an empty
+string is a bound, not an open side. REST takes all three as query parameters.
+REST response, a map from index value to keys:
 
 ```json
 { "entries": { "shipped": ["orders/3", "orders/9"] } }
 ```
 
 gRPC / Unix returns `IndexScanResponse.entries`, a list of `IndexScanEntry { value, keys }`.
+The entries come in no particular order on gRPC, Unix and QUIC. The REST, MCP
+and embedded SDK transports sort them by value as text, on a numeric index too.
+The range decides which entries are returned, not their order; a caller that
+needs numeric order sorts them itself.
 
 On a numeric index each bound must be a decimal number (`2`, `-1.5`, `6.02e23`,
 `Inf`); `NaN` or any other text is a malformed request. A bound ending in one
@@ -89,8 +96,9 @@ entry's `value` is the number's canonical decimal text (`1.50` → `1.5`).
 The MCP query, scan and list tools return the same JSON without the
 `keys`, `entries` or `names` wrapper.
 
-`IndexCreate` and `IndexDrop` return `google.protobuf.Empty` on gRPC and an
-empty body on REST.
+`IndexCreate` and `IndexDrop` return `google.protobuf.Empty` on gRPC and Unix,
+an empty payload on QUIC, `{"status":"ok"}` on REST and the text `ok` from the
+MCP tools.
 
 ## Status and error mapping
 
@@ -102,6 +110,8 @@ empty body on REST.
 | Unknown or dropped index on query or scan | 404 | `NOT_FOUND` — never a silent full scan; every SDK transport (REST, gRPC, Unix, QUIC, MCP, embedded) returns `transport.IndexNotFoundError` naming the index |
 | Unknown or already-dropped index on drop | 200 | `OK` — idempotent |
 | New index name when the shard already holds `index.max_indexes` indexes | 429 | `RESOURCE_EXHAUSTED` — `service.IndexLimitError`; drop an index to free a slot |
+| Unique text index created over records that already share a value | 409 | `ALREADY_EXISTS`; nothing is created. In a cluster this needs the `index-key-order-unique` feature |
+| New index name that extends another index's name by `:`, or the reverse | 409 | `ALREADY_EXISTS`, naming the other index. In a cluster this needs the `index-name-ranges` feature |
 | Unique constraint violated (on the entity write) | 409 | `ALREADY_EXISTS` |
 | Malformed request | 400 | `INVALID_ARGUMENT` |
 | Missing permission | 403 | `PERMISSION_DENIED` |

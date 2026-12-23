@@ -23,8 +23,9 @@ sources:
    has no Go entity type.
 
 Callers express intent (`Find().Where("Email = ?", v)`); the planner chooses
-between an index lookup, a compound-index scan, and a full scan by comparing
-costs.
+between an index lookup, an index scan, a compound-index plan, an intersection
+of single-field indexes, and a full scan by comparing costs. It plans every
+query afresh; there is no plan cache.
 
 ### Alternatives rejected
 
@@ -46,7 +47,7 @@ costs.
 | Piece | Package | Owner |
 |---|---|---|
 | Index types, metadata, tag parsing, compound definitions | `pkg/index` | go-qrdb |
-| Cost-based planner, plan cache | `pkg/planner` | go-qrdb |
+| Cost-based planner | `pkg/planner` | go-qrdb |
 | DAO fluent query API (`Find`, `Where`, `QueryBuilder`, `Condition`) | `pkg/dao` | go-qrdb |
 | Index storage (`StoragePebbleIndex`, any `storage.Storage` backend) | `pkg/index`, `pkg/storage` | go-qrdb |
 | Index over a raw `*pebble.DB` (the Raft state machine's) | `pkg/index/pebbleindex` | go-qrdb |
@@ -201,7 +202,7 @@ full scans over a store that was only briefly unavailable.
 | `standalone.serverKVAdapter` | no — refuses | Wraps a bare `KVServicer` with no index subsystem behind it |
 
 **Open range bounds cross every transport.** `transport.IndexClient.IndexScan`
-takes each bound as an optional string (`transport.OptionalString`), so the
+takes each bound as a `*string`, `nil` for an open side, so the
 one-sided ranges the planner produces — `Team >= "beta"` has no upper bound —
 reach the server as unbounded rather than as an empty string that would match
 nothing.
@@ -291,25 +292,25 @@ predicate stays in the plan's post-filters and trims the over-read.
 |---|---|---|
 | Non-unique | `index:"true"` | many entities per value |
 | Unique | `index:"unique"` | uniqueness enforced on write |
-| Sparse | sparse flag | entities missing the field are simply not indexed |
+| Sparse | `index:"sparse"` or the sparse flag | recorded only: the engines leave out an entity missing the field from every index |
 | Numeric | numeric flag | exact order-preserving numeric terms — see [Numeric order](#numeric-order) |
 | Case-insensitive | `index:"case_insensitive"` | string normalisation before indexing |
 | Compound | `CompoundIndexRegisterer` | multiple fields, order significant |
 
 ## Compound indexes and prefix matching
 
-A compound index `(A, B, C)` serves any query matching a **contiguous prefix** of
-its fields. Field order is significant: the first field is the leading field
-used for prefix scans.
+A compound index `(A, B, C)` serves a query matching a **contiguous prefix of at
+least two** of its fields. Field order is significant, and a range is allowed
+only on the last matched field.
 
 | Query pattern | Usable | Plan |
 |---|---|---|
-| `A = ?` | yes (1-field prefix) | CompoundIndexScan |
+| `A = ?` | **no** — one field | a single-field index on `A`, or a full scan |
 | `A = ? AND B = ?` | yes (2-field prefix) | CompoundIndexLookup |
 | `A = ? AND B = ? AND C = ?` | yes (full match) | CompoundIndexLookup |
 | `A = ? AND B > ?` | yes (prefix + range) | CompoundIndexScan |
-| `B = ?` alone | **no** — no leading prefix | falls back to a single-field index |
-| `A = ? AND C = ?` (gap) | partial — `A = ?` prefix, `C = ?` post-filtered | CompoundIndexScan |
+| `B = ?` alone | **no** — no leading prefix | a single-field index on `B`, or a full scan |
+| `A = ? AND C = ?` (gap) | **no** — only one leading field matches | single-field indexes on `A` or `C`, or a full scan |
 
 Compound keys use **order-preserving encoding** so lexicographic byte comparison
 matches logical field ordering: strings are byte-stuffed and null-terminated
@@ -386,6 +387,14 @@ create by a different owner is refused before the value type is compared.
 | CompoundIndexScan | 20 | 20 / N |
 | Single-field IndexLookup, non-unique | 10 | n/a |
 | Single-field IndexLookup, unique | 1 | n/a |
+| Single-field IndexScan | 50 | n/a |
+| Intersection of single-field plans | dearest sub-plan + 15 | n/a |
+| Full scan | 1000 | n/a |
+
+When it compares compound, single-field and intersection plans, the planner adds
+20 for each predicate a plan leaves to a post-filter. A field tagged with
+anything besides `unique` alone, such as `unique,case_insensitive`, is costed as
+non-unique. A unique compound index costs 1 for a scan too.
 
 A compound index covering two or more predicates is normally cheaper than any
 single-field index, because it avoids post-filtering.

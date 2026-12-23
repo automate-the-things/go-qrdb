@@ -44,9 +44,12 @@ type Member struct {
 adults, err := dao.Find(ctx).Where("Age >= ?", 2).Execute()
 ```
 
+Name the Go field in `Where` (`Age`, not the JSON name `age`).
+
 `>`, `>=`, `<`, `<=`, `BETWEEN` and `=` all use the index. `PREFIX` on a number
 does not — it asks about the digits, so it scans and filters instead. A numeric
-type with its own `MarshalJSON` or `MarshalText` is indexed as text.
+type with its own `MarshalJSON` or `MarshalText` is indexed as text, and a query
+on it scans every record.
 
 ## Creating an index by hand
 
@@ -97,8 +100,9 @@ change, so unused indexes are not free.
 qrdb index drop qrdb.Order.Status
 ```
 
-**Index a field that most records do not have.** Use `--sparse`, so records
-missing the field are left out rather than all bunched under an empty value.
+**Index a field that most records do not have.** Records missing the field are
+left out of every index. `--sparse` records that you expect this; it does not
+change what is indexed.
 
 ```bash
 qrdb index create qrdb.User.Nickname --field Nickname --sparse
@@ -116,7 +120,8 @@ func (m Message) CompoundIndexes() []index.CompoundIndexDef {
 ```
 
 With it, `ConversationID = ? AND Timestamp > ?` uses one index instead of one index
-plus a post-filter.
+plus a post-filter. A compound index holding an integer or float field is not
+used by the planner, so give it text fields.
 
 **A secret field cannot be indexed.** A `dao.SecretBytes` field is refused as
 an index field and cannot be queried through SQL; storing one is the DAO's
@@ -126,16 +131,21 @@ business, described in
 ## Troubleshooting
 
 **A compound index is not being used.** Check the leading field. An index on
-`(A, B)` helps `A = ?` and `A = ? AND B = ?`, but does nothing for `B = ?` on
-its own — the query must match a contiguous prefix starting at the first field.
+`(A, B)` helps `A = ? AND B = ?`, but does nothing for `A = ?` or `B = ?` on
+its own: the query must match at least the first two fields, in order. Tag `A`
+as well if you filter on it alone.
 
 **`A = ? AND C = ?` is still slow with an index on `(A, B, C)`.** There is a gap
-at `B`, so only the `A` prefix is used and `C` is filtered afterwards. Either
-add an index on `(A, C)` or accept the post-filter.
+at `B`, so the compound index is not used at all. Add an index on `(A, C)`, or
+tag `A` or `C`.
 
-**Creating a unique index failed.** The existing data already violates
-uniqueness. Find and fix the duplicates first — the index refuses to be created
-over data it could not enforce.
+**An `IN` filter on an indexed field returns nothing.** The planner sends `IN`
+to the index without its list of values. Run one `=` query per value instead.
+
+**Creating a unique index failed.** Existing records already share a value. Find
+and fix the duplicates first. Check a numeric field yourself before creating a
+unique `--numeric` index: that create succeeds and leaves the second record of a
+shared value out of the index.
 
 **A write was rejected with a uniqueness error.** That is the unique index doing
 its job. It refuses the write rather than overwriting the other record.
