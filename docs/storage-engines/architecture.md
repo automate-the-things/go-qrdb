@@ -1,23 +1,11 @@
 # Storage Engines — Architecture
 
-> **Status: NORMATIVE for shipped behaviour; ADOPTED, not yet built, for the
-> object-storage LSM target design.** · Scope: go-qrdb ·
-> Last verified: 2026-10-27
+> **Status: NORMATIVE for shipped behaviour.** · Scope: go-qrdb ·
+> Last verified: 2026-12-23
 >
-> This document has two layers.
->
-> - **Current state** sections (everything through "What this feature
->   deliberately does not do") describe the code as shipped. The target
->   design below does not change them.
-> - **Target design: object-storage LSM segment layout** is the design for
->   rebuilding `pkg/storage/objstore` as an LSM segment layout, adopted
->   (OS-0 A) and in progress under the SPEC row
->   `object-storage-lsm`. Its questions are listed, each with a
->   recommendation, in "Decisions needing the owner" inside that section.
->   **The adapter, encrypting wrapper, composition and cache are on main but
->   not wired; the engine switch is not implemented.**
->
-> Volume pools are documented in [../volume-pools/](../volume-pools/).
+> What the SPEC row `object-storage-lsm` still leaves unbuilt is listed in
+> "Not built" below. Volume pools are documented in
+> [../volume-pools/](../volume-pools/).
 
 ## Problem
 
@@ -28,8 +16,8 @@ isolation a per-backend concern rather than a composed one.
 
 ## Shape chosen
 
-A narrow `Storage` interface with several implementations, and a wrapping engine
-that adds tenant isolation to any of them.
+A narrow `Storage` interface with several implementations. Tenant isolation is
+not in it: which database and barrier a tenant uses is decided above it.
 
 ```go
 type Storage interface {
@@ -56,10 +44,11 @@ projects share a shape without either importing the other's declaration.
 | File | `pkg/storage/file/` | hashed, flat, content-addressed filesystem mapping; shard configs, metadata |
 | Memory | `pkg/storage/memory/` | in-memory, for tests and ephemeral data |
 | PebbleDB | `pkg/storage/pebble/` | production-grade, extracted from the Raft state machine |
-| ObjStore | `pkg/storage/objstore/` | object-storage-backed, via go-objstore; arbitrary byte keys under encoded object names |
+| ObjStore, segment layout | `pkg/storage/pebble/` over `pkg/storage/objstore/`'s remote | the Pebble engine with its SSTables in a go-objstore bucket: the standalone node's `storage.backend: objstore`, and a database's `backend: objstore` with no `objstore` block of its own |
+| ObjStore, one object per key | `pkg/storage/objstore/` | arbitrary byte keys under encoded object names: a database with its own `objstore` block, and the SDK's `NewObjStoreStorage` |
 
-An engine carries no tenant knowledge. Every tenant is isolated by its own
-database and barrier, not by a key prefix; see
+An engine carries no tenant knowledge. A tenant's isolation mode is applied
+above it; see
 [../seal/multi-tenant.md](../seal/multi-tenant.md).
 
 ### The file engine: a hashed, flat, content-addressed layout
@@ -179,9 +168,8 @@ deliberately backend-independent, since the metadata must survive a restart
 even for an in-memory database), and the backup repository
 `qrdbd start --backup-dir` names. Each opens its directory through the same
 `file.New`, so each refuses a directory in another layout the same way. There
-is no migration code: start the replica over raft's restore or the
-backup/restore path, or reseed `sm_storage: file` from a backup, rather than
-upgrading a directory in place.
+is no migration code and no in-place upgrade: a replica starts in an empty
+directory and is rebuilt over raft's restore or from a backup.
 
 **A `file`-backed backup is in the layout of the binary that wrote it.** A
 binary with a different format version opens it as a `file.New` target and
@@ -237,10 +225,12 @@ under strategy `none` is `4/encrypted`: the format is the encrypted one and
 only the key is credential-free. A store written by another format version
 is refused at open; there is no migration code.
 
-**Sealed.** A store can be opened while the barrier is sealed: `New` reads
-only the plaintext marker. Every record read or write then fails with the
-barrier's error, `seal.ErrSealed`. `Exists` and `Delete` fail the same way:
-a record's name needs the record-name key, which is read through the barrier.
+**Sealed.** Every record read while the barrier is sealed fails with the
+barrier's error, `seal.ErrSealed`, and so does `Exists`: a record's name needs
+the record-name key, which is read through the barrier. Once a seal has closed
+the barrier's quiesce gate, `New` and every mutation are refused with
+`*file.SealedError`, which wraps `quiesce.ErrSealing`: nothing is written, so
+a seal never finishes with a write half done.
 Once read, the key is held for the engine's life. A store that has never been
 written has no key file and so no records; its reads find nothing and mint no
 key.
@@ -265,10 +255,83 @@ moved record by record beside the WAL.
 |---|---|
 | `pebble` | every file through the encrypting file system |
 | `file` | every record and journal file through the encrypting file system |
-| `objstore` | a standalone node store runs the Pebble engine: its WAL and manifest through the encrypting file system, every bucket object (SSTable) sealed by the encrypting remote with the same barrier |
+| `objstore`, segment layout | the WAL and manifest through the encrypting file system, every bucket object (SSTable) sealed by the encrypting remote with the same barrier |
+| `objstore`, one object per key | not reached by the barrier: a node under the seal refuses a database with its own `objstore` block (`database.SealedNodeBackendError`) |
 | `memory` | nothing persisted |
 
+### Object storage under Pebble: the segment layout
+
+A standalone node with `storage.backend: objstore`, and a database created with
+`backend: objstore` and no `objstore` block of its own, each open the Pebble
+engine with its SSTables in the node's go-objstore bucket. It is the `pebble`
+engine with one option added (`remotelsm.WithRemote`), not a second key-value
+implementation, so the batch, iterator, snapshot and closed-store contracts are
+Pebble's.
+
+```
+            pebble.PebbleStorage               storage.Storage
+              |                |
+   local files (FS)      remote.Storage
+   WAL, MANIFEST           objstore.EncryptedRemote   seals each object (seal on)
+                             objstore.CachedRemote    local copy of each object
+                               objstore.Remote        adapter over go-objstore
+                                 go-objstore provider: local | memory | s3 | gcs | azure
+```
+
+- **Only SSTables are remote.** Every SSTable goes to the bucket
+  (`remote.CreateOnSharedAll`). The WAL and MANIFEST stay on the node's disk
+  and must be durable there: no replicated log stands behind a standalone
+  store. `remotelsm.WithRemote` refuses a configuration that disables the WAL.
+- **Object names carry no key.** Pebble names its own objects from a creator
+  id and a file number, so no key length or key byte ever reaches a provider.
+  The creator id is generated once and kept in the local file
+  `QRDB-CREATORID`; one that differs from the id the MANIFEST records is
+  refused at open (`*remotelsm.CreatorIDError`).
+- **One prefix per store.** No two stores share a prefix, so compaction and
+  deletion never cross a store boundary.
+
+| Store | Bucket prefix | Local files |
+|---|---|---|
+| the standalone node's store | `lsm` | `<dataDir>/objstore-lsm`, cache `<dataDir>/objstore-lsm-cache` |
+| an isolated tenant's home on that node | `tenant-homes/<tenant id>` | the same two directories under the tenant's home directory, which is in its volume-pool data root when it has one |
+| a database | `db-<instance>` | the same two directories under the database's data directory, beside `QRDB-OBJSTORE-INSTANCE`, which records the instance |
+
+- **Encryption is in the remote, not in the file system.** Pebble never sends
+  a remote object through `Options.FS`, so the barrier's encrypting file
+  system covers the local files only. `objstore.NewEncryptedRemote` seals each
+  whole object with the same barrier. The node's store and a system or
+  `prefix` tenant's database are sealed under the node barrier; a
+  `barrier`-isolated tenant's under its tenant barrier, never falling back to
+  the node key. A sealed barrier refuses the open
+  (`lifecycle.ObjstoreBarrierSealedError`), and so does a tenant key that
+  cannot be resolved (`lifecycle.ObjstoreTenantKeyError`), before any object
+  or file is created.
+- **Reads fetch whole objects.** go-objstore has no ranged read, so the first
+  read of an object copies it whole into the local cache, and later reads are
+  served from there. The cache sits below the encrypting remote, so it holds
+  the sealed bytes. It is written through on create, dropped on delete and
+  otherwise unbounded: a node that reads everything keeps a copy of everything.
+- **Format marker.** `objstore.EnsureLSMFormat` writes `qrdb-objstore-format`,
+  version `3`, into an empty bucket. A bucket in the one-object-per-key layout
+  (version `2`) is refused (`objstore.FormatVersionMismatchError`), as is a
+  non-empty one with no marker (`objstore.LSMFormatMarkerMissingError`). There
+  is no migration.
+- **The local files are part of the store.** The MANIFEST says which objects
+  are live. If the local directory is lost, the objects stay in the bucket but
+  cannot be read; a database whose data directory is lost opens empty under a
+  new prefix.
+
+A store's provider settings come from the node's `storage.objstore` section; an
+unset provider is `local`, in `<dataDir>/objstore`. The archive tiers,
+`glacier` and `azurearchive`, are refused before anything is opened: their
+retrieval delay is measured in hours, which a read path cannot absorb.
+
 ### The objstore engine: encoded object names
+
+This engine stores one object per key. A database with its own `objstore` block
+opens it (`objstoredb.Open`), and so does an embedder through the SDK's
+`NewObjStoreStorage`. Every `Set` and `Delete` is one provider request, and a
+listing costs one entry per key.
 
 A non-empty store with no format marker, or with a marker naming another
 version, is refused at open. A storage key is arbitrary bytes, but a
@@ -405,6 +468,9 @@ ships); `pkg/server/lifecycle.NewVolumeRegistry` builds it.
 |---|---|---|
 | `storage.Storage` interface | `pkg/storage` | go-qrdb |
 | The memory, file, pebble and objstore engines | `pkg/storage/{memory,file,pebble,objstore}` | go-qrdb |
+| The option that puts Pebble's SSTables on a remote store | `pkg/storage/pebble/remotelsm` | go-qrdb |
+| Opening the segment layout for a node, a tenant home and a database | `pkg/server/lifecycle` | go-qrdb |
+| `remote.Storage` and the creator id | — | **Pebble v2** |
 | Volume registry and providers | `pkg/volume` | go-qrdb |
 | Object-storage backends (local, memory, S3, GCS, Azure, Glacier) and the pool primitive | — | **go-objstore** |
 | `seal.StorageBackend` shape, reached from a `storage.Storage` through `seal.NewStorageAdapter` | `pkg/seal` | **go-quicraft** |
@@ -447,9 +513,7 @@ credential file and settings the backend rejects are refused at open only.
 
 A project above go-quicbaas reaches the provider only through the go-quicbaas
 SDK, never through go-qrdb. The consumer's open returns go-qrdb's key-value
-`Storage`, not a go-objstore blob interface, so row `object-storage-lsm` must
-keep an SDK opener that returns `Storage` on a named provider when it changes
-the layout behind `NewObjStoreStorage`. The owner's answers to the seam's
+`Storage`, not a go-objstore blob interface. The owner's answers to the seam's
 questions (decided, rulings 1835 and 1888) are in
 [../decisions/object-storage-provider-seam.md](../decisions/object-storage-provider-seam.md).
 
@@ -489,421 +553,24 @@ questions (decided, rulings 1835 and 1888) are in
 - **No revision history.** That belongs to the MVCC state machine — see
   [../key-value/](../key-value/architecture.md).
 - **No cipher of its own.** The barrier supplies the encrypting file system
-  (and, for `objstore`, the value cipher).
+  and seals the segment layout's bucket objects.
 - **No cloud object-storage backends of its own.** Those are go-objstore's, and
   are build-tag gated (`awss3`, `gcpstorage`, `azureblob`, `glacier`,
   `azurearchive`).
 
-## Target design: object-storage LSM segment layout
+## Not built
 
-### Problem with the flat `objstore` engine
+The SPEC row `object-storage-lsm` is `future`. Of it, main does not have:
 
-A standalone `storage.backend: objstore` node now opens the Pebble engine
-with its SSTables in the bucket (see engineering.md, "Target design:
-`objstore` as Pebble remote storage"); the flat engine's package code still
-exists. The flat engine in `pkg/storage/objstore` stores one object per key, under a name encoded from
-the key (see "The objstore engine: encoded object names" above). The encoding
-makes every key up to the global cap storable on every provider, so the
-engine is correct for arbitrary bytes. What it cannot change is the cost of
-the model itself:
+- **The segment layout for a database's own `objstore` block.** Such a
+  database runs the one-object-per-key engine. Whatever replaces it must keep
+  an SDK opener that returns `Storage` on a named provider.
+- **Object storage as a Raft state machine's store.** `raft.sm_storage` and a
+  database's raft state storage accept `pebble`, `file` and `memory` only.
+- **Ranged reads.** They need a ranged read in go-objstore.
 
-- **Write cost scales with key count.** Every `Set` and `Delete` is one
-  provider request, and a batch adds a journal object published, applied and
-  cleared around its records.
-- **Listing cost scales with key count.** `List` and iteration list objects;
-  a hashed name (a key longer than about 500 bytes) cannot narrow a listing,
-  so every hashed record is read for its key.
-- **It is outside the barrier.** The barrier's encrypting file system does
-  not reach a provider's objects, so the flat engine's objects are plaintext;
-  a sealed node refuses a database's `backend: objstore` with its own
-  `objstore` block (`database.SealedNodeBackendError`).
-- **It is refused as a Raft hot apply path.** A per-database `objstore`
-  backend with no `objstore` block no longer uses this engine: it opens the
-  LSM layout under a prefix of its own (phase 2 below). One with its own
-  `objstore` block opens the flat engine from its own provider, settings and
-  credential files (`openStorage` through the `objstoredb.Open` opener), but
-  `objstore` is refused as a Raft state machine.
-
-### Direction this design proposes
-
-**Object storage moves to an LSM segment layout.** Keys live inside sorted,
-immutable segment files; object names are short, opaque segment identifiers
-that carry no key material. When it ships, this layout replaces the
-one-object-per-key engine; the two are not kept side by side.
-
-**go-objstore stays the only source of object-storage backends.** The seam is
-`pkg/storage.Storage`, as it is today: go-qrdb adds no backend of its own, and
-a composer configures the provider per go-objstore backend exactly as it does
-for the shipped engine. What changes is the layout go-qrdb keeps in the
-bucket, not who supplies the bucket.
-
-### Shape chosen
-
-**Do not write an LSM from scratch. Compose Pebble v2's remote-storage support
-over go-objstore.** qrdb already depends on `github.com/cockroachdb/pebble/v2`
-(v2.1.7 at the time of writing) for the `pebble` engine. Pebble v2 can keep its sorted SSTables on an
-object-storage-shaped backend through two pieces in
-`objstorage/remote` / `objstorage/objstorageprovider`:
-
-```go
-type remote.Storage interface {
-    io.Closer
-    ReadObject(ctx context.Context, objName string) (remote.ObjectReader, int64, error)
-    CreateObject(objName string) (io.WriteCloser, error)
-    List(prefix, delimiter string) ([]string, error)
-    Delete(objName string) error
-    Size(objName string) (int64, error)
-    IsNotExistError(err error) bool
-}
-
-pebble.Options{
-    Experimental: pebble.Experimental{
-        RemoteStorage:         remote.StorageFactory,  // locator -> remote.Storage
-        CreateOnShared:        remote.CreateOnSharedAll, // every sstable remote
-        CreateOnSharedLocator: remote.Locator("<provider>/<prefix>"),
-    },
-}
-```
-
-Object names Pebble generates for remote objects are its own, not qrdb's keys:
-`<hash>-<creator-id>-<file-num>.sst` (e.g. `1a3f-2-000001.sst`,
-`objstorageprovider/remote_obj_name.go`) — at most ~24 bytes, no NUL bytes, no
-path separators. **This retires the entire key-length problem**: it is not
-narrowed, it does not apply, because segment names never derive from qrdb
-keys. See "Decisions needing the owner" (OS-5) for what becomes of the
-encoded-name layout and the stores written in it.
-
-**The new `pkg/storage/objstore` package stops being a KV engine and becomes a
-`remote.Storage` adapter over go-objstore**, consumed by `pkg/storage/pebble`
-through a construction option, `remotelsm.WithRemote(objstore.NewRemote(provider,
-settings), locator, strategy)` in package `pkg/storage/pebble/remotelsm`, which
-binds through `pebble.WithOpenHook` so `pkg/storage/pebble` itself keeps no
-`objstorage/remote` import (lean standalone gate). There is no second, parallel
-engine implementation:
-
-```
-pkg/storage/pebble        — unchanged: *pebble.DB, storage.Storage, Batch, Iterator, Snapshot
-pkg/storage/objstore       — rewritten: remote.Storage adapter + encrypting wrapper over go-objstore
-                             (ReadObject/CreateObject/List/Delete/Size/IsNotExistError)
-```
-
-This is what makes "every engine on every backend" true for `objstore` by
-construction rather than by re-implementation: `pkg/storage/pebble.PebbleStorage` is
-already composed by `MVCCEngine`, secondary indexes, time series and vector
-storage. An `objstore`-backed database becomes a `*pebble.DB` whose SSTables
-happen to live in a bucket; nothing above `storage.Storage` changes, and
-nothing needs to be re-taught to a second KV implementation. The flat
-`Engine`/`Batch`/`Iterator` in `pkg/storage/objstore` and its batch commit
-journal (`pkg/storage/objstore/journal.go`) are deleted with it: Pebble's own
-WAL and manifest give this backend the same atomic-batch and crash-replay
-guarantees the `pebble` backend has today, for the same reason — it **is**
-the `pebble` backend, with one storage option changed.
-
-Composition, conceptually:
-
-```
-                     +-------------------------------+
-                     | pkg/storage/pebble.PebbleStorage|   storage.Storage
-                     |   (*pebble.DB, unchanged)      |   (Get/Set/Delete/List/
-                     +----------------+----------------+   Exists/Batch/Snapshot)
-                                      |
-                 local vfs.FS         |         remote.Storage
-         (WAL, MANIFEST, block cache) |     (sorted, immutable SSTables)
-                                      |
-                              +-------+--------+
-                              |  pkg/storage/   |
-                              |  objstore       |  encrypts, then calls go-objstore
-                              |  (remote.Storage|
-                              |   adapter)      |
-                              +-------+--------+
-                                      |
-                          go-objstore common.Storage
-                          (local | memory | s3 | gcs | azure)
-```
-
-### Decisions needing the owner
-
-Each question implementing this design requires deciding is answered below
-with a recommendation. Adopting the design at all (OS-0) was decided as
-option A; these are the questions adopting it raises. The
-decision record
-[../decisions/object-storage-lsm.md](../decisions/object-storage-lsm.md) lays
-out each one (OS-0 and OS-1 to OS-7) with its options, the recommendation, the
-go-objstore API each option relies on, and which are decided and
-which are still open for the owner's ruling.
-
-**OS-1 — Is Pebble v2's remote storage a stable, supported surface?**
-No — it is real, functional and already used in production by CockroachDB, but
-every knob lives under `pebble.Options.Experimental`
-(`RemoteStorage`, `CreateOnShared`, `CreateOnSharedLocator`,
-`SecondaryCacheSizeBytes`), which is Pebble's own naming for "no API
-stability promise." Two concrete caveats: (1) it requires
-`FormatMajorVersion >= FormatMinForSharedObjects` (`= FormatVirtualSSTables`);
-every main store is already above it, because go-qrdb pins the format:
-`pkg/storage/pebble.FormatMajorVersion` (`FormatValueSeparation`) is the
-on-disk format of every main store, and it changes only by a code change, never
-by a Pebble bump. `Open` in `pkg/storage/pebble` (the one open path of the
-state machines, `PebbleStorage` and the vector adapter) creates new stores at
-the pin and raises older stores to it. It refuses a caller's
-`Options.FormatMajorVersion` above the pin with a `*ConfigError`, and refuses a
-store whose on-disk format is above the pin (a newer build wrote it) with a
-`*FormatVersionError`, closing it again before any use.
-The re-encrypt destination, opened outside `Open`, is created at the pin too.
-A raised store can never be read by an older Pebble build. (2) Every Pebble instance that writes to a shared locator
-needs a `CreatorID` (`SetCreatorID`, `objstorage.CreatorID`), assigned once and
-persisted locally — this is the "whose object is this" identity the design
-below (OS-4) builds on.
-**Recommendation: proceed.** "Experimental" here means Pebble reserves the
-right to change the Go API shape across versions, not that the mechanism is
-unsound; CockroachDB's disaggregated-storage deployments are the production
-proof. Pin to an exact `pebble/v2` version (already qrdb's practice) and treat
-an upgrade that touches `objstorage/remote` as a reviewed change, same as any
-other Pebble bump.
-
-**OS-2 — WAL placement.**
-Pebble's WAL and MANIFEST are never remote-storage candidates — only SSTables
-(and blobs) go through `remote.Storage`; `WALDir` is always a local `vfs.FS`
-path, and `WALFailover` only fails over to a second *local* directory.
-There is no "remote WAL" option to evaluate; the question is really whether
-the local WAL needs to be durable on its own.
-- A `raft.sm_storage` / `raft.state_storage: objstore` database (hot apply
-  path, only if OS-7 is accepted): the Raft log is the durability backstop beyond `lastApplied`, exactly
-  as for `sm_storage: pebble` today. The local WAL can be small and the
-  replica's own recovery already depends on replaying from the Raft log past
-  whatever the local WAL lost — this is not a new property this design
-  introduces.
-- A standalone node's `storage.backend: objstore`, or a database's
-  `backend: objstore` (a non-replicated binding — see
-  [../databases/architecture.md](../databases/architecture.md)): there is no
-  replicated log underneath it. The local WAL **must** be durable, on a real
-  local disk, exactly like `backend: pebble` today. It lives in the store's
-  local data directory, resolved the same way as the `pebble` engine's (the
-  node's data directory, or a volume pool —
-  [../volume-pools/](../volume-pools/)). **Nothing here is optional or
-  remote.**
-**Recommendation:** local, durable WAL + MANIFEST in both modes, in the same
-local data directory the `pebble` engine uses. Only the SSTables move to the
-bucket.
-
-**OS-3 — Ownership: per-replica prefix, or shared across replicas?**
-qrdb's Raft model has every replica apply independently to its own state
-machine and its own storage (`../key-value/architecture.md` — "replication is
-the host's property, not the engine's"). CockroachDB's own shared-storage work
-goes further (replicas sharing one physical SSTable set, follower reads served
-from shared storage without a local copy) — that changes *what a replica is*,
-which is out of scope for a storage-engine change and is not needed for an
-LSM segment layout.
-**Recommendation: each owning Pebble instance gets its own bucket prefix and
-its own `CreatorID` — never shared.** For a `backend: objstore` local binding
-there is exactly one instance (one owning node per OD-2 in
-`../databases/architecture.md`), so this is trivially one prefix. For a future
-Raft-replicated `objstore` hot apply path (OS-7, not phase 1), each replica
-still applies independently and still gets its own exclusive prefix; a
-replica that is replaced does not inherit the old replica's objects, which are
-reclaimed like any other obsolete SSTable. Compaction ownership therefore
-never crosses an instance boundary, and cost is the same N-times storage a
-Raft group already pays on local disks today — this design changes *where*
-the bytes are durable, not how many copies of them must exist.
-
-**OS-4 — Encryption at rest: a real gap, not a detail.**
-`pkg/atrest.Encryptor.Wrap` wraps `pebble.Options.FS` — a `vfs.FS` — with
-`seal/encfs`. `Options.Experimental.RemoteStorage` is a **different**
-interface; Pebble never routes a remote object through `FS` at all. **The
-existing barrier wiring does not reach remote SSTables, full stop; this is not
-covered by "engines store what they are given" today because the engine has
-no encrypting layer on this path of its own.** The flat engine had the same
-gap: a standalone `objstore` store under the seal started with one WARN and
-an `unencryptedAtRest` capability entry.
-- A: go-objstore has its own `Encrypter`/`EncryptedStorage` (`pkg/common`).
-  Rejected — a second, parallel crypto path with its own key material is
-  exactly the "no hand-rolled crypto, one canonical home" problem this
-  project avoids everywhere else, and it does not share key custody with the
-  barrier.
-- B: rely on the provider's own server-side encryption (SSE-S3, SSE-KMS) only.
-  Rejected as the sole mechanism — it is provider-conditional (the "local" and
-  "memory" providers have none), and leaves data outside the barrier's custody
-  model entirely.
-- C (recommended): a new encrypting `remote.Storage` wrapper in
-  `pkg/storage/objstore`, parallel in spirit to `seal/encfs` but shaped for
-  whole-object payloads instead of a `vfs.File`: encrypt the plaintext object
-  with the **same `seal.StorageBarrier` AEAD** (AES-256-GCM, already audited,
-  already the mechanism `encfs` uses) before `CreateObject`, decrypt after
-  `ReadObject`. No new cipher, no new key hierarchy — the barrier's existing
-  per-tenant DEK is the key, as it already is for local Pebble files.
-**Recommendation: C.** This closes the gap rather than documenting around it.
-
-**OS-5 — The encoded-name layout, and the stores written in it.**
-Pebble's object-naming code (`remoteObjectName`) never takes a qrdb key as
-input, so the direct and hashed key encodings, the per-name length limits
-they work within, and the hashed records' key verification all go away with
-the one-object-per-key engine; nothing replaces them. A store written in the
-encoded-name layout (format marker `qrdb-objstore-format`, version `2`) is a
-different on-disk format from an LSM store. The shipped engine already
-refuses a foreign layout at open rather than misread it, and ships no
-migration code.
-**Recommendation:** the LSM store carries its own format marker, and opening
-a version-`2` store with it is refused at open with the typed format error,
-as any foreign layout is today. There is no in-place migration: data moves by
-a logical copy, read out through the binary that wrote it and written in
-through the new one, or through backup and restore
-([../backup-restore/](../backup-restore/)).
-
-**OS-6 — go-objstore has no ranged read.**
-`common.Storage.Get`/`GetWithContext` return a whole-object `io.ReadCloser`;
-there is no `ReadAt`/byte-range method. Pebble's `remote.ObjectReader.ReadAt`
-expects concurrent, partial, offset reads of potentially large SSTables — the
-pattern every mainstream object-store API (S3, GCS, Azure, MinIO) supports
-natively via HTTP Range, and every local filesystem supports via
-`os.File.ReadAt`. go-objstore's own interface does not expose it.
-**Recommendation:** ask go-objstore, which owns the provider interface, for a
-ranged read method on `common.Storage`; go-qrdb does not add one around it. Until it lands, `pkg/storage/objstore`'s
-`ReadObject` fetches the whole object once per Pebble open (not per `ReadAt`
-call — cached locally, keyed by object name) and serves `ReadAt` from the
-cached bytes; this is a performance caveat for cold reads of large SSTables,
-not a correctness one, and Pebble's own `SecondaryCacheSizeBytes` block cache
-already absorbs the common case (repeated reads of the same block range).
-
-**OS-7 — Lifting "objstore is refused as a hot apply path."**
-Today [engineering.md](engineering.md)'s error table refuses objstore as
-`raft.sm_storage` outright. A database's `backend: objstore` was refused when
-the database opened; that refusal is gone (see "Phase 2" below). With Pebble's native atomic batch and WAL, an
-`objstore`-backed store is the `pebble` engine, so the per-database refusal
-has nothing left to protect. Whether to also allow it as a Raft
-`sm_storage`/`state_storage` choice is a separate question with its own blast
-radius (every replica now writes to a bucket under load, under compaction,
-under leader failover).
-**Recommendation:** lift the refusal only for a database's
-`backend: objstore` non-replicated binding, in phase 2 (see "Phased
-implementation plan"). Leave the Raft hot-apply-path refusal in place until a
-phase 3 that is scoped, acceptance-tested under compaction and
-leader-failover load, and — because it changes what a replica durably writes
-where — proposed into a group the same way every new Raft-visible behavior is
-gated (the cluster feature gate described in
-[../databases/architecture.md](../databases/architecture.md)).
-
-### Alternatives considered
-
-- **Keep one object per key, under encoded names** — the shipped engine. It
-  is correct for every key, but write and listing cost scale with key count
-  whatever the encoding, it carries a journal object to make a batch atomic,
-  and it stays outside the barrier.
-- **Keep the batch commit journal on the flat engine.** Moot under this
-  design: Pebble's own WAL gives the LSM layout atomic batches, so the journal
-  is deleted with the flat engine.
-- **A different pure-Go LSM-on-object-storage library.** Surveyed and none
-  found at comparable maturity: the closest prior art (e.g. SlateDB) is Rust,
-  not Go, and RocksDB-Cloud is C++. Pebble is already a qrdb dependency,
-  already production-hardened as the `pebble` engine, and its remote-storage
-  support is exercised in production by CockroachDB. No alternative library
-  clears that bar.
-- **CockroachDB-style disaggregated storage** (replicas sharing one physical
-  SSTable set; followers serve reads from shared storage without their own
-  local copy). Rejected for this program: it changes the Raft apply model
-  itself (replicas stop being independent appliers), which is a materially
-  larger change than a storage engine, and is not what "every engine runs on
-  every backend" or "no node-local logical state" asked for — see OS-3.
-- **An in-house LSM.** Not pursued — it is the last resort, and nothing here
-  forces it: Pebble's remote storage reaches the target shape (sorted segments, short opaque segment names) without writing
-  one.
-
-### Recovery and backup, briefly
-
-- **Node loss, `objstore` (single owner, non-replicated binding).** The
-  bucket already holds every durable SSTable; only the local WAL/MANIFEST are
-  lost with the node. Reopening on a replacement node is cheap (no data
-  re-transfer, just MANIFEST + WAL recovery) **provided the old owner is
-  fenced before the new one opens the same prefix** — that fencing and
-  ownership handoff is the placement and catalog design in
-  [../databases/architecture.md](../databases/architecture.md) (OD-2, OD-4), not something this storage engine
-  invents. This design depends on that mechanism; it does not duplicate it.
-- **Node loss, a Raft replica (if OS-7 is later accepted).** Unchanged from
-  today's `sm_storage: pebble`: a replacement replica gets a fresh local
-  directory and its own new prefix/`CreatorID`, and is caught up through the
-  existing `SaveSnapshot`/`RecoverFromSnapshot` path
-  (`pkg/statemachine/*.go`). The dead replica's old prefix is simply
-  abandoned and reclaimed — consistent with OS-3's no-sharing answer.
-- **Backup and restore stay on the existing logical path, unchanged.**
-  `../backup-restore/architecture.md`'s shard snapshots already iterate
-  through `storage.Reader` to a destination that can itself be a go-objstore
-  URI — that is backend-agnostic today and stays so. A bucket-native fast
-  backup (copying live SSTable objects directly, using Pebble's own
-  ref-tracking metadata instead of re-reading every key) is a plausible
-  future optimization but is explicitly **not** part of this design: it is
-  not needed for correctness, and backup and restore stay simple.
-
-### Provider coverage
-
-Every go-objstore provider that supports fast, random reads is viable:
-`local`, `memory`, `s3`, `gcs` and `azure` — reachable at Pebble object names
-of ~24 bytes, nowhere near any provider's name-length limit (OS-5).
-**`glacier` and `azurearchive` are archive tiers with retrieval delays
-measured in hours**: they cannot serve `ReadObject` at the latency an LSM read path needs and must stay
-what they already are — backup/archive destinations reached through
-`../backup-restore/`, never a live `objstore` provider.
-
-### Component boundaries (target)
-
-| Piece | Package | Owner |
-|---|---|---|
-| `pebble.PebbleStorage`, `storage.Storage`, `Batch`, `Iterator`, `Snapshot` | `pkg/storage/pebble` | go-qrdb (unchanged) |
-| `remote.Storage` adapter over go-objstore, encrypting wrapper (OS-4) | `pkg/storage/objstore` | go-qrdb (rewritten) |
-| `common.Storage` providers (local, memory, s3, gcs, azure) and their build tags | — | **go-objstore** |
-| Ranged/offset reads on `common.Storage` (OS-6, not yet available) | — | **go-objstore** — requested there, not implemented here |
-| `remote.Storage`, `objstorage.CreatorID`, `Options.Experimental.RemoteStorage` | — | **Pebble v2** (`cockroachdb/pebble/v2`) |
-| Fencing and ownership handoff for a single-owner local binding | `pkg/database`, `pkg/placement` | go-qrdb (`../databases/` design, depended on, not owned here) |
-
-### Phased implementation plan
-
-**Phase 1 — the adapter and the engine option.**
-Rewrite `pkg/storage/objstore` as the `remote.Storage` adapter (OS-6's interim
-whole-object cache) plus the encrypting wrapper (OS-4). Add
-`remotelsm.WithRemote(...)` in package `pkg/storage/pebble/remotelsm` (bound
-through `pebble.WithOpenHook`; `pkg/storage/pebble` keeps no
-`objstorage/remote` import, lean standalone gate), wiring
-`Options.Experimental.{RemoteStorage,CreateOnShared,CreateOnSharedLocator}`
-and a `CreatorID` persisted beside the local directory. Delete the flat
-`Engine`/`Batch`/`Iterator`/`Snapshot` and the batch commit journal in
-`pkg/storage/objstore` (superseded — see "Shape chosen"), so a standalone
-node's `storage.backend: objstore` opens the LSM layout, and a store in the
-encoded-name layout is refused at open (OS-5).
-- *Acceptance:* (1) the existing per-engine conformance suite passes with `pebble+remote` added
-  as a parametrized backend, local-provider go-objstore; (2) a kill-process
-  mid-compaction test shows no corruption and a clean reopen; (3) an
-  encryption round-trip test with the barrier on and off (OS-4); (4) a
-  provider-construction test asserting `glacier`/`azurearchive` are refused
-  with a typed error before any SSTable write is attempted; (5) `gofmt -l`,
-  `make vet-tags`, and a build-gate test that `pkg/storage/objstore` imports
-  neither a qrdb key type nor anything key-shaped — only object names.
-
-**Phase 2 — wire a database's `backend: objstore` as a non-replicated binding.**
-The `database.InvalidBackendError` refusal at `openStorage` is gone (owner
-ruling 633(b)): `openStorage` opens the objstore engine directly with the
-credential handle, through the factory's `database.WithObjectStorage` opener
-(`objstoredb.Open`), so a lean embedder links no go-objstore. Phase 2 would instead route it through `remotelsm.WithRemote` like any other
-non-replicated binding. The surrounding binding resolution is the databases
-feature's ([../databases/architecture.md](../databases/architecture.md));
-this phase owns only the storage side.
-- *Acceptance:* (1) `qrdb database create ... --backend objstore` round-trips
-  every engine (KV, MVCC, transactions, secondary indexes, vector, time
-  series) by exact key in that database's own bucket prefix; (2) a restart
-  with the local directory intact (normal restart, not node loss) recovers
-  with no data movement; (3) a test that removes *only* the local directory
-  (simulating node loss) and documents — does not silently paper over — that
-  reopening safely requires the fencing and ownership handoff of the
-  databases feature; this phase does not claim to solve that.
-
-**Phase 3 — OS-7, gated, if the owner accepts it.**
-Lift the hot-apply-path refusal for `raft.sm_storage`/`state_storage:
-objstore`, behind the existing cluster feature gate.
-- *Acceptance:* a three-node Raft group on `state_storage: objstore`; kill one
-  replica, replace it, confirm catch-up via `SaveSnapshot`/
-  `RecoverFromSnapshot` without reading the dead replica's old prefix; confirm
-  the dead prefix's objects are reclaimed; a compaction-under-load soak test.
-
-**Phase 4 — deferred, not scheduled.**
-Bucket-native fast backup/restore (OS-7's sibling: using Pebble's live-object
-set and ref metadata instead of a full logical scan). No acceptance criteria
-yet — explicitly future work, not blocking phases 1–3.
+The decisions behind the layout, with the alternatives, are in
+[../decisions/object-storage-lsm.md](../decisions/object-storage-lsm.md).
 
 ## Companion documents
 
