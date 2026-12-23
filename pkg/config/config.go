@@ -1064,10 +1064,6 @@ type TLSConfig struct {
 	// overrides that derivation on every listener, including /health.
 	ClientAuth string `yaml:"client_auth"`
 
-	// MinVersion specifies the minimum TLS version. Default is "TLS1.3".
-	// Only "TLS1.2" and "TLS1.3" are valid values.
-	MinVersion string `yaml:"min_version"`
-
 	// AdditionalCAs is the list of additional CA PEM file paths layered
 	// onto the server-side ClientCAs pool. The union is deduplicated by
 	// canonical filename so the same CA referenced from multiple paths
@@ -1095,15 +1091,6 @@ func (c *TLSConfig) CryptoTLSClientAuth() tls.ClientAuthType {
 	return v
 }
 
-// CryptoTLSMinVersion converts the MinVersion string to a uint16 TLS version.
-func (c *TLSConfig) CryptoTLSMinVersion() uint16 {
-	v, ok := tlsMinVersions[c.MinVersion]
-	if !ok {
-		return tls.VersionTLS13
-	}
-	return v
-}
-
 // clientAuthModes maps configuration string values to tls.ClientAuthType.
 var clientAuthModes = map[string]tls.ClientAuthType{
 	"none":               tls.NoClientCert,
@@ -1112,24 +1099,12 @@ var clientAuthModes = map[string]tls.ClientAuthType{
 	"require_and_verify": tls.RequireAndVerifyClientCert,
 }
 
-// tlsMinVersions maps configuration string values to TLS version constants.
-var tlsMinVersions = map[string]uint16{
-	"TLS1.2": tls.VersionTLS12,
-	"TLS1.3": tls.VersionTLS13,
-}
-
 // validClientAuthModes contains the accepted client auth mode strings.
 var validClientAuthModes = map[string]struct{}{
 	"none":               {},
 	"request":            {},
 	"require":            {},
 	"require_and_verify": {},
-}
-
-// validTLSMinVersions contains the accepted TLS minimum version strings.
-var validTLSMinVersions = map[string]struct{}{
-	"TLS1.2": {},
-	"TLS1.3": {},
 }
 
 // UnixConfig configures the Unix domain socket server.
@@ -2144,7 +2119,6 @@ func DefaultConfig() *Config {
 			// disables the auth-derived mTLS mode (VerifyClientCertIfGiven
 			// when auth is enabled), which would make cert-exempt endpoints
 			// like /health unreachable without a client certificate.
-			MinVersion: "TLS1.3",
 		},
 		Unix: UnixConfig{
 			SocketPath: "/var/run/qrdbd/qrdbd.sock",
@@ -2663,11 +2637,6 @@ func (c *Config) Validate() error {
 	if c.TLS.ClientAuth != "" {
 		if _, ok := validClientAuthModes[c.TLS.ClientAuth]; !ok {
 			return &ValidationError{Field: "tls.client_auth", Reason: "must be one of: none, request, require, require_and_verify"}
-		}
-	}
-	if c.TLS.MinVersion != "" {
-		if _, ok := validTLSMinVersions[c.TLS.MinVersion]; !ok {
-			return &ValidationError{Field: "tls.min_version", Reason: "must be one of: TLS1.2, TLS1.3"}
 		}
 	}
 

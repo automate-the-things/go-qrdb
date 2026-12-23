@@ -1830,10 +1830,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig.CAFile	field string `yaml:"
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig.CertFile	field string `yaml:"cert_file"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig.ClientAuth	field string `yaml:"client_auth"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig.CryptoTLSClientAuth	method (*T)() crypto/tls.ClientAuthType
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig.CryptoTLSMinVersion	method (*T)() uint16
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig.Enabled	field bool `yaml:"enabled"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig.KeyFile	field string `yaml:"key_file"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig.MinVersion	field string `yaml:"min_version"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.TenantConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.DefaultEntitlements	field github.com/jeremyhahn/go-qrdb/pkg/config.TenantEntitlementDefaults `yaml:"default_entitlements"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.DefaultQuotas	field github.com/jeremyhahn/go-qrdb/pkg/config.TenantQuotaDefaults `yaml:"default_quotas"`
