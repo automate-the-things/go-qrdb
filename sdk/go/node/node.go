@@ -1601,7 +1601,7 @@ type Node struct {
 	peerAttestation *middleware.PeerAttestationGate
 
 	// joinAttestation carries WithJoinAttestation from the node constructor
-	// to the feature gate (raftbackend.NewFeatureGate).
+	// to the feature gate (newFeatureGate).
 	joinAttestation *joinattest.Gate
 
 	// trustPool is the dynamic client-auth trust pool (pkg/clienttrust)
@@ -2854,7 +2854,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, pending.cfg)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -3237,6 +3237,24 @@ func (n *Node) attachVolumeCatalog(host service.Host) error {
 		}
 	}
 	return nil
+}
+
+// newFeatureGate returns the feature gate for the groups of host, logging to
+// the node's logger, or nil when host has no transport: its groups hold only
+// this process and need no gate. It is raftbackend.NewFeatureGate with the
+// node's logger, and both clustered start paths build their gate here.
+func (n *Node) newFeatureGate(host *quicraft.Host, cfg *qrdbconfig.Config) (*featuregate.Gate, error) {
+	if host.NodeIdentity() == "" {
+		return nil, nil
+	}
+	return featuregate.New(featuregate.Config{
+		Self:            featuregate.Self{ReplicaID: cfg.Raft.ReplicaID},
+		SystemShardID:   shard.ShardKV,
+		Members:         featuregate.HostMembership(host),
+		LedgerDir:       cfg.Raft.DataDir,
+		JoinAttestation: n.joinAttestation,
+		Logger:          n.logger,
+	})
 }
 
 // startTenantMoves wires tenant moves between volume pools over the catalog
@@ -4120,7 +4138,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, cfg)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}
