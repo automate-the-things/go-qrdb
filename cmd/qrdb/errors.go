@@ -14,7 +14,10 @@
 
 package main
 
-import "strconv"
+import (
+	"io/fs"
+	"strconv"
+)
 
 // TransportError is returned when transport construction fails.
 type TransportError struct {
@@ -488,6 +491,48 @@ func (e *DEKKeyDirError) Error() string {
 
 // Unwrap returns the underlying error.
 func (e *DEKKeyDirError) Unwrap() error { return e.Err }
+
+// DEKKeyFileError is returned by the embedded server's DEK rotate when the
+// tenant's key file cannot be read, created or synced.
+type DEKKeyFileError struct {
+	Path string
+	Err  error
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyFileError) Error() string {
+	return "embedded: tenant DEK key file " + strconv.Quote(e.Path) + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *DEKKeyFileError) Unwrap() error { return e.Err }
+
+// DEKKeyFileInvalidError is returned by the embedded server's DEK rotate when
+// the tenant's key file exists and is not a regular 32-byte file that only
+// its owner may read and write. The file is left as it is.
+type DEKKeyFileInvalidError struct {
+	Path string
+	Size int64
+	Mode fs.FileMode
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyFileInvalidError) Error() string {
+	return "embedded: tenant DEK key file " + strconv.Quote(e.Path) + " must be a regular 32-byte file with mode 0600; it has " +
+		strconv.FormatInt(e.Size, 10) + " bytes and mode " + e.Mode.String()
+}
+
+// DEKKeyFileMissingError is returned by the embedded server's DEK rotate when
+// the tenant's key file is gone while the tenant holds keys wrapped under it.
+// A new file could not unwrap them, so none is created.
+type DEKKeyFileMissingError struct {
+	Path string
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyFileMissingError) Error() string {
+	return "embedded: tenant DEK key file " + strconv.Quote(e.Path) + " is missing and the tenant's keys are wrapped under it; restore it from a backup"
+}
 
 // ExportCertNilInputError is returned by CertBinding.Export when called
 // with a nil input. Export builds its PKCS#12 archive entirely locally, so
