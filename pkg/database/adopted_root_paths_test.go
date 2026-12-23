@@ -450,7 +450,7 @@ func TestStoreRootRemovalHelpers_Failures(t *testing.T) {
 	if err := removeEmptyDir(file); err == nil || !strings.Contains(err.Error(), file) {
 		t.Fatalf("removeEmptyDir(file) = %v, want a failure naming %s", err, file)
 	}
-	if err := clearDBDir(file); err == nil {
+	if _, err := clearDBDir(file); err == nil {
 		t.Fatal("clearDBDir(file) = nil, want a failure")
 	}
 	if _, err := os.Stat(file); err != nil {

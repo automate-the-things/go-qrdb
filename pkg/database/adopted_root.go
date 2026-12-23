@@ -1091,38 +1091,115 @@ func removeDurably(path string) error {
 // but its adoptedRootsFile, and fsyncs the directory. A store root the
 // directory records goes through removeOwnedRoot. A directory that is
 // already gone is not an error.
-func clearDBDir(dbDir string) error {
-	entries, err := os.ReadDir(dbDir)
+// clearDBDir removes every entry of a dropped database's catalog directory
+// but its adoptedRootsFile, through the directory opened once, and fsyncs
+// it. A store root the directory records goes through removeOwnedRoot. It
+// returns what it cleared: the directory and the roots file, by identity,
+// for retireDBDir. A directory that is already gone is not an error.
+func clearDBDir(dbDir string) (clearedDBDir, error) {
+	dir, err := os.OpenRoot(dbDir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return clearedDBDir{}, nil
 	}
 	if err != nil {
-		return err
+		return clearedDBDir{}, err
+	}
+	defer func() { _ = dir.Close() }()
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return clearedDBDir{}, err
 	}
 	records, err := readAdoptedRoots(dbDir)
 	if err != nil {
-		return err
+		return clearedDBDir{}, err
 	}
-	for _, e := range entries {
-		if e.Name() == adoptedRootsFile {
+	names, err := openedNames(dir)
+	if err != nil {
+		return clearedDBDir{}, err
+	}
+	for _, name := range names {
+		if name == adoptedRootsFile {
 			continue
 		}
-		path := filepath.Join(dbDir, e.Name())
+		path := filepath.Join(dbDir, name)
 		if _, recorded := records[path]; recorded {
 			// A store root in the catalog directory (an object-storage
 			// database's default data directory) is removed only through
 			// the directory proved its own, never by name: another store
 			// may stand at its path now (round 8 finding 2).
 			if err := removeOwnedRoot(dbDir, path); err != nil {
-				return err
+				return clearedDBDir{}, err
 			}
 			continue
 		}
-		if err := fsync.RemoveAll(path); err != nil {
-			return err
+		if err := fsync.RemoveAllIn(dir, dbDir, name); err != nil {
+			return clearedDBDir{}, err
 		}
 	}
-	return fsync.Dir(dbDir)
+	if err := fsync.Dir(dbDir); err != nil {
+		return clearedDBDir{}, err
+	}
+	cleared := clearedDBDir{dir: opened}
+	if fi, err := dir.Lstat(adoptedRootsFile); err == nil && fi.Mode().IsRegular() {
+		cleared.roots = fi
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return clearedDBDir{}, err
+	}
+	return cleared, nil
+}
+
+// clearedDBDir is what clearDBDir cleared: the catalog directory and its
+// adoptedRootsFile as they were then, by identity; nil when absent.
+type clearedDBDir struct {
+	dir, roots os.FileInfo
+}
+
+// retireDBDir removes a dropped database's catalog directory once the
+// catalog record is gone (invariant D2): only the adoptedRootsFile
+// clearDBDir left, and only while the directory and the file are still the
+// ones it cleared, then the directory itself while it is empty, by rmdir
+// (rmdirDurably) -- never a recursive removal by name. A directory put at
+// the path since, or anything put in the cleared one, is kept with what it
+// holds (invariants D1 and D4, review finding 1 of PR #2793, round 9): it
+// is a successor's, and the drop is complete without it.
+func retireDBDir(dbDir string, cleared clearedDBDir) error {
+	if cleared.dir == nil {
+		return nil
+	}
+	dir, err := os.OpenRoot(dbDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open catalog directory %q: %w", dbDir, err)
+	}
+	defer func() { _ = dir.Close() }()
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return fmt.Errorf("check catalog directory %q: %w", dbDir, err)
+	}
+	atPath, err := os.Lstat(dbDir)
+	if err != nil {
+		return fmt.Errorf("check catalog directory %q: %w", dbDir, err)
+	}
+	if !atPath.IsDir() || !os.SameFile(opened, atPath) || !os.SameFile(opened, cleared.dir) {
+		return nil
+	}
+	if cleared.roots != nil {
+		fi, err := dir.Lstat(adoptedRootsFile)
+		switch {
+		case err == nil && os.SameFile(fi, cleared.roots):
+			if err := dir.Remove(adoptedRootsFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("remove %q: %w", filepath.Join(dbDir, adoptedRootsFile), err)
+			}
+			if err := fsync.Dir(dbDir); err != nil {
+				return fmt.Errorf("sync catalog directory %q: %w", dbDir, err)
+			}
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			return fmt.Errorf("check %q: %w", filepath.Join(dbDir, adoptedRootsFile), err)
+		}
+	}
+	return rmdirDurably(dbDir)
 }
 
 // syncAncestors fsyncs the parent of dir and each directory above it up to
