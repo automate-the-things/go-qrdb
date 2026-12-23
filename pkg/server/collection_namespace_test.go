@@ -278,7 +278,7 @@ func TestCollectionServiceResolvesThroughTheRegistryLikeItsSiblings(t *testing.T
 type staticCatalog struct{}
 
 // DatabaseExists reports whether db is the one database this catalog holds.
-func (staticCatalog) DatabaseExists(_, db string) bool { return db == "appdb" }
+func (staticCatalog) DatabaseExists(_, db string) (bool, error) { return db == "appdb", nil }
 
 // TestApplyCompositeNamespacesTheCollectionEngines is the same claim one layer
 // down, at the wrapper that every prefix/barrier/volume request passes
