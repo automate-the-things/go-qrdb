@@ -80,18 +80,23 @@ plaintext) that is initialized with an empty secret and serves normally until
 migrated. A self-managed tenant barrier reaches the same state via
 `POST /v1/tenants/{id}/barrier/init/complete` with `{"strategy":"none"}` and
 the proof of possession `init/begin` asked for (`qrdb tenant barrier-init
---id <id> --strategy none` runs both calls).
+--id <id> --strategy none` runs both calls; over a network transport the proof
+is signed with the key given by the root `--key-file` flag).
 
 ```
 # system barrier (admin)
-qrdb barrier enable-encryption --strategy passphrase --passphrase '…'
+qrdb barrier enable-encryption --strategy passphrase --passphrase '…' --assume-yes
 
 # a single tenant's dedicated barrier
-qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase '…'
+qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase '…' --assume-yes
 
 # Shamir M-of-N target
-qrdb barrier enable-encryption --strategy shamir --shamir-threshold 2 --shamir-total 3
+qrdb barrier enable-encryption --strategy shamir --shamir-threshold 2 --shamir-total 3 --assume-yes
 ```
+
+The command is destructive, so it asks for confirmation. Without
+`--assume-yes` (`-y`) it prompts, and it aborts when standard input is not a
+terminal, so scripts and CI must pass `--assume-yes`.
 
 How it works:
 
@@ -164,10 +169,10 @@ logical snapshot boundary and per-node key derivation (see
 
 ```bash
 # System barrier (admin scope) — all nodes migrate
-qrdb barrier enable-encryption --strategy passphrase --passphrase '…'
+qrdb barrier enable-encryption --strategy passphrase --passphrase '…' --assume-yes
 
 # Tenant's dedicated barrier only — all replica nodes of that tenant migrate
-qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase '…'
+qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase '…' --assume-yes
 ```
 
 **Internally:**

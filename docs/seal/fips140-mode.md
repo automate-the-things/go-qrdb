@@ -49,13 +49,12 @@ level at run time, and the level is `only`, not `on`:
 
 `on` cannot fail on the thing the job exists to catch: a regulated path can use
 prohibited cryptography and the job still reports green. `only` is the setting a
-FedRAMP / PCI DSS v4 / HIPAA gate has to run (handbook
-`software/conventions/configuration.md` §5).
+FedRAMP / PCI DSS v4 / HIPAA gate has to run.
 
 **Scope: the whole suite, sharded.** The job
 runs every package the unit legs run, each whole and once, never a subset: a
 FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
-runs without the race detector (ci-template v1.80): the coverage legs already
+runs without the race detector: the coverage legs already
 run every package of both modules under `-race`. Speed comes from sharding,
 not from narrowing. `make -s print-fips-packages` lists what the shards run
 as `<module dir> <import path>` lines, a package run whole, and
@@ -133,8 +132,7 @@ The deterministic role identifiers are RFC 9562 §5.8 UUIDv8 over SHA-256; see
 reached in a dependency either.** `go-truststrap`'s Noise handshake still uses
 X25519, but `pkg/clusterenroll` does not call it when
 `crypto/fips140.Enabled()` (`pkg/clusterenroll/fips.go`). See
-[Open blockers](#open-blockers) for the ruling and for what remains
-unavailable as a result.
+[Open blockers](#open-blockers) for what remains unavailable as a result.
 
 ### AES-GCM — `cipher.NewGCM` → `cipher.NewGCMWithRandomNonce`
 
