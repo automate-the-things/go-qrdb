@@ -254,7 +254,7 @@ ignored. Recovery generation takes `threshold`, `policy` and
 
 ## Error classes
 
-Every share-holder, quorum and envelope error is classified once, in the
+Share-holder, quorum and envelope errors are classified once, in the
 one classification table every transport renders (`pkg/api/errclass`):
 
 | Class | REST | gRPC / Unix | Typical cause |
