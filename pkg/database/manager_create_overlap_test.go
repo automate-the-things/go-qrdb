@@ -137,7 +137,7 @@ func TestCreateUndo_RunKeepsAnotherDatabasesDirectory(t *testing.T) {
 	if _, err := m.Create(DatabaseConfig{Name: "inner", Backend: BackendFile, DataDir: child}); err != nil {
 		t.Fatalf("Create(inner): %v", err)
 	}
-	undo := &createUndo{m: m, name: "outer", dirs: []string{parent}}
+	undo := &createUndo{m: m, name: "outer", dirs: madeDirsForTest(t, parent)}
 	if err := undo.run(context.Background(), nil); err != nil {
 		t.Fatalf("undo: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestCreateUndo_RunKeepsAnotherDatabasesDirectory(t *testing.T) {
 	if err := os.MkdirAll(held, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	undo = &createUndo{m: m, name: "outer", dirs: []string{held}}
+	undo = &createUndo{m: m, name: "outer", dirs: madeDirsForTest(t, held)}
 	if err := undo.run(context.Background(), nil); err != nil {
 		t.Fatalf("undo: %v", err)
 	}

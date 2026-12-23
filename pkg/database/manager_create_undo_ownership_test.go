@@ -72,7 +72,7 @@ func TestCreateUndo_KeepsDirectoryWhenOwnershipIsIndeterminate(t *testing.T) {
 	if m.ownedByAnother(context.Background(), keyFor("", "outer"), dir) != true {
 		t.Fatal("ownedByAnother with an unreadable catalog = false, want true (indeterminate is owned)")
 	}
-	undo := &createUndo{m: m, name: "outer", dirs: []string{dir}}
+	undo := &createUndo{m: m, name: "outer", dirs: madeDirsForTest(t, dir)}
 	if err := undo.run(context.Background(), errInjected); !errors.Is(err, errInjected) {
 		t.Fatalf("undo: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestCreateUndo_ChecksOwnershipUnderTheRollbackContext(t *testing.T) {
 	m, _, dir := undoOwnershipFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	undo := &createUndo{m: m, name: "outer", dirs: []string{dir}}
+	undo := &createUndo{m: m, name: "outer", dirs: madeDirsForTest(t, dir)}
 	if err := undo.run(ctx, context.Canceled); !errors.Is(err, context.Canceled) {
 		t.Fatalf("undo: %v", err)
 	}
