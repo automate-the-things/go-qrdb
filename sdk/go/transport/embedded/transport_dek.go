@@ -42,7 +42,7 @@ func (t *Transport) TenantDEKStatus(ctx context.Context, req *transport.TenantDE
 	if err := t.dekReady("TenantDEKStatus", req == nil); err != nil {
 		return nil, err
 	}
-	st, err := t.dekSvc.Status(ctx, req.TenantID)
+	st, err := t.dekSvc.Status(ctx, req.TenantID, req.KeyName)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func (t *Transport) TenantDEKRotate(ctx context.Context, req *transport.TenantDE
 	if err := t.dekReady("TenantDEKRotate", req == nil); err != nil {
 		return nil, err
 	}
-	st, err := t.dekSvc.Rotate(ctx, req.TenantID)
+	st, err := t.dekSvc.Rotate(ctx, req.TenantID, req.KeyName)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (t *Transport) TenantDEKEncrypt(ctx context.Context, req *transport.TenantD
 	if err := t.dekReady("TenantDEKEncrypt", req == nil); err != nil {
 		return nil, err
 	}
-	sealed, err := t.dekSvc.Encrypt(ctx, req.TenantID, req.Plaintext, req.AAD)
+	sealed, err := t.dekSvc.Encrypt(ctx, req.TenantID, req.KeyName, req.Plaintext, req.AAD)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (t *Transport) TenantDEKDecrypt(ctx context.Context, req *transport.TenantD
 	if err := t.dekReady("TenantDEKDecrypt", req == nil); err != nil {
 		return nil, err
 	}
-	opened, err := t.dekSvc.Decrypt(ctx, req.TenantID, req.Ciphertext, req.AAD)
+	opened, err := t.dekSvc.Decrypt(ctx, req.TenantID, req.KeyName, req.Ciphertext, req.AAD)
 	if err != nil {
 		return nil, err
 	}

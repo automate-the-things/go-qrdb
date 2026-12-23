@@ -450,8 +450,8 @@ func alwaysStale(NamespaceClaim) (bool, error) { return true, nil }
 // namespace reports the store's failure and never reports success.
 func TestNamespaceClaim_StoreFailures(t *testing.T) {
 	ctx := context.Background()
-	holder := NamespaceClaim{Namespace: "bucket/p", TenantID: "acme", Name: "old", Incarnation: "inc-1"}
-	mine := NamespaceClaim{Namespace: "bucket/p", TenantID: "acme", Name: "new", Incarnation: "inc-2"}
+	holder := NamespaceClaim{Namespace: "bucket/p", TenantID: "acme", Incarnation: "inc-1"}
+	mine := NamespaceClaim{Namespace: "bucket/p", TenantID: "acme", Incarnation: "inc-2"}
 	key := NamespaceClaimKey(holder.Namespace)
 	for _, tc := range []struct {
 		method string
@@ -485,8 +485,8 @@ func TestNamespaceClaim_StoreFailures(t *testing.T) {
 // is taken on the retry, and a claim or release that keeps losing stops when
 // its caller gives up.
 func TestNamespaceClaim_LostRaces(t *testing.T) {
-	holder := NamespaceClaim{Namespace: "bucket/p", TenantID: "acme", Name: "old", Incarnation: "inc-1"}
-	mine := NamespaceClaim{Namespace: "bucket/p", TenantID: "acme", Name: "new", Incarnation: "inc-2"}
+	holder := NamespaceClaim{Namespace: "bucket/p", TenantID: "acme", Incarnation: "inc-1"}
+	mine := NamespaceClaim{Namespace: "bucket/p", TenantID: "acme", Incarnation: "inc-2"}
 	key := NamespaceClaimKey(holder.Namespace)
 
 	released := &releasingStore{faultStore: newFaultStore()}
