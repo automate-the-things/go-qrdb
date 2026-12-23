@@ -25,6 +25,7 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
 
@@ -103,6 +104,11 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
+		return nil, err
+	}
+	// A placement policy goes only to a server that lists
+	// serving-set-placement as active: another would drop it.
+	if err := placementsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
 		return nil, err
 	}
 
