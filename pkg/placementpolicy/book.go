@@ -230,6 +230,24 @@ func (b *Book) Current(ctx context.Context, tenant string, t Trust) (Policy, boo
 	return p, true, nil
 }
 
+// release takes back the record of p, the policy a tenant's create claimed,
+// when that create is undone: the tenant's id may be created again, with
+// another policy. A record that is not p, signed with p's signature, is left
+// as it is.
+func (b *Book) release(ctx context.Context, p Policy) error {
+	current, raw, found, err := b.load(ctx, p.Tenant)
+	if err != nil || !found {
+		return err
+	}
+	if !samePolicy(current, p) || !bytes.Equal(current.Signature, p.Signature) {
+		return nil
+	}
+	if _, err := b.kv.PutIf(ctx, recordKey(p.Tenant), raw, nil); err != nil {
+		return &StoreError{Op: "release policy record", Err: err}
+	}
+	return nil
+}
+
 // load reads tenant's record: its policy and its exact stored bytes.
 func (b *Book) load(ctx context.Context, tenant string) (Policy, []byte, bool, error) {
 	key := recordKey(tenant)
@@ -237,7 +255,9 @@ func (b *Book) load(ctx context.Context, tenant string) (Policy, []byte, bool, e
 	if err != nil {
 		return Policy{}, nil, false, &StoreError{Op: "read policy record", Err: err}
 	}
-	if !found {
+	// An empty value is a released record (release): the guarded write reads
+	// it as an absent key, so the tenant can claim again.
+	if !found || len(raw) == 0 {
 		return Policy{}, nil, false, nil
 	}
 	var p Policy
