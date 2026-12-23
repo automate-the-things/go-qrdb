@@ -999,6 +999,87 @@ func removeEmptyDir(dir string) error {
 	return nil
 }
 
+// madeDir is a directory a create's own Mkdir made (createUndo.mkdirOwn),
+// with the identity it had then; info is nil when it could not be read.
+type madeDir struct {
+	path string
+	info os.FileInfo
+}
+
+// openMadeDir opens d.path and returns it only while the open directory is
+// the one d's Mkdir made: the directory at the path, not a symlink's target,
+// with the identity d recorded. A directory that is gone returns nil.
+// Anything else at the path, or a directory d has no identity for, is
+// refused (*StoreRootSwappedError). The caller closes the directory.
+func openMadeDir(d madeDir) (*os.Root, error) {
+	exists, err := lstatDir(d.path)
+	if err != nil || !exists {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(d.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open directory %q: %w", d.path, err)
+	}
+	opened, err := dir.Stat(".")
+	var atPath os.FileInfo
+	if err == nil {
+		atPath, err = os.Lstat(d.path)
+	}
+	if err == nil && (d.info == nil || !atPath.IsDir() || !os.SameFile(opened, atPath) || !os.SameFile(opened, d.info)) {
+		err = &StoreRootSwappedError{Root: d.path, Mode: atPath.Mode(), Replaced: true}
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// removeMadeDir removes d, a directory a create's own Mkdir made, through
+// the directory openMadeDir proved: its entries, then the directory itself
+// only while it is empty (rmdirDurably). A directory put at the path since
+// keeps everything it holds, and is refused; one that is gone is not an
+// error.
+func removeMadeDir(d madeDir) error {
+	dir, err := openMadeDir(d)
+	if err != nil || dir == nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	names, err := openedNames(dir)
+	if err != nil {
+		return fmt.Errorf("list directory %q: %w", d.path, err)
+	}
+	for _, name := range names {
+		if err := fsync.RemoveAllIn(dir, d.path, name); err != nil {
+			return fmt.Errorf("remove %q: %w", filepath.Join(d.path, name), err)
+		}
+	}
+	return rmdirDurably(d.path)
+}
+
+// rmdirDurably removes path only while it is an empty directory -- an
+// rmdir, never an unlink or a recursive removal by name -- and fsyncs its
+// parent. A path that is gone, not a directory or not empty (something put
+// there since the caller emptied the directory it proved) is kept, and is
+// not an error.
+func rmdirDurably(path string) error {
+	if err := syscall.Rmdir(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) ||
+			errors.Is(err, syscall.EEXIST) || errors.Is(err, syscall.ENOTDIR) {
+			return nil
+		}
+		return fmt.Errorf("remove directory %q: %w", path, err)
+	}
+	if err := fsync.Dir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("sync the parent of %q: %w", path, err)
+	}
+	return nil
+}
+
 // removeDurably removes path and everything under it, then fsyncs its parent
 // directory so the removal survives a power loss. A path, or a parent, that
 // is already gone is not an error.
