@@ -2563,7 +2563,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 	// The anchor every node verifies a tenant barrier's epoch-1 init statement
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
-		onboardingDeps.BarrierAnchors = n.BarrierInit.Anchors
+		onboardingDeps.BarrierAnchors = onboardingPins{Pins: n.BarrierInit.Anchors, kv: n.BarrierInit.KV}
 	}
 	if n.PlacementPolicy != nil {
 		onboardingDeps.PlacementPolicies = n.PlacementPolicy

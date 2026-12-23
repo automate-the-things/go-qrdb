@@ -129,6 +129,30 @@ func (b *BarrierInit) anchors(ctx context.Context, barrier clusterseal.Barrier) 
 	return a, nil
 }
 
+// onboardingPins pins a tenant's first admin at its create and, unlike the
+// Pins every reader holds, releases the pin when that create is undone: an
+// undone tenant's id can be created again, with another admin.
+type onboardingPins struct {
+	*barrierinit.Pins
+	kv barrierinit.KV
+}
+
+// UnpinFirstAdmin releases b's pin when it is thumbprint: the guarded write
+// leaves an empty value, which reads as no pin.
+func (p onboardingPins) UnpinFirstAdmin(ctx context.Context, b clusterseal.Barrier, thumbprint string) error {
+	pinned, err := p.FirstAdmin(ctx, b)
+	if err != nil || pinned != thumbprint {
+		return err
+	}
+	key := barrierinit.AnchorPrefix + string(b)
+	raw, found, err := p.kv.Get(ctx, key)
+	if err != nil || !found {
+		return err
+	}
+	_, err = p.kv.PutIf(ctx, key, raw, nil)
+	return err
+}
+
 // newBarrierInit returns the records over kv, the system store, verifying
 // and signing statements at the time on clk (nil is the real clock).
 func newBarrierInit(kv service.KVServicer, clk clock.Clock) *BarrierInit {

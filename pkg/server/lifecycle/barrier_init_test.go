@@ -293,6 +293,39 @@ func newClaimedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signal
 	return bi, self
 }
 
+// The pin of an undone create is released, so the tenant's id can be created
+// again with another admin; a pin to another admin is left as it is.
+func TestOnboardingPins_ReleaseAPin(t *testing.T) {
+	ctx := context.Background()
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	bi := newBarrierInit(service.NewKVService(backend.NewLocalBackend(engine.NewKVEngine(stg)), 0), clocktest.NewAt(platformNow))
+	pins := onboardingPins{Pins: bi.Anchors, kv: bi.KV}
+	acme := clusterseal.TenantBarrier("acme")
+
+	if err := pins.UnpinFirstAdmin(ctx, acme, "first"); err != nil {
+		t.Fatalf("UnpinFirstAdmin with no pin: %v", err)
+	}
+	if err := pins.PinFirstAdmin(ctx, acme, "first"); err != nil {
+		t.Fatalf("PinFirstAdmin: %v", err)
+	}
+	if err := pins.UnpinFirstAdmin(ctx, acme, "other"); err != nil {
+		t.Fatalf("UnpinFirstAdmin of another admin: %v", err)
+	}
+	if got, err := bi.TenantFirstAdmin(ctx, "acme"); err != nil || got != "first" {
+		t.Fatalf("pin = %q, %v; want first", got, err)
+	}
+	if err := pins.UnpinFirstAdmin(ctx, acme, "first"); err != nil {
+		t.Fatalf("UnpinFirstAdmin: %v", err)
+	}
+	if got, err := bi.TenantFirstAdmin(ctx, "acme"); err != nil || got != "" {
+		t.Fatalf("pin after its release = %q, %v; want none", got, err)
+	}
+	if err := pins.PinFirstAdmin(ctx, acme, "second"); err != nil {
+		t.Fatalf("PinFirstAdmin after a release: %v", err)
+	}
+}
+
 func TestStartBarrierInitWatcher_NoOpWithoutItsParts(t *testing.T) {
 	for name, n := range map[string]*Node{
 		"no barrier init":    {PlacementStore: &placement.Store{}},
