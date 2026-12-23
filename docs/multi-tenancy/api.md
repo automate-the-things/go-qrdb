@@ -654,11 +654,18 @@ refuses the feature, and no retry by the caller restores it.
 > **Status: partially implemented.** Design: [architecture.md](architecture.md#strict-tenant-isolation--design).
 > What is not built: [engineering.md](engineering.md#remaining-work).
 
-Every node applies the `tenant.isolation_policy` configuration key (`strict`
-or `operator-access`) to the cluster isolation-policy floor before it serves.
-The floor only tightens, and cannot become `strict` over tenants that are not:
-a refused transition is logged and the stored floor stands. No transport
-reads or sets the floor or a tenant's policy.
+`qrdbd` applies the `tenant.isolation_policy` configuration key (`strict` or
+`operator-access`) to the cluster isolation-policy floor at start, before it
+binds a listener. A node in FIPS 140-3 mode forces `strict` and does not start
+unless it confirms it; outside FIPS mode a write that does not complete within
+30 seconds goes on in the background. The floor only tightens (unset to either
+value, `operator-access` to `strict`; `strict` is final) and does not look at
+the tenants that already exist: a refused change is logged and the stored floor
+stands. A tenant's own policy goes from `inherit` to `strict` only, through the
+Go API (`tenant.WithIsolationPolicy` at create, `TenantPatch.IsolationPolicy`
+on update), at any time, whether or not the tenant holds data. Unlike a change
+of isolation type, neither setting needs an empty tenant. No transport or CLI
+verb reads or sets the floor or a tenant's policy.
 
 ### Capabilities
 
@@ -737,9 +744,12 @@ statement for the signing tool) and `qrdb tenant barrier-init-complete`
 
 **Not granted:**
 - a system-tenant identity holds no `ScopeSelf` permission over another
-  tenant; `tenants:read:cross` and `tenants:delete:cross` are the cross-tenant
-  grants, and `roles:read:cross`, `roles:list:cross`, `users:read:cross` and
-  `users:list:cross` the read-only cross-tenant view of roles and users;
+  tenant; `tenants:read:cross`, `tenants:delete:cross`, `tenants:update:cross`,
+  `tenants:set_registration:cross` and `tenants:set_enrollment:cross` are the
+  cross-tenant grants on tenants, and `roles:read:cross`, `roles:list:cross`,
+  `users:read:cross` and `users:list:cross` the read-only cross-tenant view of
+  roles and users, refused for a tenant whose effective isolation policy is
+  `strict`;
 - an audit query's `tenant_id` filter is confined to the caller's own tenant;
 - barrier init by "a certificate naming the tenant": only the onboarded
   admin's certificate may init.

@@ -895,11 +895,14 @@ committed meanwhile is kept rather than refused.
   floor (`ClusterIsolationPolicy`: unset, `strict` or `operator-access`,
   tighten-only) and the per-tenant opt-in (`TenantIsolationPolicy`: inherit
   or `strict`), applied through `UpdateTenant`, which refuses a loosening
-  with `IsolationPolicyChangeError`. The policy governs isolated tenants only.
+  with `IsolationPolicyChangeError`. Its storage and create rules govern
+  isolated tenants only; its access refusals apply to every tenant.
   The cluster floor is configured with `tenant.isolation_policy`
   (`QRDB_TENANT_ISOLATION_POLICY`); no transport or CLI exposes a policy
-  get/set verb, and `tenant.ClusterIsolationPolicyReader` is consulted live by
-  `pkg/service/vector.go`'s `validateTenantCreate`.
+  get/set verb. The policy is read live by `pkg/service/vector.go`'s
+  `validateTenantCreate`, the cross-tenant read check
+  (`pkg/auth/middleware/tenant_admin.go`) and `Node.TenantServiceContext`
+  (`sdk/go/node/service_principal.go`).
 - **No system-tenant lift, under every policy.** The `ScopeSelf` case of
   `rbac.RBACAuthorizer.Authorize` and `tenant.EffectiveTenant` give a system-tenant identity
   no reach into another tenant's `ScopeSelf` data or IAM records. Platform
@@ -1121,7 +1124,7 @@ only by being added here with its reason, and the residue test enforces that.
 | **Volume-pool slot assignment** | `__sys:volumepool/assign/{id}` | Volume pools are a platform resource. The assignment must be agreed cluster-wide before the tenant has any store to hold it. |
 | **Cluster seal record** for the tenant scope | `__sys:cluster/seal/tenant/{t}` (cluster-wide sealing design) | Every serving node must learn from the replicated system that the tenant is sealed, including a node that cannot reach the tenant's own group. It holds no key material, and names its principal by an opaque reference. |
 | **Tenant CA certificate (public)** | `__sys:cert_ca_pub/{t}/certificate` (DER; the key is per tenant, under a `{t}/` segment, so tenant reclamation removes it by prefix) | A serving node verifies a client's chain before it reads anything else about the client. A public certificate discloses nothing the client does not already present. |
-| **Cluster isolation floor** | `__sys:cluster/isolation_policy` | Cluster-wide, and read on every authorization decision. |
+| **Cluster isolation floor** | `__sys:cluster/isolation_policy` | Cluster-wide, and read on each cross-tenant read of roles or users. |
 
 What the **tenant registry entry** holds:
 - id, display name, isolation type;
@@ -1153,14 +1156,18 @@ they are:
 | Rate-limit buckets | node memory | Platform self-protection. Never persisted. |
 | Platform audit trail | hash-chained, replicated in the system shard (today the node-local file the audit feature still writes) | It records platform actions: tenant create and delete, plan changes, seal and unseal requests, policy changes, operator access and passthrough relays. A tenant's own events are in the tenant's trail. |
 
-**The policy governs isolated tenants only.** A tenant is **shared** (`prefix`: prefixed keys in the shared
+**The storage and create rules govern isolated tenants only.** A tenant is **shared** (`prefix`: prefixed keys in the shared
 store under the shared barrier; in raft mode, the shared group) or
 **isolated** (`barrier`, `volume`, or `raft` in raft mode only). A shared
 tenant has no key and no store of its own, so its records live in the system
-shard, and the strict policy has nothing to say about it. The consequences:
+shard, and the strict policy changes nothing about where they live. The
+consequences:
 
-- The floor and a tenant's own `strict` opt-in never refuse a shared tenant:
-  creating one, or asking for `strict` on one, succeeds under every floor.
+- Neither the floor nor a tenant's own `strict` opt-in stops a shared tenant
+  being created: creating one, or asking for `strict` on one, succeeds under
+  every floor.
+- The access refusals do apply to it: see "What the policy decides" under
+  [Strict tenant isolation](#strict-tenant-isolation--design).
 - Strict-only behaviour (the strict default for isolated tenants, the home
   moves) applies to isolated tenants, behind the cluster feature gate
   described in [Feature gate and upgrade](#feature-gate-and-upgrade).
@@ -1645,7 +1652,7 @@ form within its startup budget.
 
 | Setting | Where | Values | Who sets it |
 |---|---|---|---|
-| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot. A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
+| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which `qrdbd` applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot (an embedded node takes no configured floor and only raises it to `strict` in FIPS 140 mode). A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
 | Tenant policy | the tenant's registry entry (`isolation_policy`) | `inherit` (empty, the default) or `strict` | The Go API: `tenant.WithIsolationPolicy` at create, or a `TenantPatch.IsolationPolicy` on update. No transport or CLI verb sets it. |
 
 `tenant.EffectiveIsolationPolicy` is `strict` when either setting is `strict`.
@@ -1658,10 +1665,18 @@ lose it for data it already stores. An unset floor may become either value,
 whatever its policy, so tightening moves no record and is accepted at any
 time.
 
-**What the policy decides.** Under a `strict` floor the vector service
-refuses a namespace create from a caller acting as the system tenant
-(`service.WithClusterIsolationPolicyReader`). Nothing else reads the policy:
-authorization does not consult the effective policy.
+**What the policy decides.** Three things read it:
+
+- under a `strict` floor the vector service refuses a namespace create from a
+  caller acting as the system tenant
+  (`service.WithClusterIsolationPolicyReader`);
+- a cross-tenant read of a tenant's roles or users is refused unless the
+  target's effective policy is `operator-access`;
+- `Node.TenantServiceContext` refuses a tenant whose effective policy is
+  `strict`.
+
+The last two look at the policy, not the isolation type, so a `strict` floor
+covers `prefix` tenants there too.
 
 **Built: the system tenant has no lift into another tenant's IAM records.**
 `tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant
@@ -1868,7 +1883,7 @@ acknowledgements are ordinary metadata writes.
 | Question | Decision |
 |---|---|
 | Is the policy cluster-wide or per tenant? | The cluster sets a floor. A tenant may opt into `strict` under an `operator-access` floor. |
-| Does `strict` cover `prefix` tenants? | No. The policy applies to isolated tenants only; the floor never refuses a shared tenant. |
+| Does `strict` cover `prefix` tenants? | Not for storage or creation: those rules apply to isolated tenants only, and the floor never refuses a shared tenant's create. The cross-tenant read and `TenantServiceContext` refusals apply to every tenant. |
 | Do `barrier` tenants get a home group? | Yes. |
 | Must a strict tenant's Raft log be under the tenant's key? | Yes. Built for the home group; for a database it is an opt-in today. |
 | May database names appear in system records? | No: opaque database ids. Not built; placement is keyed by name. |

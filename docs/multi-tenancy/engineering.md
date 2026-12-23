@@ -1737,9 +1737,10 @@ Store key:
   - The floor permits only `unset → strict | operator-access` and
     `operator-access → strict` (`clusterIsolationTransitionAllowed`).
   - An unset floor reads as `operator-access` (`getClusterIsolationPolicy`).
-    Each node applies `tenant.isolation_policy` to the floor after its
+    `qrdbd` applies `tenant.isolation_policy` to the floor after its
     feature gate starts and before first boot and before it serves
-    (`preBootOrder.run`, `cmd/qrdbd/start_order.go`). FIPS 140-3 mode forces
+    (`preBootOrder.run`, `cmd/qrdbd/start_order.go`). An embedded node takes
+    no configured floor (`ensureIsolationFloor`, `sdk/go/node/firstboot.go`). FIPS 140-3 mode forces
     the wanted floor to `strict` (`lifecycle.ResolveIsolationFloor`). A
     stored floor already at the wanted value is kept without waiting, which
     is what a restart and a joining node see. Outside FIPS a floor not
@@ -1764,9 +1765,13 @@ Store key:
   - The tenant setting permits only `inherit → strict`:
     `checkIsolationPolicyChangeFor` refuses any change away from `strict`
     with `tenant.IsolationPolicyChangeError`.
-- **The floor governs isolated tenants only.** A shared
-  (`quota.IsolationModePrefix`) tenant is created and updated under every
-  floor, by `TenantService` and `kvTenantService` alike.
+- **The floor's create and update rules govern isolated tenants only.** A
+  shared (`quota.IsolationModePrefix`) tenant is created and updated under
+  every floor, by `TenantService` and `kvTenantService` alike. The access
+  refusals read the effective policy, not the isolation type, so they cover a
+  shared tenant too: a cross-tenant read of roles or users
+  (`checkCrossReadIsolation`, `pkg/auth/middleware/tenant_admin.go`) and
+  `Node.TenantServiceContext` (`sdk/go/node/service_principal.go`).
 - **`ScopeSelf` has no system lift, under every policy.**
   - `RBACAuthorizer.Authorize` (`pkg/auth/rbac/rbac.go`) admits a `ScopeSelf`
     permission only on the caller's own tenant. `ScopeSelfStrict` behaves the
