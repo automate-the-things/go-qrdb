@@ -222,6 +222,9 @@ The cluster engine and database system for every project in the stack: embedded,
 - **holds** — one hold mechanism for every kind of target: a replicated record per source, a target active only while no hold stands, kinds and sources registered by the embedder — [#2859](../../issues/2859), [docs/plans/2859.md](docs/plans/2859.md) — open
 - **attested-connection** — the embedder's verifier is asked at every connection; a deadline on each open connection; a peer that loses standing is cut off on every member within a stated bound; the mode and the guarded permissions as configuration keys — [#2858](../../issues/2858), [docs/plans/2858.md](docs/plans/2858.md) — open; waits on `tls13-only` and `holds`; the link part waits on `quic-link`
 - **lifecycle-principal** — lifecycle operations by one built-in service principal on a registered source's request; no role a person holds carries them; `manual` off by default — [#2860](../../issues/2860) — open; waits on `holds`; its slices are planned separately
+- **fenced-writes** — key-value and vector writes carry a condition on a key and are refused, changing nothing, when it no longer holds; consumer go-quicbaas — [#2803](../../issues/2803), [docs/rag/](docs/rag/), [docs/vectors/](docs/vectors/) — open
+- **role-attributes** — a role carries attributes, a display name, a description and metadata, on every transport and in `sdk/go`, with a read-back test; consumer go-quicbaas — [#2808](../../issues/2808), [docs/identity-rbac/](docs/identity-rbac/) — open
+- **writer-class** — tenant, role, role assignment and user records carry a writer-class record, and a write from another class is refused with a typed conflict; consumer go-quicbaas — [#2807](../../issues/2807), [docs/identity-rbac/](docs/identity-rbac/) — open
 
 ## Future
 
