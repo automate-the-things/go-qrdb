@@ -3,6 +3,14 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-10
 > Conflicts with this document are defects. Fix them here first.
 
+## What is built
+
+The text below is the requirement; the SPEC row serving-set-placement is in progress.
+
+- **Built:** the signed policy record, set and read on every transport and with `qrdb tenant placement set <tenant-id> --policy-file policy.json --key key.pem` and `qrdb tenant placement get <tenant-id>`; a policy given with the tenant's create; signature, algorithm and epoch checks; the refusal of a named set with too few cluster nodes (`TooFewNodesError`); the evaluator that returns `NodeRefusedError`; and the policy and seam re-exports in `sdk/go`.
+- **Not built:** no create, scale, rebalance or reconciler path calls the evaluator, so placement does not yet follow a stored policy, and a policy change moves no replicas. Trusted domains and the SNI relay are not built.
+- **System-tenant record today:** the tenant record every node replicates also carries more than the list below names, including the tenant's description and metadata.
+
 ## Scope
 
 A tenant's serving set is the set of nodes that hold its Raft groups. The tenant signs a placement policy, either a named node set or a selector over attested node attributes with spread keys, and go-qrdb places the tenant's home group and every database group only on nodes the policy admits. It lets a tenant keep its data, its etcd-enabled databases included, on its own nodes, and lets a deployment spread a tenant's groups over chosen operators, sites, hardware classes or jurisdictions.

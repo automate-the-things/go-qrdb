@@ -60,11 +60,12 @@ In a second terminal, check that the node answers and has not been initialized:
 curl --cacert ca.pem https://127.0.0.1:63002/v1/config/initialized
 ```
 
-Then run first boot. It needs an SO PIN and a User PIN, each from a file here. `--barrier-strategy none` stores data unencrypted and takes no passphrase; `--admin-generate` has `qrdb init` generate the bootstrap admin credential. Use `--barrier-strategy passphrase --passphrase '<passphrase>'` (the default strategy) for encryption at rest, and `--admin-csr` or `--admin-cert` to bring your own admin credential.
+Then run first boot. It needs an SO PIN and a User PIN, each from a file here; `qrdb` refuses a PIN file that group or other can access. `--barrier-strategy none` stores data unencrypted and takes no passphrase; `--admin-generate` has `qrdb init` generate the bootstrap admin credential. Use `--barrier-strategy passphrase --passphrase '<passphrase>'` (the default strategy) for encryption at rest, and `--admin-csr` or `--admin-cert` to bring your own admin credential.
 
 ```bash
 printf '%s' 'change-me-so-pin'   > so.pin
 printf '%s' 'change-me-user-pin' > user.pin
+chmod 600 so.pin user.pin
 
 qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
   init --so-pin-file so.pin --user-pin-file user.pin \
@@ -149,7 +150,7 @@ Hardware and KMS strategies are not core strategies: go-xkms provides them and r
 
 ### System vs per-tenant barriers
 
-- **System barrier** holds the **system tenant** (control plane: tenant records, and the identities of every tenant that does not keep them behind its own barrier, `tenant.IAMBehindTenantBarrier`). `bootstrap.BootstrapSystem` initializes it per `SystemConfig.Strategy`; for `passphrase` and `shamir` it is initialized and unsealed beforehand, through the admin barrier API or the ceremony.
+- **System barrier** holds the **system tenant** (control plane: tenant records, and the identities of every tenant that does not keep them behind its own barrier, `tenant.IAMBehindTenantBarrier`). `bootstrap.BootstrapSystem` initializes a sealed `none` or `passphrase` barrier per `SystemConfig.Strategy`, leaves one that is already unsealed as it is, and never initializes a `shamir` barrier, which is the ceremony's job.
 - **Per-tenant barriers** are registered when a tenant is created with `barrier`, `volume` or `raft` isolation (`tenant.TenantService`, `seal.BarrierRegistry.RegisterBarrierTenant`). A system-managed (auto-unseal) tenant's DEK is wrapped under the system barrier and its barrier is initialized at once. A self-managed tenant's barrier is registered sealed and uninitialized: the tenant admin initializes it with `none` or `passphrase` (`bootstrap.InitializeTenantBarrier`), or with `shamir` over the tenant's enrolled share holders. The system admin holds no key for a self-managed tenant's barrier.
 
 ## Bootstrap entry points (`pkg/bootstrap`)

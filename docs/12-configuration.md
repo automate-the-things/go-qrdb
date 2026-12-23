@@ -364,7 +364,7 @@ Controls which API protocols are enabled.
 **Notes:**
 
 - At least one protocol should be enabled for client access.
-- Disabling both protocols still allows the Raft consensus layer to operate, but the node will not accept client requests.
+- Disabling every protocol still allows the Raft consensus layer to operate, but the node will not accept client requests.
 
 ---
 
@@ -1609,9 +1609,10 @@ to a node that does, as the caller.
    joined by `_` (`seal.shamir_total` → `QRDB_SEAL_SHAMIR_TOTAL`). This
    layer is part of `config.Load`, so it applies only when `--config` is
    given.
-4. With no `databases` entry, `config.Load` adds one database named
-   `system` on `storage.backend` (`pebble` when that is empty), then runs
-   `Config.Validate()`.
+4. With no `databases` key, the default entry stays: one database named
+   `system` on `pebble`, whatever `storage.backend` says. With an empty list
+   (`databases: []`), `config.Load` adds `system` on `storage.backend`
+   (`pebble` when that is empty). It then runs `Config.Validate()`.
 5. `qrdbd start` applies the CLI flags that are explicitly set over the
    result and validates the merged configuration again.
 
@@ -1650,7 +1651,7 @@ tag.
 
 ### Minimal Single-Node
 
-The simplest deployment. Uses in-memory storage, static discovery and
+The simplest deployment. Uses an in-memory node store, static discovery and
 auto-generated TLS, and leaves the native QUIC API off (the default).
 
 ```yaml
