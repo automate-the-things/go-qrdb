@@ -1,6 +1,6 @@
 # Key Wrapping — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 This is what actually protects an encrypted backup's contents: a
@@ -21,6 +21,14 @@ re-locking small keys, not re-encrypting terabytes.
 You only ever handle the KEK. The DEK is generated, used, and discarded by
 qrdb on every backup; it is never written anywhere unwrapped.
 
+## Before you start
+
+- The daemon runs in Raft mode and the `qrdb` CLI can reach it.
+- Your client certificate maps to an identity in the `system` tenant with
+  the `backup:*` permissions.
+- The daemon has a `--backup-dir` (or the `backup.destination` setting).
+  Without one, backups are held in memory and are lost when the daemon exits.
+
 ## The key directory, set up once by the operator who runs the daemon
 
 Every key file the built-in `"software"` provider reads must live inside
@@ -31,7 +39,7 @@ rather than falling back to some implicit location.
 
 ```bash
 mkdir -p /etc/qrdb/keys && chmod 700 /etc/qrdb/keys
-qrdbd start --backup-key-dir /etc/qrdb/keys ...
+qrdbd start --backup-key-dir /etc/qrdb/keys --backup-dir /var/lib/qrdb/backups ...
 ```
 
 ## The key file is the documented way
@@ -47,10 +55,22 @@ qrdb backup create --destination /backups/daily \
      --encryption-key-file backup.key
 ```
 
+The key file must be exactly 32 bytes. `--destination` is a label recorded
+with the backup; the backup itself is stored in `--backup-dir`.
+
+The same request over REST, against the admin port (`--admin-port`, default
+`63002`). Send your client certificate as you do for any other call:
+
+```bash
+curl -X POST https://127.0.0.1:63002/v1/backups \
+     -H 'Content-Type: application/json' \
+     -d '{"destination":"/backups/daily","encryption":"aes256","key_ref":"backup.key"}'
+```
+
 **`--encryption-key-file` takes a NAME, never a path.** It names a file
 directly inside the server's `--backup-key-dir` — a value with a path
-separator, `""`, `"."`, or `".."` is refused before the server even looks
-at its filesystem. This is deliberate: the backup client (which may be
+separator, `""`, `"."`, or `".."` is refused by the server before it
+reads any file. This is deliberate: the backup client (which may be
 remote) never gets to choose an arbitrary location on the server to read,
 only a name inside the one directory the operator configured.
 
@@ -75,9 +95,9 @@ qrdb backup create --destination /backups/daily \
 The old file (`backup.key`) stays exactly where it is, with its old name:
 every backup made under it keeps resolving automatically on restore (see
 below), since each backup remembers which name it was wrapped under.
-There is no "rotate" command and no re-wrap step — rotation here is an
-operator file-management action, done once per key you introduce, never
-undone for backups already taken.
+There is no "rotate" command and no re-wrap step for backups — rotation
+here is an operator file-management action, done once per key you
+introduce, never undone for backups already taken.
 
 ## Restoring
 
@@ -99,8 +119,8 @@ qrdb backup restore --id bkp-20261004-0300 \
 Either way, the SAME key the backup was created with is what matters, and
 it is still a bare NAME inside the server's `--backup-key-dir`, never a
 path. A different key — even one that is a valid 32 bytes — is refused
-rather than silently producing garbage: qrdb tells you the key did not
-match, not "corrupted" or "invalid data".
+rather than silently producing garbage: qrdb reports a decryption failure,
+not "corrupted" or "invalid data".
 
 **Restore is all-or-nothing.** Every shard a restore targets is
 authenticated and decrypted BEFORE any of them is applied. A wrong key, a
@@ -146,11 +166,12 @@ encrypt-by-default behavior.
 **This choice is never silent.** Both creating a plaintext backup and
 restoring one are logged at WARN, and — wherever the deployment has a
 compliance audit trail configured — recorded as an audit event you (or an
-auditor) can later query. If the deployment's audit policy is configured
-to fail CLOSED (the default) and that record cannot be written, the
-plaintext backup or restore is refused rather than let through
-unrecorded: an auditor reviewing the trail later is guaranteed that every
-plaintext override it is missing a record for simply never happened.
+auditor) can later query. If the deployment's audit policy
+(`auth.audit_failure_policy`) is configured to fail CLOSED (the default)
+and that record cannot be written, the plaintext backup or restore is
+refused rather than let through unrecorded: an auditor reviewing the
+trail later is guaranteed that every plaintext override it is missing a
+record for simply never happened.
 
 ## There is no "pass the key directly" option
 
@@ -222,13 +243,14 @@ that still requires a human (or an automation that has decided to trust
 this specific backup) to say so on every restore, not merely once at
 create time.
 
-**"key reference could not be resolved to a usable key".** Your
-key file is the wrong size, or the value you passed was not a bare file
-name (it contained a path separator, or named a directory or a missing
-file). The error deliberately does not say which — the server never
-confirms or denies anything about its own filesystem to a caller.
-Generate a fresh key (`openssl rand -out <file> 32` under
-`--backup-key-dir`, producing exactly 32 bytes) and pass only its name.
+**"key reference could not be resolved to a usable key".** This text sits
+inside a `*BackupDecryptionFailedError`. Your key file is the wrong size,
+or the value you passed was not a bare file name (it contained a path
+separator, or named a directory or a missing file). The error deliberately
+does not say which — the server never confirms or denies anything about
+its own filesystem to a caller. Generate a fresh key
+(`openssl rand -out <file> 32` under `--backup-key-dir`, producing exactly
+32 bytes) and pass only its name.
 
 **I lost my key file.** There is no recovery. A backup encrypted under a
 key you no longer have is unrecoverable by design — the same design that
