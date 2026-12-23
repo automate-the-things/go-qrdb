@@ -487,7 +487,9 @@ qrdb admin member promote 4 --shard-id 7   # the new replica, if still an observ
 qrdb admin member remove 1 --shard-id 7    # the source
 ```
 
-Running a plan again after its moves completed changes nothing.
+Running a plan again after its shared-shard moves completed changes nothing.
+When the shards of one plan are led by different nodes, a later move can fail at
+`leader-routing` with nothing changed: run the plan again for it.
 
 ## From the SDK
 

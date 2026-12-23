@@ -613,7 +613,10 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 
 	start := time.Now()
 	completed := 0
-	genericChanged := false
+	// changed is set once a move may have changed a shard. From then on a
+	// shared shard's move that needs another leader is a reported failure:
+	// forwarding the call would lose the result so far.
+	changed := false
 	var failures []RebalanceMoveFailure
 
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
@@ -635,6 +638,10 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 				if errors.As(err, &nle) {
 					return nil, err
 				}
+				var mErr *RebalanceMoveError
+				if !errors.As(err, &mErr) || (mErr.Step != "find-source" && mErr.Step != "dropping") {
+					changed = true
+				}
 				s.logger.Warn("rebalance: move failed",
 					slog.Uint64("shard_id", move.ShardID),
 					slog.String("tenant", p.TenantID),
@@ -645,17 +652,18 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 				failures = append(failures, newRebalanceMoveFailure(move, err))
 				continue
 			}
+			changed = true
 			completed++
 			continue
 		}
 
 		// Generic (non-dedicated) path.
-		changed, err := s.moveGenericShard(ctx, info, move)
-		genericChanged = genericChanged || changed
+		moved, err := s.moveGenericShard(ctx, info, move)
+		changed = changed || moved
 		if err != nil {
 			var mErr *RebalanceMoveError
 			started := errors.As(err, &mErr)
-			if started && mErr.Step == stepLeaderRouting && !genericChanged {
+			if started && mErr.Step == stepLeaderRouting && !changed {
 				return nil, err
 			}
 			msg := "rebalance: move refused"
