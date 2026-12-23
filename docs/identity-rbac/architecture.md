@@ -1071,7 +1071,7 @@ grant is an ordinary X.509 client certificate.
 tenant admin ──certs:delegate──▶ tenant's own login CA (Key B)
                                    │ signs a short-lived client certificate:
                                    │   CN  qrdb-service:<name>
-                                   │   OU  <tenant>   (or the tenant's service SPIFFE SAN)
+                                   │   OU  <tenant>, SAN spiffe://<tenant>/svc/<name>  (both required)
                                    │   critical extension: DelegationGrant{tenant, principal, scope}
                                    ▼
 service principal ──mTLS, any transport──▶ node
@@ -1082,12 +1082,15 @@ service principal ──mTLS, any transport──▶ node
              permissions = scope ∩ the principal's own grants, audited to the tenant
 ```
 
-**The one mechanism.** A delegation certificate the tenant issues is the
-only way an embedder's service principal acts in a tenant's scope. There is
-no tenant-scoped `ServiceContext`, no configuration key or `With*` option that
-turns delegation on or off or changes its scope, and no fallback path.
-`Node.ServiceContext` binds the principal to the system tenant alone, for the
-host's own in-process work, and never reaches tenant data.
+**One mechanism, one bounded exception.** A delegation certificate the tenant
+issues is how an embedder's service principal acts in a tenant's scope. No
+configuration key or `With*` option turns delegation on or off or changes its
+scope, and there is no fallback path. `Node.ServiceContext` binds the
+principal to the system tenant alone, for the host's own in-process work, and
+never reaches tenant data.
+
+The exception is the [tenant service ceremony](#tenant-service-ceremony),
+which needs no certificate and reaches only one user's record.
 
 **Shape chosen: a certificate, not a token.** A delegation is a short-lived
 client certificate the tenant's login CA issues, in the spirit of RFC 3820
@@ -1125,7 +1128,7 @@ signature code of its own.
   more than 24 hours. The cap is one constant, `delegation.MaxLifetime`, not a
   setting: issuance refuses a longer request and the verifier refuses a longer
   certificate whatever the issuing CA wrote. The issuer may only ask for less.
-  `ca revoke --serial` refuses one before then.
+  `qrdb ca revoke --serial <serial>` refuses one before then.
 - **Every use is audited to the tenant's trail.** Each authorization decision
   for a delegated request, allowed or denied, is recorded under the
   delegating tenant with the principal, serial and scope. With no audit logger,
@@ -1151,12 +1154,13 @@ signature code of its own.
 
 - **A platform-side switch letting the principal act in a tenant.** The
   platform would then hold tenant data access, which it must not.
-- **A tenant-scoped `ServiceContext`, or a delegation on/off or scope
+- **A general tenant-scoped `ServiceContext`, or a delegation on/off or scope
   option.** Each is a second way in beside the certificate, granted by the
-  host rather than the tenant, unaudited to the tenant's trail and
-  unrevocable by it. In process, the credential stays the tenant-issued
-  certificate: `Node.DelegatedContext` takes the certificate, not a tenant
-  name.
+  host rather than the tenant and unrevocable by it. In process, the
+  delegated credential stays the tenant-issued certificate:
+  `Node.DelegatedContext` takes the certificate, not a tenant name. Only the
+  [ceremony context](#tenant-service-ceremony), limited to a fixed set of
+  operations, takes a tenant name.
 - **A second, in-process verifier.** Checking a delegation the embedder
   holds by any path but the node's own authenticator would let the two drift;
   `Node.DelegatedContext` reuses the one verifier rather than restating it.
@@ -1170,6 +1174,29 @@ The extension is named `tp-delegation` and its OID is
 `1.3.6.1.4.1.29377.101.24`. The arc `29377.101` is the company's IANA Private
 Enterprise Number (29377) certificate-extension arc, shared with
 go-trusted-platform and go-xkms.
+
+### Tenant service ceremony
+
+A host has to find and activate a tenant's user while that user signs in.
+`Node.TenantServiceContext(ctx, tenantID)` returns a context for exactly that:
+the node's service principal inside one tenant, in process only.
+
+- **Fixed operations.** `GetUser`, `GetUserByEmail`, `ActivatePending` and
+  `RecordLogin`, each only while the principal holds its grant (`users:read`,
+  `users:enable`, `users:record_login`). Every other method is refused with
+  `*auth.CeremonyOperationRefusedError`, whatever the principal's grants or an
+  ABAC policy allow. A user is returned with its id, email, name, tenant,
+  lifecycle and authentication methods only. None of the operations changes a
+  credential.
+- **Short-lived and re-checked.** The context acts for two minutes. Every call
+  checks again that the tenant is active and not under strict isolation.
+- **Refused where it cannot apply.** The system tenant, an inactive tenant, a
+  strict-isolation tenant (act under a delegation it issues), a re-scoped
+  context, a node without authorization middleware, and a call that would have
+  to be forwarded to another node.
+- **Audited to the tenant.** Each decision and refusal is recorded under the
+  tenant; with no audit logger, or a record that cannot be written, the call
+  is refused.
 
 ### Standing delegation policy
 
@@ -1424,8 +1451,9 @@ point rather than each transport caching an independently-reloadable copy.
   refused as unauthenticated on every network transport, even when a user
   record of that name exists. The one way the principal reaches a request
   from the network is a delegation its tenant's own CA issued, and it then
-  acts inside that tenant only. See
-  [Tenant-issued delegations](#tenant-issued-delegations) and
+  acts inside that tenant only. In process, the host can also act as it inside
+  one tenant through the [tenant service ceremony](#tenant-service-ceremony).
+  See [Tenant-issued delegations](#tenant-issued-delegations) and
   [../api-server/engineering.md](../api-server/engineering.md#service-principal).
 - **No caller mints another tenant's identities or reads another tenant's
   audit trail — the system tenant included.** `certs:issue`, `certs:enroll`,

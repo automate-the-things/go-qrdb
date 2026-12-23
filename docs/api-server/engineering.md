@@ -26,6 +26,12 @@ func (n *Node) Close()       error   // tears down in reverse order
 func WithServicePrincipal(name string) NodeOption
 func (n *Node) ServiceContext(ctx context.Context) (context.Context, error)
 var ErrNoServicePrincipal error
+
+// The same principal inside one tenant, for a sign-in ceremony only.
+func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error)
+type TenantServiceContextError struct { TenantID, Reason string; Err error }
+var ErrTenantServiceContextExpired error
+var ErrTenantServiceContextStrictTenant error
 ```
 
 `sdk/go/types_auth.go` re-exports the principal's wire-side names:
@@ -68,6 +74,12 @@ secret, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-sta
   registered under `<name>` — see
   [../identity-rbac/architecture.md](../identity-rbac/architecture.md#tenant-issued-delegations).
   A node built without `WithServicePrincipal` accepts no delegation.
+- **Inside a tenant it can only run a sign-in ceremony.**
+  `TenantServiceContext` acts in one active tenant for two minutes and allows
+  reading a user, activating a pending user and recording a login. It is
+  refused with `*node.TenantServiceContextError` for the system tenant, a tenant
+  that is not active and a tenant under strict isolation. See
+  [../identity-rbac/architecture.md](../identity-rbac/architecture.md#tenant-service-ceremony).
 - **It is audited by name.** Each authorization decision is recorded with
   actor `qrdb-service:<name>`, action `auth.authorize` and the permission as
   the resource.

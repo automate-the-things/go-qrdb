@@ -137,7 +137,9 @@ func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) 
 // ErrNoServicePrincipal when none is configured; *service.DataPlaneRecyclingError
 // while the data plane is rebuilt; *TenantServiceContextError{TenantID, Reason,
 // Err} for an empty, invalid, system, reserved, unknown or not-active tenant,
-// or an empty intersection.
+// a tenant whose effective isolation policy is strict
+// (ErrTenantServiceContextStrictTenant), or an empty intersection. A context
+// minted before the tenant became strict is refused on its next call.
 func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error)
 
 // pkg/auth/middleware — the one check both paths run.
