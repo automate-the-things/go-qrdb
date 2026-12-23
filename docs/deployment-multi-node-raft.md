@@ -17,11 +17,79 @@ nodes. For the design rationale and implementation details, see
 
 ## Start the cluster
 
-Start a three-node Raft cluster and run `qrdb init` first. The commands for
-node certificates (with the SPIFFE URI SAN), `qrdbd node-identity`, the three
-`qrdbd start` invocations and `qrdb init` are in
+Start a three-node Raft cluster and run `qrdb init` first. The full walkthrough,
+including the CA, is in
 [bootstrap.md](bootstrap.md#first-run-three-node-cluster). The rest of this
 guide assumes that cluster is running.
+
+This example runs three nodes on one host, so each node has its own Raft, REST
+and gRPC port and data directory. It assumes a CA (`ca.pem`, `ca-key.pem`) from
+the one-node steps in [bootstrap.md](bootstrap.md). On separate hosts, keep the
+default ports and give each host its own address.
+
+```bash
+# One certificate per node. The SAN address must equal the node's --raft-address.
+issue() { # <n> <raft-address>
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "node$1-key.pem"
+  openssl req -new -key "node$1-key.pem" -subj "/CN=node-$1" -out "node$1.csr"
+  printf '%s\n' \
+    "subjectAltName=IP:127.0.0.1,URI:spiffe://qrdb.cluster/node/$2" \
+    'keyUsage=critical,digitalSignature' \
+    'extendedKeyUsage=serverAuth,clientAuth' > "node$1.ext"
+  openssl x509 -req -in "node$1.csr" -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
+    -days 30 -sha256 -extfile "node$1.ext" -out "node$1.pem"
+}
+issue 1 127.0.0.1:63001
+issue 2 127.0.0.1:63011
+issue 3 127.0.0.1:63021
+
+# Each node's identity pin.
+ID1=$(qrdbd node-identity --cert node1.pem)
+ID2=$(qrdbd node-identity --cert node2.pem)
+ID3=$(qrdbd node-identity --cert node3.pem)
+PEERS="1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021"
+
+# Start the nodes, one terminal each.
+qrdbd start --replica-id 1 --data-dir ./data/node1 \
+  --listen 127.0.0.1:63001 --raft-address 127.0.0.1:63001 \
+  --admin-port 63002 --grpc-port 63003 \
+  --discovery static --peers "$PEERS" \
+  --member-identities "2=$ID2,3=$ID3" \
+  --tls-ca-file ca.pem --tls-cert-file node1.pem --tls-key-file node1-key.pem
+
+qrdbd start --replica-id 2 --data-dir ./data/node2 \
+  --listen 127.0.0.1:63011 --raft-address 127.0.0.1:63011 \
+  --admin-port 63012 --grpc-port 63013 \
+  --discovery static --peers "$PEERS" \
+  --member-identities "1=$ID1,3=$ID3" \
+  --tls-ca-file ca.pem --tls-cert-file node2.pem --tls-key-file node2-key.pem
+
+qrdbd start --replica-id 3 --data-dir ./data/node3 \
+  --listen 127.0.0.1:63021 --raft-address 127.0.0.1:63021 \
+  --admin-port 63022 --grpc-port 63023 \
+  --discovery static --peers "$PEERS" \
+  --member-identities "1=$ID1,2=$ID2" \
+  --tls-ca-file ca.pem --tls-cert-file node3.pem --tls-key-file node3-key.pem
+```
+
+Once the nodes elect a leader, run `qrdb init` once, against any node. `qrdb`
+refuses a PIN file that is not owned by you with mode 0600 or stricter, so set
+the mode when you create each file:
+
+```bash
+umask 077
+printf '%s' 'change-me-so-pin'   > so.pin
+printf '%s' 'change-me-user-pin' > user.pin
+
+qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
+  init --so-pin-file so.pin --user-pin-file user.pin \
+  --barrier-strategy none --admin-generate
+```
+
+`--barrier-strategy none` stores data unencrypted; use
+`--barrier-strategy passphrase --passphrase '<passphrase>'` (the default
+strategy) for encryption at rest. The result is replicated; every node leaves
+"awaiting admin credential" when the admin binding commits.
 
 The flags that make a node part of the cluster:
 
