@@ -1,6 +1,6 @@
 # First-boot seed
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -72,6 +72,14 @@ The seed's identity is the hex SHA-256 of the signed payload (`Seed.Digest`). `s
 
 If a step fails, every item the run created is removed, newest first, and the claim is released. The error is `*seed.ApplyError` with `RolledBack` set. A removal that fails leaves the claim held with its journal, and the holder's retry converges. An item that already existed is never removed: the target is probed before an item is journalled, so a pre-existing item is journalled `existing`, and an ensure that fails because the item exists (a conflicting role, a tenant or database another writer created first) is classed `existing` too. A tenant is rolled back with `UndoCreateTenant`, not a delete, so a retry of the same seed can reuse its id.
 
+**A crash inside a tenant's create.** The seed marks each tenant record it creates with its own digest (`TenantInfo.CreateOwner`), in the write that creates the record. Only the claim's holder reads the mark, after a crash:
+
+- Its own tenant, not yet active: the create is finished. An admin account the crash left is deleted and made again, its certificate is bound, and the tenant becomes active. If that fails, the tenant is removed like any item the run created.
+- Its own tenant, active: it is kept, and the seed goes on with the next item.
+- A tenant without the mark, or with another seed's: the seed is refused, and the tenant is neither changed nor removed, even if it was created after the seed journalled its own.
+
+The claim is therefore never `applied` while a seeded tenant is not active.
+
 ## Proofs
 
 - `pkg/firstboot/seed`: `seed_test.go` covers the envelope, the scheme policy, the verifier seam, private-key refusal and item validation. `apply_test.go` covers apply once, restart, mismatch, all-or-nothing, a failed commit, resume, never removing a pre-existing item, a compare-and-swap claim that stops on a lost claim, takeover from a named holder, serialised calls, and refusal on a cluster initialised without a seed.
@@ -79,9 +87,12 @@ If a step fails, every item the run created is removed, newest first, and the cl
   - `TestNode_ApplyFirstBootSeed` checks the refusals (no verifier, a foreign signature, a scheme outside the policy) and that they write nothing. It rolls back a seed whose last database the node refuses, then applies the seed: acme with a presented certificate, a role, an assignment and a database, and globex with a CSR and a database. A restart then changes nothing, and a different seed is refused.
   - `TestNode_ApplyFirstBootSeed_RefusedOnClusterInitialisedWithoutOne` checks the refusal on a cluster that already has a tenant.
   - `TestNode_ApplyFirstBootSeed` also checks that a raft node given no holder is refused, and `TestNode_ApplyFirstBootSeed_RefusedOnASealedNode` that a sealed node refuses a seed.
+- `sdk/go/node/firstboot_seed_resume_test.go` runs on a standalone node and on a raft node, with the real tenant service. `TestNode_ApplyFirstBootSeed_ResumesAHalfMadeTenant` crashes a create before the admin account, after it, and after its certificate is bound; each resume ends applied, and a later provisioning reconcile removes nothing. `TestNode_ApplyFirstBootSeed_ResumeLeavesAnotherCallersTenant` checks that a tenant another caller created is refused and unchanged.
 
 ## Limits
 
 - A seed is bound to no cluster and carries no expiry. A seed signed by a trusted key can be applied to any fresh cluster whose policy accepts its scheme, at any time; keep signed seeds as secret as the key that signs them.
 - `qrdbd` does not read a seed. The verifier is a seam that an embedder fills (go-xkms `seed-signing`), so the surface is `Node.ApplyFirstBootSeed` in `sdk/go/node`, for go-quicbaas `seed`.
-- `Result.IssuedCertPEM` reports only certificates that the returning call issued. A certificate issued for a CSR by a crashed run is not returned again on resume. The first Admin stays bound to that certificate.
+- `Result.IssuedCertPEM` reports only certificates that the returning call issued. If a crashed run had already made a tenant active, the certificate it issued for that tenant's CSR is not returned again on resume, and the first Admin stays bound to it. A tenant the resume finishes gets a new certificate, which is returned.
+- The provisioning reconcile, which also runs at boot, removes a tenant left half made for 10 minutes. After a longer outage it can do so before the seed is resumed. The resume then creates the tenant again, unless the cluster does not support reusing an undone tenant's id: the id is then retired and the seed cannot be applied.
+- A tenant that a run on a release without the mark created is not recognised as the seed's. A claim left applying by such a run is refused on resume.

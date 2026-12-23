@@ -1,0 +1,3 @@
+Fixed:
+
+- **A first-boot seed resumed after a crash finishes the tenant it had half made (#2920).** A crash while the seed created a tenant left the tenant `provisioning`. The resume then either failed and reported `RolledBack` with the tenant still there, or marked the seed applied with a tenant nobody could sign in to, which the provisioning reconcile later removed. The seed now marks the tenants it creates (`tenant.WithCreateOwner`, `TenantInfo.CreateOwner`), and a resume finishes its own tenant and refuses, unchanged, one another caller created. `seedsvc.Target` has a new required field, `Digest`. A seed left applying by an earlier release is refused on resume if it had already created a tenant.

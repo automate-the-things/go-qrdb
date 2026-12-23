@@ -144,6 +144,11 @@ type TenantInfo struct {
 	// existed decodes with it empty and inherits.
 	RegistrationMode RegistrationMode `json:"registration_mode,omitempty"`
 
+	// CreateOwner is the token of the internal caller that created the
+	// tenant (WithCreateOwner), empty for every other create. It is written
+	// with the record and never changed, and no transport sets or returns it.
+	CreateOwner string `json:"create_owner,omitempty"`
+
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
 	// node (e.g. the pool failed to open, or the Assignment is missing or
@@ -179,6 +184,9 @@ type createTenantConfig struct {
 	// record has committed (WithFirstAdmin). CreateTenant refuses a create
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
+
+	// owner is stamped on the record as CreateOwner (WithCreateOwner).
+	owner string
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -1054,9 +1062,9 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// Check for existing tenant metadata. Like the tombstone check this is a
 	// fast refusal before provisioning; the fenced commit decides.
 	key := metadataPrefix + id
-	_, err = s.store.Get(ctx, key)
+	existing, err := s.store.Get(ctx, key)
 	if err == nil {
-		return nil, ErrTenantAlreadyExists
+		return resumeCreate(ctx, s.logger, cfg, id, existing, s.UndoCreateTenant, s.activate)
 	}
 	if !errors.Is(err, seal.ErrSecretNotFound) {
 		return nil, &StoreError{Op: "check-exists", Err: err}
@@ -1157,6 +1165,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		IsolationPolicy:   cfg.isolationPolicy,
 		CreatedAt:         now,
 		Status:            initialStatus(cfg.firstAdmin),
+		CreateOwner:       cfg.owner,
 		UpdatedAt:         now,
 	}
 	// A volume tenant runs exactly one local Raft group (its per-tenant Host),

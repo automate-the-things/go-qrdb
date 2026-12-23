@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"time"
 )
@@ -110,4 +111,40 @@ func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminB
 			slog.String("tenant_id", info.ID), slog.Any("cause", bindErr))
 	}
 	return &FirstAdminBindError{TenantID: info.ID, Cause: bindErr, UndoErr: undoErr}
+}
+
+// WithCreateOwner stamps the new tenant's record with owner, a token only the
+// calling subsystem uses (TenantInfo.CreateOwner), so that the subsystem can
+// later tell a tenant it created from one another caller did. It also lets
+// that subsystem finish its own interrupted create: a CreateTenant that meets
+// a prefix tenant's record still StatusProvisioning under the same owner runs
+// the first-admin binder on that record and activates it, where any other
+// existing record is refused with ErrTenantAlreadyExists. The binder must
+// therefore tolerate what an interrupted run of itself left. The caller
+// serialises creates under one owner. An empty owner stamps nothing.
+func WithCreateOwner(owner string) CreateTenantOption {
+	return func(c *createTenantConfig) { c.owner = owner }
+}
+
+// resumeCreate answers a create of id that found the record data. It finishes
+// the caller's own interrupted create (WithCreateOwner) and refuses every
+// other with ErrTenantAlreadyExists. Only a prefix tenant is resumed: a
+// dedicated one also has barrier state this does not re-provision. A bind
+// that fails undoes the create, as it does for a new one.
+func resumeCreate(ctx context.Context, logger *slog.Logger, cfg createTenantConfig, id string, data []byte, undo func(context.Context, string) error, activate func(context.Context, string) (*TenantInfo, error)) (*TenantInfo, error) {
+	if cfg.owner == "" || cfg.firstAdmin == nil {
+		return nil, ErrTenantAlreadyExists
+	}
+	var info TenantInfo
+	if err := json.Unmarshal(data, &info); err != nil {
+		return nil, &StoreError{Op: "unmarshal", Err: err}
+	}
+	if info.CreateOwner != cfg.owner || info.Status != StatusProvisioning || info.EffectiveIsolationType() != IsolationPrefix {
+		return nil, ErrTenantAlreadyExists
+	}
+	logger.Info("resuming an interrupted tenant create", slog.String("tenant_id", id))
+	if err := bindFirstAdmin(ctx, logger, cfg.firstAdmin, &info, undo, activate); err != nil {
+		return nil, err
+	}
+	return &info, nil
 }

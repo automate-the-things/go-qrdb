@@ -548,6 +548,13 @@ type TenantProvisionConfig struct {
 	// first-boot style provisioning does not.
 	Exclusive bool
 
+	// CreateOwner, when set, stamps the tenant record with the calling
+	// subsystem's token and lets this call finish that subsystem's own
+	// interrupted create (tenant.WithCreateOwner). The account an
+	// interrupted run left under AdminUsername is deleted and created
+	// again, so the admin always ends bound to this call's credential.
+	CreateOwner string
+
 	// AdminEnrollment selects the tenant-admin enrollment mode. Empty
 	// defaults to AdminEnrollCert (existing behavior); any other value than
 	// the declared modes is an InvalidAdminEnrollmentModeError.
@@ -861,6 +868,11 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		// ProvisionTenant, and must stay deletable so a tenant can be fully
 		// deprovisioned. Immutability is reserved for the single system-tenant
 		// admin that pkg/firstboot.Initialize mints.
+		if cfg.CreateOwner != "" {
+			if err := dropInterruptedAdmin(ctx, deps, cfg.TenantID, adminUsername); err != nil {
+				return fail(err)
+			}
+		}
 		// Deferred enrollment (#193) landed on main during this branch. Both
 		// sides of the conflict are load-bearing and neither supersedes the
 		// other: the admin has no email login key AND, under deferred mode,
@@ -966,6 +978,9 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		return nil
 	})
 	createOpts := append(slices.Clip(cfg.CreateOptions), tenant.WithFirstAdmin(binder))
+	if cfg.CreateOwner != "" {
+		createOpts = append(createOpts, tenant.WithCreateOwner(cfg.CreateOwner))
+	}
 	_, err = deps.Tenants.CreateTenant(ctx, cfg.TenantID, displayName, isolation, createOpts...)
 	var bindErr *tenant.FirstAdminBindError
 	switch {
@@ -1398,6 +1413,36 @@ func resolveExistingTenantAdmin(ctx context.Context, deps Dependencies, tenantID
 		return nil, err
 	}
 	return existing, nil
+}
+
+// dropInterruptedAdmin deletes the account an interrupted run of an owned
+// provisioning (TenantProvisionConfig.CreateOwner) left under username. That
+// run may have stopped before it bound the account's certificate, so the
+// account is created anew rather than trusted. It runs only while the owner's
+// tenant is still provisioning, so no one has ever authenticated as it.
+func dropInterruptedAdmin(ctx context.Context, deps Dependencies, tenantID, username string) error {
+	lookup, ok := deps.Users.(AdminUserLookup)
+	if !ok {
+		return &MissingProvisioningSeamError{Seam: "Dependencies.Users with GetUserByUsername, to resume an interrupted provisioning"}
+	}
+	left, err := lookup.GetUserByUsername(ctx, tenantID, username)
+	var absent *user.UserNotFoundError
+	if errors.As(err, &absent) {
+		return nil
+	}
+	if err != nil {
+		return &TenantAdminUserCreationError{Cause: err}
+	}
+	d, ok := deps.Users.(userDeleter)
+	if !ok {
+		return &MissingProvisioningSeamError{Seam: "Users.DeleteUser"}
+	}
+	if err := d.DeleteUser(ctx, left.ID); err != nil {
+		return &TenantAdminUserCreationError{Cause: err}
+	}
+	deps.Logger.Info("bootstrap: deleted the admin account an interrupted provisioning left",
+		slog.String("tenant", tenantID), slog.Uint64("user_id", left.ID))
+	return nil
 }
 
 // seedTenantRoles installs the tenant-scoped built-in roles. Already-exists

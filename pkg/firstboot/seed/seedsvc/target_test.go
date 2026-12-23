@@ -44,6 +44,10 @@ type fakeTenants struct {
 	listErr error
 	undoErr error
 	undone  []string
+	// owner and status are every served tenant's; foreign and active when
+	// unset.
+	owner  string
+	status tenant.Status
 }
 
 func (f *fakeTenants) GetTenant(_ context.Context, id string) (*tenant.TenantInfo, error) {
@@ -53,7 +57,11 @@ func (f *fakeTenants) GetTenant(_ context.Context, id string) (*tenant.TenantInf
 	if !slices.Contains(f.ids, id) {
 		return nil, tenant.ErrTenantNotFound
 	}
-	return &tenant.TenantInfo{ID: id}, nil
+	status := f.status
+	if status == "" {
+		status = tenant.StatusActive
+	}
+	return &tenant.TenantInfo{ID: id, CreateOwner: f.owner, Status: status}, nil
 }
 
 func (f *fakeTenants) ListTenants(context.Context) ([]tenant.TenantInfo, error) {
@@ -233,7 +241,7 @@ func newFixture(t *testing.T) *fixture {
 		databases: newDatabases(),
 	}
 	f.target = &Target{Onboarding: f.onboard, Tenants: f.tenants, Roles: f.roles, Users: f.users,
-		Databases: f.databases, UserWait: time.Second}
+		Databases: f.databases, Digest: "d1", UserWait: time.Second}
 	return f
 }
 
@@ -270,6 +278,7 @@ func TestEnsureTenantReturnsTheCertificateIssuedForACSR(t *testing.T) {
 
 func TestEnsureTenantLeavesAnExistingTenantWithItsAdmin(t *testing.T) {
 	f := newFixture(t)
+	f.tenants.owner = "firstboot-seed/d1"
 	f.tenants.ids = []string{"acme"}
 	f.users.users["acme/alice"] = &user.User{ID: 1}
 	created, issued, err := f.target.EnsureTenant(context.Background(),
@@ -279,20 +288,69 @@ func TestEnsureTenantLeavesAnExistingTenantWithItsAdmin(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantRefusesAnExistingTenantWithoutTheSeedsAdmin(t *testing.T) {
+func TestEnsureTenantRefusesATenantTheSeedDidNotCreate(t *testing.T) {
+	for _, owner := range []string{"", "firstboot-seed/other"} {
+		for _, status := range []tenant.Status{tenant.StatusActive, tenant.StatusProvisioning} {
+			f := newFixture(t)
+			f.tenants.ids, f.tenants.owner, f.tenants.status = []string{"acme"}, owner, status
+			f.users.users["acme/alice"] = &user.User{ID: 1}
+			_, _, err := f.target.EnsureTenant(context.Background(),
+				seed.Tenant{ID: "acme", FirstAdmin: seed.FirstAdmin{Username: "alice"}})
+			var conflict *ConflictError
+			if !errors.As(err, &conflict) || conflict.Item != (seed.Item{Kind: seed.KindTenant, Tenant: "acme"}) {
+				t.Fatalf("owner %q, %s: err = %v, want *ConflictError for tenant acme", owner, status, err)
+			}
+			if f.onboard.req != nil {
+				t.Fatalf("owner %q, %s: a conflicting tenant was onboarded", owner, status)
+			}
+			if err := f.target.Remove(context.Background(), conflict.Item); err != nil || len(f.tenants.undone) != 0 {
+				t.Fatalf("owner %q, %s: Remove = %v, undone %v; want the tenant left alone", owner, status, err, f.tenants.undone)
+			}
+		}
+	}
+}
+
+func TestEnsureTenantOnboardsItsOwnProvisioningTenantAgain(t *testing.T) {
 	f := newFixture(t)
-	f.tenants.ids = []string{"acme"}
-	_, _, err := f.target.EnsureTenant(context.Background(),
+	f.tenants.ids, f.tenants.owner, f.tenants.status = []string{"acme"}, "firstboot-seed/d1", tenant.StatusProvisioning
+	created, _, err := f.target.EnsureTenant(context.Background(),
 		seed.Tenant{ID: "acme", FirstAdmin: seed.FirstAdmin{Username: "alice"}})
-	var conflict *ConflictError
-	if !errors.As(err, &conflict) || conflict.Item != (seed.Item{Kind: seed.KindTenant, Tenant: "acme"}) {
-		t.Fatalf("err = %v, want *ConflictError for tenant acme", err)
+	if err != nil || !created || f.onboard.req == nil || f.onboard.req.CreateOwner != "firstboot-seed/d1" {
+		t.Fatalf("EnsureTenant = %v, %v (onboarded %+v); want it onboarded under the seed's owner", created, err, f.onboard.req)
 	}
-	if msg := err.Error(); !strings.Contains(msg, "tenant acme") || !strings.Contains(msg, `"alice"`) {
-		t.Fatalf("message %q names neither the tenant nor the admin", msg)
+}
+
+// A refusal about the seed's own tenant never reports ItemExisted, so the
+// rollback removes the tenant.
+func TestEnsureTenantFailureOnItsOwnTenantIsNotAConflict(t *testing.T) {
+	for name, arrange := range map[string]func(*fixture){
+		"no admin":          func(f *fixture) {},
+		"suspended":         func(f *fixture) { f.tenants.status = tenant.StatusSuspended },
+		"onboarding failed": func(f *fixture) { f.tenants.status = tenant.StatusProvisioning; f.onboard.err = errInjected },
+	} {
+		f := newFixture(t)
+		f.tenants.ids, f.tenants.owner = []string{"acme"}, "firstboot-seed/d1"
+		arrange(f)
+		_, _, err := f.target.EnsureTenant(context.Background(),
+			seed.Tenant{ID: "acme", FirstAdmin: seed.FirstAdmin{Username: "alice"}})
+		var existed seed.ExistedError
+		if err == nil || errors.As(err, &existed) {
+			t.Fatalf("%s: err = %v, want an error that does not report ItemExisted", name, err)
+		}
 	}
-	if f.onboard.req != nil {
-		t.Fatal("a conflicting tenant was onboarded")
+}
+
+func TestTenantWritesNeedTheSeedsDigest(t *testing.T) {
+	f := newFixture(t)
+	f.target.Digest = ""
+	if _, _, err := f.target.EnsureTenant(context.Background(), seed.Tenant{ID: "acme"}); !errors.Is(err, errNoDigest) {
+		t.Fatalf("EnsureTenant: err = %v", err)
+	}
+	if err := f.target.Remove(context.Background(), seed.Item{Kind: seed.KindTenant, Tenant: "acme"}); !errors.Is(err, errNoDigest) {
+		t.Fatalf("Remove: err = %v", err)
+	}
+	if f.onboard.req != nil || len(f.tenants.undone) != 0 {
+		t.Fatal("a target with no digest wrote")
 	}
 }
 
