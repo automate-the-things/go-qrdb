@@ -323,11 +323,12 @@ type AuthMiddlewareConfig struct {
   Subject with `auth.TenantPrincipalURIs`, which validates the ID
   (`spiffe.ID.URI`) before signing; anything else is `*SPIFFEIdentityError`
   and no certificate or record exists.
-- **The ceremony CA sets the Subject and signs no SAN.** `SignCSROptions`
-  carries `TenantID` and `Username`; `SignCSROptions.Subject` and `RawSubject`
-  are the contract every `CeremonyCA` implements (`CN=Username`,
-  `OU=[TenantID, Profile]`, one RDN per attribute), and `LocalCA.SignCSR`
-  issues exactly that, dropping every CSR SAN. A missing tenant or username is
+- **The ceremony CA sets the Subject and the one SPIFFE URI SAN.**
+  `SignCSROptions` carries `TenantID` and `Username`; `SignCSROptions.Subject`,
+  `RawSubject` and `URIs` are the contract every `CeremonyCA` implements
+  (`CN=Username`, `OU=[TenantID, Profile]`, one RDN per attribute, and the single
+  URI SAN `spiffe://<TenantID>/user/<Username>`), and `LocalCA.SignCSR` issues
+  exactly that, dropping every CSR SAN. A missing tenant or username is
   `*ceremony.CertSubjectError`. `signHolderCSR` is the one path that calls a
   CA, and `checkIssuedSubject` refuses a returned certificate whose Subject,
   SANs or public key differ from what was asked (`*ceremony.CertSubjectError`

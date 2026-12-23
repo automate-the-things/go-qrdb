@@ -1,6 +1,6 @@
 # Embedding Service — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Turn text into vectors. The server does not run models — it proxies to an
@@ -9,8 +9,9 @@ same auth as everything else.
 
 ## Prerequisites
 
-- At least one provider configured in the daemon's `embedding` section. With
-  none configured, the capability simply is not there.
+- A daemon built with the `qrdb_vector` tag, with at least one provider
+  configured in its `embedding` section. Without both, the capability is not
+  there.
 - A reachable server, client certificates, and `embedding:embed` (plus
   `embedding:list_models` to list models).
 
@@ -64,8 +65,10 @@ qrdb embedding embed "text" --provider openai --model text-embedding-3-large
 **Find out what dimension to size a vector namespace at.**
 
 ```bash
-qrdb embedding models --provider openai --output json
+qrdb embedding embed "any text" --provider openai --model text-embedding-3-large
 ```
+
+Read `dims` in the output. `qrdb embedding models` lists model names only.
 
 Then create the namespace to match:
 
@@ -99,15 +102,17 @@ compared. Record the `model` field the response returns alongside every vector
 you store, and re-embed the whole corpus when you change models.
 
 **A vector was rejected by the vector namespace.** Dimension mismatch — the
-namespace was sized for a different model. Check `qrdb embedding models` and
-create a namespace at the right dimension.
+namespace was sized for a different model. Read `dims` from
+`qrdb embedding embed` and create a namespace at the right dimension.
 
 **Everything is slow and your token bill is large.** Set `cache_capacity` to a
 non-zero value; `10000` is the recommended production figure. Then check the
-`cached` field on responses to confirm hits are happening. Note the cache keys
-on `(model, text)`, so identical text under a new model is a miss. A request
-with no model is keyed on the provider's default model, so it shares an entry
-with a request that names that model.
+`cached` field of `embed` responses to confirm hits are happening. The cache
+keys on tenant, provider, model and text, so the same text under a new model is
+a miss. A request with no model is keyed on the provider's default model, so it
+shares an entry with a request that names that model. `cached` is true only when
+every text in the request was cached: one new text sends the whole request to
+the provider.
 
 **A batch failed halfway.** No partial results are returned; the whole request
 fails. Retry, or lower `--batch-size` if the provider is rejecting large calls.
@@ -120,7 +125,8 @@ to the configured `base_url`. Point it at something you operate — Ollama or vL
 locally — rather than a hosted API.
 
 **Every `embedding` command fails with 404, "unknown method" or "EmbeddingServicer
-must not be nil".** No providers are configured on the daemon, so the
-service was never wired in.
+must not be nil", or says the embedding service is not configured.** The daemon
+has no provider configured, or is not a `qrdb_vector` build, so the service was
+never wired in.
 
-Test reference: `make integration-test-embeddings`; coverage row: `test/integration/COVERAGE.md` `[embeddings](../../docs/embeddings/)`.
+Test reference: `make integration-test-embeddings`.

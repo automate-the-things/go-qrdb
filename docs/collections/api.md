@@ -1,6 +1,6 @@
 # Document Collections — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -19,6 +19,25 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Update document | `PUT /v1/collections/{database}/{name}/documents/{id}` | `UpdateDocument` | `collection.UpdateDocument` | `qrdb_collection_update` | `UpdateDocument` | `collections:update` |
 | Delete document | `DELETE /v1/collections/{database}/{name}/documents/{id}` | `DeleteDocument` | `collection.DeleteDocument` | `qrdb_collection_delete` | `DeleteDocument` | `collections:delete` |
 | List documents | `GET /v1/collections/{database}/{name}/documents` | `ListDocuments` | `collection.ListDocuments` | `qrdb_collection_list_documents` | `ListDocuments` | `collections:list` |
+
+`GET /v1/collections/list` requires the `database` query parameter; without it
+the request is refused with 400. `GET .../documents` takes the optional query
+parameters `page_size` (an integer, else 400) and `page_token`. A document
+`{id}` in a path that is not a base-10 `uint64` is refused with 400.
+
+REST success responses:
+
+| Request | Status | Body |
+|---|---|---|
+| Create collection | 201 | `CollectionInfo` |
+| Collection info | 200 | `CollectionInfo` |
+| List collections | 200 | `{ "collections": [ CollectionInfo, ... ] }` |
+| Drop collection | 204 | none |
+| Insert document | 201 | `{ "id": "<uint64>" }` |
+| Get document | 200 | `DocumentResponse` |
+| Update document | 200 | `{ "id": "<uint64>" }` |
+| Delete document | 200 | `{ "deleted": true }` |
+| List documents | 200 | `ListDocumentsResponse` |
 
 REST additionally registers wildcard routes on `/v1/collections/*` for paths the
 explicit patterns do not cover: `GET` requires `collections:read`, `POST`
@@ -164,7 +183,12 @@ bounded by an operator action.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Success | 200 | `OK` |
+| Success | 200, 201 or 204 (see the table above) | `OK` |
+| Collection name empty, containing `#`, or database name empty | 400 | `INVALID_ARGUMENT` — `service.CollectionEmptyNameError`, `service.CollectionInvalidNameError`, `service.CollectionEmptyDatabaseError` |
+| Unsupported or unregistered storage codec | 400 | `INVALID_ARGUMENT` — `service.CollectionInvalidCodecError` |
+| Empty document, or document ID `0` | 400 | `INVALID_ARGUMENT` — `service.CollectionEmptyDocumentError`, `service.CollectionInvalidDocumentIDError` |
+| Document with a field named `id`, or whose only other key is an object-valued `fields` | 400 | `INVALID_ARGUMENT` — `service.CollectionReservedFieldError`; nothing is stored |
+| A guarded document write whose stored document changed since it was read | 409 | `ABORTED` — `service.CollectionDocumentConflictError`; nothing is written |
 | Collection already exists | 409 | `ALREADY_EXISTS` — `service.CollectionAlreadyExistsError` |
 | Unknown collection | 404 | `NOT_FOUND` — never auto-created |
 | Unknown document ID | 404 | `NOT_FOUND` |

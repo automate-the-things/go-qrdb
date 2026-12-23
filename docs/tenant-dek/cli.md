@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb dek` — the caller tenant's data encryption keyring. All
@@ -8,11 +8,13 @@ verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags), and `--output json` or
 `--output yaml` prints the full response.
 
-| Group flag | Type | Meaning |
-|---|---|---|
-| `--tenant` | string | The caller's own tenant ID. Optional; any other tenant is refused. |
+| Group flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--tenant` | string | empty: the caller's tenant | The caller's own tenant ID. Optional; any other tenant is refused. |
 
-Ciphertexts and associated data are base64 on the command line.
+Ciphertexts and associated data are base64 on the command line. The group has
+no named-key verb; named keys are created and listed through the
+[API](api.md).
 
 ## `qrdb dek status`
 
@@ -33,7 +35,8 @@ qrdb dek status
 
 The built-in `"software"` provider requires `qrdbd start --dek-key-dir
 <dir>` with one 32-byte key file per tenant, named after the tenant's ID
-(see [key-wrapping/cli.md](../key-wrapping/cli.md)); without it, `dek
+(see [key-wrapping/cli.md](../key-wrapping/cli.md)). The flag defaults to
+empty; without it, `dek
 encrypt`/`dek rotate` refuse to mint a key.
 
 ## `qrdb dek rotate`
@@ -59,29 +62,30 @@ qrdb dek retire 1
 
 Encrypt under the current version; prints the base64 ciphertext.
 
-| Flag | Type |
-|---|---|
-| `--plaintext` | string (required) |
-| `--aad` | base64 |
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--plaintext` | string | none; required | Text to encrypt. |
+| `--aad` | base64 | empty | Associated data to bind. |
 
 ```bash
 AAD=$(printf 'acme/db/password/v3' | base64)
 CT=$(qrdb dek encrypt --plaintext "$DB_PASSWORD" --aad "$AAD")
 ```
 
-## `qrdb dek decrypt <ciphertext>`
+## `qrdb dek decrypt <ciphertext-base64>`
 
-Decrypt; prints the plaintext. `--aad` must equal the value given at
-encryption.
+Decrypt; prints the plaintext. `--aad` (base64, default empty) must equal the
+value given at encryption.
 
 ```bash
 qrdb dek decrypt "$CT" --aad "$AAD"
 ```
 
-## `qrdb dek rewrap <ciphertext>`
+## `qrdb dek rewrap <ciphertext-base64>`
 
 Re-encrypt under the current version without revealing the plaintext; prints
-the new ciphertext.
+the new ciphertext. `--aad` (base64, default empty) must equal the value given
+at encryption.
 
 ```bash
 CT=$(qrdb dek rewrap "$CT" --aad "$AAD")

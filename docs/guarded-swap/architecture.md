@@ -1,6 +1,6 @@
 # Guarded Swap — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 `sdk.GuardedSwap` is the optimistic compare-and-set loop over the transaction
@@ -40,11 +40,13 @@ The obvious optimisation — `failureOps: [Get(key)]`, so a refused guard report
 what beat it in the same round trip — is not taken. A transaction branch can
 read (see [transactions](../transactions/architecture.md)), but only on an MVCC
 state machine and only once the cluster feature `transaction-reads` is active;
-before then the whole transaction is refused. GuardedSwap runs over every
-state machine and must work on a cluster that has not activated the feature,
-so its reads go through `GetRevision`, the linearizable read every backend
-supports, which returns the value and its `ModRevision` together and so costs
-nothing the guard needs.
+before then the whole transaction is refused. GuardedSwap must work on a
+cluster that has not activated the feature, so its reads go through
+`GetRevision`, a linearizable point read that needs no cluster feature and
+returns the value and its `ModRevision` together, so it costs nothing the guard
+needs. `GetRevision` is itself an MVCC read: on a shard that does not run
+`raft.sm_type: mvcc` it is refused with `service.MVCCBackendRequiredError`, so
+GuardedSwap needs the MVCC state machine too.
 
 `sdk/go/guardedswap_service_test.go` exercises the loop against the real
 `TransactionService` and `MVCCKVService`, and shows that the service answers a
@@ -112,5 +114,6 @@ raw bytes rather than inventing an encoding it would then have to version.
   primitives built on the same transaction plane.
 - `kvstore.AtomicKVStore.CompareAndSwap` — compare-and-swap on the KV plane.
   It is a different surface, not an alternative to this one: it guards a store
-  write to a TENANT-plane record, while this helper guards a transaction on the
-  transport plane; see [../secondary-indexes/](../secondary-indexes/).
+  write on the key-value store, comparing the stored value bytes and never
+  creating an absent key, while this helper guards a transaction on the
+  transport plane by revision; see [../secondary-indexes/](../secondary-indexes/).

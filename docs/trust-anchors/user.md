@@ -31,6 +31,7 @@ new ones from CSRs.
 2. Create the account, then enroll the user's certificate on it:
 
    ```sh
+   qrdb users create --username bob --email bob@acme.example
    qrdb ca enroll --username bob --cert bob.pem --chain intermediates.pem
    ```
 

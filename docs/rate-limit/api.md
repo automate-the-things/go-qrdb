@@ -1,6 +1,6 @@
 # Rate Limiting — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Rate limiting has **no dedicated wire capability of its own** — no endpoint,
@@ -52,6 +52,10 @@ The SQL wire listeners refuse in their own protocol's terms, at connection and p
 The error names the **permission**, the **caller** (subject and tenant), and
 a **retry-after duration**: a caller told only "denied" cannot choose to wait
 the right amount, or confirm which operation is the one that is throttled.
+The embedded `*middleware.RateLimitedError` also has a `Method` field. It
+names the method when the exhausted bucket belongs to a per-method rule, and
+is empty otherwise. No listener enforces per-method rules yet, so it is
+always empty today; see [engineering.md](engineering.md#known-gaps).
 
 ## No configuration endpoint
 
