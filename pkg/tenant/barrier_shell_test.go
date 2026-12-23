@@ -107,7 +107,7 @@ func TestRegisterTenantShell_PlatformCustodyThenSelfInit(t *testing.T) {
 				t.Fatal("a platform-custody shell must be sealed and hold no key before self-init")
 			}
 
-			if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, ""); err != nil {
+			if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, "", 1); err != nil {
 				t.Fatalf("TenantBarrierSelfInit: %v", err)
 			}
 			served, err := reg.GetTenant("acme")

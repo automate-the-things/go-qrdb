@@ -42,6 +42,8 @@ func dekTools(svc service.DEKServicer) []serverTool {
 		{Tool: toolDEKEncrypt(), Perm: permission.DEKEncrypt, Handler: handleDEKEncrypt(svc)},
 		{Tool: toolDEKDecrypt(), Perm: permission.DEKDecrypt, Handler: handleDEKDecrypt(svc)},
 		{Tool: toolDEKRewrap(), Perm: permission.DEKRewrap, Handler: handleDEKRewrap(svc)},
+		{Tool: toolDEKCreateKey(), Perm: permission.DEKCreate, Handler: handleDEKCreateKey(svc)},
+		{Tool: toolDEKListKeys(), Perm: permission.DEKList, Handler: handleDEKListKeys(svc)},
 	}
 }
 
@@ -163,6 +165,41 @@ func handleDEKRewrap(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 			return nil, &ToolError{Tool: "qrdb_dek_rewrap", Err: err}
 		}
 		return toolJSONResult("qrdb_dek_rewrap", dekwire.Rewrap(rw))
+	}
+}
+
+func toolDEKCreateKey() mcp.Tool {
+	return mcp.NewTool("qrdb_dek_create_key",
+		mcp.WithDescription("Create a named tenant DEK at version 1, beside the tenant's default keyring. A taken name is refused. Never returns key material."),
+		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Required(), mcp.Description("The key's name: 1 to 128 bytes of [A-Za-z0-9._-], starting with a letter or digit.")),
+	)
+}
+
+func handleDEKCreateKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		st, err := svc.CreateKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_create_key", Err: err}
+		}
+		return toolJSONResult("qrdb_dek_create_key", dekwire.Key(dekwire.KeyInfoOf(st)))
+	}
+}
+
+func toolDEKListKeys() mcp.Tool {
+	return mcp.NewTool("qrdb_dek_list_keys",
+		mcp.WithDescription("List the caller's named tenant DEKs, sorted by name. The default keyring is not listed. Never returns key material."),
+		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+	)
+}
+
+func handleDEKListKeys(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		keys, err := svc.ListKeys(ctx, mcp.ParseString(req, "tenant_id", ""))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_list_keys", Err: err}
+		}
+		return toolJSONResult("qrdb_dek_list_keys", dekwire.ListKeys(keys))
 	}
 }
 

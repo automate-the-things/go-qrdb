@@ -19,15 +19,20 @@ package grpc
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -776,6 +781,65 @@ func TestMapTenantBarrierCeremonyError_AllBranches(t *testing.T) {
 			if st.Code() != tc.want {
 				t.Errorf("expected %s, got %s", tc.want, st.Code())
 			}
+		})
+	}
+}
+
+// TestTenantBarrier_KeyProviderOutcomes answers an InitComplete or Unseal the
+// key provider refused with PermissionDenied and one it could not answer with
+// Unavailable, not as an internal fault.
+func TestTenantBarrier_KeyProviderOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		want   codes.Code
+		sent   error
+		reason string
+	}{
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "tenant/acme", Reason: "pcr 7 changed on hsm-secret-9"}, codes.PermissionDenied,
+			&seal.BarrierKeyRefusedError{Barrier: "tenant/acme"}, barrierkeywire.ReasonRefused},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: errors.New("dial hsm-secret-9: connection refused")}, codes.Unavailable,
+			&seal.BarrierKeyUnavailableError{Barrier: "tenant/acme"}, barrierkeywire.ReasonUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The service's error prints a diagnostic in an outer wrapper's
+			// own text: the status carries the sanitized outcome and its
+			// barrier alone, never err.Error().
+			failure := func(tenantID string) error {
+				return fmt.Errorf("resolve on node 10.0.0.7 via hsm-secret-9: %w",
+					&tenantpkg.BarrierError{TenantID: tenantID, Op: "strategy", Err: tc.err})
+			}
+			if raw := failure("acme").Error(); !strings.Contains(raw, "hsm-secret-9") {
+				t.Fatalf("the service's error %q does not print its diagnostic", raw)
+			}
+			svc := newMockTenantService()
+			svc.barrierInitFn = func(_ context.Context, id string, _ []byte, _, _ int) error { return failure(id) }
+			svc.barrierUnsealFn = func(_ context.Context, id string, _ []byte) error { return failure(id) }
+			conn, cleanup := startTenantBarrierTestServer(t, svc)
+			defer cleanup()
+			client := pb.NewTenantBarrierServiceClient(conn)
+			requireOutcomeOnly := func(op string, err error) {
+				t.Helper()
+				requireCode(t, err, tc.want)
+				st := status.Convert(err)
+				if st.Message() != tc.sent.Error() {
+					t.Fatalf("%s message = %q, want only the outcome %q", op, st.Message(), tc.sent.Error())
+				}
+				for _, d := range st.Details() {
+					info, ok := d.(*errdetails.ErrorInfo)
+					if !ok {
+						t.Fatalf("%s detail %T, want only the outcome's ErrorInfo", op, d)
+					}
+					if info.Reason != tc.reason || !maps.Equal(info.Metadata, barrierkeywire.Metadata("tenant/acme")) {
+						t.Fatalf("%s detail = %q %v, want %q naming the barrier alone", op, info.Reason, info.Metadata, tc.reason)
+					}
+				}
+			}
+
+			_, err := client.InitComplete(context.Background(), &pb.TenantBarrierInitRequest{TenantId: "acme"})
+			requireOutcomeOnly("InitComplete", err)
+			_, err = client.Unseal(context.Background(), &pb.TenantBarrierUnsealRequest{TenantId: "acme", Key: []byte("k")})
+			requireOutcomeOnly("Unseal", err)
 		})
 	}
 }

@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -40,15 +41,26 @@ import (
 // finishes building the tenant infrastructure.
 type TenantHostRegistryHolder struct {
 	p atomic.Pointer[TenantHostRegistry]
+
+	// mu orders Store against SetLocalHomeHolder, so whichever runs second
+	// hands localHomes to the stored registry.
+	mu         sync.Mutex
+	localHomes LocalHomeHolder
 }
 
 // Store publishes registry as the holder's current value. Called once,
-// after BuildTenantInfra returns its Hosts field.
+// after BuildTenantInfra returns its Hosts field. A LocalHomeHolder set
+// before (SetLocalHomeHolder) is handed to registry.
 func (h *TenantHostRegistryHolder) Store(registry *TenantHostRegistry) {
 	if h == nil {
 		return
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.p.Store(registry)
+	if registry != nil && h.localHomes != nil {
+		registry.SetLocalHomeHolder(h.localHomes)
+	}
 }
 
 // Load returns the holder's current value, or nil before Store has run.

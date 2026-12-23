@@ -27,12 +27,25 @@ import (
 )
 
 // TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused proves a unique
-// value-ordered create of the revised form over records that hold a value
-// twice is refused (go-qrdb#2677): it answers a conflict, writes neither an
+// value-ordered create of the revised form carrying KeyOrderUnique or
+// UniqueStrict over records that hold a value twice is refused (go-qrdb#2677): it answers a conflict, writes neither an
 // index nor a catalog record, and the put staged ahead of it in the same
 // Update still commits. Before the fix the backfill skipped the second
 // record and built a unique index that did not index it.
 func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
+	for name, opts := range map[string]protocol.IndexCreateOptions{
+		"KeyOrderUnique": {KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true, KeyOrderUnique: true},
+		"UniqueStrict":   {KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true},
+	} {
+		t.Run(name, func(t *testing.T) { mvccRevisedUniqueCreateOverDuplicatesRefused(t, opts) })
+	}
+}
+
+// mvccRevisedUniqueCreateOverDuplicatesRefused runs
+// TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused for one unique
+// revised create, opts, that refuses duplicates.
+func mvccRevisedUniqueCreateOverDuplicatesRefused(t *testing.T, opts protocol.IndexCreateOptions) {
+	t.Helper()
 	stg := memory.NewStorage()
 	defer func() { _ = stg.Close() }()
 	eng := openCatalogEngine(t, stg)
@@ -43,7 +56,7 @@ func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
 	// The duplicate is staged by an earlier entry of the create's Update.
 	results := applyMVCCEntries(t, eng, []sm.Entry{
 		mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0),
-		catalogCreate(t, 3, protocol.IndexCreateOptions{KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true}),
+		catalogCreate(t, 3, opts),
 	})
 	// The put ahead of the refused create committed: a read at the
 	// snapshot after the Update answers it.
@@ -69,10 +82,38 @@ func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
 	// Without the duplicate the same create builds the index.
 	applyMVCCEntries(t, eng, []sm.Entry{
 		mvccPutEntry(4, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
-		catalogCreate(t, 5, protocol.IndexCreateOptions{KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true}),
+		catalogCreate(t, 5, opts),
 	})
 	wantEmailKeys(t, eng, "a@example.com", "user/1")
 	wantEmailKeys(t, eng, "b@example.com", "user/2")
+}
+
+// TestMVCCEngine_RevisedUniqueCreateOverDuplicatesSkippedWithoutFlag proves
+// a unique revised create without KeyOrderUnique -- the command form the
+// release that introduced KeyOrderRecord proposes and applies -- over
+// records that hold a value twice is applied as that release applies it
+// (go-qrdb#2752): the index is built and recorded, the first record of the
+// duplicated value is indexed and the second skipped, and a reopened engine
+// restores the same index from its catalog record.
+func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesSkippedWithoutFlag(t *testing.T) {
+	stg := memory.NewStorage()
+	defer func() { _ = stg.Close() }()
+	eng := openCatalogEngine(t, stg)
+
+	results := applyMVCCEntries(t, eng, []sm.Entry{
+		mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0),
+		mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0),
+		catalogCreate(t, 3, protocol.IndexCreateOptions{KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true}),
+	})
+	if bytes.HasPrefix(results[2].Data, protocol.EncodeAppError(protocol.AppErrorConflict, "")) {
+		t.Fatalf("unique revised create without KeyOrderUnique over duplicates: result = %q, want applied", results[2].Data)
+	}
+	wantEmailKeys(t, eng, "a@example.com", "user/1")
+	if keys := catalogKeys(t, stg); len(keys) != 1 {
+		t.Fatalf("catalog keys %q, want the one record of the created index", keys)
+	}
+	eng = reopenCatalogEngine(t, eng, stg)
+	wantEmailKeys(t, eng, "a@example.com", "user/1")
 }
 
 // wantMVCCValue fails t unless key reads back as want at eng's latest
