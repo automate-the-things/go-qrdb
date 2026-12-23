@@ -3759,12 +3759,13 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		}
 		// A standalone node has no cluster to activate a feature and uses
 		// every feature of its build from its first start (it runs no
-		// feature gate), so it commits each one to the activation ledger
+		// feature gate), so it commits each one but the data features
+		// (featuregate.StartupFeatures) to the activation ledger
 		// before its store opens, as a standalone qrdbd does
 		// (checkFeatureLedger): an older binary that lacks one of them then
 		// refuses this data directory above instead of reading what it
 		// cannot.
-		if err := featuregate.RecordCommitted(dataDir, featuregate.Supported()...); err != nil {
+		if err := featuregate.RecordCommitted(dataDir, featuregate.StartupFeatures()...); err != nil {
 			return nil, err
 		}
 	}

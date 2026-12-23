@@ -2,10 +2,8 @@
 
 package featuregate
 
-import "github.com/jeremyhahn/go-qrdb/pkg/feature"
-
-// A qrdb_upgrade_probe build supports UpgradeProbe after every released
-// feature (upgrade_probe.go), so TestSupported wants it last.
+// A qrdb_upgrade_probe build supports UpgradeProbe after every feature of
+// every build, in the file-name order of the tagged files (TestSupported).
 func init() {
-	testTaggedFeatures = []feature.Feature{UpgradeProbe}
+	testTaggedFeatures = append(testTaggedFeatures, UpgradeProbe)
 }

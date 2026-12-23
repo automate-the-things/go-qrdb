@@ -31,7 +31,8 @@ import (
 
 // TestNewStandaloneNode_CommitsEverySupportedFeatureToTheLedger: an embedded
 // standalone node uses every feature of its build from its first start, so
-// it commits each one to the data directory's activation ledger, as a
+// it commits each one but the data features, which their first write
+// records, to the data directory's activation ledger, as a
 // standalone qrdbd does (rolling-upgrades Q6 (a), ruling 1888). A restart
 // on the same build starts and leaves the ledger as it was.
 func TestNewStandaloneNode_CommitsEverySupportedFeatureToTheLedger(t *testing.T) {
@@ -45,7 +46,7 @@ func TestNewStandaloneNode_CommitsEverySupportedFeatureToTheLedger(t *testing.T)
 	got, err := featuregate.ReadLedger(dataDir)
 	require.NoError(t, err)
 	assert.NotEmpty(t, got)
-	assert.ElementsMatch(t, featuregate.Supported(), got)
+	assert.ElementsMatch(t, featuregate.StartupFeatures(), got)
 
 	n, err = NewStandaloneNode(context.Background(), cfg, nil)
 	require.NoError(t, err, "a restart on the same build starts")

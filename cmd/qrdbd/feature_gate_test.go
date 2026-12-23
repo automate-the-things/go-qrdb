@@ -404,14 +404,14 @@ func TestClientStartFeatureGate_FailsWhenItsContextEndsMidStart(t *testing.T) {
 
 // TestCheckFeatureLedger_StandaloneRecordsEverySupportedFeature proves owner
 // decision QR-4c Q6: a standalone node's start commits every feature this
-// build supports to its data directory's ledger, and is idempotent across
-// restarts.
+// build supports, the data features apart, to its data directory's ledger,
+// and is idempotent across restarts.
 func TestCheckFeatureLedger_StandaloneRecordsEverySupportedFeature(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, checkFeatureLedger(dir, true))
 	got, err := featuregate.ReadLedger(dir)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, featuregate.Supported(), got)
+	assert.ElementsMatch(t, featuregate.StartupFeatures(), got)
 
 	require.NoError(t, checkFeatureLedger(dir, true), "a restart on the same build starts")
 	again, err := featuregate.ReadLedger(dir)
