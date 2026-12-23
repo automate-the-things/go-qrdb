@@ -383,7 +383,6 @@ func TestTenantPlacementPrepare_NeedsNoServer(t *testing.T) {
 	}
 }
 
-
 func TestTenantPlacementPrepare_RefusesBadInput(t *testing.T) {
 	f := newPlacementFixture(t)
 	dir := t.TempDir()
