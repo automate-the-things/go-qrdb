@@ -50,9 +50,11 @@ hardware code**; it calls a registered factory by name.
 | `none`     | `seal.StrategyNone`     | go-quicraft (re-exported) | Barrier disabled; data stored plaintext. Dev/test or OS-level FDE deployments. Valid enable-encryption source (plaintext→keyed migration). |
 | `system-barrier` | `seal.StrategySystemBarrier` | go-qrdb (tenant strategy only) | Auto-unseal with per-tenant root key wrapped under the system barrier; no per-tenant credential required. System-managed convenience mode for dedicated tenants. Valid enable-encryption source (credential-free→keyed migration). |
 
-Hardware strategies (`tpm2`, `pkcs11`, `aws-kms`, `gcp-kms`, `azure-kv`,
+Hardware strategies (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`,
 `vault`) live in go-xkms and register themselves through
-`StrategyRegistry.Register` at composition time.
+`StrategyRegistry.Register` at composition time. These are the names
+`qrdb init --barrier-strategy` accepts, together with `none`, `passphrase` and
+`shamir`.
 
 When several strategies are registered the caller must name one at
 initialization (`--barrier-strategy <name>`); qrdb returns
@@ -124,7 +126,7 @@ Every strategy a factory returns keeps one error contract: `UnsealRootKey` repor
 Higher layers add hardware strategies on top by handing qrdb's server constructor a registry through `WithStrategyRegistry`:
 
 ```go
-// pkg/server/server.go:1168-1170
+// pkg/server/server.go:1398-1400
 func WithStrategyRegistry(reg seal.StrategyRegistry) ServerOption {
     return func(o *serverOptions) { o.strategyRegistry = reg }
 }
