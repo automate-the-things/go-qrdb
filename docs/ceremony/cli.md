@@ -22,8 +22,13 @@ initial share holders:
 | `--policy` | string | factor policy of the initial share set: `designated` (default) or `any-enrolled` |
 | `--shares` | int | N; must equal the number of officers plus custodians |
 
+`qrdb init` also requires exactly one bootstrap-admin credential flag:
+`--admin-csr`, `--admin-cert` or `--admin-generate` (dev and evaluation only).
+See [../firstboot/cli.md](../firstboot/cli.md).
+
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
+     --admin-csr admin.csr \
      --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE" \
      --officers alice=alice.csr --officers bob=bob.csr \
      --custodians carol=carol.csr --custodians dave=dave.csr \
@@ -82,6 +87,7 @@ factor's own enrolment tooling, not file references.
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
+     --admin-csr admin.csr \
      --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE" \
      --officers-file officers.json
 ```
@@ -109,14 +115,17 @@ BYOC path ([../certificate-authority/cli.md](../certificate-authority/cli.md)),
 which requires an authenticated, authorized caller — not merely the SO PIN
 this command accepts before unseal.
 
-Every flag is required.
+`--csr-file`, `--username` and `--role` are required. The SO PIN is never
+passed on argv: it is prompted for on a terminal, or read with `--so-pin-file`
+or `--so-pin-stdin`.
 
 | Flag | Type | Meaning |
 |---|---|---|
 | `--csr-file` | string | path to the CSR PEM |
 | `--username` | string | holder username |
 | `--role` | string | `so` or `custodian` |
-| `--so-pin-file` | string | Security Officer PIN |
+| `--so-pin-file` | string | Security Officer PIN file (a regular file you own, mode 0600 or stricter) |
+| `--so-pin-stdin` | bool | read the Security Officer PIN from one line of stdin |
 
 Text output prints the issued certificate after `CertPEM:`.
 
