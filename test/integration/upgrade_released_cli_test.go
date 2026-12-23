@@ -40,7 +40,10 @@ import (
 //
 // This tree activates other features that release lacks too, and the error
 // names only the first of them the release reads, so the test accepts any
-// feature the cluster logged as activated, not pending-user-ttl alone.
+// feature every member logs as activated, not pending-user-ttl alone. The
+// members still activate features when the node stops, and each logs an
+// activation when its own refresh learns of it, which can be after the release
+// has refused it: the test waits for the refused feature in every log.
 //
 // The nodes run with seal.enabled: false. With the seal subsystem on, under
 // every strategy including "none", this tree writes Pebble's logs in an
@@ -98,15 +101,17 @@ func TestUpgrade_PendingUserTTLActivatedRefusesV0585_CLI(t *testing.T) {
 	if err := awaitNodeExit(t, old, 2*time.Minute); err == nil {
 		t.Fatalf("qrdbd %s exited cleanly after %s activated, want a refusal", releasedVersion(t), featuregate.PendingUserTTL)
 	}
-	refused := slices.ContainsFunc(featuregate.Supported(), func(f feature.Feature) bool {
-		refusal := (&featuregate.UnsupportedFeatureError{Feature: f}).Error()
-		return featureActiveIn(logs[0].String(), f) && strings.Contains(oldLog.String(), refusal)
+	supported := featuregate.Supported()
+	refused := slices.IndexFunc(supported, func(f feature.Feature) bool {
+		return strings.Contains(oldLog.String(), (&featuregate.UnsupportedFeatureError{Feature: f}).Error())
 	})
-	if !refused {
-		t.Fatalf("the log of qrdbd %s refuses no feature the cluster activated", releasedVersion(t))
+	if refused < 0 {
+		t.Fatalf("the log of qrdbd %s refuses no feature this tree supports", releasedVersion(t))
 	}
 
 	again := &nodeLog{}
 	startNode(t, current, args[node], fmt.Sprintf("[node%d again] ", node+1), again)
-	awaitActivated(t, []*nodeLog{again}, featuregate.PendingUserTTL)
+	logs[node] = again
+	awaitActivated(t, logs, featuregate.PendingUserTTL)
+	awaitActivated(t, logs, supported[refused])
 }
