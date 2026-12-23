@@ -78,6 +78,11 @@ func (h *hardConfinedMVCC) HasLeader() bool {
 	return ReportsLeader(h.mvcc)
 }
 
+// ReservesZeroNamespace forwards to the wrapped servicer.
+func (h *hardConfinedMVCC) ReservesZeroNamespace() bool {
+	return ReservesZeroNamespace(h.mvcc)
+}
+
 // CompactionPolicy forwards to the wrapped servicer: a policy is no
 // storage, so there is nothing of the cluster CA's for this wrapper to
 // confine here.

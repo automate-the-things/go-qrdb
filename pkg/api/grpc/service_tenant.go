@@ -56,6 +56,7 @@ func (s *qrdbServiceServer) TenantCreate(ctx context.Context, req *pb.TenantCrea
 		SOCertPEM:         []byte(req.GetSoCertPem()),
 		SOChainPEM:        []byte(req.GetSoChainPem()),
 		SOPIN:             []byte(req.GetSoPin()),
+		PlacementPolicy:   req.GetPlacementPolicy(),
 	})
 	if err != nil {
 		return nil, mapServiceError(err)

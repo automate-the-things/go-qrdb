@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -320,12 +321,13 @@ type qrdbServiceServer struct {
 	invitationSvc service.InvitationServicer
 	// registrationSvc is the public Register verb and the node default
 	// registration mode; nil reports invite_only.
-	registrationSvc service.RegistrationServicer
-	onboarding      service.TenantOnboardingServicer
-	collectionSvc   service.CollectionServicer
-	backupSvc       service.BackupServicer
-	rebalanceSvc    service.RebalanceServicer
-	sqlSvc          service.SQLServicer
+	registrationSvc   service.RegistrationServicer
+	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
+	collectionSvc     service.CollectionServicer
+	backupSvc         service.BackupServicer
+	rebalanceSvc      service.RebalanceServicer
+	sqlSvc            service.SQLServicer
 
 	// userAuthFactorSvc is a registration carrier only: RegisterService
 	// registers it as the separate qrdb.v1.UserAuthFactorService (see

@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -136,6 +137,7 @@ type Server struct {
 	invitationSvc     service.InvitationServicer
 	registrationSvc   service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	backupSvc         service.BackupServicer
 	rebalanceSvc      service.RebalanceServicer
@@ -531,6 +533,12 @@ func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
 }
 
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
+}
+
 // WithCollectionService configures the gRPC server with a collection service.
 func WithCollectionService(svc service.CollectionServicer) ServerOption {
 	return func(s *Server) { s.collectionSvc = svc }
@@ -838,6 +846,7 @@ func (s *Server) Start() error {
 		invitationSvc:     s.invitationSvc,
 		registrationSvc:   s.registrationSvc,
 		onboarding:        s.onboarding,
+		placementPolicies: s.placementPolicies,
 		collectionSvc:     s.collectionSvc,
 		backupSvc:         s.backupSvc,
 		rebalanceSvc:      s.rebalanceSvc,

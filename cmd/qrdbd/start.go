@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -1882,6 +1883,7 @@ func runStart(f *startFlags) (err error) {
 			if sealSub != nil && sealSub.BarrierRegistry != nil {
 				sealSub.BarrierRegistry.Attach(
 					seal.WithVolumeResolver(openVolumes),
+					seal.WithConfiguredVolumePools(len(f.storageConfig.VolumePools)),
 					seal.WithPerTenantRegistry(perTenantReg),
 				)
 				// The resolver/per-tenant-registry half of the wiring is
@@ -2776,6 +2778,7 @@ func runStart(f *startFlags) (err error) {
 			homesAttached := false
 			switch {
 			case standalone && barrierRegistry != nil:
+				homestorage.Set(svcNode, f.storageConfig)
 				homesAttached = lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, tenantHostReg, mgmtResult.storeResolver)
 			case raftBackendReg != nil:
 				homesAttached = lifecycle.AttachTenantHomes(svcNode, raftBackendReg, mgmtResult.storeResolver)
@@ -3245,6 +3248,9 @@ func runStart(f *startFlags) (err error) {
 			}
 			if svcNode.TenantOnboarding != nil {
 				serverOpts = append(serverOpts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
+			}
+			if svcNode.PlacementPolicy != nil {
+				serverOpts = append(serverOpts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
 			}
 			if svcNode.Invitations != nil {
 				serverOpts = append(serverOpts, server.WithInvitations(svcNode.Invitations))
@@ -4738,7 +4744,11 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// this daemon writes is placed, including the ones firstboot seeds before
 	// a StoreResolver exists. A write path that skipped it would be the same
 	// divergence, one layer down.
-	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore)
+	//
+	// tenantSvc reads the tombstones: the index refuses a deletable tenant's
+	// claim once the tenant is torn down, and every deletable tenant's claim
+	// when there is no tenant service to ask.
+	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
 	}
@@ -4880,7 +4890,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Same placement index, reached through the system tenant's confined
 	// runtime view: the plain services address the identical keys the boot
 	// services and the routed services do.
-	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore)
+	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}
