@@ -562,3 +562,157 @@ func TestRange_LegacyKeptTombstoneIsADeletedKey(t *testing.T) {
 		}
 	}
 }
+
+// legacyCompact applies to s, under prefix "k", what a compaction to floor
+// did before records were retained: it deletes the data entries in drop and
+// the change records of key at revs, and sets the floor. The store is
+// reopened over the state.
+func legacyCompact(t *testing.T, s *Store, floor int64, key string, drop, revs []int64) *Store {
+	t.Helper()
+	b := s.Storage().Batch()
+	defer func() { _ = b.Close() }()
+	for _, rev := range drop {
+		if err := b.Delete(EncodeDataKey([]byte(key), rev)); err != nil {
+			t.Fatalf("legacy delete entry: %v", err)
+		}
+	}
+	for _, rev := range revs {
+		if err := b.Delete(EncodeRevIndexKey(rev, []byte(key))); err != nil {
+			t.Fatalf("legacy delete record: %v", err)
+		}
+	}
+	if floor > 0 {
+		if err := b.Set(CompactionFloorKey([]byte("k")), EncodeRevision(floor)); err != nil {
+			t.Fatalf("legacy floor: %v", err)
+		}
+	}
+	if err := b.Commit(); err != nil {
+		t.Fatalf("legacy commit: %v", err)
+	}
+	reopened, err := New(s.Storage())
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	return reopened
+}
+
+// TestRange_LegacyKeptEntryWithoutRecord: an entry an older compaction kept
+// without its change record answers, at a revision above the floor, the
+// metadata its key's next change or current metadata implies; a key a
+// delete ended has lost its create revision and version to that compaction
+// and answers its own revision and version 1.
+func TestRange_LegacyKeptEntryWithoutRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		writes [][2]string // key, value; an empty value deletes
+		want   service.KeyValue
+	}{
+		{
+			name:   "rewrite follows",
+			writes: [][2]string{{"ka", "v1"}, {"ka", "v2"}, {"kx", "x3"}, {"ka", "v4"}},
+			want:   service.KeyValue{CreateRevision: 1, ModRevision: 2, Version: 2},
+		},
+		{
+			name:   "no change follows",
+			writes: [][2]string{{"ka", "v1"}, {"ka", "v2"}, {"kx", "x3"}},
+			want:   service.KeyValue{CreateRevision: 1, ModRevision: 2, Version: 2},
+		},
+		{
+			name:   "delete follows",
+			writes: [][2]string{{"ka", "v1"}, {"ka", "v2"}, {"kx", "x3"}, {"ka", ""}},
+			want:   service.KeyValue{CreateRevision: 2, ModRevision: 2, Version: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			for _, w := range tc.writes {
+				var err error
+				if w[1] == "" {
+					_, err = s.Delete([]byte(w[0]))
+				} else {
+					_, err = s.Put([]byte(w[0]), []byte(w[1]), 0)
+				}
+				if err != nil {
+					t.Fatalf("write %v: %v", w, err)
+				}
+			}
+			s = legacyCompact(t, s, 2, "ka", []int64{1}, []int64{1, 2})
+			kvs, _, _, err := s.Range([]byte("ka"), []byte("kb"), service.WithRevision(3), service.WithKeysOnly())
+			if err != nil || len(kvs) != 1 {
+				t.Fatalf("ka at 3 = %d keys, %v; want ka", len(kvs), err)
+			}
+			if kv := kvs[0]; kv.CreateRevision != tc.want.CreateRevision || kv.ModRevision != tc.want.ModRevision || kv.Version != tc.want.Version {
+				t.Fatalf("ka at 3 = %+v; want created %d, mod %d, version %d", kv, tc.want.CreateRevision, tc.want.ModRevision, tc.want.Version)
+			}
+		})
+	}
+}
+
+// revIndexFaultReader reads through to its Reader and fails a Get of the
+// change record of key at rev.
+type revIndexFaultReader struct {
+	storage.Reader
+	key []byte
+	rev int64
+}
+
+var errInjectedRevIndex = errors.New("injected revision-index fault")
+
+func (r *revIndexFaultReader) Get(k []byte) ([]byte, error) {
+	if bytes.Equal(k, EncodeRevIndexKey(r.rev, r.key)) {
+		return nil, errInjectedRevIndex
+	}
+	return r.Reader.Get(k)
+}
+
+// TestRange_RevisionIndexFaultFailsAMetadataRead: a metadata-only read at a
+// past revision fails when a change record it reads -- the entry's own, or,
+// for an entry an older compaction kept without one, the key's next
+// change's -- cannot be read, rather than answering without the key.
+func TestRange_RevisionIndexFaultFailsAMetadataRead(t *testing.T) {
+	s := newTestStore(t)
+	for _, w := range [][2]string{{"ka", "v1"}, {"ka", "v2"}, {"kx", "x3"}, {"ka", "v4"}} {
+		if _, err := s.Put([]byte(w[0]), []byte(w[1]), 0); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	current := s.CurrentRevision()
+	for _, rev := range []int64{2, 4} {
+		if rev == 4 {
+			s = legacyCompact(t, s, 0, "ka", nil, []int64{2})
+		}
+		r := &revIndexFaultReader{Reader: s.Storage(), key: []byte("ka"), rev: rev}
+		_, _, _, err := s.RangeFrom(r, current, []byte("k"), []byte("l"), service.WithRevision(3), service.WithKeysOnly())
+		if !errors.Is(err, errInjectedRevIndex) {
+			t.Fatalf("keys-only range at 3, record at %d failing = %v; want the fault", rev, err)
+		}
+	}
+}
+
+// TestCompaction_RetainsOnlyAReadablePutRecord: a compaction keeps the
+// entry live at its floor whether or not an older compaction left it a
+// record, and fails on a record it cannot decode rather than drop it.
+func TestCompaction_RetainsOnlyAReadablePutRecord(t *testing.T) {
+	s := newTestStore(t)
+	for _, w := range [][2]string{{"ka", "v1"}, {"kx", "x2"}, {"kx", "x3"}} {
+		if _, err := s.Put([]byte(w[0]), []byte(w[1]), 0); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	s = legacyCompact(t, s, 0, "ka", nil, []int64{1})
+	if err := s.CompactPrefix([]byte("k"), 2); err != nil {
+		t.Fatalf("compact over a record-less entry: %v", err)
+	}
+	kvs, _, _, err := s.Range([]byte("ka"), nil, service.WithRevision(3), service.WithKeysOnly())
+	if err != nil || len(kvs) != 1 || kvs[0].CreateRevision != 1 || kvs[0].Version != 1 {
+		t.Fatalf("ka at 3 = %v, %v; want created 1, version 1", kvs, err)
+	}
+
+	if err := s.Storage().Set(EncodeRevIndexKey(3, []byte("kx")), []byte("corrupt")); err != nil {
+		t.Fatalf("corrupt record: %v", err)
+	}
+	var ce *CompactionError
+	if err := s.CompactPrefix([]byte("k"), 3); !errors.As(err, &ce) {
+		t.Fatalf("compact over a corrupt record = %v; want a *CompactionError", err)
+	}
+}
