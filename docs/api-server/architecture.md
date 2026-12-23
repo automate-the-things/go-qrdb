@@ -330,8 +330,9 @@ QUIC socket's bind failure is likewise a `Start` error rather than a log line
 on a goroutine, so a REST server never reports success with no HTTP/3 listener
 behind it.
 
-HTTP/3 starts whenever TLS is configured; making it opt-in or independently
-addressable is an open architecture question, not a decided one.
+HTTP/3 is on whenever TLS is configured, unless `protocols.http3` is `false`
+(`--enable-http3=false`, `QRDB_PROTOCOLS_HTTP3`; `rest.WithHTTP3(false)` for the
+REST server alone). WebTransport needs it. It has no address of its own.
 
 When `qrdbd start` must auto-select a port for Raft, REST/admin, gRPC or native
 QUIC, it uses `internal/netport` to probe the same bind host and every protocol
@@ -588,10 +589,11 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
 - **Public routes are explicit and few** — Health on every transport (`GET /health`,
   gRPC / Unix `Health`, QUIC `admin.Health`, MCP `qrdb_health`, one
   `pkg/api/publicverbs.Table` row, rate-limited before serving under the
-  `admin:health` dimension by caller address), invitation redemption,
+  `admin:health` dimension by caller address), invitation redemption, self-registration (`POST /v1/registrations`),
   `GET /v1/config/initialized`, `GET /v1/ca/bootstrap` when configured, the
   two cluster key routes when a receiver is wired (they authorize the peer
-  node themselves), and the MCP protected-resource metadata document when
+  node themselves), the member-side join routes when configured, the bundled web
+  UI's static files when attached with `server.WithBundledWebUI`, and the MCP protected-resource metadata document when
   configured. `GET /metrics` requires authentication but no specific
   permission, and is served unless the embedder turns it off. The full list is in
   [engineering.md](engineering.md#public-and-authenticated-only-routes).
@@ -600,7 +602,7 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
   authenticated at the HTTP layer, so `initialize`, `ping` and `tools/list`
   are not answered anonymously, and every request body is bounded. The one
   exception is the public tools: the built-in `qrdb_health` (a
-  `publicverbs.Table` verb, whenever the admin service is on) and the
+  `publicverbs.Table` verb, whenever the admin service is on) and `qrdb_register` and the
   embedder's declared first-contact surface — a module that implements
   `MCPPublicToolLister` names tools such as liveness, readiness and login
   begin/finish. They are served without credentials, and while any exist an

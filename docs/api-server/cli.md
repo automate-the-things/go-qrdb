@@ -43,6 +43,9 @@ qrdbd start \
 | `--enable-pgsql` | `false` | PostgreSQL wire protocol, on `--pgsql-port` |
 | `--pgsql-port` | `5432` | |
 
+The MySQL and PostgreSQL flags exist only in a binary built with the
+`qrdb_mysql` and `qrdb_pgsql` build tags.
+
 The per-database etcd listener is configured on the database, not here — see
 [../etcd-compatibility/cli.md](../etcd-compatibility/cli.md).
 
