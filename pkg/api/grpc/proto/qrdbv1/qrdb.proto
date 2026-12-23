@@ -6301,8 +6301,8 @@ message RebalanceMoveFailure {
     uint64 shard_id  = 1;
     string from_node = 2;
     string to_node   = 3;
-    // step is the dedicated-group move phase that failed; empty for a
-    // generic shard move.
+    // step is the move phase that failed; empty for a move refused before
+    // it started.
     string step      = 4;
     string error     = 5;
 }
