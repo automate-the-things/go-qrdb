@@ -63,13 +63,13 @@ func TestFollowCatalog_OpensAnIsolatedTenantsFirstDatabase(t *testing.T) {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
 
-	first := NewManager(logger, t.TempDir())
+	first := NewManager(logger, t.TempDir(), WithKeyspaceReclaimer(&spyReclaimer{}))
 	first.SetCatalog(cat)
 	t.Cleanup(func() { _ = first.Close() })
 	cfg := validMemoryConfig("orders")
 	cfg.TenantID = "acme"
-	if _, err := first.Provision(ctx, cfg); err != nil {
-		t.Fatalf("first node Provision: %v", err)
+	if _, err := first.Create(cfg); err != nil {
+		t.Fatalf("first node create: %v", err)
 	}
 
 	joining := NewManager(logger, t.TempDir())

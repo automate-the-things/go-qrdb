@@ -2970,7 +2970,7 @@ func (m *Manager) ownedRootConflict(self dbKey, name, dataDir, resolved, adopted
 				continue
 			}
 			if pathContains(resolved, otherRoot) || pathContains(otherRoot, resolved) {
-				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: other.name}
+				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: conflictWith(self, other.tenant, other.name)}
 				return false
 			}
 		}
@@ -3337,7 +3337,7 @@ func (m *Manager) recordRootConflictBeside(ctx context.Context, self dbKey, name
 		metas, err = cat.List(ctx)
 	}
 	if err != nil {
-		return &RecordRootUnresolvedError{Name: name, Err: err}
+		return &RecordRootUnresolvedError{Name: name, Err: m.foreignCatalogErr(self, err)}
 	}
 	resolver, _ := m.factory.(RecordRootResolver)
 	for _, meta := range metas {
@@ -3348,7 +3348,7 @@ func (m *Manager) recordRootConflictBeside(ctx context.Context, self dbKey, name
 		if resolver != nil {
 			r, rerr := resolver.RecordRoot(configFromMeta(meta))
 			if rerr != nil {
-				return &RecordRootUnresolvedError{Name: name, TenantID: meta.TenantID, With: meta.Name, Err: rerr}
+				return &RecordRootUnresolvedError{Name: name, TenantID: meta.TenantID, With: conflictWith(self, meta.TenantID, meta.Name), Err: m.foreignRootErr(self, meta.TenantID, rerr)}
 			}
 			roots = append(roots, r)
 		}
@@ -3358,13 +3358,13 @@ func (m *Manager) recordRootConflictBeside(ctx context.Context, self dbKey, name
 			}
 			otherRoot, rerr := resolveDataDir(r)
 			if rerr != nil {
-				return &RecordRootUnresolvedError{Name: name, TenantID: meta.TenantID, With: meta.Name, Err: rerr}
+				return &RecordRootUnresolvedError{Name: name, TenantID: meta.TenantID, With: conflictWith(self, meta.TenantID, meta.Name), Err: m.foreignRootErr(self, meta.TenantID, rerr)}
 			}
 			if adoptedSibling(adopted, otherRoot) {
 				continue
 			}
 			if pathContains(resolved, otherRoot) || pathContains(otherRoot, resolved) {
-				return &DataDirConflictError{Name: name, DataDir: root, With: meta.Name}
+				return &DataDirConflictError{Name: name, DataDir: root, With: conflictWith(self, meta.TenantID, meta.Name)}
 			}
 		}
 	}
@@ -3372,6 +3372,68 @@ func (m *Manager) recordRootConflictBeside(ctx context.Context, self dbKey, name
 	// subtree, whether or not a record of that tenant is listed: a drop of
 	// a database that owns its root removes it.
 	return m.foreignTenantRootConflict(self, name, root, resolved)
+}
+
+// conflictWith is what a refusal of self's root calls the database it
+// collides with: its name within self's own tenant, and only its tenant for
+// any other, whose database names are not self's to learn. A root read from
+// a sealed tenant's claims has no name at all (RootClaimKeyPrefix).
+func conflictWith(self dbKey, tenantID, name string) string {
+	if tenantid.Normalize(tenantID) == tenantid.Normalize(self.tenant) {
+		return name
+	}
+	return "tenant " + tenantid.Normalize(tenantID)
+}
+
+// foreignRecordError is a failure to read or resolve a record of another
+// tenant, whose text would name that tenant's database or its directory. It
+// unwraps to the cause, which the node logs.
+type foreignRecordError struct{ Err error }
+
+func (e *foreignRecordError) Error() string {
+	return "a database record of another tenant cannot be checked"
+}
+
+func (e *foreignRecordError) Unwrap() error { return e.Err }
+
+// foreignRootErr returns err, met on a record of tenantID while self's root
+// is checked: as it is within self's own tenant, and otherwise logged and
+// withheld from self's caller (foreignRecordError).
+func (m *Manager) foreignRootErr(self dbKey, tenantID string, err error) error {
+	if tenantid.Normalize(tenantID) == tenantid.Normalize(self.tenant) {
+		return err
+	}
+	m.logger.Error("a database record of another tenant failed a store root check",
+		slog.String("tenant", tenantid.Normalize(tenantID)),
+		slog.String("error", err.Error()))
+	return &foreignRecordError{Err: err}
+}
+
+// foreignCatalogErr is foreignRootErr for err, a failed listing of every
+// tenant's records: one that names a record key of another tenant is
+// withheld.
+func (m *Manager) foreignCatalogErr(self dbKey, err error) error {
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		key := ""
+		var read *CatalogReadError
+		var write *CatalogWriteError
+		switch {
+		case errors.As(cause, &read) && error(read) == cause:
+			key = read.Key
+		case errors.As(cause, &write) && error(write) == cause:
+			key = write.Key
+		}
+		for _, prefix := range []string{CatalogKeyPrefix, catalogRevisionPrefix, catalogGenerationPrefix} {
+			record, ok := strings.CutPrefix(key, prefix)
+			if !ok {
+				continue
+			}
+			if owner, _, named := strings.Cut(record, "/"); named {
+				return m.foreignRootErr(self, owner, err)
+			}
+		}
+	}
+	return err
 }
 
 // foreignTenantRootConflict refuses resolved, the root name claims, when it
@@ -3470,7 +3532,7 @@ func (m *Manager) reserveCreateRoots(cfg DatabaseConfig) (release func(), err er
 					if dataDir == "" {
 						dataDir = r
 					}
-					return nil, &DataDirConflictError{Name: cfg.Name, DataDir: dataDir, With: held.key.name}
+					return nil, &DataDirConflictError{Name: cfg.Name, DataDir: dataDir, With: conflictWith(key, held.key.tenant, held.key.name)}
 				}
 			}
 		}
@@ -3628,13 +3690,13 @@ func (m *Manager) validateRoot(tenantID, name, dataDir, adopted string) error {
 
 		if otherDBDir, derr := resolveDataDir(m.dbDir(other.tenant, otherName)); derr == nil {
 			if pathContains(resolved, otherDBDir) || pathContains(otherDBDir, resolved) {
-				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
+				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: conflictWith(keyFor(tenantID, name), other.tenant, otherName)}
 				return false
 			}
 		}
 		if otherDataDir, derr := resolveDataDir(db.DataDir()); derr == nil && !adoptedSibling(adopted, otherDataDir) {
 			if pathContains(resolved, otherDataDir) || pathContains(otherDataDir, resolved) {
-				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
+				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: conflictWith(keyFor(tenantID, name), other.tenant, otherName)}
 				return false
 			}
 		}
@@ -3642,7 +3704,7 @@ func (m *Manager) validateRoot(tenantID, name, dataDir, adopted string) error {
 		for _, otherRoot := range objstoreLocalRoots(db.Config().Objstore, other.tenant, otherName) {
 			if r, derr := resolveDataDir(otherRoot); derr == nil {
 				if pathContains(resolved, r) || pathContains(r, resolved) {
-					conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
+					conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: conflictWith(keyFor(tenantID, name), other.tenant, otherName)}
 					return false
 				}
 			}

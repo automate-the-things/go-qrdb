@@ -110,7 +110,7 @@ func TestSettleClaim_UnfencedKeepsAMovingClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("movingRootClaim: %v", err)
 	}
-	key := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	key := rootClaimKey(meta.TenantID, meta.Incarnation)
 	if err := cat.system.Put(ctx, key, moving); err != nil {
 		t.Fatalf("Put: %v", err)
 	}

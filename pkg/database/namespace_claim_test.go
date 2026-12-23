@@ -12,6 +12,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -223,8 +224,8 @@ func (h *oneHome) Resolve(context.Context, string) (kvstore.KVStore, error) { re
 func TestManager_IsolatedTenantNamespaceClaimHoldsNoDatabaseName(t *testing.T) {
 	const tenantID, name = "acme", "payrollledger"
 	ctx := context.Background()
-	system := kvstore.NewMemoryKVStore()
-	homes := &oneHome{tenantID: tenantID, home: kvstore.NewMemoryKVStore()}
+	system := kvstoretest.NewGuardedMemoryStore()
+	homes := &oneHome{tenantID: tenantID, home: kvstoretest.NewGuardedMemoryStore()}
 	cat, err := database.NewKVCatalog(system, homes)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)

@@ -223,7 +223,7 @@ func TestReapStaleClaims_StaleClaim(t *testing.T) {
 	ctx := context.Background()
 	meta := isoMeta()
 	recordKey := CatalogKey(meta.TenantID, meta.Name)
-	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation)
 	claim, err := rootClaim(meta, claimCommitted, time.Now().Add(-time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +233,7 @@ func TestReapStaleClaims_StaleClaim(t *testing.T) {
 		check   func(err error)
 	}{
 		"record unreadable": {
-			func(home *faultStore) { home.failOn("Get", recordKey, errInjected) },
+			func(home *faultStore) { home.failOn("Scan", CatalogKeyPrefix+"iso/", errInjected) },
 			func(err error) { requireCatalogError(t, err, true, claimKey, errInjected) },
 		},
 		"record undecodable": {
@@ -274,7 +274,7 @@ func TestReapStaleClaims_DriftedClaim(t *testing.T) {
 	other.Incarnation = "inc-2"
 	recordKey := CatalogKey(meta.TenantID, meta.Name)
 	revKey := catalogRevisionKey(meta.TenantID, meta.Name)
-	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation)
 	old := time.Now().Add(-time.Hour)
 	drifted, err := rootClaim(moved, claimCommitted, old)
 	if err != nil {
@@ -360,7 +360,7 @@ func TestSettleClaim_Failures(t *testing.T) {
 	meta := isoMeta()
 	moved := meta
 	moved.DataDir = "/srv/moved/app"
-	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation)
 	drifted, err := rootClaim(moved, claimCommitted, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -386,7 +386,7 @@ func TestSettleClaim_Failures(t *testing.T) {
 func TestKVCatalogUpdate_Failures(t *testing.T) {
 	meta := isoMeta()
 	recordKey := CatalogKey(meta.TenantID, meta.Name)
-	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation)
 	keep := func(*DatabaseMeta) error { return nil }
 	move := func(m *DatabaseMeta) error { m.DataDir = "/srv/moved/app"; return nil }
 

@@ -71,7 +71,7 @@ func TestKVCatalog_RelocationOfAnUnindexedTenantClaimsTheNewRoot(t *testing.T) {
 	if err := cat.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	if !claimExists(t, system, "iso", "i2", "other") {
+	if !claimExists(t, system, "iso", "i2") {
 		t.Fatal("the update did not index the tenant's other record")
 	}
 	homes.sealed["iso"] = true
@@ -89,14 +89,14 @@ func TestKVCatalog_UpdateWithoutAClaimedChangeLeavesTheClaim(t *testing.T) {
 	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	before, err := system.Get(ctx, rootClaimKey("iso", "i1", "app"))
+	before, err := system.Get(ctx, rootClaimKey("iso", "i1"))
 	if err != nil || before == nil {
 		t.Fatalf("claim after create = %q, %v", before, err)
 	}
 	if err := cat.Update(ctx, "iso", "app", "i1", func(rec *DatabaseMeta) error { rec.Dropping = true; return nil }); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	after, err := system.Get(ctx, rootClaimKey("iso", "i1", "app"))
+	after, err := system.Get(ctx, rootClaimKey("iso", "i1"))
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("claim after a non-root update = %q, %v; want it unchanged", after, err)
 	}
@@ -134,7 +134,7 @@ func TestKVCatalog_RelocationLosingTheRaceRestoresTheClaim(t *testing.T) {
 	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	claimKey := rootClaimKey("iso", "i1", "app")
+	claimKey := rootClaimKey("iso", "i1")
 	before, err := system.Get(ctx, claimKey)
 	if err != nil || before == nil {
 		t.Fatalf("claim after create = %q, %v", before, err)
@@ -234,7 +234,7 @@ func TestKVCatalog_ReadOfTheTenantSettlesAClaimAMoveLeft(t *testing.T) {
 		t.Fatalf("sealed roots after a read of a fresh moving claim = %v, want /old/app and /new/app", dirs)
 	}
 	homes.sealed["iso"] = false
-	ageClaim(t, cat.system, "iso", "i1", "app")
+	ageClaim(t, cat.system, "iso", "i1")
 	if _, err := cat.ListAll(ctx); err != nil {
 		t.Fatalf("ListAll: %v", err)
 	}
@@ -247,10 +247,10 @@ func TestKVCatalog_ReadOfTheTenantSettlesAClaimAMoveLeft(t *testing.T) {
 // ageClaim backdates the root claim of tenantID/incarnation/name past
 // pendingClaimReapAge, as the claim an update of unknown outcome left long
 // ago is.
-func ageClaim(t *testing.T, system kvstore.KVStore, tenantID, incarnation, name string) {
+func ageClaim(t *testing.T, system kvstore.KVStore, tenantID, incarnation string) {
 	t.Helper()
 	ctx := context.Background()
-	key := rootClaimKey(tenantID, incarnation, name)
+	key := rootClaimKey(tenantID, incarnation)
 	data, err := system.Get(ctx, key)
 	if err != nil || data == nil {
 		t.Fatalf("claim %s = %q, %v", key, data, err)
@@ -405,7 +405,7 @@ func TestKVCatalog_ReapFencesAPausedRelocationBeforeNarrowing(t *testing.T) {
 	}
 	reaped, committed := false, false
 	home.before = func() {
-		ageClaim(t, system, "iso", "i1", "app")
+		ageClaim(t, system, "iso", "i1")
 		if _, err := catB.readAndReapTenant(ctx, "iso"); err != nil {
 			t.Fatalf("B reap: %v", err)
 		}
@@ -500,7 +500,7 @@ func TestKVCatalog_SecondReaperCannotUnfenceAPausedRelocation(t *testing.T) {
 	reaped := false
 	var committed *bool
 	home.before = func() {
-		ageClaim(t, system, "iso", "i1", "app")
+		ageClaim(t, system, "iso", "i1")
 		home.wrote = func() {
 			// B's fence is in; B has not narrowed yet.
 			if _, err := catC.readAndReapTenant(ctx, "iso"); err != nil {
@@ -572,7 +572,7 @@ func TestKVCatalog_RelocationSettlesTheClaimToTheNewRoot(t *testing.T) {
 	if err := cat.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	data, err := system.Get(ctx, rootClaimKey("iso", "i1", "app"))
+	data, err := system.Get(ctx, rootClaimKey("iso", "i1"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -41,7 +41,7 @@ func TestKVCatalog_CreateRollsBackWhenTheClaimCommitFails(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("claim commit down")
 	app := DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
-	claimKey := rootClaimKey("iso", "i1", "app")
+	claimKey := rootClaimKey("iso", "i1")
 	recordKey := CatalogKey("iso", "app")
 	isWrite := func(err error) bool { var e *CatalogWriteError; return errors.As(err, &e) }
 
@@ -150,7 +150,7 @@ func TestKVCatalog_CreateRewritesAClaimReapedBeforeItsCommit(t *testing.T) {
 	if err := cat.Create(ctx, app); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	data, err := system.MemoryKVStore.Get(ctx, rootClaimKey("iso", "i1", "app"))
+	data, err := system.MemoryKVStore.Get(ctx, rootClaimKey("iso", "i1"))
 	if err != nil {
 		t.Fatal(err)
 	}

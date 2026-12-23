@@ -182,11 +182,11 @@ func (s *recordFailingStore) PutIfAbsent(ctx context.Context, key string, value 
 	return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
 }
 
-func claimExists(t *testing.T, system kvstore.KVStore, tenantID, incarnation, name string) bool {
+func claimExists(t *testing.T, system kvstore.KVStore, tenantID, incarnation string) bool {
 	t.Helper()
-	ok, err := system.Exists(context.Background(), rootClaimKey(tenantID, incarnation, name))
+	ok, err := system.Exists(context.Background(), rootClaimKey(tenantID, incarnation))
 	if err != nil {
-		t.Fatalf("Exists claim %s/%s/%s: %v", tenantID, incarnation, name, err)
+		t.Fatalf("Exists claim %s/%s: %v", tenantID, incarnation, err)
 	}
 	return ok
 }
@@ -199,7 +199,7 @@ func putClaim(t *testing.T, system kvstore.KVStore, meta DatabaseMeta) {
 	if err != nil {
 		t.Fatalf("rootClaim: %v", err)
 	}
-	if err := system.Put(context.Background(), rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name), claim); err != nil {
+	if err := system.Put(context.Background(), rootClaimKey(meta.TenantID, meta.Incarnation), claim); err != nil {
 		t.Fatalf("Put claim: %v", err)
 	}
 }
@@ -215,7 +215,7 @@ func TestKVCatalog_FailedCreateReleasesItsRootClaim(t *testing.T) {
 	if !errors.As(err, &writeErr) || !errors.Is(err, boom) {
 		t.Fatalf("Create err = %v, want *CatalogWriteError wrapping the home write error", err)
 	}
-	if claimExists(t, system, "iso", "i1", "app") {
+	if claimExists(t, system, "iso", "i1") {
 		t.Fatal("the failed create left its root claim")
 	}
 
@@ -224,7 +224,7 @@ func TestKVCatalog_FailedCreateReleasesItsRootClaim(t *testing.T) {
 	if err := cat.Create(cancelled, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i2", Backend: BackendMemory}); err == nil {
 		t.Fatal("Create on a cancelled context with a failing home succeeded")
 	}
-	if claimExists(t, system, "iso", "i2", "app") {
+	if claimExists(t, system, "iso", "i2") {
 		t.Fatal("the failed create on a cancelled context left its root claim")
 	}
 }
@@ -245,13 +245,13 @@ func TestKVCatalog_ListAllReapsAClaimWithoutARecord(t *testing.T) {
 	if err != nil || len(metas) != 1 || metas[0].Name != "app" {
 		t.Fatalf("ListAll = %v, %v; want app", metas, err)
 	}
-	if claimExists(t, system, "iso", "g1", "ghost") {
+	if claimExists(t, system, "iso", "g1") {
 		t.Fatal("the claim without a record survived ListAll")
 	}
-	if claimExists(t, system, "iso", "i0", "app") {
+	if claimExists(t, system, "iso", "i0") {
 		t.Fatal("the claim of a stale incarnation survived ListAll")
 	}
-	if !claimExists(t, system, "iso", "i1", "app") {
+	if !claimExists(t, system, "iso", "i1") {
 		t.Fatal("ListAll reaped the claim a live record holds")
 	}
 }
@@ -317,7 +317,7 @@ func TestKVCatalog_ClaimStoreFailures(t *testing.T) {
 			system.failOn("Delete", claimPrefix, boom)
 		}, create, isWrite},
 		{"list: claim does not decode", func(t *testing.T, _ *KVCatalog, system, _ *faultStore, _ *faultHomes) {
-			if err := system.Put(context.Background(), rootClaimKey("iso", "g1", "ghost"), []byte("{")); err != nil {
+			if err := system.Put(context.Background(), rootClaimKey("iso", "g1"), []byte("{")); err != nil {
 				t.Fatal(err)
 			}
 		}, listAll, func(err error) bool { return isWrite(err) && isRead(err) }},
@@ -446,7 +446,7 @@ func TestKVCatalog_CrashBetweenRecordAndClaimDeleteIsReaped(t *testing.T) {
 	if err := home.Delete(ctx, CatalogKey("iso", "app")); err != nil {
 		t.Fatalf("delete the record by hand: %v", err)
 	}
-	if !claimExists(t, system, "iso", "app-1", "app") {
+	if !claimExists(t, system, "iso", "app-1") {
 		t.Fatal("setup: the claim is gone with the record")
 	}
 
@@ -454,13 +454,13 @@ func TestKVCatalog_CrashBetweenRecordAndClaimDeleteIsReaped(t *testing.T) {
 	if err := cat.Delete(ctx, "iso", "drop", "drop-1", ""); err != nil {
 		t.Fatalf("Delete drop: %v", err)
 	}
-	if claimExists(t, system, "iso", "app-1", "app") {
+	if claimExists(t, system, "iso", "app-1") {
 		t.Fatal("Delete did not reap the claim a crashed delete left")
 	}
-	if claimExists(t, system, "iso", "drop-1", "drop") {
+	if claimExists(t, system, "iso", "drop-1") {
 		t.Fatal("Delete left its own claim")
 	}
-	if !claimExists(t, system, "iso", "keep-1", "keep") {
+	if !claimExists(t, system, "iso", "keep-1") {
 		t.Fatal("Delete reaped the claim a live record holds")
 	}
 
@@ -471,7 +471,7 @@ func TestKVCatalog_CrashBetweenRecordAndClaimDeleteIsReaped(t *testing.T) {
 	if _, err := cat.ListAll(ctx); err != nil {
 		t.Fatalf("ListAll: %v", err)
 	}
-	if claimExists(t, system, "iso", "keep-1", "keep") {
+	if claimExists(t, system, "iso", "keep-1") {
 		t.Fatal("ListAll did not reap the claim a crashed delete left")
 	}
 }
@@ -494,7 +494,7 @@ func TestKVCatalog_ReapSkipsASealedTenant(t *testing.T) {
 	if !errors.As(err, &skipped) {
 		t.Fatalf("ListAll err = %v, want *TenantsSkippedError", err)
 	}
-	if !claimExists(t, system, "iso", "i1", "app") || !claimExists(t, system, "iso", "g1", "ghost") {
+	if !claimExists(t, system, "iso", "i1") || !claimExists(t, system, "iso", "g1") {
 		t.Fatal("ListAll reaped a sealed tenant's claims")
 	}
 	roots, err := cat.ListRoots(ctx)
@@ -513,13 +513,13 @@ func TestKVCatalog_CreateTimeoutAfterCommitKeepsTheClaim(t *testing.T) {
 	if !createOutcomeUnknown(err) {
 		t.Fatalf("Create err = %v, want an outcome-unknown catalog write error", err)
 	}
-	if !claimExists(t, system, "iso", "i1", "app") {
+	if !claimExists(t, system, "iso", "i1") {
 		t.Fatal("a create whose record may have committed released its root claim")
 	}
 	if err := cat.ReleaseCreateClaim(ctx, meta); err != nil {
 		t.Fatalf("ReleaseCreateClaim over the surviving record: %v", err)
 	}
-	if !claimExists(t, system, "iso", "i1", "app") {
+	if !claimExists(t, system, "iso", "i1") {
 		t.Fatal("ReleaseCreateClaim released the claim of a record that survives")
 	}
 	if err := home.Delete(ctx, CatalogKey("iso", "app")); err != nil {
@@ -528,7 +528,7 @@ func TestKVCatalog_CreateTimeoutAfterCommitKeepsTheClaim(t *testing.T) {
 	if err := cat.ReleaseCreateClaim(ctx, meta); err != nil {
 		t.Fatalf("ReleaseCreateClaim: %v", err)
 	}
-	if claimExists(t, system, "iso", "i1", "app") {
+	if claimExists(t, system, "iso", "i1") {
 		t.Fatal("ReleaseCreateClaim kept the claim of an absent record")
 	}
 }
@@ -536,6 +536,7 @@ func TestKVCatalog_CreateTimeoutAfterCommitKeepsTheClaim(t *testing.T) {
 func TestManager_CreateCommitThenTimeoutFailedSettleThenSealKeepsRootChecked(t *testing.T) {
 	ctx := context.Background()
 	m, _, dir := newRootedManager(t)
+	m.SetKeyspaceReclaimer(&spyReclaimer{})
 	home := &indeterminateStore{MemoryKVStore: kvstore.NewMemoryKVStore(), armed: true}
 	homes := &sealableHomes{
 		isolatedHomes: isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}},
@@ -563,7 +564,7 @@ func TestManager_CreateCommitThenTimeoutFailedSettleThenSealKeepsRootChecked(t *
 	}
 	found := false
 	for _, r := range roots {
-		if r.TenantID == "iso" && r.Name == "app" {
+		if r.TenantID == "iso" && r.Incarnation != "" && r.Name == "" && r.DataDir == isoRoot {
 			found = true
 		}
 	}
@@ -642,7 +643,7 @@ func TestKVCatalog_ReapKeepsOtherCatalogsPendingClaim(t *testing.T) {
 	}
 	reaped := false
 	home.before = func() {
-		if !claimExists(t, system, "iso", "i1", "app") {
+		if !claimExists(t, system, "iso", "i1") {
 			t.Fatal("setup: A's claim is not written before its record")
 		}
 		if _, err := catB.readAndReapTenant(ctx, "iso"); err != nil {
@@ -651,7 +652,7 @@ func TestKVCatalog_ReapKeepsOtherCatalogsPendingClaim(t *testing.T) {
 		if err := catB.reapTenantHome(ctx, "iso", home); err != nil {
 			t.Fatalf("B drop reap: %v", err)
 		}
-		if !claimExists(t, system, "iso", "i1", "app") {
+		if !claimExists(t, system, "iso", "i1") {
 			t.Fatal("B's reap freed the pending claim of A's create in flight")
 		}
 		reaped = true
@@ -662,7 +663,7 @@ func TestKVCatalog_ReapKeepsOtherCatalogsPendingClaim(t *testing.T) {
 	if !reaped {
 		t.Fatal("setup: B's reap did not run inside A's create")
 	}
-	if !claimExists(t, system, "iso", "i1", "app") {
+	if !claimExists(t, system, "iso", "i1") {
 		t.Fatal("B's reap freed the claim of A's create in flight")
 	}
 	homes.sealed["iso"] = true
@@ -672,7 +673,7 @@ func TestKVCatalog_ReapKeepsOtherCatalogsPendingClaim(t *testing.T) {
 	}
 	found := false
 	for _, r := range roots {
-		if r.TenantID == "iso" && r.Name == "app" {
+		if r.TenantID == "iso" && r.Incarnation == "i1" && r.Name == "" {
 			found = true
 		}
 	}
@@ -692,7 +693,7 @@ func TestKVCatalog_ReapDeletesOnlyAgedPendingOrCommittedClaims(t *testing.T) {
 		if err != nil {
 			t.Fatalf("rootClaim: %v", err)
 		}
-		if err := system.Put(ctx, rootClaimKey("iso", name+"-1", name), claim); err != nil {
+		if err := system.Put(ctx, rootClaimKey("iso", name+"-1"), claim); err != nil {
 			t.Fatalf("Put claim: %v", err)
 		}
 	}
@@ -703,13 +704,13 @@ func TestKVCatalog_ReapDeletesOnlyAgedPendingOrCommittedClaims(t *testing.T) {
 	if _, err := cat.ListAll(ctx); err != nil {
 		t.Fatalf("ListAll: %v", err)
 	}
-	if !claimExists(t, system, "iso", "fresh-1", "fresh") {
+	if !claimExists(t, system, "iso", "fresh-1") {
 		t.Fatal("the reap freed a fresh pending claim")
 	}
-	if claimExists(t, system, "iso", "aged-1", "aged") {
+	if claimExists(t, system, "iso", "aged-1") {
 		t.Fatal("the reap kept an aged pending claim with no record")
 	}
-	if claimExists(t, system, "iso", "done-1", "done") {
+	if claimExists(t, system, "iso", "done-1") {
 		t.Fatal("the reap kept a committed claim with no record")
 	}
 }

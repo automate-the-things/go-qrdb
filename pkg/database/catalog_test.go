@@ -153,7 +153,7 @@ func TestKVCatalog_IsolatedTenantLivesInItsHomeStore(t *testing.T) {
 	ctx := context.Background()
 	home := kvstoretest.NewGuardedMemoryStore()
 	cat, system := newTestCatalog(t, &fakeCatalogHomes{homes: map[string]kvstore.KVStore{"iso": home}})
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "a", Backend: BackendMemory}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "a", Incarnation: "i1", Backend: BackendMemory}); err != nil {
 		t.Fatalf("Create isolated: %v", err)
 	}
 	if err := cat.Create(ctx, DatabaseMeta{TenantID: "shared", Name: "b", Backend: BackendMemory}); err != nil {

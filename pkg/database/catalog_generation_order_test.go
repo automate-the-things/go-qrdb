@@ -137,7 +137,7 @@ func TestKVCatalog_CreateRefusesAStoreWithoutAGuardedBatch(t *testing.T) {
 		if v, _ := home.Get(ctx, CatalogKey("iso", "app")); v != nil {
 			t.Fatalf("record written by a refused create: %s", v)
 		}
-		if v, _ := system.Get(ctx, rootClaimKey("iso", "i1", "app")); v != nil {
+		if v, _ := system.Get(ctx, rootClaimKey("iso", "i1")); v != nil {
 			t.Fatalf("claim left by a refused create: %s", v)
 		}
 	})
