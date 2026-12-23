@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -36,7 +38,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
-	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 )
 
 const (
