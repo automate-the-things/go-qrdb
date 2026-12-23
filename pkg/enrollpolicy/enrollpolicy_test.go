@@ -74,6 +74,21 @@ type failPut struct{ kvstore.KVStore }
 
 func (failPut) Put(context.Context, string, []byte) error { return errors.New("disk full") }
 
+// failGet fails every Get.
+type failGet struct{ kvstore.KVStore }
+
+func (failGet) Get(context.Context, string) ([]byte, error) { return nil, errors.New("io error") }
+
+// nilStore resolves every tenant to no store and no error.
+type nilStore struct{}
+
+func (nilStore) Resolve(context.Context, string) (kvstore.KVStore, error) { return nil, nil }
+
+// nilInfo finds every tenant but answers no record.
+type nilInfo struct{}
+
+func (nilInfo) GetTenant(context.Context, string) (*tenant.TenantInfo, error) { return nil, nil }
+
 var fixed = time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 
 func newSvc(t *testing.T, stores map[string]kvstore.KVStore, rec *recorder) *Service {
@@ -232,6 +247,44 @@ func TestRefusals(t *testing.T) {
 		}
 		if len(rec.events) != before {
 			t.Fatal("a failed write was audited as a change")
+		}
+	})
+	t.Run("unreadable store", func(t *testing.T) {
+		broken := newSvc(t, map[string]kvstore.KVStore{"acme": failGet{kvstore.NewMemoryKVStore()}}, rec)
+		var e *Error
+		if _, err := broken.Get(ctx, "acme"); !errors.As(err, &e) || e.Op != "get" || e.TenantID != "acme" {
+			t.Fatalf("Get err = %v, want a get *Error for acme", err)
+		}
+		if got := e.Error(); got != `enrollpolicy: get tenant "acme": read record: io error` {
+			t.Fatalf("Error() = %q", got)
+		}
+		if _, err := broken.SetEKRequired(ctx, "acme", false); err == nil {
+			t.Fatal("Set over an unreadable store succeeded")
+		}
+	})
+	t.Run("resolver returns no store", func(t *testing.T) {
+		none, err := NewService(nilStore{}, lookup{"acme": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e *Error
+		if _, err := none.Get(ctx, "acme"); !errors.As(err, &e) || e.Op != "get" {
+			t.Fatalf("Get err = %v, want a get *Error", err)
+		}
+		if _, err := none.SetEKRequired(ctx, "acme", false); err == nil {
+			t.Fatal("Set without a store succeeded")
+		}
+	})
+	t.Run("lookup returns no tenant", func(t *testing.T) {
+		blank, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": acme}}, nilInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := blank.Get(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+			t.Fatalf("Get err = %v, want ErrTenantNotFound", err)
+		}
+		if _, err := blank.SetEKRequired(ctx, "acme", false); !errors.Is(err, tenant.ErrTenantNotFound) {
+			t.Fatalf("Set err = %v, want ErrTenantNotFound", err)
 		}
 	})
 	if len(rec.events) != 0 {
