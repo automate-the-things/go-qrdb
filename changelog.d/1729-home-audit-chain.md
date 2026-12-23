@@ -1,0 +1,3 @@
+Changed:
+
+- **A barrier tenant's replicated audit chain is in the tenant's own home (#1729).** Its events are appended to, and read and verified from, its home Raft group, or its home engine on a standalone node, where they were on the system shard. A tenant id that is not registered is refused with a typed error; it was routed to the system shard. While a tenant is sealed, an event about it is recorded on the system tenant's chain with the attribute `sealed_tenant` naming the tenant, so an operator's action on a sealed tenant is still recorded and does not fail. A chain an earlier build wrote for a barrier tenant on the system shard is not carried over.

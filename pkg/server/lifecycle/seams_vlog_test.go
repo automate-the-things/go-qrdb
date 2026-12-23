@@ -30,12 +30,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -120,22 +122,34 @@ func TestBuildServices_LogServiceRoutesBarrierTenantsToTheirHome(t *testing.T) {
 	}
 }
 
-// TestBuildServices_StandaloneBarrierTenantsAuditIsWrittenToTheSystemShard:
-// on a composed standalone node whose barrier tenant's home is attached by
-// AttachLocalTenantHomes, the tenant's audit events are written to the
-// system shard, as on main, and read back from it; the log service routes
-// the audit instance to the same shard. A standalone node gates no feature,
-// so it holds no verifiable audit instance for any tenant (OpAuditAppend);
-// the provable trail is a raft node's (TestLogService_ReadsABarrierTenants
-// AuditInstanceWhereItsLoggerWrites in pkg/service).
-func TestBuildServices_StandaloneBarrierTenantsAuditIsWrittenToTheSystemShard(t *testing.T) {
+// chainEvents returns how many events of tenantID's chain the store of host
+// holds, read from the store itself rather than through the node's routing.
+func chainEvents(t *testing.T, host service.Host, tenantID string) int {
+	t.Helper()
+	got, err := host.SyncRead(context.Background(), 0, audit.QueryRequest{TenantID: tenantID, Filter: audit.Filter{TenantID: tenantID, Limit: 100}})
+	if err != nil {
+		t.Fatalf("read %s's chain: %v", tenantID, err)
+	}
+	page, ok := got.(*audit.Page)
+	if !ok {
+		t.Fatalf("read %s's chain: got %T", tenantID, got)
+	}
+	return len(page.Events)
+}
+
+// TestBuildServices_StandaloneBarrierTenantsAuditIsWrittenToItsHome: on a
+// composed standalone node whose barrier tenant's home is attached by
+// AttachLocalTenantHomes, the tenant's audit events are written to that home,
+// under the tenant's key, and read back from it, and the system shard holds
+// none of them; the log service routes the audit instance to the same home.
+func TestBuildServices_StandaloneBarrierTenantsAuditIsWrittenToItsHome(t *testing.T) {
 	mvcc, err := engine.NewMVCCEngine(memory.NewStorage(), engine.WithMVCCLogs(vlog.NewChain()))
 	if err != nil {
 		t.Fatalf("NewMVCCEngine: %v", err)
 	}
-	// A standalone node's system shard is a local backend that gates no
-	// features (cmd/qrdbd): every replica is this process, so its
-	// replicated audit is the tenant's audit instance.
+	// A standalone node's stores are local backends that gate no features
+	// (cmd/qrdbd): every replica is this process, so its replicated audit
+	// is the tenant's audit instance.
 	host := backend.NewLocalBackend(mvcc)
 	t.Cleanup(func() { _ = host.Close() })
 	node, registry := buildRoutedIAMNodeOn(t, host)
@@ -163,24 +177,30 @@ func TestBuildServices_StandaloneBarrierTenantsAuditIsWrittenToTheSystemShard(t 
 		seen[ev.Action] = true
 	}
 	if !seen["secret.read"] || !seen["secret.write"] {
-		t.Fatalf("Query = %+v, want both audited events read back from the system shard", page.Events)
+		t.Fatalf("Query = %+v, want both audited events read back from the tenant's home", page.Events)
 	}
-	// The log service routes the audit instance where the logger writes:
-	// the system shard, never the tenant's home store.
+	if held := chainEvents(t, host, "vault"); held != 0 {
+		t.Fatalf("the system shard holds %d of vault's audit events, want none", held)
+	}
+	if held := chainEvents(t, lifecycle.LocalHomeHostOf(t, node, registry, "vault"), "vault"); held < 2 {
+		t.Fatalf("vault's home holds %d of its audit events, want both", held)
+	}
+	// The log service routes the audit instance where the logger writes: the
+	// tenant's home.
 	head, headErr := node.Log.Head(vault, &service.HeadRequest{LogRef: service.LogRef{Database: vlog.AuditDatabase, Log: vlog.AuditLog}})
 	var unavailable *service.BarrierStoreUnavailableError
 	if errors.As(headErr, &unavailable) || errors.Is(headErr, tenant.ErrTenantSealed) {
-		t.Fatalf("Head(audit) = %v, want it routed to the system shard, not the barrier home", headErr)
+		t.Fatalf("Head(audit) = %v, want it routed to the tenant's open home", headErr)
 	}
 	// A single-binary host writes the trail as the tenant's audit instance:
-	// both events are leaves of the system shard's vault/system/audit.
+	// both events are leaves of the home's vault/system/audit.
 	if headErr != nil || head.Head.Size < 2 {
 		t.Fatalf("Head(audit) = %+v, %v; want the audit instance holding both events", head, headErr)
 	}
 }
 
 // TestBuildServices_StandaloneAuditSwitchKeepsTheChainContinuous pins the
-// switch on a standalone node whose trail predates it: the system shard (a
+// switch on a standalone node whose trail predates it: the tenant's home (a
 // local backend) holds events committed as OpAuditAppend, the replicated
 // logger then writes the tenant's audit instance, and Query reads every
 // event while VerifyTenantChain folds the pre-switch records and the
@@ -206,12 +226,13 @@ func TestBuildServices_StandaloneAuditSwitchKeepsTheChainContinuous(t *testing.T
 	auditRef := service.LogRef{Database: vlog.AuditDatabase, Log: vlog.AuditLog}
 
 	// The trail an earlier binary wrote: OpAuditAppend, no tree node.
+	home := lifecycle.LocalHomeHostOf(t, node, registry, "vault")
 	for _, action := range []string{"pre.one", "pre.two"} {
 		cmd, err := protocol.EncodeAuditAppend("vault", audit.AuditEvent{TenantID: "vault", Action: action, Timestamp: time.Now().UTC()})
 		if err != nil {
 			t.Fatalf("EncodeAuditAppend(%s): %v", action, err)
 		}
-		if _, err := host.SyncPropose(ctx, 0, cmd); err != nil {
+		if _, err := home.SyncPropose(ctx, 0, cmd); err != nil {
 			t.Fatalf("SyncPropose(%s): %v", action, err)
 		}
 	}
@@ -244,6 +265,122 @@ func TestBuildServices_StandaloneAuditSwitchKeepsTheChainContinuous(t *testing.T
 	report, err := node.ReplicatedAudit.VerifyTenantChain(vault, "vault")
 	if err != nil || !report.Verified || !report.Genesis || report.Records < 4 {
 		t.Fatalf("VerifyTenantChain = %+v, %v; want one continuous chain from genesis across the switch", report, err)
+	}
+}
+
+// TestBuildServices_UnsealAttemptOnASealedBarrierTenantIsRecorded: with a
+// barrier tenant sealed on a composed standalone node, a refused and a
+// successful unseal are both in the node's trail, and a fail-closed record of
+// an operation that runs only while the tenant is sealed -- a holder's share
+// submitted -- goes to the system tenant's replicated chain instead of refusing
+// the operation. The tenant's own chain holds what it held before and goes on.
+func TestBuildServices_UnsealAttemptOnASealedBarrierTenantIsRecorded(t *testing.T) {
+	mvcc, err := engine.NewMVCCEngine(memory.NewStorage(), engine.WithMVCCLogs(vlog.NewChain()))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(mvcc)
+	t.Cleanup(func() { _ = host.Close() })
+	hub := watch.NewHub()
+	t.Cleanup(hub.Close)
+	trail := audit.NewRingBuffer(256)
+	barrier, _, credSvc := newTestBarrier(t)
+	registry, _, _ := sealtest.PooledRegistry(t, barrier, seal.WithAuditTrail(trail))
+	node, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+		Host:                           host,
+		WatchHub:                       hub,
+		DataDir:                        t.TempDir(),
+		SealBarrier:                    barrier,
+		BarrierRegistry:                registry,
+		CredentialCoreSvc:              credSvc,
+		KeyWrapRegistry:                fakeSoftwareKeyWrapRegistry(),
+		AuditLogger:                    trail,
+		ReplicatedAuditPlatformEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildServices: %v", err)
+	}
+	t.Cleanup(func() { _ = node.Stop(context.Background()) })
+	if !lifecycle.AttachLocalTenantHomes(node, registry, nil) {
+		t.Fatal("AttachLocalTenantHomes = false")
+	}
+	ctx := context.Background()
+	if _, err := node.Tenant.CreateTenant(ctx, "vault", "Vault", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(barrier): %v", err)
+	}
+	creds := func(pass string) seal.Credentials { return seal.MustCredentials(ctx, []byte(pass)) }
+	if err := registry.InitializeTenant(ctx, "vault", creds("vault-passphrase")); err != nil {
+		t.Fatalf("InitializeTenant(barrier): %v", err)
+	}
+	node.Tenant = auditedTenants{TenantServicer: node.Tenant}
+	vault := tenant.WithTenantID(ctx, "vault")
+	if err := node.ReplicatedAudit.Emit(vault, audit.AuditEvent{TenantID: "vault", Action: "secret.read"}); err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	before := chainEvents(t, lifecycle.LocalHomeHostOf(t, node, registry, "vault"), "vault")
+
+	if err := registry.SealTenant("vault"); err != nil {
+		t.Fatalf("SealTenant: %v", err)
+	}
+	// unseals counts the node trail's successful or refused unseals of vault.
+	unseals := func(success bool) (n int) {
+		t.Helper()
+		page, err := trail.Query(ctx, audit.Filter{TenantID: "vault", Limit: 256})
+		if err != nil {
+			t.Fatalf("Query(trail): %v", err)
+		}
+		for _, ev := range page.Events {
+			if ev.Action == "unseal" && (ev.Outcome == audit.OutcomeSuccess) == success {
+				n++
+			}
+		}
+		return n
+	}
+	refused, unsealed := unseals(false), unseals(true)
+	// The fixture's strategy is bound to its own passphrase, so the wrong one
+	// is a strategy bound to another.
+	wrong, err := seal.NewSoftwareStrategy(ctx, []byte("not-the-passphrase"))
+	if err != nil {
+		t.Fatalf("NewSoftwareStrategy: %v", err)
+	}
+	if err := registry.UnsealTenantWithStrategy(ctx, "vault", wrong, creds("not-the-passphrase")); err == nil {
+		t.Fatal("UnsealTenant with the wrong passphrase = nil, want a refusal")
+	}
+	if got := unseals(false); got != refused+1 {
+		t.Fatalf("the trail holds %d refused unseals, want %d", got, refused+1)
+	}
+
+	// The sink BuildServices hands the services: the node's trail and the
+	// replicated chain, a failure of either refusing a gated operation.
+	sink := audit.NewAggregateLogger(trail, node.ReplicatedAudit)
+	submit := audit.AuditEvent{TenantID: "vault", Actor: "alice", Resource: "barrier", Action: "holder-quorum-submit", Outcome: audit.OutcomeSuccess}
+	if err := audit.EmitGated(vault, sink, "ceremony", audit.FailClosed, submit); err != nil {
+		t.Fatalf("EmitGated while vault is sealed = %v, want the operation let through", err)
+	}
+	platform, err := node.ReplicatedAudit.Query(ctx, audit.Filter{TenantID: tenantid.System})
+	if err != nil {
+		t.Fatalf("Query(system): %v", err)
+	}
+	recorded := false
+	for _, ev := range platform.Events {
+		recorded = recorded || (ev.Action == submit.Action && ev.Actor == "alice" && ev.Attributes["sealed_tenant"] == "vault")
+	}
+	if !recorded {
+		t.Fatalf("the system chain holds %+v, want alice's submission naming vault", platform.Events)
+	}
+
+	if err := registry.UnsealTenant(ctx, "vault", creds("vault-passphrase")); err != nil {
+		t.Fatalf("UnsealTenant: %v", err)
+	}
+	if got := unseals(true); got != unsealed+1 {
+		t.Fatalf("the trail holds %d successful unseals, want %d", got, unsealed+1)
+	}
+	if err := node.ReplicatedAudit.Emit(vault, audit.AuditEvent{TenantID: "vault", Action: "secret.write"}); err != nil {
+		t.Fatalf("Emit after the unseal: %v", err)
+	}
+	report, err := node.ReplicatedAudit.VerifyTenantChain(vault, "vault")
+	if err != nil || !report.Verified || !report.Genesis || report.Records != int64(before)+1 {
+		t.Fatalf("VerifyTenantChain = %+v, %v; want the %d events before the seal and one after", report, err, before)
 	}
 }
 

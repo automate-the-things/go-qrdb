@@ -480,12 +480,19 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
 - `tenant.TenantService.ReplicatedAuditEnabled` — resolves that entitlement,
   with the system tenant handled separately (see "Platform events" below).
 - `service.SystemShardAuditResolver` — names the `(Host, shardID)` that
-  serves a tenant's chain. Every tenant that is not dedicated-isolation, and
-  an unregistered tenant id, resolves to the system shard; a
-  dedicated-isolation tenant (volume/raft) is refused with
-  `*service.DedicatedTenantAuditNotSupportedError` rather than silently
-  guessing, because that tenant's chain belongs on its own dedicated host,
-  which this resolver does not reach.
+  serves a tenant's chain. A barrier-isolated tenant's chain is in its own
+  home: its home Raft group, or on a standalone node its home engine. The
+  system tenant's chain, and a prefix tenant's, are on the system shard. An
+  unregistered tenant id is refused with a typed error, never routed to the
+  system shard. A volume or raft tenant is refused with
+  `*service.DedicatedTenantAuditNotSupportedError`, because this resolver
+  does not reach its dedicated host.
+- **A sealed tenant.** While a barrier tenant is sealed its home takes no
+  write, so `ReplicatedLogger.Emit` records the event on the system tenant's
+  chain instead, with the attribute `sealed_tenant` naming the tenant. An
+  operator's action on a sealed tenant is therefore recorded, and a
+  fail-closed trail does not stop the unseal. The tenant's own chain resumes,
+  without a gap, once it is unsealed; reads of it are refused until then.
 - `service.ReplicatedLogger` — the `audit.AuditLogger` that actually encodes
   and proposes `protocol.OpAuditAppend` from an ordinary `Emit` call (and
   answers `Query`/`VerifyTenantChain` by reading back through

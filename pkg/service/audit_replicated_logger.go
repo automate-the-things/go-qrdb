@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sync"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
@@ -84,8 +86,43 @@ func routingTenant(tenantID string) string {
 // never by the state machine at apply time, which would fold a different
 // value into each replica's chain digest for the same committed entry (see
 // pkg/audit.Chain.Append's doc comment).
+//
+// A tenant whose barrier is sealed has no chain to append to: its home is
+// under the key the seal withholds. An event about it then -- a holder's share
+// submitted to unseal it, an operator's action on it -- is a platform event,
+// and is recorded on the system tenant's chain with the tenant named in
+// sealedTenantAttr, so the seal neither loses the record nor fails the
+// operation that needs it. The tenant's own chain goes on once it is unsealed.
 func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
 	target := routingTenant(ev.TenantID)
+	err := l.appendTo(ctx, target, ev)
+	if tenantid.IsSystem(target) || !errors.Is(err, tenant.ErrTenantSealed) {
+		return err
+	}
+	return l.appendTo(ctx, tenantid.System, sealedTenantEvent(target, ev))
+}
+
+// sealedTenantAttr is the attribute that names the tenant of an event recorded
+// on the system tenant's chain because the tenant's barrier was sealed.
+const sealedTenantAttr = "sealed_tenant"
+
+// sealedTenantEvent returns ev as the platform event about tenantID that the
+// system tenant's chain records: a chain refuses an event of another tenant.
+// ev's attributes are the caller's and are not changed.
+func sealedTenantEvent(tenantID string, ev audit.AuditEvent) audit.AuditEvent {
+	attrs := make(map[string]interface{}, len(ev.Attributes)+1)
+	maps.Copy(attrs, ev.Attributes)
+	attrs[sealedTenantAttr] = tenantID
+	ev.TenantID = tenantid.System
+	ev.Attributes = attrs
+	return ev
+}
+
+// appendTo proposes ev to target's chain, in the store the resolver names.
+func (l *ReplicatedLogger) appendTo(ctx context.Context, target string, ev audit.AuditEvent) error {
 	host, shardID, err := l.resolver.ResolveAuditShard(ctx, target)
 	if err != nil {
 		return err
@@ -93,9 +130,6 @@ func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error 
 	gated, isGated := host.(FeatureGatedHost)
 	if isGated && !gated.FeatureEnabled(shardID, featuregate.AuditAppend) {
 		return &AuditFeatureNotActiveError{TenantID: target, ShardID: shardID}
-	}
-	if ev.Timestamp.IsZero() {
-		ev.Timestamp = time.Now().UTC()
 	}
 	// Once the group enables featuregate.VerifiableLogAudit, every event is
 	// an AuditAppend to the tenant's audit instance, the log system/audit
@@ -147,7 +181,10 @@ func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error 
 // group can apply the sub-type it refuses with *AuditFeatureNotActiveError,
 // so the caller retries rather than appending without the state machine's
 // check. A single-binary host that writes OpAuditAppend has one writer, this
-// process, and decides under onceMu instead.
+// process, and decides under onceMu instead. A sealed tenant is refused with
+// tenant.ErrTenantSealed, not recorded on the system tenant's chain as Emit
+// does: the caller retries, and one keyed event cannot be checked across two
+// chains.
 func (l *ReplicatedLogger) EmitOnce(ctx context.Context, ev audit.AuditEvent, attr string) (bool, error) {
 	if v, _ := ev.Attributes[attr].(string); attr == "" || v == "" {
 		return false, &audit.MissingOnceKeyError{Attr: attr}
