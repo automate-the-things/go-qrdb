@@ -262,7 +262,9 @@ path.
   explicit `none` writes plaintext and warns/audits) lives in
   `sdk/go/conformance`.
 - **Integration**: `make integration-test-backup-restore` runs
-  `test/integration/backup_cli_test.go` and `backup_restore_test.go`. CI runs
+  `test/integration/backup_cli_test.go`, `backup_restore_test.go` and
+  `backup_raft_database_test.go`, which restores a raft database's own shard
+  onto a replacement node with an online restore. CI runs
   them in the `integration-features` shard whose feature list includes
   `backup-restore` (`.github/workflows/ci.yml`), required by `ci-gate` in CI's full tier: on
   every push to `main`, every dispatch on `main`, and every non-draft pull
