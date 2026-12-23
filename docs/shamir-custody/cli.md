@@ -78,6 +78,11 @@ qrdb barrier officer list --domain recovery
 
 ### `qrdb barrier init-shamir`
 
+`qrdbd` refuses this verb: its system barrier is initialized by
+`qrdb init --barrier-strategy shamir`
+([../ceremony/cli.md](../ceremony/cli.md)), which also enrols the first holders.
+It works only on a node built without the initialization ceremony.
+
 Split the unseal key to the enrolled unseal-domain holders.
 
 | Flag | Type | Meaning |

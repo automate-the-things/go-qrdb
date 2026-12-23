@@ -420,24 +420,32 @@ other than `Owner` carries it, the same as `admin:shard_state` and
 { "max_moves": 10, "dry_run": true, "target_balance": 5.0 }
 ```
 
-`max_moves: 0` means no limit; `target_balance: 0` means perfectly balanced.
+`max_moves: 0` means no limit. `dry_run` and `target_balance` are accepted on
+every transport and not read by the planner: creating a plan never executes it,
+and the plan always aims at an equal byte count per node.
 
-`RebalancePlan`:
+`RebalancePlan` over REST. `from_node` and `to_node` are Raft addresses:
 
 ```json
-{ "moves": [ { "shard_id": 7, "from_node": "node1", "to_node": "node4",
+{ "moves": [ { "shard_id": 7, "from_node": "node1.example.com:63001",
+               "to_node": "node4.example.com:63001",
                "estimated_bytes": 2147483648 } ],
-  "estimated_duration": 300000000000, "current_imbalance": 22.4 }
+  "estimated_duration_ms": 20000, "current_imbalance": 0.42 }
 ```
 
-`RebalanceResult`:
+`RebalanceResult` over REST:
 
 ```json
 { "moves_completed": 9, "moves_failed": 1,
-  "duration": 284000000000, "final_imbalance": 3.1,
-  "failures": [ { "shard_id": 7, "from_node": "node1", "to_node": "node4",
+  "duration_ms": 284000, "final_imbalance": 0.05,
+  "failures": [ { "shard_id": 7, "from_node": "node1.example.com:63001",
+                  "to_node": "node4.example.com:63001",
                   "step": "add-observer", "error": "..." } ] }
 ```
+
+The SDK types, and so `qrdb rebalance ... --output json`, name the two durations
+`estimated_duration` and `duration` and carry them as Go `time.Duration`
+integers (1 ms is `1000000`).
 
 `failures` carries one entry per failed move, in plan order, so its length
 equals `moves_failed`; it is omitted when every move completed. `step` names
@@ -460,8 +468,12 @@ Nothing was changed; resubmit the plan.
 { "nodes": [ { "node_id": "node1", "address": "node1.example.com:63001",
                "shard_count": 12, "total_keys": 8000000,
                "total_bytes": 34359738368, "leader_count": 5 } ],
-  "imbalance_score": 22.4, "hotspots": ["node1"] }
+  "imbalance_score": 0.42, "hotspots": ["node1"] }
 ```
+
+The imbalance score is the coefficient of variation of the nodes' byte counts:
+`0` is perfectly balanced. A hotspot is a node whose byte count is more than 1.5
+standard deviations above the mean.
 
 ## Status and error mapping
 

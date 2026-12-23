@@ -1,6 +1,6 @@
 # etcd Compatibility — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 This feature is **not** one of the six qrdb transports. It is a separate,
@@ -15,7 +15,8 @@ unchanged.
 | Protocol | etcd v3 gRPC (`etcdserverpb`) |
 | Scope | **one listener per database** with `etcd.enabled: true` |
 | Listen address | `databases[].etcd.listen_addr`, required when enabled (no daemon default; `qrdb database create --etcd` defaults it to `localhost:2379`) |
-| Advertised URLs | `databases[].etcd.advertise_client_urls` |
+| Backend | `raft` only; enabling etcd on any other backend is refused (`database.EtcdRequiresRaftBackendError`) |
+| Advertised URLs | `databases[].etcd.advertise_client_urls`; recorded with the database, not used by the listener |
 | Authentication | **mTLS only**, per RPC, through the node's authenticator chain; the caller must belong to the database's owning tenant; the system tenant is no exception (there is no cross-tenant database access) |
 | Build tag | `qrdb_etcd` |
 
@@ -24,32 +25,69 @@ The listener refuses to start without TLS and the node's authentication
 confine it (`etcd.ScopeUnavailableError`), on a standalone node
 (`service.CapabilityUnsupportedError`), or when the shard's state machine keeps
 no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
-`raft.sm_type: mvcc`). Any database `backend` serves it.
+`raft.sm_type: mvcc`).
 
 ## RPC coverage
 
 | etcd service | RPC | Backed by | Permission |
 |---|---|---|---|
-| `KV` | `Range` | one `MVCCKVService.Range` read (`RangeWithConsistency` at eventual consistency, the local replica, when `serializable`); `count`, `more`, sort, limit and the revision bounds are answered from that read, as etcd does | `kv:range` |
+| `KV` | `Range` | one `MVCCKVService.Range` read (`RangeWithConsistency` at eventual consistency, the local replica, when `serializable`); `count`, `more`, sort, limit, `keys_only`, `count_only` and the revision bounds are answered from that read, as etcd does. With a limit, only the values of the keys answered are loaded, except when sorting by value | `kv:range` |
 | `KV` | `RangeStream` | — | `kv:range`; answers `UNIMPLEMENTED`, so a client pages with `Range` |
-| `KV` | `Put` | a one-put `TransactionService.Execute`, whose entry answers `prev_kv` and applies `ignore_value` and `ignore_lease`; without a `TransactionService`, `MVCCKVService.GetRevision` then `PutWithLease` as two operations, refusing both ignore flags | `kv:put` |
+| `KV` | `Put` | a one-put `TransactionService.Execute`, whose entry answers `prev_kv`. With `ignore_value` or `ignore_lease`, the key is read first and the put is guarded by a compare that its mod revision is unchanged, tried up to 16 times. Without a `TransactionService`, `PutWithLease` (after `MVCCKVService.GetRevision` when `prev_kv` is asked), refusing both ignore flags | `kv:put` |
 | `KV` | `DeleteRange` | a one-delete `TransactionService.Execute`: every key of the range in one entry at one revision, with `deleted` and `prev_kvs` from that entry; a range never removes a SQLite key (it deletes the parts of the range outside the SQLite key space, and refuses a range wholly inside it); without a `TransactionService`, a single key only, through `MVCCKVService.GetRevision` then `Delete`, and a range answers `Unimplemented` | `kv:delete` |
-| `KV` | `Txn` | one `TransactionService.Execute`: the state machine evaluates every compare and applies the chosen branch at one revision. A compare on an absent key reads its version, create and mod revision as 0, and a value compare on it fails, as etcd's does. A compare with a range end or on a lease, a range op at a past revision and a nested txn answer `Unimplemented`; so does the whole `Txn` when the database has no `TransactionService` | `transaction:execute` |
+| `KV` | `Txn` | one `TransactionService.Execute`: the state machine evaluates every compare and applies the chosen branch at one revision. A compare on an absent key reads its version, create and mod revision as 0, and a value compare on it fails, as etcd's does. Compares with a range end, nested transactions (31 levels) and range ops with sort, limit and revision bounds are served. A lease compare, a range op at a past revision and a put with `ignore_value` or `ignore_lease` answer `Unimplemented`; so does the whole `Txn` when the database has no `TransactionService` | `transaction:execute` |
 | `KV` | `Compact` | `MVCCKVService.Compact` (this database only) | `mvcc:compact` |
-| `Watch` | `Watch` | `WatchService.Watch` / `WatchPrefix` | `watch:watch_prefix` |
+| `Watch` | `Watch` | `WatchService.Watch` for one key, `WatchPrefix` narrowed to the range otherwise ([Watch](#watch)) | `watch:watch_prefix` |
 | `Lease` | `LeaseGrant` | `LeaseService.Grant` | `lease:grant` |
 | `Lease` | `LeaseRevoke` | `LeaseService.Revoke` | `lease:revoke` |
 | `Lease` | `LeaseKeepAlive` | `LeaseService.KeepAlive` | `lease:keepalive` |
 | `Lease` | `LeaseTimeToLive` | `LeaseService.TimeToLive` | `lease:ttl` |
 | `Lease` | `LeaseLeases` | `LeaseService.Leases` | `lease:list` |
-| `Cluster` | `MemberList` | `AdminService.Peers` | `admin:peers` |
-| `Maintenance` | `Status` | current revision | `admin:status` |
+| `Cluster` | `MemberList` | the members of the Raft group that serves the database, from `AdminService.Status`: replica ID, and the node address as name, peer URL and client URL | `admin:peers` |
+| `Maintenance` | `Status` | the same group's leader, term, applied index and learner flag, from `AdminService.Status`; version `3.5.13`; size as the bytes of the database's live keys and values | `admin:status` |
 | `Maintenance` | `Alarm` | — | `admin:status`; returns no alarms |
 | every other RPC — `Auth.*`, member changes, `Defragment`, `Snapshot`, `Hash`, `HashKV`, `MoveLeader`, `Downgrade` | | — | **refused** with `PERMISSION_DENIED` (`etcd.MethodNotAllowedError`) before any handler runs |
 
 A long range read pages with `Range` and `RangeRequest.limit`, continuing from
 the last key returned; `more` says the limit cut the answer short and `count`
 is every key in the range at the header's revision.
+
+A key and `range_end` address the keys they do in etcd: a `range_end` of one
+0x00 byte is every key from the key on.
+
+### Transaction limits
+
+| Limit | Answer |
+|---|---|
+| more than 128 compares, or 128 operations in a branch | `ErrGRPCTooManyOps` |
+| a branch, its nested transactions included, that puts one key twice or puts a key it also deletes | `ErrGRPCDuplicateKey` |
+| nested more than 31 levels deep | `INVALID_ARGUMENT` |
+| larger than one Raft entry (8 MiB less 64 KiB) | `ErrGRPCRequestTooLarge` |
+| a read result too large to answer | `RESOURCE_EXHAUSTED` |
+
+### Watch
+
+- `start_revision`, `range_end`, `prev_kv`, `filters`, `fragment` and
+  `progress_notify` are honoured. A fragment is at most 1.5 MiB; a progress
+  notification is sent every 10 minutes. A `ProgressRequest` is answered with
+  the current revision.
+- `Created` and `Canceled` responses carry the current revision. Watch IDs the
+  listener assigns start at 1.
+- A start revision that is compacted is created, then cancelled with
+  `CompactRevision` set.
+- An empty key, a `range_end` not above the key, a watch ID already in use, or
+  any other refusal is answered `Created` and `Canceled` with watch ID `-1` and
+  the reason.
+- A client that requires a leader has its stream ended with `ErrGRPCNoLeader`
+  when the group has none.
+- A watch is cancelled when the store recovers from a snapshot; the client
+  watches again.
+
+### Leases
+
+`LeaseKeepAlive` on a missing lease answers TTL 0 and keeps the stream open.
+`LeaseTimeToLive` lists the attached keys when `keys` is set, answers TTL -1 for
+a missing lease, and is `UNAVAILABLE` on a replica that is not the leader.
 
 ## Key namespacing
 
@@ -85,14 +123,14 @@ on the shared shard.
 `kube-apiserver` as a client of this listener is the goal of the SPEC rows
 etcd-txn, etcd-range-delete, etcd-watch, etcd-status and
 etcd-kubernetes-conformance ([SPEC.md](../SPEC.md)). It is supported once
-etcd-kubernetes-conformance passes. What is tested now: the RPC mapping above,
-by unit tests, and the compacted-revision errors of `Watch`, by tests that
-drive the listener with the upstream etcd client (`clientv3`). No test runs
-`kube-apiserver` against the listener.
+etcd-kubernetes-conformance passes. The RPC mapping above is covered by unit
+tests, and KV, `Txn`, `Watch`, leases, `Compact`, `MemberList` and `Status` by
+integration tests that drive a running daemon with the upstream etcd client
+(`clientv3`). No test runs `kube-apiserver` against the listener.
 
 **Requirements for any etcd client:**
 
-- The database needs only `etcd.enabled: true`. Any backend serves it: the listener resolves the database through the service registry.
+- The database needs `etcd.enabled: true`, a `listen_addr` and `backend: raft`.
 - The node must run in mode `raft`: the etcd listener is a raft-only surface (`capabilities.Etcd`), and a standalone node's listener refuses to start (`service.CapabilityUnsupportedError`, "requires mode: raft").
 - `raft.sm_type` must be `mvcc` (the etcd API needs revisions, watches, leases and transactions); on any other state machine the listener refuses to start (`etcd.RevisionHistoryRequiredError`).
 - mTLS must be enabled with client certificates signed by the CA the node trusts.
@@ -114,7 +152,12 @@ connection time.
 | A revision already compacted, or above the current one | `OUT_OF_RANGE` (etcd's `ErrGRPCCompacted` / `ErrGRPCFutureRev`) |
 | Database sealed, or a feature the database has not activated | `UNAVAILABLE` |
 | Database dropped | `NOT_FOUND` |
-| `Txn` on a database with no transaction service, or `RangeStream` | `UNIMPLEMENTED` |
+| `Put` with an ignore flag and a value or lease (`ErrGRPCValueProvided`, `ErrGRPCLeaseProvided`), or on an absent key (`ErrGRPCKeyNotFound`) | `INVALID_ARGUMENT` |
+| `Put` with an ignore flag whose key changed on each of 16 attempts | `ABORTED` |
+| A lease ID the database did not grant, on a put | `NOT_FOUND` (`ErrGRPCLeaseNotFound`) |
+| Put of a key in the SQLite key space or, where the store reserves it, beginning with 0x00; `DeleteRange` wholly inside the SQLite key space | `INVALID_ARGUMENT` |
+| `MemberList` or `Status` when the node does not hold the serving Raft group | `UNAVAILABLE` |
+| An operation the listener does not serve ([RPC coverage](#rpc-coverage)) | `UNIMPLEMENTED` |
 | Any other service error | `INTERNAL`, with the operation named |
 
 The qrdb transports carry no etcd RPC, so this API has no row in the
