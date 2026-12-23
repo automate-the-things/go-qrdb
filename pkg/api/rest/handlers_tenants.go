@@ -88,6 +88,10 @@ type createTenantRequest struct {
 	SOChainPEM string `json:"so_chain_pem,omitempty"`
 	// SOPin is the SO's second factor (auth.so_dual_factor).
 	SOPin string `json:"so_pin,omitempty"`
+	// PlacementPolicy is an optional signed placement policy at epoch 1, the
+	// JSON of placementpolicy.Policy signed by the admin's key, base64 in
+	// the body. An invalid one creates nothing.
+	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
 // createTenantResponse is the 201 body of POST /v1/tenants: the tenant, its
@@ -318,6 +322,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		SOCertPEM:         []byte(req.SOCertPEM),
 		SOChainPEM:        []byte(req.SOChainPEM),
 		SOPIN:             []byte(req.SOPin),
+		PlacementPolicy:   req.PlacementPolicy,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -441,6 +446,8 @@ func (s *Server) handleReconcileDeletedTenants(w http.ResponseWriter, r *http.Re
 //   - DELETE /v1/tenants/{id}                                                -> delete tenant
 //   - PUT    /v1/tenants/{id}                                                -> update tenant
 //   - POST   /v1/tenants/{id}/quotas                                         -> set tenant quotas
+//   - PUT    /v1/tenants/{id}/placement-policy                               -> set the signed placement policy
+//   - GET    /v1/tenants/{id}/placement-policy                               -> the current placement policy
 //   - POST   /v1/tenants/{id}/barrier/init/begin                             -> tenant barrier init nonce
 //   - POST   /v1/tenants/{id}/barrier/init/complete                          -> initialize tenant barrier
 //   - POST   /v1/tenants/{id}/barrier/signed-init/begin                      -> tenant barrier init statement to sign
@@ -483,12 +490,20 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 			s.handleGetTenantRegistration(w, r, id)
 			return
 		}
+		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
+			s.handleGetTenantPlacementPolicy(w, r, id)
+			return
+		}
 	}
 
 	// PUT /v1/tenants/{id}/registration.
 	if r.Method == http.MethodPut {
 		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
 			s.handleSetTenantRegistration(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
+			s.handleSetTenantPlacementPolicy(w, r, id)
 			return
 		}
 	}

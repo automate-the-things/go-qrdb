@@ -92,6 +92,15 @@ type KVEngine struct {
 	// recorded in the index catalog: a later rebuild keeps the form and
 	// rewrites the record, and a drop removes it.
 	indexKeyOrderRecord map[string]bool
+	// indexUniqueStrict marks, by name, each unique text index a revised
+	// create carrying protocol.IndexCreateOptions.UniqueStrict built
+	// (kvUniqueStrictBuild): its backfill skipped no entry. A revised create
+	// without the flag -- one applied before go-qrdb#2677 included -- can
+	// skip one, so the first strict create over an unmarked unique index of
+	// its definition checks the records and rebuilds it rather than report
+	// success. The catalog record carries the flag, so a restored index
+	// takes the mark from it.
+	indexUniqueStrict map[string]bool
 	// restoreErr is the failure that leaves the engine's index set not known
 	// to match storage: restoring the indexes the catalog records when the
 	// engine opened (restoreIndexes), or a revised create whose batch commit
@@ -181,6 +190,7 @@ func NewKVEngine(stg storage.Storage, opts ...KVOption) *KVEngine {
 		indexOwners:         make(map[string]string),
 		indexValueTypes:     make(map[string]index.IndexValueType),
 		indexKeyOrderRecord: make(map[string]bool),
+		indexUniqueStrict:   make(map[string]bool),
 		entityIndexes:       make(map[string][]EntityIndex),
 		compoundIndexes:     make(map[string]*index.CompoundIndex),
 		compoundIndexFields: make(map[string][]string),
@@ -1120,6 +1130,14 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 	if index.CreateExceedsCap(exists, len(e.indexes), opts.MaxIndexes) {
 		return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitIndexes, opts.MaxIndexes)}, nil
 	}
+	// A new index whose entries would share a key range with one the shard
+	// holds is refused before anything is written, for a command carrying
+	// protocol.IndexCreateOptions.NameRanges (go-qrdb#2753).
+	if !exists && opts.NameRanges {
+		if other, collides := index.NameRangeCollision(name, e.indexes); collides {
+			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeConflictMessage(name, other))}, nil
+		}
+	}
 	if exists {
 		owner := e.indexOwners[name]
 		if index.CheckCreateOwner(name, owner, opts.Owner) != nil {
@@ -1142,7 +1160,16 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 		// is recorded; a revised create over a recorded index of its
 		// definition and encoding changes nothing.
 		adopt := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && !e.indexKeyOrderRecord[name]
-		if sameDefinition && !adopt && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
+		// The first strict create over a unique index no strict create built
+		// (indexUniqueStrict), whose backfill may have skipped a duplicate,
+		// does not report success over it: it rebuilds it as an upgrade
+		// does, so the duplicate refusal below reads the records and refuses
+		// on a duplicate, leaving the index as it was, and the rebuild
+		// records the flag and marks the index. The uniqueness is the
+		// retained definition's (indexdef.RebuildOptions), not the command's.
+		tighten := revised && hasDefinition(existing) && opts.KeyOrder && !opts.Numeric && opts.UniqueStrict &&
+			definitionUnique(definitionOf(existing)) && !e.indexUniqueStrict[name]
+		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			return sm.Result{}, nil
 		}
 		if sameDefinition {
@@ -1161,8 +1188,18 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			opts.KeyOrderRecord = true
 			revised = true
 		}
+		// A rebuild of a unique index a strict create built keeps it strict
+		// the same way: a command without UniqueStrict (one proposed before
+		// featuregate.IndexUniqueStrict was enabled) can commit after the
+		// strict create, and the rebuilt index keeps the mark and the
+		// catalog record carries it.
+		if e.indexUniqueStrict[name] && !opts.UniqueStrict && opts.Unique && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.KeyOrderRecord = true
+			opts.UniqueStrict = true
+			revised = true
+		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(e.indexScopes[name], scope) {
-			check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
 			conflict, err := check.ScanConflict(e.scanAllKVs)
 			if err != nil {
 				return sm.Result{Value: 1}, err
@@ -1171,6 +1208,14 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 				return RescopeConflictResult(name), nil
 			}
 		}
+	}
+	// The service proposes UniqueStrict for every text create once the
+	// feature is enabled, since the uniqueness a same-owner re-create applies
+	// is the retained definition's (indexdef.RebuildOptions), not the
+	// request's. A create whose applied definition is not unique has no
+	// uniqueness to check, so it applies as one without the flag.
+	if !opts.Unique {
+		opts.UniqueStrict = false
 	}
 	if revised {
 		if refusal, refused, err := e.revisedUniqueDuplicates(name, fieldName, scope, valueType, opts); err != nil || refused {
@@ -1218,6 +1263,11 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			_ = existing.Close()
 		}
 		e.indexKeyOrderRecord[name] = true
+		if kvUniqueStrictBuild(opts) {
+			e.indexUniqueStrict[name] = true
+		} else {
+			delete(e.indexUniqueStrict, name)
+		}
 		e.markClearedRange(name)
 	} else {
 		// Entries already stored under the name -- left by a create applied
@@ -1240,6 +1290,7 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			}
 			return sm.Result{Value: 1}, err
 		}
+		delete(e.indexUniqueStrict, name)
 	}
 
 	// The index is rebuilt from the records: a mark on the one it replaces
@@ -1271,21 +1322,22 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 }
 
 // revisedUniqueDuplicates refuses a unique text create of the revised form
-// that carries protocol.IndexCreateOptions.KeyOrderUnique when the records
-// in its scope hold a value twice (go-qrdb#2677): the strict backfill would
-// otherwise commit a unique index that does not index a record in its
-// scope, with its catalog record. The refusal is an application conflict,
-// answered before anything is cleared or written, so the create leaves the
-// index set and the catalog as they were. A create without the flag --
-// every revised create of the release that introduced KeyOrderRecord --
-// reports false, and its backfill skips the second record of a duplicated
-// value as that release does (go-qrdb#2752). Any other create reports
-// false.
+// when the records in its scope hold a value twice and the create carries
+// protocol.IndexCreateOptions.KeyOrderUnique or
+// protocol.IndexCreateOptions.UniqueStrict (go-qrdb#2677): the strict
+// backfill would otherwise commit a unique index that does not index a
+// record in its scope, with its catalog record. The refusal is an
+// application conflict, answered before anything is cleared or written, so
+// the create leaves the index set and the catalog as they were. A create
+// with neither flag -- every revised create of the release that introduced
+// KeyOrderRecord -- reports false, and its backfill skips the second record
+// of a duplicated value as that release does (go-qrdb#2752). Any other
+// create reports false.
 func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions) (sm.Result, bool, error) {
-	if !opts.Unique || !opts.KeyOrderUnique {
+	if !opts.Unique || (!opts.KeyOrderUnique && !opts.UniqueStrict) {
 		return sm.Result{}, false, nil
 	}
-	check := NewUniqueScopeCheck(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+	check := NewUniqueScopeCheck(fieldName, scope, UniqueCheckConfig(indexConfigFor(name, opts), valueType, opts))
 	conflict, err := check.ScanConflict(e.scanAllKVs)
 	if err != nil {
 		return sm.Result{Value: 1}, false, err
@@ -1293,7 +1345,7 @@ func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte,
 	if !conflict {
 		return sm.Result{}, false, nil
 	}
-	return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")}, true, nil
+	return sm.Result{Data: indexdef.UniqueConflict(name)}, true, nil
 }
 
 // openIndex builds the secondary index a create command defines over this
@@ -1302,37 +1354,11 @@ func (e *KVEngine) revisedUniqueDuplicates(name, fieldName string, scope []byte,
 // build through it, so an index restored on open is configured exactly as
 // the create configured it.
 func (e *KVEngine) openIndex(name string, opts protocol.IndexCreateOptions) (*index.StoragePebbleIndex, error) {
-	cfg := index.IndexConfig{
-		Name: name,
-		Type: index.IndexTypeNormal,
-		// Derived from the command instead of hardcoded true. A DAO field
-		// tagged index:"case_insensitive" used to reach here as a
-		// case-SENSITIVE index, so a lookup for "Alpha" over a stored "alpha"
-		// returned empty with a nil error (go-qrdb#34).
-		CaseSensitive: !opts.CaseInsensitive,
-		// Sparse is recorded on the config for fidelity with the command;
-		// no Index implementation reads it -- skipping absent fields happens
-		// in the backfill/maintenance callers.
-		Sparse: opts.Sparse,
-		// The key scope the creator declared, relative to the namespace the
-		// name carries (go-qrdb#410).
-		KeyPrefix: opts.KeyPrefix,
-		Owner:     opts.Owner,
-		ValueType: IndexCreateValueType(opts),
-		// A create builds the index now, so its terms are written at the
-		// current encoding; the create's clear removes any written earlier,
-		// and a restored index was built by such a create.
-		EncodingVersion: index.NumericEncodingVersion,
-		// Text entries are written in the encoding the command asks for,
-		// which it asks for only once every replica can
-		// (featuregate.IndexKeyOrder), or that the index it rebuilds already
-		// records. A restored index takes it from its catalog record.
-		TextEncoding: IndexCreateTextEncoding(opts),
-	}
-	if opts.Unique {
-		cfg.Type = index.IndexTypeUnique
-		cfg.Unique = true
-	}
+	// The configuration MVCCEngine opens the index with too; the duplicate
+	// checks ahead of a strict create's backfill read the records through
+	// it (UniqueCheckConfig), so they compare values as the index's unique
+	// constraint does.
+	cfg := indexConfigFor(name, opts)
 	log := e.logger
 	if log == nil {
 		log = defaultLogger()
@@ -1383,8 +1409,34 @@ func (e *KVEngine) restoreIndexes() error {
 		e.indexOwners[d.name] = d.opts.Owner
 		e.indexValueTypes[d.name] = IndexCreateValueType(d.opts)
 		e.indexKeyOrderRecord[d.name] = true
+		if kvUniqueStrictBuild(d.opts) {
+			e.indexUniqueStrict[d.name] = true
+		} else {
+			delete(e.indexUniqueStrict, d.name)
+		}
 	}
 	return nil
+}
+
+// kvUniqueStrictBuild reports whether a revised create applied with opts --
+// or the catalog record it wrote, read back by restoreIndexes -- built a
+// unique text index with UniqueStrict set at the value-ordered encoding, so
+// its backfill skipped no entry (writeRevisedIndex). The opts are the ones
+// the create applied, after indexdef.RebuildOptions and KeepTextEncoding,
+// so KeyOrder is the encoding the index is built at.
+func kvUniqueStrictBuild(opts protocol.IndexCreateOptions) bool {
+	return opts.KeyOrderRecord && opts.Unique && kvStrictBackfill(opts) && IndexCreateValueType(opts) != index.IndexValueTypeNumeric
+}
+
+// kvStrictBackfill reports whether writeRevisedIndex fails its backfill on
+// a unique conflict rather than skip the entry: only a create carrying
+// UniqueStrict that builds the value-ordered encoding (KeyOrder). A revised
+// create at the legacy text encoding can meet a conflict the normalized
+// duplicate check does not see (two values whose legacy entries collide),
+// so it skips the entry as the release before the flag does, and the index
+// is not marked strict.
+func kvStrictBackfill(opts protocol.IndexCreateOptions) bool {
+	return opts.UniqueStrict && opts.KeyOrder
 }
 
 // writeRevisedIndex builds idx, the index a text create of the revised form
@@ -1416,7 +1468,7 @@ func (e *KVEngine) writeRevisedIndex(idx *index.StoragePebbleIndex, name, fieldN
 	if err := idx.ClearBatch(batch); err != nil {
 		return false, err
 	}
-	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope); err != nil {
+	if err := backfillIndexInBatchStrict(batch, e.scanAllKVs, idx, fieldName, scope, kvStrictBackfill(opts)); err != nil {
 		return false, err
 	}
 	if err := batch.Set(index.CatalogKey(name), record); err != nil {
@@ -1581,6 +1633,7 @@ func (e *KVEngine) handleIndexDrop(payload []byte) (sm.Result, error) {
 	delete(e.indexOwners, name)
 	delete(e.indexValueTypes, name)
 	delete(e.indexKeyOrderRecord, name)
+	delete(e.indexUniqueStrict, name)
 	if err != nil {
 		return sm.Result{Value: 1}, err
 	}

@@ -101,3 +101,39 @@ func TestDEKServiceOverADeviceKeepsTenantIsolation(t *testing.T) {
 		t.Fatalf("a refused cross-tenant call reached the device (%d ops, was %d)", after, before)
 	}
 }
+
+func TestDEKService_NamedKeysReachTheDevice(t *testing.T) {
+	svc, device := newDeviceDEKService(t)
+	st, err := svc.CreateKey(asTenant("acme"), "", "payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.KeyName != "payments" || st.TenantID != "acme" || st.Current != 1 {
+		t.Fatalf("CreateKey status = %+v, want acme/payments at version 1", st)
+	}
+	keys, err := svc.ListKeys(asTenant("acme"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || keys[0].Name != "payments" || keys[0].TenantID != "acme" {
+		t.Fatalf("ListKeys = %+v, want acme/payments", keys)
+	}
+	ops := device.Ops()
+	if len(ops) != 2 || ops[0] != "create-key:acme" || ops[1] != "list-keys:acme" {
+		t.Fatalf("device ops = %v, want [create-key:acme list-keys:acme]", ops)
+	}
+
+	// A refused cross-tenant call never reaches the device.
+	for _, caller := range []string{"globex", tenantid.System} {
+		var ct *dek.CrossTenantError
+		if _, err := svc.CreateKey(asTenant(caller), "acme", "other"); !errors.As(err, &ct) {
+			t.Fatalf("%s CreateKey: err = %v, want *dek.CrossTenantError", caller, err)
+		}
+		if _, err := svc.ListKeys(asTenant(caller), "acme"); !errors.As(err, &ct) {
+			t.Fatalf("%s ListKeys: err = %v, want *dek.CrossTenantError", caller, err)
+		}
+	}
+	if after := len(device.Ops()); after != len(ops) {
+		t.Fatalf("a refused cross-tenant call reached the device (%d ops, was %d)", after, len(ops))
+	}
+}

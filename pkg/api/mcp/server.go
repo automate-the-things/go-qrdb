@@ -45,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -83,6 +84,7 @@ type Server struct {
 	// no invitation service is wired.
 	enrollSrv         *mcpserver.MCPServer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	dbSvc             service.DatabaseServicer
 	barrierSvc        service.BarrierServicer
@@ -540,6 +542,12 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // WithTenantOnboarding wires the service behind qrdb_tenant_create.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
+}
+
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithCollectionService registers collection management tools on the MCP server.
@@ -1048,6 +1056,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	s.addTools(registrationTools(s.registration)...)
 	if s.tenantSvc != nil {
 		s.addTools(tenantTools(s.tenantSvc, s.onboarding, s.registration, s.authMW)...)
+		s.addTools(placementPolicyTools(s.placementPolicies, s.authMW)...)
 		s.addTools(tenantBarrierTools(s.tenantSvc, tenantBarrierAuthorizers{
 			Op:         s.authorizeTenantBarrierOp,
 			InitBegin:  s.beginTenantBarrierInit,
@@ -1097,6 +1106,8 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// the derivation's collision check sees every hand-registered name: a
 	// later module's RegisterMCP can never replace a derived handler while
 	// toolPerms still holds the derived method's permission.
+	// The built-in no-login tools are read before any module tool exists.
+	builtinPublic := s.installedBuiltinPublicTools()
 	for _, m := range s.modules {
 		m.RegisterMCP(s.mcpSrv)
 		if _, legacy := m.(legacyMCPToolPermissioner); legacy {
@@ -1119,7 +1130,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	// Public tools are declared last, once every tool carries its
 	// permission, so a declared tool that reaches data is refused.
-	s.publicToolsErr = s.registerPublicTools()
+	s.publicToolsErr = s.registerPublicTools(builtinPublic)
 
 	return s
 }

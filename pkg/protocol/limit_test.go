@@ -144,7 +144,7 @@ func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, flags := range []byte{0x10, 0x80, 0x1f} {
+	for _, flags := range []byte{0x40, 0x80, 0x7f} {
 		bad := append([]byte(nil), cmd...)
 		bad[len(bad)-1] = flags
 		_, _, _, err := DecodeIndexCreateOpts(bad[1:])
@@ -221,6 +221,44 @@ func TestIndexCreateOpts_KeyOrderRecordRefusedByAnEarlierDecoder(t *testing.T) {
 	}
 	if err := decodeFlagsBeforeKeyOrderRecord(cmd[1:]); err != nil {
 		t.Fatalf("an earlier decoder refuses a create of the earlier form: %v", err)
+	}
+}
+
+// The strict unique form round-trips in the flags byte beside the revised
+// form, and a decoder of the release before it -- one that knows the
+// rescope, key-order, revised and key-order-unique bits only -- refuses it, so no member
+// applies a strict create by the earlier rules; the revised form without it
+// that decoder accepts.
+func TestIndexCreateOpts_UniqueStrictRoundTripAndEarlierDecoderRefuses(t *testing.T) {
+	in := IndexCreateOptions{Owner: "o", Unique: true, KeyOrder: true, Catalog: true, KeyOrderRecord: true, UniqueStrict: true}
+	cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if got := cmd[len(cmd)-1]; got&IndexCreateFlagUniqueStrict == 0 {
+		t.Fatalf("flags byte %#x lacks IndexCreateFlagUniqueStrict", got)
+	}
+	_, _, opts, err := DecodeIndexCreateOpts(cmd[1:])
+	if err != nil || opts != in {
+		t.Fatalf("decode = (%+v, %v), want %+v", opts, err, in)
+	}
+	earlier := func(payload []byte) bool {
+		flags := payload[len(payload)-1]
+		return flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder|IndexCreateFlagKeyOrderRecord|IndexCreateFlagKeyOrderUnique) == 0
+	}
+	if earlier(cmd[1:]) {
+		t.Fatal("a decoder from before the strict flag accepts a strict create")
+	}
+	in.UniqueStrict = false
+	revised, err := EncodeIndexCreateOpts("idx", "f", in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !earlier(revised[1:]) {
+		t.Fatal("a decoder from before the strict flag refuses the revised form without it")
+	}
+	if _, _, opts, err := DecodeIndexCreateOpts(revised[1:]); err != nil || opts.UniqueStrict {
+		t.Fatalf("the revised form without the flag decodes as (%+v, %v), want no UniqueStrict", opts, err)
 	}
 }
 
