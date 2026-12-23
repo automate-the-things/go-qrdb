@@ -29,6 +29,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	"github.com/jeremyhahn/go-qrdb/pkg/keyalg"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -48,8 +50,8 @@ const minRSAKeyBits = 2048
 
 // CheckPublicKeyStrength refuses a caller-supplied public key (from a
 // joiner's CSR) that is not strong enough for a cluster-member leaf:
-// ECDSA weaker than P-256, Ed25519 is always accepted (it has one fixed,
-// strong size), and RSA under minRSAKeyBits. Any other key type is
+// ECDSA weaker than P-256 and RSA under minRSAKeyBits. Ed25519 and every ML-DSA parameter set are always
+// accepted. Any other key type is
 // refused outright -- this package does not attempt to classify a type
 // crypto/x509 itself does not recognize as safe to sign.
 //
@@ -65,7 +67,7 @@ func CheckPublicKeyStrength(pub crypto.PublicKey) error {
 			return &WeakKeyError{KeyType: fmt.Sprintf("ECDSA/%s", k.Curve.Params().Name)}
 		}
 		return nil
-	case ed25519.PublicKey:
+	case ed25519.PublicKey, *mldsa.PublicKey:
 		return nil
 	case *rsa.PublicKey:
 		if k.N.BitLen() < minRSAKeyBits {
@@ -107,18 +109,23 @@ func NewProvider(kvStore kvstore.MultiGuardedBatchKVStore, barrier seal.Encrypti
 	return cakey.NewSoftwareProvider(kvStore, barrier, Prefix, Subject(), clustertls.CAValidity, opts...)
 }
 
-// IssueNodeLeaf generates a new ECDSA P-256 node key pair and issues a leaf
-// certificate for it signed through provider, using the same template
-// clustertls.GenerateNodeCert applies (SANs from clustertls.LocalSANs,
-// DigitalSignature+KeyEncipherment key usage, ServerAuth+ClientAuth
-// extended key usage). nodeURI is an optional SPIFFE node URI SAN.
+// IssueNodeLeaf is IssueNodeLeafWithAlgorithm with an ECDSA P-256 node key.
 func IssueNodeLeaf(ctx context.Context, provider cakey.Provider, nodeURI ...string) (certPEM, keyPEM []byte, err error) {
+	return IssueNodeLeafWithAlgorithm(ctx, provider, keyalg.ECDSAP256, nodeURI...)
+}
+
+// IssueNodeLeafWithAlgorithm generates a new node key pair of algorithm alg,
+// which need not be the CA key's, and issues a leaf certificate for it signed through provider, using the same template
+// clustertls.GenerateNodeCert applies (SANs from clustertls.LocalSANs,
+// keyalg.LeafKeyUsage key usage, ServerAuth+ClientAuth
+// extended key usage). nodeURI is an optional SPIFFE node URI SAN.
+func IssueNodeLeafWithAlgorithm(ctx context.Context, provider cakey.Provider, alg keyalg.Algorithm, nodeURI ...string) (certPEM, keyPEM []byte, err error) {
 	caCert, caKey, err := material(ctx, provider)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafKey, err := keyalg.Generate(alg)
 	if err != nil {
 		return nil, nil, &clustertls.GenerateError{Err: err}
 	}
@@ -127,19 +134,19 @@ func IssueNodeLeaf(ctx context.Context, provider cakey.Provider, nodeURI ...stri
 	if err != nil {
 		return nil, nil, err
 	}
+	leafTemplate.KeyUsage = keyalg.LeafKeyUsage(leafKey.Public())
 
-	leafCertDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCert, &leafKey.PublicKey, caKey)
+	leafCertDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCert, leafKey.Public(), caKey)
 	if err != nil {
 		return nil, nil, &clustertls.GenerateError{Err: err}
 	}
 
-	leafKeyDER, err := x509.MarshalECPrivateKey(leafKey)
+	keyPEM, err = keyalg.EncodePrivateKeyPEM(leafKey)
 	if err != nil {
 		return nil, nil, &clustertls.GenerateError{Err: err}
 	}
 
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafCertDER})
-	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafKeyDER})
 	return certPEM, keyPEM, nil
 }
 
@@ -151,7 +158,7 @@ func IssueNodeLeaf(ctx context.Context, provider cakey.Provider, nodeURI ...stri
 // CN "qrdb-node", NO DNS/IP SANs (this process's own hostnames and
 // interface IPs belong on a leaf THIS node will serve from, never on one
 // signed for a different node entirely -- B6, go-qrdb review), KeyUsage
-// DigitalSignature|KeyEncipherment, ExtKeyUsage ServerAuth+ClientAuth,
+// from keyalg.LeafKeyUsage, ExtKeyUsage ServerAuth+ClientAuth,
 // clustertls.NodeValidity lifetime. nodeURI is the joining node's SPIFFE
 // node ID, carried as the leaf's one URI SAN; peers verify the leaf by that
 // identity. A non-empty URI that fails to parse returns a
@@ -170,6 +177,7 @@ func IssueLeafForKey(ctx context.Context, provider cakey.Provider, pub crypto.Pu
 	if err != nil {
 		return nil, err
 	}
+	leafTemplate.KeyUsage = keyalg.LeafKeyUsage(pub)
 
 	leafCertDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCert, pub, caKey)
 	if err != nil {

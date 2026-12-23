@@ -18,20 +18,18 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"math/big"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/keyalg"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -40,9 +38,9 @@ import (
 // serialBits is the bit width of a generated CA certificate's serial number.
 const serialBits = 128
 
-// SoftwareProvider is qrdb's built-in Provider: an ECDSA P-256 CA key held
-// in memory only while unsealed, and even then only inside go-enclave
-// protected memory (pkg/secure.Secret) -- never as a bare *ecdsa.PrivateKey
+// SoftwareProvider is qrdb's built-in Provider: a CA key (ECDSA P-256
+// unless WithKeyAlgorithm names another algorithm) held in memory only while unsealed, and even then only inside go-enclave
+// protected memory (pkg/secure.Secret) -- never as a bare private key
 // on the ordinary Go heap. It is the default behind the Provider seam
 // whenever an embedder does not inject one of its own (go-xkms
 // HSM/TPM/PKCS#11/KMS, via cakey.Adapter).
@@ -86,11 +84,11 @@ const serialBits = 128
 // The IN-MEMORY cache is a different matter, and is this package's own to
 // protect: whenever material is established, the private key lives in a
 // secure.Secret -- an enclave.Sealed, AES-256-GCM under the
-// process Sealer -- not a plain *ecdsa.PrivateKey. Signing opens it into a
+// process Sealer -- not a plain private key. Signing opens it into a
 // secure.Buffer (mlocked, guard-paged) for exactly the duration of one
 // Sign call and destroys the Buffer before returning, so the DER bytes
-// are protected right up until crypto/ecdsa itself parses them; what
-// crypto/ecdsa does with that scalar internally is its own concern, not
+// are protected right up until the key is parsed from them; what the
+// crypto package does with the parsed key internally is its own concern, not
 // this package's (see barrierCheckedSigner.Sign's doc comment on Go
 // 1.26's ecdsa.PrivateKey.D deprecation). Seal destroys the Secret
 // outright. See barrierCheckedSigner and loadKeySecret.
@@ -100,6 +98,7 @@ type SoftwareProvider struct {
 	prefix   string
 	subject  pkix.Name
 	validity time.Duration
+	keyAlg   keyalg.Algorithm
 
 	// adoptKeyPEM / adoptCertPEM are in-memory bootstrap material to adopt
 	// on first use instead of generating fresh, when the store holds none
@@ -111,7 +110,7 @@ type SoftwareProvider struct {
 	// keySecret holds this provider's private key SEALED in go-enclave
 	// protected memory (pkg/secure.Secret) whenever material has been
 	// established and the provider has not been Seal'd since: never a bare
-	// *ecdsa.PrivateKey sitting in ordinary heap memory between signatures.
+	// private key sitting in ordinary heap memory between signatures.
 	// Signer resolves it eagerly (establishing or loading material if
 	// nothing is cached yet) but does NOT open it; Sign opens it fresh on
 	// EVERY call, into a secure.Buffer it destroys before returning, so the
@@ -135,7 +134,8 @@ type SoftwareProvider struct {
 var _ Provider = (*SoftwareProvider)(nil)
 
 // keyMaterial is the KVStore key suffix for this provider's private-key
-// record: the SEC1 DER-encoded EC private key, and nothing else. Reading
+// record: the DER-encoded private key (SEC1 for ECDSA, PKCS#8 for every
+// other algorithm), and nothing else. Reading
 // this record is reserved for paths that genuinely need to sign -- Signer,
 // and the full-material load/adopt paths used after Seal or on an ordinary
 // restart.
@@ -166,6 +166,15 @@ func WithAdoptMaterial(keyPEM, certPEM []byte) SoftwareProviderOption {
 	}
 }
 
+// WithKeyAlgorithm sets the algorithm of the CA key this provider generates
+// when the store holds none yet. It does not apply to material the store
+// already holds or to adopted material: those keep the algorithm they were
+// created with. Without it the key is ECDSA P-256. An algorithm the software
+// implementation does not support fails generation with *GenerateError.
+func WithKeyAlgorithm(alg keyalg.Algorithm) SoftwareProviderOption {
+	return func(p *SoftwareProvider) { p.keyAlg = alg }
+}
+
 // NewSoftwareProvider returns a Provider backed by kvStore and barrier.
 // prefix is the key-value namespace this provider's two records (the
 // private key and the certificate) live under (e.g. "__sys:cluster_ca/" for
@@ -193,6 +202,7 @@ func NewSoftwareProvider(kvStore kvstore.MultiGuardedBatchKVStore, barrier seal.
 		prefix:   prefix,
 		subject:  subject,
 		validity: validity,
+		keyAlg:   keyalg.ECDSAP256,
 	}
 	for _, o := range opts {
 		o(p)
@@ -208,8 +218,8 @@ func NewSoftwareProvider(kvStore kvstore.MultiGuardedBatchKVStore, barrier seal.
 // when the store already holds material -- and the single guarded batch
 // write below is what actually decides whether they are used. That looks
 // wasteful on the overwhelmingly common path (an ordinary restart, where the
-// candidate is immediately discarded), but an ECDSA P-256 key and a small
-// self-signed certificate cost microseconds to generate, and the
+// candidate is immediately discarded), but a key and a small self-signed
+// certificate cost well under a few milliseconds to generate, and the
 // alternative -- check existence, then generate, then write -- is exactly
 // the race this function exists to close: two callers (two first-boot
 // nodes, or a retried boot racing its own prior attempt) could both pass
@@ -224,7 +234,7 @@ func (p *SoftwareProvider) Initialize(ctx context.Context) error {
 		return &BarrierSealedError{}
 	}
 
-	_, cert, keyDER, certDER, err := p.generate()
+	cert, keyDER, certDER, err := p.generate()
 	if err != nil {
 		return err
 	}
@@ -285,17 +295,18 @@ func (p *SoftwareProvider) setMaterial(sec *secure.Secret, cert *x509.Certificat
 	old.Destroy()
 }
 
-// generate creates a fresh ECDSA P-256 key and a self-signed CA certificate
-// for it, returning both the parsed values and their DER encodings.
-func (p *SoftwareProvider) generate() (*ecdsa.PrivateKey, *x509.Certificate, []byte, []byte, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+// generate creates a fresh key of the configured algorithm and a self-signed
+// CA certificate for it, returning the parsed certificate and the DER
+// encodings of the key and the certificate.
+func (p *SoftwareProvider) generate() (*x509.Certificate, []byte, []byte, error) {
+	key, err := keyalg.Generate(p.keyAlg)
 	if err != nil {
-		return nil, nil, nil, nil, &GenerateError{Err: err}
+		return nil, nil, nil, &GenerateError{Err: err}
 	}
 
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), serialBits))
 	if err != nil {
-		return nil, nil, nil, nil, &GenerateError{Err: err}
+		return nil, nil, nil, &GenerateError{Err: err}
 	}
 
 	now := time.Now().UTC()
@@ -311,29 +322,29 @@ func (p *SoftwareProvider) generate() (*ecdsa.PrivateKey, *x509.Certificate, []b
 		MaxPathLenZero:        true,
 	}
 
-	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil {
-		return nil, nil, nil, nil, &GenerateError{Err: err}
+		return nil, nil, nil, &GenerateError{Err: err}
 	}
 	cert, err := x509.ParseCertificate(certDER)
 	if err != nil {
-		return nil, nil, nil, nil, &GenerateError{Err: err}
+		return nil, nil, nil, &GenerateError{Err: err}
 	}
 
-	keyDER, err := x509.MarshalECPrivateKey(key)
+	keyDER, err := keyalg.MarshalPrivateKey(key)
 	if err != nil {
-		return nil, nil, nil, nil, &GenerateError{Err: err}
+		return nil, nil, nil, &GenerateError{Err: err}
 	}
 
-	return key, cert, keyDER, certDER, nil
+	return cert, keyDER, certDER, nil
 }
 
 // decodeKey parses a stored private-key record. A failure here means the
-// STORED record itself cannot be used -- it is not a valid SEC1 EC private
-// key -- which is reported as *MaterialCorruptError, distinct from
+// STORED record itself cannot be used -- it is not a valid key of a
+// supported algorithm -- which is reported as *MaterialCorruptError, distinct from
 // GenerateError (this node failing to CREATE material).
-func decodeKey(data []byte) (*ecdsa.PrivateKey, error) {
-	key, err := x509.ParseECPrivateKey(data)
+func decodeKey(data []byte) (crypto.Signer, error) {
+	key, err := keyalg.ParsePrivateKey(data)
 	if err != nil {
 		return nil, &MaterialCorruptError{Err: err}
 	}
@@ -350,7 +361,7 @@ func decodeCert(data []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// AdoptIfAbsent persists keyPEM/certPEM (SEC1 "EC PRIVATE KEY" and
+// AdoptIfAbsent persists keyPEM/certPEM ("EC PRIVATE KEY" or "PRIVATE KEY", and
 // "CERTIFICATE" PEM blocks respectively) as this provider's material if the
 // store holds none yet, or verifies them against the already-persisted
 // material otherwise.
@@ -399,7 +410,7 @@ func (p *SoftwareProvider) AdoptIfAbsent(ctx context.Context, keyPEM, certPEM []
 	if keyBlock == nil {
 		return &GenerateError{Err: errInvalidKeyPEM}
 	}
-	key, err := x509.ParseECPrivateKey(keyBlock.Bytes)
+	key, err := keyalg.ParsePrivateKey(keyBlock.Bytes)
 	if err != nil {
 		return &GenerateError{Err: err}
 	}
@@ -411,12 +422,11 @@ func (p *SoftwareProvider) AdoptIfAbsent(ctx context.Context, keyPEM, certPEM []
 	if err != nil {
 		return &GenerateError{Err: err}
 	}
-	certPub, ok := cert.PublicKey.(*ecdsa.PublicKey)
-	if !ok || !certPub.Equal(&key.PublicKey) {
-		return &KeyCertMismatchError{}
+	if err := checkKeyMatchesCert(key, cert); err != nil {
+		return err
 	}
 
-	keyDER, err := x509.MarshalECPrivateKey(key)
+	keyDER, err := keyalg.MarshalPrivateKey(key)
 	if err != nil {
 		return &GenerateError{Err: err}
 	}
@@ -537,16 +547,15 @@ func (p *SoftwareProvider) load(ctx context.Context) error {
 // that loads the key record and is about to trust it against a
 // (cached or freshly loaded) certificate: load, and signingKey's
 // cert-only-cached tail.
-func checkKeyMatchesCert(key *ecdsa.PrivateKey, cert *x509.Certificate) error {
-	certPub, ok := cert.PublicKey.(*ecdsa.PublicKey)
-	if !ok || !certPub.Equal(&key.PublicKey) {
+func checkKeyMatchesCert(key crypto.Signer, cert *x509.Certificate) error {
+	if !keyalg.PublicKeysEqual(cert.PublicKey, key.Public()) {
 		return &KeyCertMismatchError{}
 	}
 	return nil
 }
 
 // loadKeyRecordBytes reads this provider's stored private-key record as raw
-// SEC1 DER bytes, without decoding or touching the certificate record. The
+// DER bytes, without decoding or touching the certificate record. The
 // returned slice is the caller's: seal it into a secure.Secret (which wipes
 // it) or wipe it directly on a failure path.
 func (p *SoftwareProvider) loadKeyRecordBytes(ctx context.Context) ([]byte, error) {
@@ -602,7 +611,7 @@ func (p *SoftwareProvider) Seal() {
 // after the first, or right after Seal). It does not itself open the
 // secret -- the plaintext key is never materialized here, only captured as
 // a public-key byte string for Public(). The returned Signer is opaque: it
-// cannot be type-asserted back to *ecdsa.PrivateKey, re-checks the barrier
+// cannot be type-asserted back to a private key, re-checks the barrier
 // on every Sign call rather than only at the time Signer was fetched, opens
 // the key secret fresh for each Sign and wipes it immediately after, and is
 // revoked by Seal -- see barrierCheckedSigner's own doc comment.
@@ -614,15 +623,7 @@ func (p *SoftwareProvider) Signer(ctx context.Context) (crypto.Signer, error) {
 	cert := p.cert
 	gen := p.gen.Load()
 	p.mu.RUnlock()
-	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
-	if !ok {
-		return nil, &KeyCertMismatchError{}
-	}
-	pubBytes, err := pub.Bytes()
-	if err != nil {
-		return nil, &GenerateError{Err: err}
-	}
-	return &barrierCheckedSigner{provider: p, pubBytes: pubBytes, curve: pub.Curve, gen: gen}, nil
+	return &barrierCheckedSigner{provider: p, spki: cert.RawSubjectPublicKeyInfo, gen: gen}, nil
 }
 
 // ensureKeySecret makes sure p.keySecret is populated -- establishing fresh
@@ -787,19 +788,16 @@ func isNotInitialized(err error) bool {
 }
 
 // barrierCheckedSigner is the crypto.Signer SoftwareProvider.Signer
-// returns. It never holds the private key: there is no *ecdsa.PrivateKey
+// returns. It never holds the private key: there is no private-key
 // field at all, so a type assertion against the Signer a caller was handed
 // has nothing to recover. Sign opens the provider's keySecret fresh for
 // its own duration, into a secure.Buffer it destroys before returning --
 // the plaintext DER bytes exist only for the span of one Sign call, never
-// cached on this struct between calls. The *ecdsa.PrivateKey Sign parses
+// cached on this struct between calls. The private key Sign parses
 // out of those bytes is left to the garbage collector like any other
-// crypto/ecdsa caller's: Go 1.26 deprecated reaching into
-// (*ecdsa.PrivateKey).D to scrub it by hand (its own internal
-// representation is no longer guaranteed to be just that field), so this
-// package no longer attempts to, and relies on the DER-bytes wipe above as
-// its actual protected-memory boundary. Public is served from
-// pubBytes/curve, captured once at
+// caller's: the crypto packages offer no supported way to scrub one, so the
+// DER-bytes wipe above is the actual protected-memory boundary. Public is
+// served from spki, captured once at
 // construction from the certificate's own public key (verified to match
 // the private key by checkKeyMatchesCert on every load/generate/adopt
 // path), so it never touches protected memory and returns a deep copy
@@ -820,13 +818,12 @@ func isNotInitialized(err error) bool {
 // though the caller is still holding the same crypto.Signer value.
 type barrierCheckedSigner struct {
 	provider *SoftwareProvider
-	// pubBytes/curve are the signer's public key, captured once at
+	// spki is the signer's public key in PKIX DER form, captured once at
 	// construction from the (already barrier/checkKeyMatchesCert-verified)
 	// certificate -- never derived from the private key, so Public never
 	// needs to touch protected memory. Public data, held in the clear.
-	pubBytes []byte
-	curve    elliptic.Curve
-	gen      uint64
+	spki []byte
+	gen  uint64
 }
 
 // Compile-time interface check.
@@ -839,14 +836,11 @@ var _ crypto.Signer = (*barrierCheckedSigner)(nil)
 // fresh value on every call, never a pointer shared across calls, so a
 // caller cannot corrupt a later Public() result by mutating an earlier one.
 func (s *barrierCheckedSigner) Public() crypto.PublicKey {
-	pub, err := ecdsa.ParseUncompressedPublicKey(s.curve, s.pubBytes)
+	pub, err := x509.ParsePKIXPublicKey(s.spki)
 	if err != nil {
-		// pubBytes was already validated (round-tripped through
-		// ecdsa.PublicKey.Bytes) when this signer was constructed;
-		// failing to parse it back here cannot happen without that
-		// invariant having already been violated elsewhere, which is a
-		// programming error.
-		panic(fmt.Sprintf("cakey: barrierCheckedSigner holds an unparseable public key: %v", err))
+		// spki was parsed once already, as part of the certificate it comes
+		// from; failing to parse it here is a programming error.
+		panic("cakey: barrierCheckedSigner holds an unparseable public key: " + err.Error())
 	}
 	return pub
 }
@@ -910,6 +904,5 @@ func (s *barrierCheckedSigner) Sign(rand io.Reader, digest []byte, opts crypto.S
 var errInvalidCertPEM = staticMaterialError("cakey: adopted certificate is not valid PEM")
 
 // errInvalidKeyPEM is the underlying error wrapped by GenerateError when
-// AdoptIfAbsent is given a key that does not decode as SEC1 "EC PRIVATE KEY"
-// PEM.
-var errInvalidKeyPEM = staticMaterialError("cakey: adopted key is not valid EC PRIVATE KEY PEM")
+// AdoptIfAbsent is given a key that does not decode as PEM.
+var errInvalidKeyPEM = staticMaterialError("cakey: adopted key is not valid PEM")
