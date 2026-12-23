@@ -229,7 +229,6 @@ func TestDEKService_CreateKeyAndListKeysAreTenantScoped(t *testing.T) {
 	}
 }
 
-
 // TestDEKService_KeyNameRoutesToTheNamedKeyAndEmptyToTheDefault drives
 // Status, Rotate, Encrypt and Decrypt with and without a key name over a real
 // keyring: the empty name acts on the tenant's default keyring and leaves
