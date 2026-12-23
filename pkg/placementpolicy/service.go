@@ -75,24 +75,31 @@ func (e *TenantMismatchError) Error() string {
 }
 
 // Service is what every transport sets and reads a tenant's policy through:
-// a Book, the tenant's signer anchors, the cluster's allowed algorithms and
-// its members.
+// a Book, the tenant's signer anchors, the cluster's allowed algorithms, its
+// members and the seams that say which of them a policy admits.
 type Service struct {
 	book       *Book
 	anchors    AnchorSource
 	algorithms []Algorithm
 	members    MemberSource
+	evaluator  *Evaluator
 	now        func() time.Time
 }
 
-// NewService returns a Service over book. A nil members admits every node a
-// policy names: the count is then not checked. now is the time a policy
-// submitted with its tenant's create is verified at; nil is the real clock.
-func NewService(book *Book, anchors AnchorSource, algorithms []Algorithm, members MemberSource, now func() time.Time) *Service {
+// NewService returns a Service over book. A policy is accepted only when it
+// admits MinNodes of members, judged as an Evaluator over the same attributes
+// and admission judges the stored policy: a nil seam admits no node to a
+// policy that needs it. A nil members leaves the count unchecked. now is the
+// time a policy submitted with its tenant's create is verified at; nil is the
+// real clock.
+func NewService(book *Book, anchors AnchorSource, algorithms []Algorithm, members MemberSource, attributes NodeAttributeSource, admission NodeAdmission, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{book: book, anchors: anchors, algorithms: algorithms, members: members, now: now}
+	return &Service{
+		book: book, anchors: anchors, algorithms: algorithms, members: members, now: now,
+		evaluator: NewEvaluator(book, nil, attributes, admission),
+	}
 }
 
 // Set records p as its tenant's policy: epoch 1 when the tenant has none, or
@@ -212,29 +219,33 @@ func (s *Service) claim(ctx context.Context, p Policy, t Trust) (Policy, error) 
 	return Policy{}, &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
 }
 
-// admissible verifies p against t and counts the cluster's nodes it admits.
-// A selector is evaluated against attested attributes, which the evaluator
-// reads; only a named set is counted here.
+// admissible verifies p against t and counts the cluster's nodes it admits,
+// by the selector, spread keys, named set and admission placement would judge
+// them by once p is stored.
 func (s *Service) admissible(ctx context.Context, p Policy, t Trust) error {
 	if err := Verify(p, t); err != nil {
 		return err
 	}
-	if s.members == nil || len(p.Nodes) == 0 {
+	if s.members == nil {
 		return nil
 	}
 	members, err := s.members(ctx)
 	if err != nil {
 		return err
 	}
-	known := make(map[string]struct{}, len(members))
-	for _, m := range members {
-		known[m] = struct{}{}
-	}
 	admitted := 0
-	for _, n := range p.Nodes {
-		if _, ok := known[n]; ok {
+	for _, m := range members {
+		refuse := func(reason RefusalReason, detail string, err error) error {
+			return &NodeRefusedError{Tenant: p.Tenant, Node: m, Reason: reason, Detail: detail, Err: err}
+		}
+		if s.evaluator.admitUnder(ctx, p, m, refuse) == nil {
 			admitted++
 		}
+	}
+	// A seam asked with a dead context refuses every node: that is the
+	// caller's deadline, not the policy.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if admitted < MinNodes {
 		return &TooFewNodesError{Tenant: p.Tenant, Epoch: p.Epoch, Admitted: admitted, Needed: MinNodes}

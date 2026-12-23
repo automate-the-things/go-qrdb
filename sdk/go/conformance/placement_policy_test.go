@@ -15,19 +15,25 @@
 package conformance
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -41,7 +47,7 @@ func TestPlacementPolicyConformance(t *testing.T) {
 	const id = "acme"
 	for _, tk := range userNotFoundTransports {
 		t.Run(string(tk), func(t *testing.T) {
-			c := bootCell(t, tk, permission.TenantsRead, permission.TenantsUpdate,
+			c := bootSeededCell(t, tk, serveSetPolicies, permission.TenantsRead, permission.TenantsUpdate,
 				permission.TenantsReadCross, permission.TenantsUpdateCross)
 			svc := c.node.Services()
 			if _, err := svc.Tenant.CreateTenant(boundedCtx(t), id, "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
@@ -119,7 +125,7 @@ func TestPlacementPolicyConformance(t *testing.T) {
 				t.Fatalf("%s: the retry answered %s; want the stored record %s", tk, retried.Policy, got.Policy)
 			}
 			moved := selected
-			moved.Selector = map[string]string{"zone": "b"}
+			moved.Selector = map[string]string{"rack": "1"}
 			var conflict *transport.PlacementPolicyEpochConflictError
 			if _, err := set(admin, moved); !errors.As(err, &conflict) {
 				t.Fatalf("%s: another policy at the recorded epoch = %v; want *transport.PlacementPolicyEpochConflictError", tk, err)
@@ -129,6 +135,77 @@ func TestPlacementPolicyConformance(t *testing.T) {
 				t.Fatalf("%s: GetTenantPlacementPolicy after the conflict: %v", tk, err)
 			}
 			assertPlacementPolicy(t, tk, "after the conflict", got, id, 1)
+		})
+	}
+}
+
+// serveSetPolicies has the node serve placement policies as a build that
+// enforces them would: over its own records and anchors, in a cluster of one
+// node in zone a. This build refuses every policy
+// (TestPlacementPolicyConformance_RefusedByABuildThatEnforcesNone).
+func serveSetPolicies(n *node.Node) {
+	svc := n.Services()
+	*svc.PlacementPolicy = *placementpolicy.NewService(placementpolicy.NewBook(svc.BarrierInit.KV, nil),
+		func(ctx context.Context, tenantID string) (barrierinit.Anchors, error) {
+			return svc.BarrierInit.Anchors.Anchors(ctx, clusterseal.TenantBarrier(tenantID))
+		}, placementpolicy.DefaultAlgorithms(),
+		func(context.Context) ([]string, error) { return []string{"node-1"}, nil }, zoneA{}, nil, nil)
+}
+
+// zoneA attests that every node is in rack 1 of zone a, so that two policies
+// with different selectors each admit it.
+type zoneA struct{}
+
+func (zoneA) NodeAttributes(context.Context, string) (map[string]string, error) {
+	return map[string]string{"zone": "a", "rack": "1"}, nil
+}
+
+// A node whose build does not enforce placement policies refuses one over
+// every transport and records nothing: accepting it would tell the tenant its
+// data is confined when it is not.
+func TestPlacementPolicyConformance_RefusedByABuildThatEnforcesNone(t *testing.T) {
+	if slices.Contains(featuregate.Supported(), featuregate.ServingSetPlacement) {
+		t.Fatal("this build enforces placement policies: this test and the node service TestPlacementPolicyConformance replaces are out of date")
+	}
+	const id = "acme"
+	for _, tk := range userNotFoundTransports {
+		t.Run(string(tk), func(t *testing.T) {
+			c := bootCell(t, tk, permission.TenantsRead, permission.TenantsUpdate,
+				permission.TenantsReadCross, permission.TenantsUpdateCross)
+			svc := c.node.Services()
+			if _, err := svc.Tenant.CreateTenant(boundedCtx(t), id, "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+				t.Fatalf("CreateTenant(%s): %v", id, err)
+			}
+			admin := newPolicyKey(t)
+			tp, err := user.PublicKeySPKIThumbprint(admin.Public())
+			if err != nil {
+				t.Fatalf("admin thumbprint: %v", err)
+			}
+			if err := svc.BarrierInit.Anchors.PinFirstAdmin(boundedCtx(t), clusterseal.TenantBarrier(id), tp); err != nil {
+				t.Fatalf("pin first admin: %v", err)
+			}
+			signed, err := placementpolicy.Sign(admin, placementpolicy.Policy{
+				Tenant: id, Epoch: 1, IssuedAt: time.Now().Add(-time.Minute).Unix(), Selector: map[string]string{"zone": "a"},
+			})
+			if err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			raw, err := signed.Marshal()
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			ctx := c.callerCtx(t, tk)
+			_, err = c.tenants.SetTenantPlacementPolicy(ctx, &transport.SetTenantPlacementPolicyRequest{TenantID: id, Policy: raw})
+			if err == nil || !strings.Contains(err.Error(), string(featuregate.ServingSetPlacement)) {
+				t.Fatalf("%s: SetTenantPlacementPolicy = %v; want a refusal naming %s", tk, err, featuregate.ServingSetPlacement)
+			}
+			got, err := c.tenants.GetTenantPlacementPolicy(ctx, id)
+			if err != nil {
+				t.Fatalf("%s: GetTenantPlacementPolicy: %v", tk, err)
+			}
+			if got.Found || len(got.Policy) > 0 {
+				t.Fatalf("%s: a refused policy is recorded: %s", tk, got.Policy)
+			}
 		})
 	}
 }
