@@ -619,7 +619,7 @@ services and to the server, which wraps the node's sealed-window probe with
   (seal-quiesce). The check alone would leave a window between it and
   Pebble's next file creation, so every flush, durable write and compaction
   the watch admits holds its store's quiesce lease (`SealWatch.Admit` ...
-  `SealWatch.Done`, one atomic add and one atomic load). The Raft state
+  `Admission.Done`, one atomic add and one atomic load). The Raft state
   machines' commits hold it too: every `PebbleStorage` that `pkg/store` wraps
   over a sealed store's db takes the store's watch (`NewFromDB(...,
   WithSealWatch(w))`), and the Pebble state machine's own `Update` batch
@@ -764,6 +764,14 @@ to a keyed strategy, **re-encrypting at-rest data in place**.
 | `--mechanism` | `swap`, `in-place` | `swap` |
 | `--availability` | `quiesced`, `online` | `quiesced` |
 | `--tenant` | tenant ID | system barrier |
+| `--passphrase` | the unseal passphrase for the keyed barrier | none |
+| `--shamir-threshold`, `--shamir-total` | Shamir M and N, with `--strategy shamir` | `0` |
+| `--assume-yes`, `-y` | skip the confirmation prompt | prompts |
+
+```
+qrdb barrier enable-encryption --strategy passphrase --passphrase 'hunter2' --assume-yes
+qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase 'pw' --assume-yes
+```
 
 The migration runs **asynchronously on the server**: a system-scope migration
 recycles the node's data plane in process, so the call returns once the
@@ -853,6 +861,12 @@ that WAL would stay under the old encryption. A node that will migrate keeps
 `storage.wal_dir` empty from its first boot: Pebble refuses to reopen a store
 whose WAL directory has changed.
 
+An embedded standalone node whose node store is `objstore`
+(`storage.objstore`, its SSTables kept as bucket objects) is refused the same
+way, with `MigrationNotSupportedError` naming `storage.objstore`. The
+copy-verify-swap mechanisms re-encrypt local directories and cannot
+re-encrypt bucket objects.
+
 ### A tenant-scope migration right after a system-scope recycle
 
 `server.scopedEncryptionMigrator` routes a `ScopeTenant` request through two
@@ -903,8 +917,8 @@ naming the directory or the file); off unix, where the file cannot be opened
 without following a symlink, every credential file is refused. The trimmed
 newline is wiped with the rest of the buffer; a refused file also
 leaves the owner in `awaiting-credential`, with the reason as the status
-detail, so fixing the file is enough. One trailing newline is not part of the
-credential. A tenant ID that is not a plain file name is refused.
+detail, so fixing the file is enough. One trailing newline (`\n` or `\r\n`) is
+not part of the credential. A tenant ID that is not a plain file name is refused.
 
 ```go
 // pkg/clustermig
@@ -1260,7 +1274,7 @@ func SignTenantShamirInit(signer crypto.Signer, tenantID string, threshold int, 
 // pkg/tenant
 func WithBarrierInitBook(book BarrierInitBook) TenantServiceOption // *barrierinit.Claimer
 func WithInitStatement(raw []byte) TenantBarrierInitOption
-func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error
+func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error
 // BarrierInitBook.TenantInit reports the strategy, key reference and epoch of
 // a barrier's verified statement (found=false when none is recorded); a tenant
 // barrier unseal resolves exactly that strategy through the key provider.
