@@ -1,6 +1,6 @@
 # Leases — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -63,14 +63,36 @@ type Writer interface {
 const NoLease int64 = 0
 const TablePrefix = "\x00qrdb.lease/"
 
+type Option func(*Lessor)
+
+func NewLessor(opts ...Option) *Lessor
+func WithClock(c clock.Clock) Option
+
 func (lr *Lessor) Grant(w Writer, ttl int64) (*Lease, error)
 func (lr *Lessor) Revoke(w Writer, id int64) ([][]byte, error) // keys still bound, ascending
 func (lr *Lessor) Bind(w Writer, key []byte, leaseID int64) error // NoLease releases
 func (lr *Lessor) Unbind(w Writer, key []byte) error
+func (lr *Lessor) KeepAlive(w Writer, id int64) (*Lease, error) // the replicated renewal
+func (lr *Lessor) RenewLocal(id int64) (*Lease, error)          // the leader's in-memory renewal
+func (lr *Lessor) Promote(grace time.Duration)
+func (lr *Lessor) Lookup(id int64) *Lease
+func (lr *Lessor) LookupOrNotFound(id int64) (*Lease, error)
+func (lr *Lessor) TimeToLive(id int64) (*Lease, error)
+func (lr *Lessor) Leases() []*Lease
+func (lr *Lessor) ExpiredLeaseIDs() []int64
+func (lr *Lessor) Count() int
+func (lr *Lessor) Close()
 func (lr *Lessor) Has(id int64) bool
 func (lr *Lessor) LeaseOf(key []byte) int64
 func (lr *Lessor) Restore(r storage.Reader) error
 func IsTableKey(k []byte) bool
+
+// The expiry sweep. A composition starts it; see Invariants.
+type RevokeFunc func(ctx context.Context, leaseID int64) error
+type ExpiryOption func(*expiryConfig)
+
+func (lr *Lessor) RunExpiry(ctx context.Context, interval time.Duration, isLeader func() bool, revoke RevokeFunc, logger *slog.Logger, opts ...ExpiryOption)
+func WithExpiryHold(hold func() bool) ExpiryOption
 
 // Checkpoints (the etcd lessor model; see Invariants).
 type Checkpoint struct {
@@ -91,6 +113,22 @@ func WithCheckpoint(interval time.Duration, cp Checkpointer) ExpiryOption
 func WithFailoverGrace(grace time.Duration) ExpiryOption
 ```
 
+The transports call leases through `lease.LeaseServicer`, which
+`service.NewLeaseService` implements over a shard:
+
+```go
+type LeaseServicer interface {
+	Grant(ctx context.Context, ttl int64) (*Lease, error)
+	Revoke(ctx context.Context, leaseID int64) error
+	KeepAlive(ctx context.Context, leaseID int64) (*Lease, error)
+	TimeToLive(ctx context.Context, leaseID int64) (*Lease, error)
+	Leases(ctx context.Context) ([]*Lease, error)
+}
+```
+
+It reads the state machine with the query types `LeaseTimeToLiveQuery`,
+`LeaseKeepAliveQuery`, `LeasesQuery` and `LeaseCheckpointNowQuery`.
+
 `pkg/service` implements `lease.Checkpointer` over a shard's Raft group, and
 builds a replicated shard's sweeper options from config:
 
@@ -98,6 +136,8 @@ builds a replicated shard's sweeper options from config:
 func NewLeaseCheckpointer(host Host, shardID uint64) lease.Checkpointer
 func LeaseExpiryOptions(host Host, shardID uint64, cfg config.LeaseConfig) ([]lease.ExpiryOption, error)
 func (s *LeaseService) CheckpointAll(ctx context.Context) error // checkpoint every lease now
+func (s *LeaseService) LogRenewals() uint64                     // keep-alives proposed through the log
+func LeaseExists(l *lease.Lease, err error) (*lease.Lease, error) // accepts a follower's lease
 ```
 
 `statemachine.LeaseRefusal` and `statemachine.OpsLeaseRefusal` answer, before a
@@ -130,13 +170,17 @@ are lease-backed.
 
 ## Invariants
 
-- **The sweeper is started by the composer, and every clustered composition
-  must start it.** `Lessor.RunExpiry` is a loop, not a background service that
+- **The sweeper is started by the composer, and every composition must start
+  it.** `Lessor.RunExpiry` is a loop, not a background service that
   begins on its own; a composition that builds a `Lessor` and hands it to the
-  state machine has done half the wiring. Every clustered composition runs it —
-  `cmd/qrdbd`, `sdk/go/node`, and in `pkg/server` the tenant host and each
-  database's Raft shard — and a new one must too; a standalone node runs it
-  through `lifecycle.StartLocalLeaseExpiry`. It takes a NODE-LIFETIME context, never a boot request's ctx,
+  state machine has done half the wiring. `cmd/qrdbd`, `sdk/go/node`, and in
+  `pkg/server` the tenant volume host and each dedicated database's Raft shard
+  call it directly. The standalone daemon, `node.NewStandaloneNode`,
+  `standalone.NewServer`, the desktop's embedded server (`cmd/qrdb`) and each
+  local tenant home (`pkg/server/lifecycle`) run it through
+  `lifecycle.StartLocalLeaseExpiry`. The tenant volume host and the standalone
+  compositions have one replica, so they pass no checkpointer and no failover
+  grace. The loop takes a NODE-LIFETIME context, never a boot request's ctx,
   which is cancelled as soon as `New`/`Unseal` returns.
 - **`lease.mu` guards `expiry` as well as `keys`, and every reader takes it.**
   `KeepAlive` writes `expiry` from the Raft apply goroutine, and `RenewLocal`
@@ -151,13 +195,14 @@ are lease-backed.
 - **The sweep holds while the node barrier is sealed.** A revoke is a Raft
   proposal, and a sealed node barrier's log cannot take one. `cmd/qrdbd` and
   `sdk/go/node` pass `lease.WithExpiryHold` the node barrier's sealed state;
-  a held sweep revokes nothing, and when the hold is released every lease is
-  promoted to a full TTL from that moment (the etcd lessor's `Promote`,
-  extend-only) before the sweep resumes. Holders could not renew while the
+  a held sweep revokes nothing, proposes no checkpoint and answers
+  `RequestCheckpoint` with `*lease.NotPrimaryError`. When the hold is released
+  every lease gets its full granted TTL from that moment, checkpointed or not,
+  before the sweep resumes; a later deadline is kept. Holders could not renew while the
   node was sealed, so they are not revoked for it; a lease still unrenewed a
   full TTL after the unseal is revoked as usual.
-- **Assert the reap by reading the STORE, not `Lessor.Leases()`.** That getter
-  filters expired leases, so a test asserting on it passes whether or not
+- **Assert the reap by reading the STORE, not `Lessor.Leases()`.** On
+  the leader that getter filters expired leases, so a test asserting on it passes whether or not
   anything was reaped.
 - **Expiry is a committed Raft operation, not a local timer.** Every replica
   observes the cascade delete at the same log position. No node expires a key on
@@ -209,11 +254,22 @@ are lease-backed.
   `host.SyncRead(LeaseKeepAliveQuery)`, whose heartbeat quorum is what confirms
   leadership at answer time, and falls back to the replicated
   `OpLeaseKeepAlive` proposal on `*lease.NotPrimaryError` (a follower, and the
-  state machines whose `Lookup` always answers it, such as `fast`). While the
+  Go types `RegularStateMachine` and `FastStateMachine`, whose `Lookup` always
+  answers it). `sm_type: fast` builds a `KVStateMachine`, which renews in
+  memory. While the
   shard's `featuregate.LeaseCheckpoint` gate is closed — a mixed-version group
   — `LeaseService.KeepAlive` does not renew in memory at all and proposes
   every renewal, the leader's included: an older replica learns of a renewal
   only from the log, and would revoke the lease on winning an election.
+- **An expired lease is never renewed in memory.** `RenewLocal` answers a lease
+  past its deadline with `*lease.ExpiredError`, because the sweep is about to
+  revoke it. `LeaseService.KeepAlive` then calls `ExpiredError.Await`, outside
+  the read, since the revoke's apply waits behind that read. Once the revoke has
+  applied the caller gets `*service.LeaseNotFoundError`. When this replica stops
+  sweeping first (it lost leadership, its sweep is held, or its lessor closed),
+  `Await` returns `*lease.NotPrimaryError` and the renewal goes through the log.
+  When the caller's context ends first, `Await` returns
+  `*lease.RenewAwaitError`, reported as a read error.
 - **A lease with a checkpoint is renewed through the log.** `RenewLocal` also
   refuses, with `*lease.CheckpointedError`, a lease that has a checkpoint
   recorded or one proposed and not yet applied, and the service layer falls
@@ -359,8 +415,9 @@ are lease-backed.
 
 ## Error semantics
 
-Typed errors; `service.LeaseExistsError` and its siblings are matched by type at
-the transport boundary, never by string.
+Typed errors; `service.LeaseNotFoundError`, `service.CommandConflictError` and
+their siblings are matched by type at the server's transport boundary, never by
+string.
 
 | Condition | Behavior | Fails closed? |
 |---|---|---|
@@ -369,9 +426,26 @@ the transport boundary, never by string.
 | A write naming a lease on a state machine built without a lessor | refused as unimplemented (`service.CapabilityUnsupportedError`) | yes |
 | `ttl <= 0` on grant | invalid-argument (`service.CommandRejectedError`, encoded by the state machine as an `AppErrorInvalid` refusal) | yes |
 | Grant, revoke or keep-alive on a state machine built without a lessor | unimplemented (`service.CapabilityUnsupportedError`) | yes |
+| Grant in a database with no MVCC engine to record the lease's owner | unimplemented (`service.CapabilityUnsupportedError`) | yes |
 | Missing `lease:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
-| Keep-alive against an already-expired lease | not-found; the keys are already gone. The etcd API answers it as etcd does: the lease ID with TTL 0 on a stream that stays open | **yes** |
+| Keep-alive against an already-expired lease | not-found, answered once the leader's revoke has applied, so the keys are already gone. The etcd API answers it as etcd does: the lease ID with TTL 0 on a stream that stays open | **yes** |
+
+`pkg/lease` returns its own types, which the state machines and `pkg/service`
+translate:
+
+| Type | Returned when |
+|---|---|
+| `NotFoundError` | the lessor does not hold the lease |
+| `ExistsError` | a grant takes an ID already held |
+| `InvalidTTLError` | the TTL is not positive |
+| `LessorClosedError` | the lessor is closed |
+| `NotPrimaryError`, `CheckpointedError` | an in-memory renewal must go through the log instead |
+| `ExpiredError`, `RenewAwaitError` | an in-memory renewal found the lease past its deadline; the wait for its revoke was cut short |
+| `StaleTTLError` | a follower is asked for a remaining TTL |
+| `ApplyIndexUnsetError` | a checkpoint applies before `Applying` was called |
+| `CheckpointsDisabledError` | an on-demand checkpoint is asked for while the feature gate is closed |
+| `TableWriteError`, `TableReadError`, `CorruptTableError` | the lease table cannot be written, read or decoded |
 
 The refusal on attaching to an unknown lease is the important one: accepting the
 write and dropping the association would produce a key that outlives its owner
@@ -379,11 +453,11 @@ with no way to notice.
 
 **The typed error originates where the lease table lives.** `raft.sm_type`
 selects the state machine, and each one that holds a `*lease.Lessor` answers
-`LeaseTimeToLiveQuery` itself. The two MVCC-capable backends, `pkg/engine`'s
-`MVCCEngine` (`sm_type: mvcc`) and `pkg/store`'s `PebbleStateMachine`
-(`sm_type: pebble`, the default), both call `Lessor.TimeToLive`, whose absence
+`LeaseTimeToLiveQuery` itself. `pkg/engine`'s `MVCCEngine` (`sm_type: mvcc`),
+`pkg/store`'s `PebbleStateMachine` (`sm_type: pebble`, the default) and
+`pkg/statemachine`'s `KVStateMachine` all call `Lessor.TimeToLive`, whose absence
 test is `Lessor.LookupOrNotFound`, and translate its `*lease.NotFoundError` into
-`*service.LeaseNotFoundError` at their own layer, so the two cannot drift apart
+`*service.LeaseNotFoundError` at their own layer, so they cannot drift apart
 on what "not found" means and the match on `service.LeaseNotFoundError` at
 every transport boundary fires. An expired lease and an absent one are
 indistinguishable from the read path up: the expiry sweeper deletes an expired
@@ -411,8 +485,9 @@ carries, so a gone lease and a broken node never share a status; see
 of any other kind is never reported as a lease condition; see
 [the MCP error vocabulary](../api-server/api.md#the-mcp-error-vocabulary).
 
-**REST is the exception.** Only `LeaseTimeToLive` returns a typed
-`LeaseNotFoundError` (from a 404); `LeaseRevoke` and `LeaseKeepAlive` return a
+**REST is the exception.** `LeaseTimeToLive` returns a typed
+`LeaseNotFoundError` from a 404, and so do `ExecuteTransaction` and
+`ExecuteBatch` when the 404 names a missing lease. `LeaseRevoke` and `LeaseKeepAlive` return a
 generic `RequestError` for a 404, and REST never returns `LeaseExpiredError`,
 because the server answers 404 for both not-found and expired.
 
@@ -422,8 +497,8 @@ sees an external revoke over REST only at the lease's own expiry.
 
 ## Configuration
 
-The `lease:` section of the YAML config has two keys that govern a lease across
-a leader change. Both are durations in Go syntax, parsed and validated at load
+Two keys in the `lease:` section of the YAML config govern a lease across a
+leader change. Both are durations in Go syntax, parsed and validated at load
 (`pkg/config.Validate`), and a bad value refuses to start the node with a
 `ValidationError` naming the key.
 
@@ -441,7 +516,19 @@ interval is never checkpointed, so a new leader gives it its full TTL plus the
 grace. A larger grace only delays reaping of an abandoned
 lease after a failover.
 
-A standalone node has no other replica, so it ignores both checkpoint keys.
+A standalone node has no other replica, so it ignores both keys.
+
+The section's other keys do not change how leases behave:
+
+| Key | Default | Effect |
+|---|---|---|
+| `lease.enabled` | unset, meaning `true` | `false` reports `lease` as absent in the node's capabilities. The lease service is still served. |
+| `lease.min_ttl` | `5` | None. A grant takes its TTL as asked, down to one second. |
+| `lease.max_ttl` | `0` | None. A grant's TTL has no upper limit. |
+| `lease.check_interval` | `1` | None. The sweep interval is fixed. |
+
+`pkg/config.Validate` still refuses a negative `min_ttl`, `max_ttl` or
+`check_interval`, and a `min_ttl` above a non-zero `max_ttl`.
 
 The expiry sweep runs on the leader, once every
 `lease.DefaultExpiryInterval` (one second), in every composition that starts it
@@ -449,13 +536,15 @@ The expiry sweep runs on the leader, once every
 therefore reaped within its TTL plus one interval, plus the time the revoke
 itself takes to apply.
 
-The lessor's time source is a composition seam: `server.WithClock` /
-`node.WithClock` hand the node's `clock.Clock` to the lessor, so lease time and
-its expiry sweeper follow it. Nil keeps the real clock. A composer anchors lease
-expiry to a trusted time source with it; a test shares one fake clock between a
-node and its client so a lease's expiry follows the fake. The same clock reaches
-the key-delivery receiver and the invitation-redeem and holder-act token
-buckets. See [release/extension-seams.md](../release/extension-seams.md#the-clock).
+The lessor's time source is a composition seam: `node.WithClock` hands its
+`clock.Clock` to the lessor of the embedded node's own key-value engine, so
+lease time and the expiry sweep there follow it. Nil keeps the real clock. A
+composer anchors lease expiry to a trusted time source with it; a test shares
+one fake clock between a node and its client. Every other lessor runs on the
+real clock: the daemon's, a dedicated database shard's, a tenant volume host's,
+a local tenant home's, `standalone.NewServer`'s and the desktop's.
+`server.WithClock` reaches none of them. See
+[release/extension-seams.md](../release/extension-seams.md#the-clock).
 
 ## Persistence
 
@@ -467,11 +556,6 @@ enumeration — see the internal-key guard in
 the table, so a recovering replica restores keys and their bindings together.
 The MVCC record's `LeaseID` is reported to readers; the binding that revoke and
 expiry act on is the lease table's.
-
-**Upgrading.** Leases granted by a release without the lease table are not in
-any table, so they do not survive the upgrade's restart. Keys still bound to such a lease stay as they
-are and never expire. Re-grant and re-write them, which is what a client whose
-keep-alive starts returning not-found does anyway.
 
 ## Test strategy
 
@@ -503,8 +587,9 @@ behaviour of the keep-alive latency tail is in
 
 ## Observability
 
-- Lease grant, keep-alive, revoke and expiry are audited through
-  [../audit/](../audit/).
+- With an audit log configured, each authorization decision on a lease call is
+  recorded with its permission, such as `lease:grant`, and its result. See
+  [../audit/](../audit/). Expiry writes no audit record.
 - Cascade deletes appear as ordinary delete events on
   [../watch/](../watch/) streams, which is how a consumer learns a session ended.
 - Log events, all from `pkg/lease` at `Debug` unless noted:
