@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/jeremyhahn/go-qrdb/internal/requestpath"
 )
 
 // Media types of the protocol (grpc-web-protocol.md, "Content-Type").
@@ -88,7 +90,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	textResponse := textRequest || acceptsText(r.Header.Values("Accept"))
 
-	req := r.Clone(r.Context())
+	// The gRPC server's interceptors build the DPoP target URI from the path
+	// the client sent, which still has the prefix stripped below.
+	req := r.Clone(requestpath.WithSent(r))
 	req.ProtoMajor, req.ProtoMinor, req.Proto = 2, 0, "HTTP/2.0"
 	req.URL.Path = "/" + strings.TrimPrefix(r.URL.Path, PathPrefix)
 	req.URL.RawPath = ""
