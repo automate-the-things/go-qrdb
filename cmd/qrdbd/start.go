@@ -3786,7 +3786,6 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			CertFile:   f.tlsCertFile,
 			KeyFile:    f.tlsKeyFile,
 			ClientAuth: f.tlsClientAuth,
-			MinVersion: "TLS1.3",
 		},
 		Logging: qrdbconfig.LoggingConfig{
 			Level:  f.logLevel,
