@@ -1,6 +1,6 @@
 # Distributed Locks — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -131,7 +131,8 @@ service built over the `<tenant>/<database>/`-namespaced engines, so the
 physical record is at `<tenant>/<database>/__sys:lock/{key}` and the blocking
 watch, the lease and the CAS all address that same namespaced key.
 
-A lock servicer shared across tenants under `prefix` isolation would make two
+A lock servicer shared across tenants under `prefix` or `barrier` isolation,
+which both separate tenants by key namespace, would make two
 tenants locking the same name take the same lock: one tenant's `deploy` would
 block every other's, and `List`, `Status` and `LockHeldError` would disclose
 foreign lock names and holder IDs. The fencing token does not prevent that; it

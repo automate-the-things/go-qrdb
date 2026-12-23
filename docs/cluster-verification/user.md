@@ -78,8 +78,9 @@ had not caught up, the run exits `2` rather than passing.
   the lease in bound. Longer pauses and larger rates test the fallback to a
   heartbeat round
   ([engineering.md](engineering.md#the-rate-nemesis)).
-- **Rehearse each fault by hand first.** The default fault commands have
-  not yet been run against real nodes.
+- **Rehearse each fault by hand first.** CI runs the default fault commands
+  against containers on one machine, except `clock-rate` and `slow-disk`,
+  which it does not run at all.
 - The seal type the nodes run: `none`, `passphrase` or `shamir`
   ([architecture.md](architecture.md#seal-types)), given as `PROOF_SEAL`.
   Run the proof once per seal type you rely on; a run proves only its own.
@@ -252,21 +253,19 @@ device to throttle. See [cli.md](cli.md#make-cluster-proof-ci).
 ### The nightly run
 
 CI runs the same rehearsal every night in the `clusterproof-soak` job (the
-04:00 UTC scheduled run, or a `workflow_dispatch`). It builds the release
+04:00 UTC scheduled run, or a `workflow_dispatch`), and on a pull request
+that changes `scripts/cluster-proof-ci.sh` or `test/clusterproof/`. It builds the release
 image, soaks the cluster for 30 minutes, and uploads the bundle as the
 `clusterproof-bundle` artifact, pass or fail, beside the run's
 `inventory.json`, `targets.json` and `workload.json`. To replay its verdict
 with no cluster, unpack the artifact into `DIR` and run:
 
 ```sh
-make cluster-proof-check PROOF_BUNDLE=DIR/bundle \
-  PROOF_TARGETS=DIR/targets.json PROOF_WORKLOAD=DIR/workload.json \
-  PROOF_SEAL=none \
-  PROOF_NODES=node-1=192.0.2.11:63004,node-2=192.0.2.12:63004,node-3=192.0.2.13:63004
+make cluster-proof-check PROOF_BUNDLE=DIR/bundle
 ```
 
-The job log's `make cluster-proof` line carries the run's other `PROOF_*`
-values.
+The check reads only the bundle; its `run.json` records how the run was
+configured.
 
 ## First run: a short smoke
 
@@ -294,8 +293,8 @@ faults, for throughput and latency to compare against. It always exits `2`:
 it proves nothing about a fault.
 
 **Replay a run.** Set `PROOF_SEED` to the `seed` and `PROOF_SEAL` to the
-`seal` in its `run.json`, with the same nodes, duration, faults and targets:
-the fault schedule is the same.
+`seal` in its `run.json`, with the same nodes, duration, faults, targets and
+workload file: the fault schedule is the same.
 
 **Cover every seal type.** Run once with each `PROOF_SEAL` against a cluster
 configured for it. A `shamir` cluster of three nodes cannot be initialized
@@ -346,8 +345,8 @@ without needing a cluster.
 | many `indeterminate` outcomes, few `ok` | client timeouts shorter than failover | lengthen `op_timeout` in the workload file; `indeterminate` is safe but uninformative |
 | E1 fails | a real defect | keep the whole bundle and report it with `verdict.json`; do not rerun over it |
 | E2 fails | a real defect: a stale read, a lost or reordered write, or a swap that saw the wrong value; the anomaly names the key, the value it held where no serial order could go on, and the operations that could have come next | as for E1; start reading `timeline.jsonl` at those operations |
-| exit `2`, E2 unavailable, "undecided after" | a key's history was too contended for the checker to decide in its ten minutes | widen the key space (`keys`) or shorten the run so each key holds fewer concurrent operations, and rerun |
-| exit `2`, E2 unavailable, "exceed the search bound" | a key collected more than 16 indeterminate writes: the cluster stopped acknowledging writes for a long stretch | read the bundle's `timeline.jsonl` and the node logs for when "ok" stopped |
+| exit `2`, E2 unavailable, "undecided after" | a key's history was too contended for the checker to decide in its ten minutes | raise `keys` or lower `key_max_ops` in the workload file so each key holds fewer operations, and rerun |
+| exit `2`, E2 unavailable, "exceed the search bound" | a key collected more than 16 indeterminate writes, which the workload prevents unless `key_max_indeterminate` is raised | set it back to 16 and rerun; read the bundle's `timeline.jsonl` and the node logs for when writes stopped being acknowledged |
 | `cluster-proof-boot`: "PROOF_INVENTORY must name a container inventory" | no inventory given | set `PROOF_INVENTORY`; the test fails rather than skipping |
 | `cluster-proof-boot`: `exec: "docker": executable file not found` | no container runtime where the `docker` command runs | install one, or point the inventory's `docker` at the nodes through a remote shell |
 | `cluster-proof-boot`: identity step fails | the image is missing on that node, or `tls_dir` holds no `node.pem` | load the image; check the TLS directory |
