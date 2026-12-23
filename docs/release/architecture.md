@@ -173,7 +173,7 @@ PLATFORM=<goos>/<goarch>` runs it for one platform. Per platform it builds
 qrdbd and the headless qrdb CLI twice:
 
 ```
- GOOS/GOARCH from the platform, CGO_ENABLED=0, -trimpath,
+ GOOS/GOARCH from the platform, CGO_ENABLED=0, -trimpath, -buildvcs=false,
  the default feature tags + gms_pure_go, the version stamp (-X main.version/gitCommit/buildDate)
         │
         ├── GOFIPS140=off     ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>
@@ -197,6 +197,14 @@ qrdbd and the headless qrdb CLI twice:
   sets `GOFIPS140=off` explicitly, so the caller's environment cannot turn it
   into a second FIPS binary. The enforcement level stays the operator's
   `GODEBUG` ([seal/fips140-mode.md](../seal/fips140-mode.md)).
+- **Reproducible builds.** No stamp comes from the clock: `BUILD_DATE` and
+  every server tarball entry's mtime are `SOURCE_DATE_EPOCH`, by default the
+  commit's time, `gitCommit` is the full hash (a short one's length depends
+  on the clone), and `-buildvcs=false` keeps the checkout's state out of the
+  binary. Two builds of one commit with one toolchain therefore give the same
+  `SHA256SUMS`, and `make repro-compare` names every file in which two builds
+  differ or which holds its builder's path, home, user or host name
+  ([cli.md](cli.md)).
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
   release carries no separate signature; the tag is the provenance of the
   tree the binaries were built from: signed by the operator for a
@@ -206,7 +214,7 @@ qrdbd and the headless qrdb CLI twice:
   check-release-artifacts` runs last in both `release-artifacts` and
   `release-cross`: each binary x platform x variant exists, its recorded
   `GOOS`/`GOARCH` (`go version -m`) and ELF machine match its name, it was
-  built with `CGO_ENABLED=0`, `-trimpath` and every release tag, the `-fips`
+  built with `CGO_ENABLED=0`, `-trimpath` and every release tag and records no VCS state, the `-fips`
   variant records `GOFIPS140=latest` and the plain one none, and (for
   `release-artifacts`) `SHA256SUMS` lists exactly the artifacts and verifies.
   It reports every finding and refuses a goarch it has no ELF machine for, so

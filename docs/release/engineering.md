@@ -698,7 +698,7 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   architecture, the commit, the date and each target's result.
 - `make release-smoke PLATFORM=linux/arm64` (`scripts/release-smoke.sh`)
   runs the four published arm64 binaries natively from `dist/`: `<file>
-  version` must exit 0 and print the build's version, the plain ones with
+  version` must exit 0 and print the build's version and the commit's time, the plain ones with
   `GODEBUG` unset and the FIPS ones under `GODEBUG=fips140=only`, so the Go
   FIPS module's integrity self-test runs on arm64. `make integration-test`
   runs binaries the harness builds from source with cgo, and
