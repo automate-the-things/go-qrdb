@@ -23,12 +23,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
-// errEachFault is the fault eachFaultBatch's iterators report.
-var errEachFault = errors.New("injected iterator fault")
+// errEachFault is the fault eachFaultBatch's reads report.
+var errEachFault = errors.New("injected read fault")
 
-// eachFaultBatch is a real batch whose iterators fail on demand: the scan of
-// the metadata namespace when failMeta is set, and the read of a key's data
-// entries when its prefix is failData.
+// eachFaultBatch is a real batch whose reads fail on demand: the scan of the
+// metadata namespace when failMeta is set, and the read of a key's data
+// entries, by an iterator or by a Get of one entry, when its prefix is
+// failData.
 type eachFaultBatch struct {
 	storage.Batch
 	failMeta bool
@@ -43,6 +44,13 @@ func (b *eachFaultBatch) NewIterator(opts *storage.IteratorOptions) storage.Iter
 		return eachFaultIterator{Iterator: b.Batch.NewIterator(opts)}
 	}
 	return b.Batch.NewIterator(opts)
+}
+
+func (b *eachFaultBatch) Get(key []byte) ([]byte, error) {
+	if b.failData != nil && bytes.HasPrefix(key, b.failData) {
+		return nil, errEachFault
+	}
+	return b.Batch.Get(key)
 }
 
 // eachFaultIterator finds nothing and reports errEachFault.
