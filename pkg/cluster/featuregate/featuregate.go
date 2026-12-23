@@ -402,13 +402,22 @@ const IndexUniqueStrict feature.Feature = "index-unique-strict"
 // would share a key range with an index the shard holds, an index "a" beside
 // an index "a:b" (go-qrdb#2753): a command carrying the
 // protocol.IndexCreateOptions.NameRanges flag is refused as an application
-// conflict there, where a release before it creates the index, and so is one
-// that would rebuild an index already sharing a range, where a release before
-// it clears the other index's entries (go-qrdb#2825). A binary from
+// conflict there, where a release before it creates the index. A binary from
 // before it refuses the flag, so until every member of the group advertises
 // this feature the create is proposed without the flag and every replica
 // applies it alike (docs/secondary-indexes/engineering.md).
 const IndexNameRanges feature.Feature = "index-name-ranges"
+
+// IndexNameRangesRebuild is the index create that refuses to rebuild an index
+// the shard holds while another held index shares its key range
+// (go-qrdb#2825): a command carrying the
+// protocol.IndexCreateOptions.NameRangesRebuild flag is refused as an
+// application conflict there, where a release before it, one that has
+// IndexNameRanges included, rebuilds the index and clears the other's entries.
+// A binary from before it refuses the flag, so until every member of the
+// group advertises this feature the create is proposed without the flag and
+// every replica rebuilds alike (docs/secondary-indexes/engineering.md).
+const IndexNameRangesRebuild feature.Feature = "index-name-ranges-rebuild"
 
 // CredentialSealedValues is the sealed credential value format: a value under
 // a credential key written as the sealed magic and an AEAD body under the
@@ -434,7 +443,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

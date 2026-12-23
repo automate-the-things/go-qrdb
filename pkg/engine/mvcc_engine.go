@@ -4236,8 +4236,10 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 			return sm.Result{Value: 1}, nil, nil
 		}
 		// What follows clears the entries under the name, and with them those
-		// of any index sharing its key range (go-qrdb#2825).
-		if opts.NameRanges {
+		// of any index sharing its key range: a command carrying
+		// protocol.IndexCreateOptions.NameRangesRebuild is refused here
+		// instead (go-qrdb#2825).
+		if opts.NameRangesRebuild {
 			if other, collides := index.NameRangeCollision(name, e.indexes); collides {
 				e.indexMu.Unlock()
 				return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage(name, other))}, nil, nil

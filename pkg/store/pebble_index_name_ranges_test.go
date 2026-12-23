@@ -81,9 +81,11 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesSharedRanges(t *testing
 }
 
 // TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement proves a
-// create carrying IndexCreateOptions.NameRanges that would rebuild a held
-// index sharing its key range with another held index is refused before
-// anything is cleared, and applies once the other index is dropped.
+// create carrying IndexCreateOptions.NameRangesRebuild that would rebuild a
+// held index sharing its key range with another held index is refused before
+// anything is cleared, and applies once the other index is dropped; and that
+// one carrying NameRanges alone rebuilds, clearing entries of the other, as
+// the releases that have only that flag do.
 func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing.T) {
 	for _, pair := range [][2]string{{"a", "a:b"}, {"a:b", "a"}} {
 		name, other := pair[0], pair[1]
@@ -95,11 +97,7 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing
 			"unique strict":    {KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Catalog: true},
 		} {
 			t.Run(name+" "+label, func(t *testing.T) {
-				s := NewPebbleStateMachine(nil)
-				if _, err := s.Open(context.Background(), t.TempDir(), nil); err != nil {
-					t.Fatalf("Open: %v", err)
-				}
-				t.Cleanup(func() { _ = s.Close(context.Background()) })
+				var s *PebbleStateMachine
 				next := uint64(1)
 				apply := func(cmd []byte, err error) sm.Result {
 					t.Helper()
@@ -121,21 +119,42 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing
 					}
 				}
 
-				apply(kv.EncodePut([]byte("u/1"), []byte(`{"n":"x"}`)))
-				apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
 				// The strict create rebuilds an ordered unique index no strict
 				// create built; the others a raw-encoded text index.
 				held := protocol.IndexCreateOptions{}
 				if opts.UniqueStrict {
 					held = protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true, Catalog: true}
 				}
-				apply(protocol.EncodeIndexCreateOpts("a", "n", held))
-				apply(protocol.EncodeIndexCreateOpts("a:b", "n", held))
-				// The create of "a:b" cleared the entry of "a" for "b:y".
-				apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
-				whole("before the rebuild")
+				open := func() {
+					t.Helper()
+					opened := NewPebbleStateMachine(nil)
+					if _, err := opened.Open(context.Background(), t.TempDir(), nil); err != nil {
+						t.Fatalf("Open: %v", err)
+					}
+					t.Cleanup(func() { _ = opened.Close(context.Background()) })
+					s, next = opened, 1
+					apply(kv.EncodePut([]byte("u/1"), []byte(`{"n":"x"}`)))
+					apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
+					apply(protocol.EncodeIndexCreateOpts("a", "n", held))
+					apply(protocol.EncodeIndexCreateOpts("a:b", "n", held))
+					// The create of "a:b" cleared the entry of "a" for "b:y".
+					apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
+					whole("before the rebuild")
+				}
 
 				opts.NameRanges = true
+				open()
+				if res := apply(protocol.EncodeIndexCreateOpts(name, "n", opts)); len(res.Data) != 0 {
+					t.Fatalf("rebuild of %q with NameRanges alone: result %q, want it applied", name, res.Data)
+				}
+				// The value of the other index whose entry lies in the range.
+				lost := map[string]string{"a:b": "x", "a": "b:y"}[other]
+				if keys, err := s.indexes[other].Get([]byte(lost)); err != nil || len(keys) != 0 {
+					t.Fatalf("rebuild of %q with NameRanges alone: index %q answers %q with %q (%v), want its entry cleared", name, other, lost, keys, err)
+				}
+
+				opts.NameRangesRebuild = true
+				open()
 				res := apply(protocol.EncodeIndexCreateOpts(name, "n", opts))
 				if want := protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage(name, other)); string(res.Data) != string(want) {
 					t.Fatalf("rebuild of %q beside %q: result %q, want %q", name, other, res.Data, want)
@@ -147,6 +166,36 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing
 					t.Fatalf("rebuild of %q after the drop of %q: result %q, want it applied", name, other, res.Data)
 				}
 			})
+		}
+	}
+}
+
+// TestPebbleStateMachine_IndexCreate_NameRangesRebuildNamesTheLeast proves
+// every refused rebuild of an index sharing its range with several others
+// names the least of them.
+func TestPebbleStateMachine_IndexCreate_NameRangesRebuildNamesTheLeast(t *testing.T) {
+	s := NewPebbleStateMachine(nil)
+	if _, err := s.Open(context.Background(), t.TempDir(), nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	next := uint64(1)
+	apply := func(name string, opts protocol.IndexCreateOptions) sm.Result {
+		t.Helper()
+		cmd, err := protocol.EncodeIndexCreateOpts(name, "n", opts)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		next++
+		return applyExtEntries(t, s, []sm.Entry{{Index: next, Cmd: cmd}})[0]
+	}
+	for _, name := range []string{"a:d", "a", "a:c", "a:b", "a:e"} {
+		apply(name, protocol.IndexCreateOptions{})
+	}
+	want := protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage("a", "a:b"))
+	for range 50 {
+		if res := apply("a", protocol.IndexCreateOptions{Numeric: true, NameRangesRebuild: true}); string(res.Data) != string(want) {
+			t.Fatalf("rebuild of \"a\": result %q, want %q", res.Data, want)
 		}
 	}
 }
