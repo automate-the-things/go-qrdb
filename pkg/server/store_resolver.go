@@ -48,6 +48,8 @@ type storeResolver struct {
 	barrier      homeFenceSource
 	tenantSvc    tenant.TenantServicer
 	systemTenant string
+	// localHomes serves a barrier tenant's home on a standalone node.
+	localHomes *TenantHostRegistry
 	// objstore reports whether the catalog records (tenantID, db) as a
 	// `backend: objstore` database. Such a database is served from its own
 	// object-storage engine under every isolation (resolveObjstoreDatabase),
@@ -236,12 +238,15 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 // database: its KV and collections are served from its own object-storage
 // store, but the verifiable-log service still routes its logs to the home
 // group, so its log marker goes there too (FenceTarget's system-store
-// marker does not guard those writes). A node with no home group (no Raft
+// marker does not guard those writes). The home also holds the database's
+// locks and named sequences, guarded by the same marker, so a standalone node
+// answers its tenant's home too. A node with no home group (no Raft
 // backend, or the group unknown) proposes them to the tenant barrier's own
 // store, which checks the incarnation is live rather than reading a marker,
 // and answers false like every other isolation: no second marker.
 func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarnation string) (service.FenceStore, bool, error) {
-	if r.tenantSvc == nil || r.barrier == nil || tenantID == "" || tenantID == r.systemTenant {
+	opener := r.localHomes.localHomeOpener()
+	if r.tenantSvc == nil || (r.barrier == nil && opener == nil) || tenantID == "" || tenantID == r.systemTenant {
 		return service.FenceStore{}, false, nil
 	}
 	info, err := r.tenantSvc.GetTenant(ctx, tenantID)
@@ -253,6 +258,9 @@ func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarn
 	}
 	if info == nil || info.EffectiveIsolationType() != tenant.IsolationBarrier {
 		return service.FenceStore{}, false, nil
+	}
+	if opener != nil {
+		return service.FenceStore{KV: localHomeKV{hosts: r.localHomes, opener: opener, tenantID: tenantID}}, true, nil
 	}
 	svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)
 	if errors.Is(err, ErrRaftDatabaseUnknown) {

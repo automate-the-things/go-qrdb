@@ -506,6 +506,7 @@ func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.Te
 	}
 	out := r.applyQuota(r.applyComposite(svcs, tenantID, db, fence), tenantID, info)
 	out.Placement = service.StorePlacementShared
+	out.home = r.homeOf(tenantID, db, info, fence)
 	return out, nil
 }
 
@@ -1331,7 +1332,7 @@ func (r *restServiceRegistry) TableService(tenantID, db string) (service.TableSe
 	if svcs.KV == nil || svcs.MVCC == nil || svcs.Transaction == nil {
 		return nil, notImplemented("table", "")
 	}
-	seq := service.NewSequenceService(svcs.MVCC, svcs.Transaction)
+	seq := svcs.sequences()
 
 	// Reclaim-publishing DDL (TRUNCATE TABLE, DROP INDEX, DROP TABLE) writes its index
 	// entry through the SYSTEM store's own, un-namespaced transaction -- the
@@ -1356,7 +1357,7 @@ func (r *restServiceRegistry) SequenceService(tenantID, db string) (service.Sequ
 	if svcs.MVCC == nil || svcs.Transaction == nil {
 		return nil, notImplemented("sequence", "")
 	}
-	return service.NewSequenceService(svcs.MVCC, svcs.Transaction), nil
+	return svcs.sequences(), nil
 }
 
 // PrivilegeService returns the PrivilegeServicer for the given (tenant, db)
@@ -1418,6 +1419,9 @@ func (r *restServiceRegistry) LockService(tenantID, db string) (service.LockServ
 	svcs, err := r.resolve(tenantID, db)
 	if err != nil {
 		return nil, err
+	}
+	if svcs.home != nil {
+		return homeLocks{home: svcs.home}, nil
 	}
 	if svcs.Transaction == nil || svcs.Lease == nil || svcs.Watch == nil || svcs.MVCC == nil {
 		return nil, notImplemented("lock", "")

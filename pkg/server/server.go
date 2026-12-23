@@ -1907,6 +1907,8 @@ func (s *Server) wireStoreResolver() {
 	}
 	if s.opts.tenantHosts != nil {
 		resolver.hosts = s.opts.tenantHosts
+		// A standalone node's tenant homes hold locks and named sequences.
+		resolver.localHomes = s.opts.tenantHosts
 	}
 	if s.opts.raftBackend != nil {
 		resolver.raft = s.opts.raftBackend

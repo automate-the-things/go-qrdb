@@ -233,7 +233,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	// An encryption migration holds a tenant's home closed while it
 	// re-encrypts the home's files.
 	if c, ok := gate.(localHomeHolderSetter); ok {
-		c.SetLocalHomeHolder(opener)
+		c.SetLocalHomeHolder(homeServicesHolder{opener})
 	}
 	// DELETE TENANT reclaims the standalone home -- its local directory and,
 	// on an objstore node, its bucket prefix -- before the database
