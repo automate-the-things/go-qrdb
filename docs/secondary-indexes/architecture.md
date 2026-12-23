@@ -201,7 +201,8 @@ full scans over a store that was only briefly unavailable.
 | `standalone.serverKVAdapter` | no — refuses | Wraps a bare `KVServicer` with no index subsystem behind it |
 
 **Open range bounds cross every transport.** `transport.IndexClient.IndexScan`
-takes each bound as an optional string (`transport.OptionalString`), so the
+takes each bound as an optional string (`transport.OptionalString`, defined in
+`sdk/go/transport`), so the
 one-sided ranges the planner produces — `Team >= "beta"` has no upper bound —
 reach the server as unbounded rather than as an empty string that would match
 nothing.
@@ -299,17 +300,17 @@ predicate stays in the plan's post-filters and trims the over-read.
 ## Compound indexes and prefix matching
 
 A compound index `(A, B, C)` serves any query matching a **contiguous prefix** of
-its fields. Field order is significant: the first field is the leading field
-used for prefix scans.
+its fields, provided the prefix covers **two or more** fields. Field order is
+significant: the first field is the leading field used for prefix scans.
 
 | Query pattern | Usable | Plan |
 |---|---|---|
-| `A = ?` | yes (1-field prefix) | CompoundIndexScan |
+| `A = ?` | **no** — a compound plan needs 2+ matched fields | falls back to a single-field index |
 | `A = ? AND B = ?` | yes (2-field prefix) | CompoundIndexLookup |
 | `A = ? AND B = ? AND C = ?` | yes (full match) | CompoundIndexLookup |
 | `A = ? AND B > ?` | yes (prefix + range) | CompoundIndexScan |
 | `B = ?` alone | **no** — no leading prefix | falls back to a single-field index |
-| `A = ? AND C = ?` (gap) | partial — `A = ?` prefix, `C = ?` post-filtered | CompoundIndexScan |
+| `A = ? AND C = ?` (gap) | **no** — only the `A = ?` prefix matches, one field | falls back to a single-field index, `C = ?` post-filtered |
 
 Compound keys use **order-preserving encoding** so lexicographic byte comparison
 matches logical field ordering: strings are byte-stuffed and null-terminated
@@ -383,7 +384,8 @@ create by a different owner is refused before the value type is compared.
 |---|---|---|
 | CompoundIndexLookup, non-unique | 3 | 3 / N |
 | CompoundIndexLookup, unique | 1 | 1 |
-| CompoundIndexScan | 20 | 20 / N |
+| CompoundIndexScan, non-unique | 20 | 20 / N |
+| CompoundIndexScan, unique | 20 | 20 |
 | Single-field IndexLookup, non-unique | 10 | n/a |
 | Single-field IndexLookup, unique | 1 | n/a |
 

@@ -160,6 +160,9 @@ type Credential struct {
 	Key   dao.SecretBytes `msgpack:"key"`
 }
 
+func (c *Credential) EntityID() uint64      { return c.ID }
+func (c *Credential) SetEntityID(id uint64) { c.ID = id }
+
 credDAO, err := dao.New[*Credential](store, "creds", newCredential,
 	dao.WithCodec(dao.CodecMsgPack))
 

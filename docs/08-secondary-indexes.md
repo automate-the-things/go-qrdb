@@ -153,7 +153,7 @@ type User struct {
 ```go
 `index:"true"`                      // Non-unique index (also "normal")
 `index:"unique"`                    // Unique index
-`index:"sparse"`                    // Skip absent or empty values
+`index:"sparse"`                    // Recorded on the definition; entries are the same as without it
 `index:"case_insensitive"`          // Case-insensitive strings (also "ci")
 `index:"case_sensitive"`            // Case-sensitive strings (also "cs")
 `index:"fulltext"`                  // Full-text index (also "fts")
