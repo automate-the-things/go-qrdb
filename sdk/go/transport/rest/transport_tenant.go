@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
 
@@ -172,6 +173,11 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
+		return nil, err
+	}
+	// A placement policy goes only to a server that lists
+	// serving-set-placement as active: another would drop it.
+	if err := placementsend.Require(ctx, req, t.Capabilities, http.StatusForbidden); err != nil {
 		return nil, err
 	}
 	// The 201 body is the tenant's fields with its first admin, and its SO
