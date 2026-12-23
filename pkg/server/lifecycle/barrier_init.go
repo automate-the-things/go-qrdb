@@ -22,6 +22,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -255,10 +256,13 @@ func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, require
 		}
 		return a, nil
 	}
+	// No composer's seam reaches this service, so a policy with a selector or
+	// one that requires attestation admits no node here and is refused: the
+	// tenant is never told a policy holds that no node can satisfy.
 	return placementpolicy.NewService(placementpolicy.NewBook(b.KV, required), anchors,
 		placementpolicy.DefaultAlgorithms(), func(ctx context.Context) ([]string, error) {
 			return service.ClusterMemberIdentities(ctx, host)
-		}, b.now)
+		}, nil, nil, b.now)
 }
 
 // tenantCAPool returns the public CA certificates that certify a tenant's
@@ -311,13 +315,18 @@ func (n *Node) tenantCA(ctx context.Context, tenantID string) (*x509.CertPool, e
 	return pool, nil
 }
 
-// featureRequired is the activation check of f for host: nil on a host that
-// gates nothing, otherwise one that refuses with *feature.NotActiveError
-// until the cluster has activated f.
+// featureRequired is the activation check of f for host: one that refuses
+// with *feature.NotActiveError until the cluster has activated f. A host that
+// gates nothing (a standalone node, whose groups hold only this binary) has f
+// exactly when this build supports it: nil then, and otherwise a check that
+// always refuses.
 func featureRequired(host service.Host, f feature.Feature) func() error {
 	gated, ok := host.(service.FeatureGatedHost)
 	if !ok {
-		return nil
+		if slices.Contains(featuregate.Supported(), f) {
+			return nil
+		}
+		return func() error { return &feature.NotActiveError{Feature: f} }
 	}
 	return func() error {
 		if gated.FeatureEnabled(0, f) {
