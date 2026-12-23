@@ -1,6 +1,6 @@
 # Custom Authenticators & Authorizers (Embedder Hooks)
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -8,7 +8,9 @@ Copyright 2026 Jeremy Hahn
 Licensed under the Apache License, Version 2.0
 -->
 
-go-qrdb ships exactly one first-contact authenticator (mTLS) and one
+go-qrdb ships two authenticators — mTLS and, when
+`unix.peer_credentials` maps a uid or gid to an account, the Unix
+socket's peer credential, which runs last in the chain — and one
 authorization stack (RBAC, optionally decorated with ABAC). Everything else
 — OAuth 2.1 bearer validation, external policy engines, adaptive
 authentication — is the embedding application's to implement and register
@@ -59,9 +61,11 @@ An embedder authenticator resolves its credential from the request context:
 - **REST and MCP (HTTP):** the raw `Authorization` header is carried via
   `auth.HTTPAuthorizationFromContext(ctx)`; mTLS state via
   `auth.TLSStateFromContext(ctx)`.
-- **gRPC / gRPC-over-UDS:** read request metadata directly
-  (`metadata.FromIncomingContext(ctx)`); the transport does not need qrdb
-  plumbing for it.
+- **gRPC / gRPC-over-UDS:** the `authorization` metadata is carried by the
+  same `auth.HTTPAuthorizationFromContext(ctx)`; any other request metadata is
+  read directly (`metadata.FromIncomingContext(ctx)`).
+- **Unix socket:** the kernel-reported peer credential, via
+  `auth.PeerCredentialFromContext(ctx)`.
 - **QUIC (native frames):** mTLS only; the framing carries no
   bearer-credential field.
 

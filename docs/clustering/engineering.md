@@ -3,8 +3,9 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 
-**Raft mode only.** In standalone every capability here refuses with
-`requires mode: raft`.
+**Raft mode only.** In standalone, the raft-only settings (`raft.join`,
+`raft.peers`) and the replica-states read refuse with `requires mode: raft`;
+`--dynamic-membership` is ignored with a warning.
 
 ## Exported surface
 

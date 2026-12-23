@@ -38,7 +38,9 @@ You pick this at initialization and it is what protects the master key.
 
 Hardware strategies — TPM 2.0, PKCS#11, AWS KMS, GCP KMS, Azure Key Vault,
 Vault — are available when the deployment composes go-xkms in. From your side
-they are just another `--barrier-strategy` name.
+they are another `--barrier-strategy` name of `qrdb init` (`tpm2`, `pkcs11`,
+`awskms`, `gcpkms`, `azurekv`, `vault`); `qrdb barrier init` takes only `none`
+and `passphrase`.
 
 ## Auth requires the seal
 
@@ -453,7 +455,7 @@ clears the record.
 
 **"no sealing strategy specified".** More than one strategy is registered (typically
 because hardware strategies were composed in) and the server will not guess.
-Name one with `--barrier-strategy`.
+Name one with `--barrier-strategy` on `qrdb init`.
 
 **Your PIN was rejected.** Two rules: PINs come in pairs (an SO PIN source
 requires a User PIN source), and no PIN is accepted at all with `--barrier-strategy=none` —

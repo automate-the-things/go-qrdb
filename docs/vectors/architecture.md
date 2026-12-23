@@ -1,12 +1,11 @@
 # Vector Database — Architecture
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE for shipped behaviour; "Target design" sections are not yet implemented** ·
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target design" sections are the vector half of the multi-model database
-> program in [../databases/architecture.md](../databases/architecture.md). They
-> are approved and not implemented. OD-n refers to that document's ruled decisions.
+> program in [../databases/architecture.md](../databases/architecture.md).
 
 > **Build-tag gated.** Available only in builds carrying `qrdb_vector`
 > (`WITH_QRDB_VECTOR=1`, the default; `WITH_QRDB_VECTOR=0` removes it). GPU acceleration adds the `gpu` tag.
@@ -252,7 +251,7 @@ Shipped: vector operations take an optional **shard ID** (`--shard-id`,
 
 Target: a namespace belongs to a database and lives wherever that database's
 binding lives. Horizontal scale comes from databases on different Raft groups,
-not from a vector-specific shard. The `shard_id` field is removed (OD-14).
+not from a vector-specific shard. The `shard_id` field is removed.
 
 ## Trust boundaries
 
@@ -261,8 +260,8 @@ not from a vector-specific shard. The `shard_id` field is removed (OD-14).
   database's binding encryptor — see [../barrier-seal/](../barrier-seal/). A
   sealed barrier fails vector reads and writes closed. Shipped, this holds only
   for the node's own barrier (see "Current state").
-- Each of the twenty vector capabilities carries its own `vector:*` permission,
-  including the read-only ones (`vector:get_index_stats`,
+- Each of the twenty-one vector capabilities carries its own `vector:*`
+  permission, including the read-only ones (`vector:get_index_stats`,
   `vector:namespace_list`), so index topology is not readable by anyone with
   search access.
 - Metadata filters are caller-supplied JSON; they are parsed, not interpolated.
