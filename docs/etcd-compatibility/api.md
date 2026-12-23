@@ -85,10 +85,18 @@ on the shared shard.
 `kube-apiserver` as a client of this listener is the goal of the SPEC rows
 etcd-txn, etcd-range-delete, etcd-watch, etcd-status and
 etcd-kubernetes-conformance ([SPEC.md](../SPEC.md)). It is supported once
-etcd-kubernetes-conformance passes. What is tested now: the RPC mapping above,
-by unit tests, and the compacted-revision errors of `Watch`, by tests that
-drive the listener with the upstream etcd client (`clientv3`). No test runs
-`kube-apiserver` against the listener.
+etcd-kubernetes-conformance passes; until then `kube-apiserver` is not a
+supported client, and no test runs it against the listener.
+
+What is tested now is the RPC mapping above: by unit tests, and by integration
+tests that drive the listener with the upstream etcd client (`clientv3`). Most
+of those run on one node. On a three-node cluster, through one node's listener,
+they cover:
+
+- the API server's compaction cycle: several clients race a compare-and-swap on
+  the version of one key, exactly one wins and calls `Compact`, and the
+  compacted-revision and future-revision errors follow;
+- the leader `Maintenance.Status` reports after a leadership transfer.
 
 **Requirements for any etcd client:**
 
