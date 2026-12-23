@@ -54,14 +54,11 @@ func (t *Transport) ListABACPolicies(ctx context.Context, req *transport.ABACPol
 	if err != nil {
 		return nil, err
 	}
-	policies, err := t.policySvc.ListPolicies(ctx, req.TenantID)
+	page, err := t.policySvc.ListPolicies(ctx, req.TenantID, req.PageToken, int(req.PageSize))
 	if err != nil {
 		return nil, err
 	}
-	if policies == nil {
-		policies = []*abac.Policy{}
-	}
-	return &transport.ABACPolicyListResponse{Policies: policies}, nil
+	return &transport.ABACPolicyListResponse{Policies: page.Policies, NextPageToken: page.NextPageToken, Total: page.Total}, nil
 }
 
 // UpdateABACPolicy implements transport.ABACPolicyClient.

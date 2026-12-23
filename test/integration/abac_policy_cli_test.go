@@ -24,8 +24,10 @@ package integration_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +55,13 @@ type abacPolicyCLIJSON struct {
 			} `json:"unless"`
 		} `json:"rules"`
 	} `json:"spec"`
+}
+
+// abacPolicyPageCLIJSON is the page `abac policy list --output json` prints.
+type abacPolicyPageCLIJSON struct {
+	Policies      []abacPolicyCLIJSON `json:"policies"`
+	NextPageToken string              `json:"next_page_token"`
+	Total         int64               `json:"total"`
 }
 
 // abacPolicyCLIDocument is a policy document with no metadata.tenant: the
@@ -160,12 +169,12 @@ func testABACPolicyLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 	if err != nil {
 		t.Fatalf("[%s] abac policy list: %v\noutput: %s", proto.name, err, out)
 	}
-	var listed []abacPolicyCLIJSON
+	var listed abacPolicyPageCLIJSON
 	if jerr := json.Unmarshal([]byte(out), &listed); jerr != nil {
 		t.Fatalf("[%s] decode abac policy list JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
 	found := false
-	for _, p := range listed {
+	for _, p := range listed.Policies {
 		found = found || p.Metadata.Name == name
 	}
 	if !found {
@@ -194,6 +203,145 @@ func testABACPolicyLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 	}
 	if out, err = runCLIProto(t, node, proto, "abac", "policy", "get", name); err == nil {
 		t.Fatalf("[%s] abac policy get after delete should fail, got: %s", proto.name, out)
+	}
+}
+
+// TestABACPolicy_CLI_PagingAndQuota_PerProtocol is the acceptance of the
+// policy list's paging and of the max_abac_policies tenant quota, over every
+// transport. A tenant's own Admin stores and lists the policies, because the
+// quota binds a tenant and not the platform; the system Admin sets the quota.
+func TestABACPolicy_CLI_PagingAndQuota_PerProtocol(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+
+	for _, proto := range multiProtocols {
+		proto := proto
+		t.Run(proto.name, func(t *testing.T) {
+			testABACPolicyPagingAndQuotaOverProtocol(t, node, proto)
+		})
+	}
+}
+
+func testABACPolicyPagingAndQuotaOverProtocol(t *testing.T, node *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+	tenantID := fmt.Sprintf("abacpage-%s-%d", proto.name, time.Now().UnixNano())
+	conn := tenantAdminConn(t, node, proto, tenantID)
+	dir := t.TempDir()
+
+	setQuota := func(limit string) {
+		t.Helper()
+		if out, err := runCLIProto(t, node, proto,
+			"tenant", "update-quotas", tenantID, "--max-abac-policies", limit); err != nil {
+			t.Fatalf("[%s] tenant update-quotas --max-abac-policies %s: %v\noutput: %s", proto.name, limit, err, out)
+		}
+	}
+	create := func(name string) (string, error) {
+		t.Helper()
+		doc := filepath.Join(dir, name+".yaml")
+		if err := os.WriteFile(doc, []byte(abacPolicyCLIDocument(name, "true")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return runQRDB(t, node.cli, conn, "abac", "policy", "create", "--file", doc)
+	}
+	mustCreate := func(name string) {
+		t.Helper()
+		if out, err := create(name); err != nil {
+			t.Fatalf("[%s] abac policy create %s: %v\noutput: %s", proto.name, name, err, out)
+		}
+	}
+	list := func(args ...string) abacPolicyPageCLIJSON {
+		t.Helper()
+		out, err := runQRDB(t, node.cli, conn,
+			append([]string{"--output", "json", "abac", "policy", "list"}, args...)...)
+		if err != nil {
+			t.Fatalf("[%s] abac policy list %v: %v\noutput: %s", proto.name, args, err, out)
+		}
+		var page abacPolicyPageCLIJSON
+		if jerr := json.Unmarshal([]byte(out), &page); jerr != nil {
+			t.Fatalf("[%s] decode abac policy list JSON: %v\noutput: %s", proto.name, jerr, out)
+		}
+		return page
+	}
+	namesOf := func(page abacPolicyPageCLIJSON) []string {
+		names := make([]string, len(page.Policies))
+		for i, p := range page.Policies {
+			names[i] = p.Metadata.Name
+		}
+		return names
+	}
+	wantStored := func(when string, want ...string) {
+		t.Helper()
+		page := list()
+		if got := namesOf(page); !slices.Equal(got, want) || page.Total != int64(len(want)) || page.NextPageToken != "" {
+			t.Fatalf("[%s] %s: stored = %v (total %d, next %q), want %v on one page",
+				proto.name, when, got, page.Total, page.NextPageToken, want)
+		}
+	}
+
+	// --- quota: the cap admits three, and the fourth writes nothing ----------
+	setQuota("3")
+	for _, name := range []string{"p2", "p1", "p3"} {
+		mustCreate(name)
+	}
+	if out, err := create("p4"); err == nil {
+		t.Fatalf("[%s] a create beyond max_abac_policies succeeded: %s", proto.name, out)
+	} else if !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+		t.Fatalf("[%s] a create beyond max_abac_policies was refused for another reason: %v\noutput: %s", proto.name, err, out)
+	}
+	wantStored("after the refused create", "p1", "p2", "p3")
+
+	// A delete frees a place.
+	if out, err := runQRDB(t, node.cli, conn, "abac", "policy", "delete", "p2"); err != nil {
+		t.Fatalf("[%s] abac policy delete p2: %v\noutput: %s", proto.name, err, out)
+	}
+	mustCreate("p4")
+	wantStored("after a delete and a create", "p1", "p3", "p4")
+
+	// -1 is unlimited and 0 the system default; each admits a create the cap
+	// of three refuses.
+	setQuota("-1")
+	mustCreate("p2")
+	setQuota("3")
+	if out, err := create("p5"); err == nil {
+		t.Fatalf("[%s] a create above a lowered max_abac_policies succeeded: %s", proto.name, out)
+	}
+	setQuota("0")
+	mustCreate("p5")
+
+	// --- paging: two full pages and a rest, each policy once -----------------
+	want := []string{"p1", "p2", "p3", "p4", "p5"}
+	var walked []string
+	firstToken, token := "", ""
+	for i, size := range []int{2, 2, 1} {
+		args := []string{"--page-size", "2"}
+		if token != "" {
+			args = append(args, "--page-token", token)
+		}
+		page := list(args...)
+		if len(page.Policies) != size || page.Total != int64(len(want)) {
+			t.Fatalf("[%s] page %d = %v (total %d), want %d policies of %d",
+				proto.name, i+1, namesOf(page), page.Total, size, len(want))
+		}
+		if last := i == 2; (page.NextPageToken == "") != last {
+			t.Fatalf("[%s] page %d next page token = %q, want one on every page but the last", proto.name, i+1, page.NextPageToken)
+		}
+		walked = append(walked, namesOf(page)...)
+		token = page.NextPageToken
+		if firstToken == "" {
+			firstToken = token
+		}
+	}
+	if !slices.Equal(walked, want) {
+		t.Fatalf("[%s] the pages returned %v, want %v", proto.name, walked, want)
+	}
+
+	// --- refusals: another tenant's token, a negative page size --------------
+	if out, err := runCLIProto(t, node, proto,
+		"abac", "policy", "list", "--page-size", "2", "--page-token", firstToken); err == nil {
+		t.Fatalf("[%s] the system tenant's list took tenant %s's page token: %s", proto.name, tenantID, out)
+	}
+	if out, err := runQRDB(t, node.cli, conn, "abac", "policy", "list", "--page-size", "-1"); err == nil {
+		t.Fatalf("[%s] a negative page size was served: %s", proto.name, out)
 	}
 }
 

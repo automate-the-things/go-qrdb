@@ -4304,6 +4304,25 @@ export interface ABACPolicySpec {
     rules: ABACRule[];
 }
 
+/** Request for one page of a tenant's ABAC policies. */
+export interface ListABACPoliciesRequest {
+    /** Empty or absent is the caller's tenant; any other is refused. */
+    readonly tenantId?: string;
+    /** Policies per page; 0 or absent uses the server default. */
+    readonly pageSize?: number;
+    /** The previous page's nextPageToken; absent for the first page. */
+    readonly pageToken?: string;
+}
+
+/** One page of a tenant's ABAC policies, sorted by name. */
+export interface ListABACPoliciesResponse {
+    readonly policies: ABACPolicy[];
+    /** Resumes the listing; absent on the last page. */
+    readonly nextPageToken?: string;
+    /** Number of policies the tenant holds, on every page. */
+    readonly total: number;
+}
+
 /**
  * An ABAC policy document, exactly as the server stores it. The SDK sends
  * and returns it verbatim (no key-case conversion), since its label,

@@ -76,16 +76,17 @@ func (s *qrdbServiceServer) GetABACPolicy(ctx context.Context, req *pb.ABACPolic
 	return policyResponse(s.policySvc.GetPolicy(ctx, req.GetTenantId(), req.GetName()))
 }
 
-// ListABACPolicies returns every policy of the tenant, sorted by name.
+// ListABACPolicies returns one page of the tenant's policies, sorted by
+// name, with the token of the next page and the total.
 func (s *qrdbServiceServer) ListABACPolicies(ctx context.Context, req *pb.ABACPolicyListRequest) (*pb.ABACPolicyListResponse, error) {
 	if s.policySvc == nil {
 		return nil, policyUnconfigured()
 	}
-	policies, err := s.policySvc.ListPolicies(ctx, req.GetTenantId())
+	page, err := s.policySvc.ListPolicies(ctx, req.GetTenantId(), req.GetPageToken(), int(req.GetPageSize()))
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
-	out, err := policywire.ListToProto(policies)
+	out, err := policywire.ListToProto(page.Policies, page.NextPageToken, page.Total)
 	if err != nil {
 		return nil, mapServiceError(err)
 	}

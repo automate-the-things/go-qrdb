@@ -96,19 +96,28 @@ func newABACPolicyGetCmd() *cobra.Command {
 }
 
 func newABACPolicyListCmd() *cobra.Command {
-	return &cobra.Command{
+	var (
+		pageSize  int32
+		pageToken string
+	)
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the tenant's policies",
-		Args:  cobra.NoArgs,
+		Long: "List one page of the tenant's policies in ascending name order, with the total. " +
+			"Pass the printed next page token to --page-token to continue.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			resp, err := client.ABACPolicies().ListABACPolicies(cmd.Context(),
-				&transport.ABACPolicyListRequest{TenantID: abacPolicyTenant(cmd)})
+				&transport.ABACPolicyListRequest{TenantID: abacPolicyTenant(cmd), PageSize: pageSize, PageToken: pageToken})
 			if err != nil {
 				return err
 			}
-			return printABACPolicyList(resp.Policies)
+			return printABACPolicyList(resp)
 		},
 	}
+	cmd.Flags().Int32Var(&pageSize, "page-size", 0, "Policies per page (0 = server default)")
+	cmd.Flags().StringVar(&pageToken, "page-token", "", "Next page token from the previous page")
+	return cmd
 }
 
 func newABACPolicyUpdateCmd() *cobra.Command {
@@ -224,19 +233,20 @@ func printABACPolicy(policy *sdk.ABACPolicy) error {
 	return nil
 }
 
-// printABACPolicyList prints the documents as one JSON or YAML array --
-// empty, never null, when the tenant has none -- or a summary table.
-func printABACPolicyList(policies []*sdk.ABACPolicy) error {
-	if policies == nil {
-		policies = []*sdk.ABACPolicy{}
-	}
+// printABACPolicyList prints one page whole as JSON or YAML, or as a summary
+// table followed by the total and the next page token.
+func printABACPolicyList(page *transport.ABACPolicyListResponse) error {
 	switch outputFormat {
 	case "json":
-		return printJSON(policies)
+		return printJSON(page)
 	case "yaml":
-		return printYAML(policies)
+		return printYAML(page)
 	}
-	printABACPolicyTable(policies)
+	printABACPolicyTable(page.Policies)
+	_, _ = fmt.Fprintf(outputWriter, "\nTotal: %d\n", page.Total)
+	if page.NextPageToken != "" {
+		_, _ = fmt.Fprintf(outputWriter, "Next page token: %s\n", page.NextPageToken)
+	}
 	return nil
 }
 

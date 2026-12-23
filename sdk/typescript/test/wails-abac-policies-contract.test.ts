@@ -76,15 +76,16 @@ describe('WailsClient abacPolicies', () => {
         expect(Get).toHaveBeenLastCalledWith('', 'deny-secrets');
     });
 
-    it('list unwraps policies and tolerates null', async () => {
-        const List = vi.fn(async () => ({ policies: [STORED] }));
+    it('list calls List(tenantID, pageSize, pageToken) and tolerates null', async () => {
+        const List = vi.fn(async () => ({ policies: [STORED], next_page_token: 'tok-2', total: 7 }));
         installBinding({ List });
         const client = new WailsClient();
-        expect(await client.abacPolicies.list('acme')).toEqual([STORED]);
-        expect(List).toHaveBeenCalledWith('acme');
-        List.mockResolvedValueOnce({ policies: null } as never);
-        expect(await client.abacPolicies.list()).toEqual([]);
-        expect(List).toHaveBeenLastCalledWith('');
+        expect(await client.abacPolicies.list({ tenantId: 'acme', pageSize: 1, pageToken: 'tok-1' }))
+            .toEqual({ policies: [STORED], nextPageToken: 'tok-2', total: 7 });
+        expect(List).toHaveBeenCalledWith('acme', 1, 'tok-1');
+        List.mockResolvedValueOnce({ policies: null, total: 0 } as never);
+        expect(await client.abacPolicies.list()).toEqual({ policies: [], total: 0 });
+        expect(List).toHaveBeenLastCalledWith('', 0, '');
     });
 
     it('update passes the document verbatim', async () => {

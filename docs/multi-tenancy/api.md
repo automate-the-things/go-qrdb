@@ -311,8 +311,13 @@ Quotas — `-1` unlimited, `0` system default:
 { "max_databases": 20, "max_raft_groups": 5,
   "max_replicas_per_group": 3, "max_total_replicas": 9,
   "max_storage_bytes": 107374182400, "max_database_size_bytes": 10737418240,
-  "system_barrier_quota": 0 }
+  "max_abac_policies": 100, "system_barrier_quota": 0 }
 ```
+
+`max_abac_policies` caps the ABAC policies the tenant stores. A policy create
+beyond it is refused with 429 / `RESOURCE_EXHAUSTED` and writes nothing;
+updates and deletes are never refused by it, and a delete frees a place. See
+[../identity-rbac/api.md](../identity-rbac/api.md) for the policy surface.
 
 Entitlements:
 

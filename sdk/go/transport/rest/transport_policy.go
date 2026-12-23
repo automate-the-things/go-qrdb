@@ -17,6 +17,7 @@ package rest
 import (
 	"context"
 	"net/url"
+	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -55,14 +56,24 @@ func (t *Transport) GetABACPolicy(ctx context.Context, req *transport.ABACPolicy
 }
 
 // ListABACPolicies implements transport.ABACPolicyClient via
-// GET /v1/abac/policies.
+// GET /v1/abac/policies?tenant_id=&page_size=&page_token=.
 func (t *Transport) ListABACPolicies(ctx context.Context, req *transport.ABACPolicyListRequest) (*transport.ABACPolicyListResponse, error) {
 	if err := t.policyReady("ListABACPolicies", req == nil); err != nil {
 		return nil, err
 	}
-	path := policyBasePath
+	query := url.Values{}
 	if req.TenantID != "" {
-		path += "?tenant_id=" + url.QueryEscape(req.TenantID)
+		query.Set("tenant_id", req.TenantID)
+	}
+	if req.PageSize != 0 {
+		query.Set("page_size", strconv.FormatInt(int64(req.PageSize), 10))
+	}
+	if req.PageToken != "" {
+		query.Set("page_token", req.PageToken)
+	}
+	path := policyBasePath
+	if len(query) != 0 {
+		path += "?" + query.Encode()
 	}
 	var resp transport.ABACPolicyListResponse
 	if err := t.getJSONDecode(ctx, "ListABACPolicies", path, &resp); err != nil {

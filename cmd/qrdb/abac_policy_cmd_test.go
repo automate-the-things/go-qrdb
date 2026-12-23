@@ -143,10 +143,45 @@ func TestABACPolicyCmd_Lifecycle(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Deleted policy deny-secrets") {
 		t.Fatalf("delete: %v\n%s", err, out)
 	}
-	for format, want := range map[string]string{"json": "[]", "yaml": "[]"} {
+	for format, want := range map[string]string{"json": `"policies": []`, "yaml": "policies: []"} {
 		out, err = executeABACPolicyCmd(t, svc, "--output", format, "abac", "policy", "list")
-		if err != nil || strings.TrimSpace(out) != want {
+		if err != nil || !strings.Contains(out, want) {
 			t.Fatalf("list -o %s after delete = %q, %v, want %s", format, out, err, want)
+		}
+	}
+}
+
+// TestABACPolicyCmd_ListPages follows the next page token the table and the
+// JSON output carry, and refuses a bad page size and token.
+func TestABACPolicyCmd_ListPages(t *testing.T) {
+	svc := newABACPolicyCLIService(t)
+	doc := strings.Replace(testABACPolicyYAML, "%s", "true", 1)
+	for _, name := range []string{"p-c", "p-a", "p-b"} {
+		path := writeABACPolicy(t, name+".yaml", strings.Replace(doc, "name: deny-secrets\n  priority", "name: "+name+"\n  priority", 1))
+		if out, err := executeABACPolicyCmd(t, svc, "abac", "policy", "create", "-f", path); err != nil {
+			t.Fatalf("create %s: %v\n%s", name, err, out)
+		}
+	}
+	out, err := executeABACPolicyCmd(t, svc, "--output", "json", "abac", "policy", "list", "--page-size", "2")
+	var page struct {
+		Policies      []abac.Policy `json:"policies"`
+		NextPageToken string        `json:"next_page_token"`
+		Total         int64         `json:"total"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &page) != nil || len(page.Policies) != 2 || page.NextPageToken == "" || page.Total != 3 {
+		t.Fatalf("first page = %+v, %v\n%s", page, err, out)
+	}
+	out, err = executeABACPolicyCmd(t, svc, "abac", "policy", "list", "--page-size", "2")
+	if err != nil || !strings.Contains(out, "Total: 3") || !strings.Contains(out, "Next page token: "+page.NextPageToken) {
+		t.Fatalf("first page as a table: %v\n%s", err, out)
+	}
+	out, err = executeABACPolicyCmd(t, svc, "abac", "policy", "list", "--page-size", "2", "--page-token", page.NextPageToken)
+	if err != nil || !strings.Contains(out, "p-c") || strings.Contains(out, "p-a") || !strings.Contains(out, "Total: 3") || strings.Contains(out, "Next page token") {
+		t.Fatalf("last page: %v\n%s", err, out)
+	}
+	for _, args := range [][]string{{"--page-size", "-1"}, {"--page-token", "%%"}} {
+		if _, err := executeABACPolicyCmd(t, svc, append([]string{"abac", "policy", "list"}, args...)...); err == nil {
+			t.Errorf("list %v must fail", args)
 		}
 	}
 }
