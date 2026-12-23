@@ -822,6 +822,15 @@ const (
 	// Reads of the mode use TenantsRead.
 	TenantsSetRegistration Permission = "tenants:set_registration"
 
+	// TenantsSetEnrollment grants access to set a tenant's enrollment IAM
+	// settings: enrollment.ek_required, whether device enrollment and
+	// endorsement in the layers above (go-xkms) need a TPM endorsement key.
+	// It is separate from TenantsUpdate so ABAC policy and audit can name
+	// the act of dropping the EK requirement. ScopeSelf: a tenant's own
+	// Admin may set its own tenant; TenantsSetEnrollmentCross reaches
+	// another tenant. Reads of the setting use TenantsRead.
+	TenantsSetEnrollment Permission = "tenants:set_enrollment"
+
 	// TenantsSetIsolation grants access to change a tenant's data-isolation
 	// mode. This is a privileged provisioning operation distinct from generic
 	// TenantsUpdate (display-name changes), because the isolation tier governs
@@ -1354,10 +1363,10 @@ var categories = []Category{
 		Permissions: []Permission{
 			TenantsCreate, TenantsRead, TenantsUpdate, TenantsDelete, TenantsList,
 			TenantsSetIsolation, TenantsSetEntitlements, TenantsSetQuotas, TenantsSetStatus,
-			TenantsSetRegistration,
+			TenantsSetRegistration, TenantsSetEnrollment,
 			TenantsListCross, TenantsCreateCross, TenantsApprove,
 			TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
-			TenantsSetRegistrationCross,
+			TenantsSetRegistrationCross, TenantsSetEnrollmentCross,
 			TenantsListDeleted, TenantsReconcileDeleted,
 			TenantBarrierInit, TenantBarrierUnseal, TenantBarrierSeal, TenantBarrierStatus,
 			TenantBarrierOfficerRegister, TenantBarrierOfficerList,
