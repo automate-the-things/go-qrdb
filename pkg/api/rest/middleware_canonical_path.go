@@ -14,7 +14,11 @@
 
 package rest
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/jeremyhahn/go-qrdb/internal/requestpath"
+)
 
 // canonicalPathMiddleware makes every layer of the REST stack route and
 // authorize on ONE path: the decoded r.URL.Path.
@@ -41,6 +45,10 @@ import "net/http"
 // addressable through a single-segment route -- the handlers split the decoded
 // path -- and now simply routes as the path it decodes to.
 //
+// The path as sent stays in the request context (internal/requestpath) for the
+// DPoP target URI, which the client signed with its escapes. No routing or
+// authorization reads it.
+//
 // The request is copied, not mutated: middleware must not change the caller's
 // *http.Request.
 func canonicalPathMiddleware(next http.Handler) http.Handler {
@@ -48,7 +56,7 @@ func canonicalPathMiddleware(next http.Handler) http.Handler {
 		if r.URL.RawPath != "" {
 			u := *r.URL
 			u.RawPath = ""
-			r2 := r.WithContext(r.Context())
+			r2 := r.WithContext(requestpath.WithSent(r))
 			r2.URL = &u
 			r = r2
 		}

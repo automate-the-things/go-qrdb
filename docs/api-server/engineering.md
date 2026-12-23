@@ -700,6 +700,8 @@ Invariants:
 with `canonicalPathMiddleware`, which clears `r.URL.RawPath` so chi routes on
 the same decoded `r.URL.Path` that authorization, the sealed-window allowlist,
 the SO gate and the handlers read; the HTTP/3 server serves the same handler.
+The escaped path the client sent stays in the request context only for the
+[DPoP target URI](../auth/custom-authorizers.md#dpop-rfc-9449-request-metadata).
 The MCP HTTP listener routes only the exact paths `/mcp` and the
 protected-resource metadata document and authorizes by tool name from the
 request body, never by path, so it has no route/authorization split to close.

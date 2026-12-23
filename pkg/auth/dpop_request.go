@@ -17,6 +17,8 @@ package auth
 import (
 	"context"
 	"net/http"
+
+	"github.com/jeremyhahn/go-qrdb/internal/requestpath"
 )
 
 // DPoPRequest is the request metadata an RFC 9449 (DPoP) verifier needs: the
@@ -58,7 +60,8 @@ func DPoPRequestFromContext(ctx context.Context) (DPoPRequest, bool) {
 // WithDPoPFromHTTP stores the DPoP metadata of an HTTP request: the DPoP
 // header, the request method, and the target URI built from the scheme
 // (https when the connection is TLS, which covers HTTP/2 and HTTP/3), the
-// Host and the escaped path. Query and fragment are excluded, as RFC 9449
+// Host and the escaped path as the client sent it, even where the server
+// routes on the decoded one. Query and fragment are excluded, as RFC 9449
 // section 4.2 defines htu. A request with no DPoP header leaves ctx unchanged.
 func WithDPoPFromHTTP(ctx context.Context, r *http.Request) context.Context {
 	proof := r.Header.Get("DPoP")
@@ -69,9 +72,13 @@ func WithDPoPFromHTTP(ctx context.Context, r *http.Request) context.Context {
 	if r.TLS != nil {
 		scheme = "https"
 	}
+	path, ok := requestpath.Sent(r.Context())
+	if !ok {
+		path = r.URL.EscapedPath()
+	}
 	return WithDPoPRequest(ctx, DPoPRequest{
 		Proof:  proof,
 		Method: r.Method,
-		URI:    scheme + "://" + r.Host + r.URL.EscapedPath(),
+		URI:    scheme + "://" + r.Host + path,
 	})
 }

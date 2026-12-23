@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/jeremyhahn/go-qrdb/internal/requestpath"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
@@ -389,8 +390,10 @@ func injectAuthorization(ctx context.Context) context.Context {
 // REST and MCP fill from the HTTP request. A gRPC call is always an HTTP/2
 // POST to /<service>/<method>, so the method is "POST" and the URI is the
 // ":authority" the client addressed plus fullMethod, https when the
-// connection carries TLS state (call injectTLSState first). Absent "dpop"
-// metadata stores nothing.
+// connection carries TLS state (call injectTLSState first). For a gRPC-Web
+// call the path is the one the browser sent, /grpc-web/ included, which the
+// gRPC-Web handler left in ctx; no metadata can set it. Absent "dpop" metadata
+// stores nothing.
 func injectDPoP(ctx context.Context, fullMethod string) context.Context {
 	proofs := metadata.ValueFromIncomingContext(ctx, "dpop")
 	if len(proofs) == 0 {
@@ -404,10 +407,14 @@ func injectDPoP(ctx context.Context, fullMethod string) context.Context {
 	if values := metadata.ValueFromIncomingContext(ctx, ":authority"); len(values) > 0 {
 		authority = values[0]
 	}
+	path, ok := requestpath.Sent(ctx)
+	if !ok {
+		path = fullMethod
+	}
 	return auth.WithDPoPRequest(ctx, auth.DPoPRequest{
 		Proof:  proofs[0],
 		Method: "POST",
-		URI:    scheme + "://" + authority + fullMethod,
+		URI:    scheme + "://" + authority + path,
 	})
 }
 
