@@ -19,6 +19,7 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
+	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -236,18 +238,77 @@ func (t tenantInitBook) TenantInit(ctx context.Context, tenantID string) (tenant
 // placementPolicies is the tenants' signed placement policies over the same
 // system store and anchors as their barrier init statements: a policy
 // verifies against the tenant barrier's signers, at this node's time, with
-// the cluster's allowed algorithms. Nothing is recorded until required
-// returns nil (featuregate.ServingSetPlacement). A named set is counted
-// against the committed member identities of host's cluster
+// the cluster's allowed algorithms. Epoch 1 is the pinned first admin's; a
+// later one is signed under a certificate of the tenant's own CA, which
+// tenantCA returns. Nothing is recorded until required returns nil
+// (featuregate.ServingSetPlacement). A policy is counted against the
+// committed member identities of host's cluster
 // (service.ClusterMemberIdentities), never its Raft addresses.
-func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, required func() error) *placementpolicy.Service {
+func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, required func() error, tenantCA tenantCAPool) *placementpolicy.Service {
 	anchors := func(ctx context.Context, tenantID string) (barrierinit.Anchors, error) {
-		return b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
+		a, err := b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
+		if err != nil {
+			return barrierinit.Anchors{}, err
+		}
+		if a.CA, err = tenantCA(ctx, tenantID); err != nil {
+			return barrierinit.Anchors{}, err
+		}
+		return a, nil
 	}
 	return placementpolicy.NewService(placementpolicy.NewBook(b.KV, required), anchors,
 		placementpolicy.DefaultAlgorithms(), func(ctx context.Context) ([]string, error) {
 			return service.ClusterMemberIdentities(ctx, host)
 		}, b.now)
+}
+
+// tenantCAPool returns the public CA certificates that certify a tenant's
+// principals, nil when the tenant has none.
+type tenantCAPool func(ctx context.Context, tenantID string) (*x509.CertPool, error)
+
+// tenantCA is the tenantCAPool over n's trust sources: tenantID's own CA, as
+// the certificate provider publishes it, and the trust anchors registered for
+// tenantID. It reads certificates only, and creates no CA for a tenant that
+// has none. No other tenant's CA, nor the cluster's, is ever in the pool. The
+// sources are read at each call: n composes them after its tenant services.
+func (n *Node) tenantCA(ctx context.Context, tenantID string) (*x509.CertPool, error) {
+	pool, found := x509.NewCertPool(), false
+	if src, ok := n.CertProv.(clienttrust.CertSource); ok {
+		issuers, err := src.CACertPEMs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range issuers {
+			block, _ := pem.Decode(raw)
+			if block == nil {
+				continue
+			}
+			issuer, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				continue // no key it certifies verifies against it
+			}
+			own, err := src.IsTenantIssuer(ctx, tenantID, issuer)
+			if err != nil {
+				return nil, err
+			}
+			if own {
+				pool.AddCert(issuer)
+				found = true
+			}
+		}
+	}
+	if n.TrustAnchors != nil {
+		bundle, err := n.TrustAnchors.CABundle(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		if pool.AppendCertsFromPEM(bundle) {
+			found = true
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	return pool, nil
 }
 
 // featureRequired is the activation check of f for host: nil on a host that
