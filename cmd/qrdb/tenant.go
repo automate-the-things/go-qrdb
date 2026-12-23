@@ -50,6 +50,7 @@ func newTenantCmd() *cobra.Command {
 		newTenantUpdateQuotasCmd(),
 		newTenantSetEntitlementCmd(),
 		newTenantRegistrationCmd(),
+		newTenantPlacementCmd(),
 		newTenantDeleteCmd(),
 		newTenantListDeletedCmd(),
 		newTenantReconcileDeletedCmd(),

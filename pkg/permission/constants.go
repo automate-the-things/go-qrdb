@@ -822,6 +822,15 @@ const (
 	// Reads of the mode use TenantsRead.
 	TenantsSetRegistration Permission = "tenants:set_registration"
 
+	// TenantsSetEnrollment grants access to set a tenant's enrollment IAM
+	// settings: enrollment.ek_required, whether device enrollment and
+	// endorsement in the layers above (go-xkms) need a TPM endorsement key.
+	// It is separate from TenantsUpdate so ABAC policy and audit can name
+	// the act of dropping the EK requirement. ScopeSelf: a tenant's own
+	// Admin may set its own tenant; TenantsSetEnrollmentCross reaches
+	// another tenant. Reads of the setting use TenantsRead.
+	TenantsSetEnrollment Permission = "tenants:set_enrollment"
+
 	// TenantsSetIsolation grants access to change a tenant's data-isolation
 	// mode. This is a privileged provisioning operation distinct from generic
 	// TenantsUpdate (display-name changes), because the isolation tier governs
@@ -1013,7 +1022,7 @@ const (
 // Tenant DEK keyring permissions. The keyring holds a tenant's versioned
 // data encryption keys; the keys never leave the server. Every verb acts on
 // the caller's OWN tenant only — the service refuses another tenant even for
-// a system-tenant caller — so all six are ScopeSelf (self_scope.go).
+// a system-tenant caller — so all of them are ScopeSelf (self_scope.go).
 const (
 	// DEKEncrypt seals caller data under the tenant's current key version.
 	DEKEncrypt Permission = "dek:encrypt"
@@ -1028,6 +1037,10 @@ const (
 	DEKRetire Permission = "dek:retire"
 	// DEKStatus reads the keyring's version metadata (never key material).
 	DEKStatus Permission = "dek:status"
+	// DEKCreate creates a named key beside the tenant's default keyring.
+	DEKCreate Permission = "dek:create"
+	// DEKList lists the tenant's named keys (never key material).
+	DEKList Permission = "dek:list"
 )
 
 // IndexList grants listing of secondary index names (a read, distinct from
@@ -1354,10 +1367,10 @@ var categories = []Category{
 		Permissions: []Permission{
 			TenantsCreate, TenantsRead, TenantsUpdate, TenantsDelete, TenantsList,
 			TenantsSetIsolation, TenantsSetEntitlements, TenantsSetQuotas, TenantsSetStatus,
-			TenantsSetRegistration,
+			TenantsSetRegistration, TenantsSetEnrollment,
 			TenantsListCross, TenantsCreateCross, TenantsApprove,
 			TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
-			TenantsSetRegistrationCross,
+			TenantsSetRegistrationCross, TenantsSetEnrollmentCross,
 			TenantsListDeleted, TenantsReconcileDeleted,
 			TenantBarrierInit, TenantBarrierUnseal, TenantBarrierSeal, TenantBarrierStatus,
 			TenantBarrierOfficerRegister, TenantBarrierOfficerList,
@@ -1465,6 +1478,7 @@ var categories = []Category{
 		Group: "Security Services",
 		Permissions: []Permission{
 			DEKEncrypt, DEKDecrypt, DEKRewrap, DEKRotate, DEKRetire, DEKStatus,
+			DEKCreate, DEKList,
 		},
 	},
 	{

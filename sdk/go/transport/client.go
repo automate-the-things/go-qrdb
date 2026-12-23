@@ -1374,6 +1374,18 @@ type TenantClient interface {
 	// effective mode Register enforces (tenants:read on the target).
 	GetTenantRegistration(ctx context.Context, tenantID string) (*TenantRegistration, error)
 
+	// SetTenantPlacementPolicy records req.Policy, a placement policy signed
+	// by the tenant's own signer, as req.TenantID's: epoch 1 when it has
+	// none, else the next epoch. It needs tenants:update on the tenant. A
+	// refused policy is a typed *PlacementPolicyRefusedError,
+	// *PlacementPolicyEpochConflictError, *PlacementPolicyTooFewNodesError
+	// or *PlacementPolicyTenantMismatchError on every transport.
+	SetTenantPlacementPolicy(ctx context.Context, req *SetTenantPlacementPolicyRequest) (*TenantPlacementPolicy, error)
+
+	// GetTenantPlacementPolicy reads tenantID's current signed placement
+	// policy (tenants:read on the tenant); Found is false when it has none.
+	GetTenantPlacementPolicy(ctx context.Context, tenantID string) (*TenantPlacementPolicy, error)
+
 	// AddTrustAnchors registers CA certificates as trust anchors of
 	// req.TenantID, which must be the caller's own tenant: certificates
 	// chaining to one may then be enrolled on, and log in as, that tenant's

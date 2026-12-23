@@ -243,6 +243,8 @@ const (
 	QRDBService_TenantGet_FullMethodName                          = "/qrdb.v1.QRDBService/TenantGet"
 	QRDBService_TenantList_FullMethodName                         = "/qrdb.v1.QRDBService/TenantList"
 	QRDBService_TenantUpdate_FullMethodName                       = "/qrdb.v1.QRDBService/TenantUpdate"
+	QRDBService_SetTenantPlacementPolicy_FullMethodName           = "/qrdb.v1.QRDBService/SetTenantPlacementPolicy"
+	QRDBService_GetTenantPlacementPolicy_FullMethodName           = "/qrdb.v1.QRDBService/GetTenantPlacementPolicy"
 	QRDBService_TenantDelete_FullMethodName                       = "/qrdb.v1.QRDBService/TenantDelete"
 	QRDBService_TenantUpdateQuotas_FullMethodName                 = "/qrdb.v1.QRDBService/TenantUpdateQuotas"
 	QRDBService_TenantUpdateEntitlements_FullMethodName           = "/qrdb.v1.QRDBService/TenantUpdateEntitlements"
@@ -284,6 +286,8 @@ const (
 	QRDBService_TenantDEKEncrypt_FullMethodName                   = "/qrdb.v1.QRDBService/TenantDEKEncrypt"
 	QRDBService_TenantDEKDecrypt_FullMethodName                   = "/qrdb.v1.QRDBService/TenantDEKDecrypt"
 	QRDBService_TenantDEKRewrap_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKRewrap"
+	QRDBService_TenantDEKCreateKey_FullMethodName                 = "/qrdb.v1.QRDBService/TenantDEKCreateKey"
+	QRDBService_TenantDEKListKeys_FullMethodName                  = "/qrdb.v1.QRDBService/TenantDEKListKeys"
 	QRDBService_CreateABACPolicy_FullMethodName                   = "/qrdb.v1.QRDBService/CreateABACPolicy"
 	QRDBService_GetABACPolicy_FullMethodName                      = "/qrdb.v1.QRDBService/GetABACPolicy"
 	QRDBService_ListABACPolicies_FullMethodName                   = "/qrdb.v1.QRDBService/ListABACPolicies"
@@ -897,6 +901,14 @@ type QRDBServiceClient interface {
 	TenantList(ctx context.Context, in *TenantListRequest, opts ...grpc.CallOption) (*TenantListResponse, error)
 	// TenantUpdate applies a partial update to an existing tenant.
 	TenantUpdate(ctx context.Context, in *TenantUpdateRequest, opts ...grpc.CallOption) (*TenantResponse, error)
+	// SetTenantPlacementPolicy records a tenant's signed placement policy
+	// (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+	// the current one only when it is the next. The signature is checked
+	// against the tenant's pinned signers before anything is written.
+	SetTenantPlacementPolicy(ctx context.Context, in *SetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error)
+	// GetTenantPlacementPolicy returns a tenant's current signed placement
+	// policy, or found=false when it has none.
+	GetTenantPlacementPolicy(ctx context.Context, in *GetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error)
 	// TenantDelete removes a tenant and its metadata.
 	TenantDelete(ctx context.Context, in *TenantDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// TenantUpdateQuotas sets the resource quotas for a tenant. Quotas are
@@ -1024,6 +1036,13 @@ type QRDBServiceClient interface {
 	// TenantDEKRewrap re-seals a ciphertext under the current key version
 	// without returning its plaintext.
 	TenantDEKRewrap(ctx context.Context, in *TenantDEKRewrapRequest, opts ...grpc.CallOption) (*TenantDEKRewrapResponse, error)
+	// TenantDEKCreateKey creates a named key at version 1 beside the caller's
+	// default keyring. A taken name is AlreadyExists; a DEK provider without
+	// named keys is Unimplemented. Never returns key material.
+	TenantDEKCreateKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKKey, error)
+	// TenantDEKListKeys lists the caller's named keys, sorted by name. The
+	// default keyring is not listed. Never returns key material.
+	TenantDEKListKeys(ctx context.Context, in *TenantDEKRequest, opts ...grpc.CallOption) (*TenantDEKListKeysResponse, error)
 	// CreateABACPolicy validates, compiles and stores a new policy. A name
 	// the tenant already holds is AlreadyExists.
 	CreateABACPolicy(ctx context.Context, in *ABACPolicy, opts ...grpc.CallOption) (*ABACPolicy, error)
@@ -3222,6 +3241,26 @@ func (c *qRDBServiceClient) TenantUpdate(ctx context.Context, in *TenantUpdateRe
 	return out, nil
 }
 
+func (c *qRDBServiceClient) SetTenantPlacementPolicy(ctx context.Context, in *SetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantPlacementPolicyResponse)
+	err := c.cc.Invoke(ctx, QRDBService_SetTenantPlacementPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) GetTenantPlacementPolicy(ctx context.Context, in *GetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantPlacementPolicyResponse)
+	err := c.cc.Invoke(ctx, QRDBService_GetTenantPlacementPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) TenantDelete(ctx context.Context, in *TenantDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
@@ -3626,6 +3665,26 @@ func (c *qRDBServiceClient) TenantDEKRewrap(ctx context.Context, in *TenantDEKRe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TenantDEKRewrapResponse)
 	err := c.cc.Invoke(ctx, QRDBService_TenantDEKRewrap_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantDEKCreateKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKKey, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantDEKKey)
+	err := c.cc.Invoke(ctx, QRDBService_TenantDEKCreateKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantDEKListKeys(ctx context.Context, in *TenantDEKRequest, opts ...grpc.CallOption) (*TenantDEKListKeysResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantDEKListKeysResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantDEKListKeys_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4567,6 +4626,14 @@ type QRDBServiceServer interface {
 	TenantList(context.Context, *TenantListRequest) (*TenantListResponse, error)
 	// TenantUpdate applies a partial update to an existing tenant.
 	TenantUpdate(context.Context, *TenantUpdateRequest) (*TenantResponse, error)
+	// SetTenantPlacementPolicy records a tenant's signed placement policy
+	// (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+	// the current one only when it is the next. The signature is checked
+	// against the tenant's pinned signers before anything is written.
+	SetTenantPlacementPolicy(context.Context, *SetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error)
+	// GetTenantPlacementPolicy returns a tenant's current signed placement
+	// policy, or found=false when it has none.
+	GetTenantPlacementPolicy(context.Context, *GetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error)
 	// TenantDelete removes a tenant and its metadata.
 	TenantDelete(context.Context, *TenantDeleteRequest) (*emptypb.Empty, error)
 	// TenantUpdateQuotas sets the resource quotas for a tenant. Quotas are
@@ -4694,6 +4761,13 @@ type QRDBServiceServer interface {
 	// TenantDEKRewrap re-seals a ciphertext under the current key version
 	// without returning its plaintext.
 	TenantDEKRewrap(context.Context, *TenantDEKRewrapRequest) (*TenantDEKRewrapResponse, error)
+	// TenantDEKCreateKey creates a named key at version 1 beside the caller's
+	// default keyring. A taken name is AlreadyExists; a DEK provider without
+	// named keys is Unimplemented. Never returns key material.
+	TenantDEKCreateKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKKey, error)
+	// TenantDEKListKeys lists the caller's named keys, sorted by name. The
+	// default keyring is not listed. Never returns key material.
+	TenantDEKListKeys(context.Context, *TenantDEKRequest) (*TenantDEKListKeysResponse, error)
 	// CreateABACPolicy validates, compiles and stores a new policy. A name
 	// the tenant already holds is AlreadyExists.
 	CreateABACPolicy(context.Context, *ABACPolicy) (*ABACPolicy, error)
@@ -5420,6 +5494,12 @@ func (UnimplementedQRDBServiceServer) TenantList(context.Context, *TenantListReq
 func (UnimplementedQRDBServiceServer) TenantUpdate(context.Context, *TenantUpdateRequest) (*TenantResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantUpdate not implemented")
 }
+func (UnimplementedQRDBServiceServer) SetTenantPlacementPolicy(context.Context, *SetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetTenantPlacementPolicy not implemented")
+}
+func (UnimplementedQRDBServiceServer) GetTenantPlacementPolicy(context.Context, *GetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTenantPlacementPolicy not implemented")
+}
 func (UnimplementedQRDBServiceServer) TenantDelete(context.Context, *TenantDeleteRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantDelete not implemented")
 }
@@ -5542,6 +5622,12 @@ func (UnimplementedQRDBServiceServer) TenantDEKDecrypt(context.Context, *TenantD
 }
 func (UnimplementedQRDBServiceServer) TenantDEKRewrap(context.Context, *TenantDEKRewrapRequest) (*TenantDEKRewrapResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantDEKRewrap not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantDEKCreateKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKKey, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantDEKCreateKey not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantDEKListKeys(context.Context, *TenantDEKRequest) (*TenantDEKListKeysResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantDEKListKeys not implemented")
 }
 func (UnimplementedQRDBServiceServer) CreateABACPolicy(context.Context, *ABACPolicy) (*ABACPolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateABACPolicy not implemented")
@@ -9427,6 +9513,42 @@ func _QRDBService_TenantUpdate_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_SetTenantPlacementPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetTenantPlacementPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).SetTenantPlacementPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_SetTenantPlacementPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).SetTenantPlacementPolicy(ctx, req.(*SetTenantPlacementPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_GetTenantPlacementPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTenantPlacementPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).GetTenantPlacementPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_GetTenantPlacementPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).GetTenantPlacementPolicy(ctx, req.(*GetTenantPlacementPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_TenantDelete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(TenantDeleteRequest)
 	if err := dec(in); err != nil {
@@ -10161,6 +10283,42 @@ func _QRDBService_TenantDEKRewrap_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).TenantDEKRewrap(ctx, req.(*TenantDEKRewrapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantDEKCreateKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantDEKKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantDEKCreateKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantDEKCreateKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantDEKCreateKey(ctx, req.(*TenantDEKKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantDEKListKeys_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantDEKRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantDEKListKeys(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantDEKListKeys_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantDEKListKeys(ctx, req.(*TenantDEKRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -11653,6 +11811,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QRDBService_TenantUpdate_Handler,
 		},
 		{
+			MethodName: "SetTenantPlacementPolicy",
+			Handler:    _QRDBService_SetTenantPlacementPolicy_Handler,
+		},
+		{
+			MethodName: "GetTenantPlacementPolicy",
+			Handler:    _QRDBService_GetTenantPlacementPolicy_Handler,
+		},
+		{
 			MethodName: "TenantDelete",
 			Handler:    _QRDBService_TenantDelete_Handler,
 		},
@@ -11815,6 +11981,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TenantDEKRewrap",
 			Handler:    _QRDBService_TenantDEKRewrap_Handler,
+		},
+		{
+			MethodName: "TenantDEKCreateKey",
+			Handler:    _QRDBService_TenantDEKCreateKey_Handler,
+		},
+		{
+			MethodName: "TenantDEKListKeys",
+			Handler:    _QRDBService_TenantDEKListKeys_Handler,
 		},
 		{
 			MethodName: "CreateABACPolicy",
