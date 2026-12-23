@@ -1,6 +1,6 @@
 # Deployment — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -25,10 +25,10 @@ documented with its environment and YAML forms in
 [../configuration/cli.md](../configuration/cli.md#secure-memory-budget).
 
 One environment variable is read by `qrdbd start` and by the `qrdb` desktop and
-CLI binary, and is deliberately not a configuration key: `QRDB_SECURE_ALLOW_PROCESS_INSPECTION=true` leaves the
-process readable by a debugger, with a warning logged at start (see
-[user.md](user.md#attaching-a-debugger)). Unset is the default and the only
-production setting.
+CLI binary, and is deliberately not a configuration key:
+`QRDB_SECURE_ALLOW_PROCESS_INSPECTION` (boolean, default unset). `true` leaves
+the process readable by a debugger, with a warning logged at start (see
+[user.md](user.md#attaching-a-debugger)). Leave it unset in production.
 
 Run-time settings the host supplies:
 

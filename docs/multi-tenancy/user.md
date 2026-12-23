@@ -1,6 +1,6 @@
 # Multi-Tenancy — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Running several customers on one deployment, with as much separation as each
@@ -92,8 +92,10 @@ tenant.
 **Everything is checked before anything is written.** A bad CSR, anchors that
 are not CA certificates, or a certificate that does not chain or names someone
 else is refused with no tenant created, and you can retry with the same id. A
-failure after that point is undone, but undoing a tenant deletes it, which
-retires the id for good — pick a new one.
+failure after that point is undone, and the id is free again once every node
+has cleaned up. Until then a retry is refused with "was undone and awaits
+cleanup by ..."; wait a few seconds and retry. If a node it names is down, the
+id is released when that node is back.
 
 **For `barrier`, `volume` and `raft` tenants the admin's account comes later.**
 Their accounts live behind the tenant's own barrier, which does not exist yet.
@@ -164,7 +166,8 @@ qrdb tenant update-quotas acme \
      --max-databases 20 --max-storage-bytes 107374182400 --max-total-replicas 9
 ```
 
-`-1` means unlimited; `0` means use the system default.
+`-1` means unlimited; `0` means use the system default. Each command replaces
+the whole plan or quota set, so give every flag you want to keep.
 
 Entitlements are checked **before** quotas, so a tenant with no entitlement for
 a tier is refused without the counters being consulted at all.
@@ -201,6 +204,11 @@ Both officers are validated together and enrolled atomically with
 initialization — a problem with either one refuses the whole call, and a
 failure partway through rolls back any officer already registered, so a
 corrected retry never collides with a half-finished attempt.
+
+**If the admin's key cannot sign over the connection** (an HSM, a smart card,
+another host), use `barrier-init-begin` and `barrier-init-complete`: the first
+prints a statement to sign elsewhere, the second takes the signature. See
+[cli.md](cli.md#qrdb-tenant-barrier-init-begin--barrier-init-complete).
 
 Later officers register and claim through `qrdb tenant barrier-officer ...`,
 mirroring the system barrier's flow with `--tenant-id` added — see
@@ -313,10 +321,7 @@ counts. Deleting one tenant from several places at once records one event in
 each audit trail; if one trail fails to take it, the delete reports an error and
 a re-run delivers it to that trail alone. If removing the tenant's identities
 fails, the delete reports an error, records nothing, and a re-run completes
-it. Identity ids claimed before this release have no per-tenant entry, and
-nothing backfills one: deleting such a tenant again, or a tenant deleted
-before this release, does not release those ids, and a successful re-run is
-no proof that they were released. Create stores at or after this release.
+it.
 
 **The tenant's credentials stop working the moment the delete returns.**
 `qrdb tenant delete` (and `DeleteTenant` in the SDK) revokes everything that
@@ -397,9 +402,12 @@ exists for trusted single-tenant embedding only. **A production multi-tenant
 deployment must configure the tenant service.**
 
 **You want the tenant's raft WAL encrypted under its own key.** For `volume`
-tenants it already is. For `raft` tenants the raft log lives in the shared host
-LogDB under the *system* barrier; a dedicated per-tenant WAL is **designed but
-not implemented**.
+tenants it already is, and so is the log of every isolated tenant's own
+identity records on a cluster. A `raft` tenant's **database** writes its log to
+the host's shared log, under the *system* barrier, unless the database is
+created over REST with `dedicatedWal: true`. That needs the `allow_dedicated_wal`
+entitlement, and `max_dedicated_wal_groups` caps how many. Both are set through
+the API; no CLI flag sets them.
 
 ## Strict isolation
 

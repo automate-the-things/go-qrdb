@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 A per-tenant, versioned keyring of AES-256-GCM data encryption keys. A caller
@@ -107,9 +107,9 @@ was wrapped under. `Status` surfaces the provider ID and key reference for
 each version (never the key itself), so an operator can audit which KEK
 protects which version. Changing the active provider or key reference
 (`WithProviderID`, `WithKeyRef`) affects only NEW versions; an existing
-version keeps the provider and reference it was wrapped under, and
-`Rewrap` moves a ciphertext's key to the current version, wrapped under
-the CURRENT provider and reference.
+version keeps the provider and reference it was wrapped under. `Rewrap`
+re-seals a ciphertext under the current version and never re-wraps a key; to
+move data to a new KEK, rotate, then rewrap.
 
 While a new version is being minted, its key exists only in protected memory:
 generated into a locked, guard-paged buffer and wrapped from it, never held
@@ -191,9 +191,12 @@ destroying one leaves the other untouched.
   fails the call (`*dek.StoreError`) rather than being left out, and it never
   holds or wipes a value a store's scan lends it.
 
-No service, API or CLI reaches named keys yet. When the service does, it
-answers `*dek.UnsupportedError` if the configured DEK provider does not
-implement named keys.
+`service.DEKService` serves **CreateKey** and **ListKeys**, on REST, gRPC,
+Unix, QUIC and MCP and in process ([api.md](api.md)). It answers
+`*dek.UnsupportedError` when the configured DEK provider does not implement
+named keys. The other verbs are reachable only through `pkg/dek`: no service,
+transport or CLI serves them. `DEKClient` and the CLI have no named-key
+operation.
 
 ### Tenant scoping
 

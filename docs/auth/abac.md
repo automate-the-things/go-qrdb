@@ -1,6 +1,6 @@
 # ABAC Authorization Decorator
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 `pkg/auth/abac` layers attribute-based access control over the RBAC
@@ -35,7 +35,7 @@ tenant. When the target *is* the system tenant, the set is evaluated once.
 
 The check subject is built from the `auth.Identity`: `Subject` becomes
 the subject's `ID` (`subject.id`), `AccountName()` its `Name`
-(`subject.name`), and `TenantID` and `Roles` map directly; `Authenticated`
+(`subject.name`), and `TenantID`, `Roles` and `Groups` map directly; `Authenticated`
 is true only for a non-nil identity. A nil identity matches no policy and always falls through
 to the inner authorizer. The target tenant is available in conditions as
 `request.tenant`.
@@ -192,7 +192,8 @@ API: `qrdb abac policy create|get|list|update|delete`, REST
 `/v1/abac/policies[/{name}]`, and the gRPC, Unix socket, QUIC and MCP
 equivalents (the identity-rbac feature's [api.md](../identity-rbac/api.md)
 and [cli.md](../identity-rbac/cli.md)). It stores the document as a record
-of the caller's own tenant and returns it unchanged, `enabled` included: the
+of the caller's own tenant and changes only `metadata.created` and
+`metadata.updated`, which the server sets; `enabled` is kept as sent: the
 gRPC message's `spec.enabled` is an `optional bool`, so an unset field stays
 unset. An update whose document carries `metadata.updated` replaces only
 that stored version: if the policy was written since (every write moves
@@ -207,7 +208,9 @@ Condition expressions support comparison (`==`, `!=`, `>`, `>=`, `<`,
 `matches`, `like`), set (`in` — including CIDR for IPs — `notin`, `containsall`,
 `containsany`, `notcontains`, `overlaps`, `disjoint`), existence (`exists`, `notexists`),
 and logical (`and`, `or`, `not`) operators over `subject.*`, `request.*`,
-`resource`, and `time.*` fields. Parentheses group a sub-expression.
+`resource`, and `time.*` fields. `subject.owns_resource` is a built-in
+condition that fails closed: it is false when the object's ownership is not
+known. Parentheses group a sub-expression.
 
 ### Quoted condition values
 

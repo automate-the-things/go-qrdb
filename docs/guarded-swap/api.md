@@ -24,8 +24,10 @@ type SwapPlane interface {
 }
 ```
 
-Two capabilities rather than one because the transaction plane cannot read;
-see [architecture.md](architecture.md).
+Two capabilities rather than one because a read inside a transaction branch is
+available only on an MVCC state machine with the `transaction-reads` cluster
+feature active, so the helper reads outside the transaction; see
+[architecture.md](architecture.md).
 
 ## Transports and permissions
 
@@ -117,6 +119,10 @@ The client must implement `SwapPlane` — both the transaction execution and the
 revision-carrying read — and the store's transaction plane must evaluate
 `CompareModRevision`, or the caller must set `GuardOnValue` and accept the ABA
 caveat in `architecture.md`.
+
+The shard must run the MVCC state machine (`raft.sm_type: mvcc`): `GetRevision`
+is an MVCC read, and any other state machine refuses it with
+`service.MVCCBackendRequiredError`.
 
 `GetRevision` must report a missing key as `*transport.KeyNotFoundError` or as
 a nil record. A transport that reports absence as some other error makes every

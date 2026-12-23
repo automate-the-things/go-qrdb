@@ -275,13 +275,12 @@ both SDKs and the CLI: start (`volume_pools:move`), inspect
 [api.md](api.md) and [cli.md](cli.md). Each refusal takes its status from
 the shared errclass row of its error.
 
-The design, decided by ruling 1115 for Q1-Q8 and Q10 and by the owner for Q9
-(ruling 1234, superseding owner queue 287: a move off a Lockable pool onto
-one that is not runs only with the explicit, audited
-`allow_unencrypted_destination` flag), is
+The design is
 [../decisions/volume-pool-tenant-moves.md](../decisions/volume-pool-tenant-moves.md):
 a rolling, per-node copy behind a move journal, cut over by one assignment
-write. Only the parts built and described here are part of this contract.
+write. A move off a Lockable pool onto one that is not runs only with the
+explicit, audited `allow_unencrypted_destination` flag. Only the parts built
+and described here are part of this contract.
 
 The node step runs on a node's own pools through
 `seal.BarrierRegistry.RunMoveCopyStep`: it resolves the tenant's source
@@ -305,8 +304,8 @@ The catalog admits a move through `volume.Catalog.AdmitMove`: one
 transaction reserves the tenant's bytes on the destination pool and writes
 the journal `__sys:volumepool/moves/{tenant}` in state `admitted`, with every
 replica node pending, after checking that the destination is ready on every
-replica node (Q3) and that no move already runs (Q10). A move off a Lockable
-pool onto one that is not (Q9, ruling 1234) is refused with
+replica node and that no move already runs. A move off a Lockable
+pool onto one that is not is refused with
 `*volume.MoveToUnencryptedPoolError` unless the request carries the
 operator's `allow_unencrypted_destination` flag. Under the flag,
 `volume.Catalog.MoveTenant` reads whether the move drops encryption and
@@ -356,9 +355,9 @@ the move's reserved bytes) and sets the journal `cutover`, the commit point
 after which the move only goes forward. The wired `volume.MoveCutoverRecorder`
 (`tenant.TenantService.RecordTenantPoolMoved`) then makes the tenant record
 name the destination pool; with no recorder wired a copied move waits. Each
-copied node then retires its source copy (Q7 A), retried without bound, and
-the last retire releases the source reservation and deletes the journal in
-one transaction. `Catalog.CancelMove` (Q8 A) sends a move not yet cut over
+copied node then retires its source copy, retried without bound,
+and the last retire releases the source reservation and deletes the journal in
+one transaction. `Catalog.CancelMove` sends a move not yet cut over
 to `aborting` and refuses one past it. Abort steps remove the destination
 copy on copied nodes first, then on pending nodes, retried without bound;
 the last releases the destination reservation and deletes the journal,

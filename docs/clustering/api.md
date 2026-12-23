@@ -336,7 +336,7 @@ shard. A leader, a follower and an observer all answer the same way.
 |---|---|
 | `GET /admin/replica-states` | `200` → every replica on this node |
 | `GET /admin/replica-states?shard_id=7` | `200` → this node's replica of shard 7 only |
-| `shard_id` not a positive integer | `400` — `*rest.InvalidParameterError` |
+| `shard_id` not an unsigned integer | `400` — `*rest.InvalidParameterError` |
 | `shard_id` names a shard this node holds no state-machine replica of | `404` — `*service.ReplicaNotHostedError` |
 | standalone mode | `501` — `*service.ReplicaStateUnsupportedError` (`requires mode: raft`) |
 | a hosted state machine that computes no hash | `501` — `*service.StateMachineHashUnsupportedError`, naming the shard |
