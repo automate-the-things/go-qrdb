@@ -1,10 +1,11 @@
 # Watch — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
-gRPC wire over a UDS, so its method matches the gRPC column.
+gRPC wire over a UDS, so its method matches the gRPC column. The etcd v3
+listener's `Watch` is specified in [../etcd-watch/](../etcd-watch/README.md).
 
 ## Capability matrix
 
@@ -14,11 +15,28 @@ gRPC wire over a UDS, so its method matches the gRPC column.
 | Watch a prefix | `GET /watch?key=<p>&prefix=true` | `Watch` (server-streaming, non-empty `range_end`) | `watch.WatchPrefix` | `qrdb_watch` (`prefix: true`) | `Client.Watch().WatchPrefix` | `watch:watch` |
 
 REST query parameters: `key` (required), `prefix=true`, `start-revision=<n>`,
-`prev-kv=true`.
+`prev-kv=true`. A missing `key` or a `start-revision` that is not an integer is
+answered with 400.
 
 Key and prefix watches are one gRPC method distinguished by `range_end`, and
 one MCP tool distinguished by the `prefix` argument; QUIC exposes them as two
-methods. Every transport checks `watch:watch` for both.
+methods. Every transport in the table checks `watch:watch` for both. gRPC, Unix
+and QUIC do not read the value of `range_end`: any non-empty value makes `key` a
+prefix.
+
+`qrdb_watch` arguments:
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `key` | required | the key, or the prefix |
+| `prefix` | false | watch every key beginning with `key` |
+| `start_revision` | 0 | replay from this revision |
+| `prev_kv` | false | include the previous value |
+| `timeout_seconds` | 5 | how long the call collects events before it returns |
+
+The tool answers once, with `events`, `revision` and `watch_id`. The SDK's MCP
+client turns repeated calls into a stream, passing each `revision` on as its
+cursor.
 
 ## Request
 
@@ -28,14 +46,17 @@ methods. Every transport checks `watch:watch` for both.
 |---|---|---|---|
 | `start_revision` | int64 | 0 | replay from this revision, then continue live (REST query parameter `start-revision`) |
 | `prev_kv` | bool | false | include the previous value in each event (REST query parameter `prev-kv`) |
-| `progress_notify` | bool | false | emit one progress response after the replay completes, carrying a cursor safe to resume from; not accepted on REST |
+| `progress_notify` | bool | false | emit an eventless response after the replay completes, and then every 10 seconds in which the watch has advanced, whose `revision` is a cursor safe to resume from; not accepted on REST or MCP |
 
 REST selects the key with the `key` query parameter on `GET /watch`; adding
 `prefix=true` makes `key` a prefix. It answers with Server-Sent Events.
 
 ## Response
 
-`WatchResponse`, one per delivery:
+`WatchResponse`, one per delivery. A live response carries one event; a replayed
+one carries every matching event of its revision. A watch with a start revision
+first receives a response with no events. In JSON, `key` and `value` are
+base64:
 
 ```json
 {
@@ -44,16 +65,15 @@ REST selects the key with the `key` query parameter on `GET /watch`; adding
   "events": [
     {
       "type": 0,
-      "kv":      { "key": "app/config/timeout", "value": "MzBz", "mod_revision": 4712, "create_revision": 12, "version": 4 },
-      "prev_kv": { "key": "app/config/timeout", "value": "MTVz", "mod_revision": 4711, "create_revision": 12, "version": 3 }
+      "kv":      { "key": "YXBwL2NvbmZpZy90aW1lb3V0", "value": "MzBz", "create_revision": 12, "mod_revision": 4712, "version": 4, "lease_id": 0 },
+      "prev_kv": { "key": "YXBwL2NvbmZpZy90aW1lb3V0", "value": "MTVz", "create_revision": 12, "mod_revision": 4711, "version": 3, "lease_id": 0 }
     }
   ]
 }
 ```
 
-`type`: `0` put · `1` delete on gRPC, QUIC and MCP; on REST it is the string
-`"PUT"` or `"DELETE"`. A REST response also carries `compact_revision` when the
-watch was canceled by compaction.
+`type`: `0` put · `1` delete on gRPC, QUIC and in the SDK; on REST and in the
+`qrdb_watch` result it is the string `"PUT"` or `"DELETE"`.
 
 A terminal response sets `"canceled": true` and carries `cancel_reason`. SDK
 callers should not parse that string: `WatchResponse.Err()` classifies it into
@@ -83,34 +103,41 @@ only `EntityType` and `CancelReason` are set. **A watch that ended cleanly
 delivers no terminal event at all**, so a consumer tells the two apart by what
 arrived rather than by the channel's closure. As on the key-value stream, the
 reason is carried verbatim so it classifies into the same typed error; a
-consumer should not compare it against a literal.
+consumer should not compare it against a literal. A stream ended because its
+database was sealed or dropped also closes with no terminal event.
 
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix | Stream behavior |
 |---|---|---|---|
 | Stream opened | 200 | `OK` | events follow |
+| No watch service on the node (`watch.enabled: false`) | 501 | `UNIMPLEMENTED` | refused at open; the SDK error classifies to `CapabilityUnsupportedError` |
 | Missing permission | 403 | `PERMISSION_DENIED` | refused at open |
 | Barrier sealed | 503 | `UNAVAILABLE` | refused at open |
 | Every `watch.max_watchers` slot held | 429 | `RESOURCE_EXHAUSTED` | refused at open; the SDK error classifies to `WatcherLimitError` |
 | Start revision above current | 200 | `OK` | accepted at open; a live watch that delivers once a change reaches that revision, matching etcd's semantics for a future start revision |
 | Start revision compacted away | 416 | `OUT_OF_RANGE` | refused at open; the SDK error classifies to `WatchCompactedError` |
 | Store cannot replay (`raft.sm_type` is not `mvcc`) | 501 | `UNIMPLEMENTED` | refused at open; the SDK error classifies to `WatchStartRevisionUnsupportedError` |
-| Compaction outruns an in-progress replay | — | — | in-band: `canceled: true`, reason classifies to `WatchCompactedError` |
-| Server shutting down | — | — | in-band: `canceled: true` with reason |
+| Compaction outruns an in-progress replay | terminal frame | `OUT_OF_RANGE` | the stream ends; reason classifies to `WatchCompactedError` |
+| Consumer falls `watch.buffer_size` responses behind | terminal frame | error status | the stream ends with the overflow reason |
+| Database sealed or dropped, or tenant suspended, while the watch is open | terminal frame | error status | the stream ends with the refusal as its reason |
+| Server closes the stream cleanly as it stops | stream closes | `OK` | no terminal response, except on QUIC, whose reason is `server shutting down` |
+| Connection breaks | — | `UNAVAILABLE` | the SDK delivers a terminal response carrying the read error |
 
 A start revision the store cannot serve is validated **before** the stream
 opens, so it is answered with a status rather than in-band: the compacted-away
 and cannot-replay rows above are refusals, not cancellations. A start revision
 above current is not in this set — it names a revision the store has not
 reached yet, not one it cannot serve, so it is accepted rather than refused.
-QUIC and MCP are the exception by construction — both return their channel
-before the server has answered, so their refusal arrives as the stream's first
-and only terminal response.
 
-Failures **after** the stream opens are reported in-band rather than as a status
-code, because by then the status line is already sent. That is why every
-abnormal termination carries a reason and no stream ever closes silently.
+On REST and embedded the refusal is the error `Watch` returns. On gRPC, Unix,
+QUIC and MCP the SDK returns its channel before the server has answered, so the
+refusal arrives as the stream's first and only response, with `canceled: true`.
+
+A failure **after** the stream opens reaches an SDK caller as a terminal
+response on every transport. On the wire, REST sends a last frame with
+`canceled` set, because its status line is already sent; gRPC, Unix and QUIC end
+the stream with an error status.
 
 Either arrival yields the same typed SDK error, so a caller writes one
 `errors.As` and it holds on every transport: the open error is classified by
