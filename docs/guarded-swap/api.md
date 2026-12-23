@@ -1,6 +1,6 @@
 # Guarded Swap — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Entry point
@@ -47,6 +47,9 @@ granted `mvcc:get_revision` alone is refused with `403` on the read. A token
 meant to work on every transport grants `kv:get`, `mvcc:get_revision` and
 `transaction:execute`.
 
+Over MCP the key must be valid UTF-8: `qrdb_tx_execute` carries no other keys,
+and the client refuses one with `*transport.CapabilityUnsupportedError`.
+
 ## Request
 
 ```go
@@ -84,13 +87,14 @@ type GuardedSwapResult struct {
 
 ## Errors
 
-All are matched with `errors.As`. **None is returned when a write landed.**
+All are matched with `errors.As`. **None of these four is returned when a write
+landed.** `Attempts` in the result is set on an error too.
 
 | type | meaning | is it a fault? |
 |---|---|---|
 | `SwapLostError` | `Decide` conceded the record | no — the ordinary path for a no-retry consumer |
 | `SwapContendedError` | bound reached, record moved every time | no — genuine contention |
-| `SwapStalledError` | guard refused, record did NOT move | **yes** — the store is not honouring the guard, or does not evaluate the compare target |
+| `SwapStalledError` | guard refused, record did NOT move | **yes** — the `SwapPlane` is not honouring the guard |
 | `SwapConfigError` | unusable request: nil client, no key, nil `Decide`, negative `MaxAttempts`, or an unknown `SwapDecision` | yes — a caller programming error |
 
 These four are built in the SDK and never cross a wire. Any other error is one
@@ -102,23 +106,47 @@ read, [../transactions/api.md](../transactions/api.md) "Status and error
 mapping" for the write. A refused guard is not an error on the wire: the
 transaction answers success with `Succeeded: false`, and the loop re-reads.
 
+On the default `raft.sm_type: pebble` the read is refused with
+`*transport.CapabilityUnsupportedError` (REST `501`, gRPC `UNIMPLEMENTED`),
+whose message says to configure `raft.sm_type: mvcc`. `Decide` is not called
+and nothing is written. The read fails on every other type but `mvcc` too.
+
+An error from the transaction call that is not a refusal, such as a timeout or
+a lost connection, leaves the outcome unknown: the write may have landed. Call
+`GuardedSwap` again, and let `Decide` recognise its own write.
+
 ## Raw-byte compare-and-swap
 
-Beside `GuardedSwap`, the storage layer offers a raw-byte compare-and-swap,
-`CompareAndSwap(ctx, key, expected, next) (bool, error)`. It is honoured on every engine (Memory, File, Pebble, ObjStore)
-and by the tenant-routed store, the per-database store and the barrier-wrapped
-(sealed-window) store. A losing swap, whether a mismatch or an absent key,
-reports `false` with a nil error and never creates the key; inside the sealed
-window the call fails closed with the typed sealed error instead of reporting
-`false`. Consumers holding a storage engine directly assert for the optional
-`GuardedStorage` interface ([../storage-engines/api.md](../storage-engines/api.md)).
+Two other surfaces compare the stored bytes and swap in one step, with no
+`Decide` and no retry.
+
+**On the wire**, the `CompareAndSwap` verb works on every `sm_type`:
+
+| REST | gRPC / Unix | QUIC | MCP tool | Embedded | `scp` permission |
+|---|---|---|---|---|---|
+| `POST /kv/compare-and-swap` | `CompareAndSwap` | `kv.CompareAndSwap` | `qrdb_compare_and_swap` | `Client.KV().(GuardedKVClient).CompareAndSwap` | `kv:put` |
+
+Its request, limits and errors are in
+[../key-value/api.md](../key-value/api.md) "The guarded write verbs".
+
+**In process**, the storage layer offers
+`CompareAndSwap(ctx, key, expected, next) (bool, error)`. It is honoured on
+every engine (Memory, File, Pebble, ObjStore) and by the tenant-routed store,
+the per-database store and the barrier-wrapped store. A losing swap, whether a
+mismatch or an absent key, reports `false` with a nil error and never creates
+the key; an error means the outcome is unknown. While the barrier is sealed the
+call fails closed with the typed sealed error instead of reporting `false`. The
+File engine holds the guarantee across processes sharing the directory; Memory,
+Pebble and ObjStore hold it within one process. Consumers holding a storage
+engine directly assert for the optional `GuardedStorage` interface
+([../storage-engines/api.md](../storage-engines/api.md)).
 
 ## Transport requirements
 
 The client must implement `SwapPlane` — both the transaction execution and the
-revision-carrying read — and the store's transaction plane must evaluate
-`CompareModRevision`, or the caller must set `GuardOnValue` and accept the ABA
-caveat in `architecture.md`.
+revision-carrying read. Its transactions must evaluate `CompareCreateRevision`,
+and `CompareModRevision` unless the caller sets `GuardOnValue` and accepts the
+ABA caveat in [architecture.md](architecture.md).
 
 The shard must run the MVCC state machine (`raft.sm_type: mvcc`): `GetRevision`
 is an MVCC read, and any other state machine refuses it with
