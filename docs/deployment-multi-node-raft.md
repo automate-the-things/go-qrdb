@@ -1,6 +1,6 @@
 # Deploying Multi-Node IsolationRaft Clusters
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -12,6 +12,29 @@ This guide covers the operational considerations and deployment patterns for
 running tenant databases with `IsolationRaft` isolation across multiple cluster
 nodes. For the design rationale and implementation details, see
 [multi-tenancy/](multi-tenancy/).
+
+---
+
+## Start the cluster
+
+Start a three-node Raft cluster and run `qrdb init` first. The commands for
+node certificates (with the SPIFFE URI SAN), `qrdbd node-identity`, the three
+`qrdbd start` invocations and `qrdb init` are in
+[bootstrap.md](bootstrap.md#first-run-three-node-cluster). The rest of this
+guide assumes that cluster is running.
+
+The flags that make a node part of the cluster:
+
+| Flag | Default | Purpose |
+|------|---------|---------|
+| `--replica-id` | `1` | This node's replica ID; unique in the cluster |
+| `--listen` | `0.0.0.0:63001` | Raft bind address |
+| `--raft-address` | `127.0.0.1:63001` | Address the other nodes dial; must match the SAN in the node certificate |
+| `--discovery` | `static` | `static`, `multicast`, `dns` or `token` |
+| `--peers` | none | Every member as `id=address` |
+| `--member-identities` | none | The other members as `id=spki:<hex>` |
+| `--cluster-trust-domain` | `qrdb.cluster` | SPIFFE trust domain of the node certificates |
+| `--tls-ca-file`, `--tls-cert-file`, `--tls-key-file` | none | Certificates you supply |
 
 ---
 
@@ -28,8 +51,8 @@ nodes. For the design rationale and implementation details, see
   (`qrdb volume-pool create <pool>`) and every node maps that pool name to a
   local path under `storage.volume_pools`. The paths need not be identical:
   each node resolves the pool to its own local mount.
-- The cluster uses **mTLS authentication** (production default). Plaintext mode
-  (no client cert) is supported for development/testing but is not recommended.
+- The cluster uses **mTLS authentication** (production default, `--tls-client-auth
+  require_and_verify`).
 - Node certificates carry a **SPIFFE URI SAN** in the form
   `spiffe://{trustDomain}/node/{raftAddr}`. This is mandatory for the secure
   per-node key delivery.
@@ -49,7 +72,8 @@ nodes. For the design rationale and implementation details, see
 
 ### Cluster trust domain
 
-Set in the daemon YAML config (default: `qrdb.cluster`):
+Set with `--cluster-trust-domain` or in the daemon YAML config (default:
+`qrdb.cluster`):
 
 ```yaml
 auth:
@@ -145,30 +169,6 @@ encrypted under the tenant's own barrier instead of the shared system barrier).
 It is gated by the `allow_dedicated_wal` entitlement and the
 `max_dedicated_wal_groups` quota; when not opted-in or quota-exhausted the group
 uses the shared, system-key-encrypted WAL. Omit the field for the default.
-
-### Web UI
-
-The admin web UI exposes these operations directly:
-
-- **Create database wizard** (raft mode): a **Replication Factor (Replicas)**
-  input and a **Dedicated WAL** toggle (raft-only) — the toggle sends
-  `dedicatedWal` on create.
-- **Tenant detail → Quotas**: `Max Replicas / Group`, `Max Total Replicas`, and
-  `Max Dedicated WAL Groups` fields.
-- **Tenant detail → Entitlements**: `Allow dedicated Raft`, `Allow volume
-  storage`, `Allow system-managed barrier`, and `Allow dedicated WAL` toggles,
-  plus the allowed isolation modes.
-- **Admin → Topology** (raft clusters): the placement/replica-distribution view
-  — per node, its raft address, shard count, and the per-shard replica/leader
-  layout (backed by `GET /admin/topology`).
-
-The cluster surfaces above (the **Cluster** and **Topology** nav entries, and
-the wizard's Replication Factor / Dedicated WAL controls) appear automatically
-when the UI is connected to a multi-node cluster. In browser/web mode the UI has
-no pre-recorded topology, so it probes `GET /admin/topology` on connect and
-treats the server as a Raft cluster when more than one distinct node is reported;
-a single-node server presents the standalone UI. (Desktop profiles record the
-standalone/clustered choice at setup time.)
 
 ### What happens
 
@@ -294,7 +294,8 @@ the node's Raft address. This is mandatory. The key-delivery sender verifies
 that the recipient certificate has this SAN and that it matches the target node
 before sending the key.
 
-See [bootstrap.md](bootstrap.md) for how to generate SPIFFE-SAN node certificates.
+See [bootstrap.md](bootstrap.md#first-run-three-node-cluster) for the
+`openssl` commands that issue SPIFFE-SAN node certificates.
 
 ### At the receiving node
 
@@ -459,10 +460,10 @@ each node (more operational burden, higher security).
 
 ## See Also
 
+- [bootstrap.md](bootstrap.md) — First run: node certificates, SPIFFE URIs,
+  starting a node and a three-node cluster, `qrdb init`
 - [multi-tenancy/architecture.md](multi-tenancy/architecture.md) — Isolation
   modes, quotas, entitlements
-- [bootstrap.md](bootstrap.md) — TLS setup, SPIFFE URIs, initial cluster
-  formation
 - [seal/multi-tenant.md](seal/multi-tenant.md) — Barrier lifecycle, key
   management
 - [clustering/user.md](clustering/user.md) — Membership, drain, rebalancing

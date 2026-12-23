@@ -1,6 +1,6 @@
 # Run Modes & Feature Model (Requirements)
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -10,6 +10,28 @@ Licensed under the Apache License, Version 2.0
 
 This document is the requirements statement for qrdb's run modes and feature
 composition. Terminology: [GLOSSARY.md](GLOSSARY.md).
+
+## Starting a node in each mode
+
+`qrdbd start --mode` takes `raft` (the default) or `standalone`. Other flags
+keep their defaults unless set: Raft binds `0.0.0.0:63001` (`--listen`), peers
+dial `127.0.0.1:63001` (`--raft-address`), REST and admin HTTP is on `63002`
+(`--admin-port`) and gRPC on `63003` (`--grpc-port`).
+
+```bash
+# Raft mode, one replica (quorum of one).
+qrdbd start --data-dir ./data/node1 \
+  --tls-ca-file ca.pem --tls-cert-file node1.pem --tls-key-file node1-key.pem
+
+# Standalone mode, no consensus layer.
+qrdbd start --mode standalone --data-dir ./data/solo \
+  --tls-ca-file ca.pem --tls-cert-file solo.pem --tls-key-file solo-key.pem
+```
+
+Certificate generation, `qrdb init` and the three-node cluster commands are in
+[bootstrap.md](bootstrap.md). A data directory keeps the mode of its first
+start (see [Changing the mode of an existing data
+directory](#changing-the-mode-of-an-existing-data-directory)).
 
 ## The two run modes
 
@@ -40,10 +62,11 @@ refused with a typed error whose text names the remedy: `requires mode: raft`.
 a one-replica raft group on the same binary, flags and disk.
 
 Standalone is served by the SDK (`node://` /
-`sdk/go/node.NewStandaloneNode`, the flat `embedded://` driver) and the
-daemon (`mode: standalone` in YAML or `--mode standalone`). All three
-roots share one canonical composition
-(`lifecycle.NewLocalStorage`/`NewLocalEngine` → `backend.LocalBackend`).
+`sdk/go/node.NewStandaloneNode`; the flat `embedded://` driver is the
+key-value-only form) and the daemon (`mode: standalone` in YAML or
+`--mode standalone`). The node and daemon roots share one canonical
+composition (`lifecycle.NewLocalStorage`/`NewLocalEngine` →
+`backend.LocalBackend`).
 
 ### Raft — single- or multi-node
 
@@ -82,7 +105,7 @@ release matrix for no gain.
 `pkg/capabilities` is the single runtime truth: at boot the composition root
 seals the effective profile (build tags ∩ mode ∩ config) via
 `capabilities.Seal(cfg.EffectiveCapabilities())`, and
-`admin capabilities` reports it faithfully, including a `mode` field. A
+`qrdb admin capabilities` reports it faithfully, including a `mode` field. A
 `false` can therefore mean not-compiled, mode-gated, or config-disabled.
 Before sealing, `Get` returns the compile-time profile (raft mode, every core
 feature, tag-gated features as registered) for library embeddings.
@@ -138,11 +161,12 @@ mode: raft   # "standalone" | "raft"; absent = raft
 The transaction / compare-and-swap family is served in **every** run mode.
 Consensus is what makes a compare-and-swap linearizable across *replicas*; a
 standalone node is engine-direct and single-process and has none, so it
-offers the guarantee outright. `sdk/go/node.buildEmbeddedOpts` wires
-`embedded.WithTransactionService` unconditionally.
+offers the guarantee outright. The SDK node's `buildEmbeddedOpts`
+(`sdk/go/node/node.go`) wires `embedded.WithTransactionService`
+unconditionally.
 
-**One engine on every backend.** `NewLocalEngine`
-(`pkg/server/lifecycle/local.go:177`) composes the MVCC engine
+**One engine on every backend.** `lifecycle.NewLocalEngine`
+(`pkg/server/lifecycle/local.go`) composes the MVCC engine
 (`engine.NewMVCCEngine`) over every local backend: memory, file, pebble and
 objstore. Transactions are served on all four.
 
@@ -166,17 +190,17 @@ backend serves these families. The normative contract is
 The mode is read at start; changing it is a restart. The two modes keep their
 data in different subdirectories of the data directory:
 
-- Standalone (`lifecycle.NewLocalStorage`, `pkg/server/lifecycle/local.go:59`)
+- Standalone (`lifecycle.NewLocalStorage`, `pkg/server/lifecycle/local.go`)
   opens `pebble/` (pebble backend), `file/` (file backend) or `objstore/`
   (objstore backend with the `local` provider and no `path` setting); the
   memory backend opens nothing.
-- Raft (`buildHostConfig`, `cmd/qrdbd/start.go:4012`) opens `wal/` and
+- Raft (`buildHostConfig`, `cmd/qrdbd/start.go`) opens `wal/` and
   `nodehost/`.
 
 No migration exists between the two layouts, so a data directory keeps the
 mode of its first start. The run-mode guard (`lifecycle.ClaimRunMode`,
-`pkg/server/lifecycle/run_mode.go:46`) runs before anything is opened in the
-data directory (`cmd/qrdbd/start.go:1404`; the SDK node constructors and the
+`pkg/server/lifecycle/run_mode.go`) runs before anything is opened in the
+data directory (`cmd/qrdbd/start.go`; the SDK node constructors and the
 qrdb embedded binding call it the same way in both modes):
 
 - A start in the other mode is refused. The daemon prints a
