@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,8 +37,10 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -127,7 +130,8 @@ type fwdEmbedded func(ca *testCA) []qrdbnode.NodeOption
 
 // startFwdClusterWith is startFwdCluster with the nodes embedded names built
 // in this process: the same configuration a qrdbd node runs with, its seal of
-// strategy none.
+// strategy none. It creates the tenant only once every node, embedded ones
+// included, reports guarded-writes and per-node-barrier-keys active.
 func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwdCluster {
 	t.Helper()
 	bin := buildBinary(t)
@@ -279,15 +283,17 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 	if err != nil {
 		t.Fatalf("certtest.NewCSR: %v", err)
 	}
-	// A raft tenant has a barrier key of its own, which every node holds only
-	// once the cluster has activated per-node-barrier-keys: until then the
-	// create is refused, before any side effect, as not active yet (503).
-	// The activation commits once every node's advertisement announces it,
-	// which on a loaded host can trail the warmup write. guarded-writes
-	// activates the same way, and until a node has observed it that node
-	// refuses the tenant's barrier init claim (503, "guarded writes are not
-	// active", go-qrdb#2524) before writing it. Only those two refusals are
-	// retried; any other answer is the test's verdict.
+	// The create needs two cluster features, which each node observes on its
+	// own schedule and, on a loaded host, after the warmup write. A raft
+	// tenant has a barrier key of its own, which every node holds only once
+	// per-node-barrier-keys is active: until then the create is refused before
+	// any side effect. The tenant's barrier init claim needs guarded-writes,
+	// and that refusal comes after the tenant record is written, so the create
+	// is undone and the ID stays refused until every node has cleaned up
+	// (go-qrdb#2949). So the create waits until every node has both active.
+	c.waitForFeatures(t, 90*time.Second, featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys)
+	// Only the refusals fwdActivationPending names are retried; any other
+	// answer is the test's verdict.
 	var (
 		tenantBody []byte
 		st         int
@@ -359,17 +365,54 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 	return c
 }
 
+// waitForFeatures waits until every node reports each of features active. It
+// asks each node's own capability report, which answers from the feature gate
+// that refuses the create; waitForFeatureActive cannot serve here, because an
+// embedded node's gate logs to this process's default logger, not to a log of
+// its own.
+func (c *fwdCluster) waitForFeatures(t *testing.T, timeout time.Duration, features ...feature.Feature) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for i, n := range c.nodes {
+		var body []byte
+		var st int
+		if !pollUntil(time.Until(deadline), 200*time.Millisecond, func() bool {
+			body, st = iraftAPIGetTolerant(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/capabilities", n.admin))
+			if st != http.StatusOK {
+				return false
+			}
+			var caps struct {
+				ActiveFeatures []string `json:"activeFeatures"`
+			}
+			if err := json.Unmarshal(body, &caps); err != nil {
+				t.Fatalf("decode capabilities of node %d: %v, body %s", i+1, err, body)
+			}
+			return !slices.ContainsFunc(features, func(f feature.Feature) bool {
+				return !slices.Contains(caps.ActiveFeatures, string(f))
+			})
+		}) {
+			t.Fatalf("node %d did not report %v active within %v: status %d, body %s", i+1, features, timeout, st, body)
+		}
+	}
+}
+
 // fwdActivationPending reports whether a tenant create was refused only
-// because a cluster feature the create needs has not activated on the node
-// yet: per-node-barrier-keys ("is not active yet") or guarded-writes
-// ("guarded writes are not active"). Both are 503 refusals made before any
-// side effect, so the create may be sent again.
+// because a cluster feature the create needs had not activated on the node
+// yet, so that it may be sent again. Three 503 answers say so:
+//   - "is not active yet": per-node-barrier-keys, refused before any side
+//     effect;
+//   - "guarded writes are not active": guarded-writes, refused at the barrier
+//     init claim, after the tenant record was written; the create is undone;
+//   - "was undone and awaits cleanup by": the create after such an undo, while
+//     the nodes it names have not yet cleaned up the undone record.
 func fwdActivationPending(status int, body []byte) bool {
 	if status != http.StatusServiceUnavailable {
 		return false
 	}
 	b := string(body)
-	return strings.Contains(b, "is not active yet") || strings.Contains(b, "guarded writes are not active")
+	return strings.Contains(b, "is not active yet") ||
+		strings.Contains(b, "guarded writes are not active") ||
+		strings.Contains(b, "was undone and awaits cleanup by")
 }
 
 // createRole creates a tenant role with perms and returns its ID.

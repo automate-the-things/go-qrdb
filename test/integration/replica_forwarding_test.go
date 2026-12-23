@@ -254,9 +254,9 @@ func TestReplicaForwarding_KillTheLeader(t *testing.T) {
 }
 
 // TestFwdActivationPending: the tenant create in startFwdClusterWith retries
-// the two feature-activation refusals and nothing else -- go-qrdb#2524's 503
-// from a node that had not yet observed guarded-writes was the test's verdict
-// before.
+// the two feature-activation refusals and the wait for an undone create's
+// cleanup that the guarded-writes one can leave behind (go-qrdb#2524, #2949),
+// and nothing else.
 func TestFwdActivationPending(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -268,6 +268,10 @@ func TestFwdActivationPending(t *testing.T) {
 			`{"error":"bootstrap: tenant record creation failed: barrierinit: claim init record: barrierinit: guarded writes are not active on this cluster"}`, true},
 		{"per-node-barrier-keys not active", http.StatusServiceUnavailable,
 			`{"error":"featuregate: cluster feature \"per-node-barrier-keys\" is not active yet: every node must run a release that supports it"}`, true},
+		{"undone create awaiting cleanup (#2949)", http.StatusServiceUnavailable,
+			`{"error":"bootstrap: tenant record creation failed: tenant: id fwd-t1 was undone and awaits cleanup by 127.0.0.1:7001, 127.0.0.1:7003; retry"}`, true},
+		{"undone create text on a 409", http.StatusConflict,
+			`{"error":"tenant: id fwd-t1 was undone and awaits cleanup by 127.0.0.1:7001; retry"}`, false},
 		{"other 503", http.StatusServiceUnavailable, `{"error":"barrier is sealed"}`, false},
 		{"guarded writes text on a 500", http.StatusInternalServerError,
 			`{"error":"barrierinit: guarded writes are not active on this cluster"}`, false},
