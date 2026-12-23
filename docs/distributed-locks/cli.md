@@ -1,6 +1,6 @@
 # Distributed Locks — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb lock` — acquire, release, extend, inspect and list
@@ -38,12 +38,17 @@ Acquire a lock, **blocking** until it is available or the wait timeout expires.
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--ttl` | int | required | lock TTL in seconds |
-| `--holder` | string | auto-generated UUID | holder identifier |
-| `--reentrant` | bool | false | allow re-acquisition by the same holder |
+| `--holder` | string | auto-generated UUID | holder identifier; required with `--transport mcp`, which refuses an empty one |
+| `--reentrant` | bool | false | allow re-acquisition by the same holder; needed on the first acquisition and on every re-entry |
 | `--wait` | int | 0 | acquisition wait timeout in seconds; `0` uses the request timeout |
 
+The root `--timeout` (default `10s`) also bounds the wait on REST, gRPC, QUIC
+and MCP: the shorter of the two wins, so raise both. A REST
+`acquire` cannot wait longer than 30 seconds. The Unix transport does not apply `--timeout`, so
+there `--wait 0` waits until the lock is free.
+
 ```bash
-qrdb lock acquire jobs/nightly-report --ttl 300 --wait 30
+qrdb lock acquire jobs/nightly-report --ttl 300 --wait 30 --timeout 30s
 qrdb lock acquire jobs/nightly-report --ttl 300 --holder worker-7 --output json
 ```
 
@@ -60,7 +65,7 @@ qrdb lock trylock jobs/nightly-report --ttl 300 || echo "someone else has it"
 
 ## `qrdb lock extend <key>`
 
-Refresh the TTL on a lock you hold.
+Refresh a lock you hold to its full TTL. The TTL itself cannot be changed.
 
 | Flag | Type | Required |
 |---|---|---|

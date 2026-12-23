@@ -1,6 +1,6 @@
 # Identity and RBAC — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Users, roles, the permission vocabulary, and the single policy decision point
@@ -391,7 +391,8 @@ renaming it, moving it to a lifecycle state that cannot authenticate, dropping
 `mtls` from its permitted methods, or leaving it with no live binding —
 whichever verb makes the change. The refusal is
 `user.BootstrapAdminLockoutError`, on every transport, so a running node
-cannot be talked into the state its next boot would refuse.
+cannot be talked into a state from which its next boot comes up awaiting an
+admin credential.
 
 The guard is judged on the whole resulting record inside the store's
 conditional write (`updateUserAt` for every update, the binding verbs among
@@ -421,7 +422,7 @@ Every successful check also records the admin's deadline:
 `qrdb_auth_admin_cert_binding_not_after_timestamp_seconds` — the Unix time at
 which the admin's last live binding expires, `+Inf` when one never expires —
 and a `WARN` naming the remedy once it is under 30 days away. Under `required`,
-that moment is when the node stops being able to boot. It is refreshed by every
+a node that starts after that moment comes up awaiting an admin credential. It is refreshed by every
 boot check and by every committed change to the admin (it drops to `0` when the
 admin is deleted, which only `enrolled` allows), and it is a timestamp rather
 than a countdown so it stays true in between. The warning is the `required`
@@ -503,17 +504,25 @@ module, not to the subject.
 
 | Field | Model | Meaning |
 |---|---|---|
-| `RoleIDs` | RBAC, system-scoped | roles held globally |
+| `RoleIDs` | RBAC, own tenant | roles held in the user's own tenant |
 | `RoleBindings` | RBAC, own tenant only | `{RoleID, TenantID}` — additive to `RoleIDs`; `TenantID` must be the user's own tenant |
 | `Attributes` | ABAC | key/value pairs evaluated by policy |
 
 **A binding names only its holder's own tenant.** A binding naming any other
 tenant is refused on write on every transport and by the store, for a
 system-tenant user as for any other, so no binding grants anything outside
-its holder's tenant. A tenant's own administrators act only in their tenant.
-**Known gap:** a system-tenant `admin` can administer a tenant's users
-and roles — the routed services resolve a system-tenant caller into the
-tenant it names, and the system-tenant scope rule admits it there.
+its holder's tenant.
+
+**Every administrator, the system tenant's included, acts only in its own
+tenant.** The one exception is reading: `users:read:cross`,
+`users:list:cross`, `roles:read:cross` and `roles:list:cross` (`ScopeCross`,
+held by the built-in Admin and effective only in the system tenant) let a
+system-tenant caller read and list another tenant's users and roles.
+`AuthMiddleware.AuthorizeCrossTenantRead` admits it only where that tenant's
+effective isolation policy is `operator-access`; any other policy, or one that
+cannot be resolved, is refused with `*middleware.CrossTenantIsolationError`.
+Every such read is audited, and one whose audit write fails is refused. No
+grant creates, updates or deletes another tenant's users or roles.
 
 All three fields influence an authorization decision. `finalizeIdentity`
 carries `RoleIDs` (as the identity's `Roles`), `RoleBindings` and
@@ -540,12 +549,12 @@ name. See [../auth/abac.md](../auth/abac.md#tenant-scoping).
 **Which tenant a request is authorized in.** Every transport, the embedded
 one included, makes its entry permission check in the caller's own tenant —
 the tenant the authenticated context is bound to. There is no route-level
-re-targeting to a tenant the request names. For a caller outside the system
-tenant, a request naming another tenant's user or role finds nothing (the
-routed services hide it), and one naming another tenant outright (`tenantID`
-on a create or a list) is refused with `tenant.CrossTenantDeniedError`. A
-system-tenant caller is routed into the tenant it names; that is the known
-gap above. An operation whose handler acts on a tenant
+re-targeting to a tenant the request names. For every caller, the system
+tenant's included, a request naming another tenant's user or role finds
+nothing (the routed services hide it), and one naming another tenant outright
+(`tenantID` on a create or a list) is refused with
+`tenant.CrossTenantDeniedError`; the cross-tenant read above is the only way
+past either. An operation whose handler acts on a tenant
 the request names — a per-tenant barrier operation, a tenant's own record,
 certificate issuance and revocation, an audit query, enabling encryption —
 re-checks its permission in that tenant at the handler.
@@ -640,15 +649,15 @@ the permission matrix. The load-bearing one is the **Security Officer's explicit
 denial of crypto operations**: governance and key use are different people, and
 that is the FIPS 140-3 AS10.03 separation-of-duties control.
 
-Every tenant other than `system` also carries a sixth built-in, `tenant-agent`
-(row #1877), which is not a FIPS role: `BuiltInRoles(tenantID)` appends it
+Every tenant other than `system` also carries a sixth built-in, `tenant-agent`,
+which is not a FIPS role: `BuiltInRoles(tenantID)` appends it
 when `!tenantid.IsSystem(tenantID)`, so it is seeded at tenant create and
 reconciled like the five. Its grant set (`registerTenantAgentGrants`) reads
 the tenant's users, roles, permissions, groups and audit, reads and writes
-its KV, watch, lease, index, time series and vector data, and assigns and unassigns roles (`roles:assign`, `roles:unassign`, row
-#1877 slice 3); every grant is one the tenant's Admin, Operator or Auditor holds, and
+its KV, watch, lease, index, time series and vector data, and assigns and
+unassigns roles (`roles:assign`, `roles:unassign`); every grant is one the tenant's Admin, Operator or Auditor holds, and
 it holds no `roles:create`, `roles:update` or `roles:delete`. The agent
-assigns and unassigns custom roles only (ruling 1876, item 436 (c)): a custom
+assigns and unassigns custom roles only: a custom
 role passes [the grant rule](#the-grant-rule) like any other, so it may carry
 only permissions the agent holds, and every built-in role is refused, to and
 from any account, the agent's own included, with
@@ -657,17 +666,18 @@ holds `tenant-agent` and not `admin` in the tenant
 (`role.HoldsTenantAgentWithoutAdmin`). `validateAssignable` refuses the
 assignment, and `AuthMiddleware.AuthorizeRoleUnassignment` the removal, which
 recognises a built-in role by its canonical id (`role.SystemRoleIDs`). A
-caller that also holds `admin` is unaffected. Slice 4 (ruling 1873, item
-464) adds the further data families and group reads: watch, leases (with
+caller that also holds `admin` is unaffected. Its data
+and group grants are: KV and the MVCC reads, `transaction:execute`,
+`batch:execute`, `databases:read` and `databases:list`, watch, leases (with
 `mvcc:put_with_lease`), `index:query` and `index:scan`, time series write,
 batch write, query and aggregate, vector data (upsert, get, delete, batch,
 list, metadata update and the four searches), the vector namespace list
 and info, index stats and rebuild and compaction progress reads, and
-`groups:read` and `groups:list`. Owner ruling 1888 (QR-10b) adds
-`audit:stream` and `timeseries:write_point`, `rich_query`, `get_retention`
-and `list_metrics`; the built-in Operator gains the four time series calls
-in every tenant on reconcile (`registerOperatorGrants`), and the Auditor
-holds `audit:stream`. `TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor`
+`groups:read` and `groups:list`. It also holds
+`audit:read`, `audit:query`, `audit:stream`, `timeseries:write_point`,
+`rich_query`, `get_retention` and `list_metrics`; the built-in Operator holds
+the same four time series calls in every tenant (`registerOperatorGrants`),
+and the Auditor holds `audit:stream`. `TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor`
 keeps every grant one the tenant's Admin, Operator or Auditor holds, so
 `permissions:resolve`, which none of the three holds, stays out (the agent
 holds `permissions:list`). SQL data statements need none of their own: the ad-hoc SQL
@@ -789,13 +799,13 @@ registered permission, and no other built-in role.
 
 All of them are `ScopeSelf`: each tenant onboards and updates its own devices,
 and a grant held in one tenant reaches no other — the system tenant's included,
-since `ScopeSelf` carries no system-tenant lift. The confinement is checked
+since `ScopeSelf` reaches only the caller's own tenant. The confinement is checked
 against the target tenant the handler names (`AuthorizeTenant`), never against
 the caller's own.
 
-Of the built-in roles, the tenant **`admin`** carries all three: it does
-everything in its tenant except key custody, and onboarding a device or rolling
-out an update is neither. **`user`** (a crypto consumer) and **`auditor`**
+Of the built-in roles, the tenant **`admin`** carries all of them: it
+does everything in its tenant except key custody, and neither onboarding a
+device nor rolling out an update is key custody. **`user`** (a crypto consumer) and **`auditor`**
 (read-only) carry none. A tenant whose stored built-ins lack them gains them
 through `ReconcileBuiltInRoles`; a custom role may grant any of them.
 
@@ -986,8 +996,8 @@ store kept these records carries generation 0, so that first invitation
 supersedes any such earlier token as a re-invite would: an upgraded database
 never holds two redeemable tokens for one account.
 
-**Redemption is the one verb a caller may invoke with no credential at
-all.** `InvitationService.RedeemInvitation` takes the tenant, the token, and
+**A caller redeems with no credential at all.** Health and `Register`
+([registration.md](registration.md#register)) are the only other such verbs. `InvitationService.RedeemInvitation` takes the tenant, the token, and
 either a CSR for the redeemer's own key (the CSR's self-signature is the
 proof of possession) or a bring-your-own certificate over that key verified
 against the tenant's trust anchors. Everything refusable is judged BEFORE
@@ -1035,12 +1045,12 @@ redemption:
 
 Redemption is served without authentication on REST
 (`POST /invitations/redeem`, a declared public route), native QUIC
-(`invitation.Redeem`, the one frame method with no registered permission at
-all — `QUICMethodRegistry.RegisterPublic`), gRPC and the Unix socket
+(`invitation.Redeem`, registered with `QUICMethodRegistry.RegisterPublic`,
+so it has no permission), gRPC and the Unix socket
 (`RedeemInvitation`, registered with
 `AuthMiddleware.RegisterPublicGRPCMethods` — the gRPC twin of
 `RegisterPublic` — so the unary interceptor skips both authentication and
-authorization for it alone), MCP (a SEPARATE public server on
+authorization for it), MCP (a SEPARATE public server on
 `/mcp/enroll` carrying exactly that one tool, since the main `/mcp` endpoint
 answers an unauthenticated caller nothing beyond the tools an embedder
 declares public) and
@@ -1221,7 +1231,7 @@ the policy is that grant written down.
 | Roles | `pkg/role` | go-qrdb |
 | Permission vocabulary and registry | `pkg/permission` | go-qrdb |
 | The RBAC PDP, ABAC, middleware, authenticators | `pkg/auth` | go-qrdb |
-| Stored ABAC policies (tenant records at `__sys:abac_policy/<name>`; not yet read by the evaluator) | `pkg/service` (`PolicyServicer`) | go-qrdb |
+| Stored ABAC policies (tenant records at `__sys:abac_policy/<name>`; not read by the evaluator) | `pkg/service` (`PolicyServicer`) | go-qrdb |
 | Separation-of-duties posture: its resolver, the cluster record `__sys:cluster/separation_of_duties` and the `posture-change` audit event, emitted after the record is written by the node whose write wins | `pkg/auth/wiring` (`ResolveStrictSeparation`, `RecordSeparationPosture`); read by embedders as `node.Node.StrictSeparation()` | go-qrdb |
 | Certificate issuance | `pkg/cert` — see [../certificate-authority/](../certificate-authority/) | go-qrdb |
 | Auth factors framework and the mTLS factor | `pkg/authfactors` — see [../auth-factors/](../auth-factors/) | go-qrdb |
@@ -1246,8 +1256,8 @@ the policy is that grant written down.
 - **No caller mints another tenant's identities or reads another tenant's
   audit trail — the system tenant included.** `certs:issue`, `certs:enroll`,
   `certs:list`, `certs:revoke`, `certs:read` and
-  `trust_anchors:add|list|remove` are `ScopeSelfStrict`, which the
-  system-tenant rule does not lift: a certificate this node's CA signs — or
+  `trust_anchors:add|list|remove` are `ScopeSelfStrict`, which reaches only
+  the caller's own tenant: a certificate this node's CA signs — or
   one chaining to a tenant's trust anchor — authenticates as the user and
   tenant it names, so minting or enrolling one for another tenant's user is
   logging in as that user. Issuance and enrolment take no tenant at all; they
@@ -1312,9 +1322,10 @@ the policy is that grant written down.
   layer that ran the ceremony enforces it, through the same exported
   `CheckAuthMethod` the middleware runs and with the method spelled by a qrdb
   constant (`MethodMTLS`, `MethodPIV`, `MethodWebAuthn`).
-- **Group membership is not a qrdb field.** qrdb authorization resolves
-  user → role bindings → roles → permissions, and nothing in it reads a group.
-  A layer that needs group membership stores it itself.
+- **Group membership is on the user record, and only the group verbs write
+  it.** `User.GroupIDs` names groups of the user's own tenant; their roles are
+  unioned in at authentication
+  ([IAM groups resolve to roles](#iam-groups-resolve-to-roles)).
 - **`System: true` marks exactly one user — the cluster-wide bootstrap admin —
   and it, like the built-in roles, cannot be deleted.** No request on any
   transport can set the flag; it is populated once, in-process, by first-boot.
@@ -1322,9 +1333,10 @@ the policy is that grant written down.
   user.
 - **Factor data is opaque.** qrdb never parses it, so a factor implementation
   cannot smuggle a decision past the PDP through its blob.
-- **Invitation redemption is the one write any caller may make with no
-  credential at all**, and every refusal before the token is spent is the
-  SAME opaque answer regardless of cause. See
+- **Only two writes need no credential: invitation redemption, and
+  `Register` in a tenant whose registration mode is `open`**
+  ([registration.md](registration.md)). For redemption, every refusal
+  before the token is spent is the SAME opaque answer regardless of cause. See
   [Invitation self-enrolment](#invitation-self-enrolment).
 
 ## What this feature deliberately does not do
@@ -1335,11 +1347,6 @@ the policy is that grant written down.
 - **No external identity providers** (LDAP, PAM, TACACS+, RADIUS).
 - **No permission invention at runtime.** The vocabulary is a registry populated
   at `init()`; `Parse` validates against it.
-- **No groups.** qrdb stores no group membership, owns no group catalog, no
-  group CRUD and no group→role resolution. Roles live here because qrdb's own
-  PDP evaluates them; a group is an indirection for assigning roles to many
-  users, and the layer that owns the mapping stores the membership and resolves
-  it.
 
 [Strict tenant isolation](../multi-tenancy/architecture.md#strict-tenant-isolation--design)
 is partly built; where its design and this document differ, this document
@@ -1356,4 +1363,4 @@ describes the code.
 - [auth/layering.md](../auth/layering.md) — how the authorization layers compose.
 - [auth/custom-authorizers.md](../auth/custom-authorizers.md) — replacing or
   extending the authorizer.
-- [registration.md](registration.md) — registration policy design note (proposed, not built): `invite_only` or `open` per tenant and the public `Register` verb.
+- [registration.md](registration.md) — registration policy: `invite_only` or `open` per tenant and the public `Register` verb.
