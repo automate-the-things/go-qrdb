@@ -212,7 +212,76 @@ Delete a credential and its non-current versions. No flags.
 qrdb credential delete smtp-password
 ```
 
+`delete` is final. To keep a way back, use `soft-delete`.
+
+## `qrdb credential soft-delete <name>`
+
+Mark a credential deleted and keep every version. Reads and rotations are
+refused until `undelete`, or until a new value is stored under the name. No
+flags. Needs `credentials:delete`.
+
+```bash
+qrdb credential soft-delete smtp-password
+# credential smtp-password soft-deleted
+```
+
+## `qrdb credential undelete <name>`
+
+Make a soft-deleted credential live again. No flags. Needs
+`credentials:delete`.
+
+```bash
+qrdb credential undelete smtp-password
+# credential smtp-password undeleted
+```
+
+## `qrdb credential destroy <name>`
+
+Wipe the data of named versions and keep their numbers. This cannot be undone.
+Needs `credentials:delete`.
+
+| Flag | Type | Default |
+|---|---|---|
+| `--version` | uint, repeatable | none: **every retained version, the current one included** |
+
+```bash
+qrdb credential destroy smtp-password --version 1 --version 2
+```
+
+A version that is neither current nor retained is not-found; one already
+destroyed is skipped.
+
+## `qrdb credential metadata set <name> [key=value ...]`
+
+Replace the credential's metadata with the given pairs; with no pairs, clear
+it. No flags. Needs `credentials:store`. Metadata is stored in the clear: do
+not put a secret in it.
+
+```bash
+qrdb credential metadata set smtp-password owner=mail env=prod
+```
+
+## `qrdb credential metadata get <name>`
+
+Print the credential's metadata. No flags. Needs `credentials:list_versions`.
+
+## `qrdb credential describe <name>`
+
+Print the current version, the deletion time, the destroyed versions and the
+metadata, never a value. No flags. Needs `credentials:list_versions`.
+
+```bash
+qrdb credential describe smtp-password
+# credential smtp-password: current-version=3 destroyed=[1]
+#   env=prod
+#   owner=mail
+```
+
 ## Notes
+
+- `soft-delete`, `undelete`, `destroy`, `metadata` and `describe` need the
+  `barrier` strategy. On a cluster, all of them but `metadata get` and
+  `describe` are refused until every member supports them.
 
 - Under the `barrier` strategy, every verb here except `strategy` fails while
   the barrier is sealed.
@@ -224,8 +293,10 @@ qrdb credential delete smtp-password
 ## Parity
 
 `TestCredential_CLI_Lifecycle_PerProtocol` in
-`test/integration/credential_cli_test.go` runs every verb here over REST, gRPC,
-QUIC, MCP and Unix. `TestCredential_CLI_RotationPolicy_PerProtocol` runs
+`test/integration/credential_cli_test.go` runs the store, version and rotation
+verbs over REST, gRPC, QUIC, MCP and Unix. The lifecycle verbs (`soft-delete`,
+`undelete`, `destroy`, `metadata`, `describe`) have no test in
+`test/integration`. `TestCredential_CLI_RotationPolicy_PerProtocol` runs
 `rotation-policy set` and `get` over the same five: a policy set is the policy
 read back, an invalid one and any policy on a `manual` store are refused with
 the typed error, and a disabled one reads back with nothing scheduled.

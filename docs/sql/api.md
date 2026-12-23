@@ -1,11 +1,12 @@
 # SQL — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 SQL reaches callers two ways, and they are genuinely different surfaces:
 
-1. **The ad-hoc query capability** — one call, present on all six transports.
+1. **The ad-hoc query capability** — one read-only call, present on all six
+   transports.
 2. **The wire protocol servers** — MySQL and PostgreSQL listeners on their own
    ports, speaking their own protocols. These are not "a transport" in the
    six-transport sense; they are separate servers over the same engine.
@@ -21,6 +22,11 @@ gRPC wire over a UDS.
 
 Both REST paths are registered and behave identically; `/v1/sql/query` is the
 versioned spelling.
+
+The ad-hoc service is **read-only**. A statement that writes (`INSERT`,
+`UPDATE`, `DELETE`, DDL) fails during analysis, whatever the caller's
+permissions. Writes go through the wire protocols, the in-process driver or the
+resource verbs.
 
 **The permission is `kv:range`, not a SQL-specific grant.** There is no
 `sql:query` permission constant. An ad-hoc statement can reach relational
@@ -41,9 +47,11 @@ gRPC).
 | MySQL | 3306 | `server.mysql_port`, `protocols.mysql` | `--enable-mysql`, `--mysql-port` | `qrdb_mysql` |
 | PostgreSQL | 5432 | `server.pgsql_port`, `protocols.postgresql` | `--enable-pgsql`, `--pgsql-port` | `qrdb_pgsql` |
 
-Both are **mTLS-only**. Certificate CN maps to the username; OU maps to the
-tenant ID. There is no password authentication, and TLS plus auth must both be
-enabled or the daemon refuses to start.
+Both authenticate by client certificate. Certificate CN maps to the username;
+OU maps to the tenant ID. There is no password authentication. A listener built
+without an authentication middleware serves every connection as the system
+tenant, so a node that accepts SQL connections from other hosts needs TLS and
+authentication configured.
 
 ## Request and response — ad-hoc query
 
@@ -112,7 +120,8 @@ check that does not.
   `pkg/sql/infoschema`. Reports PRIMARY KEY and UNIQUE constraints only; a
   FOREIGN KEY's referenced columns cannot be named from an
   `sql.ForeignKeyConstraint` alone, and a plausible wrong answer would be worse
-  than a true partial one.
+  than a true partial one. PostgreSQL clients are served the same view by
+  `pkg/sql/pgcatalog`; the two implementations must change together.
 - **`mysql`** — served as an empty stand-in, purely because go-mysql-server's
   plan builder resolves it while building `GRANT`/`REVOKE`. QRDB does not
   implement MySQL's grant tables.

@@ -1,6 +1,6 @@
 # Watch — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 One verb: `qrdb watch`. It accepts the root persistent flags documented in
@@ -38,15 +38,24 @@ qrdb --output json watch service/registry/ --prefix
 
 **Exit codes.** Interrupting the command (Ctrl-C) or reaching `--timeout` exits
 zero. A watch the server refuses at open — a compacted start revision, a store
-that cannot replay, a permission failure — exits non-zero with the error on
-stderr. A cancellation that arrives in-band, after the stream opened (on QUIC
-and MCP a refusal arrives this way too), prints `watch canceled: <reason>` on
-stdout and exits zero.
+that cannot replay, a permission failure — depends on the transport:
+
+| Transport | A refused watch |
+|---|---|
+| REST, embedded | prints the error on stderr and exits non-zero |
+| Unix (the default), gRPC, QUIC, MCP | prints `watch canceled: <reason>` on stdout and exits zero |
+
+A watch the server ends after it opened prints `watch canceled: <reason>` on
+stdout and exits zero on every transport. A script must read the output, not the
+exit code, to notice either.
 
 **Output.** With the default `--output`, one line per event:
 `<PUT|DELETE> <key> <value>`, followed by the previous key and value when
-`--prev-kv` is set. `--output json` prints each `WatchResponse` as one JSON
-object, revision included.
+`--prev-kv` is set and there was one. `--output json` prints each `WatchResponse`
+as one indented JSON object, revision included; keys and values are base64 and
+`type` is `0` (put) or `1` (delete). With `--start-revision` the first object has
+no events, and a replayed object holds every matching event of its revision. The
+`watch canceled:` line is plain text in either mode.
 
 ## Transport notes
 
