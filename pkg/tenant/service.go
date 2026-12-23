@@ -144,11 +144,6 @@ type TenantInfo struct {
 	// existed decodes with it empty and inherits.
 	RegistrationMode RegistrationMode `json:"registration_mode,omitempty"`
 
-	// CreateOwner is the token of the internal caller that created the
-	// tenant (WithCreateOwner), empty for every other create. It is written
-	// with the record and never changed, and no transport sets or returns it.
-	CreateOwner string `json:"create_owner,omitempty"`
-
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
 	// node (e.g. the pool failed to open, or the Assignment is missing or
@@ -185,7 +180,7 @@ type createTenantConfig struct {
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
 
-	// owner is stamped on the record as CreateOwner (WithCreateOwner).
+	// owner is stamped on the record as its create owner (WithCreateOwner).
 	owner string
 }
 
@@ -1165,7 +1160,6 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		IsolationPolicy:   cfg.isolationPolicy,
 		CreatedAt:         now,
 		Status:            initialStatus(cfg.firstAdmin),
-		CreateOwner:       cfg.owner,
 		UpdatedAt:         now,
 	}
 	// A volume tenant runs exactly one local Raft group (its per-tenant Host),
@@ -1176,7 +1170,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		info.Quotas = &quota.Quotas{CurrentRaftGroups: 1}
 	}
 
-	data, err := json.Marshal(info)
+	data, err := encodeRecord(info, cfg.owner)
 	if err != nil {
 		// Roll back barrier registration on marshal failure.
 		_ = s.registry.UnregisterTenant(id)

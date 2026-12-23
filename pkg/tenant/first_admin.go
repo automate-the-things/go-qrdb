@@ -114,7 +114,7 @@ func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminB
 }
 
 // WithCreateOwner stamps the new tenant's record with owner, a token only the
-// calling subsystem uses (TenantInfo.CreateOwner), so that the subsystem can
+// calling subsystem uses (read back by CreateOwnerReader), so that it can
 // later tell a tenant it created from one another caller did. It also lets
 // that subsystem finish its own interrupted create: a CreateTenant that meets
 // a prefix tenant's record still StatusProvisioning under the same owner runs
@@ -124,6 +124,75 @@ func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminB
 // serialises creates under one owner. An empty owner stamps nothing.
 func WithCreateOwner(owner string) CreateTenantOption {
 	return func(c *createTenantConfig) { c.owner = owner }
+}
+
+// CreateOwnerReader reads back what WithCreateOwner stamped. This package's
+// tenant services implement it; TenantServicer does not carry it.
+type CreateOwnerReader interface {
+	// GetTenantWithOwner is GetTenant that also returns the tenant's create
+	// owner, empty when its create named none. Both come from one read.
+	GetTenantWithOwner(ctx context.Context, tenantID string) (info *TenantInfo, owner string, err error)
+}
+
+var (
+	_ CreateOwnerReader = (*TenantService)(nil)
+	_ CreateOwnerReader = (*kvTenantService)(nil)
+)
+
+// GetTenantWithOwner implements CreateOwnerReader.
+func (s *TenantService) GetTenantWithOwner(ctx context.Context, tenantID string) (*TenantInfo, string, error) {
+	data, info, err := s.GetTenantRecord(ctx, tenantID)
+	if err != nil {
+		return nil, "", err
+	}
+	return withRecordOwner(data, info)
+}
+
+// GetTenantWithOwner implements CreateOwnerReader.
+func (s *kvTenantService) GetTenantWithOwner(ctx context.Context, tenantID string) (*TenantInfo, string, error) {
+	if tenantID == "" {
+		return nil, "", ErrEmptyTenantID
+	}
+	data, info, err := s.readTenantRecord(ctx, tenantID)
+	if err != nil {
+		return nil, "", err
+	}
+	return withRecordOwner(data, info)
+}
+
+func withRecordOwner(data []byte, info *TenantInfo) (*TenantInfo, string, error) {
+	owner, err := recordOwner(data)
+	if err != nil {
+		return nil, "", err
+	}
+	return info, owner, nil
+}
+
+// ownedRecord is a tenant record as stored: the info and, in the same value,
+// the create owner. One value is written and removed as one, so a record
+// never lacks its owner and an owner never outlives its record. The owner is
+// kept out of TenantInfo because that is what callers are shown.
+type ownedRecord struct {
+	*TenantInfo
+	CreateOwner string `json:"create_owner,omitempty"`
+}
+
+// encodeRecord returns the bytes stored for info. Every write of a tenant
+// record goes through it, so none drops the owner.
+func encodeRecord(info *TenantInfo, owner string) ([]byte, error) {
+	return json.Marshal(ownedRecord{TenantInfo: info, CreateOwner: owner})
+}
+
+// recordOwner returns the create owner in a stored tenant record, empty when
+// its create named none.
+func recordOwner(data []byte) (string, error) {
+	var stored struct {
+		CreateOwner string `json:"create_owner"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return "", &StoreError{Op: "unmarshal", Err: err}
+	}
+	return stored.CreateOwner, nil
 }
 
 // resumeCreate answers a create of id that found the record data. It finishes
@@ -139,7 +208,11 @@ func resumeCreate(ctx context.Context, logger *slog.Logger, cfg createTenantConf
 	if err := json.Unmarshal(data, &info); err != nil {
 		return nil, &StoreError{Op: "unmarshal", Err: err}
 	}
-	if info.CreateOwner != cfg.owner || info.Status != StatusProvisioning || info.EffectiveIsolationType() != IsolationPrefix {
+	owner, err := recordOwner(data)
+	if err != nil {
+		return nil, err
+	}
+	if owner != cfg.owner || info.Status != StatusProvisioning || info.EffectiveIsolationType() != IsolationPrefix {
 		return nil, ErrTenantAlreadyExists
 	}
 	logger.Info("resuming an interrupted tenant create", slog.String("tenant_id", id))

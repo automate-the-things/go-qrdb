@@ -163,11 +163,10 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		IsolationType: isolationType,
 		CreatedAt:     now,
 		Status:        initialStatus(cfg.firstAdmin),
-		CreateOwner:   cfg.owner,
 		UpdatedAt:     now,
 	}
 
-	data, err := json.Marshal(info)
+	data, err := encodeRecord(info, cfg.owner)
 	if err != nil {
 		return nil, &StoreError{Op: "marshal", Err: err}
 	}

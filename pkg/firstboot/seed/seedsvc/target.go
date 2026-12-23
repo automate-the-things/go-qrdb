@@ -26,13 +26,14 @@ type Onboarder interface {
 	OnboardTenant(ctx context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error)
 }
 
-// Tenants reads tenants and undoes a seed's tenant create
-// (tenant.TenantServicer). A rollback undoes the create rather than deleting
+// Tenants reads tenants, with the owner each was created under, and undoes a
+// seed's tenant create. Package tenant's services implement it. A rollback undoes the create rather than deleting
 // the tenant: an undo leaves the id free for the seed's retry once the
 // tenant-undo feature is active, where a deletion retires it for good.
 type Tenants interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
 	ListTenants(ctx context.Context) ([]tenant.TenantInfo, error)
+	tenant.CreateOwnerReader
 	tenant.CreateUndoer
 }
 
@@ -171,9 +172,9 @@ func (t *Target) EnsureTenant(ctx context.Context, st seed.Tenant) (bool, []byte
 		return false, nil, errNoDigest
 	}
 	item := seed.Item{Kind: seed.KindTenant, Tenant: st.ID}
-	info, err := t.Tenants.GetTenant(ctx, st.ID)
+	info, owner, err := t.Tenants.GetTenantWithOwner(ctx, st.ID)
 	switch {
-	case err == nil && info.CreateOwner != t.owner():
+	case err == nil && owner != t.owner():
 		return false, nil, &ConflictError{Item: item, Reason: "this seed did not create it"}
 	case err == nil && info.Status == tenant.StatusActive:
 		// A failure from here on is about the seed's own tenant, so it is
@@ -210,14 +211,14 @@ func (t *Target) EnsureTenant(ctx context.Context, st seed.Tenant) (bool, []byte
 
 // foreignTenant reports whether id is a tenant this seed did not create.
 func (t *Target) foreignTenant(ctx context.Context, id string) (bool, error) {
-	info, err := t.Tenants.GetTenant(ctx, id)
+	_, owner, err := t.Tenants.GetTenantWithOwner(ctx, id)
 	if errors.Is(err, tenant.ErrTenantNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return info.CreateOwner != t.owner(), nil
+	return owner != t.owner(), nil
 }
 
 // EnsureRole implements seed.Target.

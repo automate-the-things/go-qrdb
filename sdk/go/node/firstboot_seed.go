@@ -83,9 +83,13 @@ func (n *Node) ApplyFirstBootSeed(ctx context.Context, raw []byte, opts SeedOpti
 	case svc.Role == nil || svc.User == nil || svc.Database == nil || svc.KV == nil:
 		return nil, &SeedNotReadyError{Reason: "identity or database services are not wired"}
 	}
+	tenants, ok := svc.Tenant.(seedsvc.Tenants)
+	if !ok {
+		return nil, &SeedNotReadyError{Reason: "the tenant service does not report who created a tenant"}
+	}
 	target := &seedsvc.Target{
 		Onboarding: svc.TenantOnboarding,
-		Tenants:    svc.Tenant,
+		Tenants:    tenants,
 		Roles:      svc.Role,
 		Users:      svc.User,
 		Databases:  svc.Database,
