@@ -102,7 +102,7 @@ func TestBuildServices_DEKRidesThePrefixTenantsNamespace(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	acme := tenant.WithTenantID(ctx, "acme")
-	sealed, err := node.DEK.Encrypt(acme, "", []byte("s3cret"), []byte("aad"))
+	sealed, err := node.DEK.Encrypt(acme, "", "", []byte("s3cret"), []byte("aad"))
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
@@ -110,11 +110,11 @@ func TestBuildServices_DEKRidesThePrefixTenantsNamespace(t *testing.T) {
 	if err != nil || len(raw) == 0 {
 		t.Fatalf("keyring record not in acme's namespace: %v", err)
 	}
-	opened, err := node.DEK.Decrypt(acme, "", sealed.Ciphertext, []byte("aad"))
+	opened, err := node.DEK.Decrypt(acme, "", "", sealed.Ciphertext, []byte("aad"))
 	if err != nil || !bytes.Equal(opened.Plaintext, []byte("s3cret")) {
 		t.Fatalf("Decrypt = %v, %v", opened, err)
 	}
-	if _, err := node.DEK.Status(tenant.WithTenantID(ctx, "globex"), "acme"); !errors.Is(err, dek.ErrCrossTenant) {
+	if _, err := node.DEK.Status(tenant.WithTenantID(ctx, "globex"), "acme", ""); !errors.Is(err, dek.ErrCrossTenant) {
 		t.Fatalf("cross-tenant: %v, want ErrCrossTenant", err)
 	}
 }
@@ -138,7 +138,7 @@ func TestBuildServices_DEKIsWrappedByTheTenantsBarrier(t *testing.T) {
 		t.Fatalf("InitializeTenant: %v", err)
 	}
 	caller := tenant.WithTenantID(ctx, id)
-	sealed, err := node.DEK.Encrypt(caller, "", []byte("s3cret"), nil)
+	sealed, err := node.DEK.Encrypt(caller, "", "", []byte("s3cret"), nil)
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
@@ -171,13 +171,13 @@ func TestBuildServices_DEKIsWrappedByTheTenantsBarrier(t *testing.T) {
 	if err := registry.SealTenant(id); err != nil {
 		t.Fatalf("SealTenant: %v", err)
 	}
-	if _, err := node.DEK.Decrypt(caller, "", sealed.Ciphertext, nil); !errors.Is(err, dek.ErrKeyringUnavailable) {
+	if _, err := node.DEK.Decrypt(caller, "", "", sealed.Ciphertext, nil); !errors.Is(err, dek.ErrKeyringUnavailable) {
 		t.Fatalf("sealed tenant: err = %v, want ErrKeyringUnavailable", err)
 	}
 	if err := registry.UnsealTenant(ctx, id, seal.Credentials{}); err != nil {
 		t.Fatalf("UnsealTenant: %v", err)
 	}
-	opened, err := node.DEK.Decrypt(caller, "", sealed.Ciphertext, nil)
+	opened, err := node.DEK.Decrypt(caller, "", "", sealed.Ciphertext, nil)
 	if err != nil || !bytes.Equal(opened.Plaintext, []byte("s3cret")) {
 		t.Fatalf("Decrypt after unseal = %v, %v", opened, err)
 	}
@@ -190,7 +190,7 @@ func TestBuildServices_DEKIsWrappedByTheTenantsBarrier(t *testing.T) {
 	if _, err := registry.GetTenant(id); err == nil {
 		t.Fatal("the deleted tenant's barrier, and with it its home store, is still registered")
 	}
-	if _, err := node.DEK.Decrypt(caller, "", sealed.Ciphertext, nil); err == nil {
+	if _, err := node.DEK.Decrypt(caller, "", "", sealed.Ciphertext, nil); err == nil {
 		t.Fatal("a deleted tenant's ciphertext still decrypts")
 	}
 }
@@ -246,15 +246,15 @@ func dekNodeWith(t *testing.T, infra lifecycle.Infra) *dek.Status {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	acme := tenant.WithTenantID(ctx, "acme")
-	sealed, err := node.DEK.Encrypt(acme, "", []byte("s3cret"), nil)
+	sealed, err := node.DEK.Encrypt(acme, "", "", []byte("s3cret"), nil)
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
-	opened, err := node.DEK.Decrypt(acme, "", sealed.Ciphertext, nil)
+	opened, err := node.DEK.Decrypt(acme, "", "", sealed.Ciphertext, nil)
 	if err != nil || !bytes.Equal(opened.Plaintext, []byte("s3cret")) {
 		t.Fatalf("Decrypt = %v, %v", opened, err)
 	}
-	status, err := node.DEK.Status(acme, "")
+	status, err := node.DEK.Status(acme, "", "")
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
