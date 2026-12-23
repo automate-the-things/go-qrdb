@@ -2215,7 +2215,13 @@ func collectionIDGenKey(info *CollectionInfo) string {
 // SequenceServicer is configured, IDStrategyIncrement falls back to the
 // legacy process-local generator from getOrCreateIDGen -- see that
 // function's doc comment for why that fallback can produce duplicate IDs.
-func (s *CollectionService) nextDocumentID(ctx context.Context, info *CollectionInfo, entity dao.Entity) (uint64, error) {
+//
+// IDStrategyFieldHash needs the hash field: a document without it has no
+// natural key and is refused, because the generator answers 0 for it and every
+// such document would overwrite the last. A null value is present and hashes
+// like any other. Zero is never a document ID, so a hash that comes out as 0
+// is refused as well.
+func (s *CollectionService) nextDocumentID(ctx context.Context, info *CollectionInfo, entity *dao.DynamicEntity) (uint64, error) {
 	if info.IDStrategy == IDStrategyIncrement && s.seqSvc != nil {
 		id, _, err := s.seqSvc.Allocate(ctx, info.Database, collectionSequenceName(info), 1)
 		if err != nil {
@@ -2223,7 +2229,18 @@ func (s *CollectionService) nextDocumentID(ctx context.Context, info *Collection
 		}
 		return id, nil
 	}
-	return s.getOrCreateIDGen(info).NextID(entity), nil
+	if info.IDStrategy == IDStrategyFieldHash {
+		if _, ok := entity.Fields[info.FieldHash]; !ok {
+			return 0, &CollectionMissingFieldHashError{
+				reason: "the document has no " + strconv.Quote(info.FieldHash) + " field to derive its ID from",
+			}
+		}
+	}
+	id := s.getOrCreateIDGen(info).NextID(entity)
+	if id == 0 {
+		return 0, &CollectionInvalidDocumentIDError{}
+	}
+	return id, nil
 }
 
 // getOrCreateIDGen returns the cached ID generator for a collection,
@@ -2357,6 +2374,13 @@ func validateIDStrategy(strategy, fieldHash string) error {
 	case IDStrategyFieldHash:
 		if fieldHash == "" {
 			return &CollectionMissingFieldHashError{}
+		}
+		if fieldHash == DocumentIDField {
+			// The identity is never part of the hashed fields (see
+			// documentFields), so no document could be given an ID.
+			return &CollectionMissingFieldHashError{
+				reason: strconv.Quote(fieldHash) + " is the document's identity and cannot be the hash field",
+			}
 		}
 		return nil
 	default:
