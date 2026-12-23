@@ -183,9 +183,10 @@ The catalog half of a move's admit step, called by `MoveTenant`
 
 - `Catalog.AdmitMove(ctx, MoveAdmitRequest) (*Move, error)`: one transaction
   reserving the tenant's `Assignment.ReservedBytes` on `ToPool` and writing
-  the journal in state `admitted`, after the Q3 and Q10 checks and the Q9
-  rule (`*MoveToUnencryptedPoolError` for a Lockable-to-non-Lockable move
-  unless the request carries `AllowEncryptionDrop`, ruling 1234; an admitted
+  the journal in state `admitted`, after the destination-ready and
+  no-running-move checks and the encryption-drop rule
+  (`*MoveToUnencryptedPoolError` for a Lockable-to-non-Lockable move
+  unless the request carries `AllowEncryptionDrop`; an admitted
   drop sets the journal's `EncryptionDropped`);
 - `MoveAdmitRequest{TenantID, ToPool, ReplicaNodes, AllowEncryptionDrop}`:
   the admit input; the caller supplies every replica node; `MoveTenant` sets
@@ -200,11 +201,11 @@ The catalog half of a move's admit step, called by `MoveTenant`
   (ready for cut over); a node's step failed its attempts or the move was
   cancelled; cut over, past the commit point (the move only goes forward);
 - `DefaultMoveStepAttempts` (3): attempts of one node's step before the move
-  aborts (Q6 A);
+  aborts;
 - `Move.ReservedBytes`, `Move.AdmittedAt`: the bytes reserved on the
   destination, the admit time;
 - `Move.StepNode` / `Move.StepAttempts` / `Move.UpdatedAt`: the node holding
-  the step (at most one, Q1 B), its failed attempts, the last transition;
+  the step (at most one), its failed attempts, the last transition;
 - `Move.NodesRetired` / `Move.SourceReservedBytes` / `Move.TenantRecorded`:
   the nodes whose source copy is retired, the source bytes the last retire
   releases, whether the tenant record names the destination;
@@ -229,9 +230,9 @@ The catalog half of a move's admit step, called by `MoveTenant`
 - `Catalog.MarkMoveTenantRecorded`: records on the journal that the tenant
   record names the destination, which retire waits for;
 - `Catalog.GrantRetireStep` / `CompleteRetireStep` / `FailRetireStep`: the
-  retire step on each copied node (Q7 A); the last retire releases the
+  retire step on each copied node; the last retire releases the
   source reservation and deletes the journal;
-- `Catalog.CancelMove`: sends a move not yet cut over to `aborting` (Q8 A);
+- `Catalog.CancelMove`: sends a move not yet cut over to `aborting`;
   refused past cut over;
 - `Catalog.GrantAbortStep` / `CompleteAbortStep` / `FailAbortStep`: the
   abort step, copied nodes first, then pending nodes; the last abort
@@ -254,8 +255,7 @@ The catalog half of a move's admit step, called by `MoveTenant`
   destination (`dir` returns false);
 - `MoveTenantRequest{TenantID, ToPool, AllowUnencryptedDestination}`: the
   operator's move request; `AllowUnencryptedDestination` is the explicit,
-  audited flag that lets a move leave a Lockable pool for one that is not
-  (decision Q9, ruling 1234);
+  audited flag that lets a move leave a Lockable pool for one that is not;
 - `MoveAdmission{AdmitTenantMove}`: the tenant layer's half of admit (kind,
   entitlement), returning the replica node IDs;
 - `MoveStartFacts{FromPool, EncryptionDropped}`: what `MoveTenant` read
@@ -450,7 +450,7 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error)
 | `tenant.TenantService.AdmitTenantMove(ctx, volume.MoveTenantRequest) ([]string, error)` | implements `volume.MoveAdmission`: the tenant exists, is `volume` or `raft` (not the system tenant), is entitled to `ToPool`; returns its replica nodes |
 | `tenant.TenantService.RecordTenantPoolMoved(ctx, tenantID, fromPool, toPool) error` | implements `volume.MoveCutoverRecorder`: makes the tenant record name `toPool`; idempotent; a tenant naming another pool is `*volume.MoveConflictError`, a missing tenant `ErrTenantNotFound`; `server.WireTenantMoves` sets it as the catalog's cut-over recorder |
 | `tenant.MoveReplicaNodeSource` / `tenant.MoveReplicaNodeWiring` | the optional source of a tenant's replica node IDs and its setter; with none set `AdmitTenantMove` returns `*volume.MoveNotImplementedError` |
-| `service.NewVolumeMoveAudit(logger, policy) volume.MoveStartAuditor` | audits a move's start as `volume_pool.move_start` (`to_pool`, `allow_unencrypted_destination`, `encryption_dropped`, `from_pool` on the outcome); gated by the failure policy before admit, best-effort outcome after. A move that drops encryption (Q9, ruling 1234) is first recorded as `volume_pool.move_encryption_drop` (`from_pool`, `to_pool`, `encryption: dropped`, `allow_unencrypted_destination`) fail-closed whatever the policy: a failed write refuses the start |
+| `service.NewVolumeMoveAudit(logger, policy) volume.MoveStartAuditor` | audits a move's start as `volume_pool.move_start` (`to_pool`, `allow_unencrypted_destination`, `encryption_dropped`, `from_pool` on the outcome); gated by the failure policy before admit, best-effort outcome after. A move that drops encryption is first recorded as `volume_pool.move_encryption_drop` (`from_pool`, `to_pool`, `encryption: dropped`, `allow_unencrypted_destination`) fail-closed whatever the policy: a failed write refuses the start |
 | `seal.ErrMoveStepInvalid` | `RunMoveCopyStep` called without a node ID or destination pool |
 | `seal.ErrMoveSamePool` | the destination pool is the tenant's current pool |
 | `seal.ErrMoveTenantOpen` | the tenant still has a barrier on this node; the step copies a closed directory |
@@ -542,7 +542,7 @@ Every error is typed. Each classification below is the row added to
 | `*volume.MoveStepError{NodeID, Phase, Path, Err}` | the node-local move copy (`Phase` `copy`) or verify (`Phase` `verify`) failed; `Path` is root-relative | `Unavailable` (503) when the cause is `PoolUnavailableError` or `NodeSealedError`, else `Internal` (500) |
 | `*volume.ManifestMismatchError{Path, Reason}` | the destination's manifest differs (`missing`, `extra`, `type`, `mode`, `size`, `digest`); wrapped in a `MoveStepError` | `Internal` (500) |
 | `*volume.MoveConflictError{TenantID, NodeID, Reason}` | a move admit is refused (a move already runs, the destination is the current pool, the destination is not ready on `NodeID`, the tenant is not a `volume` or `raft` tenant, or it has no replica node), a step transition is refused (no step to grant, or `NodeID` does not hold the step), cut over is refused (not copied, a node pending or holding a step, the assignment no longer naming the source pool), a retire or abort step is refused, `CancelMove` is refused past cut over, `RecordTenantPoolMoved` finds the tenant on neither pool, or tenant delete / a quota change is refused while a move runs | `FailedPrecondition` (409) |
-| `*volume.MoveToUnencryptedPoolError{TenantID, FromPool, ToPool}` | a move from a Lockable pool to one that is not, without the `allow_unencrypted_destination` flag (Q9, ruling 1234); the message names `--allow-unencrypted-destination` | `FailedPrecondition` (409) |
+| `*volume.MoveToUnencryptedPoolError{TenantID, FromPool, ToPool}` | a move from a Lockable pool to one that is not, without the `allow_unencrypted_destination` flag; the message names `--allow-unencrypted-destination` | `FailedPrecondition` (409) |
 | `*volume.MoveEncryptionDropUnauditedError{TenantID, FromPool, ToPool}` | a move under the flag that drops encryption while no `MoveStartAuditor` is wired ("dropping encryption needs an audit sink") | `FailedPrecondition` (409) |
 | `*volume.MoveJournalConflictError{TenantID}` | a move-journal step transition lost every compare-and-swap attempt; nothing written, retrying is safe | `Aborted` (409) |
 | `*volume.InvalidMoveRequestError{Reason}` | `AdmitMove` got an empty tenant or pool, no replica nodes, or an empty or duplicate node ID; `MoveTenant` an empty tenant or pool; `GetMove` an empty tenant | `InvalidArgument` (400) |
@@ -652,17 +652,18 @@ A raft-tenant move is covered by the three-node E2E (`TestVolumePool_CLI_MoveTen
   assignment unchanged); each invalid request; no assignment; unknown
   destination; same pool; a second admit (journal and reservation
   unchanged); a replica node with no report, a stale report, the pool
-  unmapped or locked (`NodeID` set); capacity; bounded retries; Q9 refused without
+  unmapped or locked (`NodeID` set); capacity; bounded retries; the
+  encryption-drop refusal without
   the flag with a Lockable test provider (`*MoveToUnencryptedPoolError` for
   luks2 to dir with no journal, reservation or assignment change, for a
   provider without `OpensLockable` as source and as destination, and through
-  `MoveTenant` with the settle; plain to Lockable admitted); Q9 under ruling
-  1234 (`TestCatalog_MoveTenant_Q9WithoutFlagRefused`,
+  `MoveTenant` with the settle; plain to Lockable admitted); the flag
+  (`TestCatalog_MoveTenant_Q9WithoutFlagRefused`,
   `TestCatalog_MoveTenant_Q9FlagAuditsTheDrop`: the drop audited before the
   admit and the journal's `EncryptionDropped`,
   `TestCatalog_MoveTenant_Q9DropWithoutAuditorRefused`,
   `TestCatalog_MoveTenant_Q9FlagOnPlainMoveNoDrop`,
-  `TestCatalog_AdmitMove_Q9AllowedDropIsJournalled`); Q10 after admit (`Release`, `AdjustReservation` refused with
+  `TestCatalog_AdmitMove_Q9AllowedDropIsJournalled`); the one-move-per-pool guard after admit (`Release`, `AdjustReservation` refused with
   reservations unchanged, `DeletePool` of either pool names the tenant); a
   corrupt journal fails `Release`, `AdjustReservation`, `DeletePool` and
   `AdmitMove` closed; `MoveTenant` with no admission wired (not
