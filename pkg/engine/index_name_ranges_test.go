@@ -85,16 +85,27 @@ func runNameRangeSteps(t *testing.T, apply func(sm.Entry) sm.Result, holds func(
 	}
 }
 
-// nameRangeReplacements are the creates that rebuild the held raw-encoded
-// text index name over "name": an encoding upgrade, a value-type change and a
-// key-scope change.
+// nameRangeReplacements are the creates that rebuild the held text index name
+// over "name" (nameRangeHeld): an encoding upgrade, a value-type change, a
+// key-scope change and the first strict create of a unique index.
 func nameRangeReplacements(name string) map[string]protocol.IndexCreateOptions {
 	return map[string]protocol.IndexCreateOptions{
 		name + " key order":        {KeyOrder: true, Catalog: true},
 		name + " key order record": {KeyOrder: true, KeyOrderRecord: true, Catalog: true},
 		name + " numeric":          {Numeric: true, Catalog: true},
 		name + " rescope":          {KeyPrefix: "u/", Rescope: true, Catalog: true},
+		name + " unique strict":    {KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Catalog: true},
 	}
+}
+
+// nameRangeHeld is the definition the indexes a replacement of opts meets
+// were created with: a raw-encoded text index, or, for a strict create, an
+// ordered unique index no strict create built.
+func nameRangeHeld(opts protocol.IndexCreateOptions) protocol.IndexCreateOptions {
+	if opts.UniqueStrict {
+		return protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true, Catalog: true}
+	}
+	return protocol.IndexCreateOptions{}
 }
 
 // runNameRangeReplacements holds "a" and "a:b", created without NameRanges,
@@ -110,8 +121,9 @@ func runNameRangeReplacements(t *testing.T, put func(idx uint64, key, value stri
 				apply, count := open(t)
 				apply(put(1, "u/1", `{"name":"x"}`))
 				apply(put(2, "u/2", `{"name":"b:y"}`))
-				apply(nameRangeCreate(t, 3, "a", false))
-				apply(nameRangeCreate(t, 4, "a:b", false))
+				held := nameRangeHeld(opts)
+				apply(sm.Entry{Index: 3, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a", "name", held))})
+				apply(sm.Entry{Index: 4, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("a:b", "name", held))})
 				// The create of "a:b" cleared the entry of "a" for "b:y"
 				// (the fault the flag refuses); write the record again.
 				apply(put(5, "u/2", `{"name":"b:y"}`))
