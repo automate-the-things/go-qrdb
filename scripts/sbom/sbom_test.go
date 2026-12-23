@@ -17,10 +17,16 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"debug/buildinfo"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -271,12 +277,14 @@ func TestRunRefusesBadInput(t *testing.T) {
 	}
 }
 
-func TestDownloadFetchesWhatTheCacheLacks(t *testing.T) {
-	proxy, module := t.TempDir(), t.TempDir()
-	write(t, module, map[string]string{"go.mod": "module example.com/a\n\ngo 1.27\n"})
+// proxyWithDep points the go command at a module proxy that has only
+// example.com/dep v1.0.0, and at an empty module cache.
+func proxyWithDep(t *testing.T) {
+	t.Helper()
+	proxy := t.TempDir()
 	var z bytes.Buffer
 	w := zip.NewWriter(&z)
-	for name, text := range map[string]string{"go.mod": "module example.com/dep\n", "LICENSE": mitText} {
+	for name, text := range map[string]string{"go.mod": "module example.com/dep\n", "LICENSE": mitText, "dep.go": "package dep\n"} {
 		f, err := w.Create("example.com/dep@v1.0.0/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -299,6 +307,12 @@ func TestDownloadFetchesWhatTheCacheLacks(t *testing.T) {
 	} {
 		t.Setenv(k, v)
 	}
+}
+
+func TestDownloadFetchesWhatTheCacheLacks(t *testing.T) {
+	module := t.TempDir()
+	write(t, module, map[string]string{"go.mod": "module example.com/a\n\ngo 1.27\n"})
+	proxyWithDep(t)
 	dirs, err := download(module, []string{"example.com/dep@v1.0.0"})
 	if err != nil {
 		t.Fatal(err)
@@ -316,5 +330,213 @@ func TestZippedKeepsTheModulesWithSource(t *testing.T) {
 	got := zipped("a v1 h1:x=\na v1/go.mod h1:y=\nb v2/go.mod h1:z=\n")
 	if len(got) != 1 || !got["a v1"] {
 		t.Errorf("zipped = %v, want a v1 alone", got)
+	}
+}
+
+func TestDebLicencesReadsEachFormOfCopyrightFile(t *testing.T) {
+	for _, c := range []struct{ name, text, want string }{
+		{"machine-readable", "Format: x\nFiles: *\nLicense: GPL-2+ \n text\nLicense: MIT\nLicense: MIT\n", "GPL-2+|MIT"},
+		{"a reference", "On Debian systems see /usr/share/common-licenses/GPL-3.\nand /usr/share/common-licenses/LGPL-2.1'.", "GPL-3|LGPL-2.1"},
+		{"the text itself", mitText, "MIT"},
+		{"none", "", unknownLicence},
+	} {
+		if got := strings.Join(debLicences(c.text), "|"); got != c.want {
+			t.Errorf("%s: licences %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestLicenceChoicesAreIDsNamesOrOneExpression(t *testing.T) {
+	for want, ids := range map[string][]string{
+		`[{"license":{"id":"MIT"}},{"license":{"name":"GPL-2+"}}]`:        {"MIT", "GPL-2+"},
+		`[{"license":{"name":"UNKNOWN"}}]`:                                nil,
+		`[{"license":{"name":"LicenseRef-Commons-Clause"}}]`:              {"LicenseRef-Commons-Clause"},
+		`[{"expression":"MIT OR GPL-3.0"}]`:                               {"MIT OR GPL-3.0"},
+		`[{"expression":"(MIT OR ISC) AND 0BSD AND LicenseRef-UNKNOWN"}]`: {"MIT OR ISC", "0BSD", unknownLicence},
+	} {
+		got, err := json.Marshal(licenceChoices(ids))
+		if err != nil || string(got) != want {
+			t.Errorf("licences %q = %s, %v; want %s", ids, got, err, want)
+		}
+	}
+}
+
+func TestComponentsNameEachDependencyOnce(t *testing.T) {
+	got := components([]dependency{
+		{Ecosystem: "npm", Name: "@s/b", Version: "2"},
+		{Ecosystem: "npm", Name: "@s/b", Version: "2", Shipped: true},
+		{Ecosystem: "npm", Name: "@s/b", Version: "2"},
+		{Ecosystem: "npm", Name: "t", Version: "1"},
+		{Ecosystem: "golang", Name: standardLibrary, Version: "go1.27.5"},
+		{Ecosystem: "golang", Name: "example.com/x", Version: "v2.0.0+incompatible"},
+		{Ecosystem: "deb", Name: "libstdc++6", Version: "1:2+b1", Arch: "amd64", Distro: "debian-12"},
+	})
+	want := []string{
+		"pkg:deb/debian/libstdc%2B%2B6@1%3A2%2Bb1?arch=amd64&distro=debian-12 ",
+		"pkg:golang/example.com/x@v2.0.0%2Bincompatible ",
+		"pkg:golang/stdlib@1.27.5 ",
+		"pkg:npm/%40s/b@2 ",
+		"pkg:npm/t@1 excluded",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d components %v, want %d", len(got), got, len(want))
+	}
+	for i, c := range got {
+		if s := c.PURL + " " + c.Scope; s != want[i] || c.Ref != c.PURL {
+			t.Errorf("component %d is %q (ref %q), want %q", i, s, c.Ref, want[i])
+		}
+	}
+}
+
+// tarOf writes files, and links given as "-> target", into a tar.
+func tarOf(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	for name, text := range files {
+		h := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(text))}
+		if to, ok := strings.CutPrefix(text, "-> "); ok {
+			h.Typeflag, h.Linkname, h.Size, text = tar.TypeSymlink, to, 0, ""
+		}
+		if err := w.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// TestGenerateReadsEachKindOfArtifact builds a real program with one
+// dependency, and generates the SBOM of each form it can ship in.
+func TestGenerateReadsEachKindOfArtifact(t *testing.T) {
+	module, out := t.TempDir(), t.TempDir()
+	proxyWithDep(t)
+	write(t, module, map[string]string{
+		"go.mod":            "module example.com/app\n\ngo 1.27\n\nrequire example.com/dep v1.0.0\n\nrequire example.com/sdk v0.0.1\n\nreplace example.com/sdk => ./sdk\n",
+		"main.go":           "package main\n\nimport (\n\t_ \"example.com/dep\"\n\t_ \"example.com/sdk\"\n)\n\nfunc main() {}\n",
+		"LICENSE":           mitText,
+		"package-lock.json": `{"packages":{"":{},"node_modules/a":{"version":"1","license":"MIT"}}}`,
+	})
+	write(t, filepath.Join(module, "sdk"), map[string]string{"go.mod": "module example.com/sdk\n\ngo 1.27\n", "sdk.go": "package sdk\n"})
+	program := filepath.Join(out, "app")
+	for _, args := range [][]string{{"mod", "tidy"}, {"build", "-o", program, "."}} {
+		if _, err := output(exec.Command("go", args...), module); err != nil {
+			t.Fatal(err)
+		}
+	}
+	elf, err := os.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tgz bytes.Buffer
+	gz := gzip.NewWriter(&tgz)
+	if _, err := gz.Write(tarOf(t, map[string]string{"top/app": string(elf), "top/README": "x"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	installed := func(name, status string) string {
+		return "Package: " + name + "\nStatus: " + status + "\nArchitecture: amd64\nVersion: 1\nDescription: x\n Version: 9\n\n"
+	}
+	write(t, out, map[string]string{
+		"app.tar.gz": tgz.String(),
+		"app.tgz":    "packed",
+		"empty.tar":  string(tarOf(t, map[string]string{"etc/passwd": "x"})),
+		"image.tar": string(tarOf(t, map[string]string{
+			"app/app":                      string(elf),
+			"usr/bin/true":                 "\x7fELF not Go",
+			"usr/lib/os-release":           "ID=debian\nVERSION_ID=\"12\"\n",
+			"var/lib/dpkg/status":          installed("base", "install ok installed") + installed("child", "install ok installed") + installed("gone", "deinstall ok config-files"),
+			"usr/share/doc/base/copyright": "License: GPL-2+\n",
+			"usr/share/doc/child":          "-> base",
+		})),
+	})
+	t.Chdir(module)
+
+	const dep, std = "pkg:golang/example.com/dep@v1.0.0 MIT", "pkg:golang/stdlib BSD-3-Clause"
+	const sdk = "pkg:golang/example.com/sdk@v1.2.3 MIT" // built from the tree: the release's version, not go.mod's
+	for _, c := range []struct {
+		kind, source, subject string
+		want                  []string
+	}{
+		{"module", ".", "library example.com/app", []string{dep, sdk}},
+		{"binary", program, "application app", []string{dep, sdk, std}},
+		{"tarball", filepath.Join(out, "app.tar.gz"), "application app.tar.gz", []string{dep, sdk, std}},
+		{"npm", filepath.Join(out, "app.tgz"), "library app.tgz", []string{"pkg:npm/a@1 MIT"}},
+		{"image", filepath.Join(out, "image.tar"), "container go-qrdb", []string{
+			"pkg:deb/debian/base@1?arch=amd64&distro=debian-12 GPL-2+",
+			"pkg:deb/debian/child@1?arch=amd64&distro=debian-12 GPL-2+", dep, sdk, std,
+		}},
+	} {
+		file := filepath.Join(out, c.kind+".cdx.json")
+		args := []string{"-version", "1.2.3", "-epoch", "0", "-lock", "package-lock.json", "-image-id", "sha256:ab", c.kind, c.source, file}
+		if err := generate(args, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+			t.Errorf("%s: %v", c.kind, err)
+			continue
+		}
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc bom
+		if err := json.Unmarshal(text, &doc); err != nil {
+			t.Fatal(err)
+		}
+		subject := doc.Metadata.Component
+		if doc.Format != "CycloneDX" || doc.SpecVersion != "1.6" || doc.Version != 1 || doc.Metadata.Timestamp != "1970-01-01T00:00:00Z" {
+			t.Errorf("%s: header %+v", c.kind, doc)
+		}
+		if got := subject.Type + " " + subject.Name; got != c.subject || subject.Version != "1.2.3" {
+			t.Errorf("%s: describes %q version %q, want %q 1.2.3", c.kind, got, subject.Version, c.subject)
+		}
+		if file := c.kind != "module" && c.kind != "image"; file != (len(subject.Hashes) == 1) {
+			t.Errorf("%s: hashes %v", c.kind, subject.Hashes)
+		}
+		var got []string
+		for _, d := range doc.Components {
+			ref := d.PURL
+			if d.Name == standardLibrary {
+				ref, _, _ = strings.Cut(ref, "@")
+			}
+			for _, l := range d.Licenses {
+				ref += " " + l.License.ID + l.License.Name
+			}
+			got = append(got, ref)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: components %q, want %q", c.kind, got, c.want)
+		}
+	}
+
+	for name, args := range map[string][]string{
+		"no version":               {"module", ".", filepath.Join(out, "x")},
+		"no artifact":              {"-version", "1"},
+		"an incomplete triple":     {"-version", "1", "module", "."},
+		"an unknown kind":          {"-version", "1", "disk", ".", filepath.Join(out, "x")},
+		"a file that is no Go":     {"-version", "1", "binary", filepath.Join(out, "app.tgz"), filepath.Join(out, "x")},
+		"a tarball that is no tar": {"-version", "1", "tarball", filepath.Join(out, "app.tgz"), filepath.Join(out, "x")},
+		"an image with no binary":  {"-version", "1", "image", filepath.Join(out, "empty.tar"), filepath.Join(out, "x")},
+		"an absent file":           {"-version", "1", "binary", filepath.Join(out, "absent"), filepath.Join(out, "x")},
+	} {
+		if err := generate(args, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	info, err := buildinfo.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linkedModules(info, map[string][]string{}); err == nil {
+		t.Error("a binary linking a module the tree does not resolve was accepted")
+	}
+	info.Deps[0].Replace = &debug.Module{Path: "example.com/fork", Version: "v1.0.0"}
+	if _, err := linkedModules(info, map[string][]string{"example.com/dep v1.0.0": {"MIT"}, "example.com/sdk v0.0.1": {"MIT"}}); err == nil {
+		t.Error("a binary linking a fork in a module's place was accepted")
 	}
 }
