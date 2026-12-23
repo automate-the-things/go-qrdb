@@ -1,6 +1,6 @@
 # Cluster Verification — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -147,15 +147,18 @@ is not decided.
 
 | Component | Package | Responsibility |
 |---|---|---|
-| Workload | `test/clusterproof/workload` | generates the operation mix against a key space; owns concurrency, reconnection and the final read |
+| Workload | `test/clusterproof/workload` | generates the operation mix over a fixed number of live keys, replacing a key that has taken its share of operations; owns concurrency, reconnection and the final read |
 | History | `test/clusterproof/history` | the record of every operation, call and return on the run's clock, and the `Checker` interface every check implements |
 | Ledger | `test/clusterproof/ledger` | the acknowledged-write check over the history (E1) |
 | Linearizability | `test/clusterproof/linearizability` | the porcupine check over the history (E2): every key a register, the whole history linearizable |
 | Nemesis | `test/clusterproof/nemesis` | the faults, their targets, the seeded schedule, and the player that injects and heals them and records each step |
+| Clock rate | `test/clusterproof/clockrate` | the `clock-rate` subcommand: sets one node's kernel clock rate, and refuses the harness's own kernel |
+| History check | `test/clusterproof/cmd/historycheck` | runs the linearizability check alone over one history file |
 | Soak | `test/clusterproof/soak` | runs the workload and the nemesis for the configured duration, heals, runs the checks, writes the evidence bundle, and re-checks a bundle |
 | Container mode | `test/clusterproof/container` | reads the node inventory, starts each node's `qrdbd` container from the release image with a static bootstrap, takes each node through first boot, and checks the result as BOOT-01 |
-| In-CI fault tests | `test/integration/cluster_crash_test.go`, `cluster_partition_test.go`, `cluster_lease_test.go` | short, self-spawned SIGKILL, partition and lease-read tests that run on every CI build; SIGKILL runs once per seal type as subtests |
+| In-CI fault tests | `test/integration/cluster_crash_test.go`, `cluster_partition_test.go`, `cluster_lease_test.go`, `cluster_lease_bound_test.go` | short, self-spawned SIGKILL, partition and lease-read tests that run on every CI build; SIGKILL runs once per seal type as subtests |
 | In-CI ports test | `test/integration/cluster_ports_test.go` | checks that the pinned port set is exactly what `qrdbd` binds |
+| In-CI upgrade refusal test | `test/integration/upgrade_refuse_test.go` | checks that an old binary refuses an activated data directory while the other members keep serving |
 
 `test/clusterproof/` is a Go module of its own, and every file in it is behind
 the `clusterproof` build tag, so it compiles only when asked for and never

@@ -34,10 +34,12 @@ module that requires porcupine.
 | `test/clusterproof/ledger` | `Checker`, the acknowledged-write ledger as a `history.Checker` |
 | `test/clusterproof/linearizability` | `Checker`, the porcupine linearizability check (E2) as a `history.Checker`, with its per-key `Timeout` (`DefaultTimeout` when zero) and per-key `MaxIndeterminate` (`DefaultMaxIndeterminate`, 16, when zero: a key with more indeterminate writes is refused before any search starts, since each one overlaps every later op and the search's memory grows as 2^n); `Name`; the anomaly kinds `KindNonLinearizable` and `KindVacuous`; and the errors for a history it cannot judge, `TimeoutError`, `UndecidableError` and `AmbiguousCASError` |
 | `test/clusterproof/history` | `Op`, `History`, `Recorder`, `Encode` / `Decode`, and the `Checker` interface every check implements |
-| `test/clusterproof/nemesis` | `Nemesis`, `Target`, `Restarter` and `Unsealer` (`RemoteTarget`, `LocalProcess`), the faults (`Kill`, and `KillSealed` for a sealed type), `Schedule` (`FixedSchedule`, `RandomSchedule`) and the `Player` that plays a schedule and records an `Event` per step |
-| `test/clusterproof/soak` | `LoadOptions`, `Run`, `Check`, the entry points `Main` and `CheckMain`, and the seams `Cluster`, `Inspector` and `ReplicaStates` |
-| `test/clusterproof/soak/cmd/clusterproof` | the `run` / `check` binary the make targets build |
-| `test/clusterproof/container` | `Inventory` (`LoadInventory`, `ParseInventory`, `Validate`), `Cluster` (`NewCluster`, `Identities`, `Start`, `Logs`, `Remove`) over a `nemesis.Runner`, `Boot` (`FirstBoot`, `Verify`) with its `Dialer` / `NewDialer`, and the `Observation` each BOOT-01 check records |
+| `test/clusterproof/nemesis` | `Nemesis`, `Target`, `Restarter` and `Unsealer` (`RemoteTarget`, `LocalProcess`), the faults (`Kill`, and `KillSealed` for a sealed type; `Pause`; `NewPartition` over the splits `IsolateLeader`, `MajorityMinority` and `Bridge`; `NewClockRate`; `NewDiskFull`; `NewSlowDisk`), the `DiskExecer` the disk faults run through, `Template` and `Runner` / `CommandRunner` for the commands, `Schedule` (`FixedSchedule`, `RandomSchedule`) and the `Player` that plays a schedule and records an `Event` per step |
+| `test/clusterproof/soak` | `LoadOptions`, `Run`, `Check`, the entry points `Main` and `CheckMain`, `CheckOptions`, and the seams `Cluster` (`SDKCluster`), `Inspector` (`ExecInspector`) and `ReplicaStates` |
+| `test/clusterproof/soak/cmd/clusterproof` | the `run` / `check` / `clock-rate` binary the make targets build |
+| `test/clusterproof/clockrate` | the `clock-rate` subcommand: `Main`, `Rate` (`ForPPM`, `Check`), `Set`, the `Kernel` seam and its Linux implementation `System`, the limits `NominalTick` and `MaxPPM`, and the exit codes `ExitOK`, `ExitFailed`, `ExitUsage`, `ExitNoSysTime` and `ExitHarnessKernel` (0 to 4) |
+| `test/clusterproof/cmd/historycheck` | `historycheck <history.jsonl>`: the linearizability check alone, over one history file ([cli.md](cli.md#historycheck)) |
+| `test/clusterproof/container` | `Inventory` (`LoadInventory`, `ParseInventory`, `Validate`), `Cluster` (`NewCluster`, `Identities`, `Start`, `Replace`, `Logs`, `Remove`) over a `nemesis.Runner`, `Boot` (`FirstBoot`, `Verify`) with its `Dialer` / `NewDialer`, and the `Observation` each BOOT-01 check records |
 
 The `clusterproof` tag set is declared in the Makefile's `SUPPORTED_TAG_SETS`,
 and `make vet-tags` typechecks the module under every declared set that names
@@ -99,16 +101,25 @@ with no client credential.
 |---|---|---|
 | `endpoints` | the `PROOF_NODES` addresses | must equal the `PROOF_NODES` addresses, in order |
 | `protocol` | `quic` | `quic`, `grpc` or `rest` |
-| `credentials` | none | `ca_file`, `cert_file`, `key_file`; never written to the bundle |
+| `credentials` | none | `ca_file`, `cert_file`, `key_file`; never written to the bundle. `cert_file` and `key_file` go together, and need `ca_file` |
 | `clients` | `8` | concurrent clients |
-| `keys` | `16` | size of the key space |
-| `key_prefix` | the workload's | the namespace the run writes under; E4's probe writes go under `<key_prefix>/probe/` |
+| `keys` | `16` | how many keys are in use at once |
+| `key_max_ops` | `1000` | operations a key takes before a fresh key replaces it; at least 1 |
+| `key_max_indeterminate` | `16` | indeterminate writes a key may collect; at least 1 |
+| `ops_per_client` | `0` | operations each client runs; `0` is no limit |
+| `key_prefix` | `clusterproof/<16 hex digits>`, random per run | the namespace the run writes under; E4's probe writes go under `<key_prefix>/probe/` |
 | `mix` | `put 4, get 3, delete 1, cas 2` | relative weights |
-| `seed` | `PROOF_SEED` | overridden by the run's seed |
+| `seed` | `0` | seeds the operation mix. With no workload file it is `PROOF_SEED`; with one, the file's value is used and `PROOF_SEED` seeds only the fault schedule |
 | `op_timeout` | `5s` | an operation still unanswered then is indeterminate |
 | `duration` | `PROOF_DURATION` | must be unset or equal `PROOF_DURATION` |
 | `redial_backoff` | `250ms` | first backoff step after a failed dial or operation; must be positive |
 | `max_backoff` | `4s`, or `redial_backoff` if larger | the step the backoff doubles up to; must not be less than `redial_backoff` |
+
+A key is retired, and a fresh one takes its place, once it has taken
+`key_max_ops` operations or once another write could take it past
+`key_max_indeterminate` indeterminate writes. This keeps every key's history
+small enough for the linearizability check to decide. The final read covers
+every key the run used, retired ones included.
 
 ## The ledger (E1)
 
@@ -202,7 +213,9 @@ call order.
 
 A reader refuses a history with a duplicate `id`, an unknown `op` or
 `outcome`, an empty key, `return_ns` before `call_ns`, an `output` on a
-non-`ok` record, an `ok` `get` without one, or a write without its `input`.
+non-`ok` record, an `ok` `get` without one, a `put` or `cas` without its
+`input`, an unknown field, or a line longer than 1 MiB. Blank lines are
+skipped.
 
 The format is independent of the checker: the linearizability check
 translates it into porcupine's model, as described under
@@ -405,9 +418,10 @@ Two things bear on running the gate, not on its verdict:
 
 - **The checker's cost grows with indeterminate writes.** An indeterminate
   write never returns, so porcupine must place it everywhere after its
-  invoke, and thousands of them on 16 keys can exhaust the checker's memory
-  before the per-key timeout. Size `keys` against the expected indeterminate
-  count, or give the checker host more memory.
+  invoke, and the search's memory doubles with each one. The workload retires
+  a key before it passes `key_max_indeterminate`, and the checker refuses a
+  key with more than 16. Raising `key_max_indeterminate` above 16 therefore
+  risks an E2 that cannot be decided.
 - **A stalled step loop looks like a lost quorum.** On a CPU-starved host the
   leader's step loop can stall, see too few active replicas and step down
   (`leader lost quorum, stepping down to follower`), and the followers'
@@ -428,9 +442,10 @@ arithmetic above:
 
 ### Operator prerequisites
 
-- **The default fault commands have not yet run against real nodes.** Unit
-  tests prove what each fault renders and that heal follows inject; they
-  cannot prove that iptables, `adjtimex`, `fallocate` and `io.max` behave as
+- **CI does not run `clock-rate` or `slow-disk`.** The nightly soak runs the
+  other default fault commands against containers on one machine. Unit tests
+  prove what every fault renders and that heal follows inject; they cannot
+  prove that iptables, `adjtimex`, `fallocate` and `io.max` behave as
   intended on a given host. Rehearse each fault by hand on the target
   cluster before the first gating run.
 - **`clock-rate` needs a kernel per replica, with time synchronisation off.**
@@ -460,7 +475,7 @@ argument through the remote shell. The commands it runs are:
 | Step | Command (after the template) |
 |---|---|
 | identity | `run --rm --network none -v <tls_dir>:/etc/qrdb/tls:ro <image> node-identity --cert /etc/qrdb/tls/node.pem`; the last line of output is the identity, and it must be `spki:` followed by 64 lower-case hex digits |
-| start | `run -d --name clusterproof-<name> --network <network> [--ip <address>] --cap-add IPC_LOCK --ulimit memlock=-1:-1 -v <tls_dir>:/etc/qrdb/tls:ro -v <data>:/var/lib/qrdb <image> start --config /etc/qrdb/qrdb.yaml --listen 0.0.0.0:63001 --raft-address <address>:63001 --data-dir /var/lib/qrdb --discovery static --peers <id>=<address>:63001,... --member-identities <id>=<identity>,... --replica-id <id> --enable-quic --lease-read=true --check-quorum=true --tls-ca-file /etc/qrdb/tls/ca.pem --tls-cert-file /etc/qrdb/tls/node.pem --tls-key-file /etc/qrdb/tls/node-key.pem` |
+| start | `run -d --name clusterproof-<name> --network <network> [--ip <address>] --cap-add IPC_LOCK --ulimit memlock=-1:-1 [--memory <memory> --memory-swap <memory>] [--cpus <cpus>] -v <tls_dir>:/etc/qrdb/tls:ro -v <data>:/var/lib/qrdb <image> start --config /etc/qrdb/qrdb.yaml --listen 0.0.0.0:63001 --raft-address <address>:63001 --data-dir /var/lib/qrdb --discovery static --peers <id>=<address>:63001,... --member-identities <id>=<identity>,... --replica-id <id> --enable-quic --lease-read=true --check-quorum=true --tls-ca-file /etc/qrdb/tls/ca.pem --tls-cert-file /etc/qrdb/tls/node.pem --tls-key-file /etc/qrdb/tls/node-key.pem` |
 | logs | `logs --tail <n> clusterproof-<name>` |
 | remove | `rm -f clusterproof-<name>`, on every node, before the run and after it |
 
@@ -505,13 +520,15 @@ file is read before any container command runs.
 | `credentials.ca_file`, `cert_file`, `key_file` | yes | the client credential every check dials with, and whose certificate first boot enrolls as administrator |
 | `first_boot.so_pin_file`, `user_pin_file` | yes | files holding the Security Officer and user PINs; a trailing newline is dropped and an empty file is refused |
 | `first_boot.secret_file` | no | a file holding the barrier secret, for a seal type that takes one |
-| `nodes[].name` | yes | letters, digits, `.`, `_` and `-`, at most 64 characters; the container is `clusterproof-<name>` |
+| `nodes[].name` | yes | letters, digits, `.`, `_` and `-`, starting with a letter or digit, at most 64 characters; the container is `clusterproof-<name>` |
 | `nodes[].replica_id` | yes | non-zero and unique |
 | `nodes[].address` | yes | the address peers and clients reach the node on; unique |
 | `nodes[].tls_dir` | yes | the node's directory on its host, holding `ca.pem`, `node.pem` and `node-key.pem`; the certificate must name `address` |
 | `nodes[].data` | yes | the node's data directory on its host; it must be empty before a run |
 | `nodes[].vars` | no | the node's template variables for `docker` |
 | `nodes[].image` | no | the image this node runs, overriding `image`; a rolling-upgrade run starts a mixed cluster this way |
+| `memory` | no | each container's memory limit, swap included, in docker's `--memory` form (`3g`, `512m`); default no limit |
+| `cpus` | no | each container's CPU limit, in docker's `--cpus` form (`1`, `0.5`); default no limit |
 
 At least three nodes are required.
 
@@ -542,10 +559,9 @@ The example shows one node; a real inventory lists every founder.
 gate run: `inventory.json`, `targets.json` (every fault in
 [The nemesis](#the-nemesis), with `unseal` and `declared.read_mode`) and
 `workload.json` (`protocol: quic`). `test/clusterproof/soak/examples_test.go`
-checks them: `TestExampleInventoryParses` and `TestExampleWorkloadParses` load
-the first and last through `container.ParseInventory` and
-`workload.ParseConfig`, `TestExampleTargetsBuildEveryFault` loads all three
-through `soak.LoadOptions` under `PROOF_SEAL=passphrase` with no
+checks them: `TestExampleInventoryParses` loads the first through
+`container.ParseInventory`, `TestExampleTargetsBuildEveryFault` loads the
+targets and the workload through `soak.LoadOptions` under `PROOF_SEAL=passphrase` with no
 `PROOF_NEMESIS`, so every fault is built, and
 `TestExampleTargetsMissingTemplateRefused` proves a targets file missing one
 fault's template is refused.
@@ -565,6 +581,11 @@ fault's template is refused.
 6. **E3**: asks the `ReplicaStates` seam for every replica's state;
 7. writes the evidence, reads it back, derives the verdict from what was
    written, and writes the derived files and the manifest.
+
+Steps 3 to 6 share one deadline: `heal_timeout` for each configured fault
+plus three times `recovery_timeout`. A run that passes it records an error and
+is invalid. An interrupted run skips the final read, and its E4 is
+unavailable, as it is when a fault did not heal or no node reports a shard.
 
 A gating soak runs for 24 h, and one 72 h soak runs before the
 release-candidate tag. The duration is a parameter, never a constant.
@@ -669,6 +690,20 @@ No configuration key is added to `qrdbd` for this feature.
   be written exits `2` before any verdict. Everything the run itself
   observed — an unhealed fault, a failed inject, an interrupt — is recorded
   in `run.json` and makes the verdict invalid, so the bundle still shows it.
+- A `get` or `delete` of a key that does not exist is `ok`, not `fail`.
+
+The exported errors, by package:
+
+| Package | Errors |
+|---|---|
+| `workload` | `ConfigError`, `UnknownProtocolError`, `UnsupportedTransportError`, `DialError`, `FinalReadError` |
+| `history` | `InvalidOpError`, `DecodeError`, `EncodeError` |
+| `ledger` | `AmbiguousValueError` |
+| `linearizability` | `TimeoutError`, `UndecidableError`, `AmbiguousCASError` |
+| `nemesis` | `ErrUnsupported`, `ErrUnhealed`, `ErrNoTargets`, `ErrNotRunning`; `ConfigError`, `FaultError`, `CommandError`, `RefusedError`, `NotRecoveredError` |
+| `clockrate` | `ErrNoSysTime`, `ErrHarnessKernel`, `ErrUsage`, `ErrUnsupported`; `UsageError`, `KernelError` |
+| `soak` | `ErrUnavailable`; `ConfigError`, `BundleError`, `ClusterError`, `LeaderError` |
+| `container` | `ConfigError`, `UnknownProtocolError`, `UnsupportedTransportError`, `CommandError`, `IdentityError`, `StepError`, `CheckError` |
 
 ## Test strategy
 
@@ -677,6 +712,8 @@ No configuration key is added to `qrdbd` for this feature.
 | Unit | workload generation, ledger rules, the linearizability model and its evidence (a stale read, including one the ledger passes, a lost write, a failed write that shows, a wrong CAS result, every indeterminate case, and the same anomaly on every rerun), history format, every fault through a fake target, the schedule, configuration parsing, and the soak end to end on a fake cluster: a clean run exits `0`, a lost write `1`, an unhealed or failed fault, an interrupted run and a fault-free run `2`, an unset or unknown seal type is refused, `kill` under a sealed type restarts then unseals and retries a failed unseal, and every bundle tampering — a changed seal type included — fails the check; plus one fault-free run against an in-process standalone node, whose history passes E1 and E2 | each `test/clusterproof/...` package, tag `clusterproof`, `make test-clusterproof` |
 | In CI | a SIGKILL of the leader, then of a follower, under a running write load, once per seal type as the subtests `none` and `passphrase` (`TestClusterFault_SIGKILLUnderLoad`; under `passphrase` each restarted node must report sealed and refuse a data operation before it is unsealed), and a partition of the leader (`TestClusterFault_PartitionIsolatesLeader`), each followed by the ledger and replica checks on a self-spawned three-node cluster; and linearizable reads through a leader that is isolated, paused and isolated, or paused while a successor overwrites the key, with `lease_read` on (`TestClusterFault_LeaseReadAfterLeaderChange`) | `test/integration/cluster_crash_test.go`, `cluster_partition_test.go` and `cluster_lease_test.go`, selected by `make integration-test-cluster-verification` |
 | In CI, ports | the pinned port set ([user.md](user.md#pinned-port-set)): a self-spawned three-node cluster on operator-supplied TLS, with every port flag set and every optional protocol on, must listen on exactly the pinned sockets. The test reads each process's sockets from the kernel — the socket inodes in `/proc/<pid>/fd` matched against `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`, TCP in `LISTEN` and unconnected UDP outside the ephemeral range — and fails on an extra socket, a missing one, or one on another address than `--host`. It checks twice: sealed (a subset of the set) and serving (the set exactly). The trust-anchor and CSR-join ports are set and must stay unbound, because operator TLS holds no cluster CA. The nodes run with `QRDB_SECURE_ALLOW_PROCESS_INSPECTION=true`, since a non-dumpable process's `/proc/<pid>/fd` is unreadable. Not exercised: the per-database etcd listener (its `listen_addr` is replicated, so three nodes on one host cannot each bind it), multicast discovery, and the anchor and join listeners of a qrdb-managed CA (`cluster_ca_anchor_spof_test.go` covers those functionally) (`TestClusterPorts_PinnedSetIsExactlyWhatQrdbdBinds`) | `test/integration/cluster_ports_test.go`, selected by `make integration-test-cluster-verification` |
+| In CI, upgrade refusal | a node restarted on a binary one feature level behind its activated data directory refuses to start with `featuregate.UnsupportedFeatureError`, while the other two members keep serving (`TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI`) | `test/integration/upgrade_refuse_test.go`, selected by `make integration-test-cluster-verification` |
+| In CI, test helpers | the step-down bound and the election wait the lease test relies on, with no cluster (`TestLeadsPastStepDownBound`, `TestAwaitElection`) | `test/integration/cluster_lease_bound_test.go`, selected by `make integration-test-cluster-verification` |
 | Unit, container mode | inventory parsing and every refusal, the exact container commands (host and user-defined network, through a remote wrapper), identity parsing, first boot (every node, a booted node skipped, a ceremony error after the barrier came up, retry to the bound, unreachable barrier, missing secrets) and every BOOT-01 check failing on its own — all through a fake runner and fake transports | `test/clusterproof/container`, tag `clusterproof`, `make test-clusterproof` |
 | Bring-up | BOOT-01 on real containers: static bootstrap from the release image, first boot, and the admin checks on every node over every transport | `test/clusterproof/container`, tags `clusterproof,clusterproof_container`, `make cluster-proof-boot` |
 | Soak | the gating run: real nodes, real faults, the full duration | `make cluster-proof`, then `make cluster-proof-check` |
@@ -694,6 +731,5 @@ filters.
 
 ## Observability
 
-The harness adds no metric or log event to the server. It prints one
-progress line per 10 seconds (elapsed time, operations by outcome, faults
-injected) and the verdict at the end.
+The harness adds no metric or log event to the server. What `run` prints is
+listed in [cli.md](cli.md#make-cluster-proof).

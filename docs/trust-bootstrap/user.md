@@ -1,53 +1,47 @@
 # Trust Bootstrap — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 How a client that has never spoken to a server gets a CA bundle it can actually
 trust.
 
 **Read this first:** the `qrdb bootstrap` verbs do not work. Every one of
-them exits with a "pending backend" error — the implementation lives in
-go-xkms, and qrdb carries the command shape so the surface matches across the
-stack's tools. Everything below about *obtaining* a bundle by hand does work.
+them exits with a "pending backend" error; the implementation is go-xkms's.
+Obtaining a bundle by hand, as described below, does work.
 
-## The problem it solves
+## The problem
 
 You need the server's CA certificate before you can verify the server's TLS. If
 you just download it over the connection you have not verified, anything that
-can answer can hand you its own root and you cannot tell. Each mode gets one
-trusted fact to you by a different route:
-
-| Mode | Where the trusted fact comes from |
-|---|---|
-| `dane` | a DNSSEC-signed TLSA record |
-| `noise` | a Noise NK handshake using a static key you already have |
-| `spki` | a SHA-256 hash somebody handed you out of band |
-| `direct` | the CA bundle itself, copied by an operator |
-| `auto` | whichever of the above is available, strongest first |
+can answer can hand you its own root and you cannot tell. You need one trusted
+fact that reached you by a different route: the certificate file itself, or its
+fingerprint.
 
 ## Getting a bundle
 
-**Copy it out of band.** The most direct and, done properly, entirely sound
-approach: get `ca.pem` from the server's data directory by a channel you already
-trust — configuration management, a signed artifact, a USB stick.
+**Copy it out of band.** Get `ca.pem` from the server's data directory by a
+channel you already trust, such as configuration management or a signed
+artifact. Copy `ca.pem` only, never a key file. A server started on explicit TLS
+files uses the CA file its operator supplied instead.
 
 **Or fetch it from the bootstrap endpoint, and verify it independently.**
 
 ```bash
-curl -k https://db.example.com/v1/ca/bootstrap -o ca-bootstrap.pem
-sha256sum ca-bootstrap.pem       # compare against a fingerprint you were given
+curl -k https://db.example.com:63002/v1/ca/bootstrap -o ca-bootstrap.pem
+openssl x509 -in ca-bootstrap.pem -noout -fingerprint -sha256
 ```
 
-That endpoint only exists if the server has a bootstrap bundle to serve;
-otherwise you get a 404. And note the `-k`: you are downloading over an
-unverified connection, so the fingerprint comparison **is** the security. Skip
-it and you have trust-on-first-use with no verification.
+Compare the fingerprint with one you were given by another channel. The `-k`
+means you are downloading over an unverified connection, so the comparison
+**is** the security.
+
+`63002` is the default admin port.
 
 ## Using the bundle
 
 ```bash
-qrdb --server https://db.example.com \
+qrdb --server https://db.example.com:63002 \
      --ca-file ca-bootstrap.pem \
      --cert-file client.pem --key-file client-key.pem \
      barrier status
@@ -56,32 +50,36 @@ qrdb --server https://db.example.com \
 ## Checking a server before you have credentials
 
 ```bash
-curl -k https://db.example.com/v1/config/initialized
+curl -k https://db.example.com:63002/v1/config/initialized
 ```
 
-This is public on purpose — it is the one question a client can ask before it
-has anything.
+An unsealed server answers `{"initialized": true}` or `{"initialized": false}`.
+A server that runs without encryption answers `false`. A sealed server answers
+503; ask it `/v1/barrier/status` instead.
 
 ## Troubleshooting
 
-**`qrdb bootstrap auto` (or any mode) fails immediately.** Expected. The
-command shape exists so it matches the other tools in the stack; the backend
-that implements it is in go-xkms. Obtain the bundle by hand as above.
+**`qrdb bootstrap auto` (or any mode) fails immediately.** Expected. Obtain the
+bundle by hand as above. If the error is a connection error, the command could
+not reach the server; reaching it only gets you the "pending backend" error.
 
 **`/v1/ca/bootstrap` returns 404.** The server has no bootstrap bundle to
-serve (a node started on explicit TLS files serves none), so the route is not
-registered at all. Get `ca.pem` out
-of band instead.
+serve. A node started on explicit TLS files serves none. Get the CA certificate
+out of band instead.
+
+**`/v1/ca/bootstrap` returns 503.** The server is sealed, or it is embedded in a
+host application that could not supply the bundle. Unseal it, or get `ca.pem`
+out of band.
 
 **You are not sure whether the bundle you downloaded is the right one.** Then
-you do not have trust yet. Compare its SHA-256 against a value that reached you
+you do not have trust yet. Compare its fingerprint with a value that reached you
 by a different channel, or copy the file directly from a source you already
-trust. Downloading it over `-k` and using it unverified defeats the exercise.
+trust.
 
 **You confused this with `qrdb init`.** `init` is the *server* being set up for
-the first time. This is a *client* establishing trust to a server that already
-exists.
+the first time; see [../firstboot/user.md](../firstboot/user.md). This is a
+*client* establishing trust to a server that already exists.
 
-**You confused this with cluster discovery.** Finding Raft peers is
-[../clustering/user.md](../clustering/user.md). Trust bootstrap is about CA
-trust, not membership.
+**You confused this with joining a node to a cluster.** A joining `qrdbd` node
+fetches the cluster CA through its own `--bootstrap-*` flags, which do work. See
+[../clustering/user.md](../clustering/user.md#adding-a-node-member-side-csr-join).
