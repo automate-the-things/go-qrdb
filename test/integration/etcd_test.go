@@ -1677,31 +1677,10 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 	}
 	group := databaseGroup(t, httpc, adminPorts[0])
 
-	body, err := json.Marshal(map[string]uint64{"shard_id": group, "replica_id": target})
-	if err != nil {
-		t.Fatalf("marshal transfer request: %v", err)
-	}
 	// One transfer request is not enough: the group can change leaders on its
 	// own around the request (an election just after start, a transfer that
 	// times out), so the request is repeated until Status names the target
 	// (#2434).
-	transfer := func() string {
-		var lastBody string
-		for _, port := range adminPorts {
-			resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
-			if err != nil {
-				lastBody = err.Error()
-				continue
-			}
-			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return ""
-			}
-			lastBody = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
-		}
-		return lastBody
-	}
 
 	var after *clientv3.StatusResponse
 	var lastTransfer string
@@ -1716,7 +1695,7 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 			t.Fatalf("Status never named replica %d leader of group %d after the transfer: %v, %v; last transfer: %q", target, group, st, err, lastTransfer)
 		}
 		if err == nil && st.Leader != 0 {
-			lastTransfer = transfer()
+			lastTransfer = transferLeadership(t, httpc, adminPorts, group, target)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -1733,6 +1712,153 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 	if len(again.Members) != 3 {
 		t.Errorf("len(Members) = %d after the transfer, want 3", len(again.Members))
 	}
+}
+
+// transferLeadership asks each admin port in turn to move group's leadership
+// to replica target, until one accepts. It returns "" then, and the last
+// refusal otherwise.
+func transferLeadership(t *testing.T, httpc *http.Client, adminPorts []int, group, target uint64) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]uint64{"shard_id": group, "replica_id": target})
+	if err != nil {
+		t.Fatalf("marshal transfer request: %v", err)
+	}
+	var last string
+	for _, port := range adminPorts {
+		resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
+		if err != nil {
+			last = err.Error()
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			return ""
+		}
+		last = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
+	}
+	return last
+}
+
+// TestEtcd_LeaderChangeAnswersUnavailable moves the serving group's leadership
+// from member to member while a client reads, writes and uses leases. Every
+// call either succeeds or answers UNAVAILABLE, as etcd's do, so the client
+// never takes a leader change for a server fault.
+func TestEtcd_LeaderChangeAnswersUnavailable(t *testing.T) {
+	const wantChanges = 6
+	adminPorts, etcdPort, ca := startThreeNodesWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	endpoint := fmt.Sprintf("https://127.0.0.1:%d", etcdPort)
+	httpc := mtlsHTTPClient(t, ca, 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	list, err := cli.MemberList(ctx)
+	if err != nil {
+		t.Fatalf("MemberList: %v", err)
+	}
+	group := databaseGroup(t, httpc, adminPorts[0])
+
+	// clientv3 opens a failed keep-alive stream again whether it failed with
+	// Unavailable or Internal, so the keep-alive goes out on the client's
+	// connection directly, where its code can be seen.
+	keepAlive := func(id clientv3.LeaseID) error {
+		callCtx, done := context.WithCancel(ctx)
+		defer done()
+		stream, err := pb.NewLeaseClient(cli.ActiveConnection()).LeaseKeepAlive(callCtx)
+		if err != nil {
+			return err
+		}
+		if err := stream.Send(&pb.LeaseKeepAliveRequest{ID: int64(id)}); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		_, err = stream.Recv()
+		return err
+	}
+	granted, err := cli.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	calls := map[string]func() error{
+		"get":    func() error { _, err := cli.Get(ctx, "lc/", clientv3.WithPrefix()); return err },
+		"put":    func() error { _, err := cli.Put(ctx, "lc/put", "v"); return err },
+		"txn":    func() error { _, err := cli.Txn(ctx).Then(clientv3.OpPut("lc/txn", "v")).Commit(); return err },
+		"delete": func() error { _, err := cli.Delete(ctx, "lc/put"); return err },
+		"grant and revoke": func() error {
+			l, err := cli.Grant(ctx, 60)
+			if err != nil {
+				return err
+			}
+			_, err = cli.Revoke(ctx, l.ID)
+			return err
+		},
+		"keep-alive":   func() error { return keepAlive(granted.ID) },
+		"time-to-live": func() error { _, err := cli.TimeToLive(ctx, granted.ID); return err },
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	succeeded := map[string]int{}
+	unavailable := 0
+	for name, call := range calls {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				err := call()
+				mu.Lock()
+				switch etcdErrorCode(err) {
+				case codes.OK:
+					succeeded[name]++
+				case codes.Unavailable:
+					unavailable++
+				default:
+					t.Errorf("%s during a leader change: %v, want success or Unavailable", name, err)
+				}
+				mu.Unlock()
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	}
+
+	changes, last, refusal := 0, uint64(0), ""
+	for deadline := time.Now().Add(2 * time.Minute); changes < wantChanges && time.Now().Before(deadline); {
+		if st, err := cli.Status(ctx, endpoint); err == nil && st.Leader != 0 {
+			if last != 0 && st.Leader != last {
+				changes++
+			}
+			last = st.Leader
+			i := slices.IndexFunc(list.Members, func(m *pb.Member) bool { return m.ID == last })
+			refusal = transferLeadership(t, httpc, adminPorts, group, list.Members[(i+1)%len(list.Members)].ID)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+
+	if changes < wantChanges {
+		t.Fatalf("leadership moved %d times, want %d; last transfer refusal: %q", changes, wantChanges, refusal)
+	}
+	for name := range calls {
+		if succeeded[name] == 0 {
+			t.Errorf("%s never succeeded across %d leader changes", name, changes)
+		}
+	}
+	t.Logf("%d leader changes, successes %v, %d Unavailable", changes, succeeded, unavailable)
+}
+
+// etcdErrorCode is the gRPC code of an error clientv3 returned, which it
+// turns into an rpctypes.EtcdError when the message is one of etcd's own.
+func etcdErrorCode(err error) codes.Code {
+	var known rpctypes.EtcdError
+	if errors.As(err, &known) {
+		return known.Code()
+	}
+	return status.Code(err)
 }
 
 func TestEtcd_AuthStatus(t *testing.T) {
