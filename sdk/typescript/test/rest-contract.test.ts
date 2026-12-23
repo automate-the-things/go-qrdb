@@ -20,6 +20,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
+import type { TenantQuotas } from '../src/types.js';
 import { CertExportError, ConnectionChangedError, UnsupportedOptionError } from '../src/errors.js';
 
 // ---------------------------------------------------------------------------
@@ -1237,6 +1238,56 @@ describe('Outbound transform — tenants.updateQuotas sends snake_case quota fie
         // camelCase originals must not appear.
         expect(body['maxDatabases']).toBeUndefined();
         expect(body['maxKeys']).toBeUndefined();
+    });
+});
+
+describe('tenants.updateQuotas round-trips every TenantQuotas field, max_sqlite_databases included (#2109)', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    // Every field of TenantQuotas with its REST wire name
+    // (setTenantQuotasRequest, pkg/api/rest/handlers_tenants.go). The
+    // real-backend round-trip spec sends all of them; max_sqlite_databases is
+    // field 17 (docs/multi-tenancy/engineering.md).
+    const fields: ReadonlyArray<readonly [string, string, number]> = [
+        ['maxDatabases', 'max_databases', 5],
+        ['maxRaftGroups', 'max_raft_groups', 3],
+        ['maxReplicasPerGroup', 'max_replicas_per_group', 4],
+        ['maxTotalReplicas', 'max_total_replicas', 9],
+        ['maxDedicatedWalGroups', 'max_dedicated_wal_groups', 2],
+        ['maxSqliteDatabases', 'max_sqlite_databases', 7],
+        ['maxCollections', 'max_collections', 10],
+        ['maxKeys', 'max_keys', 1000],
+        ['maxStorageBytes', 'max_storage_bytes', 500000],
+        ['maxDatabaseSizeBytes', 'max_database_size_bytes', 250000],
+        ['maxUsers', 'max_users', 20],
+        ['maxRoles', 'max_roles', 11],
+        ['maxCertificates', 'max_certificates', 50],
+        ['maxBackups', 'max_backups', 6],
+        ['maxVectorDims', 'max_vector_dims', 512],
+        ['maxTsMetrics', 'max_ts_metrics', 100],
+    ];
+
+    it('sends each field under its wire name and reads each back from the tenant', async () => {
+        const client = await connectedClient();
+        const quotas: Record<string, number> = {};
+        const wire: Record<string, number> = {};
+        for (const [sdk, json, v] of fields) {
+            quotas[sdk] = v;
+            wire[json] = v;
+        }
+        const calls = installMockFetch({ id: 'q1', name: 'Q One', status: 'active', quotas: wire });
+
+        const resp = await client.tenants.updateQuotas({
+            tenantId: 'q1',
+            quotas: quotas as unknown as TenantQuotas,
+        });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toEqual(wire);
+        expect(resp.tenant.quotas).toEqual(quotas);
+        expect(resp.tenant.quotas?.maxSqliteDatabases).toBe(7);
     });
 });
 

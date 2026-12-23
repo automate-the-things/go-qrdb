@@ -39,6 +39,7 @@ package fsync
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -149,44 +150,30 @@ func removeTree(p string) error {
 	return nil
 }
 
-// removeFn removes one file or empty directory. It is os.Remove; a test
-// replaces it through SetRemoveForTest to inject a failure.
-var removeFn = os.Remove
-
-// RemoveAllIn removes name, inside the opened directory dir, and
-// everything under it, one entry at a time and children before their
-// directory, every step through dir: a directory renamed into dir's path
-// meanwhile is never touched. at is the path dir was opened at; each
-// removal is reported under it, as RemoveAll reports, to a RemoveObserver
-// and to a test's remove seam (SetRemoveForTest). The caller syncs dir: no
-// path names it once it may have been renamed. A name that does not exist
-// is no error.
-func RemoveAllIn(dir *os.Root, name, at string) error {
-	fi, err := dir.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+// RemoveAllIn removes name (a single path element) and everything under it
+// from the directory r holds, one entry at a time and children before their
+// directory, then syncs that directory so the removal is durable. Every
+// lookup resolves inside the directory r was opened on, so a directory
+// renamed into its path afterwards is never reached, and the traversal is
+// descriptor-relative and never follows a symbolic link: each directory is
+// opened as a root of its own and checked to be the one its Lstat found, so
+// a component replaced by a link mid-removal is refused, not followed. dir is the path r was opened at; it names the entries
+// reported to an Observer (Removed for each removal, DirSynced for the sync)
+// and is never resolved. A name that does not exist is no error.
+func RemoveAllIn(r *os.Root, dir, name string) error {
+	if err := removeTreeIn(r, dir, name); err != nil {
 		return err
 	}
-	if fi.IsDir() {
-		names, err := readDirNamesIn(dir, name)
-		if err != nil {
-			return err
-		}
-		for _, n := range names {
-			if err := RemoveAllIn(dir, filepath.Join(name, n), at); err != nil {
-				return err
-			}
-		}
-	}
-	p := filepath.Join(at, name)
-	if removeInFn != nil {
-		err = removeInFn(p)
-	} else {
-		err = dir.Remove(name)
-	}
-	if err != nil {
+	return SyncRoot(r, dir)
+}
+
+// RemoveEntryIn removes the single file or empty directory name from the
+// directory r holds, never recursively, and reports the removal of
+// dir/name to a RemoveObserver. dir is the path r was opened at and is never
+// resolved. A name that does not exist is no error; a nonempty directory is
+// refused by the file system and left in place.
+func RemoveEntryIn(r *os.Root, dir, name string) error {
+	if err := r.Remove(name); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -194,26 +181,119 @@ func RemoveAllIn(dir *os.Root, name, at string) error {
 	}
 	if o := observer.Load(); o != nil {
 		if ro, ok := (*o).(RemoveObserver); ok {
-			ro.Removed(p)
+			ro.Removed(filepath.Join(dir, name))
 		}
 	}
 	return nil
 }
 
-// readDirNamesIn lists the entries of the directory name under dir. The
-// directory is opened through dir, so the listing is of the entry dir holds.
-func readDirNamesIn(dir *os.Root, name string) ([]string, error) {
-	f, err := dir.Open(name)
-	if err != nil {
-		return nil, err
+// removeTreeIn is removeTree resolved inside r. Symbolic links are removed,
+// never followed.
+func removeTreeIn(r *os.Root, dir, name string) error {
+	fi, err := r.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	defer func() { _ = f.Close() }()
-	return f.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, name)
+	if fi.IsDir() {
+		if err := removeChildrenIn(r, name, path, fi); err != nil {
+			return err
+		}
+	}
+	if err := removeInFn(r, name, path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if o := observer.Load(); o != nil {
+		if ro, ok := (*o).(RemoveObserver); ok {
+			ro.Removed(path)
+		}
+	}
+	return nil
 }
 
-// removeInFn is nil in production, where RemoveAllIn removes through its
-// directory; SetRemoveForTest sets it to the test's removal, by path.
-var removeInFn func(string) error
+// removeChildrenIn empties the directory name in r (reached at path, which
+// is never resolved), whose Lstat is fi. The directory is opened as a root
+// of its own and checked to be the very directory fi describes, so a
+// symbolic link or another directory renamed into its place after the Lstat
+// is never traversed; every child is then looked up by its single name
+// inside that root, never through a path string.
+func removeChildrenIn(r *os.Root, name, path string, fi fs.FileInfo) error {
+	c, err := r.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	d, err := c.Open(".")
+	if err != nil {
+		return err
+	}
+	ofi, err := d.Stat()
+	var des []fs.DirEntry
+	if err == nil {
+		if !os.SameFile(fi, ofi) {
+			err = fmt.Errorf("%s was replaced during its removal and is left in place", path)
+		} else {
+			des, err = readDirFn(d, -1)
+		}
+	}
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	for _, de := range des {
+		if err := removeTreeIn(c, path, de.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SyncRoot fsyncs the directory r holds, so the entries in it as they stand
+// now are durable, and reports the sync of dir (the path r was opened at) to
+// the observer. The close error is reported when the sync itself succeeded.
+func SyncRoot(r *os.Root, dir string) error {
+	d, err := r.Open(".")
+	if err != nil {
+		return err
+	}
+	serr := syncHandleFn(d)
+	if cerr := d.Close(); serr == nil {
+		serr = cerr
+	}
+	if serr != nil {
+		return serr
+	}
+	if o := observer.Load(); o != nil {
+		(*o).DirSynced(dir)
+	}
+	return nil
+}
+
+// removeFn removes one file or empty directory. It is os.Remove; a test
+// replaces it through SetRemoveForTest to inject a failure.
+var removeFn = os.Remove
+
+// readDirFn lists the directory removeTreeIn opened. It is (*os.File).ReadDir;
+// a test replaces it to fail a listing whose open succeeded, which no real
+// filesystem does on demand.
+var readDirFn = (*os.File).ReadDir
+
+// removeInFn removes the single entry name from the directory r holds (path
+// names it in messages and observers). It is (*os.Root).Remove; a test
+// replaces it through SetRemoveInForTest to inject a failure.
+var removeInFn = func(r *os.Root, name, _ string) error { return r.Remove(name) }
+
+// syncHandleFn fsyncs the directory SyncRoot opened. It is (*os.File).Sync; a
+// test replaces it to fail the sync, which no real filesystem does on demand.
+var syncHandleFn = (*os.File).Sync
 
 // RemoveObserver is an Observer that is also told of every single removal
 // RemoveAll makes. Removed is called after path is gone and before its

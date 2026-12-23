@@ -922,7 +922,7 @@ func removeOwnedRoot(dbDir, root string) error {
 		if name == storeRootMarker {
 			continue
 		}
-		if err := fsync.RemoveAllIn(dir, name, root); err != nil {
+		if err := fsync.RemoveAllIn(dir, root, name); err != nil {
 			return fmt.Errorf("remove store entry %q: %w", filepath.Join(root, name), err)
 		}
 		dropStep(dropStepStoreEntry)

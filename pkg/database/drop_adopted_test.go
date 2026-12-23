@@ -12,7 +12,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
-// removalLog records every single removal fsync.RemoveAll makes, and makes it.
+// removalLog records every single removal fsync.RemoveAll and
+// fsync.RemoveAllIn make, and makes it.
 type removalLog struct {
 	mu    sync.Mutex
 	paths []string
@@ -20,12 +21,14 @@ type removalLog struct {
 
 func (l *removalLog) install(t *testing.T) {
 	t.Helper()
-	t.Cleanup(fsync.SetRemoveForTest(func(p string) error {
+	record := func(p string) error {
 		l.mu.Lock()
 		l.paths = append(l.paths, p)
 		l.mu.Unlock()
 		return os.Remove(p)
-	}))
+	}
+	t.Cleanup(fsync.SetRemoveForTest(record))
+	t.Cleanup(fsync.SetRemoveInForTest(record))
 }
 
 func (l *removalLog) under(dir string) []string {
