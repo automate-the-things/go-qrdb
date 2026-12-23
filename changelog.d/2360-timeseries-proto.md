@@ -1,0 +1,4 @@
+Changed:
+
+- **`qrdb.v1.TimeSeriesService` is declared in its own proto file (#2360).** `timeseries.proto` declares the service's ten methods (`Write`, `WriteBatch`, `Query`, `Aggregate`, `WritePoint`, `RichQuery`, `DeleteSeries`, `GetRetention`, `SetRetention`, `ListMetrics`), each with the messages and permission of its `TS*` rpc in `QRDBService`. No server serves it yet; the `TS*` rpcs are unchanged. The time-series messages and `AggFunc` moved from `qrdb.proto` to `timeseries.proto`, and `ConsistencyLevel` to `consistency.proto`. Their full names, field numbers and Go names are unchanged, so encoded messages are too; a `.proto` that uses them imports the new files. `capabilities.WireVersion` rises from 1 to 2.
+- **The public proto root carries `google/api/annotations.proto` and `google/api/http.proto` (#2360).** A module's `.proto` can declare a `google.api.http` rule with only the `sdk/go` module's `proto/` directory on the include path.
