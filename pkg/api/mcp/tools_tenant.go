@@ -160,9 +160,6 @@ func toolTenantCreate() mcp.Tool {
 	)
 }
 
-// tenantCreateResult is qrdb_tenant_create's result: the tenant, its first
-// admin's credential and, when one was given, its SO's. There is never a
-// private key.
 // tenantCreateStringArgs are qrdb_tenant_create's string arguments: each,
 // when present, must be a JSON string.
 var tenantCreateStringArgs = []string{
@@ -172,6 +169,9 @@ var tenantCreateStringArgs = []string{
 	"placement_policy",
 }
 
+// tenantCreateResult is qrdb_tenant_create's result: the tenant, its first
+// admin's credential and, when one was given, its SO's. There is never a
+// private key.
 type tenantCreateResult struct {
 	Tenant *tenant.TenantInfo         `json:"tenant"`
 	Admin  tenantAdminCredentialJSON  `json:"admin"`
